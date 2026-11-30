@@ -6,6 +6,15 @@
 waitscreen menu 1 900
 wait 90
 
+# The main menu's cancel (TypeSelect's USER_CANCEL, NnExitOpen) raises NN_Exit, dumped; the
+# dialog's own USER_CANCEL (0xf) is its cancel, which closes it without quitting.
+command USER_CANCEL
+wait 60
+dump exit
+command USER_CANCEL
+wait 60
+dump exit-closed
+
 # Load Game, as load_game.txt: the newest save, the first base.
 click text:LOAD GAME
 waitscreen menu 18 300
@@ -73,6 +82,23 @@ dump loadsave-2
 command USER_CANCEL
 wait 60
 dump loadsave-2-closed
+
+# The pause menu's last row (quit, nn_pause.cpp's action 5) raises the "quit?" NN_Confirm,
+# dumped and cancelled. Here in the base the menu has its five rows; in the bar (run
+# 46492402822) the scripts cannot be skipped, the menu has four and PauseButtonBox4 is absent.
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox4
+wait 120
+dump confirm-quit
+command USER_CANCEL
+wait 60
+dump confirm-quit-closed
+# The confirmation's "no" leaves the pause menu up; its own USER_CANCEL closes it before the
+# dealers.
+command USER_CANCEL
+wait 60
+dump pause-closed
 
 # The navigation bar's dealers (their meshes: commod_trader, equipment_dealer, ship_dealer)
 # each lead to a room; its salesman (salesman.3db: RoomControl2 in the commodity trader's
@@ -151,16 +177,5 @@ dump bar-button3
 command USER_CANCEL
 wait 60
 dump bar-button3-closed
-
-# Last, as a dialog that does not close could disturb what follows: the pause menu's last row
-# (quit, nn_pause.cpp's action 5) raises the "quit?" NN_Confirm, which is dumped and cancelled.
-command USER_PAUSE
-wait 120
-clickat PauseButtonBox4
-wait 120
-dump confirm-quit
-command USER_CANCEL
-wait 60
-dump confirm-quit-closed
 
 quit
