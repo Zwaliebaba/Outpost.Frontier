@@ -40,9 +40,32 @@ command USER_PREV_TARGET
 wait 40
 dump target-previous
 
+# USER_NEXT_SUBTARGET, USER_PREV_SUBTARGET (0x21, 0x22, HudTarget::OnEvent): the ring's
+# next sub-target (SelectNextSubTarget, the command 0x1c), its name in the second label;
+# then the previous one.
+command USER_NEXT_SUBTARGET
+wait 40
+dump subtarget-next
+command USER_PREV_SUBTARGET
+wait 40
+dump subtarget-previous
+
 # USER_CLEAR_TARGET (0x23, HudTarget::OnEvent).
 command USER_CLEAR_TARGET
 wait 40
 dump target-cleared
+
+# A row's click (0x26 from ContactListIcon1, HUD_ContactList::SetProperty): the second row
+# becomes the target (SelectEntry).
+clickat ContactListIcon1
+wait 40
+dump row-click
+
+# USER_MANEUVER_DOCK (0x79, HUD_Maneuvers::OnEvent): the bar's Dock maneuver with that target
+# (ActivateManeuver, RequestManeuver 7, the dock directive, IServer::SetManeuver); the bar shows
+# the running maneuver.
+command USER_MANEUVER_DOCK
+wait 60
+dump maneuver-dock
 
 quit

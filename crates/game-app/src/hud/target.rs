@@ -17,7 +17,7 @@
 //! view's buttons (the sub-target arrows, the rank line, the scan, tractor,
 //! comm and request group buttons). The formation, a trade in progress, the
 //! hit test and the sub-target tool tip follow (divergence D1125), the
-//! names the caption leaves out are D2004's, and the target view's draw
+//! ship names the caption leaves out are D2004's, and the target view's draw
 //! (`Slot14`) and the rank line's text come with the HUD's draw.
 
 use neuron_client::ui::children::{
@@ -142,6 +142,27 @@ pub struct Controls {
     pub rank_text: Option<NodeId>,
 }
 
+/// `FHudSubTargetFlash::Duration`.
+const FLASH_SECONDS: f32 = 0.6;
+
+/// `RebuildSubTargets`' count.
+fn sub_target_total(view: &TargetView) -> i32 {
+    i32::try_from(view.sub_targets.len()).unwrap_or(i32::MAX)
+}
+
+/// An enemy command of `HudTarget::OnEvent`: the target it picks
+/// (`CShip::next_enemy`, `previous_enemy`, `PickNextTarget`) goes to
+/// `SetTargetWithGuns` without a sub-target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnemyCommand {
+    /// 0x24, `USER_NEXT_ENEMY`.
+    Next,
+    /// 0x25, `USER_PREV_ENEMY`.
+    Previous,
+    /// 0x26, `USER_CLOSEST_ENEMY`.
+    Closest,
+}
+
 /// The window (`HUD_Target`'s `WinControl` face, with the state of its
 /// `HUD_Target_Base`, `ButtonMover` and `ButtonScaler` faces).
 #[derive(Default)]
@@ -152,8 +173,12 @@ pub struct HudTarget {
     pub mover: ButtonMover,
     /// `ButtonScaler` (`+0x4e0`).
     pub scaler: ButtonScaler,
-    /// `SubTargetId` (`+0x3b4`).
+    /// `SubTargetId` (`+0x3b4`): the sub-target under the mouse.
     pub sub_target_id: u16,
+    /// `SubTargetFlash` (`FHudSubTargetFlash`): the flashing sub-target
+    /// (`SubId`, the player ship's) and its flash's timer.
+    pub flash_sub_id: u16,
+    pub flash_timer: f32,
     /// `HitCenter` (`+0x4b4`), `HitHalfWidth`, `HitHalfHeight`.
     pub hit_center: Vector,
     pub hit_half_width: f32,
@@ -172,8 +197,13 @@ pub struct HudTarget {
     pub player_target: Option<Option<TargetView>>,
     /// `ViewObject`: the id of the object the panel views.
     pub view_id: Option<u32>,
-    /// `SubTargetCount`.
+    /// `SubTargetCount`, `SubTargetCursor`.
     pub sub_target_count: i32,
+    pub sub_target_cursor: i32,
+    /// The sub-target the panel's sub-target command picked (the view's
+    /// id, the key), for the client to send as the ship's command 0x1c
+    /// (`SpaceSendCommand`, `hud::apply_commands`).
+    pub pending_sub_target: Option<(u32, u16)>,
     /// `bScannerOpen`.
     pub scanner_open: bool,
     /// `Mode` (`+0x648`): 0 contact list, 1 target, 2 formation.
@@ -188,8 +218,12 @@ pub struct HudTarget {
     /// `bClearPlayerTarget`.
     pub clear_player_target: bool,
     /// `USER_CLEAR_TARGET` asked the player's target cleared, for the
-    /// client to apply (`hud::apply_selection`).
+    /// client to apply (`hud::apply_commands`).
     pub pending_clear: bool,
+    /// The enemy command the panel took (`USER_NEXT_ENEMY`,
+    /// `USER_PREV_ENEMY`, `USER_CLOSEST_ENEMY`), for the client to apply
+    /// to the player's ship (`hud::apply_commands`).
+    pub pending_enemy: Option<EnemyCommand>,
     /// `bFirstUpdate`.
     pub first_update: bool,
     /// The game session flags (`GSessionFlags`, `TestGameSessionFlags`):
@@ -498,9 +532,12 @@ pub struct TargetView {
     pub loot: bool,
     /// The player ship's sub-target (`get_sub_target`).
     pub sub_target: u16,
-    /// `RebuildSubTargets`: its collision groups and connected attached
-    /// equipment with a name.
-    pub sub_target_count: i32,
+    /// `RebuildSubTargets`: the keys of its collision groups and connected
+    /// attached equipment with a name, in the map's order.
+    pub sub_targets: Vec<u16>,
+    /// `GetSubTargetName`'s string id for the flashing sub-target (its
+    /// collision group's type, else its part's name), 0 for none.
+    pub sub_target_name: u32,
     /// `get_toughness` of a ship.
     pub toughness: f32,
     /// The distance to the player, and the player's cargo scan range
@@ -519,11 +556,10 @@ pub fn set_player_target(ui: &mut Ui, window: NodeId, target: Option<Option<Targ
 
 impl HudTarget {
     /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
-    /// ship in space (`gates`): the panel's mode commands. The target
-    /// commands (the next and previous enemy, the closest enemy, the
-    /// sub-targets, the clear, the tractor, the scanner, the missiles, the
-    /// group invite and the trade request) need the player's target and
-    /// answer false here (D2002).
+    /// ship in space (`gates`): the panel's mode commands, the clear and
+    /// the enemy commands (applied by the client). The sub-targets, the
+    /// tractor, the scanner, the group invite and the trade request answer
+    /// false here (D2002).
     pub fn on_event(&mut self, ui: &mut Ui, msg: u32, gates: super::EventGates) -> bool {
         if gates.mouse_pick_blocked || !gates.player_ship {
             return false;
@@ -552,6 +588,26 @@ impl HudTarget {
                 self.label_refresh_timer = 1.0;
                 true
             }
+            // USER_NEXT_SUBTARGET, USER_PREV_SUBTARGET: the next or
+            // previous sub-target picked (sent by the client), the labels
+            // written again.
+            0x21 | 0x22 => {
+                let view = self.player_target.clone().flatten();
+                self.select_sub_target(view.as_ref(), msg == 0x21);
+                self.slot15(ui, view.as_ref());
+                other(ui, self.c.subtarget_name, 0x50, 1, 0x14);
+                true
+            }
+            // The enemy commands: the picked enemy targeted (applied by
+            // the client, `SetTargetWithGuns`).
+            0x24..=0x26 => {
+                self.pending_enemy = Some(match msg {
+                    0x24 => EnemyCommand::Next,
+                    0x25 => EnemyCommand::Previous,
+                    _ => EnemyCommand::Closest,
+                });
+                true
+            }
             // USER_CLEAR_TARGET: the player's target cleared (applied by
             // the client, `ClearTargetOf`); the event goes on.
             0x23 => {
@@ -559,14 +615,44 @@ impl HudTarget {
                 self.clear_player_target = false;
                 false
             }
-            // USER_FIRE_WEAPONS: the labels refreshed (`Slot15`, the view
-            // object's labels, has nothing to show without one, D1125);
-            // the event goes on to the other handlers.
+            // USER_FIRE_WEAPONS: the labels refreshed, the open target
+            // view's names written again (`Slot15`); the event goes on to
+            // the other handlers.
             0xcc => {
                 self.label_refresh_timer = 1.0;
+                if self.expanded && self.mode == 1 {
+                    let view = self.player_target.clone().flatten();
+                    self.slot15(ui, view.as_ref());
+                }
                 false
             }
             _ => false,
+        }
+    }
+
+    /// `SelectNextSubTarget`, `SelectPreviousSubTarget`: a changed count
+    /// starts the cursor again; the cursor steps and wraps, and the key
+    /// there is picked for the view.
+    fn select_sub_target(&mut self, view: Option<&TargetView>, next: bool) {
+        let count = view.map_or(0, sub_target_total);
+        if self.sub_target_count != count {
+            self.sub_target_count = count;
+            self.sub_target_cursor = 0;
+        }
+        let Some(view) = view.filter(|_| count > 0) else {
+            return;
+        };
+        self.sub_target_cursor += if next { 1 } else { -1 };
+        if self.sub_target_cursor >= count {
+            self.sub_target_cursor = 0;
+        } else if self.sub_target_cursor < 0 {
+            self.sub_target_cursor = count - 1;
+        }
+        let key = usize::try_from(self.sub_target_cursor)
+            .ok()
+            .and_then(|i| view.sub_targets.get(i).copied());
+        if let Some(key) = key.filter(|&k| k != SUBOBJ_ID_NONE) {
+            self.pending_sub_target = Some((view.id, key));
         }
     }
 
@@ -813,6 +899,26 @@ impl HudTarget {
         }
     }
 
+    /// `FHudSubTargetFlash::Update`: a new sub-target restarts the flash
+    /// (UI sound 0x18 for one), and a running flash runs down to 0.
+    fn update_flash(&mut self, ui: &mut Ui, sub: u16) {
+        if sub != self.flash_sub_id {
+            self.flash_sub_id = sub;
+            self.flash_timer = FLASH_SECONDS;
+            if sub != SUBOBJ_ID_NONE {
+                ui.services.play_or_rewind_ui_sound_slot(0x18);
+            }
+        }
+        if self.flash_timer > 0.0 {
+            #[allow(clippy::cast_possible_truncation)]
+            let dt = ui.frame_time as f32;
+            self.flash_timer = r(f64::from(self.flash_timer) - f64::from(dt));
+            if self.flash_timer < 0.0 {
+                self.flash_timer = 0.0;
+            }
+        }
+    }
+
     /// `HUD_Target_Base::Update`: the children, the slide, then (open) the
     /// sub-target under the mouse, which the view object's parts give
     /// (none without one, D1125).
@@ -946,12 +1052,22 @@ impl HudTarget {
         if let Some(text) = first {
             ui.property(name, Property::SetText(Some(&text)));
             hide(ui, Some(name), hidden);
-            // The flashing sub-target's name (its collision group's or its
-            // part's) is D2004's: the location line stands in for it.
-            let mut ids = |id: u32| ui_ids(ui, id);
-            if let Some(line) = super::caption::build(&view.caption, 1, true, view.system, &mut ids)
-            {
-                ui.property(sub, Property::SetText(Some(&line)));
+            // The flashing sub-target's name (`GetSubTargetName`), else the
+            // location line; the label keeps its text when that fails.
+            let name = if self.flash_sub_id == SUBOBJ_ID_NONE || view.sub_target_name == 0 {
+                Vec::new()
+            } else {
+                ui_ids(ui, view.sub_target_name)
+            };
+            if name.is_empty() {
+                let mut ids = |id: u32| ui_ids(ui, id);
+                if let Some(line) =
+                    super::caption::build(&view.caption, 1, true, view.system, &mut ids)
+                {
+                    ui.property(sub, Property::SetText(Some(&line)));
+                }
+            } else {
+                ui.property(sub, Property::SetText(Some(&name)));
             }
             hide(ui, Some(sub), hidden);
         }
@@ -963,14 +1079,14 @@ impl HudTarget {
     /// scanner window told, the sub-targets counted again. The help
     /// window's object and the labels' colours are P5.10's and the draw's.
     fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
-        self.sub_target_id = SUBOBJ_ID_NONE;
+        self.flash_sub_id = SUBOBJ_ID_NONE;
         if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
             ui.send_broadcast(scanner, 0xef02, 0, 0);
         }
         let c = self.c;
         other(ui, c.ship_name, 0x50, 1, 0x14);
         other(ui, c.subtarget_name, 0x50, 1, 0x14);
-        self.sub_target_count = view.map_or(0, |v| v.sub_target_count);
+        self.sub_target_count = view.map_or(0, sub_target_total);
     }
 
     /// `UpdateTradeButton`: a trade is offered to another player's ship in
@@ -1021,8 +1137,16 @@ impl Widget for HudTarget {
     /// the player's object or with the letterbox up; open, the box round
     /// `HitCenter` first, then `WinControl::HitTest`. The HUD has no
     /// player object yet (D1125), so it is always false.
-    fn hit_test(&mut self, _ui: &mut Ui, _id: NodeId, _ray: Vector) -> bool {
-        false
+    /// `HudTargetBase::HitTest`.
+    fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        super::target_base_hit_gate(ui)
+            && (super::target_base_hit_box(
+                self.expanded,
+                self.hit_center,
+                self.hit_half_width,
+                self.hit_half_height,
+                ray,
+            ) || base::hit_test(ui, id, &self.control, ray))
     }
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);
@@ -1152,8 +1276,8 @@ impl Widget for HudTarget {
             && let Some(view) = view.as_ref()
         {
             // The flashing sub-target follows the player's.
-            let changed = view.sub_target != self.sub_target_id;
-            self.sub_target_id = view.sub_target;
+            let changed = view.sub_target != self.flash_sub_id;
+            self.update_flash(ui, view.sub_target);
             if self.expanded && changed {
                 self.slot15(ui, Some(view));
                 other(ui, c.subtarget_name, 0x50, 1, 0x14);
@@ -1234,6 +1358,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     let id = ui.alloc(Some(Box::new(HudTarget {
         home_position: v(HOME),
         sub_target_id: SUBOBJ_ID_NONE,
+        flash_sub_id: SUBOBJ_ID_NONE,
         session_flags: 3,
         ..HudTarget::default()
     })));

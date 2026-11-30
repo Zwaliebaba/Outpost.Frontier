@@ -184,6 +184,7 @@ fn the_panel_commands_toggle_it_and_switch_the_weapon_list() {
     let in_flight = crate::hud::EventGates {
         mouse_pick_blocked: false,
         player_ship: true,
+        key_down: true,
     };
     let on_event = |ui: &mut Ui, msg: u32, gates| {
         ui.with_widget(id, false, |w, ui| {
@@ -205,6 +206,84 @@ fn the_panel_commands_toggle_it_and_switch_the_weapon_list() {
     assert!(on_event(&mut ui, 0x57, in_flight));
     let s = ui.widget::<HudStatus>(id).unwrap();
     assert_eq!((s.state.rows_on, s.input.session_flags & 4), (1, 4));
-    // The afterburner is not taken yet (D2002).
-    assert!(!on_event(&mut ui, 0x3c, in_flight));
+    // The loot tractor is not taken yet (D2002).
+    assert!(!on_event(&mut ui, 0x6f, in_flight));
+}
+
+#[test]
+fn the_ship_commands_wait_for_the_client() {
+    let (mut ui, id) = panel();
+    let gates = |blocked: bool, down: bool| crate::hud::EventGates {
+        mouse_pick_blocked: blocked,
+        player_ship: true,
+        key_down: down,
+    };
+    let on_event = |ui: &mut Ui, msg: u32, gates| {
+        ui.with_widget(id, false, |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<HudStatus>()
+                .is_some_and(|s| s.on_event(ui, id, msg, gates))
+        })
+    };
+    let take =
+        |ui: &mut Ui| std::mem::take(&mut ui.widget_mut::<HudStatus>(id).unwrap().state.pending);
+    assert!(on_event(&mut ui, 0x3c, gates(false, true)));
+    assert!(on_event(&mut ui, 0x3b, gates(false, true)));
+    // Auto-level starts on, auto-avoidance off.
+    assert!(on_event(&mut ui, 0x3e, gates(false, true)));
+    assert!(on_event(&mut ui, 0x3d, gates(false, true)));
+    assert!(on_event(&mut ui, 0x3d, gates(false, true)));
+    assert_eq!(
+        take(&mut ui),
+        [
+            ShipCommand::Afterburner(true),
+            ShipCommand::Afterburner(false),
+            ShipCommand::AutoLevel(false),
+            ShipCommand::AutoAvoidance(true),
+            ShipCommand::AutoAvoidance(false),
+        ]
+    );
+    // While the pick is blocked only the afterburner key's release acts.
+    assert!(!on_event(&mut ui, 0x3a, gates(true, true)));
+    assert!(!on_event(&mut ui, 0x3e, gates(true, true)));
+    assert!(take(&mut ui).is_empty());
+    assert!(!on_event(&mut ui, 0x3a, gates(true, false)));
+    assert_eq!(take(&mut ui), [ShipCommand::Afterburner(false)]);
+}
+
+#[test]
+fn the_weapon_group_and_launcher_commands_wait_for_the_client() {
+    let (mut ui, id) = panel();
+    let gates = crate::hud::EventGates {
+        mouse_pick_blocked: false,
+        player_ship: true,
+        key_down: true,
+    };
+    let on_event = |ui: &mut Ui, msg: u32| {
+        ui.with_widget(id, false, |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<HudStatus>()
+                .is_some_and(|s| s.on_event(ui, id, msg, gates))
+        })
+    };
+    ui.widget_mut::<HudStatus>(id).unwrap().state.weapons = vec![
+        StatusWeapon {
+            sub_id: 11,
+            ..StatusWeapon::default()
+        },
+        StatusWeapon {
+            sub_id: 12,
+            ..StatusWeapon::default()
+        },
+    ];
+    assert!(on_event(&mut ui, 0x93));
+    // A row past the list is taken and does nothing.
+    assert!(on_event(&mut ui, 0x97 + 5));
+    assert!(on_event(&mut ui, 0x98));
+    let s = ui.widget_mut::<HudStatus>(id).unwrap();
+    assert_eq!(s.state.active_weapon_group, 2);
+    assert_eq!(
+        std::mem::take(&mut s.state.pending),
+        [ShipCommand::SelectGroup(2), ShipCommand::ToggleLauncher(12)]
+    );
 }

@@ -190,6 +190,86 @@ fn a_bullet_has_a_beam_arch_instance_that_follows_it() {
 }
 
 #[test]
+fn a_fighter_shatters_into_pieces_with_bodies() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let group = world.collision_group(ship);
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    println!("{} pieces", pieces.len());
+    assert!(!pieces.is_empty() && pieces.len() <= 20, "{}", pieces.len());
+    for &p in &pieces {
+        let o = world.get(p).expect("a piece");
+        let instance = o.engine.instance.expect("on its instance");
+        assert_eq!(world.object_of_instance(instance), Some(p));
+        assert!(
+            world.scene().instance_parent(Some(instance)).is_none(),
+            "detached from the ship"
+        );
+        world.build_piece_sphere(p, &group);
+    }
+    let with_body = pieces.iter().filter(|&&p| world.body(p).is_some()).count();
+    assert!(with_body > 0, "the pieces get bodies");
+    let bodied: Vec<_> = pieces
+        .iter()
+        .copied()
+        .filter(|&p| world.body(p).is_some())
+        .collect();
+    for p in bodied {
+        world.add_to_velocity(p, Vector::new(0.0, 100.0, 0.0));
+    }
+    let before: Vec<Vector> = pieces
+        .iter()
+        .map(|&p| world.get(p).unwrap().engine.position)
+        .collect();
+    for _ in 0..10 {
+        world.step(system, 1.0 / 30.0);
+    }
+    let moved = pieces
+        .iter()
+        .zip(&before)
+        .filter(|&(&p, b)| {
+            world.body(p).is_some() && world.get(p).unwrap().engine.position.y > b.y + 1.0
+        })
+        .count();
+    assert!(moved > 0, "the world steps the pieces");
+    // At most `max`: the rest is released.
+    let other = fighter(&mut world, system, Vector::new(16000.0, 3000.0, -25000.0));
+    assert_eq!(world.collect_shatter_pieces(other, 1).len(), 1);
+}
+
+#[test]
+fn a_simple_object_spawns_with_a_body() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to spawn");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let simple = create_id(b"simple_depot_debris04");
+    let at = Vector::new(100.0, 200.0, 300.0);
+    let h = world
+        .create_simple_object(system, simple, at)
+        .expect("an object");
+    let o = world.get(h).expect("the object");
+    assert_eq!(o.kind, ObjectKind::Object);
+    assert_eq!(o.engine.position, at);
+    assert!(world.body(h).is_some(), "its body");
+    assert!(world.moment_of_inertia(h).is_some());
+    world.set_collision_group(h, b"grp");
+    assert_eq!(world.collision_group(h), b"grp".to_vec());
+    assert!(
+        world
+            .create_simple_object(system, create_id(b"no_such"), at)
+            .is_err()
+    );
+}
+
+#[test]
 fn destruction_is_deferred_and_handles_expire() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
         return;
