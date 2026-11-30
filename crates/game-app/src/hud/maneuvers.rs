@@ -4,13 +4,14 @@
 //! them, the tab under the selected one and the cruise button.
 //!
 //! The port so far: the construction (`HUD_Maneuvers::HUD_Maneuvers` with
-//! its `maneuver` lines, and `Create`), and the show and hide of `Update`
-//! and `UpdateInactive`. The shown bar's layout (`UpdateButtons`,
-//! `UpdateTabAndCruise`, `SetFrameButtonCount`), the throttle ramp, the
-//! maneuver requests (`OnEvent`, `RequestManeuver`, `ActivateManeuver`,
-//! `OnResult`) and the auto-hiding `Draw` come with the HUD's update, which
-//! reads the player's ship and its behaviour manager (P5.7). Until then
-//! the services' `player_ship` answers false and the bar hides (D1131).
+//! its `maneuver` lines, and `Create`), the show and hide of `Update` and
+//! `UpdateInactive`, and the shown bar's layout (`UpdateButtons`,
+//! `UpdateTabAndCruise`, `SetFrameButtonCount`) over the player ship's
+//! behaviour manager, which the bar reads through the [`ManeuverFlight`]
+//! its owner hands it each frame ([`set_flight`], [`ManeuverFlight::read`]).
+//! The throttle ramp, the maneuver requests (`OnEvent`, `RequestManeuver`,
+//! `ActivateManeuver`, `OnResult`) and the auto-hiding `Draw` come with the
+//! HUD's input and draw (D1131).
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -18,11 +19,15 @@ use neuron_client::ui::children::{
 use neuron_client::ui::control::{WinControl, base};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::services::MontageTile;
-use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
 use super::HudItem;
+use crate::player_behavior::PlayerShip;
+use game_sim::ai::behavior::EvaluateResult;
+use neuron_client::ui::controls::button::ButtonWidget;
+use neuron_client::ui::pulse::palette;
 
 /// The factory's section.
 pub const SECTION: &[u8] = b"Maneuvers";
@@ -36,9 +41,9 @@ pub const TAB_MESH: &[u8] = b"Interface\\Baseside\\CITY_maneuvertab1.cmp";
 pub const CRUISE_MESH: &[u8] = b"interface\\HUD\\hud_mnvrwarp.3db";
 
 /// `kGameOptInterfaceGroup`.
-const OPT_INTERFACE_GROUP: u32 = 0x06;
+pub const OPT_INTERFACE_GROUP: u32 = 0x06;
 /// `kGameOptHud`.
-const OPT_HUD: u32 = 0x0a;
+pub const OPT_HUD: u32 = 0x0a;
 
 /// `kManeuverCommands`: the behaviour name -> button command table.
 const COMMANDS: [(&[u8], i32); 4] = [
@@ -55,6 +60,98 @@ const BUTTON_HOME_OFFSETS: [[f32; 3]; 4] = [
     [-0.07, 0.231, 0.015],
     [-0.03, 0.231, 0.015],
 ];
+
+/// `kFrameMeshes`: the frame's mesh by the count of buttons it holds.
+pub const FRAME_MESHES: [Option<&[u8]>; 10] = [
+    None,
+    Some(b"Interface\\HUD\\HUD_maneuverbox2.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox3.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox4.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox5.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox6.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox7.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox8.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox9.cmp"),
+    Some(b"Interface\\HUD\\HUD_maneuverbox9.cmp"),
+];
+
+/// The behaviour ids `UpdateButtons` and `UpdateTabAndCruise` test.
+const BEHAVIOR_GOTO: i32 = 2;
+const BEHAVIOR_DOCK: i32 = 7;
+const BEHAVIOR_FREE_FLIGHT: i32 = 0x13;
+
+/// What the bar reads of the player's ship (`GetPlayerObjRW`, its
+/// behaviour manager and engine), which its owner hands it each frame
+/// ([`set_flight`]) before the interface's update.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManeuverFlight {
+    /// `CurrentBehaviorIndex`.
+    pub behavior: i32,
+    /// The behaviour ids for which `external_player_evaluate` answers
+    /// `EvalSkip`, of the ids the `maneuver` lines name.
+    pub skipped: Vec<i32>,
+    /// `GetPlayerEngineCruiseActive`.
+    pub cruise_active: bool,
+    /// `IsTargetTradeLaneDisrupted`: false until the HUD reads the
+    /// player's target (D2000).
+    pub target_lane_disrupted: bool,
+    /// `HudIsMousePickBlocked`.
+    pub mouse_pick_blocked: bool,
+}
+
+impl ManeuverFlight {
+    /// The ship's state the bar reads, asking its behaviour manager
+    /// (`external_player_evaluate`) for each id in `ids` (the
+    /// `maneuver` lines' behaviour ids, [`maneuver_ids`]). `None`
+    /// without a ship. The owner reads it only when the bar's `Update`
+    /// will lay the bar out, so that the manager is asked on the frames
+    /// the reference asks it.
+    #[must_use]
+    pub fn read(ship: &mut PlayerShip<'_>, ids: &[i32], mouse_pick_blocked: bool) -> Option<Self> {
+        let h = ship.ship?;
+        let world = &mut *ship.world;
+        if !world.ensure_behavior_manager(h) {
+            return None;
+        }
+        let behavior = world.behavior_manager(h)?.state.behavior;
+        let mut skipped = Vec::new();
+        for &id in ids {
+            // `UpdateButtons` asks only for the ids it does not refuse
+            // first (-1 and 0x12 away from the current behaviour).
+            if (id == -1 || id == 0x12) && behavior != id {
+                continue;
+            }
+            let answer =
+                world.with_behavior_manager(h, |m, w| m.external_player_evaluate(w, h, id));
+            if answer == Some(EvaluateResult::Skip) && !skipped.contains(&id) {
+                skipped.push(id);
+            }
+        }
+        Some(Self {
+            behavior,
+            skipped,
+            cruise_active: ship.engine_cruise_active(),
+            target_lane_disrupted: false,
+            mouse_pick_blocked,
+        })
+    }
+}
+
+/// The behaviour ids of the bar's `maneuver` lines, in order.
+#[must_use]
+pub fn maneuver_ids(ui: &Ui, window: NodeId) -> Vec<i32> {
+    ui.widget::<HudManeuvers>(window)
+        .map(|m| m.maneuvers.iter().map(|m| m.behavior_id).collect())
+        .unwrap_or_default()
+}
+
+/// Hands the bar the player ship's state for the next update (`None`:
+/// no ship).
+pub fn set_flight(ui: &mut Ui, window: NodeId, flight: Option<ManeuverFlight>) {
+    if let Some(m) = ui.widget_mut::<HudManeuvers>(window) {
+        m.flight = flight;
+    }
+}
 
 /// The key commands `Create` registers, in its order.
 pub const EVENTS: [u32; 0x18] = [
@@ -173,6 +270,8 @@ pub struct HudManeuvers {
     pub tab_half_extents: Vector,
     /// +0x3e8: the throttle ramp of the commands 0x43 and 0x44.
     pub throttle_rate: f32,
+    /// The player ship's state its owner handed it ([`set_flight`]).
+    pub flight: Option<ManeuverFlight>,
 }
 
 /// The children `Create` makes, in its order.
@@ -304,6 +403,169 @@ impl Children {
 }
 
 impl HudManeuvers {
+    /// `UpdateButtons`: each of the four buttons (in the order 0, 2, 1,
+    /// 3) shown, available or gray, the frame sized to the count, the
+    /// shown buttons laid out from the left, then the tab and the cruise
+    /// button under the current behaviour.
+    fn update_buttons(&mut self, ui: &mut Ui) {
+        let Some(flight) = self.flight.clone() else {
+            return;
+        };
+        let current = flight.behavior;
+        let grey = palette::GREY.to_le_bytes();
+        let mut last_shown = None;
+        let mut shown = 0;
+        for index in [0usize, 2, 1, 3] {
+            // The reference reads the four elements whatever the vector
+            // holds (D1130); a missing one is an empty maneuver here.
+            let Some(maneuver) = self.maneuvers.get_mut(index) else {
+                continue;
+            };
+            let id = maneuver.behavior_id;
+            maneuver.selected = false;
+            let available = if (id == -1 || id == 0x12) && current != id {
+                false
+            } else if flight.skipped.contains(&id) {
+                (id == BEHAVIOR_DOCK && flight.target_lane_disrupted) || current == id
+            } else {
+                true
+            };
+            let (mesh, tile, gray_mesh, gray_tile) = (
+                maneuver.mesh.clone(),
+                maneuver.montage_tile,
+                maneuver.gray_mesh.clone(),
+                maneuver.gray_montage_tile,
+            );
+            let Some(button) = self.buttons[index] else {
+                continue;
+            };
+            shown += 1;
+            ui.property(button, Property::Hidden(false));
+            if available {
+                last_shown = Some(index);
+                ui.property(button, Property::Colour(grey, false));
+                let is_current = id == current;
+                ui.property(button, Property::Other(0x0c, usize::from(is_current), 0));
+                let mut gray = is_current;
+                if !gray && !flight.mouse_pick_blocked {
+                    let ray = ui.mouse_ray();
+                    gray = ui.with_widget(button, false, |w, ui| w.hit_test(ui, button, ray));
+                }
+                let (mesh, tile) = if gray && !gray_mesh.is_empty() {
+                    (gray_mesh, gray_tile)
+                } else {
+                    (mesh, tile)
+                };
+                ui.property(button, Property::Mesh(&mesh, b""));
+                if let Some(b) = ui.widget_mut::<ButtonWidget>(button) {
+                    b.button.montage_tile = tile;
+                }
+            } else {
+                ui.property(button, Property::Mesh(&gray_mesh, b""));
+                if let Some(b) = ui.widget_mut::<ButtonWidget>(button) {
+                    b.button.montage_tile = gray_tile;
+                }
+                ui.property(button, Property::Colour(grey, true));
+            }
+        }
+        if let Some(index) = last_shown {
+            self.maneuvers[index].selected = true;
+        }
+        self.set_frame_button_count(ui, shown);
+        // The visible buttons left to right, 0.04 apart, centred (an even
+        // count starts half a step to the right).
+        let start: f32 = if shown & 1 != 0 { 0.0 } else { 0.02 };
+        let step = 0.04_f32;
+        let mut x = (f64::from(start) - f64::from(shown / 2) * f64::from(step)) as f32;
+        // The reference walks `Buttons[]` as far as the vector's size.
+        for &button in self.buttons.iter().take(self.maneuvers.len()) {
+            let Some(button) = button else {
+                continue;
+            };
+            if !ui.node(button).is_some_and(|n| n.is(VISIBLE)) {
+                continue;
+            }
+            ui.property(button, Property::Offset(Vector::new(x, 0.1777, 0.5)));
+            x = (f64::from(x) + f64::from(step)) as f32;
+        }
+        self.update_tab_and_cruise(ui, current, flight.cruise_active);
+    }
+
+    /// `UpdateTabAndCruise`: the tab and the cruise button hidden away
+    /// from FreeFlight, Goto, Dock and the behaviours 3 and 5; else the
+    /// tab under the button of the behaviour (Goto: 1, Dock: 2, else 0)
+    /// and the cruise button beside it, lit while the engine cruises.
+    fn update_tab_and_cruise(&mut self, ui: &mut Ui, behavior: i32, cruise_active: bool) {
+        let (Some(tab), Some(cruise)) = (self.tab, self.cruise_button) else {
+            return;
+        };
+        if ![BEHAVIOR_FREE_FLIGHT, BEHAVIOR_GOTO, 3, 5, BEHAVIOR_DOCK].contains(&behavior) {
+            ui.property(tab, Property::Hidden(true));
+            ui.property(cruise, Property::Hidden(true));
+            return;
+        }
+        ui.property(tab, Property::Hidden(false));
+        let anchor = match behavior {
+            BEHAVIOR_GOTO => self.buttons[1],
+            BEHAVIOR_DOCK => self.buttons[2],
+            _ => self.buttons[0],
+        };
+        let mut offset = Vector::ZERO;
+        if let Some(anchor) = anchor {
+            ui.property(anchor, Property::GetOffset(&mut offset));
+        }
+        if self.tab_mesh_reset != 1 {
+            self.tab_mesh_reset = 1;
+            ui.property(tab, Property::Mesh(TAB_MESH, b""));
+            if let Some(half) = half_extents_from_mesh(ui, Some(tab)) {
+                self.tab_half_extents = half;
+            }
+        }
+        offset.x = (f64::from(offset.x) + f64::from(offset.x)) as f32;
+        offset.y = 0.294;
+        offset.z = -1.0;
+        ui.property(tab, Property::Offset(offset));
+        ui.property(cruise, Property::Hidden(false));
+        if behavior != BEHAVIOR_GOTO
+            && behavior != BEHAVIOR_FREE_FLIGHT
+            && behavior != BEHAVIOR_DOCK
+        {
+            offset.x = (f64::from(offset.x) - f64::from(0.032_f32)) as f32;
+        }
+        offset.y = 0.297;
+        offset.z = 0.0;
+        ui.property(cruise, Property::Offset(offset));
+        ui.property(cruise, Property::Other(0x0c, usize::from(cruise_active), 0));
+    }
+
+    /// `SetFrameButtonCount(count)` for a count `UpdateButtons` gives:
+    /// on a change the frame's mesh for the count (at most 9) and its
+    /// half extents grown (x 1.1, y 2.5), and this window's fixed box and
+    /// hit offset. (The reference's -1, which counts the maneuvers the
+    /// manager does not refuse, has no caller here.)
+    fn set_frame_button_count(&mut self, ui: &mut Ui, count: i32) {
+        if self.frame_button_count == count {
+            return;
+        }
+        self.frame_button_count = count.min(9);
+        let mesh = usize::try_from(self.frame_button_count)
+            .ok()
+            .and_then(|i| FRAME_MESHES.get(i).copied().flatten());
+        if let Some(frame) = self.frame {
+            // A null path: the reference's `SetProperty(4, nullptr)`
+            // clears the mesh as an empty path does.
+            ui.property(frame, Property::Mesh(mesh.unwrap_or(b""), b""));
+        }
+        if let Some(half) = half_extents_from_mesh(ui, self.frame) {
+            self.frame_half_extents = half;
+        }
+        self.frame_half_extents.y = (f64::from(self.frame_half_extents.y) * 2.5) as f32;
+        self.control.half_extents = Vector::new(0.174, 0.036, 0.0);
+        self.frame_half_extents.x =
+            (f64::from(self.frame_half_extents.x) * f64::from(1.1_f32)) as f32;
+        self.control.hit_offset = Vector::new(0.002, 0.351, 0.0);
+    }
+
     /// `Update`'s and `UpdateInactive`'s test: the cursor drawn and the
     /// player there without the letterbox (`Update` also asks for the
     /// interface and HUD options).
@@ -377,16 +639,18 @@ impl Widget for HudManeuvers {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `HUD_Maneuvers::Update`: shown with the cursor, the interface and
-    /// HUD options and the player and without the letterbox, else hidden
-    /// with its children; then `Win3D::Update`. The throttle ramp and the
-    /// shown bar's layout (`UpdateButtons`) wait for the player's ship;
-    /// the options come from the services (D1116, D1131).
+    /// `HUD_Maneuvers::Update`: with the cursor, the interface and HUD
+    /// options and the player and without the letterbox, the bar laid out
+    /// (`UpdateButtons`), else hidden with its children; then
+    /// `Win3D::Update`. The throttle ramp waits for the commands that set
+    /// its rate (D1131).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         let shown = ui.services.game_option(OPT_INTERFACE_GROUP) != 0
             && ui.services.game_option(OPT_HUD) != 0
             && Self::shown(ui);
-        if !shown {
+        if shown {
+            self.update_buttons(ui);
+        } else {
             base::set_hidden_with_children(ui, id, true);
         }
         ui.base_update(id);
@@ -582,5 +846,99 @@ mod tests {
         ui.update_node(id);
         assert!(ui.node(id).unwrap().is(VISIBLE));
         assert!(ui.node(frame).unwrap().is(VISIBLE));
+    }
+
+    /// FreeFlight current, Goto available, Dock and Formation refused.
+    fn free_flight() -> ManeuverFlight {
+        ManeuverFlight {
+            behavior: 0x13,
+            skipped: vec![7, 10],
+            ..ManeuverFlight::default()
+        }
+    }
+
+    #[test]
+    fn update_lays_the_bar_out_over_the_flight() {
+        let (mut ui, id) = load();
+        ui.services = Box::new(Player);
+        ui.cursor_drawn = true;
+        // Hidden by the first update without a ship's state, shown by the
+        // inactive one; then laid out.
+        ui.update_node(id);
+        ui.update_node(id);
+        set_flight(&mut ui, id, Some(free_flight()));
+        ui.update_node(id);
+        let m = ui.widget::<HudManeuvers>(id).unwrap();
+        let (buttons, frame, tab, cruise) = (m.buttons, m.frame, m.tab, m.cruise_button);
+        assert_eq!(m.frame_button_count, 4);
+        assert_eq!(m.control.half_extents, Vector::new(0.174, 0.036, 0.0));
+        assert_eq!(m.control.hit_offset, Vector::new(0.002, 0.351, 0.0));
+        // The last available button in the order 0, 2, 1, 3 is Goto.
+        let selected: Vec<bool> = m.maneuvers.iter().map(|m| m.selected).collect();
+        assert_eq!(selected, [false, true, false, false]);
+        let frame = ui.win_control(frame.unwrap()).unwrap();
+        assert_eq!(frame.mesh_path, b"Interface\\HUD\\HUD_maneuverbox5.cmp");
+        // Four buttons from -0.06, 0.04 apart; the current (FreeFlight)
+        // and the refused ones gray.
+        let rows: Vec<_> = buttons
+            .iter()
+            .map(|b| {
+                let c = ui.win_control(b.unwrap()).unwrap();
+                (c.offset, c.mesh_path.clone())
+            })
+            .collect();
+        let x = |v: f64| v as f32;
+        assert_eq!(rows[0].0, Vector::new(-0.06, 0.1777, 0.5));
+        assert_eq!(rows[1].0.x, x(f64::from(-0.06_f32) + f64::from(0.04_f32)));
+        assert_eq!(rows[0].1, b"interface\\HUD\\MNVR_freeflight_gray.3db");
+        assert_eq!(rows[1].1, b"a.3db");
+        assert_eq!(rows[2].1, b"d.3db");
+        assert_eq!(rows[3].1, b"f.3db");
+        for b in buttons {
+            assert!(ui.node(b.unwrap()).unwrap().is(VISIBLE));
+        }
+        // The tab and the cruise button under FreeFlight's button.
+        let tab = ui.win_control(tab.unwrap()).unwrap();
+        assert_eq!(tab.offset, Vector::new(-0.12, 0.294, -1.0));
+        let cruise = ui.win_control(cruise.unwrap()).unwrap();
+        assert_eq!(cruise.offset, Vector::new(-0.12, 0.297, 0.0));
+    }
+
+    #[test]
+    fn the_tab_hides_away_from_the_tabbed_behaviours_and_moves_with_goto() {
+        let (mut ui, id) = load();
+        ui.services = Box::new(Player);
+        ui.cursor_drawn = true;
+        ui.update_node(id);
+        ui.update_node(id);
+        set_flight(
+            &mut ui,
+            id,
+            Some(ManeuverFlight {
+                behavior: 1,
+                ..free_flight()
+            }),
+        );
+        ui.update_node(id);
+        let m = ui.widget::<HudManeuvers>(id).unwrap();
+        let (tab, cruise, buttons) = (m.tab.unwrap(), m.cruise_button.unwrap(), m.buttons);
+        assert!(!ui.node(tab).unwrap().is(VISIBLE));
+        assert!(!ui.node(cruise).unwrap().is(VISIBLE));
+        set_flight(
+            &mut ui,
+            id,
+            Some(ManeuverFlight {
+                behavior: 2,
+                skipped: vec![],
+                ..free_flight()
+            }),
+        );
+        ui.update_node(id);
+        let goto = ui.win_control(buttons[1].unwrap()).unwrap().offset.x;
+        let tab = ui.win_control(tab).unwrap().offset;
+        assert_eq!(tab.x, (f64::from(goto) + f64::from(goto)) as f32);
+        // Goto is current, so its button is gray.
+        let goto_mesh = &ui.win_control(buttons[1].unwrap()).unwrap().mesh_path;
+        assert_eq!(goto_mesh, b"b.3db");
     }
 }

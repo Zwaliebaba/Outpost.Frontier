@@ -10,7 +10,8 @@
 //! weapon rows, the counts, the captions) and the clicks that only open or
 //! close the panel or scroll the list. What the element reads of the
 //! player and of the client is a [`StatusInput`] its owner sets
-//! ([`set_input`]). Left for the HUD's input and draw: the sub-target
+//! ([`set_input`]; the running client each frame through
+//! [`update_input`], from the player ship in the world, [`live`]). Left for the HUD's input and draw: the sub-target
 //! tool tip, the launcher toggling (`ToggleLauncher`), the command switch
 //! (`OnEvent`), the weapon groups' first selection and `Draw` with
 //! `RefreshWeaponRows`' colours (divergence D1121).
@@ -21,6 +22,7 @@
 //! 1310 is a comm line. The update replaces the text of the rows it shows
 //! (`SetNumberText`), so the line is only seen in a hidden row.
 
+pub mod live;
 pub mod update;
 
 use neuron_client::ui::children::{
@@ -843,6 +845,15 @@ impl HudItem for HudStatusItem {
 pub fn set_input(ui: &mut Ui, window: NodeId, input: StatusInput) {
     if let Some(w) = ui.widget_mut::<HudStatus>(window) {
         w.input = input;
+    }
+}
+
+/// The same each frame from the running client, the panel's latches kept
+/// (the reference's process statics, which `Update` writes).
+pub fn update_input(ui: &mut Ui, window: NodeId, input: StatusInput) {
+    if let Some(w) = ui.widget_mut::<HudStatus>(window) {
+        let latches = w.input.latches;
+        w.input = StatusInput { latches, ..input };
     }
 }
 
