@@ -754,7 +754,7 @@ fn the_panels_follow_their_commands_in_flight() {
     assert!(compared > 0, "nothing was compared");
 }
 
-/// The script lines `click <name>` and `command <nickname>` of a run:
+/// The script lines `clickat <name>` and `command <nickname>` of a run:
 /// `(frame, line)`.
 fn script_actions(dir: &Path) -> Vec<(u32, String)> {
     let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
@@ -762,7 +762,7 @@ fn script_actions(dir: &Path) -> Vec<(u32, String)> {
         .lines()
         .filter(|l| {
             l.contains("\"rec\":\"script\"")
-                && (l.contains("\"text\":\"command ") || l.contains("\"text\":\"click "))
+                && (l.contains("\"text\":\"command ") || l.contains("\"text\":\"clickat "))
         })
         .map(|l| {
             let text = quoted(l, "\"rec\":\"script\"", "text");
@@ -835,8 +835,9 @@ fn the_contact_list_and_the_target_in_flight() {
     for (dump, dump_frame) in dumps {
         while frame < dump_frame {
             for (_, line) in actions.iter().filter(|(f, _)| *f == frame) {
-                if let Some(name) = line.strip_prefix("click ") {
-                    // The button's activation reaches its parent at once.
+                if let Some(name) = line.strip_prefix("clickat ") {
+                    // The cursor over the button, its press and release: the
+                    // button's activation reaches its parent at once.
                     let button = ui.find_by_name(name.as_bytes()).expect(name);
                     let parent = ui.parent(button).unwrap_or(list);
                     ui.property(

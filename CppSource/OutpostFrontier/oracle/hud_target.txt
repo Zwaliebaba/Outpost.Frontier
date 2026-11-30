@@ -20,7 +20,8 @@ wait 300
 dump space
 
 # The contact list's "all" filter (HUD_ContactList::SetProperty): every contact in its rows.
-click AllFilterButton
+# clickat, not click: the HUD's buttons hit-test the cursor's ray on release.
+clickat AllFilterButton
 wait 40
 dump all-contacts
 
