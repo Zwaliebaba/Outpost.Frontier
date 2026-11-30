@@ -173,6 +173,9 @@ pub struct RoomRuntime {
     /// `+0x64`: each room animation's playback, -1 (`None`) for one not
     /// started.
     pub animations: Vec<Option<u32>>,
+    /// `+0x514`..`+0x517`: the scenes played, a landing or start script
+    /// played, a character start script restarted, the start script run.
+    pub scene_flags: [bool; 4],
 }
 
 /// The room's character slots (`+0x518`).
@@ -190,6 +193,8 @@ pub struct RoomPlacement {
     pub posture: i32,
     /// The key of the character on it (`+0x04`), if any.
     pub character: Option<u32>,
+    /// The `CharPlaceInfo`'s start script (`+0x40`).
+    pub start_script: Option<Vec<u8>>,
 }
 
 /// A room character (`FCharacterObject`'s record key and placement).
@@ -698,6 +703,7 @@ pub fn create(
             char_type: c.char_type,
             posture: c.posture,
             character: None,
+            start_script: c.start_script.clone(),
         })
         .collect();
     let pads = ship_pads(room, inputs, reports);
@@ -716,6 +722,7 @@ pub fn create(
         flashlights,
         scripts,
         animations,
+        scene_flags: [false; 4],
     }
 }
 
@@ -1042,6 +1049,7 @@ mod tests {
             char_type,
             posture,
             character: None,
+            start_script: None,
         };
         r.placements = vec![
             place("Bar/Stand", 0, 3),
