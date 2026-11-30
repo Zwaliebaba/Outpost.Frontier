@@ -388,6 +388,10 @@ jobs:
           # r1's user folder for the saves).
           cargo test --locked -p game-app --test nn_panels_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The bar's vendors (P5.10): the news vendor and the mission vendor against run v1's
+          # tree dumps labelled bar-news, bar-missions and their closes.
+          cargo test --locked -p game-app --test bar_vendors_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
           # the first tree dump.
           cargo test --locked -p game-app --test boot_interface_data --test loading_screen_data --test intro_menu_data --test char_select_single_data --test options_data -- --nocapture
