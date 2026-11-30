@@ -177,6 +177,12 @@ pub trait ObjectView {
     fn instance_object_velocity(&self, _instance: InstanceId) -> Option<Vector> {
         None
     }
+
+    /// `CEqObj` +0x140, the cloak percentage; `None` for an object that is
+    /// no `CEqObj` (class `& 0x103` is not 0x103).
+    fn cloak_percent(&self, _object: &ClientObject) -> Option<f32> {
+        None
+    }
 }
 
 impl ObjectView for World {
@@ -207,6 +213,13 @@ impl ObjectView for World {
 
     fn instance_object_velocity(&self, instance: InstanceId) -> Option<Vector> {
         self.object_of_instance(instance).map(|h| self.velocity(h))
+    }
+
+    fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {
+        self.get(object.handle?)?
+            .equipped
+            .as_ref()
+            .map(|e| e.cloak_percent)
     }
 }
 

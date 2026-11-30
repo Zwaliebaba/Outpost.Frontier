@@ -220,6 +220,19 @@ impl EffectHost for ObjectEffects<'_> {
             .iter()
             .any(|(_, o)| o.id == watch && self.view.pose(o).is_some())
     }
+    /// `FParticleEffect::UpdateVisibility`'s first part: a watched ship or
+    /// solar (bucket 1 or 2) that is an equipped object fully cloaked
+    /// (+0x140 at least 1.0; a NaN does not hide) hides the effect. The
+    /// field rules (outside every field while the camera is inside one,
+    /// another field, beyond the field's radius) need the field controller,
+    /// P5.8's (D1405).
+    fn hides_particles(&self, watch: u32, _world: Vector) -> bool {
+        self.objects.iter().any(|(_, o)| {
+            o.id == watch
+                && matches!(o.kind.bucket(), 1 | 2)
+                && self.view.cloak_percent(o).is_some_and(|c| c >= 1.0)
+        })
+    }
     /// `EffectTypeLodBlend(type, camera, distance)`; the walk asks only
     /// with the `PARTICLEFX_LOD` option on.
     fn lod_blend(&self, type_id: usize, distance: f32) -> Option<f32> {
@@ -390,5 +403,52 @@ mod tests {
         let effects = SpaceEffects::default();
         assert_eq!(effects.live(), 0);
         assert!(effects.camera.is_none());
+    }
+
+    #[test]
+    fn a_fully_cloaked_ship_hides_its_particles() {
+        use crate::objects::{ClientObject, ClientObjectKind, ObjectPose};
+        struct Cloaked(f32);
+        impl ObjectView for Cloaked {
+            fn pose(&self, _: &ClientObject) -> Option<ObjectPose> {
+                Some(ObjectPose {
+                    position: Vector::ZERO,
+                    orientation: neuron_core::math::Matrix::IDENTITY,
+                    radius: 1.0,
+                    type_bits: None,
+                    vibe: None,
+                })
+            }
+            fn cloak_percent(&self, _: &ClientObject) -> Option<f32> {
+                Some(self.0)
+            }
+        }
+        let object = |id, kind| ClientObject {
+            id,
+            kind,
+            archetype: 0,
+            handle: None,
+            remote_physics: false,
+        };
+        for (cloak, hidden) in [(1.0, true), (0.99, false), (f32::NAN, false)] {
+            let view = Cloaked(cloak);
+            let mut objects = ClientObjects::default();
+            objects.register(object(5, ClientObjectKind::Ship), &view);
+            objects.register(object(6, ClientObjectKind::Loot), &view);
+            let host = ObjectEffects {
+                objects: &objects,
+                view: &view,
+                lod: None,
+            };
+            assert_eq!(
+                host.hides_particles(5, Vector::ZERO),
+                hidden,
+                "cloak {cloak}"
+            );
+            assert!(
+                !host.hides_particles(6, Vector::ZERO),
+                "only ships and solars"
+            );
+        }
     }
 }
