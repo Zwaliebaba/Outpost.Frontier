@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 use neuron_core::math::{Transform, Vector, mul_transform};
 
 use super::batch::EffectVertexBatch;
+use super::host::ParticleHost;
 
 /// `kEffectTypeBucketCount`: one bucket per effect type.
 pub const EFFECT_TYPE_BUCKETS: usize = 0x2f;
@@ -34,6 +35,21 @@ pub trait EffectHost {
     fn instance_velocity(&self, instance: i32) -> Option<Vector>;
     /// `EffectWatchedObject`: whether the watched object still lives.
     fn watched(&self, watch: u32) -> bool;
+    /// The game's reasons a particle effect on a live watched object is
+    /// not drawn (`FParticleEffect::UpdateVisibility`'s first part): a
+    /// cloaked equipped object, or a field the object and the camera do
+    /// not share (outside every field while the camera is inside one,
+    /// inside another field, or beyond the field's radius from the camera,
+    /// with `world` the effect's position). None by default.
+    fn hides_particles(&self, _watch: u32, _world: Vector) -> bool {
+        false
+    }
+    /// `EffectTypeLodBlend(type, camera, distance, &blend)` with the
+    /// `PARTICLEFX_LOD` option on: the blend, or `None` when the effect is
+    /// out of its LOD range. The full effect by default.
+    fn lod_blend(&self, _type_id: usize, _distance: f32) -> Option<f32> {
+        Some(1.0)
+    }
 }
 
 /// The camera as the effects read it (`FSpaceCamera`).
@@ -53,10 +69,19 @@ pub struct EffectCamera {
 /// (`FEffectTypeInfo`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EffectTypeParams {
-    /// +0x00.
+    /// +0x04.
     pub priority: f32,
+    /// +0x08, the generic visual effect's priority.
+    pub generic_priority: f32,
+    /// +0x10, a particle effect's culling radius.
+    pub radius: f32,
     /// +0x14 `EXIST_OFFSCREEN`: an effect off screen keeps running.
     pub visibility_offscreen: bool,
+    /// +0x15 `UPDATE_OFFSCREEN`: a particle effect off screen keeps
+    /// updating.
+    pub update_offscreen: bool,
+    /// +0x18, a particle effect's run time (negative: until it finishes).
+    pub run_time: f32,
     /// `pbubble`'s near distance.
     pub pbubble_near: f32,
     /// `pbubble`'s far distance.
@@ -79,6 +104,8 @@ pub struct WalkFrame<'a> {
     pub server_paused: bool,
     /// Whether `G_BeamEffectTexture` (`code_beam`) was found.
     pub beam_texture: bool,
+    /// `GetGameOption(0x40)`, `PARTICLEFX_LOD`.
+    pub particle_lod: bool,
 }
 
 /// `FEffectBase` (+0x04..+0x6b), the head every kind shares.
@@ -203,20 +230,31 @@ pub trait SpaceEffect {
     /// The shared head.
     fn base_mut(&mut self) -> &mut EffectBase;
     /// Slot +0x04, after the set has linked the effect.
-    fn kill(&mut self, frame: &WalkFrame<'_>);
+    fn kill(&mut self, frame: &WalkFrame<'_>, fx: &mut dyn ParticleHost);
     /// Slot +0x10.
     fn is_alive(&self) -> bool;
     /// Slot +0x14: whether the effect is visible this frame.
     fn update_visibility(&mut self, dt: f32, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool;
     /// Slot +0x18: false when the effect has finished.
-    fn tick_draw(&mut self, dt: f32, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool;
+    fn tick_draw(
+        &mut self,
+        dt: f32,
+        cam: &EffectCamera,
+        frame: &WalkFrame<'_>,
+        fx: &mut dyn ParticleHost,
+    ) -> bool;
     /// Slot +0x1c.
     fn build_geometry(
         &mut self,
         cam: &EffectCamera,
         frame: &WalkFrame<'_>,
         batch: &mut EffectVertexBatch,
+        fx: &mut dyn ParticleHost,
     );
+    /// Slot +0x0c, `SetIntensity`; nothing in the base.
+    fn set_intensity(&mut self, _intensity: f32, _fx: &mut dyn ParticleHost) {}
+    /// The destructor's calls, before the effect is dropped.
+    fn destroy(&mut self, _fx: &mut dyn ParticleHost) {}
 }
 
 /// The live effects and `G_EffectTypeBuckets`.
@@ -285,11 +323,12 @@ impl<K: SpaceEffect> EffectSet<K> {
 
     /// `FEffectBase::Release`: the effect is deleted when no reference is
     /// left; the answer is the count after.
-    pub fn release(&mut self, id: EffectId) -> i32 {
+    pub fn release(&mut self, id: EffectId, fx: &mut dyn ParticleHost) -> i32 {
         let base = self.live(id).base_mut();
         base.ref_count -= 1;
         let left = base.ref_count;
         if left < 1 {
+            self.live(id).destroy(fx);
             self.effects[id.0] = None;
             self.free.push(id.0);
         }
@@ -315,7 +354,7 @@ impl<K: SpaceEffect> EffectSet<K> {
 
     /// `EffectTypeListUnlinkAndRelease`: a linked effect leaves its bucket
     /// and the link's reference is dropped.
-    pub fn unlink_and_release(&mut self, id: EffectId) {
+    pub fn unlink_and_release(&mut self, id: EffectId, fx: &mut dyn ParticleHost) {
         let base = self.live(id).base_mut();
         if !base.linked {
             return;
@@ -326,23 +365,23 @@ impl<K: SpaceEffect> EffectSet<K> {
         if let Some(at) = bucket.iter().position(|&e| e == id) {
             bucket.remove(at);
         }
-        self.release(id);
+        self.release(id, fx);
     }
 
     /// Slot +0x04 from outside a walk: the effect is linked first, as each
     /// kind's kill does.
-    pub fn kill(&mut self, id: EffectId, frame: &WalkFrame<'_>) {
+    pub fn kill(&mut self, id: EffectId, frame: &WalkFrame<'_>, fx: &mut dyn ParticleHost) {
         self.link(id);
-        self.live(id).kill(frame);
+        self.live(id).kill(frame, fx);
     }
 
     /// `EffectTypeListKillAll`: every bucket emptied, each head killed then
     /// unlinked.
-    pub fn kill_all(&mut self, frame: &WalkFrame<'_>) {
+    pub fn kill_all(&mut self, frame: &WalkFrame<'_>, fx: &mut dyn ParticleHost) {
         for type_id in 0..EFFECT_TYPE_BUCKETS {
             while let Some(&id) = self.buckets[type_id].front() {
-                self.live(id).kill(frame);
-                self.unlink_and_release(id);
+                self.live(id).kill(frame, fx);
+                self.unlink_and_release(id, fx);
             }
         }
     }
@@ -364,12 +403,13 @@ impl<K: SpaceEffect> EffectSet<K> {
         cam: &EffectCamera,
         frame: &WalkFrame<'_>,
         batch: &mut EffectVertexBatch,
+        fx: &mut dyn ParticleHost,
     ) {
         let order: Vec<EffectId> = self.buckets[type_id].iter().copied().collect();
         for id in order {
             let effect = self.live(id);
             if effect.base().dead() {
-                self.unlink_and_release(id);
+                self.unlink_and_release(id, fx);
                 continue;
             }
             let base = effect.base_mut();
@@ -388,13 +428,13 @@ impl<K: SpaceEffect> EffectSet<K> {
                 let base = effect.base_mut();
                 base.freeze_to_world(frame.host);
                 base.flags |= 2;
-            } else if effect.tick_draw(dt, cam, frame) && visible {
-                effect.build_geometry(cam, frame, batch);
+            } else if effect.tick_draw(dt, cam, frame, fx) && visible {
+                effect.build_geometry(cam, frame, batch, fx);
             }
             if !effect.base().dead() && effect.is_alive() {
                 continue;
             }
-            self.unlink_and_release(id);
+            self.unlink_and_release(id, fx);
         }
     }
 }
@@ -403,6 +443,7 @@ impl<K: SpaceEffect> EffectSet<K> {
 mod tests {
     use super::*;
     use crate::render::effects::beam::{BEAM_EFFECT_TYPE, BeamEffect, BeamShape};
+    use crate::render::effects::host::NoParticles;
     use neuron_core::math::Matrix;
 
     struct Host {
@@ -423,7 +464,11 @@ mod tests {
 
     const TYPES: [EffectTypeParams; EFFECT_TYPE_BUCKETS] = [EffectTypeParams {
         priority: 1.0,
+        generic_priority: 0.0,
+        radius: 50.0,
         visibility_offscreen: false,
+        update_offscreen: false,
+        run_time: -1.0,
         pbubble_near: 1000.0,
         pbubble_far: 2000.0,
     }; EFFECT_TYPE_BUCKETS];
@@ -437,6 +482,7 @@ mod tests {
             first_person: false,
             server_paused: false,
             beam_texture: true,
+            particle_lod: false,
         }
     }
 
@@ -490,8 +536,8 @@ mod tests {
         );
         assert_eq!(set.get(a).map(|e| e.base.ref_count), Some(2));
         // The caller lets go; the link keeps the effect until it is unlinked.
-        assert_eq!(set.release(a), 1);
-        set.unlink_and_release(a);
+        assert_eq!(set.release(a, &mut NoParticles), 1);
+        set.unlink_and_release(a, &mut NoParticles);
         assert!(set.get(a).is_none());
         assert_eq!(set.bucket(BEAM_EFFECT_TYPE).len(), 1);
     }
@@ -506,10 +552,17 @@ mod tests {
         let behind = set.insert(beam_at(100.0));
         for id in [near, behind] {
             set.link(id);
-            set.release(id);
+            set.release(id, &mut NoParticles);
         }
         let mut batch = EffectVertexBatch::default();
-        set.walk(BEAM_EFFECT_TYPE, 0.05, &CAM, &frame(&host), &mut batch);
+        set.walk(
+            BEAM_EFFECT_TYPE,
+            0.05,
+            &CAM,
+            &frame(&host),
+            &mut batch,
+            &mut NoParticles,
+        );
         assert!(set.get(behind).is_none());
         // Visible, so drawn; BuildGeometry clears the bit it was given.
         let beam = set.get(near).expect("the visible beam");
@@ -517,7 +570,14 @@ mod tests {
         assert_eq!(batch.vertices.len(), 12);
         // The second frame grows it.
         batch.reset();
-        set.walk(BEAM_EFFECT_TYPE, 0.05, &CAM, &frame(&host), &mut batch);
+        set.walk(
+            BEAM_EFFECT_TYPE,
+            0.05,
+            &CAM,
+            &frame(&host),
+            &mut batch,
+            &mut NoParticles,
+        );
         assert_eq!(set.get(near).map(|b| b.state.progress), Some(0.05));
     }
 
@@ -528,7 +588,7 @@ mod tests {
         let mut beam = beam_at(-10.0);
         beam.base.attach(Some(7), 3, beam.base.local);
         let id = set.insert(beam);
-        set.kill(id, &frame(&host));
+        set.kill(id, &frame(&host), &mut NoParticles);
         // Linked by the kill, frozen at the instance's pose with its
         // object's velocity, and fading.
         let beam = set.get(id).expect("the beam");
@@ -536,11 +596,18 @@ mod tests {
         assert_eq!(beam.base.instance, -1);
         assert_eq!(beam.base.local.translation, Vector::new(10.0, 0.0, -10.0));
         assert_eq!(beam.state.lifetime, 0.3);
-        set.release(id);
+        set.release(id, &mut NoParticles);
         let mut batch = EffectVertexBatch::default();
         let mut frames = 0;
         while set.get(id).is_some() {
-            set.walk(BEAM_EFFECT_TYPE, 0.1, &CAM, &frame(&host), &mut batch);
+            set.walk(
+                BEAM_EFFECT_TYPE,
+                0.1,
+                &CAM,
+                &frame(&host),
+                &mut batch,
+                &mut NoParticles,
+            );
             frames += 1;
         }
         // 0.3 - 0.1 is a tie in f32 that rounds up, so a residue is left

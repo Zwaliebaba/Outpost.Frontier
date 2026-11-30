@@ -7,6 +7,7 @@ use neuron_client::render::effects::batch::EffectVertexBatch;
 use neuron_client::render::effects::beam::{
     BEAM_EFFECT_TYPE, BeamEffect, BeamFrame, BeamShape, BeamState, build_geometry,
 };
+use neuron_client::render::effects::host::NoParticles;
 use neuron_client::render::effects::set::{
     EFFECT_TYPE_BUCKETS, EffectCamera, EffectHost, EffectId, EffectSet, EffectTypeParams, WalkFrame,
 };
@@ -120,7 +121,11 @@ impl EffectHost for NoEngine {
 
 const DEFAULT_TYPE: EffectTypeParams = EffectTypeParams {
     priority: 0.0,
+    generic_priority: 0.0,
+    radius: 0.0,
     visibility_offscreen: false,
+    update_offscreen: false,
+    run_time: 0.0,
     pbubble_near: 0.0,
     pbubble_far: 0.0,
 };
@@ -158,6 +163,7 @@ pub fn walk_lines(input: &[String]) -> Vec<String> {
                 first_person: false,
                 server_paused: false,
                 beam_texture: true,
+                particle_lod: false,
             };
             match (name, w.len()) {
                 ("cam", 5) => {
@@ -175,6 +181,7 @@ pub fn walk_lines(input: &[String]) -> Vec<String> {
                         visibility_offscreen: w[1] != "0",
                         pbubble_near: near,
                         pbubble_far: far,
+                        ..DEFAULT_TYPE
                     };
                 }
                 ("beam", 9) => {
@@ -203,15 +210,22 @@ pub fn walk_lines(input: &[String]) -> Vec<String> {
                     match name {
                         "link" => set.link(id),
                         "release" => {
-                            set.release(id);
+                            set.release(id, &mut NoParticles);
                         }
-                        _ => set.kill(id, &frame),
+                        _ => set.kill(id, &frame, &mut NoParticles),
                     }
                 }
                 ("walk", 2) => {
                     let [dt] = floats(w[1]);
                     batch.reset();
-                    set.walk(BEAM_EFFECT_TYPE, dt, &cam, &frame, &mut batch);
+                    set.walk(
+                        BEAM_EFFECT_TYPE,
+                        dt,
+                        &cam,
+                        &frame,
+                        &mut batch,
+                        &mut NoParticles,
+                    );
                     let head = format!("{{\"case\":\"{case}\",\"walk\":\"{walk}\",");
                     let order: Vec<usize> = set
                         .bucket(BEAM_EFFECT_TYPE)
@@ -253,8 +267,9 @@ pub fn walk_lines(input: &[String]) -> Vec<String> {
             first_person: false,
             server_paused: false,
             beam_texture: true,
+            particle_lod: false,
         };
-        set.kill_all(&frame);
+        set.kill_all(&frame, &mut NoParticles);
     }
     out
 }

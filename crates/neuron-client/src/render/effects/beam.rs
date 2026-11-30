@@ -15,6 +15,7 @@
 use neuron_core::math::{Transform, Vector, transform_xform};
 
 use super::batch::{EffectVertexBatch, ftol_low_byte};
+use super::host::ParticleHost;
 use super::set::{EffectBase, EffectCamera, EffectId, EffectSet, SpaceEffect, WalkFrame};
 
 /// `kUvCore`, the tip cross's centre `u`.
@@ -511,7 +512,7 @@ impl SpaceEffect for BeamEffect {
     /// `FBeamEffect::Kill`. A single-segment beam dies at once. Any other
     /// beam leaves its instance, keeping its world pose, and fades over at
     /// most 0.3 s; `TickDraw` kills it at the end.
-    fn kill(&mut self, frame: &WalkFrame<'_>) {
+    fn kill(&mut self, frame: &WalkFrame<'_>, _fx: &mut dyn ParticleHost) {
         if self.state.flags & 2 != 0 {
             self.base.kill(frame.host);
             return;
@@ -579,7 +580,13 @@ impl SpaceEffect for BeamEffect {
     /// `FBeamEffect::TickDraw`: nothing with the `particles` option off,
     /// nothing moves while the single-player server is paused; the growth
     /// clock runs from 0, and a fading beam is killed when its time is out.
-    fn tick_draw(&mut self, dt: f32, _cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool {
+    fn tick_draw(
+        &mut self,
+        dt: f32,
+        _cam: &EffectCamera,
+        frame: &WalkFrame<'_>,
+        _fx: &mut dyn ParticleHost,
+    ) -> bool {
         if !frame.particles {
             return false;
         }
@@ -609,6 +616,7 @@ impl SpaceEffect for BeamEffect {
         _cam: &EffectCamera,
         frame: &WalkFrame<'_>,
         batch: &mut EffectVertexBatch,
+        _fx: &mut dyn ParticleHost,
     ) {
         let Some(shape) = self.shape else {
             return;

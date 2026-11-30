@@ -11,4 +11,6 @@
 pub mod batch;
 pub mod beam;
 pub mod flush;
+pub mod host;
+pub mod particle;
 pub mod set;

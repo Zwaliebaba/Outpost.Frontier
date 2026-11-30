@@ -1,0 +1,698 @@
+//! `FParticleEffect` (`particle_effect.cpp`): an effect whose look is a
+//! particle-system effect of the effect library, made on its first
+//! visible tick, placed at the effect's world pose and drawn by the
+//! particle system ([`ParticleHost`]).
+//!
+//! The arithmetic is the reference's: unlike the beam's, the visibility
+//! keeps its distances on the FPU and stores none of them (decision T11).
+
+// The negated comparisons are the reference's unordered tests: NaN takes
+// the branch that `!(a < b)` names.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use neuron_core::math::{Transform, transform_xform};
+
+use super::batch::EffectVertexBatch;
+use super::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
+use super::set::{EffectBase, EffectCamera, EffectId, EffectSet, SpaceEffect, WalkFrame};
+
+/// `Client\space\Effect.cpp`, as the reports name it.
+const EFFECT_CPP: &str = "Client\\space\\Effect.cpp";
+
+/// +0x7c bit 0: visible this frame.
+const VISIBLE: u8 = 1;
+/// +0x7c bit 2: the particle-system effect exists.
+const CREATED: u8 = 4;
+/// +0x7c bit 3: the visual effect is referenced.
+const VIS_REFERENCED: u8 = 8;
+/// +0x7c bit 4: started.
+const STARTED: u8 = 0x10;
+
+/// An effect archetype's parts a particle effect starts from
+/// (`FEffectArch`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParticleArch {
+    /// +0x00, the effect type.
+    pub effect_type: usize,
+    /// +0x08 `vis_effect`.
+    pub vis_effect: Option<ParticleVis>,
+    /// +0x10 `vis_generic`, the cheaper look under a lower performance
+    /// level.
+    pub vis_generic: Option<ParticleVis>,
+}
+
+/// `FParticleEffect` (0x84 bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParticleEffect {
+    /// +0x00..+0x6b.
+    pub base: EffectBase,
+    /// +0x04 the visual effect `Start` chose.
+    pub vis: Option<ParticleVis>,
+    /// +0x6c / +0x70: the particle-system effect and its node.
+    pub fx: Option<FxHandle>,
+    /// +0x74 the type's radius.
+    pub radius: f32,
+    /// +0x78 the run time left, from the type.
+    pub run_time: f32,
+    /// +0x7c.
+    pub flags: u8,
+    /// +0x80 the `PARTICLEFX_LOD` blend.
+    pub lod: f32,
+}
+
+impl ParticleEffect {
+    /// The constructor (`ParticleEffectCreate` passes type 0).
+    #[must_use]
+    pub fn new(type_id: usize) -> Self {
+        Self {
+            base: EffectBase::new(type_id),
+            vis: None,
+            fx: None,
+            radius: 0.0,
+            run_time: -1.0,
+            flags: 0,
+            lod: 1.0,
+        }
+    }
+
+    fn visible(&self) -> bool {
+        self.flags & VISIBLE != 0
+    }
+
+    fn nickname(&self) -> String {
+        self.vis.as_ref().map_or_else(String::new, |v| {
+            String::from_utf8_lossy(&v.nickname).into_owned()
+        })
+    }
+
+    /// `FParticleEffect::SetLod` (slot +0x24): clamped to [0, 1] (NaN
+    /// passes) into the effect; without one, the reference's warning.
+    pub fn set_lod(&mut self, lod: f32, fx: &mut dyn ParticleHost) {
+        let Some(handle) = self.fx else {
+            fx.report(format!(
+                "{EFFECT_CPP}(1297) : *** WARNING: Trying to set LOD on effect that does not exist - ADO"
+            ));
+            return;
+        };
+        fx.set_lod(handle, clamp_unit(lod));
+    }
+
+    /// `ParticleEffectCreateParticleFxNodes`: once started, the
+    /// particle-system effect is made on the first call; the answer is
+    /// whether it exists.
+    fn create_nodes(&mut self, fx: &mut dyn ParticleHost) -> bool {
+        if self.flags & CREATED != 0 {
+            return true;
+        }
+        if self.flags & STARTED == 0 {
+            return false;
+        }
+        let Some(vis) = self.vis.clone() else {
+            return false;
+        };
+        let nickname = String::from_utf8_lossy(&vis.nickname).into_owned();
+        let path = String::from_utf8_lossy(&vis.particlefx).into_owned();
+        match fx.create(&vis) {
+            Err(FxCreateError::NoNode) => {
+                fx.report(format!(
+                    "{EFFECT_CPP}(988) : *** WARNING: ParticleEffect::start_effect: couldnt create ale.tree for {nickname}"
+                ));
+                self.flags &= !STARTED;
+                false
+            }
+            Err(FxCreateError::NotFound) => {
+                self.flags |= VIS_REFERENCED;
+                fx.report(format!(
+                    "{EFFECT_CPP}(1003) : *** ERROR: could not find particlefx effect ({nickname}) in file ({path})"
+                ));
+                false
+            }
+            Err(FxCreateError::Failed) => {
+                self.flags |= VIS_REFERENCED;
+                fx.report(format!(
+                    "{EFFECT_CPP}(1008) : *** ERROR: ParticleEffect::start_effect: couldnt create ale.eff ({nickname}) in file ({path}) ... Effect is most likely corrupted"
+                ));
+                self.flags &= !STARTED;
+                false
+            }
+            Ok(handle) => {
+                self.flags |= VIS_REFERENCED | CREATED;
+                self.fx = Some(handle);
+                true
+            }
+        }
+    }
+}
+
+/// The `[0, 1]` clamp of `SetIntensity` and `SetLod`: strictly below 0
+/// is 0, strictly above 1 is 1, NaN passes.
+fn clamp_unit(value: f32) -> f32 {
+    value.clamp(0.0, 1.0)
+}
+
+/// `FParticleEffect::Start` (slot 0x00). The effect is marked dead and
+/// unstarted first; each failure reports and runs the effect's kill. The
+/// type is the archetype's unless the effect has one; the visual effect is
+/// the generic one when the performance level is below the type's
+/// priority but not below its generic priority, and there is a generic
+/// one. Then the start bit, the type's run time and radius, and the link.
+/// `particle` reaches the particle effect in the caller's kind.
+pub fn start_particle<K: SpaceEffect>(
+    set: &mut EffectSet<K>,
+    id: EffectId,
+    arch: Option<&ParticleArch>,
+    frame: &WalkFrame<'_>,
+    fx: &mut dyn ParticleHost,
+    particle: impl Fn(&mut K) -> &mut ParticleEffect,
+) -> bool {
+    let Some(effect) = set.get_mut(id) else {
+        return false;
+    };
+    let p = particle(effect);
+    p.base.flags |= 2;
+    p.flags &= !STARTED;
+    let failure = |set: &mut EffectSet<K>, fx: &mut dyn ParticleHost, text: Option<String>| {
+        if let Some(text) = text {
+            fx.report(text);
+        }
+        set.kill(id, frame, fx);
+        false
+    };
+    let Some(arch) = arch else {
+        return failure(
+            set,
+            fx,
+            Some(format!(
+                "{EFFECT_CPP}(892) : *** WARNING: ParticleEffect::start_effect: archetype invalid (null archetype passed specified)"
+            )),
+        );
+    };
+    if !frame.particles {
+        return failure(set, fx, None);
+    }
+    if p.base.type_id == 0 {
+        p.base.type_id = arch.effect_type;
+    }
+    let info = frame.types[p.base.type_id];
+    p.base.priority = info.priority;
+    let perf = frame.generic_effect_perf;
+    let generic = info.priority < perf && info.generic_priority >= perf;
+    match (&arch.vis_generic, generic) {
+        (Some(vis), true) => {
+            p.vis = Some(vis.clone());
+            p.base.priority = info.generic_priority;
+        }
+        _ => {
+            p.vis.clone_from(&arch.vis_effect);
+            p.base.priority = info.priority;
+        }
+    }
+    if p.vis.is_none() {
+        return failure(
+            set,
+            fx,
+            Some(format!(
+                "{EFFECT_CPP}(944) : *** WARNING: ParticleEffect::start_effect: archetype invalid (no visarch specified)"
+            )),
+        );
+    }
+    p.flags |= STARTED;
+    p.base.flags &= 0xfd;
+    p.run_time = info.run_time;
+    p.radius = info.radius;
+    set.link(id);
+    true
+}
+
+impl SpaceEffect for ParticleEffect {
+    fn base(&self) -> &EffectBase {
+        &self.base
+    }
+
+    fn base_mut(&mut self) -> &mut EffectBase {
+        &mut self.base
+    }
+
+    /// `FParticleEffect::Kill`: without a particle-system effect, frozen
+    /// and dead. Otherwise it leaves its instance, its run time is pinned
+    /// to at most 1 s, and the effect stops emitting (`Slot13(1)`) while
+    /// its live particles finish.
+    fn kill(&mut self, frame: &WalkFrame<'_>, fx: &mut dyn ParticleHost) {
+        let Some(handle) = self.fx else {
+            self.base.kill(frame.host);
+            return;
+        };
+        self.base.freeze_to_world(frame.host);
+        if self.run_time < 0.0 || self.run_time > 1.0 {
+            self.run_time = 1.0;
+        }
+        fx.dispatch(handle, 1);
+    }
+
+    fn is_alive(&self) -> bool {
+        true
+    }
+
+    /// `FParticleEffect::UpdateVisibility`.
+    fn update_visibility(&mut self, _dt: f32, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool {
+        if !frame.particles {
+            return false;
+        }
+        let host = frame.host;
+        if let Some(watch) = self.base.watch
+            && host.watched(watch)
+            && host.hides_particles(watch, self.base.world_transform(host).translation)
+        {
+            return false;
+        }
+        let perf = frame.generic_effect_perf;
+        if !(self.base.priority >= perf) {
+            return self.visible();
+        }
+        let position = self.base.world_transform(host).translation;
+        let radius = self.radius;
+        let view = transform_xform(&cam.view, position);
+        let neg_z = -view.z;
+        let far_edge = (f64::from(neg_z) + f64::from(radius)) as f32;
+        if !(cam.z_near < far_edge) {
+            return self.visible();
+        }
+        let info = &frame.types[self.base.type_id];
+        let near_distance = f64::from(neg_z) - f64::from(radius);
+        let threshold = (f64::from(info.pbubble_far) - f64::from(info.pbubble_near))
+            * (1.0 - f64::from(perf))
+            + f64::from(info.pbubble_near);
+        if !(threshold > near_distance) {
+            return self.visible();
+        }
+        if frame.particle_lod {
+            match host.lod_blend(self.base.type_id, neg_z) {
+                Some(blend) => self.lod = blend,
+                None => {
+                    self.lod = 0.0;
+                    return self.visible();
+                }
+            }
+        }
+        let r = f64::from(radius);
+        let dist_x = f64::from(view.x.abs()) * f64::from(cam.plane_x[0])
+            + f64::from(view.z) * f64::from(cam.plane_x[2]);
+        let inside = dist_x <= r && {
+            let dist_y = f64::from(view.y.abs()) * f64::from(cam.plane_y[1])
+                + f64::from(view.z) * f64::from(cam.plane_y[2]);
+            dist_y <= r
+        };
+        self.flags = (self.flags & !VISIBLE) | u8::from(inside);
+        self.visible()
+    }
+
+    /// `FParticleEffect::TickDraw`: an unstarted effect, one whose run time
+    /// runs out, or one whose particle-system effect has finished is frozen
+    /// and dead. Otherwise, while it is visible or its type updates off
+    /// screen, its particle-system effect is made if need be, placed,
+    /// given its LOD, composed and stepped.
+    fn tick_draw(
+        &mut self,
+        dt: f32,
+        _cam: &EffectCamera,
+        frame: &WalkFrame<'_>,
+        fx: &mut dyn ParticleHost,
+    ) -> bool {
+        if !frame.particles {
+            return false;
+        }
+        if frame.server_paused {
+            return true;
+        }
+        let flags = self.flags;
+        let mut finished = true;
+        if flags & STARTED != 0 {
+            finished = false;
+            if self.run_time > 0.0 {
+                let left = f64::from(self.run_time) - f64::from(dt);
+                self.run_time = left as f32;
+                if left <= 0.0 {
+                    finished = true;
+                }
+            }
+            if !finished && flags & CREATED != 0 && self.fx.is_some_and(|h| fx.finished(h, 4)) {
+                finished = true;
+            }
+        }
+        if finished {
+            self.base.freeze_to_world(frame.host);
+            self.base.flags |= 2;
+            return false;
+        }
+        let info = &frame.types[self.base.type_id];
+        if !info.update_offscreen && !self.visible() {
+            return false;
+        }
+        if !self.create_nodes(fx) {
+            self.kill(frame, fx);
+            return false;
+        }
+        if let Some(handle) = self.fx {
+            let world: Transform = self.base.world_transform(frame.host);
+            let lod = self.lod;
+            self.set_lod(lod, fx);
+            fx.place(handle, &world.to_words());
+            fx.compose(handle);
+            fx.update(handle, dt);
+        }
+        true
+    }
+
+    /// `FParticleEffect::BuildGeometry`: the visible bit cleared, then the
+    /// particle-system effect draws.
+    fn build_geometry(
+        &mut self,
+        _cam: &EffectCamera,
+        frame: &WalkFrame<'_>,
+        _batch: &mut EffectVertexBatch,
+        fx: &mut dyn ParticleHost,
+    ) {
+        self.flags &= !VISIBLE;
+        if !frame.particles {
+            return;
+        }
+        if let Some(handle) = self.fx {
+            fx.draw(handle);
+        }
+    }
+
+    /// `FParticleEffect::SetIntensity` (slot +0x0c): clamped to [0, 1]
+    /// into the particle-system effect, when there is one.
+    fn set_intensity(&mut self, intensity: f32, fx: &mut dyn ParticleHost) {
+        if let Some(handle) = self.fx {
+            fx.set_intensity(handle, clamp_unit(intensity));
+        }
+    }
+
+    /// `~FParticleEffect`: the particle-system effect cleaned up, then the
+    /// visual effect's reference dropped.
+    fn destroy(&mut self, fx: &mut dyn ParticleHost) {
+        if self.flags & CREATED != 0
+            && let Some(handle) = self.fx.take()
+        {
+            fx.cleanup(handle);
+        }
+        if self.flags & VIS_REFERENCED != 0
+            && let Some(vis) = &self.vis
+        {
+            fx.release_vis(vis);
+        }
+    }
+}
+
+impl ParticleEffect {
+    /// The nickname of the chosen visual effect, for the caller's reports.
+    #[must_use]
+    pub fn vis_nickname(&self) -> String {
+        self.nickname()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::effects::set::{EFFECT_TYPE_BUCKETS, EffectHost, EffectTypeParams};
+    use neuron_core::math::Vector;
+
+    struct Free;
+
+    impl EffectHost for Free {
+        fn instance_transform(&self, _instance: i32) -> Transform {
+            Transform::IDENTITY
+        }
+        fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+            None
+        }
+        fn watched(&self, _watch: u32) -> bool {
+            false
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        calls: Vec<String>,
+        fail: Option<FxCreateError>,
+        finished: bool,
+    }
+
+    impl ParticleHost for Recorder {
+        fn create(&mut self, vis: &ParticleVis) -> Result<FxHandle, FxCreateError> {
+            self.calls.push(format!("create {:08x}", vis.effect_crc));
+            self.fail.map_or(Ok(FxHandle(7)), Err)
+        }
+        fn cleanup(&mut self, fx: FxHandle) {
+            self.calls.push(format!("cleanup {}", fx.0));
+        }
+        fn release_vis(&mut self, vis: &ParticleVis) {
+            self.calls.push(format!(
+                "release {}",
+                String::from_utf8_lossy(&vis.nickname)
+            ));
+        }
+        fn dispatch(&mut self, _fx: FxHandle, flags: u32) {
+            self.calls.push(format!("dispatch {flags}"));
+        }
+        fn finished(&mut self, _fx: FxHandle, _flags: u32) -> bool {
+            self.finished
+        }
+        fn set_intensity(&mut self, _fx: FxHandle, value: f32) {
+            self.calls.push(format!("intensity {value}"));
+        }
+        fn set_lod(&mut self, _fx: FxHandle, value: f32) {
+            self.calls.push(format!("lod {value}"));
+        }
+        fn place(&mut self, _fx: FxHandle, xform: &[f32; 12]) {
+            self.calls.push(format!("place {}", xform[11]));
+        }
+        fn compose(&mut self, _fx: FxHandle) {
+            self.calls.push("compose".into());
+        }
+        fn update(&mut self, _fx: FxHandle, dt: f32) {
+            self.calls.push(format!("update {dt}"));
+        }
+        fn draw(&mut self, _fx: FxHandle) {
+            self.calls.push("draw".into());
+        }
+        fn report(&mut self, text: String) {
+            self.calls.push(text);
+        }
+    }
+
+    const TYPE: usize = 11;
+
+    fn types() -> [EffectTypeParams; EFFECT_TYPE_BUCKETS] {
+        let mut t = [EffectTypeParams {
+            priority: 1.0,
+            generic_priority: 0.0,
+            radius: 30.0,
+            visibility_offscreen: false,
+            update_offscreen: false,
+            run_time: -1.0,
+            pbubble_near: 1000.0,
+            pbubble_far: 2000.0,
+        }; EFFECT_TYPE_BUCKETS];
+        t[TYPE] = EffectTypeParams {
+            priority: 0.8,
+            generic_priority: 0.95,
+            run_time: 0.25,
+            ..t[TYPE]
+        };
+        t
+    }
+
+    fn frame<'a>(types: &'a [EffectTypeParams], perf: f32) -> WalkFrame<'a> {
+        WalkFrame {
+            host: &Free,
+            types,
+            generic_effect_perf: perf,
+            particles: true,
+            first_person: false,
+            server_paused: false,
+            beam_texture: true,
+            particle_lod: false,
+        }
+    }
+
+    const CAM: EffectCamera = EffectCamera {
+        view: Transform::IDENTITY,
+        z_near: 1.0,
+        plane_x: [0.70710677, 0.0, 0.70710677],
+        plane_y: [0.0, 0.8, 0.6],
+    };
+
+    fn vis(name: &[u8], crc: u32) -> ParticleVis {
+        ParticleVis {
+            nickname: name.to_vec(),
+            effect_crc: crc,
+            particlefx: b"fx\\gun.ale".to_vec(),
+        }
+    }
+
+    fn arch() -> ParticleArch {
+        ParticleArch {
+            effect_type: TYPE,
+            vis_effect: Some(vis(b"full", 0x1111)),
+            vis_generic: Some(vis(b"cheap", 0x2222)),
+        }
+    }
+
+    #[test]
+    fn start_picks_the_look_by_the_performance_level() {
+        let types = types();
+        let mut fx = Recorder::default();
+        let mut set = EffectSet::default();
+        let full = set.insert(ParticleEffect::new(0));
+        assert!(start_particle(
+            &mut set,
+            full,
+            Some(&arch()),
+            &frame(&types, 0.5),
+            &mut fx,
+            |p| p
+        ));
+        let p = set.get(full).expect("the effect");
+        assert_eq!((p.vis_nickname().as_str(), p.base.priority), ("full", 0.8));
+        assert_eq!((p.base.type_id, p.run_time, p.radius), (TYPE, 0.25, 30.0));
+        assert!(p.base.linked && !p.base.dead());
+        // A level above the priority but within the generic one: the cheap
+        // look.
+        let cheap = set.insert(ParticleEffect::new(0));
+        assert!(start_particle(
+            &mut set,
+            cheap,
+            Some(&arch()),
+            &frame(&types, 0.9),
+            &mut fx,
+            |p| p
+        ));
+        let p = set.get(cheap).expect("the effect");
+        assert_eq!(
+            (p.vis_nickname().as_str(), p.base.priority),
+            ("cheap", 0.95)
+        );
+        // No archetype: reported, killed, not linked.
+        let none = set.insert(ParticleEffect::new(0));
+        assert!(!start_particle(
+            &mut set,
+            none,
+            None,
+            &frame(&types, 0.5),
+            &mut fx,
+            |p| p
+        ));
+        assert!(
+            set.get(none)
+                .is_some_and(|p| p.base.dead() && !p.base.linked)
+        );
+        assert!(
+            fx.calls
+                .last()
+                .is_some_and(|c| c.contains("null archetype"))
+        );
+    }
+
+    #[test]
+    fn the_walk_makes_places_draws_and_ends_the_effect() {
+        let types = types();
+        let mut fx = Recorder::default();
+        let mut set = EffectSet::default();
+        let mut effect = ParticleEffect::new(0);
+        effect.base.local.translation = Vector::new(0.0, 0.0, -100.0);
+        let id = set.insert(effect);
+        start_particle(
+            &mut set,
+            id,
+            Some(&arch()),
+            &frame(&types, 0.5),
+            &mut fx,
+            |p| p,
+        );
+        set.release(id, &mut fx);
+        let mut batch = EffectVertexBatch::default();
+        fx.calls.clear();
+        set.walk(TYPE, 0.1, &CAM, &frame(&types, 0.5), &mut batch, &mut fx);
+        assert_eq!(
+            fx.calls,
+            [
+                "create 00001111",
+                "lod 1",
+                "place -100",
+                "compose",
+                "update 0.1",
+                "draw"
+            ]
+        );
+        // The run time (0.25) runs out in the third frame; the destructor
+        // cleans up and drops the reference.
+        fx.calls.clear();
+        set.walk(TYPE, 0.1, &CAM, &frame(&types, 0.5), &mut batch, &mut fx);
+        set.walk(TYPE, 0.1, &CAM, &frame(&types, 0.5), &mut batch, &mut fx);
+        assert!(set.get(id).is_none());
+        assert_eq!(
+            &fx.calls[fx.calls.len() - 2..],
+            ["cleanup 7", "release full"]
+        );
+    }
+
+    #[test]
+    fn a_missing_effect_is_reported_and_killed_with_its_reference_held() {
+        let types = types();
+        let mut fx = Recorder {
+            fail: Some(FxCreateError::NotFound),
+            ..Recorder::default()
+        };
+        let mut set = EffectSet::default();
+        let mut effect = ParticleEffect::new(0);
+        effect.base.local.translation = Vector::new(0.0, 0.0, -100.0);
+        let id = set.insert(effect);
+        start_particle(
+            &mut set,
+            id,
+            Some(&arch()),
+            &frame(&types, 0.5),
+            &mut fx,
+            |p| p,
+        );
+        set.release(id, &mut fx);
+        let mut batch = EffectVertexBatch::default();
+        set.walk(TYPE, 0.1, &CAM, &frame(&types, 0.5), &mut batch, &mut fx);
+        assert!(set.get(id).is_none());
+        let reports: Vec<&String> = fx.calls.iter().filter(|c| c.contains("***")).collect();
+        assert_eq!(reports.len(), 1);
+        assert!(
+            reports[0].contains("could not find particlefx effect (full) in file (fx\\gun.ale)")
+        );
+        // No cleanup (nothing was made), but the visual effect's reference
+        // taken before CreateEffect is dropped.
+        assert_eq!(fx.calls.last().map(String::as_str), Some("release full"));
+    }
+
+    #[test]
+    fn kill_stops_emission_and_pins_the_run_time() {
+        assert!(clamp_unit(f32::NAN).is_nan());
+        let types = types();
+        let mut fx = Recorder::default();
+        let mut p = ParticleEffect::new(TYPE);
+        p.fx = Some(FxHandle(3));
+        p.run_time = -1.0;
+        p.kill(&frame(&types, 0.5), &mut fx);
+        assert_eq!((p.run_time, p.base.dead()), (1.0, false));
+        assert_eq!(fx.calls, ["dispatch 1"]);
+        // Intensity and LOD are clamped; NaN passes.
+        p.set_intensity(3.0, &mut fx);
+        p.set_lod(-1.0, &mut fx);
+        assert_eq!(&fx.calls[1..], ["intensity 1", "lod 0"]);
+        let mut empty = ParticleEffect::new(TYPE);
+        empty.set_lod(0.5, &mut fx);
+        assert!(
+            fx.calls
+                .last()
+                .is_some_and(|c| c.contains("Trying to set LOD"))
+        );
+    }
+}
