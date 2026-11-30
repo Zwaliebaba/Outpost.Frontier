@@ -303,7 +303,13 @@ pub fn lines() -> Vec<String> {
                     f(e.run_time),
                     f(e.lod),
                     f(e.base.priority),
-                    f(e.radius),
+                    // The reference's constructor leaves the radius as the
+                    // heap held it until Start sets it (+0x7c bit 4).
+                    if e.flags & 0x10 != 0 {
+                        f(e.radius)
+                    } else {
+                        "-".to_owned()
+                    },
                     e.base.type_id,
                     e.base.ref_count,
                     u8::from(e.base.linked),

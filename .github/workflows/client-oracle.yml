@@ -333,8 +333,9 @@ jobs:
         # the single-player login's IClient lines against runs w (a fresh user folder) and a (the
         # folder w made), a new game's IClient lines up to the frames after entering space against
         # run s1 of single_player.txt, the load game's up to the base entry's frames (221) against run
-        # l1, and the repair window, the ship dealer and the two dealers against run r1 of
-        # base_screens.txt.
+        # l1, the repair window, the ship dealer, the two dealers and the NeuroNet player-information
+        # sheet against run r1 of base_screens.txt, and the HUD in flight against run e1 of
+        # environment_visit.txt.
         if: ${{ always() }}
         shell: pwsh
         env:
@@ -342,6 +343,7 @@ jobs:
           OUTPOST_CLIENT_ORACLE_FRESH_DIR: ${{ runner.temp }}\oracle-out\w
           OUTPOST_CLIENT_ORACLE_SP_DIR: ${{ runner.temp }}\oracle-out\s1
           OUTPOST_CLIENT_ORACLE_BASE_DIR: ${{ runner.temp }}\oracle-out\r1
+          OUTPOST_CLIENT_ORACLE_SPACE_DIR: ${{ runner.temp }}\oracle-out\e1
           OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
         run: |
           cargo test --locked -p game-app --test keymap_data -- --nocapture
@@ -351,7 +353,8 @@ jobs:
           cargo test --locked -p game-app --test page_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The HUD's elements and the NeuroNet windows of the space entry (P5.7) against
-          # run s1's first tree dump in space, and the HUD's layout.jsonl records.
+          # run s1's first tree dump in space, and the HUD's layout.jsonl records; the HUD's
+          # elements in flight against run e1's three tree dumps in space.
           cargo test --locked -p game-app --test hud_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p game-app --test neuronet_data -- --nocapture
@@ -365,6 +368,10 @@ jobs:
           # The base's commodity trader and equipment dealer with the inventory beside them (P5.10)
           # against run r1's tree dumps labelled commodity-trader and equipment-dealer.
           cargo test --locked -p game-app --test dealer_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The NeuroNet player-information sheet (P5.10) against run r1's tree dump labelled
+          # nn-playerinfo.
+          cargo test --locked -p game-app --test player_info_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
           # the first tree dump.

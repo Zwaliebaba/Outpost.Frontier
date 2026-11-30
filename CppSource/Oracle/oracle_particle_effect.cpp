@@ -24,7 +24,8 @@
 //   intensity I V | lod I V     SetIntensity, SetLod (f32 hex)
 // Each operation writes {"case","op","r","d"}: its answer ("-" for none) and the FDUMPs it made;
 // then every effect the case holds or a bucket links, in slot order,
-// {"case","pe","v"}: +0x08, +0x7c, the run time, the LOD blend, the priority, the radius, the
+// {"case","pe","v"}: +0x08, +0x7c, the run time, the LOD blend, the priority, the radius ("-"
+// until Start sets it: the constructor leaves it as the heap held it), the
 // type, the count, linked, and the particle-system effect's record and root counts ("-,-"
 // without one). The perf level is 1, PARTICLEFX_LOD off, GetGameOption(0x26) 1, and the server
 // not paused (the process's stand-ins). The draws (BuildGeometry) are not run: the render trace
@@ -347,7 +348,8 @@ void RunParticleEffectSuite()
                     Counts = Format("%lu,%ld", Nodes, Roots);
                 }
                 Out.Line(Head + Format("\"pe\":\"%d\",\"v\":\"%d,%d,", Index, E->Flags08, E->Flags7C) + F(E->RunTime78) +
-                         "," + F(E->Float80) + "," + F(E->Priority0C) + "," + F(E->Radius74) +
+                         "," + F(E->Float80) + "," + F(E->Priority0C) + "," +
+                         ((E->Flags7C & 0x10u) != 0 ? F(E->Radius74) : std::string("-")) +
                          Format(",%u,%u,%d,", E->EffectTypeId, E->RefCount, Linked(E) ? 1 : 0) + Counts + "\"}");
             }
         }

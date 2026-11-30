@@ -11,7 +11,8 @@
 //! on `rand`), and the RtcSlider. The player's ship archetype is the one
 //! the run's saved character holds (`user/Accts/SinglePlayer/AutoSave.fl`,
 //! `ship_archetype`; 0 without one), as the client's own state is not in
-//! the run's files. A run that made no room runtime fails. Without the
+//! the run's files; the render surface is the run's `display` record. A
+//! run that made no room runtime fails. Without the
 //! variable it prints a notice.
 
 use std::path::PathBuf;
@@ -75,6 +76,16 @@ fn room_runtime_records_equal_the_cpp_client() {
         })
         .collect();
     let archetype = saved_ship_archetype(&dir);
+    // The render surface, the run's `display` record (the rooms' cameras).
+    let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    let display = session
+        .lines()
+        .find(|l| l.contains("\"rec\":\"display\""))
+        .expect("a display record");
+    let surface = (
+        uint_field(display, "width").expect("a width"),
+        uint_field(display, "height").expect("a height"),
+    );
 
     let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
     let cpp: Vec<&str> = text
@@ -114,6 +125,7 @@ fn room_runtime_records_equal_the_cpp_client() {
             market: Some(&client_market),
             goods: &data.goods,
             player_ship_archetype: archetype,
+            surface,
         };
         let runtime = room_runtime::create(id, room.base_id, &room_data, &inputs, &mut reports);
         port.push(room_pads_line(frame, &runtime));
