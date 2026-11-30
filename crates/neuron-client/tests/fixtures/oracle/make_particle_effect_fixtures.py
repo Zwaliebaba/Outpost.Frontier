@@ -3,7 +3,9 @@
 
 The particle library is particle_sim's first case (make_particle_fixtures.py's sim_basic: the
 effect "sparks"). Effects that a walk reaches stay off screen (behind the camera), so the walk
-never reaches BuildGeometry's draw; the visibility test runs directly on effects in front.
+never reaches BuildGeometry's draw; the visibility test runs directly on effects in front,
+which no walk reaches. The radius is dumped once Start has set it (+0x7c bit 4): the
+constructor leaves it as the heap held it.
 
 Run from this directory: python make_particle_effect_fixtures.py
 """
@@ -72,8 +74,7 @@ CASES = [
     # In front: visible, so a direct tick makes and steps it; intensity and LOD clamped.
     [ALE, CAM, typ(off=0, upd=0), look(0, b"sparks", SPARKS), "pe 0 " + FRONT, "start 0 %d 0 -" % T,
      "visible 0", "tick 0 " + DT, "tick 0 " + DT, "intensity 0 " + h(2.0), "lod 0 " + h(-1.0),
-     "lod 0 " + h(0.25), "kill 0", "tick 0 " + DT, "release 0"]
-    + walks(1),
+     "lod 0 " + h(0.25), "kill 0", "tick 0 " + DT, "release 0"],
     # Beyond pbubble, behind the near plane, and outside a side plane: the visibility test's
     # three exits.
     [ALE, CAM, typ(near=40.0, far=60.0), look(0, b"sparks", SPARKS),
