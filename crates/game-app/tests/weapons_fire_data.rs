@@ -42,7 +42,9 @@ struct Line(String);
 impl Line {
     /// The line without its `{"frame":N,` head.
     fn body(&self) -> &str {
-        self.0.find(",\"rec\"").map_or(&self.0, |i| &self.0[i + 1..])
+        self.0
+            .find(",\"rec\"")
+            .map_or(&self.0, |i| &self.0[i + 1..])
     }
     fn rec(&self) -> &str {
         self.raw("rec").trim_matches('"')
@@ -86,7 +88,11 @@ struct Shot {
 
 fn shots(text: &str) -> Vec<Shot> {
     let mut out: Vec<Shot> = Vec::new();
-    for l in text.lines().filter(|l| !l.is_empty()).map(|l| Line(l.to_string())) {
+    for l in text
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| Line(l.to_string()))
+    {
         if l.rec() == "fire" {
             out.push(Shot {
                 fire: l.clone(),
@@ -175,7 +181,8 @@ fn the_shots_equal_the_cpp_clients() {
         world.load_system(he01);
         let f = &shot.fire;
         let o = f.floats("ori");
-        let orientation = Matrix::from_rows([[o[0], o[1], o[2]], [o[3], o[4], o[5]], [o[6], o[7], o[8]]]);
+        let orientation =
+            Matrix::from_rows([[o[0], o[1], o[2]], [o[3], o[4], o[5]], [o[6], o[7], o[8]]]);
         let mut spawn = ShipSpawn::new(create_id(b"ge_fighter"), 0, f.vector("pos"), orientation);
         spawn.velocity = f.vector("vel");
         spawn.angular_velocity = f.vector("angvel");
@@ -183,6 +190,21 @@ fn the_shots_equal_the_cpp_clients() {
         spawn.id = Some(f.uint("ship"));
         spawn.equipment.clone_from(&equipment);
         let ship = world.spawn_ship(he01, &spawn).expect("the ship");
+        // The guns as the C++ frame left them: their turret joints, and
+        // their refire clocks long run out (a fresh world starts them at 0).
+        for gun in shot.lines.iter().filter(|l| l.rec() == "gun") {
+            let id = u16::try_from(gun.uint("id")).expect("an id");
+            let (yaw, pitch) = (gun.floats("yaw")[0], gun.floats("pitch")[0]);
+            world.set_gun_joints(ship, id, yaw, pitch);
+            if let Some(equip) = world
+                .get_mut(ship)
+                .and_then(|o| o.equipped.as_deref_mut())
+                .and_then(|eq| eq.equipment.by_id_mut(id))
+                && let game_sim::equip::EquipKind::Gun(g) = &mut equip.kind
+            {
+                g.launcher.refire_elapsed = 10000.0;
+            }
+        }
         let mut objects = ClientObjects::default();
         objects.register(
             ClientObject {

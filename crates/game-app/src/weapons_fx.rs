@@ -525,9 +525,12 @@ impl WeaponsFx {
                     .world
                     .get(bullet)
                     .map_or(Matrix::IDENTITY, |o| o.engine.orientation);
+                // `OwnerVelocityLength`: `sqrtf(x*x + y*y + z*z)`, the sum
+                // rounded to the float `sqrtf` takes.
                 let speed = {
                     let v = cx.world.velocity(bullet);
-                    r(((e(v.y) * e(v.y) + e(v.z) * e(v.z)) + e(v.x) * e(v.x)).sqrt())
+                    let sum = r((e(v.x) * e(v.x) + e(v.y) * e(v.y)) + e(v.z) * e(v.z));
+                    r(e(sum).sqrt())
                 };
                 let host = host(cx.objects, cx.world);
                 bolt.beam = activate_beam(
