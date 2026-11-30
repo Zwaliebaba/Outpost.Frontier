@@ -10,9 +10,12 @@
 //! context's [`HudEvents`]. [`dispatch`] is `HudDispatchCommand`: the
 //! handlers of an event, newest first, until one takes it.
 //!
-//! Not here yet (D1113): the cancel stack (`HudPushCancelHandler`), which
-//! no ported screen pushes to, and the two handlers the C++ registers from
-//! static constructors, the Win3D input handler (`win3d.cpp`, events 1, 2
+//! The cancel stack (`HudPushCancelHandler`, `HudRemoveCancelHandler`)
+//! holds the windows that close on a `USER_CANCEL` no handler takes: mode 1
+//! pops the newest and sends it 0x10.
+//!
+//! Not here yet (D1113): the two handlers the C++ registers from static
+//! constructors, the Win3D input handler (`win3d.cpp`, events 1, 2
 //! and 4 to 13) and the main command handler (`main_command_handler.cpp`,
 //! `USER_EXIT_GAME`, `USER_PAUSE`, `USER_RESET`, `USER_FULLSCREEN`,
 //! `USER_SCREEN_SHOT`).
@@ -27,9 +30,13 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use crate::intro::char_select_single::PageCharacterSelectSingle;
 use crate::intro::options::PageOptions;
 use crate::intro::type_select::TypeSelect;
+use crate::neuronet::repair::NnRepair;
 
 /// `USER_CANCEL`'s event id.
 pub const EVENT_CANCEL: u32 = 0xf;
+
+/// What the cancel stack's window is sent when a `USER_CANCEL` pops it.
+pub const EVENT_CANCEL_CLOSE: u32 = 0x10;
 
 /// `WM_KEYDOWN`.
 pub const WM_KEYDOWN: u32 = 0x100;
@@ -48,6 +55,8 @@ pub struct HudEvents {
     focus: Option<NodeId>,
     /// The foci pushed aside, oldest first.
     focus_stack: Vec<NodeId>,
+    /// The cancel stack (`G_HudCmdCancelNodes`), oldest first.
+    cancel: Vec<NodeId>,
     /// `HudCommandRecord()`: what the handler of an event reads.
     pub record: HudRecord,
 }
@@ -99,6 +108,35 @@ impl HudEvents {
         }
     }
 
+    /// `HudRemoveCancelHandler(handler, skip)`: the handler's entries
+    /// after its first `skip` unlinked.
+    pub fn remove_cancel(&mut self, handler: NodeId, skip: u32) {
+        let mut skip = skip;
+        self.cancel.retain(|&h| {
+            if h != handler {
+                return true;
+            }
+            if skip != 0 {
+                skip -= 1;
+                return true;
+            }
+            false
+        });
+    }
+
+    /// `HudPushCancelHandler(handler, skip)`: [`Self::remove_cancel`], then
+    /// the handler on top.
+    pub fn push_cancel(&mut self, handler: NodeId, skip: u32) {
+        self.remove_cancel(handler, skip);
+        self.cancel.push(handler);
+    }
+
+    /// The cancel stack, oldest first.
+    #[must_use]
+    pub fn cancel_stack(&self) -> &[NodeId] {
+        &self.cancel
+    }
+
     /// The handlers `HudDispatchCommand(msg, mode)` calls, in registry
     /// order (it calls them last first); in mode 1 only the input focus,
     /// when there is one.
@@ -119,9 +157,13 @@ impl HudEvents {
     }
 }
 
-/// `Event::Handler::OnEvent` (slot 0) of the handler at `node`: the ported
-/// screens' and the rich-text edit box's; false for any other node.
+/// `Event::Handler::OnEvent` (slot 0) of the handler at `node`: the HUD's
+/// elements' ([`crate::hud::on_event`]), the ported screens' and the
+/// rich-text edit box's; false for any other node.
 fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
+    if let Some(taken) = crate::hud::on_event(ui, node, msg) {
+        return taken;
+    }
     if let Some(column) = ui.widget_mut::<TypeSelect>(node) {
         return column.on_event(msg);
     }
@@ -130,6 +172,9 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     }
     if let Some(page) = ui.widget_mut::<PageOptions>(node) {
         return page.on_event(msg);
+    }
+    if ui.widget::<NnRepair>(node).is_some() {
+        return crate::neuronet::repair::on_event(ui, node, msg);
     }
     ui.with_widget(node, false, |w, ui| {
         w.as_any_mut()
@@ -140,8 +185,9 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
 
 /// `HudDispatchCommand(msg, mode)`: false without a registered handler;
 /// else the event's handlers, the last registered first, until one takes
-/// it. The cancel stack, which mode 1's `USER_CANCEL` would pop next, is
-/// not ported (D1113): no ported screen pushes to it.
+/// it. A mode-1 `USER_CANCEL` key down that none takes, with a window on
+/// the cancel stack, pops the newest and sends it 0x10 (`OnEvent`, its
+/// answer ignored), and counts as taken.
 pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -> bool {
     let (handlers, record) = {
         let events = events.borrow();
@@ -150,10 +196,21 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
         }
         (events.handlers(msg, mode), events.record)
     };
-    handlers
+    if handlers
         .into_iter()
         .rev()
         .any(|handler| on_event(ui, handler, msg, &record))
+    {
+        return true;
+    }
+    if mode != 1 || msg != EVENT_CANCEL || !record.down {
+        return false;
+    }
+    let Some(cancelled) = events.borrow_mut().cancel.pop() else {
+        return false;
+    };
+    let _ = on_event(ui, cancelled, EVENT_CANCEL_CLOSE, &record);
+    true
 }
 
 /// The services the context installs on its interface: the given ones,
@@ -248,6 +305,12 @@ impl UiServices for EventServices {
     fn unregister_event(&mut self, node: NodeId, msg: u32) {
         self.events.borrow_mut().unregister(node, msg);
     }
+    fn push_cancel_handler(&mut self, node: NodeId, skip: u32) {
+        self.events.borrow_mut().push_cancel(node, skip);
+    }
+    fn remove_cancel_handler(&mut self, node: NodeId, skip: u32) {
+        self.events.borrow_mut().remove_cancel(node, skip);
+    }
     fn create_ime_box(&mut self, owner: NodeId) -> Option<Box<dyn ImeBox>> {
         self.inner.create_ime_box(owner)
     }
@@ -309,6 +372,62 @@ mod tests {
         let mut defaults = neuron_client::ui::services::NoServices;
         assert!(!defaults.player_ship());
         assert_ne!(defaults.game_option(7), 0x107);
+    }
+
+    #[test]
+    fn the_cancel_stack_removes_after_the_skipped_entries() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let [a, b] = [(); 2].map(|()| ui.alloc(None));
+        let mut events = HudEvents::default();
+        events.push_cancel(a, 0);
+        events.push_cancel(b, 0);
+        // Pushing again moves the window to the top.
+        events.push_cancel(a, 0);
+        assert_eq!(events.cancel_stack(), [b, a]);
+        // A skip keeps the first entries of the window.
+        events.push_cancel(b, 1);
+        assert_eq!(events.cancel_stack(), [b, a, b]);
+        events.remove_cancel(b, 1);
+        assert_eq!(events.cancel_stack(), [b, a]);
+        events.remove_cancel(b, 0);
+        assert_eq!(events.cancel_stack(), [a]);
+    }
+
+    #[test]
+    fn a_cancel_no_handler_takes_closes_the_newest_window() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let events = Rc::new(RefCell::new(HudEvents::default()));
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+        let repair = ui
+            .create_by_class(
+                Some(b"NN_Repair"),
+                b"NN_Repair",
+                None,
+                &mut neuron_client::ui::tree::Payload::None,
+            )
+            .expect("the repair window");
+        assert_eq!(events.borrow().cancel_stack(), [repair]);
+        // A registered handler keeps the registry from being empty, as the
+        // screens' do; it does not take the cancel.
+        let column = ui.alloc(None);
+        events.borrow_mut().register(column, EVENT_CANCEL);
+        // Mode 0, or a key up, leaves the stack alone.
+        assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 0));
+        assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        events.borrow_mut().record.down = true;
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert!(!ui.contains(repair), "the window is deleted");
+        assert!(events.borrow().cancel_stack().is_empty());
+        // Nothing left to close.
+        assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
     }
 
     #[test]
