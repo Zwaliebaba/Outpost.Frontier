@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod compare;
+pub mod environment;
 pub mod iclient;
 pub mod json;
 pub mod keymap;
