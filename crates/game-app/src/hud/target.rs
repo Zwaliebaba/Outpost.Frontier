@@ -9,13 +9,16 @@
 //! `HUD_Target_Base::Update`) with the open and close animations (the
 //! `ButtonMover` and `ButtonScaler` faces, `Slot12`, `Slot13`,
 //! `OnMoveFinished`, `OnScaleFinished`, `UpdateButtons`,
-//! `UpdateTradeButton`), the toggle and close clicks, and `GetMode`. The
-//! HUD has no game objects yet (divergence D1125): the player ship, its
-//! target and the view object are absent, so the update takes the paths of
-//! a player without a target. The target view and labels (`SetViewObject`,
-//! `Slot14` to `Slot16`), the events (`OnEvent`), the other clicks and the
-//! draw (`Draw`, the rank line's text) come with them and with the HUD's
-//! draw.
+//! `UpdateTradeButton`), the toggle and close clicks, `GetMode`, the mode
+//! commands and the clear (`OnEvent`), and the view of the player ship's
+//! target (a [`TargetView`] read from single player's shared world,
+//! [`super::target_view`]): `SetViewObject` with `Slot16`, the names in
+//! the two labels (`Slot15`, the caption of [`super::caption`]) and the
+//! view's buttons (the sub-target arrows, the rank line, the scan, tractor,
+//! comm and request group buttons). The formation, a trade in progress, the
+//! hit test and the sub-target tool tip follow (divergence D1125), the
+//! names the caption leaves out are D2004's, and the target view's draw
+//! (`Slot14`) and the rank line's text come with the HUD's draw.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, create_button_control, create_static_control,
@@ -163,6 +166,14 @@ pub struct HudTarget {
     pub label_refresh_timer: f32,
     /// `bHadViewObject`.
     pub had_view_object: bool,
+    /// The player's ship's target as the client last handed it
+    /// ([`set_player_target`]): `None` without the player's ship
+    /// (`HUDItem::Target` empty), `Some(None)` without a target.
+    pub player_target: Option<Option<TargetView>>,
+    /// `ViewObject`: the id of the object the panel views.
+    pub view_id: Option<u32>,
+    /// `SubTargetCount`.
+    pub sub_target_count: i32,
     /// `bScannerOpen`.
     pub scanner_open: bool,
     /// `Mode` (`+0x648`): 0 contact list, 1 target, 2 formation.
@@ -176,6 +187,9 @@ pub struct HudTarget {
     pub rank: f32,
     /// `bClearPlayerTarget`.
     pub clear_player_target: bool,
+    /// `USER_CLEAR_TARGET` asked the player's target cleared, for the
+    /// client to apply (`hud::apply_selection`).
+    pub pending_clear: bool,
     /// `bFirstUpdate`.
     pub first_update: bool,
     /// The game session flags (`GSessionFlags`, `TestGameSessionFlags`):
@@ -465,6 +479,44 @@ impl Controls {
     }
 }
 
+/// What the panel reads of the object it views (`ViewObject`), read by
+/// the client from its objects and the world.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TargetView {
+    /// `get_id`.
+    pub id: u32,
+    /// What its caption reads.
+    pub caption: super::caption::CaptionObject,
+    /// The player's system, for the location line.
+    pub system: Option<super::caption::CaptionSystem>,
+    /// `HudIsUnvisitedSolar`.
+    pub unvisited: bool,
+    /// A ship (class 0x503), and a player's (`bIsPlayer`).
+    pub ship: bool,
+    pub player_ship: bool,
+    /// Loot (class 0x803).
+    pub loot: bool,
+    /// The player ship's sub-target (`get_sub_target`).
+    pub sub_target: u16,
+    /// `RebuildSubTargets`: its collision groups and connected attached
+    /// equipment with a name.
+    pub sub_target_count: i32,
+    /// `get_toughness` of a ship.
+    pub toughness: f32,
+    /// The distance to the player, and the player's cargo scan range
+    /// (`None` without a scanner).
+    pub distance: f32,
+    pub cargo_scan_range: Option<f32>,
+}
+
+/// Hands the panel the player's ship's target for its next update
+/// (`None`: no player ship).
+pub fn set_player_target(ui: &mut Ui, window: NodeId, target: Option<Option<TargetView>>) {
+    if let Some(t) = ui.widget_mut::<HudTarget>(window) {
+        t.player_target = target;
+    }
+}
+
 impl HudTarget {
     /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
     /// ship in space (`gates`): the panel's mode commands. The target
@@ -499,6 +551,13 @@ impl HudTarget {
                 }
                 self.label_refresh_timer = 1.0;
                 true
+            }
+            // USER_CLEAR_TARGET: the player's target cleared (applied by
+            // the client, `ClearTargetOf`); the event goes on.
+            0x23 => {
+                self.pending_clear = true;
+                self.clear_player_target = false;
+                false
             }
             // USER_FIRE_WEAPONS: the labels refreshed (`Slot15`, the view
             // object's labels, has nothing to show without one, D1125);
@@ -765,12 +824,12 @@ impl HudTarget {
         }
     }
 
-    /// `UpdateButtons`: once a second of frame time, the sub-target arrows,
-    /// the rank line, and the scan, tractor, comm and request group buttons
-    /// for the view object, then the trade button. Without a view object
-    /// (D1125) the arrows and the rank line are hidden on a full update and
-    /// the four buttons always.
-    fn update_buttons(&mut self, ui: &mut Ui, full: bool) {
+    /// `UpdateButtons`: once a second of frame time, the view's labels
+    /// (`Slot15`), the sub-target arrows, the rank line, and the scan,
+    /// tractor, comm and request group buttons for the view object, then
+    /// the trade button. The labels' reputation colour is the draw's
+    /// (D1126).
+    fn update_buttons(&mut self, ui: &mut Ui, full: bool, view: Option<&TargetView>) {
         self.label_refresh_timer = r(ui.frame_time + f64::from(self.label_refresh_timer));
         // FCOM 1.0 / TEST AH,0x41: on only when strictly above 1.
         if self.label_refresh_timer.partial_cmp(&1.0) != Some(std::cmp::Ordering::Greater) {
@@ -778,26 +837,140 @@ impl HudTarget {
         }
         self.label_refresh_timer = r(f64::from(self.label_refresh_timer) - 1.0);
         let c = self.c;
-        if full {
-            hide(ui, c.previous_button, true);
-            hide(ui, c.next_button, true);
-            clear(ui, c.rank_text);
+        if self.expanded && view.is_some() && full {
+            self.slot15(ui, view);
         }
+        let ship_view = view.filter(|v| v.ship);
+        let mut sub_targets = view.is_some() && self.sub_target_count > 0;
+        if ship_view.is_some_and(|v| v.caption.type_bits & 0x20_0000 == 0) {
+            sub_targets = false;
+        }
+        let arrows_hidden = !(sub_targets && self.expanded);
+        if full {
+            hide(ui, c.previous_button, arrows_hidden);
+            hide(ui, c.next_button, arrows_hidden);
+            // The rank line: a ship view, open and not sliding.
+            match ship_view {
+                Some(v) => {
+                    if self.expanded && !self.mover.is_active() {
+                        show(ui, c.rank_text);
+                        let mut rank = v.toughness;
+                        if rank < 0.0 || rank > RANK_MAX {
+                            rank = self.shown_rank;
+                        }
+                        if rank != self.shown_rank {
+                            self.shown_rank = rank;
+                            let mut line = ui.ids_string(0x619);
+                            line.extend(
+                                format!(" {}", neuron_core::num::trunc_to_i32(f64::from(rank)))
+                                    .encode_utf16(),
+                            );
+                            if let Some(t) = c.rank_text {
+                                ui.property(t, Property::SetText(Some(&line)));
+                            }
+                        }
+                    }
+                }
+                None => clear(ui, c.rank_text),
+            }
+        }
+        let loot = view.is_some_and(|v| v.loot);
         if c.scan_button.is_some() {
-            hide(ui, c.scan_button, true);
+            let shown = !loot
+                && ship_view.is_some_and(|v| v.cargo_scan_range.is_some_and(|r| v.distance <= r));
+            hide(ui, c.scan_button, !shown);
             let scanner = ui.find_by_name(b"NN_Scanner");
             self.scanner_open = scanner.is_some();
             other(ui, c.scan_button, 0xc, usize::from(self.scanner_open), 0);
-            if let Some(scanner) = scanner {
+            if let Some(scanner) = scanner
+                && !shown
+            {
                 ui.send_broadcast(scanner, 0xef02, 0, 0);
             }
         }
-        hide(ui, c.tractor_button, true);
+        hide(ui, c.tractor_button, !loot);
         if c.comm_button.is_some() {
-            hide(ui, c.comm_button, true);
-            hide(ui, c.request_group_button, true);
+            let (player_ship, comm_hidden) = match ship_view {
+                Some(v) => (v.player_ship, v.player_ship),
+                None => (false, true),
+            };
+            hide(ui, c.comm_button, comm_hidden);
+            hide(ui, c.request_group_button, !player_ship);
         }
         self.update_trade_button(ui);
+    }
+
+    /// `Slot15`: the view's names in the two labels, shown only while open
+    /// and still: an unvisited solar its type; otherwise the caption's
+    /// name line and, without a flashing sub-target's name, its location
+    /// line, in "PlayerName" for a player's ship, else "HudSmall".
+    fn slot15(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
+        let c = self.c;
+        let (Some(name), Some(sub)) = (c.ship_name, c.subtarget_name) else {
+            return;
+        };
+        hide(ui, Some(name), true);
+        hide(ui, Some(sub), true);
+        ui.property(name, Property::Other(0x1e, 1, 0));
+        ui.property(sub, Property::Other(0x1e, 1, 0));
+        let Some(view) = view.filter(|v| v.caption.type_bits != u32::MAX) else {
+            return;
+        };
+        let shown = self.expanded && !self.mover.is_active() && !self.scaler.is_active();
+        let hidden = !shown;
+        let ids = |id: u32| ui_ids(ui, id);
+        if view.unvisited {
+            let text = ids(super::caption::object_type_ids(view.caption.type_bits));
+            ui.property(name, Property::SetText(Some(&text)));
+            hide(ui, Some(name), hidden);
+            hide(ui, Some(sub), true);
+            return;
+        }
+        let font: &[u8] = if view.player_ship {
+            b"PlayerName"
+        } else {
+            b"HudSmall"
+        };
+        for label in [name, sub] {
+            set_label_font(ui, label, font);
+            let mut offset = ui
+                .win_control(label)
+                .map_or(Vector::ZERO, |w| w.home_offset);
+            if view.player_ship {
+                offset.y = r(f64::from(offset.y) - 0.004);
+            }
+            ui.property(label, Property::Offset(offset));
+        }
+        let mut ids = |id: u32| ui_ids(ui, id);
+        let first = super::caption::build(&view.caption, 0, true, view.system, &mut ids);
+        if let Some(text) = first {
+            ui.property(name, Property::SetText(Some(&text)));
+            hide(ui, Some(name), hidden);
+            // The flashing sub-target's name (its collision group's or its
+            // part's) is D2004's: the location line stands in for it.
+            let mut ids = |id: u32| ui_ids(ui, id);
+            if let Some(line) = super::caption::build(&view.caption, 1, true, view.system, &mut ids)
+            {
+                ui.property(sub, Property::SetText(Some(&line)));
+            }
+            hide(ui, Some(sub), hidden);
+        }
+        // Without a caption the reference builds the pilot's and the
+        // ship's names by hand (D2004).
+    }
+
+    /// `Slot16`: the view changed: the flashing sub-target dropped, the
+    /// scanner window told, the sub-targets counted again. The help
+    /// window's object and the labels' colours are P5.10's and the draw's.
+    fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
+        self.sub_target_id = SUBOBJ_ID_NONE;
+        if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
+            ui.send_broadcast(scanner, 0xef02, 0, 0);
+        }
+        let c = self.c;
+        other(ui, c.ship_name, 0x50, 1, 0x14);
+        other(ui, c.subtarget_name, 0x50, 1, 0x14);
+        self.sub_target_count = view.map_or(0, |v| v.sub_target_count);
     }
 
     /// `UpdateTradeButton`: a trade is offered to another player's ship in
@@ -806,6 +979,23 @@ impl HudTarget {
     fn update_trade_button(&self, ui: &mut Ui) {
         hide(ui, self.c.trade_button, true);
     }
+}
+
+/// `kRankMax`.
+const RANK_MAX: f32 = 10_000.0;
+
+/// `GetIdsStringWWithRawFallback`.
+fn ui_ids(ui: &Ui, ids: u32) -> Vec<u16> {
+    ui.ids_string(ids)
+}
+
+/// `TextControl::SetFont` by the font's name.
+fn set_label_font(ui: &mut Ui, label: NodeId, name: &[u8]) {
+    ui.with_widget(label, (), |w, ui| {
+        if let Some(t) = w.as_any_mut().downcast_mut::<TextControlWidget>() {
+            t.text.set_font_by_name(ui, name);
+        }
+    });
 }
 
 /// A double expression stored to a `float` (T11).
@@ -901,7 +1091,22 @@ impl Widget for HudTarget {
             }
             self.formation_available = formation;
         }
-        // The player ship's target becomes the view object (D1125: none).
+        // The player ship's target becomes the view object
+        // (`SyncPlayerTarget`, `SetViewObject`): a lost target drops the
+        // open panel back to the contact list.
+        let view = self.player_target.clone().flatten();
+        if let Some(target) = self.player_target.clone() {
+            if target.is_none() && self.had_view_object && self.expanded {
+                self.mode = 0;
+            }
+            // `SetViewObject`: a changed view runs `Slot16`.
+            let id = target.as_ref().map(|t| t.id);
+            if id != self.view_id {
+                self.view_id = id;
+                self.slot16(ui, target.as_ref());
+            }
+            self.had_view_object = target.is_some();
+        }
         if self.mode != self.shown_mode {
             self.check_mode_buttons(ui, true);
         }
@@ -925,7 +1130,7 @@ impl Widget for HudTarget {
             ui.base_update(id);
             self.update_mover(ui, id);
             self.update_scaler(ui, id);
-            self.update_buttons(ui, false);
+            self.update_buttons(ui, false, view.as_ref());
             return;
         }
         if self.expanded && self.shown_mode != 1 {
@@ -943,13 +1148,26 @@ impl Widget for HudTarget {
             clear(ui, c.toggle_button);
         }
         self.base_update(ui, id);
+        if self.player_target.is_some()
+            && let Some(view) = view.as_ref()
+        {
+            // The flashing sub-target follows the player's.
+            let changed = view.sub_target != self.sub_target_id;
+            self.sub_target_id = view.sub_target;
+            if self.expanded && changed {
+                self.slot15(ui, Some(view));
+                other(ui, c.subtarget_name, 0x50, 1, 0x14);
+            }
+            self.update_buttons(ui, true, Some(view));
+            return;
+        }
         hide(ui, c.ship_name, true);
         hide(ui, c.subtarget_name, true);
         hide(ui, c.rank_text, true);
         clear(ui, c.previous_button);
         clear(ui, c.next_button);
         clear(ui, c.trade_button);
-        self.update_buttons(ui, true);
+        self.update_buttons(ui, true, None);
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);

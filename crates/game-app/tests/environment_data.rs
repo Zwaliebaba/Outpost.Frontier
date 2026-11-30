@@ -495,3 +495,88 @@ fn space_field_records_equal_the_cpp_client() {
         nebulae.len()
     );
 }
+
+/// `space_dust_records_equal_the_cpp_client` (`OUTPOST_CLIENT_ORACLE_DIR`):
+/// each `spacedust` record of the run's `layout.jsonl`, in order, equals the
+/// port's `SpaceDust::update` on the record's camera transform, dust detail
+/// and background option, in [`VISITED_SYSTEM`] with its `[Dust]` names
+/// (set once per section, as `StarSysLoadIni` does) and its dust zones
+/// found from the port's universe. The effects are stand-ins: the particle
+/// system is P5.6's. A run with no record fails; without the variable it
+/// prints a notice.
+#[test]
+fn space_dust_records_equal_the_cpp_client() {
+    use game_app::environment::dust::{DustEffects, DustZone, SpaceDust};
+    use game_app::oracle::environment::space_dust_line;
+    use game_sim::data::Reports;
+    use game_sim::data::config::{DataConfig, GameData};
+    use neuron_core::math::{Matrix, Transform, Vector};
+
+    struct Stub;
+    impl DustEffects for Stub {
+        type Effect = ();
+        fn create(&mut self, _: &[u8]) {}
+        fn place(&mut self, _: &mut (), _: &Transform, _: f32) {}
+        fn release(&mut self, (): ()) {}
+    }
+
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_DIR is not set; nothing was compared");
+        return;
+    };
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("outdir/");
+    let source = Host::new(data_dir());
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let id = data
+        .universe
+        .get_system_id(VISITED_SYSTEM, &mut Reports::default());
+    let system = data.universe.systems.get(&id).expect("the system");
+    let path = data
+        .universe
+        .system_file_path(data.strings.get(system.file));
+    let file = StarSystemFile::load(&source, &path).expect("the system file");
+    let mut dust: SpaceDust<()> = SpaceDust::default();
+    for name in &file.dust {
+        dust.set_system_dust(name);
+    }
+    let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
+    let mut compared = 0;
+    for line in text.lines().filter(|l| l.contains("\"rec\":\"spacedust\"")) {
+        let frame = uint_field(line, "frame").expect("a frame");
+        let c = hex_floats(line, "camera");
+        let camera = Transform {
+            rotation: Matrix::from_words([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]]),
+            translation: Vector::new(c[9], c[10], c[11]),
+        };
+        let detail = hex_floats(line, "detail")[0];
+        let background = line.contains("\"background\":true");
+        let universe = &data.universe;
+        let strings = &data.strings;
+        dust.update(
+            &camera,
+            detail,
+            background,
+            |p| {
+                let z = universe
+                    .smallest_zone_with_properties_at(id, p, 0x20_0000)
+                    .and_then(|z| universe.zones.get(&z))?;
+                Some(DustZone {
+                    name: strings.get(z.spacedust).to_vec(),
+                    particles: z.spacedust_max_particles,
+                    immersion: z.immersion(p) as f32,
+                })
+            },
+            &mut Stub,
+        );
+        assert_eq!(
+            space_dust_line(frame, &camera, detail, background, &dust),
+            line,
+            "frame {frame}"
+        );
+        compared += 1;
+    }
+    assert!(compared > 0, "the run has no spacedust record");
+    println!("layout.jsonl: {compared} spacedust records equal");
+}

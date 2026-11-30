@@ -61,9 +61,10 @@
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
-// The end of the script acts as `quit`. A command that opens a modal dialog with its own
-// message loop (NnErrorRunModal, NnPromptRunYesNo) stops the script until the dialog closes,
-// because TickClientFrame does not run meanwhile.
+// The end of the script acts as `quit`. A command that opens NnErrorRunModal's dialog stops
+// the script until the dialog closes, because TickClientFrame does not run meanwhile. The
+// prompts' loop (NnPromptRunYesNo, NnPromptRunChoice, NnPromptRunTextEntry) calls
+// OracleFrameTick itself, so the script goes on under a prompt and can dump and answer it.
 //
 // Output files (one JSON object per line, floats as 8 hex digits, doubles as 16)
 //
@@ -924,6 +925,9 @@ namespace
 
             std::string const Line = G.Script[G.NextLine];
             G.NextLine += 1;
+            // The line's number before it runs: a click that raises a prompt runs the
+            // following lines from the prompt's loop (OracleFrameTick) and moves NextLine.
+            unsigned const LineNumber = static_cast<unsigned>(G.NextLine);
             std::string const Text = Trim(Line);
             if (Text.empty() || Text[0] == '#')
                 continue;
@@ -934,7 +938,7 @@ namespace
 
             FOracleJson J;
             Head(J, "script");
-            J.Uint("line", static_cast<unsigned>(G.NextLine));
+            J.Uint("line", LineNumber);
             J.Str("text", Text.c_str());
             J.Bool("ok", bOk);
             if (!Note.empty())
