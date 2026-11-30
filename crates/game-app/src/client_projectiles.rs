@@ -56,8 +56,26 @@ pub struct ClientBolt {
     pub orientation: Matrix,
     /// The beam effect and its companion.
     pub fx: BeamActivated,
+    /// The beam's transform relative to the bolt, as activated (the look
+    /// rotation, no translation).
+    pub beam_local: neuron_core::math::Transform,
     /// The bolt's effect list.
     pub effects: EffectList,
+}
+
+impl ClientBolt {
+    /// The beam on the bolt. `FClientBeamGameobj` has an engine instance the
+    /// beam is attached to, which the scene moves with the `CBeam`; a client
+    /// bolt here has none, so the beam's transform is re-based on the bolt's
+    /// pose instead (the bolt's transform times the beam's own), which is
+    /// what the instance's transform would give.
+    fn place_beam(&self, effects: &mut SpaceEffects) {
+        let Some(b) = self.fx.beam_alloc.and_then(|id| effects.beams.get_mut(id)) else {
+            return;
+        };
+        let pose = neuron_core::math::Transform::new(self.orientation, self.position);
+        b.base.local = neuron_core::math::mul_transform(&pose, &self.beam_local);
+    }
 }
 
 /// The client's bolts.
@@ -129,14 +147,21 @@ impl ClientProjectiles {
                         fx,
                     )
                 });
-            self.bolts.push(ClientBolt {
+            let beam_local = activated
+                .beam_alloc
+                .and_then(|id| effects.beams.get(id))
+                .map_or(neuron_core::math::Transform::IDENTITY, |b| b.base.local);
+            let bolt = ClientBolt {
                 key,
                 beam,
                 position: info.position,
                 orientation: info.orientation,
                 fx: activated,
+                beam_local,
                 effects: list,
-            });
+            };
+            bolt.place_beam(effects);
+            self.bolts.push(bolt);
         }
     }
 
@@ -157,6 +182,7 @@ impl ClientProjectiles {
                 bolt.beam.collision_group.clear();
             }
             bolt.beam.advance(dt, &mut bolt.position);
+            bolt.place_beam(effects);
         }
         let (live, dead): (Vec<_>, Vec<_>) = std::mem::take(&mut self.bolts)
             .into_iter()
@@ -257,5 +283,53 @@ mod tests {
         store.tick(0.125, &mut objects, &mut effects, &Alive, &mut NoParticles);
         assert!(store.bolts.is_empty());
         assert!(objects.is_empty());
+    }
+
+    #[test]
+    fn the_beam_rides_its_bolt_and_goes_with_it() {
+        let text = b"[BeamSpear]\nnickname = spear\n\
+                     [Effect]\nnickname = laser_fx\neffect_type = EFT_WEAPON_PROJ\nvis_beam = spear\n";
+        let mut reader = neuron_core::ini::IniReader::new();
+        assert!(reader.open_memory(text));
+        let mut db = EffectArchDb::default();
+        db.read(
+            &mut reader,
+            &|_| false,
+            &mut game_sim::data::string_cache::StringCache::new(),
+        );
+        let arch = db.effects.values().next().cloned().expect("the effect");
+        let mut store = ClientProjectiles::default();
+        let mut objects = ClientObjects::default();
+        let mut effects = SpaceEffects {
+            beam_texture: Some(1),
+            ..SpaceEffects::default()
+        };
+        store.fire(
+            &[barrel(3.0)],
+            Munition {
+                archetype: 77,
+                projectile: munition(0.2, 0.0),
+                const_effect: Some(&arch),
+            },
+            9,
+            &mut objects,
+            &(),
+            &mut effects,
+            &db,
+            &Alive,
+            &mut NoParticles,
+        );
+        let id = store.bolts[0].fx.beam_alloc.expect("a beam");
+        let at = |effects: &SpaceEffects| effects.beams.get(id).map(|b| b.base.local.translation);
+        assert_eq!(at(&effects), Some(Vector::new(3.0, 0.0, 0.0)));
+        store.tick(0.125, &mut objects, &mut effects, &Alive, &mut NoParticles);
+        assert_eq!(at(&effects), Some(Vector::new(3.0, 0.0, -12.5)));
+        store.tick(0.125, &mut objects, &mut effects, &Alive, &mut NoParticles);
+        assert!(store.bolts.is_empty());
+        // Killed and let go by the bolt: only the bucket's link holds it
+        // while it fades (a beam's kill starts its fade, at most 0.3 s).
+        let b = effects.beams.get(id).expect("fading");
+        assert_eq!(b.base.ref_count, 1);
+        assert!(b.state.lifetime >= 0.0, "fading");
     }
 }
