@@ -34,6 +34,7 @@ mod ambient;
 mod animate;
 mod cargo;
 mod combat;
+mod debris;
 mod descs;
 mod fields;
 mod guided;
@@ -308,7 +309,7 @@ impl TickList {
             K::Mine => Self::Mines,
             K::CounterMeasure => Self::CounterMeasures,
             K::Asteroid => Self::Asteroids,
-            K::DynamicAsteroid | K::EquipmentObject => Self::Other,
+            K::DynamicAsteroid | K::EquipmentObject | K::Object => Self::Other,
         }
     }
 }

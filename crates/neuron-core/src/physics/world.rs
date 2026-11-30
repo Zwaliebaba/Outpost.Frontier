@@ -558,6 +558,15 @@ impl PhysicsWorld {
         self.body(h).map(|b| b.user_key)
     }
 
+    /// Gives a body a new key: the object it reports in contacts and
+    /// queries (the reference's body points at its `CObject`, which a
+    /// shatter can hand to a new owner; P5.6's debris, decision O63).
+    pub fn set_user_key(&mut self, h: BodyHandle, key: u64) {
+        if let Some(b) = self.bodies.get_mut(h.0) {
+            b.user_key = key;
+        }
+    }
+
     /// A body's core, read only (for replay and diagnostics).
     #[must_use]
     pub fn core(&self, h: BodyHandle) -> Option<&Core> {
