@@ -23,6 +23,8 @@ use neuron_core::hash::name_crc32;
 use neuron_core::math::{Transform, Vector};
 
 use crate::effect_arch::{EFFECT_TYPE_COUNT, EffectTypeInfo};
+use crate::objects::{ClientObjects, ObjectView};
+use neuron_core::scene::InstanceId;
 
 /// `kGameOptEffectsGroup` (`[EFFECTS]`).
 pub const OPT_EFFECTS: u32 = 0x25;
@@ -159,36 +161,42 @@ pub(crate) fn walk_frame<'a>(
     }
 }
 
-/// The effects' answers from the single-player world
-/// (`GetInstanceTransform`, `GetInstanceUserData` then `get_velocity`, the
-/// watcher's object): an effect's watch is its object's id. The game's
-/// particle-hiding rules (the cloak and the fields) and the LOD blend keep
-/// the defaults until the spawns wire them (D1405).
-pub struct WorldEffects<'w> {
-    /// The shared world.
-    pub world: &'w game_sim::object::World,
+/// The effects' answers through the client's objects (P5.4a's
+/// [`ClientObjects`] and [`ObjectView`]): an effect's watch is its client
+/// object's id, alive while the view gives the object a pose; the instance
+/// reads go to the view's scene (`GetInstanceTransform`, and
+/// `GetInstanceUserData` then `get_velocity`). The game's particle-hiding
+/// rules (the cloak and the fields) and the LOD blend keep the defaults
+/// until the spawns wire them (D1405).
+pub struct ObjectEffects<'a> {
+    /// The client's objects.
+    pub objects: &'a ClientObjects,
+    /// Where their state is read.
+    pub view: &'a dyn ObjectView,
 }
 
-impl WorldEffects<'_> {
-    fn instance(instance: i32) -> Option<neuron_core::scene::InstanceId> {
-        u32::try_from(instance)
-            .ok()
-            .map(neuron_core::scene::InstanceId::from_index)
+impl ObjectEffects<'_> {
+    fn instance(instance: i32) -> Option<InstanceId> {
+        u32::try_from(instance).ok().map(InstanceId::from_index)
     }
 }
 
-impl EffectHost for WorldEffects<'_> {
+impl EffectHost for ObjectEffects<'_> {
+    /// An instance that is gone answers the identity, as the engine's
+    /// `GetInstanceTransform` does.
     fn instance_transform(&self, instance: i32) -> Transform {
-        self.world
-            .scene()
-            .instance_transform(Self::instance(instance))
+        Self::instance(instance)
+            .and_then(|i| self.view.instance_transform(i))
+            .unwrap_or(Transform::IDENTITY)
     }
     fn instance_velocity(&self, instance: i32) -> Option<Vector> {
-        let handle = self.world.object_of_instance(Self::instance(instance)?)?;
-        Some(self.world.velocity(handle))
+        self.view
+            .instance_object_velocity(Self::instance(instance)?)
     }
     fn watched(&self, watch: u32) -> bool {
-        self.world.find(watch).is_some()
+        self.objects
+            .iter()
+            .any(|(_, o)| o.id == watch && self.view.pose(o).is_some())
     }
 }
 
@@ -278,13 +286,17 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_world_watches_nothing_and_places_at_the_origin() {
+    fn no_objects_watch_nothing_and_place_at_the_origin() {
         use game_sim::object::world::WorldConfig;
         let world = game_sim::object::World::new(
             std::sync::Arc::new(game_sim::data::config::GameData::default()),
             WorldConfig::default(),
         );
-        let host = WorldEffects { world: &world };
+        let objects = ClientObjects::default();
+        let host = ObjectEffects {
+            objects: &objects,
+            view: &world,
+        };
         assert!(!host.watched(1));
         assert_eq!(host.instance_velocity(-1), None);
         assert_eq!(host.instance_velocity(0), None);
