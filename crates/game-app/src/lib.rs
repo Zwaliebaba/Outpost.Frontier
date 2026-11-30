@@ -10,6 +10,7 @@ pub mod boot_interface;
 pub mod cameras;
 pub mod chat;
 pub mod client;
+pub mod client_services;
 pub mod client_state;
 pub mod effect_arch;
 pub mod environment;

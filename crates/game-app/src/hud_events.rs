@@ -50,10 +50,6 @@ pub struct HudEvents {
     focus_stack: Vec<NodeId>,
     /// `HudCommandRecord()`: what the handler of an event reads.
     pub record: HudRecord,
-    /// Whether the client has the player's ship (`GetPlayerObjRW` not
-    /// null), which the space state sets each frame and the services
-    /// answer ([`EventServices`]).
-    pub player_ship: bool,
 }
 
 impl HudEvents {
@@ -165,8 +161,8 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
 }
 
 /// The services the context installs on its interface: the given ones,
-/// but the input focus, the event registrations and the player ship's
-/// presence, which go to the context's [`HudEvents`].
+/// but the input focus and the event registrations, which go to the
+/// context's [`HudEvents`].
 pub struct EventServices {
     /// The services the interface had.
     pub inner: Box<dyn UiServices>,
@@ -223,10 +219,8 @@ impl UiServices for EventServices {
     fn intro_environment(&mut self) -> bool {
         self.inner.intro_environment()
     }
-    /// The client's answer, not the given services' (D1116's player part
-    /// removed).
     fn player_ship(&mut self) -> bool {
-        self.events.borrow().player_ship
+        self.inner.player_ship()
     }
     fn game_option(&mut self, index: u32) -> i32 {
         self.inner.game_option(index)
@@ -298,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn the_player_ship_is_the_contexts_and_the_game_options_pass_through() {
+    fn the_player_ship_and_the_game_options_pass_through() {
         // An inner service whose answers differ from the trait's defaults, so
         // a missing forward (which would fall back to them) fails.
         struct Inner;
@@ -314,9 +308,6 @@ mod tests {
             inner: Box::new(Inner),
             events: Rc::default(),
         };
-        // The context's answer, whatever the given services say.
-        assert!(!services.player_ship());
-        services.events.borrow_mut().player_ship = true;
         assert!(services.player_ship());
         assert_eq!(services.game_option(7), 0x107);
         let mut defaults = neuron_client::ui::services::NoServices;
