@@ -29,6 +29,7 @@ use crate::intro::options::PageOptions;
 use crate::intro::type_select::TypeSelect;
 use crate::neuronet::confirm::NnConfirm;
 use crate::neuronet::exit::NnExit;
+use crate::neuronet::pause::NnPause;
 
 /// `USER_CANCEL`'s event id.
 pub const EVENT_CANCEL: u32 = 0xf;
@@ -129,6 +130,9 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     }
     if ui.widget::<NnConfirm>(node).is_some() {
         return crate::neuronet::confirm::on_event(ui, node, msg);
+    }
+    if ui.widget::<NnPause>(node).is_some() {
+        return crate::neuronet::pause::on_event(ui, node, msg);
     }
     if ui.widget::<NnExit>(node).is_some() {
         // A quit's `DestroyWindow` is the owner's (D1191).

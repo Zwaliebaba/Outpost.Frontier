@@ -445,6 +445,27 @@ pub fn close_now(ui: &mut Ui, id: NodeId) {
     ui.delete_tree(id);
 }
 
+/// `NnPause::OnEvent` (the `Event::Handler` face): 0xf, 0x11 and 0x14
+/// resume (`DoAction(1)`: the window closed and deleted) and are taken;
+/// anything else is not.
+pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+    if !matches!(msg, 0xf | 0x11 | 0x14) {
+        return false;
+    }
+    let mut close = false;
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(p) = w.as_any_mut().downcast_mut::<NnPause>() {
+            p.pending_action = p.do_action(ui, id, 1);
+            close = p.close_pending;
+        }
+    });
+    if close {
+        ui.reparent(id, None);
+        ui.delete_tree(id);
+    }
+    true
+}
+
 /// `Win3DFindByClassName("NN_Pause")`.
 #[must_use]
 pub fn find(ui: &Ui) -> Option<NodeId> {
