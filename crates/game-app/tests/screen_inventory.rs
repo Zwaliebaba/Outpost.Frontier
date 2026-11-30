@@ -162,7 +162,10 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NN_Error",
-        Planned("P5.1: the connection and login errors (D1109)"),
+        Planned(
+            "P5.10: a run that overwrites a read-only save (NN_LoadSave's failed save, ids \
+             0x5cd); nn_error_data.rs checks the C++ source's construction meanwhile",
+        ),
     ),
     (
         Factory,
