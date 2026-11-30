@@ -220,6 +220,9 @@ pub struct NnInventory {
     pub player_cash: Option<NodeId>,
     pub player_title: Option<NodeId>,
     pub close_button: Option<NodeId>,
+    /// `+0x970` / `+0x96c`: the own window's trade-route button and label.
+    pub trade_route_button: Option<NodeId>,
+    pub trade_route_text: Option<NodeId>,
     pub filter_weapons: Option<NodeId>,
     pub filter_cargo_bay: Option<NodeId>,
     pub filter_equipment: Option<NodeId>,
@@ -514,10 +517,41 @@ impl NnInventory {
     fn create_inventory_controls(&mut self, ui: &mut Ui, id: NodeId) {
         let mut show_filters = true;
         let mut show_commodity = true;
-        let base = Vector::ZERO;
-        let filter_base = Vector::ZERO;
+        let mut base = Vector::ZERO;
+        let mut filter_base = Vector::ZERO;
         let mut price_column = 0.025_f32;
         let dealer_trade = self.dealer_trade_mode(ui);
+        // The player's own inventory window (no dealer, not a dealer).
+        let own_window = dealer_trade.is_none() && !self.dealer_mode;
+        let mut close = None;
+        if own_window {
+            let _ = base::set_mesh(
+                ui,
+                id,
+                &mut self.control,
+                b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp",
+                b"",
+            );
+            ui.lend(id, self, |ui| {
+                close = create_button_control(
+                    ui,
+                    id,
+                    b"Inventory_Close",
+                    Some(b"Interface\\NeuroNet\\Inventory\\x.3db"),
+                    &ButtonInit {
+                        sound: Some(SELECT_SOUND),
+                        position: v(0.401, 0.237, 0.0),
+                        half_extents: v(0.02, 0.02, 0.0),
+                        action_button: 1,
+                        tooltip: 0x409,
+                        ..ButtonInit::default()
+                    },
+                );
+            });
+            let _ = self.control.half_extents_from_mesh();
+            base = v(-0.43, 0.258, 0.0);
+            filter_base = v(-0.43, 0.244, 0.0);
+        }
         if let Some(trade) = dealer_trade {
             let _ = base::set_mesh(
                 ui,
@@ -540,19 +574,35 @@ impl NnInventory {
             show_filters = false;
             show_commodity = false;
         }
+        let mut trade_route = (None, None);
         ui.lend(id, self, |ui| {
-            let _ = text(
-                ui,
-                id,
-                b"PlayerTitle",
-                b"PageHeader",
-                v(base.x + 0.219, base.y + -0.039, base.z + 0.0),
-                (0.394, 0.03),
-                0x213f,
-                1,
-                0,
-                false,
-            );
+            if own_window {
+                let _ = text(
+                    ui,
+                    id,
+                    b"PlayerTitle",
+                    b"PageHeader",
+                    v(-0.42, 0.261, 0.0),
+                    (0.839, 0.03),
+                    0x213f,
+                    1,
+                    0,
+                    true,
+                );
+            } else {
+                let _ = text(
+                    ui,
+                    id,
+                    b"PlayerTitle",
+                    b"PageHeader",
+                    v(base.x + 0.219, base.y + -0.039, base.z + 0.0),
+                    (0.394, 0.03),
+                    0x213f,
+                    1,
+                    0,
+                    false,
+                );
+            }
             let _ = text(
                 ui,
                 id,
@@ -707,6 +757,17 @@ impl NnInventory {
                     w.rows[row].mission_text = made;
                 }
             }
+            if own_window {
+                let _ = create_rich_text_win(
+                    ui,
+                    id,
+                    b"InfoCard_Info",
+                    0.36,
+                    0.31,
+                    v(0.027, 0.151, 0.0),
+                    true,
+                );
+            }
             let _ = create_ui_scroll(
                 ui,
                 id,
@@ -772,6 +833,32 @@ impl NnInventory {
                     0x2138,
                 );
             }
+            if own_window {
+                trade_route.0 = create_wire_button_control(
+                    ui,
+                    id,
+                    b"TradeRouteButton",
+                    &WireButtonInit {
+                        sound: Some(ITEM_SOUND),
+                        position: v(base.x + 0.641, base.y - 0.455, base.z),
+                        half_extents: v(0.146, 0.026, 0.0),
+                        tooltip: 0x3d4,
+                        ..WireButtonInit::default()
+                    },
+                );
+                trade_route.1 = text(
+                    ui,
+                    id,
+                    b"TradeRouteText",
+                    b"ButtonText",
+                    v(base.x + 0.54, base.y - 0.433, base.z),
+                    (0.201, 0.06),
+                    0x3dc,
+                    1,
+                    0,
+                    true,
+                );
+            }
             // The hold's bars and label come with the ship (D1148).
             let view = ship_view::create_ship_view_control(
                 ui,
@@ -789,9 +876,15 @@ impl NnInventory {
                 },
             );
             flags_and(ui, view, 0xfc);
-            // The ship view's info button comes with the ship, and docked
-            // there is no jettison panel (D1148).
+            // The ship view's info button and the own window's info-card
+            // title come with the ship, and docked there is no jettison
+            // panel (D1148).
         });
+        if own_window {
+            self.close_button = close;
+            self.trade_route_button = trade_route.0;
+            self.trade_route_text = trade_route.1;
+        }
     }
 
     /// `NN_Dealer::Slot45`: the dealer's controls.
@@ -1602,7 +1695,14 @@ impl NnInventory {
                 }
             }
         }
-        // The trade-route pair is the own window's (D1148).
+        // The own window's trade-route pair: shown for a selected commodity
+        // (the selection, a mission item, `Slot46` and the quantity
+        // controls out of a base are D1148's: nothing is selected).
+        if self.trade_route_button.is_some() && self.trade_route_text.is_some() {
+            let show = self.mode == 4 && self.selected_index != -1;
+            hide(ui, self.trade_route_button, !show);
+            hide(ui, self.trade_route_text, !show);
+        }
     }
 
     /// `FillItemRow` for a market entry (health 0, no toggle, not
@@ -2430,6 +2530,29 @@ pub fn open_dealer(
     let _ = with_window(ui, Some(inventory), |i, ui, id| i.open(ui, id));
     // Property 0x13 (the ship package) is the ship dealer's (D1148).
     Some(inventory)
+}
+
+/// The bar's make of the player's own inventory (`NN_MainButton::OnScaleFinished`
+/// for panel 0x66: `Win3DFindByName("NN_Inventory")`, else
+/// `WinFactoryCreate("NN_Inventory", "NN_Inventory", button, 0)`) under
+/// the bar's inventory button `panel_button`, with the input the window
+/// reads; the bar's open ([`panel_opened`]) follows. `None` when the window
+/// cannot be made.
+pub fn open_own(ui: &mut Ui, panel_button: NodeId, input: &InventoryInput) -> Option<NodeId> {
+    let window = match ui.find_by_name(INVENTORY) {
+        Some(i) => {
+            ui.reparent(i, Some(panel_button));
+            i
+        }
+        None => ui.create_by_class(
+            Some(INVENTORY),
+            INVENTORY,
+            Some(panel_button),
+            &mut Payload::None,
+        )?,
+    };
+    set_input(ui, window, input);
+    Some(window)
 }
 
 /// The bar's open of the inventory panel (`NN_MainButton::OpenPanel`, then

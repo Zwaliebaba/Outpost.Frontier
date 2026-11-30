@@ -82,18 +82,14 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NeuroNetNavMap",
-        Planned("P5.10: claude/p5-stream-a-navmap"),
+        Compared("nn_panels_data.rs", "NeuroNetNavMap"),
     ),
     (
         Factory,
         "NeuroNetStoryStar",
-        Planned("P5.10: claude/p5-stream-a-nn-panels"),
+        Compared("nn_panels_data.rs", "NeuroNetStoryStar"),
     ),
-    (
-        Factory,
-        "NN_Help",
-        Planned("P5.10: claude/p5-stream-a-nn-panels"),
-    ),
+    (Factory, "NN_Help", Compared("nn_panels_data.rs", "NN_Help")),
     (
         Factory,
         "NN_CommodityByBase",

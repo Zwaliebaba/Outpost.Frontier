@@ -1,0 +1,667 @@
+//! The NeuroNet bar's panels the player opens in a base (P5.10): the
+//! navigation map (`NeuroNetNavMap`, `game_app::neuronet::navmap`), the
+//! player's own inventory (`NN_Inventory`, `game_app::neuronet::inventory`),
+//! the mission log (`NeuroNetStoryStar`, `game_app::neuronet::story_star`)
+//! and the information window (`NN_Help`, `game_app::neuronet::help`), on
+//! the original data in `outdir/`, and, with `OUTPOST_CLIENT_ORACLE_BASE_DIR`
+//! set to a C++ client-oracle run of `base_screens.txt` (run r1), against the
+//! run's tree dumps labelled `nn-navmap`, `nn-inventory`, `nn-missionlog`
+//! and `nn-help`.
+//!
+//! The script opens the four panels in that order through their key-map
+//! commands, each dumped and then cancelled. The bar's open
+//! (`NN_MainButton::OpenPanel`, its slide and scale, then `OnScaleFinished`)
+//! is D1135's: the test stands in for its end, which makes the panel's
+//! window under the panel's button, places the button at the slot's origin,
+//! sends the window 0xef01 and shows it, and for its close, which sends
+//! 0xef02. The four are opened on one engine in the run's order, so the
+//! rich-text windows' automatic bars take the manager's serial numbers as
+//! the reference's (`ScrollV_1` for the mission log, `ScrollV_2` for the
+//! information window). The engine is the recording backend with the fake
+//! font backend; its frames draw the interface, so the rich-text windows
+//! lay their text out. The input is the game data's and the run's own: the
+//! base the run's `SendServerSetStartRoom` names, its market, the player's
+//! name and money from `outdir/newplayer.fl`. Each window's subtree is
+//! compared with the dump's, the nodes' indices counted from the window,
+//! leaving out `rtti` (decision O53 (4)) and the text windows' heights.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use game_app::base::market::ClientMarket;
+use game_app::cameras::StillCamera;
+use game_app::neuronet::help::{self, HelpInput};
+use game_app::neuronet::inventory::{self, InventoryInput};
+use game_app::neuronet::market::{self, MarketView};
+use game_app::neuronet::navmap::{self, NavMapInput, NavMapStatics};
+use game_app::neuronet::story_star::{self, StoryStarInput};
+use game_app::neuronet::{self, main_button};
+use game_app::oracle::tree::dump_nodes;
+use game_sim::data::Reports;
+use game_sim::data::config::{DataConfig, GameData};
+use neuron_client::engine::{Engine, EngineConfig, FrameInput};
+use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::text::font::fake::FakeBackend;
+use neuron_client::ui::montage;
+use neuron_client::ui::services::UiServices;
+use neuron_client::ui::shape::FixedTextures;
+use neuron_client::ui::tree::NodeId;
+use neuron_client::window::DisplayMode;
+use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
+use neuron_core::id::create_id;
+use neuron_core::ini::IniReader;
+use neuron_core::rng::CrtRand;
+use neuron_core::vfs::Host;
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("OUTPOST_DATA_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data"),
+        PathBuf::from,
+    )
+}
+
+/// The master copy's top (`newplayer.fl`), the data root's parent.
+fn exe_dir() -> PathBuf {
+    data_dir().join("..")
+}
+
+struct DataFiles(PathBuf);
+
+impl UiServices for DataFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        let rel: Vec<u8> = path
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        let found = Host::new(self.0.clone()).locate(&rel).ok().flatten()?;
+        fs::read(found.path).ok()
+    }
+}
+
+/// The byte-order mark the catalog build puts before a card.
+const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
+
+/// A module's catalog built from its TOML source as `cargo xtask catalog`
+/// builds it.
+fn catalog(text: &str) -> TextCatalog {
+    let module: toml::Table = text.parse().expect("the module's TOML");
+    let mut catalog = TextCatalog::new();
+    let table = |name: &str| {
+        module
+            .get(name)
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (id, value) in table("strings") {
+        let units = value.as_str().unwrap_or_default().encode_utf16().collect();
+        catalog.add_string(id.parse().unwrap(), units).unwrap();
+    }
+    for (id, value) in table("cards") {
+        let mut bytes = CARD_BOM.to_vec();
+        bytes.extend(
+            value
+                .as_str()
+                .unwrap_or_default()
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        catalog.add_card(id.parse().unwrap(), bytes).unwrap();
+    }
+    catalog
+}
+
+/// The client's modules from `outdir/data/text`, in the client's order.
+fn catalogs() -> TextCatalogs {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data/text");
+    let mut catalogs = TextCatalogs::new();
+    for module in CLIENT_MODULES {
+        let text = fs::read_to_string(dir.join(format!("{module}.toml"))).ok();
+        catalogs.register(text.as_deref().map(catalog));
+    }
+    catalogs
+}
+
+/// The line with the value of the first `"key":` at or after `from`
+/// replaced by `"*"`.
+fn mask_from(line: &str, from: usize, key: &str) -> String {
+    let pattern = format!("\"{key}\":");
+    let Some(i) = line[from..].find(&pattern) else {
+        return line.to_owned();
+    };
+    let start = from + i + pattern.len();
+    let bytes = line.as_bytes();
+    let mut end = start;
+    if bytes[start] == b'"' {
+        end += 1;
+        while bytes[end] != b'"' {
+            end += if bytes[end] == b'\\' { 2 } else { 1 };
+        }
+        end += 1;
+    } else {
+        while !matches!(bytes[end], b',' | b'}' | b']') {
+            end += 1;
+        }
+    }
+    format!("{}\"*\"{}", &line[..start], &line[end..])
+}
+
+/// The line without `rtti` and the text windows' heights.
+fn comparable(line: &str) -> String {
+    let mut line = mask_from(line, 0, "rtti");
+    for object in ["\"tw\":{", "\"tc\":{"] {
+        if let Some(at) = line.find(object) {
+            line = mask_from(&line, at, "h");
+        }
+    }
+    line
+}
+
+/// A field's value as text (a number or a quoted string).
+fn field<'a>(line: &'a str, key: &str) -> &'a str {
+    let at = line.find(&format!("\"{key}\":")).expect(key) + key.len() + 3;
+    let end = line[at..].find([',', '}']).map_or(line.len(), |i| at + i);
+    &line[at..end]
+}
+
+/// The engine the client runs on, over the recording backend (no device)
+/// and the fake font backend: its UI manager's control meshes come from the
+/// engine's loader, so `Create` reads the background mesh's box. `None`
+/// without the data.
+fn engine() -> Option<Engine<RecordingBackend>> {
+    let top = exe_dir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(top.join("NeuronComponents.ini")),
+        fs::read(top.join("OutpostFrontier.ini")),
+    ) else {
+        println!("notice: outdir/ has no data; nothing was built");
+        return None;
+    };
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return None;
+    }
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(data_dir(), mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    Some(Engine::new(config, RecordingBackend::default()).expect("the engine"))
+}
+
+/// The game data the client loads (`DataConfig::startup` over the master
+/// copy's INI).
+fn game_data() -> GameData {
+    let config = DataConfig::read(&Host::new(exe_dir()), b"OutpostFrontier.ini").expect("the ini");
+    let mut data = GameData::new();
+    data.load(&Host::new(data_dir()), &config, None);
+    data
+}
+
+/// `newplayer.fl`'s `[Player] money` and `rank`.
+fn new_player() -> Option<(i32, i32)> {
+    let text = fs::read(exe_dir().join("newplayer.fl")).ok()?;
+    let mut reader = IniReader::new();
+    if !reader.open_memory(&text) {
+        return None;
+    }
+    let (mut money, mut rank) = (None, 0);
+    while reader.read_header() {
+        if !reader.is_header(b"Player") {
+            continue;
+        }
+        while reader.read_value() {
+            if reader.is_value(b"money") {
+                money = Some(reader.value_int(0));
+            } else if reader.is_value(b"rank") {
+                rank = reader.value_int(0);
+            }
+        }
+    }
+    money.map(|m| (m, rank))
+}
+
+/// The frame of the C++ run's tree dump `dump`.
+fn dump_frame(tree: &str, dump: u32) -> u32 {
+    let marker = format!("\"rec\":\"dump\",\"dump\":{dump},");
+    let line = tree
+        .lines()
+        .find(|l| l.contains(&marker))
+        .expect("the dump's head");
+    field(line, "frame").parse().unwrap()
+}
+
+/// The dump number of the C++ run's tree dump labelled `label`.
+fn dump_labelled(tree: &str, label: &str) -> Option<u32> {
+    let marker = format!("\"label\":\"{label}\"");
+    let line = tree
+        .lines()
+        .find(|l| l.contains("\"rec\":\"dump\"") && l.contains(&marker))?;
+    field(line, "dump").parse().ok()
+}
+
+/// The oracle mode's `srand` seed (`kOracleRandSeed`, the start record's
+/// `seed`).
+const ORACLE_SEED: u32 = 0x4f52_4143;
+
+/// The client's market of the base `base_id`, filled as the base loads
+/// (`base::market::fill` through `neuronet::market::client_market`), each
+/// good drawing a `rand` from a generator on the oracle's seed. The C++
+/// client's draws before the base loads are not reproduced, so its rand
+/// state there is not; no base of the shipped data sets `price_variance`
+/// (the test checks the base's), and at a variance of 0 the scale is
+/// exactly 1 whatever the draw.
+fn base_market(data: &GameData, base_id: u32) -> ClientMarket {
+    if let Some(base) = data.bases.base(base_id) {
+        assert_eq!(base.price_variance, 0.0, "base {base_id}'s price_variance");
+    }
+    let mut rng = CrtRand::with_seed(ORACLE_SEED);
+    market::client_market(data, base_id, &mut || rng.rand())
+}
+
+/// The input at the base `base_id`.
+fn input(data: &GameData, base_id: u32) -> InventoryInput {
+    let (credits, rank_level) = new_player().expect("newplayer.fl's money");
+    InventoryInput {
+        market: Some(Rc::new(MarketView::build(data, base_market(data, base_id)))),
+        credits,
+        ship_arch_id: 0,
+        last_mode: 0,
+        base_name_ids: data
+            .universe
+            .bases
+            .get(&base_id)
+            .map_or(0, |b| b.strid_name),
+        base_feeling: 1.0,
+        rank_level,
+        single_player: true,
+        max_player_ammo: data.constants.general.max_player_ammo,
+    }
+}
+
+/// The subtree of the node named `name` among `lines` (one dump's node
+/// lines in order), with `i` and `p` counted from that node and without
+/// `rtti` and the text heights.
+fn subtree(lines: &[String], name: &str) -> Vec<String> {
+    let Some(start) = lines
+        .iter()
+        .position(|l| field(l, "name") == format!("\"{name}\""))
+    else {
+        return Vec::new();
+    };
+    let root: i64 = field(&lines[start], "i").parse().unwrap();
+    let depth: i64 = field(&lines[start], "d").parse().unwrap();
+    let mut out = Vec::new();
+    for (n, line) in lines[start..].iter().enumerate() {
+        let d: i64 = field(line, "d").parse().unwrap();
+        if n > 0 && d <= depth {
+            break;
+        }
+        let i: i64 = field(line, "i").parse().unwrap();
+        let p: i64 = field(line, "p").parse().unwrap();
+        let rebased = line
+            .replacen(&format!("\"i\":{i},"), &format!("\"i\":{},", i - root), 1)
+            .replacen(&format!("\"p\":{p},"), &format!("\"p\":{},", p - root), 1)
+            .replacen(&format!("\"d\":{d},"), &format!("\"d\":{},", d - depth), 1);
+        out.push(comparable(&rebased));
+    }
+    out
+}
+
+/// The base of the run's start room, checked against the dealer rooms.
+fn run_base(dir: &Path) -> u32 {
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let layout = fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
+    let start = iclient
+        .lines()
+        .find(|l| l.contains("\"m\":\"SendServerSetStartRoom\""))
+        .expect("the run's SendServerSetStartRoom");
+    let base: u32 = field(start, "BaseId").parse().unwrap();
+    for room in ["Trader", "Equipment"] {
+        let record = layout
+            .lines()
+            .find(|l| {
+                l.contains("\"rec\":\"room\"") && l.contains(&format!("\"nickname\":\"{room}\""))
+            })
+            .expect("the dealer room's record");
+        assert_eq!(
+            field(record, "base"),
+            base.to_string(),
+            "the {room} room's base"
+        );
+    }
+    base
+}
+
+/// One frame of the engine (the interface's update and draw).
+fn frame(engine: &mut Engine<RecordingBackend>) {
+    let mut camera = StillCamera::new((1024, 768));
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut camera);
+}
+
+/// The engine with the montage, the catalogs, the NeuroNet classes and the
+/// bar (`NnSystemInit`). `None` without the data.
+fn bar_engine() -> Option<Engine<RecordingBackend>> {
+    let mut engine = engine()?;
+    let ui = engine.ui_mut().expect("the UI manager");
+    let mut files = DataFiles(data_dir());
+    let textures = files.data_file(montage::BUTTON_TEXTURES_INI);
+    let tiles = files.data_file(montage::BUTTON_MONTAGE_INI);
+    ui.montage.load(
+        textures.as_deref(),
+        tiles.as_deref(),
+        &mut FixedTextures {
+            size: (256, 256),
+            ..FixedTextures::default()
+        },
+    );
+    ui.catalogs = Some(Rc::new(catalogs()));
+    ui.services = Box::new(files);
+    neuronet::register(&mut ui.factory);
+    let mut bar = None;
+    main_button::system_init(ui, &mut bar, true, true);
+    frame(&mut engine);
+    Some(engine)
+}
+
+/// The bar's button of panel slot `slot`.
+fn panel_button(engine: &mut Engine<RecordingBackend>, name: &[u8]) -> NodeId {
+    engine
+        .ui_mut()
+        .unwrap()
+        .find_by_name(name)
+        .expect("the bar's panel button")
+}
+
+/// The C++ dump labelled `label`'s node lines.
+fn cpp_nodes(text: &str, label: &str) -> (u32, Vec<String>) {
+    let dump = dump_labelled(text, label).unwrap_or_else(|| panic!("a dump labelled {label}"));
+    let prefix = format!("{{\"dump\":{dump},\"i\":");
+    let lines = text
+        .lines()
+        .filter(|l| l.starts_with(&prefix))
+        .map(String::from)
+        .collect();
+    (dump, lines)
+}
+
+/// The port's window `name` against the C++ dump labelled `label`, whose
+/// subtree has `count` nodes.
+fn compare_window(
+    engine: &mut Engine<RecordingBackend>,
+    text: &str,
+    label: &str,
+    name: &str,
+    count: usize,
+) {
+    let (dump, cpp) = cpp_nodes(text, label);
+    let port = dump_nodes(engine.ui_mut().unwrap(), dump).nodes;
+    let ours = subtree(&port, name);
+    let theirs = subtree(&cpp, name);
+    // A comparison of nothing fails.
+    assert_eq!(theirs.len(), count, "{name} in the C++ dump {dump}");
+    for (a, b) in ours.iter().zip(&theirs) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(ours.len(), theirs.len(), "{name}'s nodes");
+    println!(
+        "tree.jsonl dump {dump} ({label}): {} nodes of {name} are equal",
+        ours.len()
+    );
+}
+
+/// The inventory's input at the base `base_id`.
+fn inventory_input(data: &GameData, base_id: u32) -> InventoryInput {
+    input(data, base_id)
+}
+
+/// The run's last IClient call `method` at or before `frame`.
+fn last_call<'a>(iclient: &'a str, method: &str, frame: u32) -> Option<&'a str> {
+    let marker = format!("\"m\":\"{method}\"");
+    iclient
+        .lines()
+        .rev()
+        .find(|l| l.contains(&marker) && field(l, "frame").parse::<u32>().unwrap() <= frame)
+}
+
+/// The JSON string after `"key":"`.
+fn string_field<'a>(line: &'a str, key: &str) -> &'a str {
+    let at = line.find(&format!("\"{key}\":\"")).expect(key) + key.len() + 4;
+    let end = at + line[at..].find('"').expect("the string's end");
+    &line[at..end]
+}
+
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The mission log's input as the run gives it before `frame`: the history
+/// from its `SendCommonSetMissionLog` (`StoryStarLoadHistory`), and no best
+/// path, which its `SendServerSetMissionObjectives` with no records leaves
+/// (`BestPathSetObjectives` clears `G_BestPaths`).
+fn story_star_input(dir: &Path, frame: u32) -> StoryStarInput {
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let log = last_call(&iclient, "SendCommonSetMissionLog", frame).expect("the run's mission log");
+    let objectives = last_call(&iclient, "SendServerSetMissionObjectives", frame)
+        .expect("the run's mission objectives");
+    assert_eq!(
+        field(objectives, "Count"),
+        "0",
+        "the test builds no best path: {objectives}"
+    );
+    StoryStarInput {
+        single_player: true,
+        force_mission_log: false,
+        history: story_star::load_history(&hex_bytes(string_field(log, "Data"))),
+        best_path: Vec::new(),
+    }
+}
+
+/// The information window's input docked at the base `base_id`: the
+/// base's and its system's names, the system object that is the base (its
+/// infocard and visit bits, with the player's visit-map flags of its
+/// nickname from the run's `SendCommonSetVisitedState`) and the infocard
+/// map's entry of its infocard (`outdir`'s `interface\InfocardMap.ini`).
+fn help_input(dir: &Path, data: &GameData, base_id: u32) -> HelpInput {
+    let base = data.universe.bases.get(&base_id).expect("the base");
+    let system = data
+        .universe
+        .systems
+        .get(&base.system)
+        .expect("the base's system");
+    let objects = data.universe.system_objects(
+        &Host::new(data_dir()),
+        system,
+        &data.strings,
+        &mut Reports::default(),
+    );
+    let object = help::base_object(&objects, base_id).expect("the base's system object");
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let visited = last_call(&iclient, "SendCommonSetVisitedState", u32::MAX)
+        .map(|l| hex_bytes(string_field(l, "Data")))
+        .unwrap_or_default();
+    let id = create_id(&object.nickname);
+    let count = visited
+        .get(..4)
+        .map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut map_flags = 0;
+    for index in 0..usize::try_from(count).unwrap_or(0) {
+        let at = 4 + index * 5;
+        let (Some(key), Some(&flags)) = (visited.get(at..at + 4), visited.get(at + 4)) else {
+            break;
+        };
+        if u32::from_le_bytes([key[0], key[1], key[2], key[3]]) == id {
+            map_flags = flags;
+        }
+    }
+    let map = fs::read(data_dir().join("INTERFACE/infocardmap.ini"))
+        .map(|t| help::load_infocard_map(&t))
+        .unwrap_or_default();
+    HelpInput {
+        docked: true,
+        system_name_ids: system.strid_name,
+        base_name_ids: base.strid_name,
+        base_ids_info: object.ids_info,
+        visit_flags: object.visit | map_flags,
+        infocard: map.get(&object.ids_info.cast_unsigned()).copied(),
+    }
+}
+
+/// The navigation map's input docked at the base `base_id` before `frame`:
+/// the player's system is the base's (the run's `SendServerSetStartRoom`
+/// names the base), with its name and whether it is one of the four the
+/// map never names; no waypoints and no best path, which the run's last
+/// `SendServerSetMissionObjectives` with no records leaves.
+fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMapInput {
+    let base = data.universe.bases.get(&base_id).expect("the base");
+    let system = data
+        .universe
+        .systems
+        .get(&base.system)
+        .expect("the base's system");
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let objectives = last_call(&iclient, "SendServerSetMissionObjectives", frame)
+        .expect("the run's mission objectives");
+    assert_eq!(
+        field(objectives, "Count"),
+        "0",
+        "the test builds no best path: {objectives}"
+    );
+    NavMapInput {
+        briefing: false,
+        player_system: base.system,
+        player_system_name_ids: system.strid_name,
+        player_system_hidden: navmap::HIDDEN_SYSTEMS
+            .iter()
+            .any(|n| create_id(n) == base.system),
+        waypoint_count: 0,
+        best_path_count: 0,
+    }
+}
+
+/// Opens, runs and dumps a panel as the script does: the window made under
+/// the bar's button `button` (slot `slot`), opened, `frames` frames, the
+/// comparison, then the close and a frame.
+#[allow(clippy::too_many_arguments)]
+fn panel(
+    engine: &mut Engine<RecordingBackend>,
+    text: &str,
+    label: &str,
+    name: &str,
+    count: usize,
+    slot: usize,
+    button: NodeId,
+    window: NodeId,
+) {
+    frame(engine);
+    neuronet::panel_window_opened(
+        engine.ui_mut().unwrap(),
+        button,
+        main_button::PANEL_ORIGIN[slot],
+        window,
+    );
+    for _ in 0..2 {
+        frame(engine);
+    }
+    compare_window(engine, text, label, name, count);
+    neuronet::panel_window_closed(engine.ui_mut().unwrap(), window);
+    frame(engine);
+}
+
+#[test]
+fn the_panels_equal_the_cpp_clients_dumps() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_BASE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_BASE_DIR is not set; nothing was compared");
+        return;
+    };
+    let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let base = run_base(&dir);
+    let data = game_data();
+    let Some(mut engine) = bar_engine() else {
+        return;
+    };
+    // USER_NAV_MAP: the navigation map of the player's system.
+    let (dump, _) = cpp_nodes(&text, "nn-navmap");
+    let input = navmap_input(&dir, &data, base, dump_frame(&text, dump));
+    let button = panel_button(&mut engine, b"NNNavmapButton");
+    let window = navmap::make(
+        engine.ui_mut().unwrap(),
+        button,
+        input,
+        NavMapStatics::default(),
+    )
+    .expect("NeuroNetNavMap");
+    panel(
+        &mut engine,
+        &text,
+        "nn-navmap",
+        "NeuroNetNavMap",
+        108,
+        0,
+        button,
+        window,
+    );
+    // USER_INVENTORY: the player's own inventory.
+    let button = panel_button(&mut engine, b"NNInventoryButton");
+    let window = inventory::open_own(
+        engine.ui_mut().unwrap(),
+        button,
+        &inventory_input(&data, base),
+    )
+    .expect("NN_Inventory");
+    frame(&mut engine);
+    inventory::panel_opened(
+        engine.ui_mut().unwrap(),
+        button,
+        main_button::PANEL_ORIGIN[1],
+        window,
+    );
+    for _ in 0..2 {
+        frame(&mut engine);
+    }
+    compare_window(&mut engine, &text, "nn-inventory", "NN_Inventory", 54);
+    neuronet::panel_window_closed(engine.ui_mut().unwrap(), window);
+    frame(&mut engine);
+    // USER_STORY_STAR: the mission log.
+    let (dump, _) = cpp_nodes(&text, "nn-missionlog");
+    let input = story_star_input(&dir, dump_frame(&text, dump));
+    let button = panel_button(&mut engine, b"NNMissionLogButton");
+    let window =
+        story_star::make(engine.ui_mut().unwrap(), button, input).expect("the mission log");
+    panel(
+        &mut engine,
+        &text,
+        "nn-missionlog",
+        "NeuroNetStoryStar",
+        9,
+        2,
+        button,
+        window,
+    );
+    // USER_HELP: the information window.
+    let button = panel_button(&mut engine, b"NNHelpButton");
+    let window = help::make(
+        engine.ui_mut().unwrap(),
+        button,
+        help_input(&dir, &data, base),
+    )
+    .expect("NN_Help");
+    panel(
+        &mut engine,
+        &text,
+        "nn-help",
+        "NN_Help",
+        5,
+        4,
+        button,
+        window,
+    );
+}
