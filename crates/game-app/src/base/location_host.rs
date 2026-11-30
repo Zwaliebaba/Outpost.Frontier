@@ -57,6 +57,9 @@ pub struct ClientLocationHost<'a> {
     pub ui: Option<&'a mut Ui>,
     /// The oracle mode's script, which notes the room screens.
     pub oracle: Option<&'a mut OracleScript>,
+    /// The arrival text's window (`G_NnArrivalText`), when the client keeps
+    /// one.
+    pub arrival_text: Option<&'a mut Option<NodeId>>,
     /// Single player (`SinglePlayer()`).
     pub single_player: bool,
     /// A synchronisation failed: single player asks to quit
@@ -98,6 +101,7 @@ impl LocationParts {
             rand: &mut self.rand,
             ui,
             oracle,
+            arrival_text: None,
             single_player,
             sync_failed: false,
             base_change: None,
@@ -145,9 +149,13 @@ impl LocationHost for ClientLocationHost<'_> {
             ui.destroy(id);
         }
     }
-    /// `NnArrivalTextDestroy`: the arrival text comes with the space
-    /// entry's NeuroNet windows (P5.7).
-    fn arrival_text_destroy(&mut self) {}
+    /// `NnArrivalTextDestroy` on the client's arrival text window.
+    fn arrival_text_destroy(&mut self) {
+        if let (Some(ui), Some(window)) = (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
+        {
+            crate::neuronet::arrival_text::destroy(ui, window);
+        }
+    }
     /// `NotifyInventoryLocationLeft`: property 0x4b on "NN_Inventory", when
     /// it is a control.
     fn inventory_location_left(&mut self) {

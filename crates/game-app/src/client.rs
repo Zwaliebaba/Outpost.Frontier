@@ -905,10 +905,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
 /// frame enters the player's base (`EnterGameflowBase`), each frame after
 /// it steps the base (`UpdateGameflowBaseFrame`), and `Destroy` leaves it
-/// (`LeaveGameflowBase`). The NeuroNet system's start and end
-/// (`NnSystemInit(true)`, `NnSystemShutdown`) come with stream A's
-/// NeuroNet windows; the black frame before the base is entered draws
-/// nothing yet.
+/// (`LeaveGameflowBase`). The first frame also starts the NeuroNet bar
+/// (`NnSystemInit(true)`, stream A's `neuronet::main_button`);
+/// `NnSystemShutdown` on `Destroy` has no port yet (the space state does
+/// not call it either), and the black frame before the base is entered
+/// draws nothing yet.
 #[derive(Debug, Default)]
 pub struct Gameflow {
     state: crate::base::gameflow::GameflowState,
@@ -954,6 +955,7 @@ impl Gameflow {
             let mut host = core
                 .location_parts
                 .host(&source, sound, ui, oracle, single_player);
+            host.arrival_text = Some(&mut core.nn_arrival_text);
             out = Some(f(
                 &mut self.state,
                 &mut core.location,
@@ -1005,6 +1007,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
         if self.state.first_frame_pending {
             self.state.first_frame_pending = false;
+            // `NnSystemInit(true)`: the NeuroNet bar.
+            let single_player = !cx.core.multiplayer;
+            if let Some(ui) = cx.interface.ui() {
+                crate::neuronet::main_button::system_init(
+                    ui,
+                    &mut cx.core.nn_main_button,
+                    true,
+                    single_player,
+                );
+            }
             let (base, mut location) = cx
                 .core
                 .link
