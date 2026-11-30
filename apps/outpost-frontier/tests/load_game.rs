@@ -287,7 +287,8 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     );
 
     // The room runtimes the base entry made (P5.9): their props' loads,
-    // animations, pads, runtimes, flashlights and characters, against l1's
+    // animations, pads, runtimes, flashlights, characters and scenes (the
+    // scene lists and the sequences they play), against l1's
     // layout.jsonl (the engine instances are judged by room_runtime_data:
     // the C++ run also loads its characters' meshes here). Frame 0's
     // records are the oracle mode's own room probe, before the game.
@@ -298,13 +299,15 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
         "\"rec\":\"roomcharupd\"",
         "\"rec\":\"roomanims\"",
         "\"rec\":\"roomflashlights\"",
+        "\"rec\":\"roomscenes\"",
+        "\"rec\":\"roomseq\"",
     ];
     let wanted = |l: &str| recs.iter().any(|r| l.contains(r));
     let text = std::fs::read_to_string(root.join("l1").join("layout.jsonl")).expect("layout.jsonl");
     // The runtime's props are the loads just before its roomanims and
     // roompads records;
-    // the props a scene script spawns later load too, but the room's scenes
-    // are not the port's yet.
+    // the props a scene script spawns later load too, but the scripts spawn
+    // nothing in the port yet (D1705).
     let mut lines: Vec<&str> = Vec::new();
     let mut pending: Vec<&str> = Vec::new();
     for l in text.lines().filter(|l| wanted(l)) {
@@ -341,6 +344,10 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     assert!(
         cpp.iter().any(|l| l.contains(recs[3])),
         "the base entry placed no character"
+    );
+    assert!(
+        cpp.iter().any(|l| l.contains(recs[6])),
+        "the base entry wrote no scene lists"
     );
     println!(
         "the {} room runtime records up to frame {BASE_FRAMES_END} equal the C++ client's",

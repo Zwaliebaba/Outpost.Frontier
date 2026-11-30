@@ -9,3 +9,5 @@ pub mod market;
 pub mod nav_bar;
 pub mod room_data;
 pub mod room_runtime;
+pub mod room_scenes;
+pub mod script_sequence;

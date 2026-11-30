@@ -12,10 +12,11 @@
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
 //! its instance calls beside the UI and the sound). Not yet the host's: the base's solar and visit flags
 //! after its load (`StoryStarForgetLastObjective` and the visit tail of
-//! `SetPlayerBaseId`), the rest of the room's runtime and its scenes
-//! (`RoomControlPlayScenes`), and the navigation bar's rooms
-//! (`OnLocationEntered`). They are P5.9's next
-//! increments; until then those calls do nothing.
+//! `SetPlayerBaseId`), the rest of the room's runtime, what the room's
+//! scene sequences do to the rest of the client (`room_scenes`,
+//! `script_sequence`, divergences D1705 and D1706), and the navigation
+//! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
+//! until then those calls do nothing.
 
 use std::collections::BTreeMap;
 
@@ -31,14 +32,17 @@ use super::market::ClientMarket;
 use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
+use super::room_scenes::{SceneInputs, SceneSource};
+use super::script_sequence::{NoHost, ScriptCx, ScriptManager};
 use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
     room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
-    room_prop_load_line, room_runtime_line,
+    room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line,
 };
 use crate::oracle::script::OracleScript;
+use crate::receiver::location::LocationDb;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
 const INVENTORY: &[u8] = b"NN_Inventory";
@@ -90,6 +94,11 @@ pub struct ClientLocationHost<'a> {
     pub surface: (u32, u32),
     /// The room runtimes made, by room.
     pub runtimes: &'a mut BTreeMap<u32, RoomRuntime>,
+    /// The Gf script manager (`G_GfScriptManager`), which plays the rooms'
+    /// scenes.
+    pub sequences: &'a mut ScriptManager,
+    /// `G_RoomControlLandingPending`.
+    pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
     /// the oracle mode.
     pub layout: Option<(&'a mut Vec<String>, u32)>,
@@ -116,6 +125,10 @@ pub struct LocationParts {
     pub rand: CrtRand,
     /// The room runtimes made, by room.
     pub runtimes: BTreeMap<u32, RoomRuntime>,
+    /// The Gf script manager.
+    pub sequences: ScriptManager,
+    /// `G_RoomControlLandingPending`.
+    pub landing_pending: bool,
 }
 
 impl LocationParts {
@@ -143,6 +156,8 @@ impl LocationParts {
             engine: None,
             surface: (1024, 768),
             runtimes: &mut self.runtimes,
+            sequences: &mut self.sequences,
+            landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
             sync_failed: false,
@@ -247,9 +262,45 @@ impl LocationHost for ClientLocationHost<'_> {
             lines.push(room_char_line(*frame, props.room_id, props.key, update));
         }
     }
-    /// `NavBarEnsure`'s window; the room's scenes and the bar's rooms are
-    /// not the host's yet (module documentation).
-    fn room_entered(&mut self, _room: u32) {
+    /// `RoomControlPlayScenes` on the room's runtime, in the oracle mode
+    /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`'s
+    /// window (the bar's rooms are not the host's yet).
+    fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb) {
+        let player_ship = self
+            .runtimes
+            .values()
+            .any(|r| usize::try_from(r.pads.player_pad).is_ok_and(|p| r.pads.pads[p].player));
+        if let (Some(game), Some(data), Some(runtime)) =
+            (self.game, data, self.runtimes.get_mut(&room))
+        {
+            let inputs = SceneInputs {
+                game,
+                mirror: db.room(room),
+                landing_pending: *self.landing_pending,
+                player_ship,
+            };
+            let mut host = NoHost;
+            let mut cx = ScriptCx {
+                source: self.source,
+                module: self.scripts,
+                reports: self.reports,
+                host: &mut host,
+            };
+            let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
+            // `RoomControlStartScenes` ends, either way, with the landing
+            // no longer pending.
+            *self.landing_pending = false;
+            if let Some((lines, frame)) = self.layout.as_mut() {
+                lines.push(room_scenes_line(*frame, room, &played.lists));
+                for (source, id) in &played.sequences {
+                    if let Some(s) = self.sequences.sequence(*id)
+                        && *source != SceneSource::Landing
+                    {
+                        lines.push(room_sequence_line(*frame, room, source.name(), s));
+                    }
+                }
+            }
+        }
         if let Some(ui) = self.ui.as_deref_mut() {
             let _ = nav_bar::ensure(ui);
         }
@@ -284,6 +335,21 @@ impl LocationHost for ClientLocationHost<'_> {
             script.note_screen("room", location);
         }
     }
+    fn set_landing_pending(&mut self, pending: bool) {
+        *self.landing_pending = pending;
+    }
+    /// The scene sequences advanced; what they do to the rest of the
+    /// client is not the host's yet (divergence D1705).
+    fn update_scripts(&mut self, ms: i32) {
+        let mut host = NoHost;
+        let mut cx = ScriptCx {
+            source: self.source,
+            module: self.scripts,
+            reports: self.reports,
+            host: &mut host,
+        };
+        self.sequences.update(ms, &mut cx);
+    }
 }
 
 #[cfg(test)]
@@ -312,7 +378,7 @@ mod tests {
         // Without an interface the window calls do nothing.
         host.nav_bar_destroy();
         host.inventory_location_left();
-        host.room_entered(70);
+        host.room_entered(70, None, &LocationDb::default());
         assert_eq!(
             host.base_change,
             Some(BaseChange {
