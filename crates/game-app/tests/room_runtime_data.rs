@@ -15,6 +15,10 @@
 //! run that made no room runtime fails. Without the
 //! variable it prints a notice.
 //!
+//! The room's flashlights (`RoomControlLoadFlashlights`, the
+//! `roomflashlights` record after each runtime's) are resolved on the main
+//! prop's instance in that engine.
+//!
 //! Each prop's engine instance (`MiscUtilLoadEngineInstance`, the
 //! `engineinst` record) is made by the runtime in one engine over the
 //! recording backend and `outdir/`'s data, the rooms in the run's order: a PetalDB
@@ -27,7 +31,9 @@ use game_app::base::market::{self, ClientMarket, ListGood};
 use game_app::base::room_data::RoomData;
 use game_app::base::room_runtime::{self, RuntimeInputs, RuntimeProp};
 use game_app::oracle::engine::engine_instance_line;
-use game_app::oracle::room::{room_pads_line, room_prop_load_line, room_runtime_line};
+use game_app::oracle::room::{
+    room_flashlights_line, room_pads_line, room_prop_load_line, room_runtime_line,
+};
 use game_sim::data::Reports;
 use game_sim::data::config::{DataConfig, GameData};
 use neuron_client::engine::{Engine, EngineConfig};
@@ -130,7 +136,11 @@ fn room_runtime_records_equal_the_cpp_client() {
     let cpp: Vec<&str> = lines
         .iter()
         .copied()
-        .filter(|l| l.contains("\"rec\":\"roompads\"") || l.contains("\"rec\":\"roomruntime\""))
+        .filter(|l| {
+            l.contains("\"rec\":\"roompads\"")
+                || l.contains("\"rec\":\"roomruntime\"")
+                || l.contains("\"rec\":\"roomflashlights\"")
+        })
         .collect();
     // The `roompropload` records just before each `roompads` record: the
     // runtime's props (a scene script's spawned props load elsewhere).
@@ -146,6 +156,7 @@ fn room_runtime_records_equal_the_cpp_client() {
     let mut engine = engine(&root, surface);
     let mut prop_records = 0;
     let mut instances = 0;
+    let mut flashlights = 0;
     let mut module = ScriptModule::new();
     let mut reports = Reports::default();
     let mut port = Vec::new();
@@ -220,6 +231,8 @@ fn room_runtime_records_equal_the_cpp_client() {
         }
         port.push(room_pads_line(frame, &runtime));
         port.push(room_runtime_line(frame, &runtime));
+        port.push(room_flashlights_line(frame, &runtime));
+        flashlights += runtime.flashlights.len();
         runtimes += 1;
     }
     if let Some(i) = cpp.iter().zip(&port).position(|(c, p)| *c != p.as_str()) {
@@ -234,7 +247,7 @@ fn room_runtime_records_equal_the_cpp_client() {
     assert!(runtimes > 0, "the run made no room runtime");
     assert!(instances > 0, "no prop made an engine instance");
     println!(
-        "layout.jsonl: {runtimes} room runtimes, {} records equal, {prop_records} prop loads and {instances} engine instances equal",
+        "layout.jsonl: {runtimes} room runtimes, {} records equal ({flashlights} flashlights), {prop_records} prop loads and {instances} engine instances equal",
         cpp.len()
     );
 }

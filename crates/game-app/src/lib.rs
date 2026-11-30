@@ -14,6 +14,7 @@ pub mod client_state;
 pub mod effect_arch;
 pub mod engine_instance;
 pub mod environment;
+pub mod flash_light;
 pub mod frame;
 pub mod gf_light;
 pub mod hud;

@@ -316,6 +316,40 @@ pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRu
     j.finish()
 }
 
+/// The `roomflashlights` record `OracleOnRoomFlashlights` writes after
+/// the runtime's: each flashlight's colour, rate, phase, sizes, lit
+/// fraction and frame.
+#[must_use]
+pub fn room_flashlights_line(
+    frame: u32,
+    runtime: &crate::base::room_runtime::RoomRuntime,
+) -> String {
+    let mut j = head(frame, "roomflashlights");
+    j.uint("room", runtime.room);
+    j.begin_array("lights");
+    for l in &runtime.flashlights {
+        j.begin_object_item();
+        floats(&mut j, "color", &[l.color.x, l.color.y, l.color.z]);
+        j.float("rate", l.rate)
+            .float("phase", l.phase)
+            .float("bulb", l.bulb_size)
+            .float("glow", l.glow_size)
+            .float("blink", l.blink_fraction);
+        let m = l.orient.m;
+        floats(
+            &mut j,
+            "orient",
+            &[
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ],
+        );
+        floats(&mut j, "pos", &[l.pos.x, l.pos.y, l.pos.z]);
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The `roomcharupd` record `RoomControlUpdateCharacter` writes for a record
 /// it takes.
 #[must_use]

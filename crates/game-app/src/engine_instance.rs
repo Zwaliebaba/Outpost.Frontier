@@ -12,6 +12,7 @@ use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::scene::{ArchetypeId, InstanceId};
 
 use game_sim::data::Reports;
+use game_sim::object::bounds::HardpointSummary;
 
 /// The source file the loader's warnings name (`kMiscUtilCpp`).
 const MISC_UTIL_CPP: &str = "Client\\cmn\\MiscUtil.cpp";
@@ -93,6 +94,11 @@ pub trait InstanceEngine {
     fn destroy_instance(&mut self, instance: InstanceId);
     /// `ReleaseMaterialEntrySlot` on a non-null entry.
     fn release_material_entry(&mut self, entry: MaterialEntry);
+    /// `HardpointSummary::analyze_instance`: every hardpoint of the tree
+    /// under `instance` (none for -1).
+    fn hardpoints(&mut self, instance: Option<InstanceId>) -> HardpointSummary;
+    /// `GetInstanceTransform`: the instance's world transform.
+    fn instance_transform(&mut self, instance: Option<InstanceId>) -> Transform;
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
@@ -116,6 +122,16 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     fn release_material_entry(&mut self, entry: MaterialEntry) {
         EngineInstances::release_material_entry(self, entry);
     }
+    fn hardpoints(&mut self, instance: Option<InstanceId>) -> HardpointSummary {
+        let mut summary = HardpointSummary::default();
+        self.with_scene(|scene| summary.analyze_instance(scene, instance));
+        summary
+    }
+    fn instance_transform(&mut self, instance: Option<InstanceId>) -> Transform {
+        let mut out = Transform::IDENTITY;
+        self.with_scene(|scene| out = scene.instance_transform(instance));
+        out
+    }
 }
 
 impl<B: Backend + 'static> InstanceEngine for Engine<B> {
@@ -138,6 +154,12 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn release_material_entry(&mut self, entry: MaterialEntry) {
         self.instances().release_material_entry(entry);
+    }
+    fn hardpoints(&mut self, instance: Option<InstanceId>) -> HardpointSummary {
+        self.instances().hardpoints(instance)
+    }
+    fn instance_transform(&mut self, instance: Option<InstanceId>) -> Transform {
+        self.instances().instance_transform(instance)
     }
 }
 

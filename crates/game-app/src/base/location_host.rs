@@ -34,7 +34,9 @@ use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
-use crate::oracle::room::{room_char_line, room_pads_line, room_prop_load_line, room_runtime_line};
+use crate::oracle::room::{
+    room_char_line, room_flashlights_line, room_pads_line, room_prop_load_line, room_runtime_line,
+};
 use crate::oracle::script::OracleScript;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
@@ -218,6 +220,7 @@ impl LocationHost for ClientLocationHost<'_> {
             }
             lines.push(room_pads_line(*frame, &runtime));
             lines.push(room_runtime_line(*frame, &runtime));
+            lines.push(room_flashlights_line(*frame, &runtime));
         }
         self.runtimes.insert(room, runtime);
     }

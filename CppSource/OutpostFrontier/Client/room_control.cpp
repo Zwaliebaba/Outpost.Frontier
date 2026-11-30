@@ -2225,6 +2225,35 @@ static void OracleOnRoomRuntime(FRoomRuntime* Runtime)
     OracleWriteRecord(kOracleLayout, J.Finish());
 }
 
+// Oracle instrumentation (P0.5): the room's flashlights as RoomControlLoadFlashlights made them
+// -- each light's colour, rate, phase, bulb and glow sizes, lit fraction and frame.
+static void OracleOnRoomFlashlights(FRoomRuntime* Runtime)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomflashlights");
+    J.Uint("room", Runtime->RoomId);
+    J.BeginArray("lights");
+    for (int Index = 0; Index < Runtime->FlashlightCount; ++Index)
+    {
+        FFlashLight const* Light = Runtime->Flashlights[Index];
+        J.BeginObject(nullptr);
+        J.FloatArray("color", &Light->Color.x, 3);
+        J.Float("rate", Light->Rate);
+        J.Float("phase", Light->Phase);
+        J.Float("bulb", Light->BulbSize);
+        J.Float("glow", Light->GlowSize);
+        J.Float("blink", Light->BlinkFraction);
+        J.FloatArray("orient", &Light->Orient.E[0][0], 9);
+        J.FloatArray("pos", &Light->Pos.x, 3);
+        J.EndObject();
+    }
+    J.EndArray();
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 FRoomRuntime* CreateRoomRuntime(RoomData* Room)
 {
     // operator new(0x13ac) then the routine. baseline leaves the bytes the routine does not
@@ -2301,6 +2330,7 @@ FRoomRuntime* CreateRoomRuntime(RoomData* Room)
     ClearHoveredHotspot();
     UnlockHotspotInput();
     OracleOnRoomRuntime(Runtime); // Oracle instrumentation (P0.5)
+    OracleOnRoomFlashlights(Runtime); // Oracle instrumentation (P0.5)
     return Runtime;
 }
 

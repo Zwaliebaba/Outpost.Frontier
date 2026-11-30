@@ -35,16 +35,23 @@ use game_sim::protocol::base_props::CharacterProperties;
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::make_location_id;
 
+use game_sim::object::bounds::HardpointSummary;
+use game_sim::object::csys::csys_interpolate;
 use neuron_client::engine::MaterialEntry;
 use neuron_client::engine::camera::ViewCamera;
+use neuron_core::math::{Transform, Vector, mul_transform};
 use neuron_core::scene::InstanceId;
 
 use super::market::{ClientMarket, collect_category};
 use super::room_data::{Frame, RoomCamera, RoomData};
 use crate::engine_instance::{InstanceEngine, LoadedInstance, ScriptSet, instance_matrix};
+use crate::flash_light::FlashLight;
 use crate::gf_light::GfLightWrapper;
 
 /// `RoomControlHotspot.cpp`, for the unknown-behaviour report.
+/// The source file `FlashLightSetInfo::fixup`'s reports name.
+const ROOM_DATA_CPP: &str = "Common\\RoomData.cpp";
+
 const ROOM_CONTROL_HOTSPOT_CPP: &str = "Client\\Gf\\RoomControlHotspot.cpp";
 
 /// A room prop as `RoomControlLoadProps` made it (`FObjectProp` and its
@@ -151,6 +158,10 @@ pub struct RoomRuntime {
     pub placements: Vec<RoomPlacement>,
     /// `+0x518`: the room's characters, 0x40 slots.
     pub characters: [Option<RoomCharacter>; CHARACTER_SLOTS],
+    /// The main prop's instance (`MainInstance`), -1 for none.
+    pub main_instance: Option<InstanceId>,
+    /// `+0x81c`: the room's flashlights, each set's lights in order.
+    pub flashlights: Vec<FlashLight>,
 }
 
 /// The room's character slots (`+0x518`).
@@ -636,10 +647,18 @@ pub fn create(
     base_id: u32,
     room: &RoomData,
     inputs: &RuntimeInputs<'_>,
-    engine: Option<&mut (dyn InstanceEngine + '_)>,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
 ) -> RoomRuntime {
-    let props = props(room, base_id, inputs.game, engine, reports);
+    let props = props(room, base_id, inputs.game, engine.as_deref_mut(), reports);
+    // The last main prop's instance (`RoomControlLoadProps`).
+    let main_instance = props
+        .iter()
+        .rev()
+        .find(|p| p.main)
+        .and_then(RuntimeProp::instance);
+    let frames = flashlight_frames(room, main_instance, engine);
+    let flashlights = load_flashlights(room, &frames);
     let room_camera_info = setup_camera(room);
     let lights = room
         .lights
@@ -670,7 +689,127 @@ pub fn create(
         camera,
         placements,
         characters: [None; CHARACTER_SLOTS],
+        main_instance,
+        flashlights,
     }
+}
+
+/// `RoomData::fixup`'s flashlight sets (`FlashLightSetInfo::fixup`): each
+/// set's resolved frames. A light's frame is its hardpoint's on the main
+/// prop's tree (the hardpoint's transform in its instance's world
+/// transform), or the room's setpoint of that name (the last one, case
+/// ignored), else the identity; each miss is reported. A set gives its
+/// lights' frames in order, a line `numlights` frames from its first
+/// light's to its second's.
+fn flashlight_frames(
+    room: &RoomData,
+    main_instance: Option<InstanceId>,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
+) -> Vec<Vec<Transform>> {
+    let summary = match (engine.as_deref_mut(), main_instance) {
+        (Some(engine), Some(_)) => engine.hardpoints(main_instance),
+        _ => HardpointSummary::default(),
+    };
+    let mut out = Vec::new();
+    for set in &room.flashlights {
+        let count = set.hardpoints.len().max(set.setpoints.len());
+        let mut frames = vec![Transform::IDENTITY; count];
+        for (index, frame) in frames.iter_mut().enumerate() {
+            if let Some(Some(name)) = set.hardpoints.get(index) {
+                if let Some(info) = summary.info_by_name(name) {
+                    let local = Transform {
+                        rotation: info.orientation(),
+                        translation: info.position(),
+                    };
+                    let at = summary.find_name_instance(name);
+                    let world = engine
+                        .as_deref_mut()
+                        .map_or(Transform::IDENTITY, |e| e.instance_transform(at));
+                    *frame = mul_transform(&world, &local);
+                } else {
+                    diag::dump(
+                        DumpFlags::ERROR,
+                        &format!(
+                            "{ROOM_DATA_CPP}(391) : *** ERROR: Cannot find hardpoint {} in the ONE room object\n",
+                            String::from_utf8_lossy(name)
+                        ),
+                    );
+                }
+            }
+            if let Some(Some(name)) = set.setpoints.get(index) {
+                let found = room.setpoints.iter().rev().find(|s| {
+                    s.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                });
+                if let Some(setpoint) = found {
+                    *frame = instance_matrix(setpoint.frame.pos, setpoint.frame.orient);
+                } else {
+                    let shown = String::from_utf8_lossy(name);
+                    diag::dump(
+                        DumpFlags::ERROR,
+                        &format!(
+                            "{ROOM_DATA_CPP}(1448) : *** ERROR: script  calls for setpoint {shown} which does not exist in room .ini = {}\n",
+                            String::from_utf8_lossy(&room.file)
+                        ),
+                    );
+                    diag::dump(
+                        DumpFlags::ERROR,
+                        &format!(
+                            "{ROOM_DATA_CPP}(404) : *** ERROR: Cannot find setpoint {shown}\n"
+                        ),
+                    );
+                }
+            }
+        }
+        out.push(match set.mode {
+            1 => frames,
+            2 if frames.len() >= 2 => (0..set.num_lights_alt)
+                .map(|step| {
+                    let t = (f64::from(step) / f64::from(set.num_lights_alt - 1)) as f32;
+                    csys_interpolate(&frames[0], &frames[1], t)
+                })
+                .collect(),
+            _ => Vec::new(),
+        });
+    }
+    out
+}
+
+/// `RoomControlLoadFlashlights`: per set with resolved frames, its period
+/// (the gaps between its lights plus the end pause) and phase step (the
+/// gap over the period, 0 without a period), then a light per frame in the
+/// set's colour on black, each a step further back in its period, with a
+/// bulb a quarter of its scale.
+fn load_flashlights(room: &RoomData, frames: &[Vec<Transform>]) -> Vec<FlashLight> {
+    let mut out = Vec::new();
+    for (set, frames) in room.flashlights.iter().zip(frames) {
+        if frames.is_empty() {
+            continue;
+        }
+        let p = &set.params;
+        let count = i32::try_from(frames.len()).unwrap_or(i32::MAX);
+        let period = (f64::from(count - 1) * f64::from(p[4]) + f64::from(p[6])) as f32;
+        let step = if f64::from(period) > 0.0 {
+            (f64::from(p[4]) / f64::from(period)) as f32
+        } else {
+            0.0
+        };
+        let color = Vector {
+            x: p[0],
+            y: p[1],
+            z: p[2],
+        };
+        for (index, frame) in frames.iter().enumerate() {
+            let index = f64::from(u32::try_from(index).unwrap_or(u32::MAX));
+            let phase = (-(index * f64::from(step))) as f32;
+            let bulb = (f64::from(p[3]) * 0.25) as f32;
+            let mut light = FlashLight::new(color, Vector::ZERO, period, phase, p[5], bulb, p[3]);
+            light.set_frame(frame);
+            out.push(light);
+        }
+    }
+    out
 }
 
 impl RoomRuntime {

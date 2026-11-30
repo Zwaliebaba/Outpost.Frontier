@@ -214,6 +214,11 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         }
     }
 
+    /// `f` on the scene engine (for a read such as a hardpoint summary).
+    pub fn with_scene<R>(&self, f: impl FnOnce(&neuron_core::scene::Engine) -> R) -> R {
+        f(&self.scene.borrow())
+    }
+
     /// `IEngine::FindArchetype` by name: the archetype named `name` (its
     /// name CRC), taking a reference.
     pub fn find_archetype(&mut self, name: &[u8]) -> Option<ArchetypeId> {
