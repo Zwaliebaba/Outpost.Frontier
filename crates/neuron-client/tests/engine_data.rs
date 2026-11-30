@@ -649,32 +649,47 @@ fn the_material_cache_counts_its_entries_and_archetypes_load_by_path() {
     config.font_backend = Some(Box::new(FakeBackend::default()));
     let mut engine: Engine<RecordingBackend> =
         Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let refs = |engine: &Engine<RecordingBackend>, e| engine.material_entry_refs(e);
     let path: &[u8] = b"bases\\generic\\mount_beige.3db";
     let first = engine
+        .instances()
         .resolve_material_entry(path, true)
         .expect("the archive's libraries");
-    let again = engine.resolve_material_entry(path, true);
+    let again = engine.instances().resolve_material_entry(path, true);
     assert_eq!(again, Some(first));
-    assert_eq!(engine.material_entry_refs(first), Some(2));
-    assert_eq!(engine.release_material_entry(first), 1);
-    assert_eq!(engine.release_material_entry(first), 0);
-    assert_eq!(engine.material_entry_refs(first), None, "out of the cache");
-    assert_eq!(engine.release_material_entry(first), -1);
+    assert_eq!(refs(&engine, first), Some(2));
+    assert_eq!(engine.instances().release_material_entry(first), 1);
+    assert_eq!(engine.instances().release_material_entry(first), 0);
+    assert_eq!(refs(&engine, first), None, "out of the cache");
+    assert_eq!(engine.instances().release_material_entry(first), -1);
     // A missing archive leaves an empty entry, which is returned.
-    let missing = engine.resolve_material_entry(b"no\\such.3db", true);
+    let missing = engine
+        .instances()
+        .resolve_material_entry(b"no\\such.3db", true);
     assert!(missing.is_some());
 
-    assert_eq!(engine.find_archetype(path), None);
-    let mut fs = engine.open_file(path).expect("the archive");
-    let archetype = engine.load_archetype(&mut fs).expect("an archetype");
-    let instance = engine.create_instance(archetype).expect("an instance");
-    assert_eq!(engine.find_archetype(path), Some(archetype));
-    engine.release_archetype(archetype);
-    let script = Engine::<RecordingBackend>::open_anim_script(&mut fs);
+    assert_eq!(engine.instances().find_archetype(path), None);
+    let mut fs = engine.instances().open_file(path).expect("the archive");
+    let archetype = engine
+        .instances()
+        .load_archetype(&mut fs)
+        .expect("an archetype");
+    let instance = engine
+        .instances()
+        .create_instance(archetype)
+        .expect("an instance");
+    assert_eq!(engine.instances().find_archetype(path), Some(archetype));
+    engine.instances().release_archetype(archetype);
+    let script =
+        neuron_client::engine::EngineInstances::<RecordingBackend>::open_anim_script(&mut fs);
     assert!(script.is_none(), "a mount has no animation");
-    engine.destroy_instance(instance);
-    engine.release_archetype(archetype);
-    assert_eq!(engine.find_archetype(path), None, "its last reference went");
+    engine.instances().destroy_instance(instance);
+    engine.instances().release_archetype(archetype);
+    assert_eq!(
+        engine.instances().find_archetype(path),
+        None,
+        "its last reference went"
+    );
 }
 
 /// The particle effects' client wiring over the original data: the mesh

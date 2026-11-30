@@ -4,20 +4,29 @@
 //! path's name CRC and counted), `Archetype::Load` over an open archive,
 //! and the scene engine's archetypes, instances and animation scripts.
 //!
+//! The calls are made on [`EngineInstances`], the engine's parts they
+//! touch borrowed apart from the UI and the sound
+//! ([`Engine::instances`], [`Engine::with_ui_sound_and_instances`]), so a
+//! game step can hold all three.
+//!
 //! The material cache's entry holds the groups its archive's libraries
 //! loaded; its last release unloads them, and the engine's teardown
 //! unloads those of the entries left (`FlushMaterialCache`).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use neuron_core::anim::AnimScript;
 use neuron_core::hash::name_crc32;
 use neuron_core::math::Transform;
 use neuron_core::scene::{ArchetypeId, InstanceId};
-use neuron_core::vfs::{FileSystem, UtfFileSystem};
+use neuron_core::vfs::{FileSystem, FsDesc, Host, UtfFileSystem};
 
+use super::scene_host::{RenderSide, SharedLinks, SharedScene};
 use super::{ArchiveLoad, Engine, Loaded, apply_extents, load_libraries};
 use crate::render::ff::device::Backend;
+use crate::render::mesh::vmesh::SharedRegistry;
 
 /// A material cache entry (`FCliMaterialEntry*`), named by its path's CRC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -49,12 +58,55 @@ pub(super) struct MaterialCache {
 /// `GetFileSysPath`'s buffer (`0x100` characters).
 const FILE_SYS_PATH: usize = 0x100;
 
+/// The engine's parts the instance calls touch, borrowed.
+pub struct EngineInstances<'a, B: Backend + 'static> {
+    pub(super) scene: &'a SharedScene,
+    pub(super) links: &'a SharedLinks,
+    pub(super) render: &'a Rc<RefCell<RenderSide<B>>>,
+    pub(super) registry: &'a SharedRegistry,
+    pub(super) data: Option<&'a Host>,
+    pub(super) material_cache: &'a mut MaterialCache,
+}
+
 impl<B: Backend + 'static> Engine<B> {
+    /// The instance calls' parts of the engine.
+    pub fn instances(&mut self) -> EngineInstances<'_, B> {
+        EngineInstances {
+            scene: &self.scene,
+            links: &self.links,
+            render: &self.render,
+            registry: &self.registry,
+            data: self.data.as_ref(),
+            material_cache: &mut self.material_cache,
+        }
+    }
+
+    /// The count of the cache's entry, if it holds one.
+    #[must_use]
+    pub fn material_entry_refs(&self, entry: MaterialEntry) -> Option<i32> {
+        self.material_cache.entries.get(&entry.0).map(|e| e.refs)
+    }
+
+    /// `FlushMaterialCache` at the teardown: every entry's groups handed
+    /// to the engine's own list, which the teardown unloads next.
+    pub(super) fn flush_material_cache(&mut self) {
+        let mut loaded = self.loaded.borrow_mut();
+        for (_, cached) in std::mem::take(&mut self.material_cache.entries) {
+            let g = cached.groups;
+            loaded.meshes.extend(g.meshes);
+            loaded.materials.extend(g.materials);
+            loaded.animations.extend(g.animations);
+            loaded.textures.extend(g.textures);
+        }
+    }
+}
+
+impl<B: Backend + 'static> EngineInstances<'_, B> {
     /// An archive of the data opened by its path
     /// (`DAEngine_create_filesystem`), if it opens.
     #[must_use]
     pub fn open_file(&self, path: &[u8]) -> Option<UtfFileSystem> {
-        self.open_archive(path).ok()
+        UtfFileSystem::open(self.data?, &FsDesc::read(path).with_implementation(b"UTF")).ok()
     }
 
     /// `ResolveMaterialEntryFromFs(fs, path, force_apply, -1)`: the cache's
@@ -99,7 +151,7 @@ impl<B: Backend + 'static> Engine<B> {
                 ..CachedMaterial::default()
             };
             if let Some(fs) = open(self) {
-                let load = load_libraries(&self.render, &self.registry, &mut entry.groups, fs);
+                let load = load_libraries(self.render, self.registry, &mut entry.groups, fs);
                 if load.textures.is_none()
                     && load.materials.is_none()
                     && !load.animations
@@ -162,25 +214,6 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
-    /// `FlushMaterialCache` at the teardown: every entry's groups handed
-    /// to the engine's own list, which the teardown unloads next.
-    pub(super) fn flush_material_cache(&mut self) {
-        let mut loaded = self.loaded.borrow_mut();
-        for (_, cached) in std::mem::take(&mut self.material_cache.entries) {
-            let g = cached.groups;
-            loaded.meshes.extend(g.meshes);
-            loaded.materials.extend(g.materials);
-            loaded.animations.extend(g.animations);
-            loaded.textures.extend(g.textures);
-        }
-    }
-
-    /// The count of the cache's entry, if it holds one.
-    #[must_use]
-    pub fn material_entry_refs(&self, entry: MaterialEntry) -> Option<i32> {
-        self.material_cache.entries.get(&entry.0).map(|e| e.refs)
-    }
-
     /// `IEngine::FindArchetype` by name: the archetype named `name` (its
     /// name CRC), taking a reference.
     pub fn find_archetype(&mut self, name: &[u8]) -> Option<ArchetypeId> {
@@ -210,7 +243,7 @@ impl<B: Backend + 'static> Engine<B> {
         self.links.borrow_mut().take_made();
         let instance = self.scene.borrow_mut().create_instance(archetype);
         self.links.borrow_mut().take_made();
-        apply_extents(&self.scene, &self.links);
+        apply_extents(self.scene, self.links);
         instance
     }
 

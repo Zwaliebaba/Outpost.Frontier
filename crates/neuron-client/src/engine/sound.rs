@@ -428,6 +428,37 @@ impl<B: Backend + 'static> Engine<B> {
         f(ui, client, env)
     }
 
+    /// [`Engine::with_ui_and_client_sound`] with the instance calls beside
+    /// them (a base's room loads its props while its location changes).
+    pub fn with_ui_sound_and_instances<R>(
+        &mut self,
+        f: impl FnOnce(
+            Option<&mut crate::ui::tree::Ui>,
+            &mut ClientSound,
+            SoundEnv<'_>,
+            super::instances::EngineInstances<'_, B>,
+        ) -> R,
+    ) -> R {
+        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let ui = self.ui.as_mut();
+        let env = SoundEnv {
+            mixer,
+            device,
+            files: &wavs,
+            options,
+            now,
+        };
+        let instances = super::instances::EngineInstances {
+            scene: &self.scene,
+            links: &self.links,
+            render: &self.render,
+            registry: &self.registry,
+            data: self.data.as_ref(),
+            material_cache: &mut self.material_cache,
+        };
+        f(ui, client, env, instances)
+    }
+
     /// Releases a handle [`Engine::play_sound_with`] gave.
     pub fn release_sound_source(&mut self, key: SourceKey) {
         let (client, mixer, device, wavs, options, now) = sound_env!(self);

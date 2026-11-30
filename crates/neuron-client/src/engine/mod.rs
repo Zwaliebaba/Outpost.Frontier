@@ -54,7 +54,7 @@ mod shapes;
 pub mod sound;
 pub mod ui_host;
 pub mod ui_meshes;
-pub use instances::MaterialEntry;
+pub use instances::{EngineInstances, MaterialEntry};
 #[cfg(windows)]
 pub mod windows;
 

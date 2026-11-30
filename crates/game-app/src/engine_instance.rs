@@ -5,7 +5,7 @@
 //! caller hands the file, the extra material files, and where the script
 //! names and material entries go.
 
-use neuron_client::engine::{Engine, MaterialEntry};
+use neuron_client::engine::{Engine, EngineInstances, MaterialEntry};
 use neuron_client::render::ff::device::Backend;
 use neuron_core::anim::AnimScript;
 use neuron_core::math::{Matrix, Transform, Vector};
@@ -95,7 +95,7 @@ pub trait InstanceEngine {
     fn release_material_entry(&mut self, entry: MaterialEntry);
 }
 
-impl<B: Backend + 'static> InstanceEngine for Engine<B> {
+impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     fn load_instance(
         &mut self,
         file: &[u8],
@@ -111,10 +111,33 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
         self.update_instance(instance, 0);
     }
     fn destroy_instance(&mut self, instance: InstanceId) {
-        Engine::destroy_instance(self, instance);
+        EngineInstances::destroy_instance(self, instance);
     }
     fn release_material_entry(&mut self, entry: MaterialEntry) {
-        Engine::release_material_entry(self, entry);
+        EngineInstances::release_material_entry(self, entry);
+    }
+}
+
+impl<B: Backend + 'static> InstanceEngine for Engine<B> {
+    fn load_instance(
+        &mut self,
+        file: &[u8],
+        scripts: Option<&mut ScriptSet>,
+        material_paths: &[Vec<u8>],
+        entries: Option<&mut Vec<Option<MaterialEntry>>>,
+        reports: &mut Reports,
+    ) -> LoadedInstance {
+        self.instances()
+            .load_instance(file, scripts, material_paths, entries, reports)
+    }
+    fn place_instance(&mut self, instance: Option<InstanceId>, transform: &Transform) {
+        self.instances().place_instance(instance, transform);
+    }
+    fn destroy_instance(&mut self, instance: InstanceId) {
+        self.instances().destroy_instance(instance);
+    }
+    fn release_material_entry(&mut self, entry: MaterialEntry) {
+        self.instances().release_material_entry(entry);
     }
 }
 
@@ -150,7 +173,7 @@ pub fn instance_matrix(pos: [f32; 3], orient: [f32; 9]) -> Transform {
 /// entries appended to `entries`, the file's own first, or released when
 /// there is no `entries`.
 pub fn load_engine_instance<B: Backend + 'static>(
-    engine: &mut Engine<B>,
+    engine: &mut EngineInstances<'_, B>,
     file: &[u8],
     scripts: Option<&mut ScriptSet>,
     material_paths: &[Vec<u8>],
@@ -163,7 +186,7 @@ pub fn load_engine_instance<B: Backend + 'static>(
         if let Some(scripts) = scripts {
             let script = engine
                 .open_file(file)
-                .and_then(|mut fs| Engine::<B>::open_anim_script(&mut fs));
+                .and_then(|mut fs| EngineInstances::<B>::open_anim_script(&mut fs));
             scripts.load(script);
         }
         return LoadedInstance {
@@ -212,7 +235,7 @@ pub fn load_engine_instance<B: Backend + 'static>(
         engine.release_archetype(a);
     }
     if let Some(scripts) = scripts {
-        scripts.load(Engine::<B>::open_anim_script(&mut fs));
+        scripts.load(EngineInstances::<B>::open_anim_script(&mut fs));
     }
 
     let materials = Some(

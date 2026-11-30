@@ -9,9 +9,8 @@
 //!
 //! The room runtimes are the data side of `CreateRoomRuntime`
 //! (`room_runtime`), with their props' engine instances when the host has
-//! an engine ([`ClientLocationHost::engine`]; the client does not hand it
-//! one yet, as its interface lends the UI and the sound without the
-//! engine). Not yet the host's: the base's solar and visit flags
+//! an engine ([`ClientLocationHost::engine`]: the client's engine lends
+//! its instance calls beside the UI and the sound). Not yet the host's: the base's solar and visit flags
 //! after its load (`StoryStarForgetLastObjective` and the visit tail of
 //! `SetPlayerBaseId`), the rest of the room's runtime and its scenes
 //! (`RoomControlPlayScenes`), and the navigation bar's rooms
