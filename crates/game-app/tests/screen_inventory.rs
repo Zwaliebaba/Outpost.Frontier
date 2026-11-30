@@ -138,12 +138,12 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NN_Pause",
-        Planned("P5.10: claude/p5-stream-a-pause"),
+        Compared("nn_panels_data.rs", "NN_Pause"),
     ),
     (
         Factory,
         "NN_LoadSave",
-        Planned("P5.10: claude/p5-stream-a-pause"),
+        Compared("nn_panels_data.rs", "NN_LoadSave"),
     ),
     (
         Factory,

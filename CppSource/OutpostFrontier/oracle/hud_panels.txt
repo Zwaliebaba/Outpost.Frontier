@@ -1,0 +1,60 @@
+# Oracle script (P5.7): the HUD's target and status panels through their key-map commands, in
+# flight. Load the space save environment_visit.txt loads (the client-oracle job's edited
+# AutoSave.fl: he01, newplayer.fl's ship), then open, close and switch the panels.
+# Run after environment_visit.txt (.github/workflows/client-oracle.yml, step "Run the oracle
+# scripts"). No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\hud_panels.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump space
+
+# The target panel (HudTarget::OnEvent): close and open it (USER_TARGET, 0x5f), the target view
+# (USER_SWITCH_TO_TARGET, 0x58; no target), the formation list (USER_FORMATION_LIST, 0x59; no
+# formation, so the update puts the mode back), the contact list (USER_CONTACT_LIST, 0x54).
+command USER_TARGET
+wait 40
+dump target-closed
+command USER_TARGET
+wait 40
+dump target-open
+command USER_SWITCH_TO_TARGET
+wait 20
+dump target-view
+command USER_FORMATION_LIST
+wait 20
+dump formation-list
+command USER_CONTACT_LIST
+wait 20
+dump contact-list
+
+# The status panel (HUD_Status::OnEvent): close and open it (USER_STATUS, 0x5e), then the player
+# ship view and the weapon list (USER_SWITCH_TO_PLAYER_SHIP 0x56, USER_SWITCH_TO_WEAPON_LIST 0x57).
+command USER_STATUS
+wait 40
+dump status-closed
+command USER_STATUS
+wait 40
+dump status-open
+command USER_SWITCH_TO_PLAYER_SHIP
+wait 20
+dump status-ship
+command USER_SWITCH_TO_WEAPON_LIST
+wait 20
+dump status-weapons
+
+# Both panels at once (USER_DISPLAY_LAST_OBJECTIVE, 0x6d, toggles each).
+command USER_DISPLAY_LAST_OBJECTIVE
+wait 40
+dump both-toggled
+
+quit
