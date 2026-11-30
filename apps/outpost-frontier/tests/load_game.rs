@@ -301,9 +301,24 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     ];
     let wanted = |l: &str| recs.iter().any(|r| l.contains(r));
     let text = std::fs::read_to_string(root.join("l1").join("layout.jsonl")).expect("layout.jsonl");
-    let cpp: Vec<&str> = text
-        .lines()
-        .filter(|l| wanted(l))
+    // The runtime's props are the loads just before its roompads record;
+    // the props a scene script spawns later load too, but the room's scenes
+    // are not the port's yet.
+    let mut lines: Vec<&str> = Vec::new();
+    let mut pending: Vec<&str> = Vec::new();
+    for l in text.lines().filter(|l| wanted(l)) {
+        if l.contains(recs[0]) {
+            pending.push(l);
+        } else {
+            if l.contains(recs[1]) {
+                lines.append(&mut pending);
+            }
+            pending.clear();
+            lines.push(l);
+        }
+    }
+    let cpp: Vec<&str> = lines
+        .into_iter()
         .filter(|l| {
             let at = l.find("\"frame\":").map_or(0, |i| i + 8);
             l[at..]
