@@ -159,6 +159,39 @@ pub(crate) fn walk_frame<'a>(
     }
 }
 
+/// The effects' answers from the single-player world
+/// (`GetInstanceTransform`, `GetInstanceUserData` then `get_velocity`, the
+/// watcher's object): an effect's watch is its object's id. The game's
+/// particle-hiding rules (the cloak and the fields) and the LOD blend keep
+/// the defaults until the spawns wire them (D1405).
+pub struct WorldEffects<'w> {
+    /// The shared world.
+    pub world: &'w game_sim::object::World,
+}
+
+impl WorldEffects<'_> {
+    fn instance(instance: i32) -> Option<neuron_core::scene::InstanceId> {
+        u32::try_from(instance)
+            .ok()
+            .map(neuron_core::scene::InstanceId::from_index)
+    }
+}
+
+impl EffectHost for WorldEffects<'_> {
+    fn instance_transform(&self, instance: i32) -> Transform {
+        self.world
+            .scene()
+            .instance_transform(Self::instance(instance))
+    }
+    fn instance_velocity(&self, instance: i32) -> Option<Vector> {
+        let handle = self.world.object_of_instance(Self::instance(instance)?)?;
+        Some(self.world.velocity(handle))
+    }
+    fn watched(&self, watch: u32) -> bool {
+        self.world.find(watch).is_some()
+    }
+}
+
 impl SpaceEffects {
     /// Live effects of both kinds.
     #[must_use]
@@ -242,6 +275,20 @@ mod tests {
         let active = app.cameras.active_camera().expect("active");
         assert_eq!(cam.z_near, active.camera.z_near);
         assert_eq!(cam.plane_x, active.camera.plane_x);
+    }
+
+    #[test]
+    fn an_empty_world_watches_nothing_and_places_at_the_origin() {
+        use game_sim::object::world::WorldConfig;
+        let world = game_sim::object::World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let host = WorldEffects { world: &world };
+        assert!(!host.watched(1));
+        assert_eq!(host.instance_velocity(-1), None);
+        assert_eq!(host.instance_velocity(0), None);
+        assert_eq!(host.instance_transform(-1), Transform::IDENTITY);
     }
 
     #[test]
