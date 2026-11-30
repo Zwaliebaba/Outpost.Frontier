@@ -1048,9 +1048,14 @@ impl Gameflow {
                 Some(r) => (Some(&mut r.script), Some((&mut r.layout, frame))),
                 None => (None, None),
             };
+            let surface = ui.as_deref().map_or((1024, 768), |u| {
+                let s = u.camera.surface;
+                (s.width.cast_unsigned(), s.height.cast_unsigned())
+            });
             let mut host = core
                 .location_parts
                 .host(&source, sound, ui, oracle, single_player);
+            host.surface = surface;
             host.arrival_text = Some(&mut core.nn_arrival_text);
             host.game = Some(&game);
             host.player_ship_archetype = player_ship_archetype;
