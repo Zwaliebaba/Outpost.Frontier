@@ -1,0 +1,390 @@
+//! The maneuver bar's commands to the player's ship (`HUD_Maneuvers::OnEvent`,
+//! `RequestManeuver`, `ActivateManeuver` and the throttle ramp of `Update`,
+//! `hud_maneuvers.cpp`). The bar takes a command in the dispatch
+//! ([`super::maneuvers::HudManeuvers::on_event`]) and queues it; the client
+//! applies the queue to single player's shared world right after
+//! ([`apply`], from [`super::apply_commands`]), with the packets for the
+//! server.
+//!
+//! Not yet: the maneuver voices (`QueueManeuverVoice`,
+//! `NnVoiceEnqueueByName`, with the HUD's comm, D1115), the formation
+//! request (`IObjAffect` slot 23 and `OnResult`) and a strafe key's release
+//! finding another strafe key still held (`KeyMapIsCommandHeld`), D2005.
+
+use game_sim::ai::behavior::{DirectiveOp, DockOp, EvaluateResult, FaceOp, GotoOp, TrailOp};
+use game_sim::ai::world::StrafeDir;
+use game_sim::object::{ObjHandle, World};
+use game_sim::protocol::to_server::SetManeuver;
+use neuron_core::math::Vector;
+
+use crate::player_behavior::{FlightFrame, PlayerFlight, PlayerShip};
+
+/// A command the bar took, for the client to apply.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ManeuverCommand {
+    /// `SetPlayerBrakeReverse`.
+    BrakeReverse(bool),
+    /// `SetPlayerStrafeBurst(dir)`, 0 to 4.
+    StrafeBurst(i32),
+    /// `SetPlayerCruise(!GetPlayerEngineCruiseActive())`.
+    ToggleCruise,
+    /// `SetPlayerEngageEngine(!GetPlayerEngineIsActive())`.
+    ToggleEngine,
+    /// 0x44's cruise drop (`SetPlayerCruise(false)` while cruising).
+    StopCruise,
+    /// The mouse wheel's throttle step (`GetClientMouseWheel`'s sign).
+    ThrottleStep(i32),
+    /// The trail distance closer (true) or farther, while trailing.
+    Trail(bool),
+    /// `RequestManeuver(id, false)`.
+    Request(i32),
+    /// `ActivateManeuver(&Maneuvers[index])`.
+    Activate(usize),
+    /// `USER_CANCEL` with a maneuver or cruise to cancel.
+    Cancel,
+}
+
+/// The bar's state the commands read and write.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BarState {
+    /// The `maneuver` lines' behaviour ids, in order.
+    pub behavior_ids: Vec<i32>,
+    pub trail_distance: f32,
+    pub trail_field14: f32,
+    pub field3a4: i32,
+    pub field3a8: i32,
+}
+
+/// The point `distance` along the ship's z axis (`PointAlongShipZ`).
+fn point_along_z(world: &World, ship: ObjHandle, distance: f32) -> Vector {
+    let Some(o) = world.get(ship) else {
+        return Vector::ZERO;
+    };
+    let p = o.engine.position;
+    let m = o.engine.orientation.m;
+    let d = f64::from(distance);
+    #[allow(clippy::cast_possible_truncation)]
+    let at = |i: usize, base: f32| (f64::from(m[i][2]) * d + f64::from(base)) as f32;
+    Vector::new(at(0, p.x), at(1, p.y), at(2, p.z))
+}
+
+/// `RequestManeuver(id, bFlag)`: the directive for the behaviour on the
+/// player's behaviour manager, then, with a target, `IServer::SetManeuver`.
+/// The formation (0xa) asks the ship for a formation request, which waits
+/// (D2005).
+pub fn request(
+    world: &mut World,
+    ship: ObjHandle,
+    bar: &BarState,
+    id: i32,
+    packets: &mut Vec<SetManeuver>,
+) -> bool {
+    let target = world
+        .inspect(ship)
+        .and_then(|i| i.ship)
+        .and_then(|s| s.target);
+    let target_id = target.and_then(|t| world.get(t)).map(|o| o.simple.id);
+    let info = [1, 0, id];
+    let set = |world: &mut World, dir: [i32; 3], op: Option<&DirectiveOp>| {
+        world
+            .with_behavior_manager(ship, |m, w| m.set_current_directive(w, ship, dir, op))
+            .unwrap_or(false)
+    };
+    let result = match id {
+        -1 | 0x13 => {
+            let r = set(world, [1, 0, 0x13], None);
+            PlayerShip {
+                world: &mut *world,
+                ship: Some(ship),
+            }
+            .reset_direction();
+            r
+        }
+        3 => {
+            let Some(target) = target_id else {
+                return false;
+            };
+            let op = DirectiveOp::Trail(TrailOp {
+                target,
+                distance: bar.trail_distance,
+                field_14: bar.trail_field14,
+                ..TrailOp::default()
+            });
+            set(world, info, Some(&op))
+        }
+        0xd => {
+            // `DirectiveStrafeOp` (op type 6): its target is not carried
+            // by the port's op (D2005).
+            if target_id.is_none() {
+                return false;
+            }
+            set(world, info, Some(&DirectiveOp::Other(6)))
+        }
+        0xf => {
+            let op = match target_id {
+                Some(t) => FaceOp {
+                    mode: 1,
+                    target: t,
+                    field_44: 1,
+                    ..FaceOp::default()
+                },
+                None => FaceOp {
+                    mode: 2,
+                    target: 0,
+                    point: point_along_z(world, ship, -10000.0),
+                    field_44: 1,
+                    ..FaceOp::default()
+                },
+            };
+            set(world, info, Some(&DirectiveOp::Face(op)))
+        }
+        2 => {
+            let mut op = GotoOp {
+                field_58: 0,
+                ..GotoOp::default()
+            };
+            match target.zip(target_id) {
+                Some((t, tid)) => {
+                    op.kind = 0;
+                    op.field_1c = tid.cast_signed();
+                    let (radius, type_bits) = world.get(t).map_or((0.0, 0), |o| {
+                        (world.physical_radius_r(t).0, o.simple.type_bits)
+                    });
+                    let factor: f32 = if type_bits & 0x3_0000 != 0 {
+                        5.0
+                    } else if type_bits & 0x14_0000 != 0 {
+                        2.0
+                    } else if type_bits & 0x68_0000 != 0 {
+                        1.0
+                    } else if type_bits & 0xf != 0 {
+                        0.5
+                    } else {
+                        1.0
+                    };
+                    let range = f64::from(factor) * f64::from(radius);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let mut r = range as f32;
+                    if range < 100.0 {
+                        r = 100.0;
+                    }
+                    if type_bits == 0x200 {
+                        r = 100.0;
+                    } else if type_bits == 0x80 {
+                        r = 750.0;
+                    }
+                    op.range = r;
+                }
+                None => {
+                    op.kind = 1;
+                    op.range = 500.0;
+                    op.destination = point_along_z(world, ship, -100_000.0);
+                }
+            }
+            let r = set(world, info, Some(&DirectiveOp::Goto(op)));
+            if target.is_none() {
+                PlayerShip {
+                    world: &mut *world,
+                    ship: Some(ship),
+                }
+                .reset_direction();
+            }
+            r
+        }
+        // The formation request (D2005).
+        0xa => return true,
+        7 => {
+            let Some(t) = target_id else {
+                return false;
+            };
+            let op = DirectiveOp::Dock(DockOp {
+                dock_object: t,
+                ..DockOp::default()
+            });
+            set(world, info, Some(&op))
+        }
+        0xc | 0x10 => set(world, info, None),
+        _ => false,
+    };
+    if let Some(t) = target_id {
+        packets.push(SetManeuver {
+            field_00: world.get(ship).map_or(0, |o| o.simple.id),
+            object_id: t,
+            field_08: id.cast_unsigned(),
+        });
+    }
+    result
+}
+
+/// `ActivateManeuver`: none (-1) cancels; the running maneuver is sent
+/// again (unless free flight); another the manager does not refuse is
+/// requested (a trail starts at 100). The refusals' voices are D2005's.
+fn activate(
+    world: &mut World,
+    ship: ObjHandle,
+    bar: &mut BarState,
+    id: i32,
+    packets: &mut Vec<SetManeuver>,
+) {
+    bar.field3a4 = -1;
+    bar.field3a8 = -1;
+    if id == -1 {
+        request(world, ship, bar, -1, packets);
+        return;
+    }
+    let current = world
+        .behavior_manager(ship)
+        .map_or(-1, |m| m.state.behavior);
+    if current == id {
+        if current == -1 || current == 0x13 {
+            return;
+        }
+        request(world, ship, bar, id, packets);
+        return;
+    }
+    let answer = world.with_behavior_manager(ship, |m, w| m.external_player_evaluate(w, ship, id));
+    if answer != Some(EvaluateResult::Skip) {
+        request(world, ship, bar, id, packets);
+        if id == 3 {
+            bar.trail_distance = 100.0;
+            bar.trail_field14 = 0.0;
+        }
+    }
+}
+
+/// The bar's commands applied in order, and its throttle ramp (`rate`,
+/// `Update`'s first step); the `SetManeuver` packets for the server.
+pub fn apply(
+    world: &mut World,
+    ship: Option<ObjHandle>,
+    bar: &mut BarState,
+    commands: &[ManeuverCommand],
+    rate: f32,
+    frame_time: f64,
+) -> Vec<SetManeuver> {
+    let mut packets = Vec::new();
+    let Some(h) = ship else {
+        return packets;
+    };
+    if !world.ensure_behavior_manager(h) {
+        return packets;
+    }
+    // `SetPlayerThrottle` and `GetLastPlayerThrottle` read and write the
+    // ship's throttle; the module's copy only answers without a ship.
+    let mut flight = PlayerFlight::default();
+    let frame = FlightFrame::default();
+    for &command in commands {
+        let mut player = PlayerShip {
+            world: &mut *world,
+            ship: Some(h),
+        };
+        match command {
+            ManeuverCommand::BrakeReverse(on) => player.brake_reverse(on),
+            ManeuverCommand::StrafeBurst(dir) => player.strafe_burst(match dir {
+                1 => StrafeDir::Left,
+                2 => StrafeDir::Right,
+                3 => StrafeDir::Up,
+                4 => StrafeDir::Down,
+                _ => StrafeDir::None,
+            }),
+            ManeuverCommand::ToggleCruise => {
+                let on = !player.engine_cruise_active();
+                player.cruise(on);
+            }
+            ManeuverCommand::StopCruise => {
+                if player.engine_cruise_active() {
+                    player.cruise(false);
+                }
+            }
+            ManeuverCommand::ToggleEngine => {
+                let on = !player.engine_is_active();
+                player.engage_engine(on);
+            }
+            ManeuverCommand::ThrottleStep(wheel) => {
+                let last = f64::from(flight.last_throttle(&player));
+                let step = f64::from(0.2_f32);
+                #[allow(clippy::cast_possible_truncation)]
+                let throttle = if wheel < 0 {
+                    let lower = last - step;
+                    if lower < 0.0 { 0.0 } else { lower as f32 }
+                } else {
+                    let higher = last + step;
+                    if higher > 1.0 { 1.0 } else { higher as f32 }
+                };
+                if wheel != 0 {
+                    flight.set_throttle(&mut player, throttle);
+                }
+            }
+            ManeuverCommand::Trail(closer) => {
+                let current = world.behavior_manager(h).map_or(-1, |m| m.state.behavior);
+                if current == 3 {
+                    let d = f64::from(bar.trail_distance);
+                    #[allow(clippy::cast_possible_truncation)]
+                    if closer {
+                        let c = d - 20.0;
+                        bar.trail_distance = if c < 20.0 { 20.0 } else { c as f32 };
+                    } else {
+                        let f = 20.0 + d;
+                        bar.trail_distance = if f > 2000.0 { 2000.0 } else { f as f32 };
+                    }
+                    let mut player = PlayerShip {
+                        world: &mut *world,
+                        ship: Some(h),
+                    };
+                    PlayerFlight::direction_gated(
+                        &mut player,
+                        &frame,
+                        Vector::new(0.0, 0.0, bar.trail_distance),
+                    );
+                }
+            }
+            ManeuverCommand::Request(id) => {
+                request(world, h, bar, id, &mut packets);
+            }
+            ManeuverCommand::Activate(index) => {
+                if let Some(&id) = bar.behavior_ids.get(index) {
+                    activate(world, h, bar, id, &mut packets);
+                }
+            }
+            ManeuverCommand::Cancel => {
+                let launching = world.is_launching(h);
+                if launching {
+                    continue;
+                }
+                let now = world.behavior_manager(h).map_or(-1, |m| m.state.behavior);
+                if now != -1 && now != 0x13 {
+                    request(world, h, bar, 0x13, &mut packets);
+                }
+                let mut player = PlayerShip {
+                    world: &mut *world,
+                    ship: Some(h),
+                };
+                if player.engine_cruise_active() {
+                    player.cruise(false);
+                }
+            }
+        }
+    }
+    // `Update`'s throttle ramp: skipped only when the rate is 0.
+    if rate != 0.0 {
+        let player = PlayerShip {
+            world: &mut *world,
+            ship: Some(h),
+        };
+        let last = flight.last_throttle(&player);
+        let sum = frame_time * f64::from(rate) + f64::from(last);
+        #[allow(clippy::cast_possible_truncation)]
+        let mut throttle = sum as f32;
+        if sum > 1.0 {
+            throttle = 1.0;
+        }
+        if f64::from(throttle) < 0.0 {
+            throttle = 0.0;
+        }
+        let mut player = PlayerShip {
+            world: &mut *world,
+            ship: Some(h),
+        };
+        flight.set_throttle(&mut player, throttle);
+    }
+    packets
+}
