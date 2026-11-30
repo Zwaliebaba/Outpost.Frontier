@@ -1,0 +1,18 @@
+# The port's own client in its +oracle mode beside the C++ client (P5.1; client-oracle.yml's
+# "Run the port's scripts" and tests/port_runs_data.rs read this list).
+#
+# One run per line, fields separated by spaces:
+#   name    the run's output folder under oracle-out (by convention port-<C++ run>)
+#   script  the oracle script in CppSource/OutpostFrontier/oracle
+#   cpp     the C++ run it is judged against; the port starts from that run's user folder as
+#           it was when the run started (oracle-out/<cpp>/user-start), so any save recipe the
+#           workflow applied before the C++ run (SpaceSave, CargoSave) is in it too
+#   until   the label of the dump that ends the session comparison (inclusive): screen, dump,
+#           waitscreen and script records up to it (compare::session_records, its masks)
+#   trees   comma-separated dump labels whose window trees are compared (compare::tree_records
+#           with compare::PORT_RUN's masks and tolerances), or - for none
+#
+# A run is added by a line here and nothing else; a comparison that judges nothing fails.
+#
+# name     script          cpp  until   trees
+port-l1    load_game.txt   l1   loaded  loaded
