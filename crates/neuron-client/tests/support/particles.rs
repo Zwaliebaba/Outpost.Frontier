@@ -40,7 +40,7 @@ fn floats(values: &[f32], separator: &str) -> String {
         .join(separator)
 }
 
-fn hex_float(text: &str) -> f32 {
+pub fn hex_float(text: &str) -> f32 {
     f32::from_bits(u32::from_str_radix(text, 16).unwrap_or_else(|e| panic!("{text}: {e}")))
 }
 
@@ -107,11 +107,11 @@ fn ale_archive(nodes: &[u8], effects: &[u8]) -> Vec<u8> {
     out
 }
 
-fn load(nodes_hex: &str, effects_hex: &str) -> AleFile {
+pub fn load(nodes_hex: &str, effects_hex: &str) -> AleFile {
     AleFile::parse(ale_archive(&unhex(nodes_hex), &unhex(effects_hex))).expect("an archive")
 }
 
-fn code(result: &Result<(), neuron_core::fx_data::FxError>) -> i32 {
+pub fn code(result: &Result<(), neuron_core::fx_data::FxError>) -> i32 {
     result
         .as_ref()
         .map_or_else(neuron_core::fx_data::FxError::code, |()| 0)
@@ -240,13 +240,13 @@ pub fn ramp_lines() -> Vec<String> {
 
 /// The lines the fakes write, shared by the services and the camera so
 /// that they keep the call order.
-type Log = Rc<RefCell<Vec<String>>>;
+pub type Log = Rc<RefCell<Vec<String>>>;
 
 /// The vertices a lock's scratch region holds (`kScratchVerts`).
 const SCRATCH_VERTS: u32 = 0x4000;
 
 /// The recording texture library and renderer of the contract.
-struct Textures {
+pub struct Textures {
     head: String,
     entries: Vec<(u32, i32)>,
     playbacks: Vec<(i32, usize)>,
@@ -329,7 +329,7 @@ impl FxMeshFactory for FakeMeshes {
 }
 
 impl Textures {
-    fn new(head: &str, log: &Log) -> Self {
+    pub fn new(head: &str, log: &Log) -> Self {
         Self {
             head: head.to_owned(),
             entries: Vec::new(),
@@ -611,7 +611,7 @@ struct Slot {
     parent: Option<NodeId>,
 }
 
-const POOLS: [(&str, PoolKind); 8] = [
+pub const POOLS: [(&str, PoolKind); 8] = [
     ("basic", PoolKind::Basic),
     ("particle", PoolKind::Particle),
     ("rect", PoolKind::Rect),
@@ -822,7 +822,7 @@ fn dump_pools(fx: &ParticleFx, head: &str, out: &mut Vec<String>) {
     }
 }
 
-fn xform(text: &str) -> [f32; 12] {
+pub fn xform(text: &str) -> [f32; 12] {
     let words: Vec<f32> = text.split(',').map(hex_float).collect();
     core::array::from_fn(|i| words[i])
 }

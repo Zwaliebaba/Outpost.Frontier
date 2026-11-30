@@ -1032,7 +1032,10 @@ fn the_space_effects_drive_an_engine_effect() {
         }
         assert!(fx.take_reports().is_empty());
     }
-    let handle = set.get(id).and_then(|p| p.fx).expect("the tube was made");
+    assert!(
+        set.get(id).and_then(|p| p.fx).is_some(),
+        "the tube was made"
+    );
     assert!(
         engine.fx_mesh_count().0 > 0,
         "the tube's mesh appearances asked for meshes"
@@ -1049,6 +1052,5 @@ fn the_space_effects_drive_an_engine_effect() {
         }
         assert!(set.get(id).is_none(), "the effect ended after its second");
     }
-    let _ = handle;
     assert_eq!(engine.fx_mesh_count(), (0, 0), "its meshes were released");
 }

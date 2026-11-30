@@ -19,9 +19,9 @@ use neuron_client::text::rdl::markup;
 use support::audio::{self, check_suite_within};
 use support::{
     beam, check_suite, deformable, deformable_anim, ime, input_lines, material,
-    material_appearance, material_kinds, material_surface, mesh_render, particles, rich_text,
-    scene_script, scene_script_build, scene_script_runtime, scene_script_save, text, texture, ui,
-    ui_immediate, unhex,
+    material_appearance, material_kinds, material_surface, mesh_render, particle_effect, particles,
+    rich_text, scene_script, scene_script_build, scene_script_runtime, scene_script_save, text,
+    texture, ui, ui_immediate, unhex,
 };
 
 /// P4.12: `LayoutRichText`, the laid list executed, its dimensions and the
@@ -504,4 +504,13 @@ fn beam_walk() {
         "beam_walk.jsonl",
         &beam::walk_lines(&input_lines("beam_walk.list")),
     );
+}
+
+/// P5.6: the space particle effects on the particle system: `Start`,
+/// `UpdateVisibility`, `TickDraw` (the effect made on its first visible or
+/// update-offscreen tick), `Kill`, `SetIntensity`, `SetLod`, the
+/// destructor, and off-screen walks (`tests/fixtures/oracle/particle_effect.list`).
+#[test]
+fn particle_effect() {
+    check_suite("particle_effect.jsonl", &particle_effect::lines());
 }
