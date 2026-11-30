@@ -35,6 +35,9 @@ use game_app::login::{
 use game_app::receiver::{ClientLink, ClientReceiver};
 use game_app::session::{Session, tick_local_server};
 use game_logic::startup::LocalStartupInfo;
+use neuron_client::engine::{Engine, EngineConfig};
+use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::window::DisplayMode;
 use outpost_frontier::local_server::{LocalSession, RealClock, start_local_server};
 
 /// The frame the C++ client's character page asks for the list in.
@@ -172,6 +175,19 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     // The room runtimes' records the host writes, as the client's oracle
     // mode writes them to layout.jsonl.
     let mut layout: Vec<String> = Vec::new();
+    // The client's engine over the recording backend, which the rooms make
+    // their props' instances in.
+    let mut engine = {
+        let mode = DisplayMode {
+            width: 1024,
+            height: 768,
+            fullscreen: false,
+        };
+        let mut config = EngineConfig::new(outdir().join("data"), mode);
+        config.engine_ini = std::fs::read(outdir().join("NeuronComponents.ini")).ok();
+        config.client_ini = std::fs::read(outdir().join("OutpostFrontier.ini")).ok();
+        Engine::new(config, RecordingBackend::default()).expect("the engine")
+    };
     let mut parts = LocationParts::default();
     let mut sound = Silent::default();
     let mut state = GameflowState::default();
@@ -184,6 +200,7 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
         let mut host = parts.host(&source, &mut sound, None, None, true);
         host.game = Some(&game);
         host.player_connection = connection;
+        host.engine = Some(&mut engine);
         host.layout = Some((&mut layout, n));
         let mut server = LinkServer {
             link: &mut link,
@@ -270,13 +287,17 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     );
 
     // The room runtimes the base entry made (P5.9): their props' loads,
-    // pads, runtimes and characters, against l1's layout.jsonl. Frame 0's
+    // animations, pads, runtimes, flashlights and characters, against l1's
+    // layout.jsonl (the engine instances are judged by room_runtime_data:
+    // the C++ run also loads its characters' meshes here). Frame 0's
     // records are the oracle mode's own room probe, before the game.
     let recs = [
         "\"rec\":\"roompropload\"",
         "\"rec\":\"roompads\"",
         "\"rec\":\"roomruntime\"",
         "\"rec\":\"roomcharupd\"",
+        "\"rec\":\"roomanims\"",
+        "\"rec\":\"roomflashlights\"",
     ];
     let wanted = |l: &str| recs.iter().any(|r| l.contains(r));
     let text = std::fs::read_to_string(root.join("l1").join("layout.jsonl")).expect("layout.jsonl");
