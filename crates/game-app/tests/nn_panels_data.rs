@@ -10,7 +10,12 @@
 //! and the load and save window it opens in its save and load modes
 //! (`NN_LoadSave`, `game_app::neuronet::load_save`) against the dumps
 //! labelled `pause`, `loadsave-1` and `loadsave-2`, the saves listed from
-//! the run's user folder.
+//! the run's user folder; last, the pause menu's quit and the yes/no box it
+//! raises (`NN_Confirm`, `game_app::neuronet::confirm`) against the dumps
+//! labelled `confirm-quit`, `confirm-quit-closed` and `pause-closed`; and,
+//! in its own test, the main menu's exit dialog (`NN_Exit`,
+//! `game_app::neuronet::exit`) against the dumps labelled `exit` and
+//! `exit-closed`.
 //!
 //! The script opens the four panels in that order through their key-map
 //! commands, each dumped and then cancelled. The bar's open
@@ -29,12 +34,14 @@
 //! compared with the dump's, the nodes' indices counted from the window,
 //! leaving out `rtti` (decision O53 (4)) and the text windows' heights.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use game_app::base::market::ClientMarket;
 use game_app::cameras::StillCamera;
+use game_app::hud_events::{EVENT_CANCEL, EventServices, HudEvents, dispatch};
 use game_app::intro::char_select_single::{Roster, RosterRow};
 use game_app::neuronet::help::{self, HelpInput};
 use game_app::neuronet::inventory::{self, InventoryInput};
@@ -44,6 +51,7 @@ use game_app::neuronet::navmap::{self, NavMapInput, NavMapStatics};
 use game_app::neuronet::pause::{self, PauseAction, PauseInput};
 use game_app::neuronet::story_star::{self, StoryStarInput};
 use game_app::neuronet::{self, main_button};
+use game_app::neuronet::{confirm, exit};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::Reports;
 use game_sim::data::config::{DataConfig, GameData};
@@ -813,6 +821,79 @@ fn the_panels_equal_the_cpp_clients_dumps() {
         "loadsave-2",
         LOAD_SAVE_2_NODES,
     );
+    // USER_PAUSE, then the pause menu's fifth row (quit), which raises the
+    // "quit?" box under it; USER_CANCEL closes the menu and the box.
+    confirm_quit(&mut engine, &text);
+}
+
+/// The pause menu's quit and its yes/no box (`NN_Confirm`) against the
+/// dump labelled `confirm-quit`; then the keys' `USER_CANCEL`, a mode-1
+/// event that reaches the input focus alone: the menu (`HudPushInputFocus`
+/// in its `Create`; the box takes no focus). The menu resumes and deletes
+/// its children, the box with them, unanswered: the dump labelled
+/// `confirm-quit-closed` has neither. The script's second `USER_CANCEL`
+/// finds no handler (its key-down is not taken), and `pause-closed` has
+/// neither still.
+fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
+    let input = PauseInput {
+        single_player: true,
+        docked: true,
+        can_skip_scripts: true,
+    };
+    // The client's HUD command registry over the engine's services, so the
+    // menu's input focus and events route the cancel as in the client.
+    let events = Rc::new(RefCell::new(HudEvents::default()));
+    {
+        let ui = engine.ui_mut().unwrap();
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+    }
+    let menu = pause::open(engine.ui_mut().unwrap(), input).expect("NN_Pause");
+    for _ in 0..2 {
+        frame(engine);
+    }
+    let action = pause::click_row(engine.ui_mut().unwrap(), menu, 4);
+    assert_eq!(action, Some(PauseAction::ConfirmQuit));
+    let ui = engine.ui_mut().unwrap();
+    let dialog = confirm::find(ui).expect("NN_Confirm");
+    assert_eq!(ui.parent(dialog), Some(menu), "the box is the menu's child");
+    for _ in 0..2 {
+        frame(engine);
+    }
+    compare_window(engine, text, "confirm-quit", "NN_Confirm", CONFIRM_NODES);
+    let ui = engine.ui_mut().unwrap();
+    // The keys' USER_CANCEL: a mode-1 key down, which the input focus alone
+    // receives; the menu holds it, so the box never sees the event.
+    assert_eq!(events.borrow().input_focus(), Some(menu));
+    events.borrow_mut().record.down = true;
+    assert!(
+        dispatch(ui, &events, EVENT_CANCEL, 1),
+        "the menu takes the cancel"
+    );
+    assert!(!ui.contains(dialog) && !ui.contains(menu));
+    assert_eq!(events.borrow().input_focus(), None);
+    // The script's second USER_CANCEL finds no handler.
+    assert!(!dispatch(ui, &events, EVENT_CANCEL, 1));
+    assert_eq!((ui.modal_capture_count, ui.key_focus()), (0, None));
+    frame(engine);
+    for label in ["confirm-quit-closed", "pause-closed"] {
+        let (dump, cpp) = cpp_nodes(text, label);
+        assert!(!cpp.is_empty(), "the C++ dump {dump} has nodes");
+        assert!(
+            subtree(&cpp, "NN_Confirm").is_empty(),
+            "the C++ box is gone"
+        );
+        assert!(subtree(&cpp, "NN_Pause").is_empty(), "the C++ menu is gone");
+        let ui = engine.ui_mut().unwrap();
+        assert!(confirm::find(ui).is_none() && pause::find(ui).is_none());
+        println!("tree.jsonl dump {dump} ({label}): NN_Confirm and NN_Pause gone");
+    }
 }
 
 /// The C++ dumps' node counts of the pause menu and the two load and save
@@ -820,3 +901,140 @@ fn the_panels_equal_the_cpp_clients_dumps() {
 const PAUSE_NODES: usize = 14;
 const LOAD_SAVE_1_NODES: usize = 30;
 const LOAD_SAVE_2_NODES: usize = 27;
+/// The C++ dump's node count of the quit's yes/no box: the window, its
+/// frame, the question, the two buttons and their captions.
+const CONFIRM_NODES: usize = 7;
+/// The exit dialog's nodes: the window, its two frames, the question, the
+/// two buttons and their captions.
+const EXIT_NODES: usize = 8;
+
+/// The exit dialog (`NN_Exit`, `game_app::neuronet::exit`), which no run
+/// dumps yet: its tree as `NnExit::Create` makes it on the original data,
+/// the pause menu it closes, and its answers.
+#[test]
+fn the_exit_dialog_follows_its_create() {
+    let Some(mut engine) = bar_engine() else {
+        return;
+    };
+    let menu = pause::open(engine.ui_mut().unwrap(), PauseInput::default()).expect("NN_Pause");
+    let ui = engine.ui_mut().unwrap();
+    let dialog = exit::open(ui, false).expect("NN_Exit");
+    assert!(exit::open(ui, false).is_none(), "one at a time");
+    assert!(!ui.contains(menu), "the pause menu closes (CloseNow)");
+    frame(&mut engine);
+    let ui = engine.ui_mut().unwrap();
+    let nodes = dump_nodes(ui, 0).nodes;
+    let tree = subtree(&nodes, "NN_Exit");
+    let names: Vec<&str> = tree.iter().map(|l| field(l, "name")).collect();
+    assert_eq!(
+        names,
+        [
+            "\"NN_Exit\"",
+            "\"ExitFrame\"",
+            "\"ExitTextFrame\"",
+            "\"ExitText\"",
+            "\"ExitButtonBox0\"",
+            "\"ExitButtonText0\"",
+            "\"ExitButtonBox1\"",
+            "\"ExitButtonText1\"",
+        ]
+    );
+    assert_eq!(field(&tree[0], "p"), "-1", "a root window");
+    assert!(
+        tree[1..]
+            .iter()
+            .all(|l| field(l, "p") == "0" && field(l, "d") == "1")
+    );
+    let n = ui.node(dialog).unwrap();
+    assert_eq!((n.draw_layer, n.draw_sub_layer), (0x6e, 6));
+    let count = tree.len();
+    // With a run of `base_screens.txt`: the main menu's dump labelled
+    // `exit`, then the dialog's own USER_CANCEL (back) and `exit-closed`.
+    let text = std::env::var_os("OUTPOST_CLIENT_ORACLE_BASE_DIR")
+        .map(|dir| fs::read_to_string(PathBuf::from(dir).join("tree.jsonl")).expect("tree.jsonl"));
+    match &text {
+        Some(text) => compare_window(&mut engine, text, "exit", "NN_Exit", EXIT_NODES),
+        None => println!("notice: OUTPOST_CLIENT_ORACLE_BASE_DIR is not set; NN_Exit not compared"),
+    }
+    let ui = engine.ui_mut().unwrap();
+    assert_eq!(
+        exit::on_event(ui, dialog, 0xf),
+        Some(exit::ExitAnswer::Back)
+    );
+    assert!(!ui.contains(dialog));
+    if let Some(text) = &text {
+        let (dump, cpp) = cpp_nodes(text, "exit-closed");
+        assert!(!cpp.is_empty(), "the C++ dump {dump} has nodes");
+        assert!(
+            subtree(&cpp, "NN_Exit").is_empty(),
+            "the C++ dialog is gone"
+        );
+        println!("tree.jsonl dump {dump} (exit-closed): NN_Exit gone");
+    }
+    // The second button goes back, the first quits; each deletes the box.
+    let dialog = exit::open(ui, false).expect("NN_Exit");
+    assert_eq!(exit::click(ui, dialog, 1), Some(exit::ExitAnswer::Back));
+    assert!(!ui.contains(dialog));
+    let dialog = exit::open(ui, false).expect("NN_Exit");
+    assert_eq!(exit::on_event(ui, dialog, 0x14), None);
+    assert_eq!(
+        exit::on_event(ui, dialog, 0x13),
+        Some(exit::ExitAnswer::Quit)
+    );
+    assert!(exit::find(ui).is_none());
+    assert_eq!(count, EXIT_NODES);
+    println!("NN_Exit: {count} nodes as its Create makes them");
+}
+
+/// The pause menu's quit on the original data: the yes/no box under the
+/// menu with the question 0x75b, and its answers to the menu (a no keeps
+/// it; a yes posts `USER_EXIT_GAME` and closes it at its next update).
+#[test]
+fn the_quit_raises_the_yes_no_box() {
+    let Some(mut engine) = bar_engine() else {
+        return;
+    };
+    let ui = engine.ui_mut().unwrap();
+    // Docked: the fifth row is the quit.
+    let input = PauseInput {
+        docked: true,
+        ..PauseInput::default()
+    };
+    let menu = pause::open(ui, input).expect("NN_Pause");
+    assert_eq!(
+        pause::click_row(ui, menu, 4),
+        Some(PauseAction::ConfirmQuit)
+    );
+    let dialog = confirm::find(ui).expect("NN_Confirm");
+    assert_eq!(ui.modal_capture_count, 1);
+    assert_eq!(ui.key_focus(), Some(dialog));
+    frame(&mut engine);
+    let ui = engine.ui_mut().unwrap();
+    let nodes = dump_nodes(ui, 0).nodes;
+    let tree = subtree(&nodes, "NN_Confirm");
+    let names: Vec<&str> = tree.iter().map(|l| field(l, "name")).collect();
+    assert_eq!(
+        names,
+        [
+            "\"NN_Confirm\"",
+            "\"Confirm_deleteBox\"",
+            "\"Confirm_delTxt\"",
+            "\"Confirm_delBtnYes\"",
+            "\"Confirm_delBtnNo\"",
+            "\"Confirm_delBtnYesText\"",
+            "\"Confirm_delBtnNoText\"",
+        ]
+    );
+    let question = ui.widget::<confirm::NnConfirm>(dialog).unwrap();
+    assert!(!question.question.is_empty(), "ids 0x75b's text");
+    assert_eq!(question.style, b"ConfirmText");
+    // No: the box goes, the menu stays.
+    assert_eq!(confirm::click(ui, dialog, false), Some(0));
+    assert!(confirm::find(ui).is_none() && ui.contains(menu));
+    assert_eq!((ui.modal_capture_count, ui.key_focus()), (0, None));
+    // Yes: the menu's close is pending.
+    pause::click_row(ui, menu, 4);
+    let dialog = confirm::find(ui).expect("NN_Confirm");
+    assert_eq!(confirm::click(ui, dialog, true), Some(1));
+    assert!(ui.widget::<pause::NnPause>(menu).unwrap().close_pending);
+}

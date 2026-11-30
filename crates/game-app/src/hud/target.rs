@@ -163,6 +163,10 @@ pub struct HudTarget {
     pub label_refresh_timer: f32,
     /// `bHadViewObject`.
     pub had_view_object: bool,
+    /// The player's ship's target as the client last handed it
+    /// ([`set_player_target`]): `None` without the player's ship
+    /// (`HUDItem::Target` empty), `Some(None)` without a target.
+    pub player_target: Option<Option<u32>>,
     /// `bScannerOpen`.
     pub scanner_open: bool,
     /// `Mode` (`+0x648`): 0 contact list, 1 target, 2 formation.
@@ -176,6 +180,9 @@ pub struct HudTarget {
     pub rank: f32,
     /// `bClearPlayerTarget`.
     pub clear_player_target: bool,
+    /// `USER_CLEAR_TARGET` asked the player's target cleared, for the
+    /// client to apply (`hud::apply_selection`).
+    pub pending_clear: bool,
     /// `bFirstUpdate`.
     pub first_update: bool,
     /// The game session flags (`GSessionFlags`, `TestGameSessionFlags`):
@@ -465,6 +472,14 @@ impl Controls {
     }
 }
 
+/// Hands the panel the player's ship's target for its next update
+/// (`None`: no player ship).
+pub fn set_player_target(ui: &mut Ui, window: NodeId, target: Option<Option<u32>>) {
+    if let Some(t) = ui.widget_mut::<HudTarget>(window) {
+        t.player_target = target;
+    }
+}
+
 impl HudTarget {
     /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
     /// ship in space (`gates`): the panel's mode commands. The target
@@ -499,6 +514,13 @@ impl HudTarget {
                 }
                 self.label_refresh_timer = 1.0;
                 true
+            }
+            // USER_CLEAR_TARGET: the player's target cleared (applied by
+            // the client, `ClearTargetOf`); the event goes on.
+            0x23 => {
+                self.pending_clear = true;
+                self.clear_player_target = false;
+                false
             }
             // USER_FIRE_WEAPONS: the labels refreshed (`Slot15`, the view
             // object's labels, has nothing to show without one, D1125);
@@ -901,7 +923,16 @@ impl Widget for HudTarget {
             }
             self.formation_available = formation;
         }
-        // The player ship's target becomes the view object (D1125: none).
+        // The player ship's target becomes the view object
+        // (`SyncPlayerTarget`, `SetViewObject`): a lost target drops the
+        // open panel back to the contact list. The view object's own
+        // display waits for P5.7's target view (D1125).
+        if let Some(target) = self.player_target {
+            if target.is_none() && self.had_view_object && self.expanded {
+                self.mode = 0;
+            }
+            self.had_view_object = target.is_some();
+        }
         if self.mode != self.shown_mode {
             self.check_mode_buttons(ui, true);
         }

@@ -31,6 +31,7 @@ pub mod status;
 pub mod steer;
 pub mod target;
 pub mod targetable_objects;
+pub mod visits;
 pub mod waypoint;
 
 use neuron_client::ui::tree::{NodeId, Ui};
@@ -326,7 +327,8 @@ pub struct EventGates {
 pub fn on_event(ui: &mut Ui, node: NodeId, msg: u32) -> Option<bool> {
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
-    if !is_target && !is_status {
+    let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
+    if !is_target && !is_status && !is_list {
         return None;
     }
     let gates = EventGates {
@@ -337,6 +339,9 @@ pub fn on_event(ui: &mut Ui, node: NodeId, msg: u32) -> Option<bool> {
         let any = w.as_any_mut();
         if let Some(t) = any.downcast_mut::<target::HudTarget>() {
             return t.on_event(ui, msg, gates);
+        }
+        if let Some(l) = any.downcast_mut::<contact_list::HudContactList>() {
+            return l.on_event(msg, gates);
         }
         any.downcast_mut::<status::HudStatus>()
             .is_some_and(|s| s.on_event(ui, node, msg, gates))
@@ -363,6 +368,12 @@ pub struct PlayerView<'a> {
     /// element (`HudElementListSetTarget`): the elements' `Target` and the
     /// status panel's view object.
     pub camera_ship: bool,
+    /// The client's objects (`ClientObjDb`).
+    pub objects: Option<&'a crate::objects::ClientObjects>,
+    /// The visit flags (`SetPlayerVisitFlags`).
+    pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
+    /// `GetClientFrameTimeCapped`, for the frame's draw.
+    pub frame_time: f64,
 }
 
 /// What the elements read of the player before an interface update:
@@ -417,6 +428,111 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         };
         status::update_input(ui, window, input);
     }
+    // The target panel's player target (`SyncPlayerTarget`).
+    if let Some(window) = window(target::SECTION) {
+        let target = match (player.world.as_deref(), ship) {
+            (Some(world), Some(h)) => Some(
+                world
+                    .inspect(h)
+                    .and_then(|i| i.ship)
+                    .and_then(|s| s.target)
+                    .and_then(|t| world.get(t))
+                    .map(|t| t.simple.id),
+            ),
+            _ => None,
+        };
+        target::set_player_target(ui, window, target);
+    }
+    // The contact list's draw: its timers and, when due, its rebuild from
+    // the client's objects.
+    if let (Some(window), Some(objects)) = (window(contact_list::SECTION), player.objects) {
+        let paused = ui.services.skip_local_server_tick();
+        let empty = std::collections::BTreeMap::new();
+        let visited = player.visited.unwrap_or(&empty);
+        let single_player = player.world.is_some();
+        let ids = match (player.world.as_deref(), ship) {
+            (Some(world), Some(h)) => {
+                let id = world.get(h).map_or(0, |o| o.simple.id);
+                let target = world
+                    .inspect(h)
+                    .and_then(|i| i.ship)
+                    .and_then(|s| s.target)
+                    .and_then(|t| world.get(t))
+                    .map(|t| t.simple.id);
+                (id, target)
+            }
+            _ => (0, None),
+        };
+        let world = player.world.as_deref_mut();
+        contact_list::prepare(
+            ui,
+            window,
+            player.frame_time,
+            single_player,
+            ids,
+            || match world {
+                Some(world) => {
+                    contact_list::source::WorldContacts::read(world, objects, visited, ship, paused)
+                }
+                None => contact_list::source::WorldContacts::default(),
+            },
+        );
+    }
+}
+
+/// The HUD's commands that reach the player's ship, applied right after
+/// the frame's command dispatch (where the reference's handlers act):
+/// the contact list's selected row (`SendSelectTarget`, the select-target
+/// command 0x1c that the ship's `Slot1cc` turns into `SetTargetWithGuns`).
+/// Answers the `FLPACKET_COMMON_SETTARGET` packets for the server. The
+/// camera's command slots (`HandleCommand70`, `HandleCommand74`), which
+/// take none of the select command, are not asked (D2003).
+pub fn apply_selection(
+    ui: &mut Ui,
+    world: &mut game_sim::object::World,
+    ship: Option<game_sim::object::ObjHandle>,
+) -> Vec<game_sim::protocol::common::SetTarget> {
+    let mut packets = Vec::new();
+    // The target panel's `USER_CLEAR_TARGET` (`ClearTargetOf`: the ship's
+    // own target only).
+    let clear = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_clear));
+    if clear
+        && let Some(ship) = ship
+        && let Some(p) = crate::player_target::set_target(
+            world,
+            ship,
+            None,
+            crate::player_target::SUBOBJ_ID_NONE,
+        )
+    {
+        packets.push(p);
+    }
+    let selection = ui
+        .find_by_name(contact_list::NAME)
+        .and_then(|list| contact_list::take_selection(ui, list));
+    let Some(id) = selection else {
+        return packets;
+    };
+    // `ShouldSkipLocalServerTick`: the ship ignores the command.
+    if ui.services.skip_local_server_tick() {
+        return packets;
+    }
+    let (Some(ship), Some(target)) = (ship, world.find(id)) else {
+        return packets;
+    };
+    packets.extend(
+        crate::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(target),
+            crate::player_target::SUBOBJ_ID_NONE,
+        )
+        .packets,
+    );
+    packets
 }
 
 /// `OracleOnHudElementsLoaded`: `layout.jsonl`'s `hud` head and a

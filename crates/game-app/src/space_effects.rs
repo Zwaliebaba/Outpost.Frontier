@@ -61,6 +61,62 @@ pub struct SpaceEffects {
     /// The LOD blend's tables and the active camera's numbers; `None`
     /// without an active camera.
     pub lod: Option<LodTable>,
+    /// The frame's space fields as the star system's update left them
+    /// (P5.8's nebulae and `SelectFieldControllers`); `None` before the
+    /// first or without an active camera, when no field rule applies.
+    pub field_frame: Option<FieldFrame>,
+}
+
+/// The space fields of one frame, for the particle effects' field rules:
+/// the system's nebulae, the camera's field controller, the options and
+/// the camera's position.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldFrame {
+    /// The system's nebulae (`G_Nebulae`).
+    pub nebulae: Vec<crate::environment::fields::SpaceNebula>,
+    /// `SelectFieldControllers`' answer.
+    pub fields: crate::environment::fields::SpaceFields,
+    /// The `[EFFECTS]` and `NEBULA` options.
+    pub options: crate::environment::fields::FieldOptions,
+    /// The camera's position.
+    pub camera: Vector,
+}
+
+/// [`EffectFields`] over a [`FieldFrame`] and the client's objects. An
+/// object's own field is `StarSysFindNebula` at its position, which the
+/// reference's game object keeps from its last update with its previous
+/// field as the hint; the port asks without the hint, which differs only
+/// where nebulae overlap (D1405).
+pub struct FrameFields<'a> {
+    /// The frame's fields.
+    pub frame: &'a FieldFrame,
+    /// Where the objects' positions are read.
+    pub view: &'a dyn ObjectView,
+}
+
+impl EffectFields for FrameFields<'_> {
+    fn controller(&self) -> Option<usize> {
+        self.frame.fields.controller
+    }
+    fn enclosure(&self) -> i32 {
+        self.frame.fields.enclosure
+    }
+    fn radius_sq(&self) -> f32 {
+        self.frame.fields.radius_sq
+    }
+    fn object_field(&self, object: &crate::objects::ClientObject) -> Option<usize> {
+        let p = self.view.pose(object)?.position;
+        crate::environment::fields::find_nebula(
+            &self.frame.nebulae,
+            self.frame.options,
+            [p.x, p.y, p.z],
+            None,
+        )
+        .0
+    }
+    fn camera_position(&self) -> Vector {
+        self.frame.camera
+    }
 }
 
 /// The values of [`WalkFrame`] the space state sets each frame.
@@ -128,6 +184,7 @@ impl Default for SpaceEffects {
             beam_texture: None,
             walk: WalkState::default(),
             lod: None,
+            field_frame: None,
         }
     }
 }
@@ -317,13 +374,19 @@ pub struct SpaceScene<'a> {
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        let frame = self.effects.field_frame.take();
+        let fields = frame.as_ref().map(|frame| FrameFields {
+            frame,
+            view: self.view,
+        });
         let host = ObjectEffects {
             objects: self.objects,
             view: self.view,
             lod: self.effects.lod,
-            fields: None,
+            fields: fields.as_ref().map(|f| f as &dyn EffectFields),
         };
         self.effects.draw_frame(scene, &host);
+        self.effects.field_frame = frame;
     }
 }
 

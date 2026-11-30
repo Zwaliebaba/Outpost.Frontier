@@ -1,0 +1,48 @@
+# Oracle script (P5.7): the HUD's contact list and target in flight. Load the space save
+# environment_visit.txt loads (the client-oracle job's edited AutoSave.fl: he01, newplayer.fl's
+# ship), show every contact (the list's "all" filter), select targets through the list's commands
+# and show the target view.
+# Run after hud_panels.txt (.github/workflows/client-oracle.yml, step "Run the oracle scripts").
+# No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\hud_target.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump space
+
+# The contact list's "all" filter (HUD_ContactList::SetProperty): every contact in its rows.
+# clickat, not click: the HUD's buttons hit-test the cursor's ray on release.
+clickat AllFilterButton
+wait 40
+dump all-contacts
+
+# USER_NEXT_TARGET (0x1d, HUD_ContactList::OnEvent): the first row becomes the target
+# (SelectEntry, the select-target command 0x1c); then the next row; then the previous one.
+command USER_NEXT_TARGET
+wait 40
+dump target-first
+command USER_SWITCH_TO_TARGET
+wait 40
+dump target-view
+command USER_NEXT_TARGET
+wait 40
+dump target-next
+command USER_PREV_TARGET
+wait 40
+dump target-previous
+
+# USER_CLEAR_TARGET (0x23, HudTarget::OnEvent).
+command USER_CLEAR_TARGET
+wait 40
+dump target-cleared
+
+quit
