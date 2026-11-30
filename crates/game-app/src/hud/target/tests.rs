@@ -160,3 +160,48 @@ fn the_close_button_collapses_the_open_panel() {
     assert!(shown(&ui, c.minimized_frame));
     assert!(!shown(&ui, c.view_panel));
 }
+
+/// The commands through the panel's handler.
+fn on_event(ui: &mut Ui, id: NodeId, msg: u32, gates: crate::hud::EventGates) -> bool {
+    ui.with_widget(id, false, |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<HudTarget>()
+            .is_some_and(|t| t.on_event(ui, msg, gates))
+    })
+}
+
+const IN_FLIGHT: crate::hud::EventGates = crate::hud::EventGates {
+    mouse_pick_blocked: false,
+    player_ship: true,
+};
+
+#[test]
+fn the_mode_commands_set_the_mode_and_open_the_panel() {
+    let (mut ui, id) = panel();
+    // Without a player ship, or while the pick is blocked, nothing.
+    assert!(!on_event(
+        &mut ui,
+        id,
+        0x58,
+        crate::hud::EventGates::default()
+    ));
+    let blocked = crate::hud::EventGates {
+        mouse_pick_blocked: true,
+        player_ship: true,
+    };
+    assert!(!on_event(&mut ui, id, 0x58, blocked));
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 0);
+    // USER_SWITCH_TO_TARGET: mode 1, the collapsed panel starts opening.
+    assert!(on_event(&mut ui, id, 0x58, IN_FLIGHT));
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert_eq!(t.mode, 1);
+    assert!(t.mover.is_active());
+    assert_eq!(t.label_refresh_timer, 1.0);
+    // USER_FORMATION_LIST while it opens: the mode only.
+    assert!(on_event(&mut ui, id, 0x59, IN_FLIGHT));
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 2);
+    // USER_FIRE_WEAPONS goes on to the other handlers.
+    assert!(!on_event(&mut ui, id, 0xcc, IN_FLIGHT));
+    // A target command is not taken yet (D2002).
+    assert!(!on_event(&mut ui, id, 0x24, IN_FLIGHT));
+}
