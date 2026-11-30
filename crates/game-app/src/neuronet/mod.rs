@@ -21,6 +21,8 @@ use neuron_core::math::Vector;
 
 pub mod arrival_text;
 pub mod cargo_bar;
+pub mod confirm;
+pub mod exit;
 pub mod help;
 pub mod inventory;
 pub mod load_save;
@@ -53,6 +55,8 @@ pub fn register(factory: &mut Factory) {
     navmap::register(factory);
     pause::register(factory);
     load_save::register(factory);
+    confirm::register(factory);
+    exit::register(factory);
     player_info::register(factory);
 }
 

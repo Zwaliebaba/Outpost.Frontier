@@ -29,26 +29,57 @@
 //! increments.
 
 use game_sim::data::Reports;
-use game_sim::data::goods::{GoodCategory, GoodList};
-use game_sim::data::rtc_slider::RtcSlider;
+use game_sim::data::config::GameData;
+use game_sim::data::goods::GoodCategory;
+use game_sim::protocol::base_props::CharacterProperties;
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::make_location_id;
 
+use game_sim::object::bounds::HardpointSummary;
+use game_sim::object::csys::csys_interpolate;
+use neuron_client::engine::MaterialEntry;
 use neuron_client::engine::camera::ViewCamera;
+use neuron_core::math::{Transform, Vector, mul_transform};
+use neuron_core::scene::InstanceId;
 
 use super::market::{ClientMarket, collect_category};
 use super::room_data::{Frame, RoomCamera, RoomData};
+use crate::engine_instance::{InstanceEngine, LoadedInstance, ScriptSet, instance_matrix};
+use crate::flash_light::FlashLight;
 use crate::gf_light::GfLightWrapper;
 
 /// `RoomControlHotspot.cpp`, for the unknown-behaviour report.
+/// The room animation slots (`+0x64`).
+const ROOM_ANIMATIONS: usize = 0x20;
+
+/// The source file `RoomControlStartAnimations`' reports name.
+const ROOM_CONTROL_CPP: &str = "Client\\gf\\RoomControl.cpp";
+
+/// The source file `FlashLightSetInfo::fixup`'s reports name.
+const ROOM_DATA_CPP: &str = "Common\\RoomData.cpp";
+
 const ROOM_CONTROL_HOTSPOT_CPP: &str = "Client\\Gf\\RoomControlHotspot.cpp";
 
 /// A room prop as `RoomControlLoadProps` made it (`FObjectProp` and its
 /// `FRoomObject` flags).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeProp {
     /// `+0x38`: the prop's name.
     pub name: Vec<u8>,
+    /// The record's template (`FPropData::Template`).
+    pub template: Vec<u8>,
+    /// `ResolveTemplate`'s id (0 for an unknown indirection, and for a
+    /// category `Load` does not handle).
+    pub id: u32,
+    /// The PetalDB record or archetype of that id was found.
+    pub found: bool,
+    /// The mesh it names (the record's mesh, or the archetype's
+    /// `DA_archetype`); `None` when not found.
+    pub mesh: Option<Vec<u8>>,
+    /// The extra material files its engine instance loads with the mesh:
+    /// the PetalDB record's extras, or the archetype companion's
+    /// `material_library` files.
+    pub materials: Vec<Vec<u8>>,
     /// `+0x34`: the record's category.
     pub category: i32,
     /// `+0x49`: the room's main prop.
@@ -67,6 +98,21 @@ pub struct RuntimeProp {
     pub layer: u8,
     /// `+0x18`: the record's render type.
     pub render: i32,
+    /// Its engine instance's load (`+0x30`), when the prop was found and
+    /// the runtime had an engine.
+    pub loaded: Option<LoadedInstance>,
+    /// `+0x4c`: the instance's script set.
+    pub scripts: ScriptSet,
+    /// The material entries the load kept (`FRoomObject`'s).
+    pub entries: Vec<Option<MaterialEntry>>,
+}
+
+impl RuntimeProp {
+    /// The engine instance, if one was made.
+    #[must_use]
+    pub fn instance(&self) -> Option<InstanceId> {
+        self.loaded.as_ref().and_then(|l| l.instance)
+    }
 }
 
 /// A room button (`RoomButton`'s location and behaviour).
@@ -114,19 +160,162 @@ pub struct RoomRuntime {
     pub lights: Vec<GfLightWrapper>,
     /// `+0x500`.
     pub camera: ViewCamera,
-    /// `+0x504`: the placements' names.
-    pub placements: Vec<Option<Vec<u8>>>,
+    /// `+0x504`.
+    pub placements: Vec<RoomPlacement>,
+    /// `+0x518`: the room's characters, 0x40 slots.
+    pub characters: [Option<RoomCharacter>; CHARACTER_SLOTS],
+    /// The main prop's instance (`MainInstance`), -1 for none.
+    pub main_instance: Option<InstanceId>,
+    /// `+0x81c`: the room's flashlights, each set's lights in order.
+    pub flashlights: Vec<FlashLight>,
+    /// `+0x4c`: the room's script set, over the main prop's script.
+    pub scripts: ScriptSet,
+    /// `+0x64`: each room animation's playback, -1 (`None`) for one not
+    /// started.
+    pub animations: Vec<Option<u32>>,
+}
+
+/// The room's character slots (`+0x518`).
+pub const CHARACTER_SLOTS: usize = 0x40;
+
+/// A character placement (`FRoomCharPlacement`): its `CharPlaceInfo`'s
+/// fields and the character on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomPlacement {
+    /// `+0x00`.
+    pub name: Option<Vec<u8>>,
+    /// `+0x34`.
+    pub char_type: i32,
+    /// `+0x38`.
+    pub posture: i32,
+    /// The key of the character on it (`+0x04`), if any.
+    pub character: Option<u32>,
+}
+
+/// A room character (`FCharacterObject`'s record key and placement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomCharacter {
+    /// `Props.Key`.
+    pub key: u32,
+    /// The placement it stands on; `None` for an unplaced one (the
+    /// identity frame).
+    pub placement: Option<usize>,
+}
+
+/// What `RoomControlUpdateCharacter` did with a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterUpdate {
+    /// The slot's character took the record.
+    Updated {
+        /// The slot.
+        slot: usize,
+    },
+    /// A new character for the first free slot (`None` when every slot is
+    /// taken).
+    New {
+        /// The slot.
+        slot: Option<usize>,
+        /// A character was made (none when no placement fits).
+        created: bool,
+        /// Its placement, if it stands on one.
+        placement: Option<usize>,
+    },
+}
+
+impl RoomRuntime {
+    /// `RoomControlUpdateCharacter`: nothing for another room's record or
+    /// one without a costume; the slot of the record's key takes it;
+    /// otherwise a character for the first free slot
+    /// (`CreatePlacedCharacter`): on the free placement named by the record
+    /// (any case); for a pc or rpc record (another session's character is
+    /// an rpc, 2) on the first free placement of that type and posture
+    /// (none fitting makes no character); any other type stands on none.
+    /// With every slot taken the character is dropped (D1703).
+    pub fn update_character(
+        &mut self,
+        props: &CharacterProperties,
+        player_connection: u32,
+    ) -> Option<CharacterUpdate> {
+        if props.room_id != self.room {
+            return None;
+        }
+        let c = &props.costume;
+        if c.parts.iter().all(|&p| p == 0) && c.accessories.is_empty() {
+            return None;
+        }
+        if let Some(slot) = self
+            .characters
+            .iter()
+            .position(|ch| ch.is_some_and(|ch| ch.key == props.key))
+        {
+            return Some(CharacterUpdate::Updated { slot });
+        }
+        let free = self.characters.iter().position(Option::is_none);
+        let mut char_type = props.char_type.cast_signed();
+        if props.session_id != 0 && props.session_id != player_connection {
+            char_type = 2;
+        }
+        let named = props
+            .name_ansi
+            .as_deref()
+            .filter(|n| !n.is_empty() && n[0] != 0);
+        let open = |p: &RoomPlacement| p.character.is_none();
+        let character = if let Some(name) = named {
+            let name: Vec<u8> = name.iter().copied().take_while(|&b| b != 0).collect();
+            self.placements
+                .iter()
+                .position(|p| {
+                    open(p)
+                        && p.name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                })
+                .map(|i| RoomCharacter {
+                    key: props.key,
+                    placement: Some(i),
+                })
+        } else if char_type == 1 || char_type == 2 {
+            self.placements
+                .iter()
+                .position(|p| {
+                    open(p) && p.char_type == char_type && p.posture == props.posture.cast_signed()
+                })
+                .map(|i| RoomCharacter {
+                    key: props.key,
+                    placement: Some(i),
+                })
+        } else {
+            Some(RoomCharacter {
+                key: props.key,
+                placement: None,
+            })
+        };
+        if let Some(RoomCharacter {
+            placement: Some(i), ..
+        }) = character
+        {
+            self.placements[i].character = Some(props.key);
+        }
+        if let Some(slot) = free {
+            self.characters[slot] = character;
+        }
+        Some(CharacterUpdate::New {
+            slot: free,
+            created: character.is_some(),
+            placement: character.and_then(|c| c.placement),
+        })
+    }
 }
 
 /// What `CreateRoomRuntime`'s data side reads besides the room.
 pub struct RuntimeInputs<'a> {
-    /// `RtcSlider`.
-    pub rtc: &'a RtcSlider,
+    /// The game data: the RtcSlider, the goods (the packages' categories),
+    /// the universe (the base's ship and terrain nicknames), the PetalDB
+    /// and the archetypes (the props' templates).
+    pub game: &'a GameData,
     /// The base's market (`GetClientLocationBaseMarket`); `None` holds no
     /// packages.
     pub market: Option<&'a ClientMarket>,
-    /// The goods list (the packages' categories).
-    pub goods: &'a GoodList,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
     /// The render surface's width and height (`RoomCameraCreate`'s
@@ -231,24 +420,183 @@ pub fn room_camera(surface: (u32, u32), camera: &RoomCamera) -> ViewCamera {
     view
 }
 
-/// `RoomControlLoadProps`'s props.
-fn props(room: &RoomData, rtc: &RtcSlider, reports: &mut Reports) -> Vec<RuntimeProp> {
-    room.props
-        .iter()
-        .filter(|p| rtc.is_enabled_id(p.priority, reports))
-        .map(|p| RuntimeProp {
-            name: p.name.clone().unwrap_or_default(),
-            category: p.category,
-            main: p.room_main,
-            visible: p.visible,
-            lit: p.lit,
-            fog: p.fog,
-            running_lights: p.running_lights,
-            light_group: p.light_group,
-            layer: p.layer,
-            render: p.render_type.cast_signed(),
-        })
-        .collect()
+/// `ObjectProp.cpp`, for the props' reports.
+const OBJECT_PROP_CPP: &str = "Client\\Gf\\ObjectProp.cpp";
+
+/// A base's ship or terrain nickname.
+type BaseSlot = fn(&game_sim::data::universe::Base) -> u32;
+
+/// `FObjectProp::ResolveTemplate`: an ordinary name is its id; a `$...`
+/// name (any case) is one of the base's ship and terrain nicknames; any
+/// other `$...` name is reported and resolves to 0.
+fn resolve_template(template: &[u8], base: u32, game: &GameData) -> u32 {
+    if template.first() != Some(&b'$') {
+        return neuron_core::id::create_id(template);
+    }
+    let b = game.universe.bases.get(&base);
+    let slot = |f: BaseSlot| b.map_or(0, f);
+    let names: [(&[u8], BaseSlot); 15] = [
+        (b"$ship_sml_01", |b| b.ship_sml[0]),
+        (b"$ship_sml_02", |b| b.ship_sml[1]),
+        (b"$ship_sml_03", |b| b.ship_sml[2]),
+        (b"$ship_mdm_01", |b| b.ship_mdm[0]),
+        (b"$ship_mdm_02", |b| b.ship_mdm[1]),
+        (b"$ship_mdm_03", |b| b.ship_mdm[2]),
+        (b"$ship_lrg_01", |b| b.ship_lrg[0]),
+        (b"$ship_lrg_02", |b| b.ship_lrg[1]),
+        (b"$ship_lrg_03", |b| b.ship_lrg[2]),
+        (b"$terrain_tiny", |b| b.terrain_tiny),
+        (b"$terrain_sml", |b| b.terrain_sml),
+        (b"$terrain_mdm", |b| b.terrain_mdm),
+        (b"$terrain_lrg", |b| b.terrain_lrg),
+        (b"$terrain_dyna_01", |b| b.terrain_dyna_01),
+        (b"$terrain_dyna_02", |b| b.terrain_dyna_02),
+    ];
+    if let Some((_, f)) = names.iter().find(|(n, _)| n.eq_ignore_ascii_case(template)) {
+        return slot(*f);
+    }
+    diag::dump(
+        DumpFlags::ERROR,
+        &format!(
+            "{OBJECT_PROP_CPP}(216) : *** ERROR: Invalid indirection template name {} in prop\n",
+            String::from_utf8_lossy(template)
+        ),
+    );
+    0
+}
+
+/// `FObjectProp::Load`'s resolution: the template's id, then the PetalDB
+/// record (categories 0, 5, 6) or the ship, solar, asteroid or equipment
+/// archetype (1 to 4) and the mesh it names; a missing one reported.
+fn resolve_prop(
+    template: &[u8],
+    category: i32,
+    base: u32,
+    game: &GameData,
+) -> (u32, bool, Option<Vec<u8>>, Vec<Vec<u8>>) {
+    let shown = String::from_utf8_lossy(template).into_owned();
+    match category {
+        0 | 5 | 6 => {
+            let id = resolve_template(template, base, game);
+            let record = usize::try_from(category)
+                .ok()
+                .and_then(|c| game.petals.find(c, id));
+            if record.is_none() {
+                diag::dump(
+                    DumpFlags::ERROR,
+                    &format!(
+                        "{OBJECT_PROP_CPP}(134) : *** ERROR: No valid PetalDB archetype for prop {shown}\n"
+                    ),
+                );
+            }
+            let materials = record
+                .map(|r| {
+                    r.extras
+                        .iter()
+                        .map(|&e| game.strings.get(e).to_vec())
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                id,
+                record.is_some(),
+                record.map(|r| r.mesh.clone()),
+                materials,
+            )
+        }
+        1..=4 => {
+            let id = resolve_template(template, base, game);
+            let a = &game.archetypes;
+            let root = match category {
+                1 => a.ships.get(&id).map(|s| &s.eq_obj.root),
+                2 => a.solars.get(&id).map(|s| &s.eq_obj.root),
+                3 => a.asteroids.get(&id).map(|s| &s.root),
+                _ => a.equipment.get(&id).map(|s| &s.root),
+            };
+            if root.is_none() {
+                diag::dump(
+                    DumpFlags::ERROR,
+                    &format!(
+                        "{OBJECT_PROP_CPP}(105) : *** ERROR: No valid archetype for prop {shown}\n"
+                    ),
+                );
+            }
+            let materials = root
+                .map(|r| {
+                    r.material_paths
+                        .iter()
+                        .map(|&(p, _)| game.strings.get(p).to_vec())
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                id,
+                root.is_some(),
+                root.map(|r| game.strings.get(r.da_archetype).to_vec()),
+                materials,
+            )
+        }
+        _ => (0, false, None, Vec::new()),
+    }
+}
+
+/// `RoomControlLoadProps`'s props, each resolved as `FObjectProp::Load`
+/// resolves it.
+fn props(
+    room: &RoomData,
+    base: u32,
+    game: &GameData,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
+    reports: &mut Reports,
+) -> Vec<RuntimeProp> {
+    let mut out = Vec::new();
+    for p in &room.props {
+        if !game.rtc_slider.is_enabled_id(p.priority, reports) {
+            continue;
+        }
+        {
+            let template = p.template.clone().unwrap_or_default();
+            let (id, found, mesh, materials) = resolve_prop(&template, p.category, base, game);
+            let mut scripts = ScriptSet::default();
+            let mut entries = Vec::new();
+            let loaded = engine.as_deref_mut().and_then(|engine| {
+                let mesh = mesh.as_deref().filter(|_| found)?;
+                let loaded = engine.load_instance(
+                    mesh,
+                    Some(&mut scripts),
+                    &materials,
+                    Some(&mut entries),
+                    reports,
+                );
+                engine.place_instance(
+                    loaded.instance,
+                    &instance_matrix(p.frame.pos, p.frame.orient),
+                );
+                Some(loaded)
+            });
+            out.push(RuntimeProp {
+                name: p.name.clone().unwrap_or_default(),
+                template,
+                id,
+                found,
+                mesh,
+                materials,
+                category: p.category,
+                main: p.room_main,
+                visible: p.visible,
+                lit: p.lit,
+                fog: p.fog,
+                running_lights: p.running_lights,
+                light_group: p.light_group,
+                layer: p.layer,
+                render: p.render_type.cast_signed(),
+                loaded,
+                scripts,
+                entries,
+            });
+        }
+    }
+    out
 }
 
 /// `RoomControlBuildButtons`'s buttons.
@@ -282,13 +630,13 @@ fn ship_pads(room: &RoomData, inputs: &RuntimeInputs<'_>, reports: &mut Reports)
     let player_pad = (0..pads.len()).find(|&i| free(&pads, i) && room.ships[i].player_ship);
     if let Some(i) = player_pad
         && inputs.player_ship_archetype != 0
-        && inputs.rtc.is_enabled(b"player_ship", reports)
+        && inputs.game.rtc_slider.is_enabled(b"player_ship", reports)
     {
         pads[i].player = true;
     }
     let packages = inputs
         .market
-        .map(|m| collect_category(m, inputs.goods, GoodCategory::Ship))
+        .map(|m| collect_category(m, &inputs.game.goods, GoodCategory::Ship))
         .unwrap_or_default();
     for good in packages {
         if let Some(i) = (0..pads.len()).find(|&i| free(&pads, i) && room.ships[i].for_sale) {
@@ -310,9 +658,30 @@ pub fn create(
     base_id: u32,
     room: &RoomData,
     inputs: &RuntimeInputs<'_>,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
 ) -> RoomRuntime {
-    let props = props(room, inputs.rtc, reports);
+    let props = props(room, base_id, inputs.game, engine.as_deref_mut(), reports);
+    // The last main prop's instance (`RoomControlLoadProps`).
+    let main_instance = props
+        .iter()
+        .rev()
+        .find(|p| p.main)
+        .and_then(RuntimeProp::instance);
+    let frames = flashlight_frames(room, main_instance, engine.as_deref_mut());
+    let flashlights = load_flashlights(room, &frames);
+    // The main prop's script into the room's set, then the room's
+    // animations started on the main instance.
+    let mut scripts = ScriptSet::default();
+    if let Some(script) = props
+        .iter()
+        .rev()
+        .find(|p| p.main)
+        .and_then(|p| p.scripts.script.clone())
+    {
+        scripts.load(Some(script));
+    }
+    let animations = start_animations(room, &scripts, main_instance, engine);
     let room_camera_info = setup_camera(room);
     let lights = room
         .lights
@@ -324,7 +693,12 @@ pub fn create(
         .characters
         .iter()
         .filter(|c| c.posture != 3)
-        .map(|c| c.name.clone())
+        .map(|c| RoomPlacement {
+            name: c.name.clone(),
+            char_type: c.char_type,
+            posture: c.posture,
+            character: None,
+        })
         .collect();
     let pads = ship_pads(room, inputs, reports);
     let buttons = buttons(room, base_id);
@@ -337,6 +711,181 @@ pub fn create(
         lights,
         camera,
         placements,
+        characters: [None; CHARACTER_SLOTS],
+        main_instance,
+        flashlights,
+        scripts,
+        animations,
+    }
+}
+
+/// `RoomControlStartAnimations`: each room animation found in the room's
+/// set is played on the main instance and evaluated from its start
+/// (looping when the room says so); a missing one is reported. Without an
+/// engine none plays.
+fn start_animations(
+    room: &RoomData,
+    scripts: &ScriptSet,
+    main_instance: Option<InstanceId>,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
+) -> Vec<Option<u32>> {
+    let mut handles = vec![None; ROOM_ANIMATIONS.max(room.animations.len())];
+    for (index, (name, looped)) in room.animations.iter().enumerate() {
+        let Some(script) = scripts.find(name) else {
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "{ROOM_CONTROL_CPP}(237) : *** ERROR: animation name {} is not present in room mesh",
+                    String::from_utf8_lossy(name)
+                ),
+            );
+            continue;
+        };
+        let Some(engine) = engine.as_deref_mut() else {
+            continue;
+        };
+        let playback = scripts.play(engine, main_instance, script);
+        handles[index] = playback;
+        if let Some(id) = playback {
+            let flags = if *looped { 2 } else { 0 };
+            engine.eval_playback(id, flags, -2.0, 1.0, 0.0, 1.0, 1.0);
+        }
+    }
+    handles
+}
+
+/// `RoomData::fixup`'s flashlight sets (`FlashLightSetInfo::fixup`): each
+/// set's resolved frames. A light's frame is its hardpoint's on the main
+/// prop's tree (the hardpoint's transform in its instance's world
+/// transform), or the room's setpoint of that name (the last one, case
+/// ignored), else the identity; each miss is reported. A set gives its
+/// lights' frames in order, a line `numlights` frames from its first
+/// light's to its second's.
+fn flashlight_frames(
+    room: &RoomData,
+    main_instance: Option<InstanceId>,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
+) -> Vec<Vec<Transform>> {
+    let summary = match (engine.as_deref_mut(), main_instance) {
+        (Some(engine), Some(_)) => engine.hardpoints(main_instance),
+        _ => HardpointSummary::default(),
+    };
+    let mut out = Vec::new();
+    for set in &room.flashlights {
+        let count = set.hardpoints.len().max(set.setpoints.len());
+        let mut frames = vec![Transform::IDENTITY; count];
+        for (index, frame) in frames.iter_mut().enumerate() {
+            if let Some(Some(name)) = set.hardpoints.get(index) {
+                if let Some(info) = summary.info_by_name(name) {
+                    let local = Transform {
+                        rotation: info.orientation(),
+                        translation: info.position(),
+                    };
+                    let at = summary.find_name_instance(name);
+                    let world = engine
+                        .as_deref_mut()
+                        .map_or(Transform::IDENTITY, |e| e.instance_transform(at));
+                    *frame = mul_transform(&world, &local);
+                } else {
+                    diag::dump(
+                        DumpFlags::ERROR,
+                        &format!(
+                            "{ROOM_DATA_CPP}(391) : *** ERROR: Cannot find hardpoint {} in the ONE room object\n",
+                            String::from_utf8_lossy(name)
+                        ),
+                    );
+                }
+            }
+            if let Some(Some(name)) = set.setpoints.get(index) {
+                let found = room.setpoints.iter().rev().find(|s| {
+                    s.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                });
+                if let Some(setpoint) = found {
+                    *frame = instance_matrix(setpoint.frame.pos, setpoint.frame.orient);
+                } else {
+                    let shown = String::from_utf8_lossy(name);
+                    diag::dump(
+                        DumpFlags::ERROR,
+                        &format!(
+                            "{ROOM_DATA_CPP}(1448) : *** ERROR: script  calls for setpoint {shown} which does not exist in room .ini = {}\n",
+                            String::from_utf8_lossy(&room.file)
+                        ),
+                    );
+                    diag::dump(
+                        DumpFlags::ERROR,
+                        &format!(
+                            "{ROOM_DATA_CPP}(404) : *** ERROR: Cannot find setpoint {shown}\n"
+                        ),
+                    );
+                }
+            }
+        }
+        out.push(match set.mode {
+            1 => frames,
+            2 if frames.len() >= 2 => (0..set.num_lights_alt)
+                .map(|step| {
+                    let t = (f64::from(step) / f64::from(set.num_lights_alt - 1)) as f32;
+                    csys_interpolate(&frames[0], &frames[1], t)
+                })
+                .collect(),
+            _ => Vec::new(),
+        });
+    }
+    out
+}
+
+/// `RoomControlLoadFlashlights`: per set with resolved frames, its period
+/// (the gaps between its lights plus the end pause) and phase step (the
+/// gap over the period, 0 without a period), then a light per frame in the
+/// set's colour on black, each a step further back in its period, with a
+/// bulb a quarter of its scale.
+fn load_flashlights(room: &RoomData, frames: &[Vec<Transform>]) -> Vec<FlashLight> {
+    let mut out = Vec::new();
+    for (set, frames) in room.flashlights.iter().zip(frames) {
+        if frames.is_empty() {
+            continue;
+        }
+        let p = &set.params;
+        let count = i32::try_from(frames.len()).unwrap_or(i32::MAX);
+        let period = (f64::from(count - 1) * f64::from(p[4]) + f64::from(p[6])) as f32;
+        let step = if f64::from(period) > 0.0 {
+            (f64::from(p[4]) / f64::from(period)) as f32
+        } else {
+            0.0
+        };
+        let color = Vector {
+            x: p[0],
+            y: p[1],
+            z: p[2],
+        };
+        for (index, frame) in frames.iter().enumerate() {
+            let index = f64::from(u32::try_from(index).unwrap_or(u32::MAX));
+            let phase = (-(index * f64::from(step))) as f32;
+            let bulb = (f64::from(p[3]) * 0.25) as f32;
+            let mut light = FlashLight::new(color, Vector::ZERO, period, phase, p[5], bulb, p[3]);
+            light.set_frame(frame);
+            out.push(light);
+        }
+    }
+    out
+}
+
+impl RoomRuntime {
+    /// `DestroyRoomRuntime`'s props (`~FObjectProp`, `~FRoomObject`): each
+    /// prop's instance destroyed, then its material entries released.
+    pub fn destroy(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
+        for prop in &mut self.props {
+            if let Some(instance) = prop.instance() {
+                engine.destroy_instance(instance);
+            }
+            prop.loaded = None;
+            prop.scripts = ScriptSet::default();
+            for entry in prop.entries.drain(..).flatten() {
+                engine.release_material_entry(entry);
+            }
+        }
     }
 }
 
@@ -421,8 +970,8 @@ mod tests {
             hotspot(99, None),
         ];
         room.ships = vec![ship(false, true), ship(true, false), ship(true, false)];
-        let mut rtc = RtcSlider::default();
-        rtc.settings.insert(
+        let mut game = GameData::default();
+        game.rtc_slider.settings.insert(
             disabled,
             game_sim::data::rtc_slider::Setting {
                 name_id: disabled,
@@ -430,16 +979,14 @@ mod tests {
                 compare_mode: 0,
             },
         );
-        let goods = GoodList::default();
         let inputs = RuntimeInputs {
-            rtc: &rtc,
+            game: &game,
             market: None,
-            goods: &goods,
             player_ship_archetype: 5,
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
-        let r = create(70, 7, &room, &inputs, &mut reports);
+        let r = create(70, 7, &room, &inputs, None, &mut reports);
         assert_eq!(r.props.len(), 1, "the slider disables the second prop");
         assert_eq!(r.props[0].name, b"a");
         assert!(r.props[0].running_lights && r.props[0].fog && !r.props[0].lit);
@@ -474,8 +1021,115 @@ mod tests {
             player_ship_archetype: 0,
             ..inputs
         };
-        let r = create(70, 7, &room, &inputs, &mut reports);
+        let r = create(70, 7, &room, &inputs, None, &mut reports);
         assert_eq!(r.pads.player_pad, 1);
         assert!(!r.pads.pads[1].player);
+    }
+
+    #[test]
+    fn characters_take_their_slot_a_named_or_fitting_placement() {
+        let game = GameData::default();
+        let inputs = RuntimeInputs {
+            game: &game,
+            market: None,
+            player_ship_archetype: 0,
+            surface: (1024, 768),
+        };
+        let mut reports = Reports::default();
+        let mut r = create(70, 7, &RoomData::default(), &inputs, None, &mut reports);
+        let place = |name: &str, char_type, posture| RoomPlacement {
+            name: Some(name.as_bytes().to_vec()),
+            char_type,
+            posture,
+            character: None,
+        };
+        r.placements = vec![
+            place("Bar/Stand", 0, 3),
+            place("Pc", 1, 0),
+            place("Rpc", 2, 0),
+        ];
+        let props = |key, char_type, name: Option<&str>| {
+            let mut p = CharacterProperties {
+                key,
+                room_id: 70,
+                char_type,
+                name_ansi: name.map(|n| n.as_bytes().to_vec()),
+                ..CharacterProperties::default()
+            };
+            p.costume.parts = [1, 0, 0, 0];
+            p
+        };
+        // Another room's record and one without a costume do nothing.
+        let mut other = props(1, 0, None);
+        other.room_id = 71;
+        assert_eq!(r.update_character(&other, 9), None);
+        let mut bare = props(1, 0, None);
+        bare.costume.parts = [0; 4];
+        assert_eq!(r.update_character(&bare, 9), None);
+        // The named placement, in any case.
+        assert_eq!(
+            r.update_character(&props(10, 0, Some("bar/stand\0")), 9),
+            Some(CharacterUpdate::New {
+                slot: Some(0),
+                created: true,
+                placement: Some(0)
+            })
+        );
+        // The same key again updates its slot.
+        assert_eq!(
+            r.update_character(&props(10, 0, None), 9),
+            Some(CharacterUpdate::Updated { slot: 0 })
+        );
+        // Another session's pc is an rpc.
+        let mut rpc = props(11, 1, None);
+        rpc.session_id = 4;
+        assert_eq!(
+            r.update_character(&rpc, 9),
+            Some(CharacterUpdate::New {
+                slot: Some(1),
+                created: true,
+                placement: Some(2)
+            })
+        );
+        // The player's own pc; a second finds no free placement.
+        let mut pc = props(12, 1, None);
+        pc.session_id = 9;
+        assert_eq!(
+            r.update_character(&pc, 9),
+            Some(CharacterUpdate::New {
+                slot: Some(2),
+                created: true,
+                placement: Some(1)
+            })
+        );
+        assert_eq!(
+            r.update_character(&props(13, 1, None), 9),
+            Some(CharacterUpdate::New {
+                slot: Some(3),
+                created: false,
+                placement: None
+            })
+        );
+        // Any other type stands on no placement.
+        assert_eq!(
+            r.update_character(&props(14, 0, None), 9),
+            Some(CharacterUpdate::New {
+                slot: Some(3),
+                created: true,
+                placement: None
+            })
+        );
+        // Every slot taken: dropped (D1703).
+        for key in 100..100 + CHARACTER_SLOTS as u32 {
+            let _ = r.update_character(&props(key, 0, None), 9);
+        }
+        assert_eq!(
+            r.update_character(&props(999, 0, None), 9),
+            Some(CharacterUpdate::New {
+                slot: None,
+                created: true,
+                placement: None
+            })
+        );
     }
 }

@@ -25,6 +25,7 @@ use game_sim::protocol::to_server::{
     RequestLocationInfo,
 };
 
+use game_sim::protocol::base_props::CharacterProperties;
 use game_sim::protocol::{ToClient, ToServer};
 use neuron_core::net::transport::Transport;
 
@@ -89,6 +90,9 @@ pub trait LocationHost {
     );
     /// `DestroyRoomRuntime`.
     fn destroy_room_runtime(&mut self, room: u32);
+    /// `RoomControlUpdateCharacter` on the room runtime of the record's
+    /// room.
+    fn update_room_character(&mut self, props: &CharacterProperties);
     /// `RoomControlPlayScenes`, then `NavBarEnsure`.
     fn room_entered(&mut self, room: u32);
     /// `NavBarDestroy`.
@@ -464,7 +468,26 @@ impl LocationController {
                 return;
             }
         }
+        Self::drain_characters(server, host);
         host.room_entered(room);
+    }
+
+    /// The receiver's `UpsertClientLocationRoomCharacter` forwards to the
+    /// room runtimes, in arrival order: the reference calls
+    /// `RoomControlUpdateCharacter` as each record arrives; the port takes
+    /// the records the receiver kept after the step that delivered them.
+    fn drain_characters(server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
+        let updated = std::mem::take(&mut server.db().updated_characters);
+        for (room, key) in updated {
+            let props = server
+                .db()
+                .room(room)
+                .and_then(|r| r.characters.items.get(&key))
+                .cloned();
+            if let Some(props) = props {
+                host.update_room_character(&props);
+            }
+        }
     }
 
     /// The room's state freed (`UnloadClientLocationRoomState`, the tail of
@@ -699,6 +722,7 @@ impl LocationController {
     /// has passed (a NaN on either side keeps it waiting), with its audio
     /// when asked.
     pub fn tick(&mut self, dt: f32, server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
+        Self::drain_characters(server, host);
         let pending = self.pending_room;
         if pending & ID_MASK == 0 {
             return;
@@ -799,6 +823,9 @@ mod tests {
         }
         fn destroy_room_runtime(&mut self, room: u32) {
             self.events.push(format!("runtime {room} false"));
+        }
+        fn update_room_character(&mut self, props: &CharacterProperties) {
+            self.events.push(format!("character {}", props.key));
         }
         fn room_entered(&mut self, room: u32) {
             self.events.push(format!("entered {room}"));

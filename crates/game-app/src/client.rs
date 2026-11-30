@@ -54,6 +54,7 @@ use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::LocationController;
 use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
+use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
 use crate::intro::char_select_single::{
@@ -98,6 +99,12 @@ pub trait Interface {
     fn with_ui_and_sound(&mut self, f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls)) {
         f(self.ui(), &mut Silent::default());
     }
+    /// [`Interface::with_ui_and_sound`] with the engine's instance calls
+    /// beside them (a base's rooms load their props); none without an
+    /// engine.
+    fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
+        self.with_ui_and_sound(&mut |ui, sound| f(ui, sound, None));
+    }
     /// `GetGameOption(index)`: the reference's default without an engine.
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
@@ -128,6 +135,11 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn with_ui_and_sound(&mut self, f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls)) {
         self.with_ui_and_client_sound(|ui, sound, env| f(ui, &mut SoundLayer { sound, env }));
     }
+    fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
+        self.with_ui_sound_and_instances(|ui, sound, env, mut instances| {
+            f(ui, &mut SoundLayer { sound, env }, Some(&mut instances));
+        });
+    }
     fn game_option(&self, index: u32) -> i32 {
         self.options.get(index)
     }
@@ -139,6 +151,11 @@ impl<B: Backend + 'static> Interface for Engine<B> {
         f(&mut fx);
     }
 }
+
+/// What [`Interface::with_ui_sound_and_instances`] calls: the UI manager,
+/// the sound calls and the instance calls.
+pub type UiSoundInstances<'f> =
+    dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls, Option<&mut dyn InstanceEngine>) + 'f;
 
 /// `kGameOptInverseMouse`.
 const OPT_INVERSE_MOUSE: u32 = 0x17;
@@ -1125,11 +1142,15 @@ impl Gameflow {
             .as_ref()
             .and_then(|l| l.receiver.login.selected.as_ref())
             .map_or(0, |r| r.ship_archetype);
+        let player_connection = core
+            .link
+            .as_ref()
+            .map_or(0, |l| l.receiver.login.connection_id);
         let mut f = Some(f);
         let mut out = None;
         let mut change = None;
         let mut failed = false;
-        interface.with_ui_and_sound(&mut |ui, sound| {
+        interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
             let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
                 return;
             };
@@ -1153,6 +1174,8 @@ impl Gameflow {
             host.arrival_text = Some(&mut core.nn_arrival_text);
             host.game = Some(&game);
             host.player_ship_archetype = player_ship_archetype;
+            host.player_connection = player_connection;
+            host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
             host.layout = layout;
             out = Some(f(
                 &mut self.state,
