@@ -52,6 +52,7 @@ use game_sim::protocol::{ClientMessage, ToServer};
 
 use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::LocationController;
+use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
@@ -160,6 +161,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The HUD command dispatcher's registry, which the screens register
     /// with through the interface's services ([`EventServices`]).
     pub events: Rc<RefCell<HudEvents>>,
+    /// The client's state the interface's services answer
+    /// ([`ClientServices`]).
+    pub services: Rc<RefCell<ClientServiceState>>,
     /// The location controller's maps and state (`menu_universe_base.cpp`,
     /// P5.9).
     pub location: LocationController,
@@ -250,11 +254,16 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         now: Box<dyn FnMut() -> f64 + 'a>,
     ) -> Self {
         let events = Rc::new(RefCell::new(HudEvents::default()));
+        let services = Rc::new(RefCell::new(ClientServiceState::default()));
         if let Some(ui) = interface.ui() {
-            let inner = std::mem::replace(
+            let given = std::mem::replace(
                 &mut ui.services,
                 Box::new(neuron_client::ui::services::NoServices),
             );
+            let inner = Box::new(ClientServices {
+                inner: given,
+                state: Rc::clone(&services),
+            });
             ui.services = Box::new(EventServices {
                 inner,
                 events: Rc::clone(&events),
@@ -269,6 +278,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 oracle,
                 keymap: KeyMap::new(),
                 events,
+                services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 loading_screen: LoadingScreen::default(),
@@ -914,6 +924,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     /// `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         self.app = None;
+        cx.core.services.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
@@ -935,6 +946,44 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             app.background_music_finished = s.background_music_finished();
         });
         let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
+        // What the HUD reads of the player's ship at the next interface
+        // update (`GetPlayerObjRW`; nothing changes the world before it).
+        let ship = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        core.services.borrow_mut().player_ship = ship.is_some();
+        // The HUD camera's draw (`HudCameraDraw`): with the camera
+        // watching an object and the interface and HUD options on, the
+        // elements' `Render` (`HudElementListRender`).
+        let watched = app.cameras.active_camera().and_then(|c| c.watched);
+        let watching = watched.is_some();
+        // `HudElementListSetTarget`: the watched object when it is a
+        // client ship.
+        let camera_ship = watched.is_some_and(|w| {
+            link.receiver.objects.iter().any(|(_, o)| {
+                o.handle == Some(w) && o.kind == crate::objects::ClientObjectKind::Ship
+            })
+        });
+        let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0
+            && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
+        if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
+            let player = crate::hud::PlayerView {
+                world: core.session.as_deref_mut().map(|s| s.world()),
+                ship,
+                session_flags: link.receiver.player.session_flags,
+                equipment: &link.receiver.player.equipment,
+                mouse_flight_unlocked: app.flight.is_unlocked(&frame),
+                mouse_flight_hold_reached: app.flight.hold_reached(),
+                camera_ship,
+            };
+            crate::hud::update_flight(ui, hud, player);
+            if watching && options {
+                #[allow(clippy::cast_possible_truncation)]
+                crate::hud::render(ui, hud, frame.frame_time as f32);
+            }
+        }
         if let Some(change) = app.music_change.take() {
             interface.with_sound(&mut |s| {
                 let _ =

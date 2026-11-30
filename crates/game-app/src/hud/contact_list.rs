@@ -21,7 +21,7 @@ use neuron_client::ui::controls::scroll::UiScroll;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::page::EntryPayload;
-use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
@@ -351,11 +351,11 @@ impl Widget for HudContactList {
         ui.base_create(id, parent)
     }
     /// `HUD_ContactList::Update`: `Win3D`'s child walk unless the mouse
-    /// pick is blocked (`HudIsMousePickBlocked`, which reads the player's
-    /// object and the NeuroNet screens: not blocked in the port yet,
-    /// D1126).
+    /// pick is blocked ([`mouse_pick_blocked`]).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
-        ui.base_update(id);
+        if !mouse_pick_blocked(ui) {
+            ui.base_update(id);
+        }
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
@@ -377,6 +377,14 @@ impl Widget for HudContactList {
     }
 }
 
+/// `HudIsMousePickBlocked`: blocked without the cursor, while the local
+/// server's tick is paused, and without the player's ship. The NeuroNet
+/// screen's test, the location's transition and the docked player's
+/// answer are D2000's.
+pub fn mouse_pick_blocked(ui: &mut Ui) -> bool {
+    !ui.cursor_drawn || ui.services.skip_local_server_tick() || !ui.services.player_ship()
+}
+
 /// The element (`HUD_ContactList`'s `HUDItem` face).
 #[derive(Debug)]
 pub struct HudContactListItem {
@@ -392,6 +400,53 @@ impl HudItem for HudContactListItem {
     }
     fn window(&self) -> Option<NodeId> {
         Some(self.window)
+    }
+    /// `HUD_ContactList::Render`: the list shown while the target panel's
+    /// mode (`GetMode(false)`) is 0 or 2, else hidden; on a change of mode
+    /// the list marked dirty and, for the formation list (2), the filter
+    /// buttons hidden and the title shown, else the other way round. The
+    /// flags are set directly, without the children's walk.
+    fn render(&mut self, ui: &mut Ui, cx: &super::RenderCx) {
+        let id = self.window;
+        let mode = cx
+            .target_panel
+            .and_then(|t| ui.widget::<super::target::HudTarget>(t))
+            .map_or(3, |t| t.get_mode(false));
+        let set = |ui: &mut Ui, node: Option<NodeId>, on: bool| {
+            if let Some(n) = node.and_then(|n| ui.node_mut(n)) {
+                n.flags = if on {
+                    n.flags | ACTIVE | VISIBLE
+                } else {
+                    n.flags & !(ACTIVE | VISIBLE)
+                };
+            }
+        };
+        let Some(list) = ui.widget_mut::<HudContactList>(id) else {
+            return;
+        };
+        if mode != 0 && mode != 2 {
+            list.last_panel_mode = -1;
+            set(ui, Some(id), false);
+            return;
+        }
+        let changed = mode != list.last_panel_mode;
+        if changed {
+            list.last_panel_mode = mode;
+            list.dirty = true;
+        }
+        let (filters, title) = (list.c.filters, list.c.formation_title);
+        set(ui, Some(id), true);
+        if !changed {
+            return;
+        }
+        let formation = mode == 2;
+        // The reference's order: important, ships, solar, then all and
+        // loot for the formation list, loot and all otherwise; the flags
+        // are independent.
+        for filter in filters {
+            set(ui, filter, !formation);
+        }
+        set(ui, title, formation);
     }
 }
 
@@ -421,7 +476,6 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
 
 #[cfg(test)]
 mod tests {
-    use neuron_client::ui::tree::{ACTIVE, VISIBLE};
     use neuron_client::ui::widescreen::Surface;
 
     use super::*;
@@ -470,5 +524,44 @@ mod tests {
         assert_eq!(offset(&ui, c.name_texts[0]).y.to_bits(), 0x3c54_fdf5);
         assert_eq!(offset(&ui, c.icons[0]).y.to_bits(), 0x3a83_1270);
         assert_eq!(offset(&ui, c.icons[7]).y.to_bits(), 0xbdff_ffff);
+    }
+
+    #[test]
+    fn render_follows_the_target_panels_mode() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut reader = IniReader::new();
+        let mut item = create(&mut reader, &mut ui).expect("an element");
+        let id = item.window().unwrap();
+        let filters = ui.widget::<HudContactList>(id).unwrap().c.filters;
+        let title = ui.widget::<HudContactList>(id).unwrap().c.formation_title;
+        let shown = |ui: &Ui, n: Option<NodeId>| ui.node(n.unwrap()).unwrap().is(ACTIVE | VISIBLE);
+        // Without a target panel the mode reads 3: the list hides.
+        item.render(&mut ui, &crate::hud::RenderCx::default());
+        assert!(!ui.node(id).unwrap().is(VISIBLE));
+        assert_eq!(ui.widget::<HudContactList>(id).unwrap().last_panel_mode, -1);
+        // A panel in mode 0: the filter buttons shown, the title hidden,
+        // the list dirty.
+        let panel = ui.alloc(Some(Box::new(crate::hud::target::HudTarget {
+            expanded: true,
+            ..crate::hud::target::HudTarget::default()
+        })));
+        let cx = crate::hud::RenderCx {
+            dt: 0.0,
+            target_panel: Some(panel),
+        };
+        item.render(&mut ui, &cx);
+        assert!(ui.node(id).unwrap().is(ACTIVE | VISIBLE));
+        assert!(filters.iter().all(|&f| shown(&ui, f)));
+        assert!(!shown(&ui, title));
+        let list = ui.widget::<HudContactList>(id).unwrap();
+        assert!(list.dirty);
+        assert_eq!(list.last_panel_mode, 0);
+        // The formation list (2): the other way round.
+        ui.widget_mut::<crate::hud::target::HudTarget>(panel)
+            .unwrap()
+            .set_mode(2);
+        item.render(&mut ui, &cx);
+        assert!(filters.iter().all(|&f| !shown(&ui, f)));
+        assert!(shown(&ui, title));
     }
 }
