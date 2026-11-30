@@ -1722,12 +1722,23 @@ impl World {
             velocity: s.velocity,
             ..BeamData::default()
         };
-        // A bullet has no model on the server side: no instance tree.
+        // `Beam::create`: `Root::create_instance`. A munition without a
+        // model (`DA_archetype`) loads the shared `BEAM_ARCH` compound
+        // (`Munition::load`), which has no parts, so its instance is a
+        // single node; one with a model has none here.
+        let instance = if self.strings.get(arch.root.da_archetype).is_empty() {
+            self.scene.create_instance(self.beam_arch)
+        } else {
+            None
+        };
         let mut obj = Object {
             kind: ObjectKind::Beam,
             archetype: arch.root.nickname,
             arch_mass: arch.root.mass,
-            engine: EngineObject::default(),
+            engine: EngineObject {
+                instance,
+                ..EngineObject::default()
+            },
             physical: Physical::default(),
             simple: simple_for(&arch.root),
             equipped: None,
@@ -1739,7 +1750,10 @@ impl World {
         // (`Server/server_classes.cpp:9743`), so a partner's
         // `GameObject::on_collision` ignores it.
         World::init_simple(&mut obj, system, 0, 0, -1.0, s.position, s.orientation);
-        Ok(self.insert(system, obj))
+        let h = self.insert(system, obj);
+        // `CSimple::init`'s `UpdateInstance` at the bullet's frame.
+        self.sync_instance(h);
+        Ok(h)
     }
 
     fn projectile_body(
