@@ -16,6 +16,7 @@ pub mod client_state;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod environment;
+pub mod explosion;
 pub mod frame;
 pub mod gf_light;
 pub mod hud;
