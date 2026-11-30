@@ -32,9 +32,17 @@ use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
 use neuron_core::vfs::Host;
 
-/// `hud.ini`'s path as `SetHudIniPath` stores it on the reference run
-/// (`HUD = interface\hud.ini` of `[Data]`, under the data root).
-const HUD_INI: &[u8] = b".\\data\\interface\\hud.ini";
+/// The HUD's file as the port resolves it (decision O59 (3)): the shipped
+/// INI's `[Data] HUD` under its data path, as `SetHudIniPath` stores it
+/// (`hud::hud_ini`, `GetFileSysPath`).
+fn shipped_hud_ini() -> hud::HudIni {
+    let ini = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir/OutpostFrontier.ini"),
+    )
+    .expect("the shipped INI");
+    let config = game_app::startup_config::StartupConfig::load(Some(ini.clone()), &[]);
+    hud::hud_ini(&ini, &config.data_path).expect("a [Data] HUD key")
+}
 
 fn data_dir() -> PathBuf {
     std::env::var_os("OUTPOST_DATA_DIR").map_or_else(
@@ -119,10 +127,11 @@ fn hud() -> Option<(Ui, hud::HudElements, Vec<String>)> {
             ..FixedTextures::default()
         },
     );
-    let ini = files.data_file(b"interface\\hud.ini");
+    let hud_ini = shipped_hud_ini();
+    let ini = files.data_file(&hud_ini.file);
     ui.services = Box::new(files);
     let mut warnings = Vec::new();
-    let elements = hud::load_hud_elements(&mut ui, HUD_INI, ini, FACTORIES, &mut |w| {
+    let elements = hud::load_hud_elements(&mut ui, &hud_ini.path, ini, FACTORIES, &mut |w| {
         warnings.push(w);
     });
     Some((ui, elements, warnings))
@@ -342,6 +351,8 @@ fn hud_ini_makes_its_eleven_elements() {
     let Some((ui, elements, warnings)) = hud() else {
         return;
     };
+    // The port names the file as the reference does.
+    assert_eq!(shipped_hud_ini().path, b".\\data\\interface\\hud.ini");
     // Every one of the file's eleven element sections makes its element.
     assert_eq!(elements.items.len(), 11);
     assert!(warnings.is_empty(), "{warnings:#?}");
@@ -401,7 +412,7 @@ fn the_elements_equal_the_cpp_clients_first_dump_in_space() {
         .find(|l| l.contains("\"rec\":\"hud\""))
         .expect("a hud record");
     let frame: u32 = field(head, "frame").parse().unwrap();
-    let ours: Vec<String> = hud::oracle_lines(frame, HUD_INI, &elements)
+    let ours: Vec<String> = hud::oracle_lines(frame, &shipped_hud_ini().path, &elements)
         .iter()
         .map(|l| mask_from(l, 0, "rtti"))
         .collect();

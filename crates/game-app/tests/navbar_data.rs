@@ -9,13 +9,16 @@
 //!   the `winini` and `winnode` records of the C++ run's `layout.jsonl` for
 //!   `navbar.ini` equal the port's, one bar per load (`menu_walk.txt` has
 //!   one, at frame 0; `single_player.txt` a second, in the first base),
-//!   with the C++ record's frame and path, leaving out `rtti` (O53 (4)).
-//!   Without the variable it prints a notice.
+//!   with the C++ record's frame, leaving out `rtti` (O53 (4)). The path is
+//!   the port's own (decision O59 (3)): the file the bar loads under the
+//!   shipped INI's data path (`GetFileSysPath`). Without the variable it
+//!   prints a notice.
 
 use std::path::PathBuf;
 
 use game_app::base::nav_bar::{self, NavBar};
 use game_app::oracle::layout::win_ini_lines;
+use game_app::startup_config::{StartupConfig, file_sys_path};
 use neuron_client::ui::services::UiServices;
 use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_client::ui::widescreen::Surface;
@@ -112,6 +115,15 @@ fn without_rtti(line: &str) -> String {
     format!("{}{}", &line[..start], &line[end..])
 }
 
+/// `[OutpostFrontier] data path` of the shipped INI.
+fn shipped_data_path() -> Vec<u8> {
+    let ini = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir/OutpostFrontier.ini"),
+    )
+    .ok();
+    StartupConfig::load(ini, &[]).data_path
+}
+
 fn frame(line: &str) -> u32 {
     let rest = &line[line.find("\"frame\":").map_or(0, |i| i + 8)..];
     rest.split(',')
@@ -140,17 +152,15 @@ fn win_ini_records_equal_the_cpp_client() {
     // Each load (a bar made on entering a room, `NavBarEnsure`, after the
     // last one was destroyed) gives a fresh bar's records at its frame.
     let port = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let data_path = shipped_data_path();
     for head in cpp.iter().filter(|l| l.contains("\"rec\":\"winini\"")) {
-        let path_start = head.find("\"path\":\"").expect("a path") + 8;
-        let path_end = path_start + head[path_start..].find('"').expect("the path's end");
-        // The C++ path's escapes are `\\` only (ASCII).
-        let path = head[path_start..path_end].replace("\\\\", "\\");
         let lines = std::rc::Rc::clone(&port);
         let at = frame(head);
-        ui.ini_loaded = Some(Box::new(move |ui: &Ui, id, _: &[u8]| {
-            lines
-                .borrow_mut()
-                .extend(win_ini_lines(ui, id, at, path.as_bytes()));
+        let data_path = data_path.clone();
+        // The file the bar names, under the port's data path.
+        ui.ini_loaded = Some(Box::new(move |ui: &Ui, id, file: &[u8]| {
+            let path = file_sys_path(&data_path, file);
+            lines.borrow_mut().extend(win_ini_lines(ui, id, at, &path));
         }));
         let bar = nav_bar::ensure(&mut ui).expect("the bar");
         ui.destroy(bar);
