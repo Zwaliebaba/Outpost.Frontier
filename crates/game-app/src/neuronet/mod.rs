@@ -17,21 +17,25 @@
 
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::tree::{NodeId, Ui};
+use neuron_core::math::Vector;
 
 pub mod arrival_text;
 pub mod cargo_bar;
+pub mod help;
 pub mod inventory;
 pub mod main_button;
 pub mod market;
 pub mod repair;
 pub mod ship_trader;
 pub mod ship_view;
+pub mod story_star;
 
 /// Registers the factory classes (`WINFACTORY<NN_MainButton>`,
 /// `WINFACTORY<NN_ArrivalText>`, `WINFACTORY<NN_Repair>`,
 /// `WINFACTORY<CargoBarControl>`, `WINFACTORY<NN_ShipTrader>`,
-/// `WINFACTORY<ShipViewControl>`, `WINFACTORY<NN_Inventory>` and
-/// `WINFACTORY<NN_Dealer>`).
+/// `WINFACTORY<ShipViewControl>`, `WINFACTORY<NN_Inventory>`,
+/// `WINFACTORY<NN_Dealer>`, `WINFACTORY<NeuroNetStoryStar>` and
+/// `WINFACTORY<NN_Help>`).
 pub fn register(factory: &mut Factory) {
     main_button::register(factory);
     arrival_text::register(factory);
@@ -40,6 +44,31 @@ pub fn register(factory: &mut Factory) {
     ship_trader::register(factory);
     ship_view::register(factory);
     inventory::register(factory);
+    story_star::register(factory);
+    help::register(factory);
+}
+
+/// The end of the bar's open of a panel (`NN_MainButton::OpenPanel`, then
+/// `OnScaleFinished` once the slide and the scale ran; the bar's update and
+/// animations are D1135's): the panel's button shown, placed at the slot's
+/// origin, the panel's window `window` (made under it) sent slot 23's
+/// 0xEF01 and shown.
+pub fn panel_window_opened(ui: &mut Ui, button: NodeId, origin: Vector, window: NodeId) {
+    if let Some(n) = ui.node_mut(button) {
+        n.flags |= 3;
+    }
+    ui.set_position(button, origin);
+    let _ = ui.send_broadcast(window, 0xef01, 0, 0);
+    if let Some(n) = ui.node_mut(window) {
+        n.flags |= 3;
+    }
+}
+
+/// The bar's close of a panel (`NN_MainButton::ClosePanel`): the panel's
+/// window sent slot 23's 0xEF02 (the slide home and the background are
+/// D1135's).
+pub fn panel_window_closed(ui: &mut Ui, window: NodeId) {
+    let _ = ui.send_broadcast(window, 0xef02, 0, 0);
 }
 
 /// `NnSystemShutdown` (`nn_modal.cpp`), which `GF::Destroy`, the space
