@@ -376,7 +376,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 let pool = self.sequences.pool.borrow();
                 for (source, id) in &played.sequences {
                     if let Some(s) = self.sequences.sequence(*id)
-                        && *source != SceneSource::Landing
+                        && !matches!(source, SceneSource::Landing | SceneSource::Behavior)
                     {
                         if let Some(entry) = s.current_entry() {
                             lines.extend(script_spawn_lines(*frame, entry, &pool));
