@@ -179,7 +179,14 @@ fn a_shot_makes_bolts_that_fly_and_end() {
     }
     assert_eq!(objects.bucket(ClientObjectKind::Beam).count(), 3);
     for bolt in &weapons.bolts {
-        assert!(world.get(bolt.handle).is_some(), "the world has the bullet");
+        let bullet = world.get(bolt.handle).expect("the world has the bullet");
+        let instance = bullet.engine.instance.expect("its BEAM_ARCH instance");
+        let beam = bolt.beam.beam_alloc.and_then(|b| effects.beams.get(b)).expect("its beam");
+        assert_eq!(
+            beam.base.instance,
+            i32::try_from(instance.index()).expect("index"),
+            "the beam is attached to the bolt's instance"
+        );
         assert!(bolt.beam.companion.beam.is_some());
     }
     assert_eq!(messages.len(), 1, "one request: {messages:?}");
