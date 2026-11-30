@@ -701,7 +701,7 @@ void CliLauncherFireProjectiles(FCliLauncherFx* Launcher, Vector const* Target)
         // the routine(&LookDir, bUseLook).
         CliBeamActivateEffects(Beam, &LookDir, bUseLook);
 
-        // Oracle instrumentation (P5.6, O61): the bolt as fired, and its beam's progress
+        // Oracle instrumentation (P5.6): the bolt as fired, and its beam's progress
         // denominator once activated (-1 without a beam).
         if (OracleModeActive())
         {

@@ -351,6 +351,7 @@ hex after `0x`.
 | `clickat <target>` | the software cursor put over the target's hit box, then `click` (P5.10): the target's position, offset and hit offset projected through the interface camera (`Win3DGetCamera`, the inverse of `ScreenToNearPlane`) and rounded to a pixel (`SetClientSoftwareCursor`). The target must be a `WinControl` in front of the camera. The note gives `click`'s and the cursor's position. The cursor stays where it was put |
 | `row <target> <index>` | a list box's row clicked (P5.3): `<target>` as for `click`, which must be a `ListBox`; its hovered row becomes `<index>` and it gets the press `{-1, 2}`, so `ListBox::MouseEvent` selects the row and tells its parent (slot 23, `0xf001`) as a click on the row does. The note gives the press result and the selected index |
 | `state <id>` | `G_PendingClientStateId = id`; the frame enters that client state (6 is the main menu) |
+| `fire [distance]` | the player's ship fires as the HUD camera's first frame of a held fire key does (P5.6): `CliShipFireWeapons` with no hardpoint list at the point `distance` (default 1000) ahead of the ship (its −Z). `effects.jsonl` gets the ship's `fire` record and a `gun` record per gun first; the note counts the bolts |
 | `log <text>` | a marker in `session.jsonl` |
 | `quit` | client state 1, the client's own quit path |
 
@@ -379,7 +380,9 @@ Examples: `menu_walk.txt` (main menu, Load Game, back, Options),
 (the same load, of a save the client-oracle job has moved to space in `he01`,
 whose asteroid fields and nebulae the client then reads; the job edits the
 runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
-scene leaves the player without one, and commits no save, decision O15).
+scene leaves the player without one, and commits no save, decision O15), and
+`weapons_fire.txt` (the same space save, the player's guns fired twice with
+`fire`).
 
 ### Output
 
@@ -398,6 +401,7 @@ written during start-up have frame 0.
 | `iclient.jsonl` | one line per call into the client event interface, before it is forwarded: frame, seq (call number from 1), slot (the vtable slot in `rpc_iclient.h`), m (the method; `IChatClient::SendCommonChatMsg` for the chat slot), a (the arguments by name). A non-void slot adds a line after the call with the same seq and `r`, the answer |
 | `server.jsonl` | `clock` per frame from frame 1, at the start of the frame before its script lines: `t`, the in-process server's clock as `pub::GetRwTime` reads it (`g_ElapsedTimeAccum + GServerTimeBase`, a double), so the clock the earlier frames' `ElapseTime` calls left; nothing before Server.dll is loaded (P5.3, to trace the server time the new game's `SendServerCharSelectVerified` carries) |
 | `audio.jsonl` | `snd` per call the game makes into the client's sound layer, written as the call returns (`SetClientAudioFade` as it is entered): frame, seq (call number from 1), m (the method: `SetClientBackgroundMusic`, `SetClientBackgroundAmbient`, `FadeClientBackgroundMusic`, `FadeClientBackgroundAmbient`, `PushClientSoundDucking`, `PopClientSoundDucking`, `StopAllClientSoundsExceptArch` (`StopAllClientSounds` writes it with 0), `PauseAllClientSounds`, `ResumePausedClientSounds`, `SnapClientAudioFade`, `SetClientAudioFade`, `SetClientAudioFadeTargetRate`), a (the unsigned arguments, then the float ones as their bits; the background sets' nickname id, flags and fade, stop-all's kept `[Sound]` id or 0), r (the result, null for none); `locaudio` at the start of `ApplyLocationAudio` (loc: the location id, keep: the keep-audio flag). The runner's client has no sound, so every background set answers false |
+| `effects.jsonl` | `fire` per `fire` command (P5.6): ship (its id), pos, ori (row-major), vel, angvel and aim, the ship as the command found it; `gun` per gun of the ship, in the equipment traverser's order: id, active, yaw and pitch (the turret joints' current angles), barrelpos and barreldir (barrel 0 in world space); `bolt` per barrel `CliLauncherFireProjectiles` launches, after `CliBeamActivateEffects`: barrel, owner (the shooter's id), look (the bolt looks along its barrel: the player's own launcher), pos, ori (row-major) and vel (the launch record), denom (the beam's progress denominator, -1 without a beam) |
 | `shot_NNNN_<label>.bmp` | screenshots through `IRPTexture::PrintScreen`, NNNN from 0001: the window's client area, 1024x768, 24-bit (D3DX 8.1 saves no PNG) |
 
 IClient arguments: scalars by value; `const unsigned int&` dereferenced;
