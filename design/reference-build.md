@@ -377,7 +377,8 @@ Examples: `menu_walk.txt` (main menu, Load Game, back, Options),
 `single_player.txt`, from the user folder it left) and `environment_visit.txt`
 (the same load, of a save the client-oracle job has moved to space in `he01`,
 whose asteroid fields and nebulae the client then reads; the job edits the
-runner's `AutoSave.fl` and commits no save, decision O15).
+runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
+scene leaves the player without one, and commits no save, decision O15).
 
 ### Output
 
