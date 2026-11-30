@@ -15,7 +15,6 @@
 #include "globals.h"
 #include "hud_command_dispatch.h"
 #include "menu_sound_arch.h"
-#include "oracle_mode.h"           // OracleOnBoltFired (oracle instrumentation, P5.6)
 #include "nn_messaging.h"         // NnVoiceEnqueue (the routine) -- launcher-family notifies
 #include "particle_effect.h"
 #include "player_behavior.h"
@@ -700,20 +699,6 @@ void CliLauncherFireProjectiles(FCliLauncherFx* Launcher, Vector const* Target)
 
         // the routine(&LookDir, bUseLook).
         CliBeamActivateEffects(Beam, &LookDir, bUseLook);
-
-        // Oracle instrumentation (P5.6, O61): the bolt as fired, and its beam's progress
-        // denominator once activated (-1 without a beam).
-        if (OracleModeActive())
-        {
-            float const Pos3[3] = {Info.Pos.x, Info.Pos.y, Info.Pos.z};
-            float Orient9[9];
-            for (int Row = 0; Row < 3; ++Row)
-                for (int Col = 0; Col < 3; ++Col)
-                    Orient9[Row * 3 + Col] = Info.Orient.E[Row][Col];
-            float const Vel3[3] = {Info.Velocity.x, Info.Velocity.y, Info.Velocity.z};
-            float const Denom = Beam->BeamAlloc != nullptr ? Beam->BeamAlloc->ProgressDenom80 : -1.0f;
-            OracleOnBoltFired(Barrel, Parms.OwnerId, bUseLook != 0, Pos3, Orient9, Vel3, Denom);
-        }
 
         // the projectile archetype's companion (Root +0x04) vt+0x20
         // Load(1).
