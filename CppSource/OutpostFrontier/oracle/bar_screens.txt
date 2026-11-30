@@ -1,15 +1,16 @@
-# Oracle script (P0.5, P5.10): the first base's bar, its entry scene played out, then its news
-# and mission vendors. Run after base_screens.txt, from the user folder it left.
+# Oracle script (P0.5, P5.10): the first base's bar and its news and mission vendors.
+# Run after base_screens.txt, from the user folder it left.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\bar_screens.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 #
-# Entering he01's bar runs M01A's trigger lce_bar (m01a.ini: Cnd_LocEnter Bar, he01_01_Base):
-# Act_AddRTC M001a_s003x_Li01_01_nrml.ini, whose character encounter plays
-# scripts\story\s003x_nrml_manhtn_bar_li_01_Bar_01.thn. While it plays the cursor is hidden
-# and NavBar hides every button (base_screens.txt's bar dumps). When it is done, trigger
-# rtcd_bar (Cnd_RTCDone) raises Act_Popupdialog 21892 with a CLOSE button (21930), and
-# pux_roomnav waits for that popup's close. The script waits the scene out, dumping the bar
-# every 50 seconds and clicking a visible CLOSE after each, then opens the two vendors.
+# m01a.ini's trigger lce_bar (Cnd_LocEnter Bar, he01_01_Base) adds the RTC
+# M001a_s003x_Li01_01_nrml.ini, and its rtcd_bar raises a popup with a CLOSE button when that
+# RTC is done. Client-oracle run 46502918064 (this script with the bar dumped every 50 seconds
+# and a CLOSE clicked after each) showed none of it from this save: the bar's room buttons and
+# the cursor were up at entry, no CLOSE came in 150 seconds, and both vendors opened. The save
+# (MissionState's rtc is M001a_s004x, lce_bar's log entry 30010 is in) has lce_bar behind it.
+# base_screens.txt's bar, entered from the same save after the panels, the pause menu and the
+# dealers, has the room buttons hidden; that is a state the earlier steps leave, judged there.
 
 waitscreen menu 1 900
 wait 90
@@ -24,25 +25,10 @@ waitscreen client 3 900
 wait 300
 dump base
 
-# The bar (ButtonControl2, bar.3db) and its entry scene.
+# The bar (ButtonControl2, bar.3db).
 clickat ButtonControl2
 wait 300
 dump bar-entry
-wait 1500
-dump bar-50s
-clickat text:CLOSE
-wait 120
-dump bar-50s-close
-wait 1380
-dump bar-100s
-clickat text:CLOSE
-wait 120
-dump bar-100s-close
-wait 1380
-dump bar-150s
-clickat text:CLOSE
-wait 120
-dump bar-150s-close
 
 # The vendors: RoomControl1 carries news_vendor.3db and RoomControl2 mission_vendor.3db
 # (base_screens.txt's bar dumps), each clicked, dumped and cancelled.

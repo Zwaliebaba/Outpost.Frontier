@@ -140,8 +140,8 @@ jobs:
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
-        #   v1     bar_screens.txt: the same save, the bar's entry scene played out, then its
-        #          news and mission vendors (P5.10)
+        #   v1     bar_screens.txt: the same save, then the bar's news and mission vendors
+        #          opened and dumped (P5.10)
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
