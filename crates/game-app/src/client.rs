@@ -52,6 +52,7 @@ use game_sim::protocol::{ClientMessage, ToServer};
 
 use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::LocationController;
+use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
@@ -143,6 +144,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The HUD command dispatcher's registry, which the screens register
     /// with through the interface's services ([`EventServices`]).
     pub events: Rc<RefCell<HudEvents>>,
+    /// The client's state the interface's services answer
+    /// ([`ClientServices`]).
+    pub services: Rc<RefCell<ClientServiceState>>,
     /// The location controller's maps and state (`menu_universe_base.cpp`,
     /// P5.9).
     pub location: LocationController,
@@ -233,11 +237,16 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         now: Box<dyn FnMut() -> f64 + 'a>,
     ) -> Self {
         let events = Rc::new(RefCell::new(HudEvents::default()));
+        let services = Rc::new(RefCell::new(ClientServiceState::default()));
         if let Some(ui) = interface.ui() {
-            let inner = std::mem::replace(
+            let given = std::mem::replace(
                 &mut ui.services,
                 Box::new(neuron_client::ui::services::NoServices),
             );
+            let inner = Box::new(ClientServices {
+                inner: given,
+                state: Rc::clone(&services),
+            });
             ui.services = Box::new(EventServices {
                 inner,
                 events: Rc::clone(&events),
@@ -252,6 +261,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 oracle,
                 keymap: KeyMap::new(),
                 events,
+                services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 loading_screen: LoadingScreen::default(),
@@ -897,7 +907,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     /// `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         self.app = None;
-        cx.core.events.borrow_mut().player_ship = false;
+        cx.core.services.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
@@ -926,7 +936,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .objects
             .find(link.receiver.player.character_id, 1)
             .and_then(|(_, o)| o.handle);
-        core.events.borrow_mut().player_ship = ship.is_some();
+        core.services.borrow_mut().player_ship = ship.is_some();
         // The HUD camera's draw (`HudCameraDraw`): with the camera
         // watching an object and the interface and HUD options on, the
         // elements' `Render` (`HudElementListRender`).
