@@ -17,9 +17,9 @@
 #include "menu_sound_arch.h"
 #ifdef OUTPOST_FRONTIER_DX9RENDERER
 #include "nebula_volume.h" // NebulaVolume::RegisterNebula (port-only)
+#endif
 #include "oracle_json.h" // Oracle instrumentation (P0.5)
 #include "oracle_mode.h" // Oracle instrumentation (P0.5)
-#endif
 #include "player_behavior.h"
 #include "player_spawn.h"
 #include "space_dust.h"
