@@ -548,6 +548,38 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.loading_screen.started = true;
         self.loading_requested = true;
     }
+    fn intro_mode_latch(&self) -> i32 {
+        self.intro_mode_latch
+    }
+    /// The page's row data word is the record's place in the list, from 1
+    /// ([`ClientCore::roster`]).
+    fn select_character(&mut self, data: i32) -> bool {
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let id = usize::try_from(data - 1)
+            .ok()
+            .and_then(|i| link.receiver.login.characters.as_ref()?.records.get(i))
+            .map(|r| r.character_id.clone());
+        id.is_some_and(|id| {
+            login::select_character_by_id(link, self.session.as_deref_mut(), &id, &mut *self.now)
+        })
+    }
+    fn select_auto_save(&mut self) -> bool {
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let id = login::find_auto_save_character(&link.receiver).map(|r| r.character_id.clone());
+        id.is_some_and(|id| {
+            login::select_character_by_id(link, self.session.as_deref_mut(), &id, &mut *self.now)
+        })
+    }
+    fn player_base_id(&self) -> u32 {
+        self.link
+            .as_ref()
+            .and_then(|l| l.receiver.login.selected.as_ref())
+            .map_or(0, |r| r.base_id)
+    }
     /// `LoadingScreenCreateProgressBar`; the startup image and the clear
     /// flag have no state yet.
     fn first_settled_frame(&mut self, ui: &mut Ui) {
@@ -618,6 +650,39 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
     }
 }
 
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// The HUD's commands that reach the player's ship applied in single
+    /// player's shared world, their packets sent (`hud::apply_commands`).
+    fn apply_hud_commands(&mut self) {
+        let core = &mut self.core;
+        let (Some(ui), Some(session), Some(link)) = (
+            self.interface.ui(),
+            core.session.as_deref_mut(),
+            core.link.as_mut(),
+        ) else {
+            return;
+        };
+        let ship = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        let player = &mut link.receiver.player;
+        let messages = crate::hud::apply_commands(
+            ui,
+            session.world(),
+            ship,
+            crate::hud::PlayerCommandState {
+                groups: &mut player.weapon_groups,
+                equipment: &player.equipment,
+            },
+        );
+        for message in messages {
+            link.send(message);
+        }
+    }
+}
+
 impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
@@ -637,26 +702,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             in_transition: core.location.in_transition,
             gates: None,
         });
-        // The HUD's commands that reach the player's ship, where the
-        // reference's handlers act on them.
-        if let (Some(ui), Some(session), Some(link)) = (
-            self.interface.ui(),
-            core.session.as_deref_mut(),
-            core.link.as_mut(),
-        ) {
-            let ship = link
-                .receiver
-                .objects
-                .find(link.receiver.player.character_id, 1)
-                .and_then(|(_, o)| o.handle);
-            for packet in crate::hud::apply_selection(ui, session.world(), ship) {
-                link.send(ToServer::Common(
-                    game_sim::protocol::CommonMessage::SetTarget(packet),
-                ));
-            }
-        }
         let frame = run.script.frame();
-        if let Some(log) = core.link.as_mut().and_then(|l| l.receiver.log.as_mut()) {
+        // The HUD's commands the script's lines gave, where the
+        // reference's handlers act on them.
+        self.apply_hud_commands();
+        if let Some(log) = self
+            .core
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.log.as_mut())
+        {
             log.set_frame(frame);
         }
     }
@@ -721,6 +776,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         ui.update_all(dt);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The HUD's commands the interface's keys and clicks gave.
+        self.apply_hud_commands();
     }
     fn tick_local_server(&mut self, dt: f32) {
         let skip = self.skip_local_server_tick();

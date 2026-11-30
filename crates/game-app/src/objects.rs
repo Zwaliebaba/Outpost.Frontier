@@ -111,6 +111,7 @@ impl ClientObjectKind {
             ObjectKind::Loot => Self::Loot,
             ObjectKind::Asteroid => Self::Asteroid,
             ObjectKind::DynamicAsteroid => Self::DynamicAsteroid,
+            ObjectKind::Object => Self::Object,
             ObjectKind::EquipmentObject => return None,
         })
     }
@@ -201,7 +202,7 @@ impl ObjectView for World {
         let o = self.get(object.handle?)?;
         let simple = !matches!(
             o.kind,
-            ObjectKind::EquipmentObject | ObjectKind::DynamicAsteroid
+            ObjectKind::EquipmentObject | ObjectKind::DynamicAsteroid | ObjectKind::Object
         );
         Some(ObjectPose {
             position: o.engine.position,

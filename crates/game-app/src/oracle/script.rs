@@ -48,6 +48,24 @@ pub trait OracleHost {
     ///
     /// The note when the line did not run.
     fn click(&mut self, spec: &str) -> Result<String, String>;
+    /// `DoClickAt(spec)`: the cursor put over the target, then a click.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn click_at(&mut self, spec: &str) -> Result<String, String> {
+        let _ = spec;
+        Err("not ported yet".into())
+    }
+    /// `DoRow(rest)`: a list's row pressed.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn row(&mut self, rest: &str) -> Result<String, String> {
+        let _ = rest;
+        Err("not ported yet".into())
+    }
     /// `G_PendingClientStateId = id`.
     fn set_pending_state(&mut self, id: u32);
     /// `DoFire(arg)`: the player's ship fires (P5.6). The note either way.
@@ -97,7 +115,7 @@ fn trim(text: &str) -> &str {
 }
 
 /// `FirstWord`: the first blank-separated word and the trimmed rest.
-fn first_word(text: &str) -> (&str, &str) {
+pub(crate) fn first_word(text: &str) -> (&str, &str) {
     let end = text.find(is_space).unwrap_or(text.len());
     (&text[..end], trim(&text[end..]))
 }
@@ -410,6 +428,8 @@ impl OracleScript {
             }
             "key" => return host.key(rest),
             "click" => return host.click(rest),
+            "clickat" => return host.click_at(rest),
+            "row" => return host.row(rest),
             "fire" => return host.fire(rest),
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}

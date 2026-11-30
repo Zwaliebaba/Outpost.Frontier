@@ -266,6 +266,18 @@ impl script::OracleHost for ClientHost<'_> {
             None => Err("not found".into()),
         }
     }
+    fn click_at(&mut self, spec: &str) -> Result<String, String> {
+        match self.ui.as_deref_mut() {
+            Some(ui) => tree::click_at(ui, spec),
+            None => Err("not found".into()),
+        }
+    }
+    fn row(&mut self, rest: &str) -> Result<String, String> {
+        match self.ui.as_deref_mut() {
+            Some(ui) => tree::row(ui, rest),
+            None => Err("not found".into()),
+        }
+    }
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
     }
