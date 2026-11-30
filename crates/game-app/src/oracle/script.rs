@@ -50,6 +50,15 @@ pub trait OracleHost {
     fn click(&mut self, spec: &str) -> Result<String, String>;
     /// `G_PendingClientStateId = id`.
     fn set_pending_state(&mut self, id: u32);
+    /// `DoFire(arg)`: the player's ship fires (P5.6). The note either way.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn fire(&mut self, arg: &str) -> Result<String, String> {
+        let _ = arg;
+        Err("not ported yet".into())
+    }
 }
 
 /// `isspace` in the "C" locale.
@@ -358,6 +367,7 @@ impl OracleScript {
             "command" => return host.command(rest),
             "key" => return host.key(rest),
             "click" => return host.click(rest),
+            "fire" => return host.fire(rest),
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
             "quit" => self.quit(host, "script"),

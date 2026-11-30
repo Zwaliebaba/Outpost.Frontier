@@ -57,8 +57,7 @@
 //                                      of a held fire key does: CliShipFireWeapons with no
 //                                      hardpoint list at the point <distance> (default 1000)
 //                                      ahead of the ship. effects.jsonl gets a "fire" record of
-//                                      the ship and a "gun" record per gun first; the note
-//                                      counts the bolts
+//                                      the ship and a "gun" record per gun first
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -197,8 +196,6 @@ namespace
 
         unsigned DumpCount;
         unsigned ShotCount;
-        // the bolt records written (OracleOnBoltFired), for the fire command's note.
-        unsigned BoltCount;
     };
 
     FOracleState G;
@@ -811,12 +808,8 @@ namespace
             J.FloatArray("barreldir", BarrelDir3, 3);
             OracleWriteRecord(kOracleEffects, J.Finish());
         }
-        unsigned const Before = G.BoltCount;
         CliShipFireWeapons(static_cast<IObjAffect*>(Host), nullptr, 0u, &Aim,
                            static_cast<int>(GetPlayerConnectionId()));
-        char Text[32];
-        snprintf(Text, sizeof(Text), "bolts %u", G.BoltCount - Before);
-        *Note = Text;
         return true;
     }
 
@@ -1624,7 +1617,6 @@ void OracleOnBoltFired(unsigned Barrel, unsigned OwnerId, bool bUseLook, float c
     J.FloatArray("vel", Vel3, 3);
     J.Float("denom", ProgressDenom);
     OracleWriteRecord(kOracleEffects, J.Finish());
-    ++G.BoltCount;
 }
 
 void OracleOnNebulaRead(char const* Path, FNebulaEffect const* Nebula, bool bOpened)

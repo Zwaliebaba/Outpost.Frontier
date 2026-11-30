@@ -351,7 +351,7 @@ hex after `0x`.
 | `clickat <target>` | the software cursor put over the target's hit box, then `click` (P5.10): the target's position, offset and hit offset projected through the interface camera (`Win3DGetCamera`, the inverse of `ScreenToNearPlane`) and rounded to a pixel (`SetClientSoftwareCursor`). The target must be a `WinControl` in front of the camera. The note gives `click`'s and the cursor's position. The cursor stays where it was put |
 | `row <target> <index>` | a list box's row clicked (P5.3): `<target>` as for `click`, which must be a `ListBox`; its hovered row becomes `<index>` and it gets the press `{-1, 2}`, so `ListBox::MouseEvent` selects the row and tells its parent (slot 23, `0xf001`) as a click on the row does. The note gives the press result and the selected index |
 | `state <id>` | `G_PendingClientStateId = id`; the frame enters that client state (6 is the main menu) |
-| `fire [distance]` | the player's ship fires as the HUD camera's first frame of a held fire key does (P5.6): `CliShipFireWeapons` with no hardpoint list at the point `distance` (default 1000) ahead of the ship (its −Z). `effects.jsonl` gets the ship's `fire` record and a `gun` record per gun first; the note counts the bolts |
+| `fire [distance]` | the player's ship fires as the HUD camera's first frame of a held fire key does (P5.6): `CliShipFireWeapons` with no hardpoint list at the point `distance` (default 1000) ahead of the ship (its −Z). `effects.jsonl` gets the ship's `fire` record and a `gun` record per gun first. The port fires at the start of the space state's update in the same frame |
 | `log <text>` | a marker in `session.jsonl` |
 | `quit` | client state 1, the client's own quit path |
 
