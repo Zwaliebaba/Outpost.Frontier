@@ -1,0 +1,157 @@
+//! The frame owner's scene effects (work package P5.6): the space state's
+//! `SpaceEffectsDrawFrame` runs in the engine's draw phase through
+//! [`SceneEffects`], with the particle pass around its walks
+//! ([`SceneDraw::particle_pass`]) and the beams' flush
+//! ([`SceneDraw::flush_beams`]).
+//!
+//! The particle pass is the one the engine's own effects draw in:
+//! `LESSEQUAL` and no dithering around `BeginDraw` and `EndDraw`, with the
+//! `BATCH_PARTICLES` option handed to `SetUseMaterialBatcher`.
+
+use crate::render::appearance::Camera;
+use crate::render::effects::batch::EffectVertexBatch;
+use crate::render::effects::flush::flush;
+use crate::render::ff::device::Backend;
+use crate::render::particles::ParticleDraw;
+
+use super::space_fx::EngineFx;
+use super::{EffectServices, Engine, RenderSide};
+
+/// `D3DRS_ZFUNC`.
+const RS_ZFUNC: u32 = 23;
+/// `D3DRS_DITHERENABLE`.
+const RS_DITHERENABLE: u32 = 26;
+
+/// The scene effects of a frame's owner, drawn in the engine's draw phase
+/// (step 5 of [`Engine::frame`], after the deformables). The reference has
+/// no other step for them: `SpaceEffectsDrawFrame`'s walk creates, places,
+/// composes, updates and draws each effect in one pass.
+pub trait SceneEffects<B: Backend + 'static> {
+    /// The owner's effects for this frame.
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>);
+}
+
+/// What a [`SceneEffects`] draw phase reaches: the engine's particle
+/// system, the frame's camera and its time.
+pub struct SceneDraw<'f, B: Backend + 'static> {
+    pub(super) engine: &'f mut Engine<B>,
+    pub(super) camera: &'f mut dyn Camera,
+    /// The frame's capped time (`GetClientFrameTimeCapped`), unclamped: the
+    /// walk clamps it.
+    pub dt: f32,
+    /// Effects drawn, for the frame's report.
+    pub(super) drawn: usize,
+}
+
+/// The render states the particle pass saved.
+pub(super) struct PassStates {
+    z_func: u32,
+    dither: u32,
+}
+
+impl<B: Backend + 'static> Engine<B> {
+    /// The particle pass's start: `ZFUNC` 4 and no dithering (the old values
+    /// kept), the batcher option, then `BeginDraw`. A failed `BeginDraw`
+    /// restores the states at once and answers `None`.
+    pub(super) fn particle_pass_begin(&mut self) -> Option<PassStates> {
+        let mut side = self.render.borrow_mut();
+        let RenderSide { stack, manager } = &mut *side;
+        let z_func = ParticleDraw::render_state(stack, RS_ZFUNC);
+        ParticleDraw::set_render_state(stack, RS_ZFUNC, 4);
+        let dither = ParticleDraw::render_state(stack, RS_DITHERENABLE);
+        ParticleDraw::set_render_state(stack, RS_DITHERENABLE, 0);
+        self.particles
+            .set_use_material_batcher(self.particle_batcher);
+        let mut services = EffectServices {
+            stack,
+            manager: Some(manager),
+            scene: &self.scene,
+            data: self.data.as_ref(),
+            meshes: Some(&mut self.fx_meshes),
+        };
+        if self.particles.begin_draw(&mut services) >= 0 {
+            Some(PassStates { z_func, dither })
+        } else {
+            ParticleDraw::set_render_state(stack, RS_DITHERENABLE, dither);
+            ParticleDraw::set_render_state(stack, RS_ZFUNC, z_func);
+            None
+        }
+    }
+
+    /// The particle pass's end: `EndDraw` when `begun`, then the states
+    /// restored.
+    pub(super) fn particle_pass_end(
+        &mut self,
+        camera: &mut dyn Camera,
+        saved: PassStates,
+        begun: bool,
+    ) {
+        let mut side = self.render.borrow_mut();
+        let RenderSide { stack, manager } = &mut *side;
+        if begun {
+            let mut services = EffectServices {
+                stack,
+                manager: Some(manager),
+                scene: &self.scene,
+                data: self.data.as_ref(),
+                meshes: Some(&mut self.fx_meshes),
+            };
+            self.particles.end_draw(camera, &mut services);
+        }
+        ParticleDraw::set_render_state(stack, RS_DITHERENABLE, saved.dither);
+        ParticleDraw::set_render_state(stack, RS_ZFUNC, saved.z_func);
+    }
+}
+
+impl<B: Backend + 'static> SceneDraw<'_, B> {
+    /// The frame's camera.
+    pub fn camera(&mut self) -> &mut dyn Camera {
+        &mut *self.camera
+    }
+
+    /// `SpaceEffectsDrawFrame`'s particle part: the material batcher's bin
+    /// order `(1, -1)`, then the particle pass with `walk` inside it, whose
+    /// host draws (`Slot9`) with the frame's camera. Answers false, without
+    /// calling `walk`, when `BeginDraw` fails.
+    pub fn particle_pass(&mut self, walk: impl FnOnce(&mut EngineFx<'_, B>)) -> bool {
+        {
+            let mut side = self.engine.render.borrow_mut();
+            let _ = side.stack.with_batcher(|b, _| b.set_bin_order(1, -1));
+        }
+        let Some(saved) = self.engine.particle_pass_begin() else {
+            return false;
+        };
+        let drawn = {
+            let mut fx = self.engine.drawing_host(&mut *self.camera);
+            walk(&mut fx);
+            fx.drawn()
+        };
+        self.drawn += drawn;
+        self.engine
+            .particle_pass_end(&mut *self.camera, saved, true);
+        true
+    }
+
+    /// The beams' batch through `EffectVertexBatchFlush` with the frame's
+    /// view and the beams' texture.
+    pub fn flush_beams(&mut self, batch: &EffectVertexBatch, view: &[f32; 12], texture: u32) {
+        let mut side = self.engine.render.borrow_mut();
+        flush(batch, view, texture, &mut side.stack);
+    }
+
+    /// `GetGameOption(index)`: the engine's game options.
+    #[must_use]
+    pub fn game_option(&self, index: u32) -> i32 {
+        self.engine.options.get(index)
+    }
+
+    /// `ScreenQuadSetMaterialKey(key)`.
+    pub fn set_quad_material_key(&mut self, key: u32) {
+        self.engine.quads.set_material_key(key);
+    }
+
+    /// The particle system's host outside the particle pass (no draws).
+    pub fn host(&mut self) -> EngineFx<'_, B> {
+        self.engine.effects_host()
+    }
+}

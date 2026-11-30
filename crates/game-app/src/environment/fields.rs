@@ -1,0 +1,580 @@
+//! The star system's nebulae as fields (`star_sys.cpp`'s
+//! `StarSysFindNebula`, `cli_nebula.cpp`'s `ZoneExteriorFactor`,
+//! `space_scene_obj_draw.cpp`'s `SelectFieldControllers` and the
+//! `GetSpaceField*` answers; work package P5.8): which nebula a point is
+//! in and how deep, and which one controls the camera's frame.
+//!
+//! A nebula's fog far distance (`+0x2b0`) is its fog update's
+//! ([`SpaceNebula::update_fog`], the fog part of `FNebulaEffect::Update`
+//! with the exclusion zones); the field controller's radius is read from
+//! it, so the update runs before the selection.
+
+use std::collections::BTreeSet;
+
+use game_sim::data::universe::Universe;
+use game_sim::data::zone::Zone;
+use game_sim::data::zone::exclusion::NebulaExclusionZoneMgr;
+use game_sim::data::{DataSource, Reports};
+use neuron_core::diag::{self, DumpFlags};
+use neuron_core::id::create_id;
+use neuron_core::math::Vector;
+
+use super::nebula::{ExclusionLine, NebulaFile};
+use crate::star_system::StarSystemFile;
+
+fn e(v: f32) -> f64 {
+    f64::from(v)
+}
+
+fn r(v: f64) -> f32 {
+    v as f32
+}
+
+/// A nebula of the star system (`StarSysNebulaList`): its zone, its fog
+/// and its fog far distance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpaceNebula {
+    /// The zone it fills.
+    pub zone: Zone,
+    /// `+0x298`: the fog's `distance`.
+    pub fog_distance: f32,
+    /// `+0x29c`: the fog's `near`.
+    pub fog_near: f32,
+    /// `+0x2b0`: the fog far distance (`GetFloat2B0`).
+    pub fog_far: f32,
+    /// `+0x2ac`: the fog near distance of the frame.
+    pub fog_near_now: f32,
+    /// `+0x294`: how far into its fog the camera is, 0 to 1.
+    pub fog_amount: f32,
+    /// The exclusion zones (`ExclusionMgr`), when the file has an
+    /// `[Exclusion Zones]` section.
+    pub exclusions: Option<NebulaExclusionZoneMgr>,
+    /// The zone shells the sections named, by name id.
+    pub shells: BTreeSet<u32>,
+    /// `+0x24`: the exclusion zone the camera is in, by its slot in the
+    /// manager (the reference keeps a pointer into the manager's
+    /// storage, which its sort moves under it alike).
+    pub exclusion: Option<usize>,
+    /// `+0x28`: the camera's immersion in it.
+    pub exclusion_immersion: f32,
+    /// `+0x2c` and `+0x30`: the zone has a shell of this nebula, by id.
+    pub exclusion_shell: Option<u32>,
+    /// `+0x50`, `+0x54` and `+0x58`: the update's timers.
+    pub timers: [f32; 3],
+    /// `+0x2b4`: the clouds' largest reach.
+    pub reach: f32,
+    /// `+0x4c`: reloaded; the next update recomputes the reach.
+    pub reloaded: bool,
+    /// Each `[Clouds]`' reach (half its `max_distance` plus its
+    /// `puff_radius`).
+    pub cloud_reaches: Vec<f32>,
+}
+
+impl SpaceNebula {
+    /// A nebula freshly loaded over `zone` with its fog's distance and
+    /// near value, without exclusion zones or clouds.
+    #[must_use]
+    pub fn new(zone: Zone, fog_distance: f32, fog_near: f32) -> Self {
+        SpaceNebula {
+            zone,
+            fog_distance,
+            fog_near,
+            fog_far: 0.0,
+            fog_near_now: 0.0,
+            fog_amount: 0.0,
+            exclusions: None,
+            shells: BTreeSet::new(),
+            exclusion: None,
+            exclusion_immersion: 0.0,
+            exclusion_shell: None,
+            timers: [0.0; 3],
+            reach: 0.0,
+            reloaded: true,
+            cloud_reaches: Vec::new(),
+        }
+    }
+
+    /// `ZoneExteriorFactor(pos)`: 0 outside the zone's bounding sphere or
+    /// beyond its surface, 1 near its centre or deeper than the fog
+    /// distance, else the depth over the fog distance.
+    #[must_use]
+    pub fn zone_exterior_factor(&self, pos: [f32; 3]) -> f32 {
+        let z = &self.zone;
+        let d = [
+            r(e(pos[0]) - e(z.pos.x)),
+            r(e(pos[1]) - e(z.pos.y)),
+            r(e(pos[2]) - e(z.pos.z)),
+        ];
+        let radius = e(z.radius());
+        let dist_sq = r((e(d[0]) * e(d[0]) + e(d[2]) * e(d[2])) + e(d[1]) * e(d[1]));
+        if e(dist_sq) > radius * radius {
+            return 0.0;
+        }
+        if e(dist_sq) < 0.1 {
+            return 1.0;
+        }
+        let dist = e(dist_sq).sqrt();
+        let dist_f = r(dist);
+        let inv = 1.0 / dist;
+        let dir = Vector {
+            x: r(e(d[0]) * inv),
+            y: r(e(d[1]) * inv),
+            z: r(e(d[2]) * inv),
+        };
+        let edge = e(r(z.radius_along(dir))) - e(dist_f);
+        let edge_f = r(edge);
+        if edge < 0.0 {
+            return 0.0;
+        }
+        if edge_f > self.fog_distance {
+            return 1.0;
+        }
+        r(e(edge_f) / e(self.fog_distance))
+    }
+}
+
+/// `StarSysLoadIni`'s nebulae (`G_Nebulae`): one per `[Nebula]` that
+/// names a file, in the file's order, each with the zone `FNebulaEffect::Load`
+/// finds by name (`get_zone`) and its file's fog. A nebula whose zone is
+/// missing is reported and left out (D1704).
+#[must_use]
+pub fn system_nebulae(
+    universe: &Universe,
+    file: &StarSystemFile,
+    source: &dyn DataSource,
+    reports: &mut Reports,
+) -> Vec<SpaceNebula> {
+    let mut out = Vec::new();
+    for n in &file.nebulae {
+        let shown = String::from_utf8_lossy(&n.zone).into_owned();
+        let Some(zone) = universe.zones.get(&create_id(&n.zone)) else {
+            diag::dump(
+                DumpFlags::WARNING,
+                &format!("Common\\Systems.cpp(3228) : *** WARNING: get_zone({shown}) failed"),
+            );
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "Client\\Space\\Nebula.cpp(494) : *** ERROR: Nebula linked to missing Zone ({shown})"
+                ),
+            );
+            continue;
+        };
+        let nebula = NebulaFile::load(source, &n.file);
+        let (exclusions, shells) = exclusion_zones(universe, zone, &nebula, reports);
+        let mut made = SpaceNebula::new(zone.clone(), nebula.fog.distance, nebula.fog.near);
+        made.exclusions = exclusions;
+        made.shells = shells;
+        made.cloud_reaches = nebula
+            .clouds
+            .iter()
+            .map(|c| r(e(c.max_distance) * 0.5 + e(c.puff_radius)))
+            .collect();
+        out.push(made);
+    }
+    out
+}
+
+/// `ParseExclusionZonesSection` over the file's sections: the manager
+/// (made by the first section), each `exclusion` zone found by name and
+/// pushed (a missing one reported), `fog_far` on the last zone pushed and
+/// `zone_shell` naming its shell, both once the section pushed a zone.
+fn exclusion_zones(
+    universe: &Universe,
+    parent: &Zone,
+    nebula: &NebulaFile,
+    reports: &mut Reports,
+) -> (Option<NebulaExclusionZoneMgr>, BTreeSet<u32>) {
+    let mut shells = BTreeSet::new();
+    if nebula.exclusion_sections.is_empty() {
+        return (None, shells);
+    }
+    let mut mgr = NebulaExclusionZoneMgr::default();
+    for section in &nebula.exclusion_sections {
+        let mut added = 0;
+        for line in section {
+            match line {
+                ExclusionLine::Zone(name) => {
+                    let Some(zone) = universe.zones.get(&create_id(name)) else {
+                        diag::dump(
+                            DumpFlags::ERROR,
+                            &format!(
+                                "Client\\Space\\Nebula.cpp(690) : *** ERROR: AsteroidField linked to missing Exclusion Zone ({})",
+                                String::from_utf8_lossy(name)
+                            ),
+                        );
+                        continue;
+                    };
+                    mgr.push_back(zone, parent, reports);
+                    added += 1;
+                }
+                ExclusionLine::FogFar(far) if added > 0 => {
+                    if let Some(back) = mgr.back() {
+                        back.fog_far = *far;
+                    }
+                }
+                ExclusionLine::Shell(name) if added > 0 => {
+                    if let Some(back) = mgr.back() {
+                        back.set_zone_shell_name(name);
+                    }
+                    shells.insert(create_id(name));
+                }
+                _ => {}
+            }
+        }
+    }
+    (Some(mgr), shells)
+}
+
+impl SpaceNebula {
+    /// The fog part of `FNebulaEffect::Update(camera, dt)`: after a load
+    /// the clouds' reach (the exclusion manager's distance); the bolt
+    /// timer restarted outside the fog when it passed 1 or the camera cut;
+    /// the exclusion zones sorted around the camera on a cut, or in the
+    /// fog every quarter second while the bolt timer runs; then the
+    /// camera's depth into the zone gives the fog amount and the fog's
+    /// near and far distances. In the fog the far distance blends toward
+    /// the `fog_far` of the exclusion zone the camera is in; outside it
+    /// both follow the depth. Then the timers advance.
+    ///
+    /// Not here: the bolts, the clouds, the ambient light and its switch,
+    /// which come with the nebula's drawing.
+    pub fn update_fog(&mut self, camera: [f32; 3], cut: bool, dt: f32) {
+        if self.reloaded {
+            self.reach = 0.0;
+            for &reach in &self.cloud_reaches {
+                if reach > self.reach {
+                    self.reach = reach;
+                }
+            }
+            if let Some(mgr) = self.exclusions.as_mut() {
+                mgr.set_max_distance(self.reach);
+            }
+            self.reloaded = false;
+        }
+        let cam = Vector {
+            x: camera[0],
+            y: camera[1],
+            z: camera[2],
+        };
+        if e(self.fog_amount) < 1.0 && (self.timers[2] > 1.0 || cut) {
+            self.timers[2] = 0.0;
+        }
+        if e(self.fog_amount) > 0.0 {
+            let sort = cut || (self.timers[0] > 0.25 && self.timers[2] != 0.0);
+            if sort && let Some(mgr) = self.exclusions.as_mut() {
+                mgr.sort(cam);
+            }
+        }
+
+        let z = &self.zone;
+        let d = [
+            r(e(camera[0]) - e(z.pos.x)),
+            r(e(camera[1]) - e(z.pos.y)),
+            r(e(camera[2]) - e(z.pos.z)),
+        ];
+        let len = r((e(d[1]) * e(d[1]) + e(d[2]) * e(d[2]) + e(d[0]) * e(d[0])).sqrt());
+        let span = r(e(self.fog_distance) + e(self.fog_near));
+        let inv = 1.0 / e(len);
+        let dir = Vector {
+            x: r(e(d[0]) * inv),
+            y: r(e(d[1]) * inv),
+            z: r(e(d[2]) * inv),
+        };
+        let depth = r(e(len) - z.radius_along(dir));
+        self.fog_amount = if depth > 0.0 {
+            0.0
+        } else {
+            let inside = -e(depth);
+            if inside > e(span) {
+                1.0
+            } else {
+                r(inside / e(span))
+            }
+        };
+
+        if e(self.fog_amount) > 0.0 {
+            self.fog_far = r(e(self.fog_distance) + e(self.fog_near));
+            self.fog_near_now = self.fog_near;
+            if let (Some(i), Some(mgr)) = (self.exclusion, self.exclusions.as_ref()) {
+                let immersion = mgr
+                    .zones
+                    .get(i)
+                    .map_or(0.0, |x| x.zone.immersion(cam) as f32);
+                self.exclusion_immersion = immersion;
+                if immersion < 1.0e-4 {
+                    self.exclusion = None;
+                    self.exclusion_immersion = 0.0;
+                    self.exclusion_shell = None;
+                }
+            }
+            if self.exclusion.is_none()
+                && let Some(mgr) = self.exclusions.as_ref()
+                && let Some((i, immersion)) = mgr.is_in_exclusion_zone(cam, true)
+            {
+                self.exclusion = Some(i);
+                self.exclusion_immersion = immersion;
+                let key = mgr.zones[i].zone_shell_name;
+                if self.shells.contains(&key) {
+                    self.exclusion_shell = Some(key);
+                }
+            }
+            if let (Some(i), Some(mgr)) = (self.exclusion, self.exclusions.as_ref())
+                && self.exclusion_immersion > 0.0
+                && let Some(x) = mgr.zones.get(i)
+                && x.fog_far > self.fog_near_now
+            {
+                let f = e(self.exclusion_immersion);
+                self.fog_far = r((1.0 - f) * e(self.fog_far) + e(x.fog_far) * f);
+            }
+        } else {
+            let near = e(depth) + e(self.fog_near);
+            self.fog_near_now = r(near);
+            self.fog_far = r(near + e(self.fog_distance));
+        }
+
+        self.timers[2] = r(e(dt) + e(self.timers[2]));
+        self.timers[0] = r(e(dt) + e(self.timers[0]));
+        self.timers[1] = r(e(dt) + e(self.timers[1]));
+    }
+}
+
+/// The game options the fields read: `[EFFECTS]` (0x25) and `NEBULA`
+/// (0x27).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldOptions {
+    /// `[EFFECTS]`.
+    pub effects: bool,
+    /// `NEBULA`.
+    pub nebula: bool,
+}
+
+/// `StarSysFindNebula(pos, &factor, hint)`: with both options on, the hint
+/// when the point is in it, else the first nebula of the list it is in,
+/// with its exterior factor; none (factor 0) otherwise.
+#[must_use]
+pub fn find_nebula(
+    nebulae: &[SpaceNebula],
+    options: FieldOptions,
+    pos: [f32; 3],
+    hint: Option<usize>,
+) -> (Option<usize>, f32) {
+    if options.effects && options.nebula {
+        if let Some(h) = hint.filter(|&h| h < nebulae.len()) {
+            let factor = nebulae[h].zone_exterior_factor(pos);
+            if factor > 0.0 {
+                return (Some(h), factor);
+            }
+        }
+        for (i, n) in nebulae.iter().enumerate() {
+            let factor = n.zone_exterior_factor(pos);
+            if factor > 0.0 {
+                return (Some(i), factor);
+            }
+        }
+    }
+    (None, 0.0)
+}
+
+/// The field controller of the camera's frame (`G_FieldController`,
+/// `G_FieldEnclosure`, `G_FieldRadiusSq`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpaceFields {
+    /// `GetSpaceFieldController`: the controlling nebula.
+    pub controller: Option<usize>,
+    /// `GetSpaceFieldEnclosure`: 0 outside, 1 partly inside, 2 fully
+    /// inside.
+    pub enclosure: i32,
+    /// `GetSpaceFieldRadiusSq`: the controller's fog far distance squared
+    /// once the camera is in it.
+    pub radius_sq: f32,
+}
+
+/// `SelectFieldControllers`: the camera's field controller among the
+/// nebulae, and the others with their scores in the order the reference
+/// queues them for the far pass (`PushNebulaZItem`; a nebula that fully
+/// encloses the camera empties the queue).
+///
+/// With both options on, each nebula is scored by how far the camera is
+/// beyond its zone along the line to its centre (squared, 0 when inside;
+/// the distance by the reference's one-step inverse square root). The
+/// first that fully encloses the camera controls it at level 2; one that
+/// partly does takes over at level 1 until another fully does; otherwise
+/// the nearest within the draw range controls it at level 0.
+#[must_use]
+pub fn select_field_controllers(
+    nebulae: &[SpaceNebula],
+    options: FieldOptions,
+    camera: [f32; 3],
+    draw_range: f32,
+) -> (SpaceFields, Vec<(f32, usize)>) {
+    let mut fields = SpaceFields::default();
+    let mut queue = Vec::new();
+    let mut best = r(e(draw_range) * e(draw_range));
+    if !options.effects || !options.nebula {
+        return (fields, queue);
+    }
+    for (i, n) in nebulae.iter().enumerate() {
+        let z = &n.zone;
+        let dz = e(z.pos.z) - e(camera[2]);
+        let dy = e(z.pos.y) - e(camera[1]);
+        let dx = e(z.pos.x) - e(camera[0]);
+        let sum = dx * dx + dy * dy + dz * dz;
+        let sum_f = r(sum);
+        let estimate = f32::from_bits(
+            0x5f37_59dfu32.wrapping_sub(
+                sum_f
+                    .to_bits()
+                    .cast_signed()
+                    .wrapping_shr(1)
+                    .cast_unsigned(),
+            ),
+        );
+        let newton = (1.5 - e(estimate) * e(estimate) * sum * 0.5) * e(estimate);
+        let dist = r(newton * sum);
+        let inv = r(1.0 / e(dist));
+        let dir = Vector {
+            x: r(e(inv) * dx),
+            y: r(e(inv) * dy),
+            z: r(e(inv) * dz),
+        };
+        let hit = r(z.radius_along(dir));
+        let score = if dist <= hit {
+            0.0
+        } else {
+            let beyond = e(dist) - e(hit);
+            r(beyond * beyond)
+        };
+        if fields.enclosure != 0 {
+            queue.push((score, i));
+            continue;
+        }
+        let enclose = n.zone_exterior_factor(camera);
+        if enclose >= 1.0 {
+            fields.enclosure = 2;
+            fields.controller = Some(i);
+            fields.radius_sq = r(e(n.fog_far) * e(n.fog_far));
+            queue.clear();
+            return (fields, queue);
+        }
+        if enclose > 0.0 {
+            if let Some(c) = fields.controller {
+                queue.push((best, c));
+            }
+            fields.enclosure = 1;
+            fields.controller = Some(i);
+            fields.radius_sq = r(e(n.fog_far) * e(n.fog_far));
+            continue;
+        }
+        if score >= best || score.is_nan() || best.is_nan() {
+            queue.push((score, i));
+            continue;
+        }
+        if let Some(c) = fields.controller {
+            queue.push((best, c));
+        }
+        best = score;
+        fields.controller = Some(i);
+    }
+    (fields, queue)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use game_sim::data::zone::ZoneShape;
+
+    fn sphere(at: [f32; 3], radius: f32) -> SpaceNebula {
+        let mut zone = Zone::new(0);
+        zone.shape = ZoneShape::Sphere;
+        zone.pos = Vector {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+        };
+        zone.size = Vector {
+            x: radius,
+            y: radius,
+            z: radius,
+        };
+        let mut n = SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_far = 50.0;
+        n
+    }
+
+    const ON: FieldOptions = FieldOptions {
+        effects: true,
+        nebula: true,
+    };
+
+    #[test]
+    fn the_exterior_factor_ramps_over_the_fog_distance() {
+        let n = sphere([0.0; 3], 1000.0);
+        assert_eq!(n.zone_exterior_factor([0.0; 3]), 1.0, "at the centre");
+        assert_eq!(n.zone_exterior_factor([950.0, 0.0, 0.0]), 0.5);
+        assert_eq!(
+            n.zone_exterior_factor([500.0, 0.0, 0.0]),
+            1.0,
+            "deep inside"
+        );
+        assert_eq!(n.zone_exterior_factor([1001.0, 0.0, 0.0]), 0.0, "outside");
+    }
+
+    #[test]
+    fn a_point_finds_the_hint_first_then_the_list_order() {
+        let list = [sphere([0.0; 3], 1000.0), sphere([500.0, 0.0, 0.0], 1000.0)];
+        assert_eq!(find_nebula(&list, ON, [400.0, 0.0, 0.0], None).0, Some(0));
+        assert_eq!(
+            find_nebula(&list, ON, [400.0, 0.0, 0.0], Some(1)).0,
+            Some(1)
+        );
+        let off = FieldOptions {
+            effects: true,
+            nebula: false,
+        };
+        assert_eq!(find_nebula(&list, off, [0.0; 3], None), (None, 0.0));
+    }
+
+    #[test]
+    fn the_enclosing_nebula_controls_and_the_others_queue() {
+        let list = [
+            sphere([5000.0, 0.0, 0.0], 1000.0),
+            sphere([0.0; 3], 1000.0),
+            sphere([9000.0, 0.0, 0.0], 1000.0),
+        ];
+        let (f, queue) = select_field_controllers(&list, ON, [0.0; 3], 20_000.0);
+        assert_eq!(
+            (f.controller, f.enclosure, f.radius_sq),
+            (Some(1), 2, 2500.0)
+        );
+        assert!(queue.is_empty(), "full enclosure empties the queue");
+        // Outside every zone the nearest controls at level 0.
+        let (f, queue) = select_field_controllers(&list, ON, [3000.0, 0.0, 0.0], 20_000.0);
+        assert_eq!((f.controller, f.enclosure), (Some(0), 0));
+        assert_eq!(queue.len(), 2);
+    }
+
+    #[test]
+    fn the_fog_follows_the_depth_into_the_zone() {
+        let mut n = sphere([0.0; 3], 1000.0);
+        n.fog_near = 10.0;
+        // Outside: near and far follow the depth.
+        n.update_fog([1100.0, 0.0, 0.0], false, 0.1);
+        assert_eq!(
+            (n.fog_amount, n.fog_near_now, n.fog_far),
+            (0.0, 110.0, 210.0)
+        );
+        // Half way through the fog span (distance plus near).
+        n.update_fog([945.0, 0.0, 0.0], false, 0.1);
+        assert_eq!(
+            (n.fog_amount, n.fog_near_now, n.fog_far),
+            (0.5, 10.0, 110.0)
+        );
+        n.update_fog([0.0, 0.0, 10.0], false, 0.1);
+        assert_eq!(n.fog_amount, 1.0, "deep inside");
+        assert!(!n.reloaded && n.timers[0] > 0.29);
+        // Its radius is the controller's once the camera is inside.
+        let (f, _) = select_field_controllers(&[n], ON, [0.0, 0.0, 10.0], 20_000.0);
+        assert_eq!((f.enclosure, f.radius_sq), (2, 12_100.0));
+    }
+}

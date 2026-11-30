@@ -21,6 +21,10 @@ pub trait Session {
     /// single player (record 0002), the client's own in multiplayer.
     fn world(&mut self) -> &mut World;
 
+    /// The same world, read only (the frame's draw phase reads the objects
+    /// the effects follow while the engine is borrowed).
+    fn world_ref(&self) -> &World;
+
     /// The server's pump (`IServer::Update`, slot 11, after the client's
     /// delivery): the messages the client sent reach the server.
     fn update(&mut self);
@@ -83,6 +87,9 @@ mod tests {
 
     impl Session for Recording {
         fn world(&mut self) -> &mut World {
+            unreachable!("the frame order needs no world")
+        }
+        fn world_ref(&self) -> &World {
             unreachable!("the frame order needs no world")
         }
         fn update(&mut self) {

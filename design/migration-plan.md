@@ -441,17 +441,32 @@ Demonstrable steps inside the phase: main menu (P5.2), a loaded system
 (P5.3), flight (P5.4, milestone "fly"), combat (P5.7), landing and trading
 (P5.10).
 
-Cross-cutting work item (owner, 2026-11-30): model the C++ client's 24-bit
-x87 precision for the data it loads after Direct3D's `CreateDevice` (the
-client's `LoadClientDataValue` loads, Common.dll's `BaseData` among them,
-which the single-player in-process server shares), as an exception to T11
-like D1400's on the server. It removes D1150, the one-credit market price
-of a product within 2^-24 of an integer (Boron at `he01_01_base`).
+Cross-cutting work item (owner, 2026-11-30): apply the C++ client's 24-bit
+x87 rounding to `BaseData`'s derived values (`ftol(price * multiplier)` of
+the market data, which the C++ client loads after Direct3D's `CreateDevice`
+and its single-player in-process server shares) on both the client and the
+server, so the port matches C++ single player: it shows and charges 156
+where the reference does. An exception to T11 like D1400's on the server.
+It removes D1150, the one-credit market price of a product within 2^-24 of
+an integer (Boron at `he01_01_base`).
 
 **Gate G5 (milestone "campaign").** The single-player campaign is playable
 from a new game to the end on the original data. Saves interchange with the
 C++ build at any point. Interface-tree dumps equal the oracle for every
 screen.
+
+Decision O62 (owner, 2026-11-30) makes the gate checkable with six work
+items. G5.1 is a screen inventory whose test fails for any single-player
+screen without a client-oracle tree comparison (stream A, started at once).
+G5.2 is a save-interchange matrix over each of the 14 story missions' start,
+a base and space, in both directions (stream B). G5.3 runs each story mission
+from its start save for a fixed number of frames in both clients and compares
+the tree dumps, the IClient log and `audio.jsonl` (stream C). G5.4 is a
+screenshot set compared within a tolerance for the owner's review (stream D).
+G5.5 reviews every temporary divergence row of D1100 to D2299 (each stream).
+G5.6 is the gate report on one data run and client-oracle run on main (the
+conductor). The owner plays the campaign in the port from a new game to the
+end, and its findings are fixed before the owner signs the gate off.
 
 ### Phase 6 — multiplayer and extras
 
