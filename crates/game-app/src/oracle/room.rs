@@ -224,6 +224,20 @@ pub fn room_lines(data: &RoomData, name: RoomName<'_>, frame: u32) -> Vec<String
     lines
 }
 
+/// The `roompropload` record `FObjectProp::Load` writes for a room prop:
+/// its template's resolution.
+#[must_use]
+pub fn room_prop_load_line(frame: u32, prop: &crate::base::room_runtime::RuntimeProp) -> String {
+    let mut j = head(frame, "roompropload");
+    j.str_bytes("name", &prop.name)
+        .str_bytes("template", &prop.template)
+        .int("type", prop.category)
+        .uint("id", prop.id)
+        .bool("found", prop.found);
+    text(&mut j, "mesh", prop.mesh.as_deref());
+    j.finish()
+}
+
 /// The `roompads` record `FRoomShipPadTable::Build` writes: the player's
 /// pad and each pad's ships.
 #[must_use]
@@ -273,9 +287,9 @@ pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRu
             .end_object();
     }
     j.end_array().begin_array("placements");
-    for name in &runtime.placements {
+    for placement in &runtime.placements {
         j.begin_object_item();
-        text(&mut j, "name", name.as_deref());
+        text(&mut j, "name", placement.name.as_deref());
         j.end_object();
     }
     j.end_array().begin_object("camera");
@@ -299,5 +313,104 @@ pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRu
         j.end_object();
     }
     j.end_array();
+    j.finish()
+}
+
+/// The `roomflashlights` record `OracleOnRoomFlashlights` writes after
+/// the runtime's: each flashlight's colour, rate, phase, sizes, lit
+/// fraction and frame.
+#[must_use]
+pub fn room_flashlights_line(
+    frame: u32,
+    runtime: &crate::base::room_runtime::RoomRuntime,
+) -> String {
+    let mut j = head(frame, "roomflashlights");
+    j.uint("room", runtime.room);
+    j.begin_array("lights");
+    for l in &runtime.flashlights {
+        j.begin_object_item();
+        floats(&mut j, "color", &[l.color.x, l.color.y, l.color.z]);
+        j.float("rate", l.rate)
+            .float("phase", l.phase)
+            .float("bulb", l.bulb_size)
+            .float("glow", l.glow_size)
+            .float("blink", l.blink_fraction);
+        let m = l.orient.m;
+        floats(
+            &mut j,
+            "orient",
+            &[
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ],
+        );
+        floats(&mut j, "pos", &[l.pos.x, l.pos.y, l.pos.z]);
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
+/// The `roomanims` record `OracleOnRoomAnimations` writes: the room
+/// script set's names, and per room animation its index in the set (-1
+/// when missing) and whether it plays.
+#[must_use]
+pub fn room_animations_line(
+    frame: u32,
+    runtime: &crate::base::room_runtime::RoomRuntime,
+    room: &RoomData,
+) -> String {
+    let mut j = head(frame, "roomanims");
+    j.uint("room", runtime.room)
+        .bool("script", runtime.scripts.script.is_some());
+    j.begin_array("names");
+    for n in &runtime.scripts.names {
+        j.item_str_bytes(n);
+    }
+    j.end_array();
+    j.begin_array("anims");
+    for (i, (name, _)) in room.animations.iter().enumerate() {
+        let index = runtime
+            .scripts
+            .find(name)
+            .map_or(-1, |x| i32::try_from(x).unwrap_or(-1));
+        j.begin_object_item();
+        j.str_bytes("name", name).int("index", index).bool(
+            "playback",
+            runtime.animations.get(i).copied().flatten().is_some(),
+        );
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
+/// The `roomcharupd` record `RoomControlUpdateCharacter` writes for a record
+/// it takes.
+#[must_use]
+pub fn room_char_line(
+    frame: u32,
+    room: u32,
+    key: u32,
+    update: crate::base::room_runtime::CharacterUpdate,
+) -> String {
+    use crate::base::room_runtime::CharacterUpdate;
+    let slot = |s: Option<usize>| s.map_or(-1, |s| i32::try_from(s).unwrap_or(-1));
+    let mut j = head(frame, "roomcharupd");
+    j.uint("room", room).uint("key", key);
+    match update {
+        CharacterUpdate::Updated { slot: s } => {
+            j.str("action", "update").int("slot", slot(Some(s)));
+        }
+        CharacterUpdate::New {
+            slot: s,
+            created,
+            placement,
+        } => {
+            j.str("action", "new")
+                .int("slot", slot(s))
+                .bool("created", created)
+                .int("placement", slot(placement));
+        }
+    }
     j.finish()
 }

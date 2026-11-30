@@ -1,0 +1,787 @@
+//! The client's weapons (`cli_projectile_fx.cpp`, the launcher part; work
+//! package P5.6): a ship's fire request (`CliShipFireWeapons`), the
+//! launchers' fire slots (`FCliLauncherFx` and `FCliGunFx`: `TryFire`,
+//! `FireBarrelAim`, `FireDirect`), the muzzle flash, and the bolts an
+//! unguided gun launches (`CliLauncherFireProjectiles`).
+//!
+//! A bolt is game-sim's bullet (decision O61): the client makes it with
+//! [`World::create_bullet`] in the session's world (the shared one in
+//! single player, record 0002 point 5), registers it as a client object
+//! with its handle, and activates its beam (`CliBeamActivateEffects`) and
+//! its `const_effect` (`FClientProjectileGameobj` slot 92). The world's beam
+//! pass and collisions move and end it; [`WeaponsFx::sweep`] lets go of the
+//! client object and its effects once the world has.
+//!
+//! Not here yet:
+//! - the sound part (the fire and dry-fire sounds, the shared one-shot sound
+//!   of the launchers that fired together; D1406);
+//! - the muzzle's cockpit light (D1406);
+//! - the launcher's fire animation (`EvalPlayback`);
+//! - the player's ammunition baseline (`RemovePlayerEquipbaseline`), the
+//!   target-change note (`StarSysNoteTargetChange`) and the ship's answer
+//!   to a cruise, trade-lane or cloaked refusal (slot 0x1d0) (D1409).
+
+use std::collections::BTreeMap;
+
+use game_sim::equip::launcher::{Barrel, FireResult};
+use game_sim::equip::{EquipKind, SubObjId};
+use game_sim::object::world::ProjectileSpawn;
+use game_sim::object::{ObjHandle, World};
+use game_sim::protocol::common::FireWeapon;
+use neuron_client::render::effects::host::ParticleHost;
+use neuron_client::render::effects::set::EffectId;
+use neuron_core::math::{Matrix, Transform, Vector};
+
+use crate::cli_arch::CliArchDb;
+use crate::effect_arch::EffectArchDb;
+use crate::effect_spawn::{
+    BeamActivated, BeamActivation, Companion, EffectList, Placement, SpawnOptions, activate_beam,
+    create_one_shot, play_muzzle_flash,
+};
+use crate::objects::{ClientObject, ClientObjectKind, ClientObjects, GameobjKey};
+use crate::space_effects::{ObjectEffects, SpaceEffects};
+
+fn e(v: f32) -> f64 {
+    f64::from(v)
+}
+
+fn r(v: f64) -> f32 {
+    v as f32
+}
+
+/// One bolt as `CliLauncherFireProjectiles` made it, the oracle's `bolt`
+/// record (`OracleOnBoltFired`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoltRecord {
+    /// The barrel.
+    pub barrel: u32,
+    /// The shooter's id (`CreateParms::OwnerId`).
+    pub owner: u32,
+    /// The bolt looks along its barrel (the player's own launcher).
+    pub look: bool,
+    /// The launch record's position.
+    pub position: Vector,
+    /// Its orientation.
+    pub orientation: Matrix,
+    /// Its velocity.
+    pub velocity: Vector,
+    /// The beam's progress denominator, -1 without a beam.
+    pub denom: f32,
+}
+
+/// One launcher's client state (`FCliLauncherFx`): the muzzle flash it
+/// keeps (+0x28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LauncherFx {
+    /// `MuzzleEffect`.
+    pub muzzle: Option<EffectId>,
+}
+
+/// One client bolt (`FClientBeamGameobj` over the world's bullet).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClientBolt {
+    /// Its client object.
+    pub key: GameobjKey,
+    /// The world's bullet.
+    pub handle: ObjHandle,
+    /// The beam (`BeamAlloc`, +0xd0) and its companion (+0xc0).
+    pub beam: BeamActivated,
+    /// The `const_effect` one-shot's companion (+0xb0).
+    pub one_shot: Option<Companion>,
+    /// +0xac the `const_effect`'s pending delay, below 0 for none.
+    pub const_effect_delay: f32,
+    /// The effect list (+0x28).
+    pub effects: EffectList,
+}
+
+/// The data the client's weapons read, loaded once (the effect archetypes
+/// of `[Data] effects` and the companions of `[Data] equipment`).
+#[derive(Clone, Debug, Default)]
+pub struct WeaponData {
+    /// The effect archetypes.
+    pub effects: std::rc::Rc<EffectArchDb>,
+    /// The launchers' and projectiles' companions.
+    pub cli: std::rc::Rc<CliArchDb>,
+}
+
+/// What a fire reads and changes.
+pub struct FireCx<'a> {
+    /// The session's world.
+    pub world: &'a mut World,
+    /// The client's objects.
+    pub objects: &'a mut ClientObjects,
+    /// The space state's effects.
+    pub effects: &'a mut SpaceEffects,
+    /// The effect archetypes.
+    pub db: &'a EffectArchDb,
+    /// The launchers' and projectiles' client companions.
+    pub cli: &'a CliArchDb,
+    /// The engine's particle system.
+    pub fx: &'a mut dyn ParticleHost,
+    /// The `[EFFECTS]` and `PARTICLES` options.
+    pub options: SpawnOptions,
+    /// The player's ship (`GetPlayerObjRW`).
+    pub player: Option<ObjHandle>,
+    /// `GetPlayerConnectionId`.
+    pub player_id: u32,
+    /// `SinglePlayer()`.
+    pub single_player: bool,
+}
+
+/// The client's launchers and bolts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WeaponsFx {
+    /// The launchers' state, by host and equipment id. The reference makes
+    /// one when the equipment connects; here on its first use, which holds
+    /// the same state (no muzzle flash).
+    pub launchers: BTreeMap<(ObjHandle, SubObjId), LauncherFx>,
+    /// The live bolts, in firing order.
+    pub bolts: Vec<ClientBolt>,
+    /// The bolts made, when the oracle keeps them.
+    pub records: Option<Vec<BoltRecord>>,
+}
+
+/// The parts of a launcher a fire reads.
+struct LauncherInfo {
+    /// The equipment archetype (the companion's key).
+    arch: u32,
+    /// A gun (`CEGun`).
+    gun: bool,
+    /// The projectile: its archetype, `force_gun_ori` and `seeker`.
+    projectile: Option<(u32, bool, u32)>,
+    /// Barrel 0 (`GetBarrelInfo(0)`).
+    barrel0: Option<Barrel>,
+    /// `IsActive`.
+    active: bool,
+    /// `IsDestroyed`.
+    destroyed: bool,
+}
+
+fn launcher_info(world: &World, h: ObjHandle, id: SubObjId) -> Option<LauncherInfo> {
+    let equip = world.get(h)?.equipped.as_deref()?.equipment.by_id(id)?;
+    let (launcher, gun) = match &equip.kind {
+        EquipKind::Gun(g) => (&g.launcher, true),
+        EquipKind::MineDropper(l) | EquipKind::CmDropper(l) => (l, false),
+        _ => return None,
+    };
+    Some(LauncherInfo {
+        arch: equip.arch_id,
+        gun,
+        projectile: launcher
+            .projectile
+            .map(|p| (p.nickname, p.force_gun_ori, p.seeker)),
+        barrel0: launcher.barrels.first().copied(),
+        active: equip.active,
+        destroyed: equip.is_destroyed(),
+    })
+}
+
+/// The effects' host over the client's objects and the world.
+fn host<'b>(objects: &'b ClientObjects, world: &'b World) -> ObjectEffects<'b> {
+    ObjectEffects {
+        objects,
+        view: world,
+        lod: None,
+        fields: None,
+    }
+}
+
+/// An object's watch (its client object's key), 0 for an object the
+/// client does not know.
+fn watch_of(objects: &ClientObjects, world: &World, h: ObjHandle) -> Option<u32> {
+    let kind = world.get(h)?.kind;
+    objects.find_by_handle(kind, h).map(|(k, _)| k.watch())
+}
+
+impl WeaponsFx {
+    /// `CliShipFireWeapons(ids, target, player_id)` of the object `h`: the
+    /// message for the server when the shot is the local player's and any
+    /// launcher fired at the target.
+    ///
+    /// The local player's shot (`player_id` -1 or the connection's): each
+    /// listed launcher (every active launcher without a list) fires at the
+    /// target unless there is none or its projectile has `force_gun_ori`
+    /// (`TryFire`; the ids that fired go to the server), otherwise along
+    /// its barrels (`FireBarrelAim`, which sends its own message). Another
+    /// player's shot: each listed launcher fires directly (`FireDirect`),
+    /// outside single player at the point the first unguided gun turns
+    /// into world space through its lock target.
+    pub fn fire_weapons(
+        &mut self,
+        cx: &mut FireCx<'_>,
+        h: ObjHandle,
+        ids: &[SubObjId],
+        target: Option<Vector>,
+        player_id: i32,
+    ) -> Vec<FireWeapon> {
+        let mut out = Vec::new();
+        let Some(object_id) = cx.world.get(h).map(|o| o.simple.id) else {
+            return out;
+        };
+        let local = player_id == -1 || i64::from(player_id) == i64::from(cx.player_id);
+        if local {
+            let mut fired_ids = Vec::new();
+            let list: Vec<(SubObjId, bool)> = if ids.is_empty() {
+                Self::launcher_ids(cx.world, h)
+                    .into_iter()
+                    .filter(|&id| launcher_info(cx.world, h, id).is_some_and(|l| l.active))
+                    .map(|id| (id, true))
+                    .collect()
+            } else {
+                ids.iter().map(|&id| (id, false)).collect()
+            };
+            for (id, _) in list {
+                let Some(info) = launcher_info(cx.world, h, id) else {
+                    continue;
+                };
+                let forced = info.projectile.is_some_and(|(_, force, _)| force);
+                match target {
+                    Some(t) if !forced => {
+                        if self.try_fire(cx, h, id, t) {
+                            fired_ids.push(id);
+                        }
+                    }
+                    _ => {
+                        if let Some(m) = self.fire_barrel_aim(cx, h, id) {
+                            out.push(m);
+                        }
+                    }
+                }
+            }
+            if !fired_ids.is_empty() {
+                let t = target.unwrap_or(Vector::new(f32::MAX, f32::MAX, f32::MAX));
+                out.insert(
+                    0,
+                    FireWeapon {
+                        object_id,
+                        target: FireWeapon::target_from([t.x, t.y, t.z]),
+                        hardpoints: fired_ids,
+                    },
+                );
+            }
+            return out;
+        }
+        let Some(sent) = target else {
+            return out;
+        };
+        let mut aim = sent;
+        let mut lead_aimed = false;
+        for &id in ids {
+            let Some(info) = launcher_info(cx.world, h, id) else {
+                continue;
+            };
+            if cx.single_player {
+                self.fire_direct(cx, h, id, if lead_aimed { aim } else { sent });
+                continue;
+            }
+            if lead_aimed {
+                self.fire_direct(cx, h, id, aim);
+            } else if info.gun && info.projectile.is_some_and(|(_, _, seeker)| seeker == 0) {
+                if let Some(t) = cx
+                    .world
+                    .gun_target(h, id)
+                    .and_then(|(t, _)| t)
+                    .and_then(|t| cx.world.get(t))
+                {
+                    let frame = Transform::new(t.engine.orientation, t.engine.position);
+                    aim = neuron_core::math::transform_xform(&frame, sent);
+                }
+                lead_aimed = true;
+                self.fire_direct(cx, h, id, aim);
+            } else {
+                self.fire_direct(cx, h, id, sent);
+            }
+        }
+        out
+    }
+
+    /// The object's launchers in equipment order (the equip-FX list).
+    fn launcher_ids(world: &World, h: ObjHandle) -> Vec<SubObjId> {
+        world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .map(|eq| {
+                eq.equipment
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e.kind,
+                            EquipKind::Gun(_) | EquipKind::MineDropper(_) | EquipKind::CmDropper(_)
+                        )
+                    })
+                    .map(|e| e.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `FCliLauncherFx::TryFire` (slot 3; `FCliGunFx`'s adds the bolts):
+    /// `CELauncher::Fire` at the target; when it fires, the muzzle flash,
+    /// `ConsumeFireResources`, and an unguided gun's bolts.
+    pub fn try_fire(
+        &mut self,
+        cx: &mut FireCx<'_>,
+        h: ObjHandle,
+        id: SubObjId,
+        target: Vector,
+    ) -> bool {
+        let Some(result) = cx.world.launcher_fire(h, id, target) else {
+            return false;
+        };
+        if result != FireResult::Ok {
+            // `FireNoAmmo`'s dry-fire sound (D1406) and the ship's answer to
+            // a cruise, trade-lane or cloaked refusal (D1409) are not here.
+            return false;
+        }
+        self.play_muzzle(cx, h, id);
+        cx.world.launcher_consume_fire_resources(h, id);
+        if launcher_info(cx.world, h, id)
+            .is_some_and(|l| l.gun && l.projectile.is_some_and(|(_, _, seeker)| seeker == 0))
+        {
+            self.fire_projectiles(cx, h, id, target);
+        }
+        true
+    }
+
+    /// `FCliLauncherFx::FireBarrelAim` (slot 4): the barrels' average
+    /// position plus their average direction scaled to 1e10 over its
+    /// length, fired at with `TryFire`; a shot goes to the server alone.
+    pub fn fire_barrel_aim(
+        &mut self,
+        cx: &mut FireCx<'_>,
+        h: ObjHandle,
+        id: SubObjId,
+    ) -> Option<FireWeapon> {
+        let (pos, dir) = cx
+            .world
+            .launcher_barrel_average(h, id)
+            .unwrap_or((Vector::ZERO, Vector::ZERO));
+        let length = ((e(dir.y) * e(dir.y) + e(dir.z) * e(dir.z)) + e(dir.x) * e(dir.x)).sqrt();
+        let scale = 1.0e10 / length;
+        let d = Vector::new(
+            r(e(dir.x) * scale),
+            r(e(dir.y) * scale),
+            r(e(dir.z) * scale),
+        );
+        let aim = Vector::new(
+            r(e(pos.x) + e(d.x)),
+            r(e(pos.y) + e(d.y)),
+            r(e(pos.z) + e(d.z)),
+        );
+        if !self.try_fire(cx, h, id, aim) {
+            return None;
+        }
+        let object_id = cx.world.get(h).map_or(0, |o| o.simple.id);
+        Some(FireWeapon {
+            object_id,
+            target: FireWeapon::target_from([aim.x, aim.y, aim.z]),
+            hardpoints: vec![id],
+        })
+    }
+
+    /// `FCliGunFx::FireDirect` (slot 5; the launcher's has no bolts and no
+    /// target point): the muzzle flash, `ConsumeFireResources` outside
+    /// single player, a gun's target point when the host has an owning
+    /// player, and an unguided gun's bolts.
+    pub fn fire_direct(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, id: SubObjId, target: Vector) {
+        let Some(info) = launcher_info(cx.world, h, id) else {
+            return;
+        };
+        self.play_muzzle(cx, h, id);
+        if !cx.single_player {
+            cx.world.launcher_consume_fire_resources(h, id);
+        }
+        if !info.gun {
+            return;
+        }
+        let owner = cx
+            .world
+            .get(h)
+            .map_or(cx.player_id, |o| o.simple.owner_player);
+        if owner != 0 {
+            cx.world.gun_set_target_point(h, id, target);
+        }
+        if info.projectile.is_some_and(|(_, _, seeker)| seeker == 0) {
+            self.fire_projectiles(cx, h, id, target);
+        }
+    }
+
+    /// `CliLauncherPlayMuzzleFx`'s particle flash: the launcher's companion
+    /// `flash_particle_name` at barrel 0, replacing the previous one. From
+    /// the cockpit camera the player's own launcher makes a light instead
+    /// (D1406), which is not here.
+    fn play_muzzle(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, id: SubObjId) {
+        let Some(info) = launcher_info(cx.world, h, id) else {
+            return;
+        };
+        if info.destroyed {
+            return;
+        }
+        let flash = cx.cli.launcher(info.arch).map_or(0, |c| c.flash_particle);
+        let Some(watch) = watch_of(cx.objects, cx.world, h) else {
+            return;
+        };
+        let barrel = info.barrel0.map_or(
+            crate::effect_spawn::Barrel {
+                engine_index: -1,
+                local: Transform::IDENTITY,
+            },
+            |b| crate::effect_spawn::Barrel {
+                engine_index: b.instance.map_or(-1, engine_index),
+                local: Transform::new(b.orientation, b.position),
+            },
+        );
+        let state = self.launchers.entry((h, id)).or_default();
+        let host = host(cx.objects, cx.world);
+        play_muzzle_flash(
+            cx.effects,
+            cx.db,
+            &mut state.muzzle,
+            flash != 0,
+            cx.db.find(flash),
+            watch,
+            barrel,
+            cx.options,
+            &host,
+            cx.fx,
+        );
+    }
+
+    /// `CliLauncherFireProjectiles`: per barrel of `ComputeLaunchInfo` a
+    /// bolt in the world (id 0, the shooter's id, the barrel's pose and
+    /// velocity), registered as a client object; its beam activated along
+    /// its barrel for the player's own launcher (the barrel's velocity
+    /// toward the target), along the launch velocity otherwise; then its
+    /// `const_effect`.
+    pub fn fire_projectiles(
+        &mut self,
+        cx: &mut FireCx<'_>,
+        h: ObjHandle,
+        id: SubObjId,
+        target: Vector,
+    ) {
+        let Some(info) = launcher_info(cx.world, h, id) else {
+            return;
+        };
+        let Some((munition, _, _)) = info.projectile else {
+            return;
+        };
+        let Some(shooter) = cx.world.get(h) else {
+            return;
+        };
+        let (owner_id, system) = (shooter.simple.id, shooter.simple.system);
+        let Some(system) = system else {
+            return;
+        };
+        let companion = cx.cli.projectile(munition).cloned().unwrap_or_default();
+        let shots = cx.world.launcher_launch_info(h, id, target);
+        let own = cx.player == Some(h);
+        for (barrel, shot) in shots.iter().enumerate() {
+            let spawn = ProjectileSpawn {
+                archetype: munition,
+                owner: owner_id,
+                position: shot.pos,
+                orientation: shot.orient,
+                velocity: shot.velocity,
+                target: None,
+                angular_velocity: Vector::ZERO,
+            };
+            let Ok(bullet) = cx.world.create_bullet(system, &spawn) else {
+                continue;
+            };
+            let look = if own {
+                pos_and_velocity_one_barrel(cx.world, h, id, barrel, target).map(|(_, v)| v)
+            } else {
+                None
+            };
+            let key = cx.objects.register(
+                ClientObject {
+                    id: 0,
+                    kind: ClientObjectKind::Beam,
+                    archetype: munition,
+                    handle: Some(bullet),
+                    remote_physics: false,
+                },
+                &*cx.world,
+            );
+            let mut bolt = ClientBolt {
+                key,
+                handle: bullet,
+                beam: BeamActivated::default(),
+                one_shot: None,
+                const_effect_delay: -1.0,
+                effects: EffectList::default(),
+            };
+            let engine = cx
+                .world
+                .get(bullet)
+                .and_then(|o| o.engine.instance)
+                .map_or(-1, engine_index);
+            if let Some(arch) = (companion.const_effect != 0)
+                .then(|| cx.db.find(companion.const_effect))
+                .flatten()
+            {
+                let orientation = cx
+                    .world
+                    .get(bullet)
+                    .map_or(Matrix::IDENTITY, |o| o.engine.orientation);
+                // `OwnerVelocityLength`: `sqrtf(x*x + y*y + z*z)`, the sum
+                // rounded to the float `sqrtf` takes.
+                let speed = {
+                    let v = cx.world.velocity(bullet);
+                    let sum = r((e(v.x) * e(v.x) + e(v.y) * e(v.y)) + e(v.z) * e(v.z));
+                    r(e(sum).sqrt())
+                };
+                let host = host(cx.objects, cx.world);
+                bolt.beam = activate_beam(
+                    cx.effects,
+                    cx.db,
+                    arch,
+                    BeamActivation {
+                        owner: key.watch(),
+                        engine_index: engine,
+                        look: look.map(|dir| (dir, orientation)),
+                        speed,
+                    },
+                    &mut bolt.effects,
+                    &host,
+                    cx.fx,
+                );
+                // Slot 92: the `const_effect` at once, or armed when its
+                // delay is other than exactly 0 (a NaN arms it).
+                let delay = companion.const_effect_delay;
+                if delay == 0.0 {
+                    bolt.one_shot = create_one_shot(
+                        cx.effects,
+                        cx.db,
+                        arch,
+                        Placement::Attached {
+                            owner: Some(key.watch()),
+                            engine_index: engine,
+                            local: Transform::IDENTITY,
+                        },
+                        Some(&mut bolt.effects),
+                        cx.options,
+                        true,
+                        &host,
+                        cx.fx,
+                    )
+                    .flatten();
+                } else {
+                    bolt.const_effect_delay = delay;
+                }
+            }
+            if let Some(records) = self.records.as_mut() {
+                let denom = bolt
+                    .beam
+                    .beam_alloc
+                    .and_then(|b| cx.effects.beams.get(b))
+                    .map_or(-1.0, |b| b.state.progress_denom);
+                records.push(BoltRecord {
+                    barrel: barrel as u32,
+                    owner: owner_id,
+                    look: look.is_some(),
+                    position: shot.pos,
+                    orientation: shot.orient,
+                    velocity: shot.velocity,
+                    denom,
+                });
+            }
+            self.bolts.push(bolt);
+        }
+    }
+
+    /// Each frame after the world's: a bolt's pending `const_effect` counts
+    /// down by `dt` and starts at or below 0 (`FClientProjectileGameobj::
+    /// update`); a bolt the world no longer has lets go of its client
+    /// object and its effects (the gameobj's destruction: the one-shot's
+    /// companion out of the list, the list cleared, the beam released).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sweep(
+        &mut self,
+        world: &World,
+        objects: &mut ClientObjects,
+        effects: &mut SpaceEffects,
+        db: &EffectArchDb,
+        cli: &CliArchDb,
+        options: SpawnOptions,
+        fx: &mut dyn ParticleHost,
+        dt: f32,
+    ) {
+        let mut live = Vec::with_capacity(self.bolts.len());
+        for mut bolt in std::mem::take(&mut self.bolts) {
+            let alive = world.get(bolt.handle).is_some_and(|o| !o.dead);
+            if alive {
+                if bolt.const_effect_delay >= 0.0 {
+                    bolt.const_effect_delay = r(e(bolt.const_effect_delay) - e(dt));
+                    if bolt.const_effect_delay <= 0.0 {
+                        bolt.const_effect_delay = -1.0;
+                        let munition = objects.get(bolt.key).map_or(0, |o| o.archetype);
+                        let effect = cli.projectile(munition).map_or(0, |c| c.const_effect);
+                        if let Some(arch) = (effect != 0).then(|| db.find(effect)).flatten() {
+                            let engine = world
+                                .get(bolt.handle)
+                                .and_then(|o| o.engine.instance)
+                                .map_or(-1, engine_index);
+                            let host = host(objects, world);
+                            bolt.one_shot = create_one_shot(
+                                effects,
+                                db,
+                                arch,
+                                Placement::Attached {
+                                    owner: Some(bolt.key.watch()),
+                                    engine_index: engine,
+                                    local: Transform::IDENTITY,
+                                },
+                                Some(&mut bolt.effects),
+                                options,
+                                true,
+                                &host,
+                                fx,
+                            )
+                            .flatten();
+                        }
+                    }
+                }
+                live.push(bolt);
+                continue;
+            }
+            let host = host(objects, world);
+            if let Some(c) = bolt.one_shot.as_mut() {
+                bolt.effects.remove(c, effects, &host, fx);
+            }
+            bolt.effects.clear(None, effects, &host, fx);
+            bolt.beam.companion.clear(effects, fx);
+            if let Some(b) = bolt.beam.beam_alloc.take() {
+                effects.beams.release(b, fx);
+            }
+            objects.unregister(bolt.key);
+        }
+        self.bolts = live;
+    }
+}
+
+/// The oracle's `fire` command (`DoFire`): the ship's `fire` record and a
+/// `gun` record per gun (the equipment traverser's order), then
+/// `CliShipFireWeapons` without a list at the point `distance` ahead of the
+/// ship (its -Z), as the local player; the records' lines, the bolts'
+/// last, and the messages for the server.
+pub fn oracle_fire(
+    weapons: &mut WeaponsFx,
+    cx: &mut FireCx<'_>,
+    ship: ObjHandle,
+    distance: u32,
+    frame: u32,
+) -> (Vec<String>, Vec<FireWeapon>) {
+    use crate::oracle::effects::{FireGun, FireShip, bolt_line, fire_line, gun_line};
+    let mut lines = Vec::new();
+    let Some(o) = cx.world.get(ship) else {
+        return (lines, Vec::new());
+    };
+    let (m, pos) = (o.engine.orientation.m, o.engine.position);
+    let d = f64::from(distance);
+    let aim = Vector::new(
+        r(e(pos.x) - e(m[0][2]) * d),
+        r(e(pos.y) - e(m[1][2]) * d),
+        r(e(pos.z) - e(m[2][2]) * d),
+    );
+    let record = FireShip {
+        id: o.simple.id,
+        position: pos,
+        orientation: o.engine.orientation,
+        velocity: cx.world.velocity(ship),
+        angular_velocity: angular_velocity(cx.world, ship),
+        aim,
+    };
+    lines.push(fire_line(frame, &record));
+    let guns: Vec<FireGun> = o
+        .equipped
+        .as_deref()
+        .map(|eq| {
+            eq.equipment
+                .traverse(game_sim::equip::types::GUN, false)
+                .into_iter()
+                .filter_map(|s| eq.equipment.get(s))
+                .filter_map(|equip| {
+                    let EquipKind::Gun(g) = &equip.kind else {
+                        return None;
+                    };
+                    let lc = game_sim::equip::launcher::LaunchContext {
+                        destroyed: equip.is_destroyed(),
+                        barrel_frames: g
+                            .launcher
+                            .barrels
+                            .iter()
+                            .map(|b| cx.world.instance_frame(b.instance))
+                            .collect(),
+                        ..Default::default()
+                    };
+                    Some(FireGun {
+                        id: u32::from(equip.id),
+                        active: equip.active,
+                        yaw: g.yaw.current,
+                        pitch: g.pitch.current,
+                        barrel_pos: lc.barrel_pos(&g.launcher.barrels, 0),
+                        barrel_dir: lc.barrel_dir(&g.launcher.barrels, 0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    lines.extend(guns.iter().map(|g| gun_line(frame, g)));
+    let kept = weapons.records.replace(Vec::new());
+    let player_id = cx.player_id.cast_signed();
+    let messages = weapons.fire_weapons(cx, ship, &[], Some(aim), player_id);
+    let made = std::mem::replace(&mut weapons.records, kept).unwrap_or_default();
+    lines.extend(made.iter().map(|b| bolt_line(frame, b)));
+    if let Some(records) = weapons.records.as_mut() {
+        records.extend(made);
+    }
+    (lines, messages)
+}
+
+/// `CObject::get_angular_velocity`: with a body, its object-space angular
+/// velocity turned by the orientation (`TransformMatrix`); zero without.
+fn angular_velocity(world: &World, h: ObjHandle) -> Vector {
+    let Some((system, body)) = world.body(h) else {
+        return Vector::ZERO;
+    };
+    let (Some(physics), Some(o)) = (world.physics(system), world.get(h)) else {
+        return Vector::ZERO;
+    };
+    neuron_core::math::transform_matrix(&o.engine.orientation, physics.angular_velocity_os(body))
+}
+
+/// `CELauncher::ComputeProjectilePosAndVelocity_OneBarrel` of a launcher:
+/// the barrel's muzzle in world space and the muzzle velocity toward the
+/// target, without the owner's velocity. The barrels' frames come from
+/// the world's scene, as game-sim's launch context reads them.
+fn pos_and_velocity_one_barrel(
+    world: &World,
+    h: ObjHandle,
+    id: SubObjId,
+    barrel: usize,
+    target: Vector,
+) -> Option<(Vector, Vector)> {
+    let equip = world.get(h)?.equipped.as_deref()?.equipment.by_id(id)?;
+    let launcher = match &equip.kind {
+        EquipKind::Gun(g) => &g.launcher,
+        EquipKind::MineDropper(l) | EquipKind::CmDropper(l) => l,
+        _ => return None,
+    };
+    let cx = game_sim::equip::launcher::LaunchContext {
+        destroyed: equip.is_destroyed(),
+        barrel_frames: launcher
+            .barrels
+            .iter()
+            .map(|b| world.instance_frame(b.instance))
+            .collect(),
+        ..Default::default()
+    };
+    Some(launcher.projectile_pos_and_velocity(&cx, barrel, target))
+}
+
+/// An engine instance as the effects' `i32` index.
+fn engine_index(instance: neuron_core::scene::InstanceId) -> i32 {
+    i32::try_from(instance.index()).unwrap_or(-1)
+}

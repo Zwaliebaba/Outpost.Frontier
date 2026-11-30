@@ -177,3 +177,34 @@ fn the_key_name_goes_into_the_first_string_argument() {
     let line = format_key(&wide("PRESS %s TO RETURN 100%%"), &wide("F"));
     assert_eq!(String::from_utf16_lossy(&line), "PRESS F TO RETURN 100%");
 }
+
+#[test]
+fn the_panel_commands_toggle_it_and_switch_the_weapon_list() {
+    let (mut ui, id) = panel();
+    let in_flight = crate::hud::EventGates {
+        mouse_pick_blocked: false,
+        player_ship: true,
+    };
+    let on_event = |ui: &mut Ui, msg: u32, gates| {
+        ui.with_widget(id, false, |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<HudStatus>()
+                .is_some_and(|s| s.on_event(ui, id, msg, gates))
+        })
+    };
+    assert!(!on_event(&mut ui, 0x5e, crate::hud::EventGates::default()));
+    assert!(!ui.widget::<HudStatus>(id).unwrap().state.mover.active);
+    // USER_STATUS: the minimized panel starts opening.
+    assert!(on_event(&mut ui, 0x5e, in_flight));
+    assert!(ui.widget::<HudStatus>(id).unwrap().state.mover.active);
+    // USER_SWITCH_TO_PLAYER_SHIP: the weapon list off, session flag 4
+    // cleared; USER_SWITCH_TO_WEAPON_LIST the other way.
+    assert!(on_event(&mut ui, 0x56, in_flight));
+    let s = ui.widget::<HudStatus>(id).unwrap();
+    assert_eq!((s.state.rows_on, s.input.session_flags & 4), (0, 0));
+    assert!(on_event(&mut ui, 0x57, in_flight));
+    let s = ui.widget::<HudStatus>(id).unwrap();
+    assert_eq!((s.state.rows_on, s.input.session_flags & 4), (1, 4));
+    // The afterburner is not taken yet (D2002).
+    assert!(!on_event(&mut ui, 0x3c, in_flight));
+}

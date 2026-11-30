@@ -1020,6 +1020,7 @@ dependencies = [
  "game-app",
  "game-logic",
  "game-sim",
+ "neuron-client",
  "neuron-core",
 ]
 

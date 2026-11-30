@@ -235,6 +235,8 @@ pub struct RoomData {
     pub ships: Vec<ShipPlacement>,
     pub hotspots: Vec<Hotspot>,
     pub flashlights: Vec<FlashLightSet>,
+    /// The room's file (`+0x10`), as read.
+    pub file: Vec<u8>,
     pub scenes: Vec<RoomScene>,
     /// `[Camera]` `name`.
     pub camera_name: Option<Vec<u8>>,
@@ -263,6 +265,7 @@ impl Default for RoomData {
             ships: Vec::new(),
             hotspots: Vec::new(),
             flashlights: Vec::new(),
+            file: Vec::new(),
             scenes: Vec::new(),
             camera_name: None,
         }
@@ -402,6 +405,7 @@ impl RoomData {
         let Some(mut ini) = open_ini(source, path) else {
             return room;
         };
+        room.file = path.to_vec();
         let file = lossy(path);
         while ini.read_header() {
             if ini.is_header(b"Room") || ini.is_header(b"Room_Info") {
