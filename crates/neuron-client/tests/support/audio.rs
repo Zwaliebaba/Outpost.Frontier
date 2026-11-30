@@ -1093,6 +1093,7 @@ fn client_session(list: &str) -> Vec<String> {
             files: &SyntheticWavs,
             options: c.options,
             now,
+            attachments: &neuron_client::audio::client::NoAttachments,
         };
         let sound = &mut c.sound;
         let mut dump = false;

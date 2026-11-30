@@ -6,7 +6,8 @@
 
 use neuron_client::audio::client::source::ArchRef;
 use neuron_client::audio::client::streamed::Background;
-use neuron_client::audio::client::{ClientSound, SoundEnv};
+use neuron_client::audio::client::{ClientSound, SoundEnv, SourceKey};
+use neuron_core::scene::InstanceId;
 
 use crate::oracle::audio::AudioLog;
 
@@ -66,6 +67,102 @@ impl SoundCalls for Silent {
     }
     fn background_music_finished(&mut self) -> bool {
         false
+    }
+}
+
+/// The client's sound sources an object owns (`CreateClientSoundSource3D`
+/// and the `ISoundSource` calls on it): an effect's or an equipment
+/// item's 3D sound, posed on an engine instance or placed in the world.
+pub trait SoundSources {
+    /// `CreateClientSoundSource3D`: a positioned source with one
+    /// reference; none when the client has no sounds.
+    fn create_source_3d(&mut self) -> Option<SourceKey>;
+    /// `SetPose(engine_index, local)`: attached to `attach` (-1 for none)
+    /// at `local` in its frame.
+    fn set_pose(&mut self, source: SourceKey, attach: Option<InstanceId>, local: [f32; 3]);
+    /// Slot 35: the world position (in the attached instance's frame when
+    /// attached).
+    fn set_world_position(&mut self, source: SourceKey, world: [f32; 3]);
+    /// `SetVelocity`.
+    fn set_velocity(&mut self, source: SourceKey, velocity: [f32; 3]);
+    /// `SetLooping`.
+    fn set_looping(&mut self, source: SourceKey, looping: bool);
+    /// `Start(arch, extra)` with the `[Sound]` archetype of `sound_id`
+    /// (`CreateID` of its nickname): false for an unknown one or one that
+    /// does not start.
+    fn start(&mut self, source: SourceKey, sound_id: u32, extra: i32) -> bool;
+    /// Slot 5: the source is in the playing list.
+    fn is_active(&self, source: SourceKey) -> bool;
+    /// `Stop`.
+    fn stop(&mut self, source: SourceKey);
+    /// `Release`: the references left (at 0 the source is gone).
+    fn release(&mut self, source: SourceKey) -> i32;
+}
+
+impl SoundSources for Silent {
+    fn create_source_3d(&mut self) -> Option<SourceKey> {
+        None
+    }
+    fn set_pose(&mut self, _: SourceKey, _: Option<InstanceId>, _: [f32; 3]) {}
+    fn set_world_position(&mut self, _: SourceKey, _: [f32; 3]) {}
+    fn set_velocity(&mut self, _: SourceKey, _: [f32; 3]) {}
+    fn set_looping(&mut self, _: SourceKey, _: bool) {}
+    fn start(&mut self, _: SourceKey, _: u32, _: i32) -> bool {
+        false
+    }
+    fn is_active(&self, _: SourceKey) -> bool {
+        false
+    }
+    fn stop(&mut self, _: SourceKey) {}
+    fn release(&mut self, _: SourceKey) -> i32 {
+        0
+    }
+}
+
+impl SoundSources for SoundLayer<'_, '_> {
+    fn create_source_3d(&mut self) -> Option<SourceKey> {
+        Some(self.sound.create_source(true))
+    }
+    fn set_pose(&mut self, source: SourceKey, attach: Option<InstanceId>, local: [f32; 3]) {
+        let attach = attach.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_pose(attach, local);
+        }
+    }
+    fn set_world_position(&mut self, source: SourceKey, world: [f32; 3]) {
+        if self.sound.source(source).is_some() {
+            self.sound.set_world_position(&self.env, source, world);
+        }
+    }
+    fn set_velocity(&mut self, source: SourceKey, velocity: [f32; 3]) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_velocity(velocity);
+        }
+    }
+    fn set_looping(&mut self, source: SourceKey, looping: bool) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_looping(looping);
+        }
+    }
+    fn start(&mut self, source: SourceKey, sound_id: u32, extra: i32) -> bool {
+        let Some(arch) = self.sound.sound_by_id(sound_id) else {
+            return false;
+        };
+        self.sound.source(source).is_some() && self.sound.start(&mut self.env, source, arch, extra)
+    }
+    fn is_active(&self, source: SourceKey) -> bool {
+        self.sound.source(source).is_some_and(|s| s.is_playing())
+    }
+    fn stop(&mut self, source: SourceKey) {
+        if self.sound.source(source).is_some() {
+            self.sound.stop(&mut self.env, source);
+        }
+    }
+    fn release(&mut self, source: SourceKey) -> i32 {
+        if self.sound.source(source).is_none() {
+            return 0;
+        }
+        self.sound.release(&mut self.env, source)
     }
 }
 
@@ -195,5 +292,76 @@ impl SoundCalls for Logged<'_> {
     /// Not a logged call: the C++ hook logs the calls that change the sound.
     fn background_music_finished(&mut self) -> bool {
         self.inner.background_music_finished()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neuron_client::audio::client::config::SoundOptions;
+    use neuron_client::audio::client::{Attachments, WavFiles};
+    use neuron_client::audio::mixer::Mixer;
+    use neuron_client::engine::sound::SilentDevice;
+
+    struct NoWavs;
+
+    impl WavFiles for NoWavs {
+        fn read(&self, _: &[u8], _: Option<&[u8]>) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// Every instance sits 10 units along x.
+    struct Shifted;
+
+    impl Attachments for Shifted {
+        fn to_world(&self, _: i32, l: [f32; 3]) -> [f32; 3] {
+            [l[0] + 10.0, l[1], l[2]]
+        }
+        fn to_local(&self, _: i32, w: [f32; 3]) -> [f32; 3] {
+            [w[0] - 10.0, w[1], w[2]]
+        }
+        fn velocity(&self, _: i32) -> [f32; 3] {
+            [0.0; 3]
+        }
+    }
+
+    #[test]
+    fn a_source_is_posed_placed_and_released() {
+        let mut mixer = Mixer::new();
+        let mut device = SilentDevice;
+        let mut sound = ClientSound::new();
+        let mut layer = SoundLayer {
+            sound: &mut sound,
+            env: SoundEnv {
+                mixer: &mut mixer,
+                device: &mut device,
+                files: &NoWavs,
+                options: SoundOptions::default(),
+                now: 0,
+                attachments: &Shifted,
+            },
+        };
+        let s = layer.create_source_3d().expect("a source");
+        layer.set_pose(s, Some(InstanceId::from_index(3)), [1.0, 2.0, 3.0]);
+        let spatial = layer.sound.source(s).and_then(|x| x.spatial).expect("3D");
+        assert_eq!((spatial.attach, spatial.block[0]), (3, 1.0));
+        // Attached, the world position is kept in the instance's frame.
+        layer.set_world_position(s, [15.0, 0.0, 0.0]);
+        let spatial = layer.sound.source(s).and_then(|x| x.spatial).expect("3D");
+        assert_eq!(spatial.block[0], 5.0);
+        layer.set_pose(s, None, [0.0; 3]);
+        layer.set_world_position(s, [15.0, 0.0, 0.0]);
+        let spatial = layer.sound.source(s).and_then(|x| x.spatial).expect("3D");
+        assert_eq!((spatial.attach, spatial.block[0]), (-1, 15.0));
+        layer.set_looping(s, true);
+        assert!(!layer.start(s, 0x1234, 0), "no such sound");
+        assert!(!layer.is_active(s));
+        layer.stop(s);
+        assert_eq!(layer.release(s), 0, "gone");
+        assert_eq!(layer.release(s), 0, "a released source is ignored");
+
+        let mut silent = Silent::default();
+        assert_eq!(silent.create_source_3d(), None);
     }
 }

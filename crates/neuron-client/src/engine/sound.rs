@@ -21,9 +21,7 @@ use crate::audio::client::config::{ListenerSetting, SoundOptions};
 use crate::audio::client::source::ArchRef;
 #[cfg(windows)]
 use crate::audio::client::streamed::ClientStreamer;
-use crate::audio::client::{
-    ClientSound, NoAttachments, PlayKey, SoundDevice, SoundEnv, SourceKey, WavFiles,
-};
+use crate::audio::client::{ClientSound, PlayKey, SoundDevice, SoundEnv, SourceKey, WavFiles};
 use crate::audio::listener::Listener;
 use crate::audio::mixer::{Archetype, ArchetypeId, Emitter, VoiceBackend, VoiceId};
 use crate::audio::reverb::{EaxState, reverb_parameters};
@@ -270,8 +268,51 @@ macro_rules! sound_env {
             DataWavs(data),
             options,
             now,
+            SceneAttachments(&$engine.scene),
         )
     }};
+}
+
+/// The scene engine's instances as the sources' attachments
+/// (`GetInstanceTransform`, `GetInstanceUserData`): a point through the
+/// instance's world transform and back. The instances carry no game object
+/// yet, so an attached source's velocity is zero, as the reference's is
+/// for an instance without user data. A scene busy elsewhere leaves the
+/// point where it is.
+pub struct SceneAttachments<'a>(pub &'a super::scene_host::SharedScene);
+
+impl SceneAttachments<'_> {
+    fn transform(&self, instance: i32) -> Option<neuron_core::math::Transform> {
+        let id = u32::try_from(instance)
+            .ok()
+            .map(neuron_core::scene::InstanceId::from_index);
+        let scene = self.0.try_borrow().ok()?;
+        Some(scene.instance_transform(id))
+    }
+}
+
+impl crate::audio::client::Attachments for SceneAttachments<'_> {
+    fn to_world(&self, instance: i32, local: [f32; 3]) -> [f32; 3] {
+        self.transform(instance).map_or(local, |t| {
+            let w = neuron_core::math::transform_xform(
+                &t,
+                neuron_core::math::Vector::from_words(local),
+            );
+            [w.x, w.y, w.z]
+        })
+    }
+    fn to_local(&self, instance: i32, world: [f32; 3]) -> [f32; 3] {
+        self.transform(instance).map_or(world, |t| {
+            let l = neuron_core::math::inverse_transform(
+                &t,
+                neuron_core::math::Vector::from_words(world),
+            );
+            [l.x, l.y, l.z]
+        })
+    }
+    fn velocity(&self, _: i32) -> [f32; 3] {
+        [0.0; 3]
+    }
 }
 
 impl<B: Backend + 'static> Engine<B> {
@@ -307,13 +348,14 @@ impl<B: Backend + 'static> Engine<B> {
                 self.notices.push(format!("{}: not loaded", lossy(&path)));
                 continue;
             };
-            let (client, mixer, device, wavs, options, now) = sound_env!(self);
+            let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
             let mut env = SoundEnv {
                 mixer,
                 device,
                 files: &wavs,
                 options,
                 now,
+                attachments: &attachments,
             };
             out.sounds += client.load_sounds(&mut env, &file.data, false);
         }
@@ -381,13 +423,14 @@ impl<B: Backend + 'static> Engine<B> {
         key: Option<&PlayKey>,
         want_handle: bool,
     ) -> (bool, Option<SourceKey>) {
-        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let mut env = SoundEnv {
             mixer,
             device,
             files: &wavs,
             options,
             now,
+            attachments: &attachments,
         };
         client.play(&mut env, sound.0, key, want_handle)
     }
@@ -399,13 +442,14 @@ impl<B: Backend + 'static> Engine<B> {
         &mut self,
         f: impl FnOnce(&mut ClientSound, SoundEnv<'_>) -> R,
     ) -> R {
-        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let env = SoundEnv {
             mixer,
             device,
             files: &wavs,
             options,
             now,
+            attachments: &attachments,
         };
         f(client, env)
     }
@@ -416,7 +460,7 @@ impl<B: Backend + 'static> Engine<B> {
         &mut self,
         f: impl FnOnce(Option<&mut crate::ui::tree::Ui>, &mut ClientSound, SoundEnv<'_>) -> R,
     ) -> R {
-        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let ui = self.ui.as_mut();
         let env = SoundEnv {
             mixer,
@@ -424,6 +468,7 @@ impl<B: Backend + 'static> Engine<B> {
             files: &wavs,
             options,
             now,
+            attachments: &attachments,
         };
         f(ui, client, env)
     }
@@ -439,7 +484,7 @@ impl<B: Backend + 'static> Engine<B> {
             super::instances::EngineInstances<'_, B>,
         ) -> R,
     ) -> R {
-        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let ui = self.ui.as_mut();
         let env = SoundEnv {
             mixer,
@@ -447,6 +492,7 @@ impl<B: Backend + 'static> Engine<B> {
             files: &wavs,
             options,
             now,
+            attachments: &attachments,
         };
         let instances = super::instances::EngineInstances {
             scene: &self.scene,
@@ -462,13 +508,14 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// Releases a handle [`Engine::play_sound_with`] gave.
     pub fn release_sound_source(&mut self, key: SourceKey) {
-        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let mut env = SoundEnv {
             mixer,
             device,
             files: &wavs,
             options,
             now,
+            attachments: &attachments,
         };
         client.release(&mut env, key);
     }
@@ -567,28 +614,30 @@ impl<B: Backend + 'static> Engine<B> {
         self.sound.clock_ms += dt * 1000.0;
         #[allow(clippy::cast_possible_truncation)]
         let dt = dt as f32;
-        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let mut env = SoundEnv {
             mixer,
             device,
             files: &wavs,
             options,
             now,
+            attachments: &attachments,
         };
-        client.tick(&mut env, None, dt, &NoAttachments);
+        client.tick(&mut env, None, dt, &attachments);
         self.apply_reverb();
     }
 
     /// The teardown of the client's sounds (`StopAllClientSounds`,
     /// `ShutdownClientSoundArch`, `ClearClientVoices`).
     pub(super) fn shutdown_sounds(&mut self) {
-        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let mut env = SoundEnv {
             mixer,
             device,
             files: &wavs,
             options,
             now,
+            attachments: &attachments,
         };
         client.stop_all_except(&mut env, None);
         client.shutdown(&mut env);

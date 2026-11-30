@@ -83,6 +83,8 @@ pub struct SoundEnv<'a> {
     pub options: SoundOptions,
     /// The manager's clock in milliseconds (`GetTickCount`).
     pub now: u32,
+    /// The engine instances attached sources follow.
+    pub attachments: &'a dyn Attachments,
 }
 
 /// A play key's handle: a source the caller holds a reference on.
@@ -334,6 +336,13 @@ impl ClientSound {
         self.sounds.lookup_name(nickname).map(ArchRef::Sound)
     }
 
+    /// A `[Sound]` archetype by id (`LookupClientSoundArch`): none for 0 or
+    /// an unknown id.
+    #[must_use]
+    pub fn sound_by_id(&self, id: u32) -> Option<ArchRef> {
+        self.sounds.lookup(id).map(ArchRef::Sound)
+    }
+
     /// A line of a voice profile, by the profile's and the line's names
     /// (`CreateID` of each).
     #[must_use]
@@ -577,6 +586,20 @@ impl ClientSound {
         self.slot(key).view = view;
     }
 
+    /// `CreateClientSoundSource3D` (`spatial`) or `CreateClientSoundSource`:
+    /// a new source with one reference, not playing.
+    pub fn create_source(&mut self, spatial: bool) -> SourceKey {
+        SourceKey(self.alloc(ClientSource::new(spatial)))
+    }
+
+    /// Slot 35 of `key`: the world position, kept in its attached
+    /// instance's frame (`InverseTransform`) when it has one.
+    pub fn set_world_position(&mut self, env: &SoundEnv<'_>, key: SourceKey, world: [f32; 3]) {
+        let attachments = env.attachments;
+        self.slot(key.0)
+            .set_position(world, &|instance, w| attachments.to_local(instance, w));
+    }
+
     /// `AddRef`.
     pub fn add_ref(&mut self, key: SourceKey) {
         let s = self.slot(key.0);
@@ -694,7 +717,7 @@ impl ClientSound {
         source.ref_count += 1;
         source.playing = true;
         self.playing.push(key.0);
-        self.refresh(env, key.0, &NoAttachments);
+        self.refresh(env, key.0, env.attachments);
         true
     }
 
@@ -805,7 +828,7 @@ impl ClientSound {
                 self.stop(env, SourceKey(key));
             }
         }
-        self.refresh_all(env, &NoAttachments);
+        self.refresh_all(env, env.attachments);
         let SoundEnv {
             mixer, device, now, ..
         } = env;
