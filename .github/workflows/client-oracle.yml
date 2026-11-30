@@ -424,6 +424,10 @@ jobs:
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\e1"
           cargo test --locked -p game-app --test environment_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The nebulae's fog and the field controller (P5.8), replayed from run e2 as well.
+          $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\e2"
+          cargo test --locked -p game-app --test environment_data space_field -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\a"
           cargo test --locked -p outpost-frontier --test local_server -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
