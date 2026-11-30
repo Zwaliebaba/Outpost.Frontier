@@ -436,6 +436,7 @@ committed images.
 | P5.8 | Environment: asteroid fields, nebulae, trade lanes, jump tunnel, dust | XL |
 | P5.9 | Bases: rooms (including the room INI contents, `RoomData::read_from_ini`, and the room sub-records of `common_roominfo.cpp`, moved from P2.1 because loading them runs the scene-script engine of P4.14), hotspots, scene-script hosts, characters, navigation bar | L |
 | P5.10 | Base screens and shared windows: commerce, ship dealer, repair, news, mission vendor, navigation map, load and save, preferences, chat, mission briefing | XL |
+| P5.11 | Mission interface and scanner: the mission objective window, the mission log's transfer windows, the NeuroNet mission message, the offer dialog and the scanner (added by the owner on 2026-11-30 from the screen inventory, G5.1; stream D) | M |
 
 Demonstrable steps inside the phase: main menu (P5.2), a loaded system
 (P5.3), flight (P5.4, milestone "fly"), combat (P5.7), landing and trading

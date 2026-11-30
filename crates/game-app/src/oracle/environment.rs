@@ -223,3 +223,55 @@ pub fn space_fields_line(
     j.end_array();
     j.finish()
 }
+
+/// The `spacedust` record `SpaceDustUpdate` leaves: its inputs (the
+/// camera transform, the dust detail, the background option), the dust
+/// names and particle counts, which effects live (fading, zone, system)
+/// and the intensities placed this update (null for none).
+#[must_use]
+pub fn space_dust_line<E>(
+    frame: u32,
+    camera: &neuron_core::math::Transform,
+    detail: f32,
+    background: bool,
+    dust: &crate::environment::dust::SpaceDust<E>,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "spacedust");
+    j.begin_array("camera");
+    for v in camera.rotation.to_words() {
+        j.item_float(v);
+    }
+    for v in camera.translation.to_words() {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.float("detail", detail)
+        .bool("background", background)
+        .str_bytes("system", &dust.system_dust)
+        .str_bytes("zone", &dust.zone_dust)
+        .int("zone_particles", dust.zone_particles)
+        .int("fading_particles", dust.fading_particles);
+    j.begin_array("live");
+    for live in [
+        dust.fading.is_some(),
+        dust.zone.is_some(),
+        dust.system.is_some(),
+    ] {
+        j.item_bool(live);
+    }
+    j.end_array();
+    j.begin_array("levels");
+    for level in dust.levels {
+        match level {
+            Some(l) => {
+                j.item_float(l);
+            }
+            None => {
+                j.item_null();
+            }
+        }
+    }
+    j.end_array();
+    j.finish()
+}

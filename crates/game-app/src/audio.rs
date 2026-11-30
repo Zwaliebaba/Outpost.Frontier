@@ -6,7 +6,7 @@
 
 use neuron_client::audio::client::source::ArchRef;
 use neuron_client::audio::client::streamed::Background;
-use neuron_client::audio::client::{ClientSound, PlayKey, SoundEnv, SourceKey};
+use neuron_client::audio::client::{ClientSound, InstanceFrame, PlayKey, SoundEnv, SourceKey};
 use neuron_core::scene::InstanceId;
 
 use crate::oracle::audio::AudioLog;
@@ -121,10 +121,12 @@ pub trait SoundSources {
     fn stop(&mut self, source: SourceKey);
     /// `AddRef`.
     fn add_ref(&mut self, source: SourceKey);
-    /// The game object on `instance` moves at `velocity` (none: the
-    /// instance carries no object), which the sources attached to it take
-    /// (`GetInstanceUserData`, `get_velocity`).
-    fn set_object_velocity(&mut self, instance: InstanceId, velocity: Option<[f32; 3]>);
+    /// The frame of `instance` this frame, which the sources attached to
+    /// it follow: its world transform (the 3x3 row by row, then the
+    /// translation) and its game object's velocity. `None` forgets it,
+    /// and the engine's own instance answers again; clear it when the
+    /// instance goes.
+    fn set_instance_frame(&mut self, instance: InstanceId, frame: Option<([f32; 12], [f32; 3])>);
     /// `Release`: the references left (at 0 the source is gone).
     fn release(&mut self, source: SourceKey) -> i32;
 }
@@ -135,7 +137,7 @@ impl SoundSources for Silent {
     }
     fn set_pose(&mut self, _: SourceKey, _: Option<InstanceId>, _: &[f32; 12]) {}
     fn add_ref(&mut self, _: SourceKey) {}
-    fn set_object_velocity(&mut self, _: InstanceId, _: Option<[f32; 3]>) {}
+    fn set_instance_frame(&mut self, _: InstanceId, _: Option<([f32; 12], [f32; 3])>) {}
     fn set_world_position(&mut self, _: SourceKey, _: [f32; 3]) {}
     fn set_velocity(&mut self, _: SourceKey, _: [f32; 3]) {}
     fn set_looping(&mut self, _: SourceKey, _: bool) {}
@@ -166,9 +168,13 @@ impl SoundSources for SoundLayer<'_, '_> {
             self.sound.add_ref(source);
         }
     }
-    fn set_object_velocity(&mut self, instance: InstanceId, velocity: Option<[f32; 3]>) {
+    fn set_instance_frame(&mut self, instance: InstanceId, frame: Option<([f32; 12], [f32; 3])>) {
         if let Ok(i) = i32::try_from(instance.index()) {
-            self.sound.set_object_velocity(i, velocity);
+            let frame = frame.map(|(transform, velocity)| InstanceFrame {
+                transform,
+                velocity,
+            });
+            self.sound.set_instance_frame(i, frame);
         }
     }
     fn set_world_position(&mut self, source: SourceKey, world: [f32; 3]) {
@@ -469,6 +475,24 @@ mod tests {
         assert_eq!(layer.release(s), 1, "the copy's reference");
         assert_eq!(layer.release(s), 0, "gone");
         assert_eq!(layer.release(s), 0, "a released source is ignored");
+
+        // The game's frame of an instance comes before the attachments,
+        // until it is forgotten.
+        let s = layer.create_source_3d().expect("a source");
+        let mut pose = [0.0; 12];
+        pose[9..].copy_from_slice(&[1.0, 0.0, 0.0]);
+        layer.set_pose(s, Some(InstanceId::from_index(4)), &pose);
+        let mut moved = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        moved[9] = 100.0;
+        layer.set_instance_frame(InstanceId::from_index(4), Some((moved, [0.0; 3])));
+        layer.set_world_position(s, [150.0, 0.0, 0.0]);
+        let spatial = layer.sound.source(s).and_then(|x| x.spatial).expect("3D");
+        assert_eq!(spatial.block[0], 50.0, "in the game's frame");
+        layer.set_instance_frame(InstanceId::from_index(4), None);
+        layer.set_world_position(s, [150.0, 0.0, 0.0]);
+        let spatial = layer.sound.source(s).and_then(|x| x.spatial).expect("3D");
+        assert_eq!(spatial.block[0], 140.0, "the attachments again");
+        assert_eq!(layer.release(s), 0);
 
         let mut silent = Silent::default();
         assert_eq!(silent.create_source_3d(), None);
