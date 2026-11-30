@@ -2119,9 +2119,11 @@ static void RoomControlLoadFlashlights(FRoomRuntime* Runtime)
 }
 
 // Oracle instrumentation (P0.5): a room runtime as CreateRoomRuntime left it -- its props
-// (the RtcSlider-enabled room props, with the flags RoomControlLoadProps set) and its buttons
-// (RoomControlBuildButtons' behaviour and location per hotspot that makes one).
-static void OracleOnRoomRuntime(FRoomRuntime const* Runtime)
+// (the RtcSlider-enabled room props, with the flags RoomControlLoadProps set), its buttons
+// (RoomControlBuildButtons' behaviour and location per hotspot that makes one), its character
+// placements, its camera (as InstallRoomDataCamera set it; the viewport's parts are left out)
+// and its lights (each GfLightWrapper's group and engine light as EngineLightCreate left it).
+static void OracleOnRoomRuntime(FRoomRuntime* Runtime)
 {
     if (!OracleModeActive())
         return;
@@ -2155,6 +2157,36 @@ static void OracleOnRoomRuntime(FRoomRuntime const* Runtime)
         J.BeginObject(nullptr);
         J.Int("behavior", Button->Behavior);
         J.Uint("location", Button->Location);
+        J.EndObject();
+    }
+    J.EndArray();
+    J.BeginArray("placements");
+    for (size_t Index = 0; Index < Runtime->Placements.size(); ++Index)
+    {
+        J.BeginObject(nullptr);
+        J.Str("name", Runtime->Placements[Index].Info->Name);
+        J.EndObject();
+    }
+    J.EndArray();
+    J.BeginObject("camera");
+    J.FloatArray("pos", Runtime->Camera->GetPosition(), 3);
+    J.FloatArray("orient", Runtime->Camera->GetOrientation(), 9);
+    J.Float("half_fov_x", Runtime->Camera->GetHalfFovXDeg());
+    J.Float("z_near", Runtime->Camera->GetZNear());
+    J.Float("z_far", Runtime->Camera->GetZFar());
+    J.EndObject();
+    J.BeginArray("lights");
+    for (int Index = 0; Index < Runtime->RoomLightCount; ++Index)
+    {
+        FGfLightWrapper const* const Wrapper = Runtime->RoomLights[Index];
+        FEngineLight const* const Light = Wrapper->Light;
+        J.BeginObject(nullptr);
+        J.Uint("group", Wrapper->Group);
+        J.Int("type", Light->Type);
+        J.Uint("flags", Light->Flags);
+        J.FloatArray("d3d", reinterpret_cast<float const*>(&Light->D3d), 26);
+        J.FloatArray("orient", Light->Orient, 9);
+        J.FloatArray("position", Light->Position, 3);
         J.EndObject();
     }
     J.EndArray();
