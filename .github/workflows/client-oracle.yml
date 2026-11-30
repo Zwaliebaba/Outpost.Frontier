@@ -336,9 +336,9 @@ jobs:
         # the single-player login's IClient lines against runs w (a fresh user folder) and a (the
         # folder w made), a new game's IClient lines up to the frames after entering space against
         # run s1 of single_player.txt, the load game's up to the base entry's frames (221) against run
-        # l1, the repair window, the ship dealer, the two dealers and the NeuroNet bar's panels (the
-        # player-information sheet among them) against run r1 of base_screens.txt, and the HUD in
-        # flight against run e1 of environment_visit.txt.
+        # l1, the repair window, the ship dealer, the two dealers, the NeuroNet bar's panels (the
+        # player-information sheet among them), the pause menu and the load and save window against
+        # run r1 of base_screens.txt, and the HUD in flight against run e1 of environment_visit.txt.
         if: ${{ always() }}
         shell: pwsh
         env:
@@ -379,8 +379,10 @@ jobs:
           cargo test --locked -p game-app --test player_info_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The NeuroNet bar's panels a base opens (P5.10): the navigation map, the player's own
-          # inventory, the mission log and the information window, against run r1's tree dumps
-          # labelled nn-navmap, nn-inventory, nn-missionlog and nn-help.
+          # inventory, the mission log and the information window, then the pause menu and the
+          # load and save window in its save and load modes, against run r1's tree dumps labelled
+          # nn-navmap, nn-inventory, nn-missionlog, nn-help, pause, loadsave-1 and loadsave-2 (and
+          # r1's user folder for the saves).
           cargo test --locked -p game-app --test nn_panels_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
