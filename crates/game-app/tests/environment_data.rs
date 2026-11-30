@@ -87,13 +87,51 @@ fn uint_field(line: &str, key: &str) -> Option<u32> {
         .and_then(|v| v.parse().ok())
 }
 
+/// The system `environment_visit.txt`'s save starts in (the client-oracle
+/// job's `SpaceSave` step).
+const VISITED_SYSTEM: &[u8] = b"he01";
+
+/// A system's `[Asteroids]` and `[Nebula]` files, in order.
+struct VisitedFiles {
+    fields: Vec<Vec<u8>>,
+    nebulae: Vec<Vec<u8>>,
+}
+
+/// The `[Asteroids]` and `[Nebula]` files of [`VISITED_SYSTEM`] as the port
+/// finds them: the system's file from the universe (`Universe::get_system`,
+/// its `file` under the universe's directory), then the system file's
+/// sections in order. `None` without the data.
+fn visited_system_files() -> Option<VisitedFiles> {
+    use game_sim::data::Reports;
+    use game_sim::data::config::{DataConfig, GameData};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
+    let source = Host::new(data_dir());
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let id = data
+        .universe
+        .get_system_id(VISITED_SYSTEM, &mut Reports::default());
+    let system = data.universe.systems.get(&id)?;
+    let path = data
+        .universe
+        .system_file_path(data.strings.get(system.file));
+    let file = StarSystemFile::load(&source, &path)?;
+    Some(VisitedFiles {
+        fields: file.asteroids.into_iter().map(|z| z.file).collect(),
+        nebulae: file.nebulae.into_iter().map(|z| z.file).collect(),
+    })
+}
+
 /// `asteroid_field_records_equal_the_cpp_client`
-/// (`OUTPOST_CLIENT_ORACLE_DIR`): each `asteroidfield` record of the C++
-/// run's `layout.jsonl` equals the port's reading of that path at that
-/// frame, and so does each `nebula` record. The client-oracle job points it
-/// at run e1 of `environment_visit.txt`, a load of a save in `he01`'s space;
-/// a run with no record of either kind fails. Without the variable it prints
-/// a notice.
+/// (`OUTPOST_CLIENT_ORACLE_DIR`): the C++ run's `asteroidfield` records, in
+/// order, equal the port's reading of [`VISITED_SYSTEM`]'s `[Asteroids]`
+/// files, each found from the port's own universe and system file (so a
+/// wrong path in the port fails the comparison of the record's `path`),
+/// and its `nebula` records the port's reading of the `[Nebula]` files. The
+/// client-oracle job points it at run e1 of `environment_visit.txt`, a load
+/// of a save in `he01`'s space; a run with no record of either kind fails.
+/// Without the variable it prints a notice.
 #[test]
 fn asteroid_field_records_equal_the_cpp_client() {
     use game_app::oracle::environment::{asteroid_field_line, nebula_line};
@@ -101,46 +139,61 @@ fn asteroid_field_records_equal_the_cpp_client() {
         println!("notice: OUTPOST_CLIENT_ORACLE_DIR is not set; nothing was compared");
         return;
     };
+    let VisitedFiles {
+        fields,
+        nebulae: nebula_files,
+    } = visited_system_files().expect("the visited system's files");
     let source = Host::new(data_dir());
     let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
-    let mut count = 0;
-    for cpp in text
-        .lines()
-        .filter(|l| l.contains("\"rec\":\"asteroidfield\""))
-    {
+    let records = |rec: &str| -> Vec<&str> {
+        let tag = format!("\"rec\":\"{rec}\"");
+        text.lines().filter(|l| l.contains(&tag)).collect()
+    };
+    let cpp_fields = records("asteroidfield");
+    assert_eq!(
+        cpp_fields.len(),
+        fields.len(),
+        "the C++ run read {} asteroid fields, the port finds {} in the system",
+        cpp_fields.len(),
+        fields.len()
+    );
+    for (cpp, path) in cpp_fields.iter().zip(&fields) {
         let frame = uint_field(cpp, "frame").expect("a frame");
-        let start = cpp.find("\"path\":\"").expect("a path") + 8;
-        let end = start + cpp[start..].find('"').expect("the path's end");
-        // The paths' escapes are `\\` only (ASCII).
-        let path = cpp[start..end].replace("\\\\", "\\");
-        let file = AsteroidFieldFile::load(&source, path.as_bytes());
+        let file = AsteroidFieldFile::load(&source, path);
         assert_eq!(
-            asteroid_field_line(frame, path.as_bytes(), &file),
-            cpp,
-            "the field {path}"
+            asteroid_field_line(frame, path, &file),
+            *cpp,
+            "the field {}",
+            String::from_utf8_lossy(path)
         );
-        count += 1;
     }
-    println!("layout.jsonl: {count} asteroid field records equal");
-    let mut nebulae = 0;
-    for cpp in text.lines().filter(|l| l.contains("\"rec\":\"nebula\"")) {
+    println!(
+        "layout.jsonl: {} asteroid field records equal",
+        cpp_fields.len()
+    );
+    let cpp_nebulae = records("nebula");
+    assert_eq!(
+        cpp_nebulae.len(),
+        nebula_files.len(),
+        "the C++ run read {} nebulae, the port finds {} in the system",
+        cpp_nebulae.len(),
+        nebula_files.len()
+    );
+    for (cpp, path) in cpp_nebulae.iter().zip(&nebula_files) {
         let frame = uint_field(cpp, "frame").expect("a frame");
-        let start = cpp.find("\"path\":\"").expect("a path") + 8;
-        let end = start + cpp[start..].find('"').expect("the path's end");
-        let path = cpp[start..end].replace("\\\\", "\\");
-        let file = NebulaFile::load(&source, path.as_bytes());
+        let file = NebulaFile::load(&source, path);
         assert_eq!(
-            nebula_line(frame, path.as_bytes(), &file),
-            cpp,
-            "the nebula {path}"
+            nebula_line(frame, path, &file),
+            *cpp,
+            "the nebula {}",
+            String::from_utf8_lossy(path)
         );
-        nebulae += 1;
     }
-    println!("layout.jsonl: {nebulae} nebula records equal");
+    println!("layout.jsonl: {} nebula records equal", cpp_nebulae.len());
     // With the oracle's files, a run that loaded no field or nebula proved
     // nothing (single_player.txt stays in FP7, which has none).
-    assert!(count > 0, "the run loaded no asteroid field");
-    assert!(nebulae > 0, "the run loaded no nebula");
+    assert!(!cpp_fields.is_empty(), "the run loaded no asteroid field");
+    assert!(!cpp_nebulae.is_empty(), "the run loaded no nebula");
 }
 
 /// Whether a `[section]` of the text (any case) has a `key =` line.

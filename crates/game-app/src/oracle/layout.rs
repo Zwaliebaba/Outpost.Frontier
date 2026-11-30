@@ -88,6 +88,30 @@ pub fn opt_list_lines(p: &Preferences, frame: u32, path: &str) -> Vec<String> {
     lines
 }
 
+/// A page's path as its `page` and `widget` records write it (decision
+/// O59 (3)): relative to the run folder. The C++ client loads a page from
+/// `GetFullFilename`'s full path of the file under the data path (`[Data]
+/// data path`, `.\data` in the shipped INI), and its oracle mode writes
+/// that relative to the working directory, the run folder; so the data
+/// path's `.\` and its trailing separators are dropped and the file is
+/// joined with `\`.
+#[must_use]
+pub fn run_relative_data_file(data_path: &[u8], file: &[u8]) -> Vec<u8> {
+    let mut dir = data_path.trim_ascii();
+    while let Some(rest) = dir.strip_prefix(b".\\").or_else(|| dir.strip_prefix(b"./")) {
+        dir = rest;
+    }
+    while let Some(rest) = dir.strip_suffix(b"\\").or_else(|| dir.strip_suffix(b"/")) {
+        dir = rest;
+    }
+    let mut out = dir.to_vec();
+    if !out.is_empty() {
+        out.push(b'\\');
+    }
+    out.extend_from_slice(file);
+    out
+}
+
 /// The lines `UiPageDescLoad(path)` writes at `frame` (`OracleOnPageDescLoaded`):
 /// a `page` head and a `widget` record per entry of a page that loaded.
 #[must_use]
