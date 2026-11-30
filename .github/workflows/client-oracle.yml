@@ -320,13 +320,15 @@ jobs:
         # window tree and the start-up's interface windows against run a (the tree also against s1),
         # the single-player login's IClient lines against runs w (a fresh user folder) and a (the
         # folder w made), a new game's IClient lines up to the frames after entering space against
-        # run s1 of single_player.txt, and the load game's up to the save's selection against run l1.
+        # run s1 of single_player.txt, the load game's up to the save's selection against run l1, and
+        # the repair window against run r1 of base_screens.txt.
         if: ${{ always() }}
         shell: pwsh
         env:
           OUTPOST_CLIENT_ORACLE_DIR: ${{ runner.temp }}\oracle-out\a
           OUTPOST_CLIENT_ORACLE_FRESH_DIR: ${{ runner.temp }}\oracle-out\w
           OUTPOST_CLIENT_ORACLE_SP_DIR: ${{ runner.temp }}\oracle-out\s1
+          OUTPOST_CLIENT_ORACLE_BASE_DIR: ${{ runner.temp }}\oracle-out\r1
           OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
         run: |
           cargo test --locked -p game-app --test keymap_data -- --nocapture
@@ -340,6 +342,9 @@ jobs:
           cargo test --locked -p game-app --test hud_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p game-app --test neuronet_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The base's repair window (P5.10) against run r1's tree dump labelled repair.
+          cargo test --locked -p game-app --test repair_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
           # the first tree dump.

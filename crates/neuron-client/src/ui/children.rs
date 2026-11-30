@@ -3,16 +3,18 @@
 //! and, when the factory gives one, calls that control's `Init` with the
 //! remaining arguments. They answer the factory's result either way.
 //!
-//! The ones the game's screens need so far; the scroll, cycle, edit,
-//! toggle and plain wire helpers follow with their screens.
+//! The ones the game's screens need so far; the cycle and edit helpers
+//! follow with their screens.
 
 use neuron_core::math::Vector;
 
 use super::controls::button::ButtonWidget;
 use super::controls::rich_text_win::RichTextWin;
+use super::controls::scroll::UiScroll;
 use super::controls::static_control::StaticControlWidget;
 use super::controls::text_control::TextControlWidget;
 use super::controls::wire::WireWidget;
+use super::page::EntryPayload;
 use super::tree::{NodeId, Payload, Ui, Widget};
 
 fn make(ui: &mut Ui, name: &[u8], class: &[u8], parent: NodeId) -> Option<NodeId> {
@@ -80,6 +82,75 @@ pub fn create_button_control(
             init.tooltip2,
             init.command,
         );
+    });
+    Some(id)
+}
+
+/// `WinControl::CreateToggleButtonControl`: a `ToggleButtonControl` with
+/// `ButtonControl::Init`'s arguments (`mesh2` is the state-1 mesh).
+pub fn create_toggle_button_control(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: &[u8],
+    mesh: Option<&[u8]>,
+    init: &ButtonInit<'_>,
+) -> Option<NodeId> {
+    let id = make(ui, name, b"ToggleButtonControl", parent)?;
+    with::<super::controls::button::ToggleButtonWidget>(ui, id, |b, ui| {
+        b.button.init(
+            ui,
+            id,
+            mesh,
+            init.mesh2,
+            init.sound,
+            init.key_command_name,
+            init.position,
+            init.hardpoint,
+            init.half_extents,
+            init.no_mesh_render,
+            init.action_button,
+            init.no_color_change,
+            init.no_z_enable,
+            init.tooltip,
+            init.tooltip2,
+            init.command,
+        );
+    });
+    Some(id)
+}
+
+/// `WinControl::CreateUIScroll`: the payload (the two sizes, the range and
+/// page as floats, a step of 1 and the flag), then the scroll offset, a
+/// value of 0 and the direction.
+#[allow(clippy::too_many_arguments)]
+pub fn create_ui_scroll(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: &[u8],
+    position: Vector,
+    width: f32,
+    height: f32,
+    min: i32,
+    max: i32,
+    page: i32,
+    horizontal: bool,
+) -> Option<NodeId> {
+    let payload = EntryPayload::ScrollCycle {
+        right: width,
+        bottom: height,
+        extra: [min as f32, max as f32, page as f32, 1.0],
+        flag: horizontal,
+    };
+    let id = ui.create_by_class(
+        Some(name),
+        b"UIScroll",
+        Some(parent),
+        &mut Payload::Page(&payload),
+    )?;
+    with::<UiScroll>(ui, id, |s, ui| {
+        s.set_scroll_offset(ui, id, position);
+        s.set_value(0.0);
+        s.horizontal = horizontal;
     });
     Some(id)
 }
@@ -224,6 +295,32 @@ pub struct WireButtonInit<'a> {
     pub caption_ids: u32,
     pub command: i32,
     pub edge_mask: u32,
+}
+
+/// `WinControl::CreateWireButtonControl` (`WireButtonControl::Init`; the
+/// caption id is not read).
+pub fn create_wire_button_control(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: &[u8],
+    init: &WireButtonInit<'_>,
+) -> Option<NodeId> {
+    let id = make(ui, name, b"WireButtonControl", parent)?;
+    with::<WireWidget>(ui, id, |w, ui| {
+        w.wire.init_button(
+            ui,
+            id,
+            init.sound,
+            init.position,
+            init.half_extents,
+            init.always_white,
+            init.no_z_enable,
+            init.tooltip,
+            init.command,
+            init.edge_mask,
+        );
+    });
+    Some(id)
 }
 
 /// `WinControl::CreateRichTextWireButtonControl`.
