@@ -331,6 +331,93 @@ pub fn activate_beam(
     out
 }
 
+/// A launcher's barrel 0 as the muzzle flash reads it
+/// (`CELauncher::GetBarrelInfo(0)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Barrel {
+    /// Its engine part, -1 for none.
+    pub engine_index: i32,
+    /// Its orientation and position on the part.
+    pub local: Transform,
+}
+
+/// `CliLauncherPlayMuzzleFx`'s particle flash (outside the cockpit view of
+/// the player's own ship, whose light flash is the light part, D1406):
+/// with a `one_shot_effect` named, the launcher's previous muzzle effect
+/// (`muzzle`, +0x28) is cleaned up, killed and released; then, when the
+/// barrel has a part, a new particle effect attached to the launcher's
+/// host at the barrel is started from `arch` (the name's archetype, which
+/// the reference does not test), and kept in `muzzle` when it starts.
+#[allow(clippy::too_many_arguments)]
+pub fn play_muzzle_flash(
+    effects: &mut SpaceEffects,
+    db: &EffectArchDb,
+    muzzle: &mut Option<EffectId>,
+    one_shot_named: bool,
+    arch: Option<&EffectArch>,
+    host_watch: u32,
+    barrel: Barrel,
+    options: SpawnOptions,
+    host: &dyn EffectHost,
+    fx: &mut dyn ParticleHost,
+) {
+    if !one_shot_named {
+        return;
+    }
+    if let Some(prior) = muzzle.take() {
+        if let Some(p) = effects.particles.get_mut(prior) {
+            p.cleanup_particle_fx(fx);
+        }
+        let SpaceEffects {
+            particles,
+            types,
+            walk,
+            beam_texture,
+            ..
+        } = &mut *effects;
+        let frame = walk_frame(
+            types,
+            *walk,
+            beam_texture.is_some(),
+            options.particles,
+            host,
+        );
+        particles.kill(prior, &frame, fx);
+        particles.release(prior, fx);
+    }
+    if barrel.engine_index == -1 {
+        return;
+    }
+    let mut effect = ParticleEffect::new(0);
+    effect
+        .base
+        .attach(Some(host_watch), barrel.engine_index, barrel.local);
+    let id = effects.particles.insert(effect);
+    *muzzle = Some(id);
+    let started = {
+        let SpaceEffects {
+            particles,
+            types,
+            walk,
+            beam_texture,
+            ..
+        } = &mut *effects;
+        let frame = walk_frame(
+            types,
+            *walk,
+            beam_texture.is_some(),
+            options.particles,
+            host,
+        );
+        let parch = arch.map(|a| particle_arch(db, a));
+        start_particle(particles, id, parch.as_ref(), &frame, fx, |p| p)
+    };
+    if !started {
+        effects.particles.release(id, fx);
+        *muzzle = None;
+    }
+}
+
 /// The particle system's view of a visual effect.
 fn particle_vis(vis: &VisEffectArch) -> ParticleVis {
     ParticleVis {
@@ -769,5 +856,54 @@ mod tests {
         let id = out.beam_alloc.expect("made");
         assert_eq!(effects.beams.get(id).map(|b| b.base.ref_count), Some(2));
         assert_eq!(list.nodes[0].beam, None);
+    }
+
+    #[test]
+    fn a_muzzle_flash_replaces_the_previous_one() {
+        let (db, arch) = db();
+        let mut effects = SpaceEffects::default();
+        let mut muzzle = None;
+        let barrel = Barrel {
+            engine_index: 4,
+            local: Transform::IDENTITY,
+        };
+        let fire = |effects: &mut SpaceEffects, muzzle: &mut Option<EffectId>, b: Barrel| {
+            play_muzzle_flash(
+                effects,
+                &db,
+                muzzle,
+                true,
+                Some(&arch),
+                9,
+                b,
+                ON,
+                &Alive,
+                &mut NoParticles,
+            );
+        };
+        fire(&mut effects, &mut muzzle, barrel);
+        let first = muzzle.expect("the flash");
+        let p = effects.particles.get(first).expect("live");
+        // The launcher's reference and the bucket's link.
+        assert_eq!(p.base.ref_count, 2);
+        assert_eq!((p.base.watch, p.base.instance), (Some(9), 4));
+        fire(&mut effects, &mut muzzle, barrel);
+        let second = muzzle.expect("the next flash");
+        assert_ne!(first, second);
+        // The first was killed and let go: only its link holds it, dead.
+        if let Some(p) = effects.particles.get(first) {
+            assert_eq!(p.base.ref_count, 1);
+            assert!(p.base.dead());
+        }
+        // A barrel without a part ends after the previous flash goes.
+        fire(
+            &mut effects,
+            &mut muzzle,
+            Barrel {
+                engine_index: -1,
+                local: Transform::IDENTITY,
+            },
+        );
+        assert_eq!(muzzle, None);
     }
 }
