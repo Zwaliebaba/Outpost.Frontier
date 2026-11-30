@@ -9,6 +9,7 @@ pub mod base;
 pub mod boot_interface;
 pub mod cameras;
 pub mod chat;
+pub mod cli_arch;
 pub mod client;
 pub mod client_services;
 pub mod client_state;
@@ -49,6 +50,7 @@ pub mod star_system;
 pub mod startup_config;
 pub mod table_layouts;
 pub mod timing;
+pub mod weapons_fx;
 
 /// Start the client application: off Windows, only the banner.
 #[cfg(not(windows))]

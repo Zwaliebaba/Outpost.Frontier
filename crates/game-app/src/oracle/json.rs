@@ -209,6 +209,16 @@ impl OracleJson {
         self
     }
 
+    /// `FloatArray(name, values, count)`: an array of the values' bit
+    /// patterns.
+    pub fn float_array(&mut self, name: &str, values: &[f32]) -> &mut Self {
+        self.begin_array(name);
+        for &v in values {
+            self.item_float(v);
+        }
+        self.end_array()
+    }
+
     /// `Str(nullptr, value)`: a narrow string element, up to its first NUL.
     pub fn item_str_bytes(&mut self, value: &[u8]) -> &mut Self {
         self.sep(None);
