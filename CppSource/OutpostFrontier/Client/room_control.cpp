@@ -32,6 +32,8 @@
 #include "perf_options.h"
 #include "win3d_immediate.h"
 #include "win3d_render.h"
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
 
 #include "NeuronRuntime.h"
 #include "common_archetype.h"   // Archetype::GetShip
@@ -1870,6 +1872,7 @@ void FRoomShipPadTable::Build(FRoomRuntime* Runtime, FClientMarket* Market)
     // each package on the first pad with neither ship whose placement
     // is for sale (+0x35 == 1), its GoodId (the entry's first dword) to the routine; no such
     // pad -> the package is skipped and the walk goes on.
+    std::vector<unsigned> OracleSale(static_cast<size_t>(Count), 0u); // Oracle instrumentation (P0.5)
     std::list<FClientMarketGood const*>::const_iterator It;
     for (It = Packages.begin(); It != Packages.end(); ++It)
     {
@@ -1884,7 +1887,30 @@ void FRoomShipPadTable::Build(FRoomRuntime* Runtime, FClientMarket* Market)
             }
         }
         if (FreePad != -1)
+        {
             Pads[FreePad].CreateForSaleShip((*It)->Info.GoodId);
+            OracleSale[static_cast<size_t>(FreePad)] = (*It)->Info.GoodId; // Oracle instrumentation (P0.5)
+        }
+    }
+    // Oracle instrumentation (P0.5): the pads as built -- the player pad, and per pad whether
+    // the player's ship and which package (good id, 0 for none) went on it.
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "roompads");
+        J.Uint("room", Runtime->RoomId);
+        J.Int("player_pad", PlayerPad);
+        J.BeginArray("pads");
+        for (Index = 0; Index < Count; ++Index)
+        {
+            J.BeginObject(nullptr);
+            J.Bool("player", Pads[Index].Ship != nullptr);
+            J.Uint("sale", OracleSale[static_cast<size_t>(Index)]);
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleWriteRecord(kOracleLayout, J.Finish());
     }
     // the list's nodes (the routine) and head freed -- ~list.
 }
@@ -2092,6 +2118,49 @@ static void RoomControlLoadFlashlights(FRoomRuntime* Runtime)
     }
 }
 
+// Oracle instrumentation (P0.5): a room runtime as CreateRoomRuntime left it -- its props
+// (the RtcSlider-enabled room props, with the flags RoomControlLoadProps set) and its buttons
+// (RoomControlBuildButtons' behaviour and location per hotspot that makes one).
+static void OracleOnRoomRuntime(FRoomRuntime const* Runtime)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomruntime");
+    J.Uint("room", Runtime->RoomId);
+    J.Uint("base", Runtime->BaseId);
+    J.BeginArray("props");
+    for (int Index = 0; Index < Runtime->PropCount; ++Index)
+    {
+        FObjectProp const* const Prop = Runtime->Props[Index];
+        J.BeginObject(nullptr);
+        J.Str("name", Prop->GetName());
+        J.Int("type", Prop->Type);
+        J.Bool("main", Prop->bRoomMain != 0);
+        J.Bool("visible", Prop->bVisible != 0);
+        J.Bool("lit", Prop->bLit != 0);
+        J.Bool("fog", Prop->bFog != 0);
+        J.Bool("running_lights", Prop->Flag14 != 0);
+        J.Uint("light_group", Prop->LightGroup);
+        J.Uint("layer", Prop->Layer);
+        J.Int("render", Prop->RenderMode);
+        J.EndObject();
+    }
+    J.EndArray();
+    J.BeginArray("buttons");
+    for (int Index = 0; Index < Runtime->ControllerCount; ++Index)
+    {
+        RoomButton const* const Button = Runtime->Controllers[Index];
+        J.BeginObject(nullptr);
+        J.Int("behavior", Button->Behavior);
+        J.Uint("location", Button->Location);
+        J.EndObject();
+    }
+    J.EndArray();
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 FRoomRuntime* CreateRoomRuntime(RoomData* Room)
 {
     // operator new(0x13ac) then the routine. baseline leaves the bytes the routine does not
@@ -2167,6 +2236,7 @@ FRoomRuntime* CreateRoomRuntime(RoomData* Room)
     HoldGameflowTime();
     ClearHoveredHotspot();
     UnlockHotspotInput();
+    OracleOnRoomRuntime(Runtime); // Oracle instrumentation (P0.5)
     return Runtime;
 }
 

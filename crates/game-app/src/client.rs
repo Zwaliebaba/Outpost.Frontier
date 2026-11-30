@@ -937,7 +937,14 @@ impl Gameflow {
     ) -> Option<R> {
         let (interface, core) = (&mut cx.interface, &mut cx.core);
         let source = core.session.as_mut()?.world().data_host()?;
+        let game = core.session.as_mut()?.world().data_arc();
         let single_player = !core.multiplayer;
+        let frame = core.frame;
+        let player_ship_archetype = core
+            .link
+            .as_ref()
+            .and_then(|l| l.receiver.login.selected.as_ref())
+            .map_or(0, |r| r.ship_archetype);
         let mut f = Some(f);
         let mut out = None;
         let mut change = None;
@@ -951,11 +958,17 @@ impl Gameflow {
                 session: core.session.as_deref_mut(),
                 now: &mut *core.now,
             };
-            let oracle = core.oracle.as_mut().map(|r| &mut r.script);
+            let (oracle, layout) = match core.oracle.as_mut() {
+                Some(r) => (Some(&mut r.script), Some((&mut r.layout, frame))),
+                None => (None, None),
+            };
             let mut host = core
                 .location_parts
                 .host(&source, sound, ui, oracle, single_player);
             host.arrival_text = Some(&mut core.nn_arrival_text);
+            host.game = Some(&game);
+            host.player_ship_archetype = player_ship_archetype;
+            host.layout = layout;
             out = Some(f(
                 &mut self.state,
                 &mut core.location,
