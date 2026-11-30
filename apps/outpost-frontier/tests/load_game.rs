@@ -301,7 +301,8 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     ];
     let wanted = |l: &str| recs.iter().any(|r| l.contains(r));
     let text = std::fs::read_to_string(root.join("l1").join("layout.jsonl")).expect("layout.jsonl");
-    // The runtime's props are the loads just before its roompads record;
+    // The runtime's props are the loads just before its roomanims and
+    // roompads records;
     // the props a scene script spawns later load too, but the room's scenes
     // are not the port's yet.
     let mut lines: Vec<&str> = Vec::new();
@@ -310,7 +311,7 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
         if l.contains(recs[0]) {
             pending.push(l);
         } else {
-            if l.contains(recs[1]) {
+            if l.contains(recs[1]) || l.contains("\"rec\":\"roomanims\"") {
                 lines.append(&mut pending);
             }
             pending.clear();
