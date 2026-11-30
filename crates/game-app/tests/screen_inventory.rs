@@ -20,7 +20,8 @@
 //! - compared, naming the test that judges its tree;
 //! - planned, naming the work package that brings its comparison;
 //! - part of another screen;
-//! - multiplayer only, which Phase 6 covers.
+//! - multiplayer only, which Phase 6 covers;
+//! - a page file the client never loads.
 //!
 //! - `every_screen_is_classified` fails when a source has a screen the
 //!   inventory does not list, or the inventory lists one no source has.
@@ -49,6 +50,9 @@ enum Status {
     PartOf(&'static str),
     /// Created only in multiplayer (Phase 6).
     Multiplayer,
+    /// A page file the client never loads: `menu_enter_state.cpp` opens
+    /// only the five `kPage*` pages.
+    NotLoaded,
 }
 
 /// Where a screen comes from.
@@ -59,7 +63,7 @@ enum Source {
 }
 
 use Source::{Factory, Page};
-use Status::{Compared, Multiplayer, PartOf, Planned};
+use Status::{Compared, Multiplayer, NotLoaded, PartOf, Planned};
 
 /// Every screen of the three sources, with its status.
 const INVENTORY: &[(Source, &str, Status)] = &[
@@ -145,15 +149,11 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_LoadSave",
         Compared("nn_panels_data.rs", "NN_LoadSave"),
     ),
-    (
-        Factory,
-        "NN_Exit",
-        Planned("P5.2: TypeSelect's cancel (D1102)"),
-    ),
+    (Factory, "NN_Exit", Compared("nn_panels_data.rs", "NN_Exit")),
     (
         Factory,
         "NN_Confirm",
-        Planned("P5.10: the pause menu's quit"),
+        Compared("nn_panels_data.rs", "NN_Confirm"),
     ),
     (
         Factory,
@@ -205,17 +205,13 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "page_charselectsingle.page",
         Compared("page_data.rs", "PAGE_FILE"),
     ),
-    (Page, "page_credits.page", Planned("P5.2: the credits")),
-    (
-        Page,
-        "page_tutorial.page",
-        Planned("P5.2: the tutorial page"),
-    ),
+    (Page, "page_credits.page", NotLoaded),
+    (Page, "page_tutorial.page", NotLoaded),
     (Page, "page_accountselect.page", Multiplayer),
     (Page, "page_characterselect.page", Multiplayer),
     (Page, "page_charactercreate.page", Multiplayer),
     (Page, "page_serverselect.page", Multiplayer),
-    (Page, "page_shipcreate.page", Multiplayer),
+    (Page, "page_shipcreate.page", NotLoaded),
 ];
 
 /// The HUD's elements: `hud_data.rs` compares all of them with the C++
@@ -302,16 +298,18 @@ fn screens_without_a_comparison() {
                 planned += 1;
             }
             PartOf(screens) => println!("part of {screens}: {name}"),
+            NotLoaded => println!("never loaded by the client: {name} ({source:?})"),
             Compared(..) | Multiplayer => {}
         }
     }
     let count = |f: fn(&Status) -> bool| INVENTORY.iter().filter(|(_, _, s)| f(s)).count();
     println!(
         "screens: {} compared (+{} HUD elements), {planned} without a comparison, {} parts, \
-         {} multiplayer",
+         {} multiplayer, {} never loaded",
         count(|s| matches!(s, Compared(..))),
         game_app::hud::FACTORIES.len(),
         count(|s| matches!(s, PartOf(_))),
         count(|s| matches!(s, Multiplayer)),
+        count(|s| matches!(s, NotLoaded)),
     );
 }
