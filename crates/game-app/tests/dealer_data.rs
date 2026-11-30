@@ -1,0 +1,522 @@
+//! The base's commodity trader and equipment dealer
+//! (`game_app::neuronet::inventory`, P5.10) on the original data in
+//! `outdir/`, and, with `OUTPOST_CLIENT_ORACLE_BASE_DIR` set to a C++
+//! client-oracle run of `base_screens.txt` (run r1), against the two
+//! windows each opens (`NN_Inventory` and `NN_Dealer`) in the run's tree
+//! dumps labelled `commodity-trader` and `equipment-dealer`.
+//!
+//! The dealer character opens the windows under the NeuroNet bar's
+//! inventory button (`open_dealer`, trade mode 1 or 3); the bar's open
+//! animation then places the button at the panel's origin and shows the
+//! inventory (`panel_opened`; the bar's update is D1135's). The input comes
+//! from the game data and the run's own records: the base is the one the
+//! run's `SendServerSetStartRoom` names (iclient.jsonl; the dealer rooms'
+//! `room` records in layout.jsonl name the same base), its market filled as
+//! the base loads (`base::market::fill`; the rand state is not the C++'s,
+//! which no shipped base's variance reads) and viewed through
+//! `MarketView::build`, its name from the universe, the money and rank from
+//! `outdir/newplayer.fl`, the ammo cap from the game's constants. The player
+//! has no ship archetype (the run makes no `SendServerSetShipArch` before
+//! the dumps, which the test checks; the character record's is not recorded,
+//! D1144), so the inventory lists nothing. The base's feeling is left at 1:
+//! it only gates the equipment dealer's "can buy" order, which the missing
+//! hardpoint already decides without a ship. The windows are built on the
+//! engine's UI manager (the recording backend, the fake font backend). Each
+//! window's subtree is compared with the dump's, the nodes' indices counted
+//! from the window, leaving out `rtti` (decision O53 (4)) and the text
+//! windows' heights, which only the Windows font backend gives.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use game_app::base::market::ClientMarket;
+use game_app::neuronet::inventory::{self, InventoryInput};
+use game_app::neuronet::market::{self, MarketView};
+use game_app::neuronet::{self, main_button};
+use game_app::oracle::tree::dump_nodes;
+use game_sim::data::config::{DataConfig, GameData};
+use neuron_client::engine::{Engine, EngineConfig};
+use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::text::font::fake::FakeBackend;
+use neuron_client::ui::montage;
+use neuron_client::ui::services::UiServices;
+use neuron_client::ui::shape::FixedTextures;
+use neuron_client::ui::tree::{NodeId, QuadHost};
+use neuron_client::window::DisplayMode;
+use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
+use neuron_core::ini::IniReader;
+use neuron_core::rng::CrtRand;
+use neuron_core::vfs::Host;
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("OUTPOST_DATA_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data"),
+        PathBuf::from,
+    )
+}
+
+/// The master copy's top (`newplayer.fl`), the data root's parent.
+fn exe_dir() -> PathBuf {
+    data_dir().join("..")
+}
+
+struct DataFiles(PathBuf);
+
+impl UiServices for DataFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        let rel: Vec<u8> = path
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        let found = Host::new(self.0.clone()).locate(&rel).ok().flatten()?;
+        fs::read(found.path).ok()
+    }
+}
+
+/// The byte-order mark the catalog build puts before a card.
+const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
+
+/// A module's catalog built from its TOML source as `cargo xtask catalog`
+/// builds it.
+fn catalog(text: &str) -> TextCatalog {
+    let module: toml::Table = text.parse().expect("the module's TOML");
+    let mut catalog = TextCatalog::new();
+    let table = |name: &str| {
+        module
+            .get(name)
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (id, value) in table("strings") {
+        let units = value.as_str().unwrap_or_default().encode_utf16().collect();
+        catalog.add_string(id.parse().unwrap(), units).unwrap();
+    }
+    for (id, value) in table("cards") {
+        let mut bytes = CARD_BOM.to_vec();
+        bytes.extend(
+            value
+                .as_str()
+                .unwrap_or_default()
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        catalog.add_card(id.parse().unwrap(), bytes).unwrap();
+    }
+    catalog
+}
+
+/// The client's modules from `outdir/data/text`, in the client's order.
+fn catalogs() -> TextCatalogs {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data/text");
+    let mut catalogs = TextCatalogs::new();
+    for module in CLIENT_MODULES {
+        let text = fs::read_to_string(dir.join(format!("{module}.toml"))).ok();
+        catalogs.register(text.as_deref().map(catalog));
+    }
+    catalogs
+}
+
+/// The line with the value of the first `"key":` at or after `from`
+/// replaced by `"*"`.
+fn mask_from(line: &str, from: usize, key: &str) -> String {
+    let pattern = format!("\"{key}\":");
+    let Some(i) = line[from..].find(&pattern) else {
+        return line.to_owned();
+    };
+    let start = from + i + pattern.len();
+    let bytes = line.as_bytes();
+    let mut end = start;
+    if bytes[start] == b'"' {
+        end += 1;
+        while bytes[end] != b'"' {
+            end += if bytes[end] == b'\\' { 2 } else { 1 };
+        }
+        end += 1;
+    } else {
+        while !matches!(bytes[end], b',' | b'}' | b']') {
+            end += 1;
+        }
+    }
+    format!("{}\"*\"{}", &line[..start], &line[end..])
+}
+
+/// The line without `rtti` and the text windows' heights.
+fn comparable(line: &str) -> String {
+    let mut line = mask_from(line, 0, "rtti");
+    for object in ["\"tw\":{", "\"tc\":{"] {
+        if let Some(at) = line.find(object) {
+            line = mask_from(&line, at, "h");
+        }
+    }
+    line
+}
+
+/// A field's value as text (a number or a quoted string).
+fn field<'a>(line: &'a str, key: &str) -> &'a str {
+    let at = line.find(&format!("\"{key}\":")).expect(key) + key.len() + 3;
+    let end = line[at..].find([',', '}']).map_or(line.len(), |i| at + i);
+    &line[at..end]
+}
+
+/// The engine the client runs on, over the recording backend (no device)
+/// and the fake font backend: its UI manager's control meshes come from the
+/// engine's loader, so `Create` reads the background mesh's box. `None`
+/// without the data.
+fn engine() -> Option<Engine<RecordingBackend>> {
+    let top = exe_dir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(top.join("NeuronComponents.ini")),
+        fs::read(top.join("OutpostFrontier.ini")),
+    ) else {
+        println!("notice: outdir/ has no data; nothing was built");
+        return None;
+    };
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return None;
+    }
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(data_dir(), mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    Some(Engine::new(config, RecordingBackend::default()).expect("the engine"))
+}
+
+/// The game data the client loads (`DataConfig::startup` over the master
+/// copy's INI).
+fn game_data() -> GameData {
+    let config = DataConfig::read(&Host::new(exe_dir()), b"OutpostFrontier.ini").expect("the ini");
+    let mut data = GameData::new();
+    data.load(&Host::new(data_dir()), &config, None);
+    data
+}
+
+/// `newplayer.fl`'s `[Player] money` and `rank`.
+fn new_player() -> Option<(i32, i32)> {
+    let text = fs::read(exe_dir().join("newplayer.fl")).ok()?;
+    let mut reader = IniReader::new();
+    if !reader.open_memory(&text) {
+        return None;
+    }
+    let (mut money, mut rank) = (None, 0);
+    while reader.read_header() {
+        if !reader.is_header(b"Player") {
+            continue;
+        }
+        while reader.read_value() {
+            if reader.is_value(b"money") {
+                money = Some(reader.value_int(0));
+            } else if reader.is_value(b"rank") {
+                rank = reader.value_int(0);
+            }
+        }
+    }
+    money.map(|m| (m, rank))
+}
+
+/// The frame of the C++ run's tree dump `dump`.
+fn dump_frame(tree: &str, dump: u32) -> u32 {
+    let marker = format!("\"rec\":\"dump\",\"dump\":{dump},");
+    let line = tree
+        .lines()
+        .find(|l| l.contains(&marker))
+        .expect("the dump's head");
+    field(line, "frame").parse().unwrap()
+}
+
+/// The dump number of the C++ run's tree dump labelled `label`.
+fn dump_labelled(tree: &str, label: &str) -> Option<u32> {
+    let marker = format!("\"label\":\"{label}\"");
+    let line = tree
+        .lines()
+        .find(|l| l.contains("\"rec\":\"dump\"") && l.contains(&marker))?;
+    field(line, "dump").parse().ok()
+}
+
+/// The oracle mode's `srand` seed (`kOracleRandSeed`, the start record's
+/// `seed`).
+const ORACLE_SEED: u32 = 0x4f52_4143;
+
+/// The client's market of the base `base_id`, filled as the base loads
+/// (`base::market::fill` through `neuronet::market::client_market`), each
+/// good drawing a `rand` from a generator on the oracle's seed. The C++
+/// client's draws before the base loads are not reproduced, so its rand
+/// state there is not; no base of the shipped data sets `price_variance`
+/// (the test checks the base's), and at a variance of 0 the scale is
+/// exactly 1 whatever the draw.
+fn base_market(data: &GameData, base_id: u32) -> ClientMarket {
+    if let Some(base) = data.bases.base(base_id) {
+        assert_eq!(base.price_variance, 0.0, "base {base_id}'s price_variance");
+    }
+    let mut rng = CrtRand::with_seed(ORACLE_SEED);
+    market::client_market(data, base_id, &mut || rng.rand())
+}
+
+/// The input at the base `base_id`.
+fn input(data: &GameData, base_id: u32) -> InventoryInput {
+    let (credits, rank_level) = new_player().expect("newplayer.fl's money");
+    InventoryInput {
+        market: Some(Rc::new(MarketView::build(data, base_market(data, base_id)))),
+        credits,
+        ship_arch_id: 0,
+        last_mode: 0,
+        base_name_ids: data
+            .universe
+            .bases
+            .get(&base_id)
+            .map_or(0, |b| b.strid_name),
+        base_feeling: 1.0,
+        rank_level,
+        single_player: true,
+        max_player_ammo: data.constants.general.max_player_ammo,
+    }
+}
+
+/// The two windows a dealer character of trade mode `trade` opens on the
+/// engine's UI manager, after the bar's open and `frames` updates and
+/// draws: the engine, the inventory and the dealer. `None` without the
+/// data.
+fn dealer_windows(
+    input: &InventoryInput,
+    trade: i32,
+    frames: u32,
+) -> Option<(Engine<RecordingBackend>, NodeId, NodeId)> {
+    let mut engine = engine()?;
+    let ui = engine.ui_mut().expect("the UI manager");
+    let mut files = DataFiles(data_dir());
+    let textures = files.data_file(montage::BUTTON_TEXTURES_INI);
+    let tiles = files.data_file(montage::BUTTON_MONTAGE_INI);
+    ui.montage.load(
+        textures.as_deref(),
+        tiles.as_deref(),
+        &mut FixedTextures {
+            size: (256, 256),
+            ..FixedTextures::default()
+        },
+    );
+    ui.catalogs = Some(Rc::new(catalogs()));
+    neuronet::register(&mut ui.factory);
+    let mut bar = None;
+    main_button::system_init(ui, &mut bar, true, true);
+    let button = ui
+        .find_by_name(b"NNInventoryButton")
+        .expect("the bar's inventory button");
+    let inventory = inventory::open_dealer(ui, button, trade, input).expect("NN_Inventory");
+    let dealer = ui.find_by_name(inventory::DEALER).expect("NN_Dealer");
+    ui.update_all(1.0 / 30.0);
+    ui.draw_all(&mut QuadHost::default());
+    inventory::panel_opened(ui, button, inventory::DEALER_PANEL_ORIGIN, inventory);
+    for _ in 0..frames {
+        ui.update_all(1.0 / 30.0);
+        ui.draw_all(&mut QuadHost::default());
+    }
+    Some((engine, inventory, dealer))
+}
+
+/// The subtree of the node named `name` among `lines` (one dump's node
+/// lines in order), with `i` and `p` counted from that node and without
+/// `rtti` and the text heights.
+fn subtree(lines: &[String], name: &str) -> Vec<String> {
+    let Some(start) = lines
+        .iter()
+        .position(|l| field(l, "name") == format!("\"{name}\""))
+    else {
+        return Vec::new();
+    };
+    let root: i64 = field(&lines[start], "i").parse().unwrap();
+    let depth: i64 = field(&lines[start], "d").parse().unwrap();
+    let mut out = Vec::new();
+    for (n, line) in lines[start..].iter().enumerate() {
+        let d: i64 = field(line, "d").parse().unwrap();
+        if n > 0 && d <= depth {
+            break;
+        }
+        let i: i64 = field(line, "i").parse().unwrap();
+        let p: i64 = field(line, "p").parse().unwrap();
+        let rebased = line
+            .replacen(&format!("\"i\":{i},"), &format!("\"i\":{},", i - root), 1)
+            .replacen(&format!("\"p\":{p},"), &format!("\"p\":{},", p - root), 1)
+            .replacen(&format!("\"d\":{d},"), &format!("\"d\":{},", d - depth), 1);
+        out.push(comparable(&rebased));
+    }
+    out
+}
+
+#[test]
+fn the_base_markets_stock_their_dealers_goods() {
+    let data = game_data();
+    let mut commodities = 0;
+    let mut equipment = 0;
+    for &base in data.universe.bases.keys() {
+        let market = MarketView::build(&data, base_market(&data, base));
+        for good in market.collect_category(0) {
+            assert!(good.arch_good.is_some(), "{good:#?}");
+            commodities += 1;
+        }
+        for good in market.collect_category(1) {
+            assert!(good.equipment.is_some(), "{good:#?}");
+            equipment += 1;
+        }
+    }
+    assert!(
+        commodities > 0 && equipment > 0,
+        "the markets stock nothing"
+    );
+}
+
+#[test]
+fn a_commodity_trader_lists_the_bases_commodities() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        return;
+    }
+    let data = game_data();
+    let base = data
+        .universe
+        .bases
+        .keys()
+        .copied()
+        .find(|&b| {
+            MarketView::build(&data, base_market(&data, b))
+                .collect_category(0)
+                .count()
+                > 0
+        })
+        .expect("a base that sells commodities");
+    let input = input(&data, base);
+    let stocked = input.market.as_ref().unwrap().collect_category(0).count();
+    let Some((mut engine, inventory, dealer)) = dealer_windows(&input, 1, 1) else {
+        return;
+    };
+    let ui = engine.ui_mut().unwrap();
+    let window = ui.widget::<inventory::NnInventory>(dealer).unwrap();
+    assert_eq!(window.row_count, i32::try_from(stocked).unwrap());
+    assert_eq!(window.inventory, Some(inventory));
+    // The dealer: the title, seven controls a row, four info panes, the
+    // scroll bar, the close button and 26 others.
+    assert_eq!(ui.children(dealer).len(), 1 + 7 * 5 + 4 + 2 + 26);
+    // The inventory: the title, the credits, ten controls a row, the
+    // scroll bar and the ship view.
+    assert_eq!(ui.children(inventory).len(), 2 + 10 * 5 + 2);
+}
+
+/// The base of the run's start room, checked against the dealer rooms.
+fn run_base(dir: &Path) -> u32 {
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let layout = fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
+    let start = iclient
+        .lines()
+        .find(|l| l.contains("\"m\":\"SendServerSetStartRoom\""))
+        .expect("the run's SendServerSetStartRoom");
+    let base: u32 = field(start, "BaseId").parse().unwrap();
+    for room in ["Trader", "Equipment"] {
+        let record = layout
+            .lines()
+            .find(|l| {
+                l.contains("\"rec\":\"room\"") && l.contains(&format!("\"nickname\":\"{room}\""))
+            })
+            .expect("the dealer room's record");
+        assert_eq!(
+            field(record, "base"),
+            base.to_string(),
+            "the {room} room's base"
+        );
+    }
+    base
+}
+
+/// The masks of the open temporary row D1150 (decision O53 (4)): the C++
+/// client loads the game data after Direct3D's `CreateDevice` has set the
+/// x87 precision to 24 bits, so `BaseData`'s market price
+/// `ftol(price * multiplier)` of a product within 2^-24 of an integer
+/// rounds up before the truncation, where the port's 53-bit product
+/// truncates one credit lower. The one such row the runs show: the
+/// commodity trader's first row, Boron at 120 times 1.29999995
+/// (155.99999427: 156 at 24 bits, 155 at 53). Only that node's `text`, and
+/// counted. The work item that models the client's 24-bit precision for
+/// the data it loads after `CreateDevice` removes the row and the mask.
+const D1150_MASKS: &[(&str, &str, &str, &str)] =
+    &[("commodity-trader", "NN_Dealer", "ItemPrice01", "text")];
+
+/// Whether `port` equals `cpp` with D1150's mask over the node `name` of
+/// `window` in the dump labelled `label`; `None` when no mask names it.
+fn equal_under_d1150(label: &str, window: &str, name: &str, port: &str, cpp: &str) -> Option<bool> {
+    let &(_, _, _, key) = D1150_MASKS
+        .iter()
+        .find(|&&(l, w, n, _)| l == label && w == window && n == name)?;
+    Some(mask_from(port, 0, key) == mask_from(cpp, 0, key))
+}
+
+/// Compares the two windows of trade mode `trade` with the C++ run's dump
+/// labelled `label`, asserting each window's node count there.
+fn compare(dir: &Path, label: &str, trade: i32, counts: (usize, usize)) {
+    let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dump = dump_labelled(&text, label).unwrap_or_else(|| panic!("a dump labelled {label}"));
+    let frame = dump_frame(&text, dump);
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let ship_arch = iclient.lines().find(|l| {
+        l.contains("\"m\":\"SendServerSetShipArch\"")
+            && field(l, "frame").parse::<u32>().unwrap() <= frame
+    });
+    assert!(
+        ship_arch.is_none(),
+        "the run gives the player a ship: {ship_arch:?}"
+    );
+    let base = run_base(dir);
+    let data = game_data();
+    assert!(
+        data.universe.bases.contains_key(&base),
+        "base {base} in universe.ini"
+    );
+    let Some((mut engine, _, _)) = dealer_windows(&input(&data, base), trade, 2) else {
+        return;
+    };
+    let ui = engine.ui_mut().unwrap();
+    let prefix = format!("{{\"dump\":{dump},\"i\":");
+    let cpp: Vec<String> = text
+        .lines()
+        .filter(|l| l.starts_with(&prefix))
+        .map(String::from)
+        .collect();
+    let port = dump_nodes(ui, dump).nodes;
+    for (name, count) in [("NN_Inventory", counts.0), ("NN_Dealer", counts.1)] {
+        let ours = subtree(&port, name);
+        let theirs = subtree(&cpp, name);
+        // A comparison of nothing fails.
+        assert_eq!(theirs.len(), count, "{name} in the C++ dump {dump}");
+        let mut hidden = 0;
+        for (a, b) in ours.iter().zip(&theirs) {
+            let node = field(b, "name").trim_matches('"');
+            if let Some(equal) = equal_under_d1150(label, name, node, a, b) {
+                assert!(
+                    equal,
+                    "D1150 masks only the text:\n  port: {a}\n  C++:  {b}"
+                );
+                hidden += 1;
+                continue;
+            }
+            assert_eq!(a, b);
+        }
+        assert_eq!(ours.len(), theirs.len(), "{name}'s nodes");
+        println!(
+            "tree.jsonl dump {dump} ({label}): {} nodes of {name} are equal; masks: D1150 {hidden}",
+            ours.len()
+        );
+    }
+}
+
+#[test]
+fn the_windows_equal_the_cpp_clients_dealer_dumps() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_BASE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_BASE_DIR is not set; nothing was compared");
+        return;
+    };
+    compare(&dir, "commodity-trader", 1, (55, 69));
+    compare(&dir, "equipment-dealer", 3, (54, 64));
+}
