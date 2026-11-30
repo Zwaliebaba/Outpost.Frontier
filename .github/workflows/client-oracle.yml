@@ -481,6 +481,36 @@ jobs:
           Write-Host "The port's client: exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
           Get-Content "$env:RUNNER_TEMP\port-stdout.txt", "$env:RUNNER_TEMP\port-stderr.txt" -ErrorAction SilentlyContinue | Write-Host
 
+      - name: Run the port's client on load_game.txt
+        # Run port-l1 (P5.1, the port's +oracle beyond the menu): the port's executable that the
+        # step above built, on load_game.txt from the user folder run s2 left (its out\user,
+        # which a cache hit restores too), as run l1 starts; the registry key is left as the
+        # earlier runs left it. A missing executable or user folder is reported and skipped;
+        # the comparison below then fails for want of the port's files.
+        if: ${{ always() }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $run = "$env:RUNNER_TEMP\run"
+          $exe = "$run\OutpostFrontierPort.exe"
+          $from = "$env:RUNNER_TEMP\oracle-out\s2\user"
+          if (-not (Test-Path $exe)) { Write-Host "port-l1: no port executable"; exit 0 }
+          if (-not (Test-Path $from)) { Write-Host "port-l1: no user folder from run s2"; exit 0 }
+          $out = "$env:RUNNER_TEMP\oracle-out\port-l1"
+          $script = "$PWD\CppSource\OutpostFrontier\oracle\load_game.txt"
+          $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force (Split-Path $user) | Out-Null
+          Copy-Item $from $user -Recurse -Force
+          "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
+          Get-ChildItem $user -Recurse -Filter '*.fl' | ForEach-Object { Write-Host "port-l1 save: $($_.FullName) $($_.LastWriteTime)" }
+          $start = Get-Date
+          $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\port-l1-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\port-l1-stderr.txt"
+          if (-not $p.WaitForExit(600000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
+          Write-Host "The port's client, load_game.txt: exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
+          Get-Content "$env:RUNNER_TEMP\port-l1-stdout.txt", "$env:RUNNER_TEMP\port-l1-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
+          if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
+
       - name: Compare the port's client with the C++ client
         # Run port against run w (both on a fresh user folder): keymap.jsonl whole, the IClient
         # lines of frame 0 (the single-player login), and session.jsonl's display and seed records.
@@ -524,6 +554,19 @@ jobs:
           OUTPOST_CLIENT_ORACLE_PORT_DIR: ${{ runner.temp }}\oracle-out\port
         run: |
           cargo test --locked -p game-app --test client_run_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compare the port's load game with the C++ client
+        # Run port-l1 against run l1, in game-app's tests/port_load_game_data.rs: session.jsonl's
+        # screen, dump, waitscreen and script records up to the base's first dump (loaded), and
+        # that dump's window tree, with the menu run's masks and tolerances, each counted by its
+        # divergence row (decision O53 (4)).
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
+        run: |
+          cargo test --locked -p game-app --test port_load_game_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compare the runs

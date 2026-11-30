@@ -633,6 +633,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             keymap: &core.keymap,
             events: &core.events,
             fire: &mut core.oracle_fire,
+            nn_screen_up: core.nn_screen_up,
+            in_transition: core.location.in_transition,
+            gates: None,
         });
         // The HUD's commands that reach the player's ship, where the
         // reference's handlers act on them.

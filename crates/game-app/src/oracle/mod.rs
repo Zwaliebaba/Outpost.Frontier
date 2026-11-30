@@ -148,6 +148,12 @@ pub struct ClientHost<'a> {
     pub events: &'a RefCell<HudEvents>,
     /// The `fire` command's distance, for the space state's next update.
     pub fire: &'a mut Option<u32>,
+    /// `G_bNnScreenUp`, for the `cmdgates` record.
+    pub nn_screen_up: bool,
+    /// `IsClientLocationInTransition()`, for the `cmdgates` record.
+    pub in_transition: bool,
+    /// The gates the last `command` left.
+    pub gates: Option<script::CmdGates>,
 }
 
 impl ClientHost<'_> {
@@ -197,12 +203,41 @@ impl ClientHost<'_> {
         } else {
             -1
         };
+        self.gates = Some(self.cmd_gates(id));
         Ok(format!(
             "id={id} active={} vk={} mods={} down={down} up={up}",
             i32::from(active.is_some()),
             binding.virtual_key,
             binding.modifiers,
         ))
+    }
+}
+
+impl ClientHost<'_> {
+    /// `DoCommand`'s gates after its dispatches. The pause reads
+    /// `ShouldSkipLocalServerTick`, which is `IsClientServerTickPaused` in
+    /// single player, and the pick blocking is the port's
+    /// `HudIsMousePickBlocked` (D1230). Without an interface: no cursor,
+    /// no pause, blocked, no focus.
+    fn cmd_gates(&mut self, id: u32) -> script::CmdGates {
+        let focus = self.events.borrow().input_focus().is_some();
+        let (cursor, paused, pick_blocked) = match self.ui.as_deref_mut() {
+            Some(ui) => (
+                i32::from(ui.cursor_drawn),
+                ui.services.skip_local_server_tick(),
+                crate::hud::contact_list::mouse_pick_blocked(ui),
+            ),
+            None => (0, false, true),
+        };
+        script::CmdGates {
+            id,
+            nn_screen: self.nn_screen_up,
+            cursor,
+            paused,
+            transition: self.in_transition,
+            pick_blocked,
+            focus,
+        }
     }
 }
 
@@ -233,6 +268,9 @@ impl script::OracleHost for ClientHost<'_> {
     }
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
+    }
+    fn take_cmd_gates(&mut self) -> Option<script::CmdGates> {
+        self.gates.take()
     }
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
