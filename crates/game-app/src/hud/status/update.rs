@@ -291,8 +291,9 @@ impl Status {
                 self.hide_rows(ui, self.rows_on == 0);
             }
             if self.select_group && input.view_object {
-                // The weapon groups' first selection (D1121).
+                // The weapon groups' first selection (applied by the client).
                 self.select_group = false;
+                self.pending.push(super::ShipCommand::FirstGroup);
             }
             if input.target {
                 let sum = frame_time + f64::from(self.timer);
@@ -347,9 +348,27 @@ impl Status {
                     self.slot12(ui);
                     return 1;
                 }
-                // A weapon row's text toggles its launcher (D1121).
                 if Some(from) == self.toggle_button {
                     self.slot12(ui);
+                }
+                // A weapon row's text (name, number, ammo) inside the list
+                // toggles the launcher at the top row plus the row
+                // (applied by the client).
+                let row = (0..10).find(|&r| {
+                    [
+                        self.weapon_text[r],
+                        self.weapon_number_text[r],
+                        self.ammo_text[r],
+                    ]
+                    .contains(&Some(from))
+                });
+                if let Some(row) = row.filter(|&r| r < self.weapons.len()) {
+                    let at = usize::try_from(self.weapon_top_row).unwrap_or(0) + row;
+                    if let Some(w) = self.weapons.get(at) {
+                        self.pending
+                            .push(super::ShipCommand::ToggleLauncher(w.sub_id));
+                    }
+                    self.timer = 1.0;
                 }
                 0
             }

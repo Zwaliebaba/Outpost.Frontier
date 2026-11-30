@@ -983,6 +983,7 @@ fn the_contact_list_and_the_target_in_flight() {
     let mut host = QuadHost::default();
     let mut frame = hud_frame;
     let mut compared = 0;
+    let mut groups = hud::weapon_groups::WeaponGroups::default();
     let mut typewriters = 0;
     for (dump, dump_frame) in dumps {
         while frame < dump_frame {
@@ -1012,7 +1013,7 @@ fn the_contact_list_and_the_target_in_flight() {
             }
             // The HUD's commands to the player's ship (the packets go to
             // the server; the world is the shared one).
-            let _ = hud::apply_selection(&mut ui, &mut world, Some(ship));
+            let _ = hud::apply_commands(&mut ui, &mut world, Some(ship), &mut groups);
             // The client's order: the interface's update, then the space
             // state's update, which ends with the HUD's reads of the
             // player, then the HUD camera's draw and the interface's.
@@ -1048,5 +1049,75 @@ fn the_contact_list_and_the_target_in_flight() {
     println!(
         "t1: {compared} nodes compared, {typewriters} typewriter runs finished at once \
          (no font backend)"
+    );
+}
+
+/// The weapon groups over the new player's ship in he01: group 0 stored
+/// from its active launchers, a launcher toggled off, and group 0's
+/// activation toggling it back on, with the packets for the server.
+#[test]
+fn the_weapon_groups_store_and_activate_the_ships_launchers() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, _) = he01_world();
+    let launchers = |world: &World| -> Vec<(u16, Vec<u8>, bool)> {
+        let eq = world.get(ship).unwrap().as_equipped().unwrap();
+        eq.equipment
+            .traverse(game_sim::equip::types::LAUNCHER, false)
+            .into_iter()
+            .filter_map(|s| eq.equipment.get(s))
+            .map(|e| {
+                (
+                    e.id,
+                    e.mount.as_ref().unwrap().hardpoint.clone(),
+                    e.is_active(),
+                )
+            })
+            .collect()
+    };
+    let before = launchers(&world);
+    let active: Vec<_> = before.iter().filter(|l| l.2).cloned().collect();
+    assert!(
+        !active.is_empty() && active.len() < before.len(),
+        "the new player's ship has active and inactive launchers: {before:?}"
+    );
+    let mut groups = hud::weapon_groups::WeaponGroups::default();
+    let text = groups.store_active(&world, Some(ship), 0);
+    let expected: Vec<u8> = active
+        .iter()
+        .flat_map(|l| [b"wg = 0, ".as_slice(), &l.1, b"\n"].concat())
+        .chain(*b"\n")
+        .collect();
+    assert_eq!(text, expected);
+    // The first active launcher toggled off: its packet, and the world's
+    // state.
+    let first = active[0].0;
+    let packet = hud::weapon_groups::toggle_launcher(&mut world, ship, first).unwrap();
+    assert_eq!((packet.equip_id, packet.active), (first, 0));
+    let state = |world: &World| launchers(world).iter().map(|l| l.2).collect::<Vec<_>>();
+    assert_ne!(
+        state(&world),
+        before.iter().map(|l| l.2).collect::<Vec<_>>()
+    );
+    // Group 0 holds it: the activation toggles only it back on.
+    let out = groups.activate(&mut world, Some(ship), 0);
+    assert_eq!(out.activate.len(), 1);
+    assert_eq!(
+        (out.activate[0].equip_id, out.activate[0].active),
+        (first, 1)
+    );
+    assert_eq!(
+        state(&world),
+        before.iter().map(|l| l.2).collect::<Vec<_>>()
+    );
+    // A group that does not exist switches every active launcher off.
+    let out = groups.activate(&mut world, Some(ship), 4);
+    assert_eq!(out.activate.len(), active.len());
+    assert!(state(&world).iter().all(|&on| !on));
+    assert_eq!(
+        groups.group_equip_ids(&world, Some(ship), 0, 16),
+        active.iter().map(|l| l.0).collect::<Vec<_>>()
     );
 }

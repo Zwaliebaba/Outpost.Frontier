@@ -13,9 +13,9 @@
 //! ([`set_input`]; the running client each frame through
 //! [`update_input`], from the player ship in the world, [`live`]). Left for the HUD's input and draw: the sub-target
 //! tool tip, the launcher toggling (`ToggleLauncher`), the rest of the
-//! command switch (`OnEvent`: the loot, repair, battery and weapon group
-//! commands, D2002), the weapon groups' first selection and `Draw` with
-//! `RefreshWeaponRows`' colours (divergence D1121).
+//! command switch (`OnEvent`: the loot, repair, battery and fire commands,
+//! D2002), the rows' clicks and `Draw` with `RefreshWeaponRows`' colours
+//! (divergence D1121).
 //!
 //! The tenth row's number text reads ids `0x515 + 9` = 1310 before the
 //! update fills it: the ids `Create` gives the number column count up
@@ -187,6 +187,9 @@ pub struct Status {
     // HUD_Status.
     /// `+0x500`: the weapon groups' first selection is due.
     pub select_group: bool,
+    /// The ship commands the panel took, in order, for the client to
+    /// apply to the player's ship (`hud::apply_commands`).
+    pub pending: Vec<ShipCommand>,
     pub active_weapon_group: i32,
     pub weapon_text: [Option<NodeId>; 10],
     pub weapon_number_text: [Option<NodeId>; 10],
@@ -239,9 +242,6 @@ pub struct HudStatus {
     /// the toggles the panel's commands flip; kept by the panel (D2002).
     pub auto_level: bool,
     pub auto_avoidance: bool,
-    /// The ship commands the panel took, in order, for the client to
-    /// apply to the player's ship (`hud::apply_selection`).
-    pub pending: Vec<ShipCommand>,
 }
 
 /// A command of `HUD_Status::OnEvent` to the player's ship.
@@ -253,6 +253,14 @@ pub enum ShipCommand {
     AutoAvoidance(bool),
     /// `SetPlayerAutoLevel`.
     AutoLevel(bool),
+    /// The first update with a view object: weapon group 0 stored when it
+    /// is new, else activated (`G_WeaponGroups`).
+    FirstGroup,
+    /// A weapon group selected: the current one stored, the group made
+    /// current and activated.
+    SelectGroup(i32),
+    /// `ToggleLauncher(SubId)`.
+    ToggleLauncher(u16),
 }
 
 fn r(v: f64) -> f32 {
@@ -775,7 +783,7 @@ impl HudStatus {
         // is acted on.
         if gates.mouse_pick_blocked {
             if msg == 0x3a && !gates.key_down {
-                self.pending.push(ShipCommand::Afterburner(false));
+                self.state.pending.push(ShipCommand::Afterburner(false));
             }
             return false;
         }
@@ -792,19 +800,45 @@ impl HudStatus {
             }
             // The afterburner off and on.
             0x3b | 0x3c => {
-                self.pending.push(ShipCommand::Afterburner(msg == 0x3c));
+                self.state
+                    .pending
+                    .push(ShipCommand::Afterburner(msg == 0x3c));
                 true
             }
             // USER_AUTO_AVOIDANCE, USER_AUTO_LEVEL: the toggle flipped.
             0x3d => {
                 self.auto_avoidance = !self.auto_avoidance;
-                self.pending
+                self.state
+                    .pending
                     .push(ShipCommand::AutoAvoidance(self.auto_avoidance));
                 true
             }
             0x3e => {
                 self.auto_level = !self.auto_level;
-                self.pending.push(ShipCommand::AutoLevel(self.auto_level));
+                self.state
+                    .pending
+                    .push(ShipCommand::AutoLevel(self.auto_level));
+                true
+            }
+            // USER_WEAPON_GROUP1 to 6: the group selected (applied by the
+            // client), the rows refreshed.
+            0x91..=0x96 => {
+                let group = i32::try_from(msg - 0x91).unwrap_or(0);
+                self.state.pending.push(ShipCommand::SelectGroup(group));
+                self.state.active_weapon_group = group;
+                self.state.timer = 1.0;
+                true
+            }
+            // USER_TOGGLE_WEAPON1 to 10: that row's launcher toggled (no
+            // top-row offset), the rows refreshed.
+            0x97..=0xa0 => {
+                let row = (msg - 0x97) as usize;
+                if let Some(w) = self.state.weapons.get(row) {
+                    self.state
+                        .pending
+                        .push(ShipCommand::ToggleLauncher(w.sub_id));
+                    self.state.timer = 1.0;
+                }
                 true
             }
             // USER_SWITCH_TO_PLAYER_SHIP, USER_SWITCH_TO_WEAPON_LIST: the
@@ -901,8 +935,13 @@ impl Widget for HudStatus {
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         ui.draw_children(id, host);
     }
-    /// `HUD_Status::MouseEvent`: always consumed (D1121).
-    fn mouse_event(&mut self, _ui: &mut Ui, _id: NodeId, _event: MouseButton) -> bool {
+    /// `HUD_Status::MouseEvent`: always consumed; the first button's
+    /// events hide the global tool tip. (The right click on a picked
+    /// sub-target needs the sub-target tool tip's pick, D1121.)
+    fn mouse_event(&mut self, ui: &mut Ui, _id: NodeId, event: MouseButton) -> bool {
+        if event.index == 0 {
+            ui.hide_tooltip();
+        }
         true
     }
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {

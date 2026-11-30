@@ -195,7 +195,7 @@ pub struct HudTarget {
     pub sub_target_cursor: i32,
     /// The sub-target the panel's sub-target command picked (the view's
     /// id, the key), for the client to send as the ship's command 0x1c
-    /// (`SpaceSendCommand`, `hud::apply_selection`).
+    /// (`SpaceSendCommand`, `hud::apply_commands`).
     pub pending_sub_target: Option<(u32, u16)>,
     /// `bScannerOpen`.
     pub scanner_open: bool,
@@ -211,11 +211,11 @@ pub struct HudTarget {
     /// `bClearPlayerTarget`.
     pub clear_player_target: bool,
     /// `USER_CLEAR_TARGET` asked the player's target cleared, for the
-    /// client to apply (`hud::apply_selection`).
+    /// client to apply (`hud::apply_commands`).
     pub pending_clear: bool,
     /// The enemy command the panel took (`USER_NEXT_ENEMY`,
     /// `USER_PREV_ENEMY`, `USER_CLOSEST_ENEMY`), for the client to apply
-    /// to the player's ship (`hud::apply_selection`).
+    /// to the player's ship (`hud::apply_commands`).
     pub pending_enemy: Option<EnemyCommand>,
     /// `bFirstUpdate`.
     pub first_update: bool,

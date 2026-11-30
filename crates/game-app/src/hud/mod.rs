@@ -35,6 +35,7 @@ pub mod target_view;
 pub mod targetable_objects;
 pub mod visits;
 pub mod waypoint;
+pub mod weapon_groups;
 
 use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_core::ini::IniReader;
@@ -523,18 +524,27 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
 }
 
 /// The HUD's commands that reach the player's ship, applied right after
-/// the frame's command dispatch (where the reference's handlers act):
-/// the contact list's selected row (`SendSelectTarget`, the select-target
-/// command 0x1c that the ship's `Slot1cc` turns into `SetTargetWithGuns`).
-/// Answers the `FLPACKET_COMMON_SETTARGET` packets for the server. The
+/// the frame's command dispatch (where the reference's handlers act), in
+/// the order the panels took them: the target panel's clear, the status
+/// panel's ship commands (the afterburner, the flight toggles, the weapon
+/// groups and the launcher toggles), the target panel's sub-target and
+/// enemy commands, and the contact list's selected row (`SendSelectTarget`,
+/// the select-target command 0x1c that the ship's `Slot1cc` turns into
+/// `SetTargetWithGuns`). Answers the packets for the server, in order. The
 /// camera's command slots (`HandleCommand70`, `HandleCommand74`), which
-/// take none of the select command, are not asked (D2003).
-pub fn apply_selection(
+/// take none of these commands, are not asked (D2003).
+pub fn apply_commands(
     ui: &mut Ui,
     world: &mut game_sim::object::World,
     ship: Option<game_sim::object::ObjHandle>,
-) -> Vec<game_sim::protocol::common::SetTarget> {
-    let mut packets = Vec::new();
+    groups: &mut weapon_groups::WeaponGroups,
+) -> Vec<game_sim::protocol::CommonMessage> {
+    use game_sim::protocol::CommonMessage;
+    use game_sim::protocol::common::SetWeaponGroup;
+    let mut out = Vec::new();
+    let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
+        packets.into_iter().map(CommonMessage::SetTarget)
+    };
     // The target panel's `USER_CLEAR_TARGET` (`ClearTargetOf`: the ship's
     // own target only).
     let clear = ui
@@ -550,23 +560,83 @@ pub fn apply_selection(
             crate::player_target::SUBOBJ_ID_NONE,
         )
     {
-        packets.push(p);
+        out.push(CommonMessage::SetTarget(p));
     }
-    // The status panel's ship commands, in order (`SetPlayerAfterburner`,
-    // `SetPlayerAutoAvoidance`, `SetPlayerAutoLevel`).
+    // The status panel's ship commands, in order.
     let commands = ui
         .find_by_name(status::NAME)
         .and_then(|n| ui.widget_mut::<status::HudStatus>(n))
-        .map(|s| std::mem::take(&mut s.pending))
+        .map(|s| std::mem::take(&mut s.state.pending))
         .unwrap_or_default();
-    if !commands.is_empty() {
-        let mut player = crate::player_behavior::PlayerShip { world, ship };
-        for command in commands {
-            match command {
-                status::ShipCommand::Afterburner(on) => player.afterburner(on),
-                status::ShipCommand::AutoAvoidance(on) => player.auto_avoidance(on),
-                status::ShipCommand::AutoLevel(on) => player.auto_level(on),
+    // `ShouldSkipLocalServerTick`: the ship ignores the space commands
+    // (the launcher toggles, `CliShipHandleEquipUpdate`).
+    let paused = ui.services.skip_local_server_tick();
+    for command in commands {
+        let mut toggles = weapon_groups::WeaponGroupPackets::default();
+        match command {
+            status::ShipCommand::Afterburner(on) => {
+                crate::player_behavior::PlayerShip { world, ship }.afterburner(on);
             }
+            status::ShipCommand::AutoAvoidance(on) => {
+                crate::player_behavior::PlayerShip { world, ship }.auto_avoidance(on);
+            }
+            status::ShipCommand::AutoLevel(on) => {
+                crate::player_behavior::PlayerShip { world, ship }.auto_level(on);
+            }
+            // The first update with a view: group 0 stored from the active
+            // launchers when it is new, else activated.
+            status::ShipCommand::FirstGroup => {
+                if groups.groups.iter().any(|g| g.id == 0) {
+                    if !paused {
+                        toggles = groups.activate(world, ship, 0);
+                    }
+                } else {
+                    toggles.text = Some(groups.store_active(world, ship, 0));
+                    groups.current = 0;
+                }
+            }
+            // A group selected: the current one stored first.
+            status::ShipCommand::SelectGroup(group) => {
+                let text = groups.store_active(world, ship, groups.current);
+                out.push(CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }));
+                groups.current = group;
+                if !paused {
+                    toggles = groups.activate(world, ship, group);
+                }
+            }
+            // `ToggleLauncher`: only a launcher of the ship (`FindTargetEquip`,
+            // `CELauncher::cast`): UI sound 0x17, the launcher toggled, an
+            // active gun aimed at the ship's target (locally), and the
+            // groups' current one stored again.
+            status::ShipCommand::ToggleLauncher(equip) => {
+                let launcher = ship.filter(|&h| {
+                    world
+                        .get(h)
+                        .and_then(|o| o.as_equipped())
+                        .and_then(|eq| eq.equipment.by_id(equip))
+                        .is_some_and(|e| e.type_bits & game_sim::equip::types::LAUNCHER != 0)
+                });
+                if let Some(ship) = launcher {
+                    ui.services.play_or_rewind_ui_sound_slot(0x17);
+                    if !paused {
+                        toggles
+                            .activate
+                            .extend(weapon_groups::toggle_launcher(world, ship, equip));
+                    }
+                    weapon_groups::aim_toggled_gun(world, ship, equip);
+                    toggles.text = Some(groups.store_active(world, Some(ship), groups.current));
+                }
+            }
+        }
+        out.extend(
+            toggles
+                .activate
+                .into_iter()
+                .map(CommonMessage::ActivateEquip),
+        );
+        out.extend(targets(toggles.targets));
+        if let Some(text) = toggles.text {
+            out.push(CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }));
         }
     }
     // The target panel's sub-target commands: the ship's command 0x1c
@@ -578,12 +648,12 @@ pub fn apply_selection(
         .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
         .and_then(|t| t.pending_sub_target.take());
     if let (Some((id, key)), Some(ship)) = (sub, ship)
-        && !ui.services.skip_local_server_tick()
+        && !paused
         && let Some(object) = world.find(id)
     {
-        packets.extend(
+        out.extend(targets(
             crate::player_target::set_target_with_guns(world, ship, Some(object), key).packets,
-        );
+        ));
     }
     // The target panel's enemy commands (`HudTarget::OnEvent` 0x24 to
     // 0x26): the picked enemy, when there is one, with the guns.
@@ -598,7 +668,7 @@ pub fn apply_selection(
             target::EnemyCommand::Closest => crate::player_target::pick_next_target(world, ship),
         };
         if let Some(enemy) = picked {
-            packets.extend(
+            out.extend(targets(
                 crate::player_target::set_target_with_guns(
                     world,
                     ship,
@@ -606,32 +676,27 @@ pub fn apply_selection(
                     crate::player_target::SUBOBJ_ID_NONE,
                 )
                 .packets,
-            );
+            ));
         }
     }
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));
-    let Some(id) = selection else {
-        return packets;
-    };
-    // `ShouldSkipLocalServerTick`: the ship ignores the command.
-    if ui.services.skip_local_server_tick() {
-        return packets;
+    if let (Some(id), Some(ship)) = (selection, ship)
+        && !paused
+        && let Some(target) = world.find(id)
+    {
+        out.extend(targets(
+            crate::player_target::set_target_with_guns(
+                world,
+                ship,
+                Some(target),
+                crate::player_target::SUBOBJ_ID_NONE,
+            )
+            .packets,
+        ));
     }
-    let (Some(ship), Some(target)) = (ship, world.find(id)) else {
-        return packets;
-    };
-    packets.extend(
-        crate::player_target::set_target_with_guns(
-            world,
-            ship,
-            Some(target),
-            crate::player_target::SUBOBJ_ID_NONE,
-        )
-        .packets,
-    );
-    packets
+    out
 }
 
 /// `OracleOnHudElementsLoaded`: `layout.jsonl`'s `hud` head and a
