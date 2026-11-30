@@ -686,17 +686,20 @@ fn the_panels_follow_their_commands_in_flight() {
     // The elements register their commands with the client's registry
     // (`EventServices`); the client's services answer the player ship.
     let events = Rc::new(RefCell::new(HudEvents::default()));
-    let state = Rc::new(RefCell::new(ClientServiceState { player_ship: true }));
+    // The space state sets the player ship after the HUD's load, at the
+    // end of its first update.
+    let state = Rc::new(RefCell::new(ClientServiceState::default()));
     let services = EventServices {
         inner: Box::new(ClientServices {
             inner: Box::new(DataFiles(data_dir())),
-            state,
+            state: Rc::clone(&state),
         }),
         events: Rc::clone(&events),
     };
     let Some((mut ui, mut elements, _)) = hud_with(Box::new(services)) else {
         return;
     };
+    state.borrow_mut().player_ship = true;
     ui.cursor_drawn = true;
     let (mut world, ship, equipment) = he01_world();
     let (step, hud_frame) = step_and_hud_frame(&dir);
@@ -714,10 +717,11 @@ fn the_panels_follow_their_commands_in_flight() {
     let mut compared = 0;
     for (dump, dump_frame) in dumps {
         while frame < dump_frame {
-            // A script line runs at the start of its frame, before the
-            // interface's update (`OracleFrameTick`): the key-down record
-            // to the registered handlers (`HudDispatchCommand`, mode 1).
-            for (_, nickname) in commands.iter().filter(|(f, _)| *f == frame + 1) {
+            // A script line runs in its frame's oracle tick, after that
+            // frame's dump and before the interface's next update: the
+            // key-down record to the registered handlers
+            // (`HudDispatchCommand`, mode 1).
+            for (_, nickname) in commands.iter().filter(|(f, _)| *f == frame) {
                 let id = game_app::keymap::nickname_id(nickname.as_bytes());
                 events.borrow_mut().record = HudRecord {
                     message: hud_events::WM_KEYDOWN,
