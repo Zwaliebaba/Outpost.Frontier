@@ -14,11 +14,18 @@
 //! mesh loader gives `Create` its background mesh's box. Left out: `rtti`
 //! (decision O53 (4)) and the text windows' heights, which only the Windows
 //! font backend gives.
+//!
+//! `a_cancel_closes_the_window_as_the_cpp_client_does`: with the client's
+//! HUD command registry installed, `Create` pushes the window on the cancel
+//! stack and a mode-1 `USER_CANCEL` deletes it, as the run's dump labelled
+//! `repair-closed` has no repair window.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use game_app::hud_events::{EVENT_CANCEL, EventServices, HudEvents, dispatch};
 use game_app::neuronet::{self, repair};
 use game_app::oracle::tree::dump_nodes;
 use neuron_client::engine::{Engine, EngineConfig};
@@ -227,8 +234,27 @@ fn engine() -> Option<Engine<RecordingBackend>> {
 /// The repair window as the repair tab opens it on the engine's UI manager,
 /// after `frames` updates and draws; `None` without the data.
 fn repair_window(frames: u32) -> Option<(Engine<RecordingBackend>, NodeId)> {
+    repair_window_with(frames, None)
+}
+
+/// [`repair_window`], with the client's HUD command registry installed
+/// over the engine's services first when `events` is given.
+fn repair_window_with(
+    frames: u32,
+    events: Option<&Rc<RefCell<HudEvents>>>,
+) -> Option<(Engine<RecordingBackend>, NodeId)> {
     let mut engine = engine()?;
     let ui = engine.ui_mut().expect("the UI manager");
+    if let Some(events) = events {
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(events),
+        });
+    }
     let mut files = DataFiles(data_dir());
     let textures = files.data_file(montage::BUTTON_TEXTURES_INI);
     let tiles = files.data_file(montage::BUTTON_MONTAGE_INI);
@@ -308,4 +334,39 @@ fn the_window_equals_the_cpp_clients_repair_dump() {
         "tree.jsonl dump {dump}: {} nodes of NN_Repair are equal",
         ours.len()
     );
+}
+
+#[test]
+fn a_cancel_closes_the_window_as_the_cpp_client_does() {
+    let events = Rc::new(RefCell::new(HudEvents::default()));
+    let Some((mut engine, id)) = repair_window_with(2, Some(&events)) else {
+        return;
+    };
+    let ui = engine.ui_mut().unwrap();
+    // `NN_Repair::Create` pushed the window; a mode-1 USER_CANCEL key down
+    // that no handler takes pops it and sends it 0x10. A handler of the
+    // event keeps the registry from being empty, as the base's screens do.
+    assert_eq!(events.borrow().cancel_stack(), [id]);
+    let other = ui.alloc(None);
+    events.borrow_mut().register(other, EVENT_CANCEL);
+    events.borrow_mut().record.down = true;
+    assert!(dispatch(ui, &events, EVENT_CANCEL, 1));
+    assert!(!ui.contains(id), "the window is deleted");
+    assert!(ui.find_by_name(repair::CLASS).is_none());
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_BASE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_BASE_DIR is not set; nothing was compared");
+        return;
+    };
+    // The C++ client's dump after `command USER_CANCEL` has no repair
+    // window either, and is not empty.
+    let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dump = dump_labelled(&text, "repair-closed").expect("a dump labelled repair-closed");
+    let prefix = format!("{{\"dump\":{dump},\"i\":");
+    let cpp: Vec<&str> = text.lines().filter(|l| l.starts_with(&prefix)).collect();
+    assert!(!cpp.is_empty(), "the C++ dump {dump} has nodes");
+    assert!(
+        !cpp.iter().any(|l| l.contains("\"name\":\"NN_Repair\"")),
+        "the C++ dump {dump} has no repair window"
+    );
+    println!("tree.jsonl dump {dump}: the repair window is closed in both clients");
 }
