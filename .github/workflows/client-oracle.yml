@@ -145,6 +145,9 @@ jobs:
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
+        #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
+        #          the new player's ship and five units of commodity_water: the inventory's
+        #          commodities and a commodity's trade routes (P5.10)
         # Each run's user folder afterwards is copied to its out\user (the saves, for the port's
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
@@ -310,11 +313,44 @@ jobs:
             Get-Content $save.FullName | Where-Object { $_ -match '^\s*(system|base|last_base|location|pos|rotate|ship_archetype)\s*=' } | Write-Host
             Write-Host "SpaceSave: $($ship.Count) ship lines from newplayer.fl"
           }
+          # CargoSave (k1) starts from the base's save as v1 left it.
+          Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1 |
+            Copy-Item -Destination "$env:RUNNER_TEMP\base_autosave.fl"
           SpaceSave
           $result += RunOracle 'e1' 'environment_visit.txt' 'none'
           $result += RunOracle 'e2' 'environment_visit.txt' 'none'
           # The HUD's panels through their commands in flight (P5.7), from the same save.
           $result += RunOracle 'h1' 'hud_panels.txt' 'none'
+          # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
+          # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
+          # them, and five units of commodity_water (in he01_01_Base's market); the base stays.
+          # Run last, so the earlier runs' saves are unchanged. No save is committed (O15).
+          function CargoSave {
+            $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
+            if (-not $save -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host 'CargoSave: no AutoSave.fl'; return }
+            $ship = @()
+            $template = ''
+            foreach ($l in Get-Content "$run\newplayer.fl") {
+              if ($l -match '^\s*\[(.+)\]') { $template = $Matches[1] }
+              if ($template -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { $ship += $l.Trim() }
+            }
+            $ship += 'cargo = commodity_water, 5'
+            $section = ''
+            $lines = foreach ($l in Get-Content "$env:RUNNER_TEMP\base_autosave.fl") {
+              if ($l -match '^\s*\[(.+)\]') {
+                if ($section -eq 'Player') { $ship }
+                $section = $Matches[1]
+              }
+              if ($section -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { continue }
+              $l
+            }
+            $lines | Set-Content -Encoding ascii $save.FullName
+            $save.LastWriteTime = Get-Date
+            Write-Host "CargoSave: $($save.FullName)"
+            Get-Content $save.FullName | Where-Object { $_ -match '^\s*(system|base|ship_archetype|cargo)\s*=' } | Write-Host
+          }
+          CargoSave
+          $result += RunOracle 'k1' 'cargo_screens.txt' 'none'
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
