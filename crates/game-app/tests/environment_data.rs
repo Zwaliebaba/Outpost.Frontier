@@ -364,6 +364,7 @@ fn every_named_shape_is_in_its_panels() {
 #[test]
 fn every_system_nebula_finds_its_zone() {
     use game_app::environment::fields::{FieldOptions, find_nebula, system_nebulae};
+    use game_sim::data::Reports;
     use game_sim::data::config::{DataConfig, GameData};
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
     let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
@@ -385,7 +386,7 @@ fn every_system_nebula_finds_its_zone() {
         let Some(file) = StarSystemFile::load(&source, &path) else {
             continue;
         };
-        let made = system_nebulae(&data.universe, &file, &source);
+        let made = system_nebulae(&data.universe, &file, &source, &mut Reports::default());
         assert_eq!(
             made.len(),
             file.nebulae.len(),
