@@ -15,6 +15,7 @@ use game_sim::protocol::to_server::{RequestCreateShip, RequestLaunch};
 use game_sim::protocol::{ClientMessage, ToClient, ToServer};
 use neuron_core::net::transport::Transport;
 
+use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::login::wait_for_server_response;
 use crate::objects::{ClientObject, ClientObjectKind};
 use crate::receiver::ClientLink;
@@ -243,6 +244,49 @@ fn player_ship_spawn<T>(
     Some((player_system(link), spawn))
 }
 
+/// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
+/// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
+/// system's far clip), each nebula's fog updated around the active camera
+/// with both options on, then the frame's field controller
+/// (`SelectFieldControllers`, which the reference runs as the scene's draw
+/// begins, after the update).
+fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
+    let system = app.system;
+    if app.nebulae.is_none() {
+        let file = crate::star_system::system_file_path(world, system)
+            .and_then(|path| crate::star_system::StarSystemFile::load(world.data_source()?, &path));
+        let mut reports = game_sim::data::Reports::default();
+        app.draw_range = file
+            .as_ref()
+            .and_then(|f| f.far_clip)
+            .map_or(20_000.0, |far| far.max(1000.0) - 1000.0);
+        app.nebulae = Some(match (file, world.data_source()) {
+            (Some(file), Some(source)) => crate::environment::fields::system_nebulae(
+                &world.data().universe,
+                &file,
+                source,
+                &mut reports,
+            ),
+            _ => Vec::new(),
+        });
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let p = camera.camera.world_pos;
+    let (pos, cut) = ([p.x, p.y, p.z], camera.cut);
+    let options = app.field_options;
+    let nebulae = app.nebulae.get_or_insert_with(Vec::new);
+    if options.effects && options.nebula {
+        for n in nebulae.iter_mut() {
+            n.update_fog(pos, cut, dt);
+        }
+    }
+    app.fields =
+        crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range)
+            .0;
+}
+
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
 /// danger scan over the ship's scanner list, and the machine's change left
 /// in [`SpaceApp::music_change`].
@@ -384,6 +428,15 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
+    /// The system's nebulae (`G_Nebulae`), made at the first frame.
+    pub nebulae: Option<Vec<SpaceNebula>>,
+    /// The field controller of the frame (`SelectFieldControllers`).
+    pub fields: SpaceFields,
+    /// The `[EFFECTS]` and `NEBULA` options the caller sets.
+    pub field_options: FieldOptions,
+    /// The system's draw range (`G_SpaceDrawRange`: its `space_farclip`
+    /// less 1000, at least 0; 20000 without one).
+    pub draw_range: f32,
 }
 
 impl SpaceApp {
@@ -438,6 +491,13 @@ impl SpaceApp {
             effects: crate::space_effects::SpaceEffects::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
+            nebulae: None,
+            fields: SpaceFields::default(),
+            field_options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            draw_range: 20_000.0,
         }
     }
 
@@ -552,6 +612,7 @@ where
         // StarSysUpdate's music part (its dust, nebulae, panels and
         // asteroids are the environment's, P5.8).
         star_sys_music(app, world, ship, dt);
+        star_sys_nebulae(app, world, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
         world: &mut *world,
