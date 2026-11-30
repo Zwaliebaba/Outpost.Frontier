@@ -32,6 +32,7 @@ use neuron_core::net::transport::Transport;
 use super::location::apply_location_audio;
 use super::market::{self, ClientMarket, ListGood};
 use super::room_data::RoomData;
+use super::script_sequence::RoomSource;
 use neuron_core::diag::{self, DumpFlags};
 
 use crate::audio::SoundCalls;
@@ -111,8 +112,8 @@ pub trait LocationHost {
     /// `RoomControlSetLandingPending`.
     fn set_landing_pending(&mut self, _pending: bool) {}
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
-    /// advanced.
-    fn update_scripts(&mut self, _ms: i32) {}
+    /// advanced, over the rooms' data.
+    fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
 }
 
 /// The controller's server over the client's link: the messages through
@@ -192,6 +193,12 @@ pub struct LocationController {
     pub keep_audio: bool,
     /// `+0x5a`: no server calls and no waits (`SetClientLocationNoServerNotify`).
     pub no_server_notify: bool,
+}
+
+impl RoomSource for LocationController {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        self.room(room)
+    }
 }
 
 impl LocationController {

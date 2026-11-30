@@ -22,7 +22,7 @@
 use game_sim::data::Reports;
 use game_sim::data::config::GameData;
 
-use super::room_data::RoomData;
+use super::room_data::{Frame, RoomData};
 use super::room_runtime::RoomRuntime;
 use super::script_sequence::{ScriptCx, ScriptManager, SequenceId, kind};
 use crate::receiver::location::RoomMirror;
@@ -191,7 +191,7 @@ impl RoomRuntime {
             for (path, flag) in list {
                 let id = manager.create_sequence(Some(self.room), findable);
                 let s = manager.sequence_mut(id).expect("just made");
-                s.add_script(path, entry_kind, None, cx);
+                s.add_script(path, entry_kind, Frame::IDENTITY, None, cx);
                 s.bind_mode = 0;
                 s.looping = looping;
                 s.letterbox = false;
@@ -224,7 +224,7 @@ impl RoomRuntime {
             cx.host.set_fade_target(0.0, rate);
             let id = manager.create_sequence(Some(self.room), false);
             let s = manager.sequence_mut(id).expect("just made");
-            s.add_script(script, kind::PLAIN, None, cx);
+            s.add_script(script, kind::PLAIN, Frame::IDENTITY, None, cx);
             s.bind_mode = 0;
             s.letterbox = true;
             s.apply_spatial = true;
@@ -245,7 +245,7 @@ impl RoomRuntime {
         {
             let id = manager.create_sequence(Some(self.room), false);
             let s = manager.sequence_mut(id).expect("just made");
-            s.add_script(script, kind::PLAIN, None, cx);
+            s.add_script(script, kind::PLAIN, Frame::IDENTITY, None, cx);
             s.props_to_room = true;
             s.bind_mode = 0;
             s.letterbox = true;
@@ -269,7 +269,7 @@ impl RoomRuntime {
             };
             let id = manager.create_sequence(Some(self.room), false);
             let s = manager.sequence_mut(id).expect("just made");
-            s.add_script(script, kind::PLAIN, None, cx);
+            s.add_script(script, kind::PLAIN, Frame::IDENTITY, None, cx);
             s.bind_mode = 1;
             s.letterbox = true;
             s.apply_spatial = true;
@@ -316,7 +316,7 @@ mod tests {
     use super::*;
     use crate::base::room_data::RoomScene;
     use crate::base::room_runtime::{RuntimeInputs, create};
-    use crate::base::script_sequence::NoHost;
+    use crate::base::script_sequence::{NoHost, NoRooms};
     use game_sim::ai::script::ScriptBehavior;
     use game_sim::data::DataSource;
     use game_sim::protocol::base_props::{AmbientScriptProperties, CharacterProperties};
@@ -374,6 +374,8 @@ mod tests {
             module: &mut module,
             reports: &mut reports,
             host: &mut host,
+            game: None,
+            rooms: &NoRooms,
         };
         let mut manager = ScriptManager::default();
         let played = r.play_scenes(&room, &scene_inputs, &mut manager, &mut cx);

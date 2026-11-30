@@ -18,10 +18,20 @@
 //! D1705), so they play no sounds, no offer or info dialog opens, and
 //! no player pose is saved.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use game_sim::data::config::GameData;
 use game_sim::data::{DataSource, Reports};
-use neuron_client::scene_script::playback::Player;
+use neuron_client::scene_script::playback::{EntityControls, Player};
 use neuron_client::scene_script::{ScriptModule, build, load};
 use neuron_core::hash::eq_ignore_case;
+
+use super::room_data::RoomData;
+use super::scene_components::{
+    Component, ComponentKind, Controls, Frame, SharedComponent, SharedPool, entity,
+};
 
 const SCENE_PROGRAM: &str = "Common\\SceneProgram.cpp";
 
@@ -216,6 +226,45 @@ pub struct ScriptCx<'a> {
     pub module: &'a mut ScriptModule,
     pub reports: &'a mut Reports,
     pub host: &'a mut dyn SequenceHost,
+    /// The game data (the RtcSlider of the entities' priorities); without
+    /// it every entity is enabled.
+    pub game: Option<&'a GameData>,
+    /// The rooms' data, for the setpoints and cameras a script names.
+    pub rooms: &'a dyn RoomSource,
+}
+
+/// The rooms' data by id (`GetRoomRuntimeRoomData`).
+pub trait RoomSource {
+    fn room_data(&self, room: u32) -> Option<&RoomData>;
+}
+
+/// No rooms.
+pub struct NoRooms;
+
+impl RoomSource for NoRooms {
+    fn room_data(&self, _room: u32) -> Option<&RoomData> {
+        None
+    }
+}
+
+/// One room's data.
+impl RoomSource for (u32, &RoomData) {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        (room == self.0).then_some(self.1)
+    }
+}
+
+/// The created objects of the findable sequences' running scripts, by
+/// sequence (`FindCreatedEntity`'s walk).
+pub type SharedCreated = Rc<RefCell<BTreeMap<SequenceId, Vec<SharedComponent>>>>;
+
+/// What a script's spawn reads besides its engine.
+struct SpawnCx<'b, 'a> {
+    cx: &'b mut ScriptCx<'a>,
+    room: Option<u32>,
+    frame: Frame,
+    pool: &'b SharedPool,
+    created: &'b SharedCreated,
 }
 
 /// The script a slot runs (`FGfScript`); its engine is the slot's.
@@ -251,6 +300,8 @@ pub struct GfScript {
     pub name: Option<Vec<u8>>,
     /// `+0xa4`.
     pub script_file: Option<Vec<u8>>,
+    /// `+0x48`: one object per entity, or none.
+    pub spawned: Vec<Option<SharedComponent>>,
 }
 
 /// `FGfScript::Start`'s flags.
@@ -278,7 +329,13 @@ impl GfScript {
 
     /// `Start`: the flags kept; with an engine, the duration read, the
     /// loop set, the engine started and ticked by 0.
-    fn start(&mut self, engine: Option<&mut SceneProgram>, file: Option<&[u8]>, f: StartFlags) {
+    fn start(
+        &mut self,
+        engine: Option<&mut SceneProgram>,
+        file: Option<&[u8]>,
+        f: StartFlags,
+        spawn: SpawnCx<'_, '_>,
+    ) {
         self.bind_mode = f.bind_mode;
         self.field_55 = f.field_55;
         self.apply_spatial = f.apply_spatial;
@@ -294,8 +351,9 @@ impl GfScript {
             return;
         };
         self.duration = engine.duration();
-        // `Spawn`, `CollectSoundEvents` and `StartScriptSounds`: no
-        // objects are spawned yet (D1705).
+        self.spawn(engine, spawn);
+        // `CollectSoundEvents` and `StartScriptSounds`: no sound is
+        // spawned yet (D1705).
         engine.player.set_loop(self.looping);
         engine.player.start(0);
         engine.player.tick(0);
@@ -360,16 +418,224 @@ impl GfScript {
         self.finished
     }
 
-    /// `Teardown`, once: the names freed (no sounds or objects to stop
-    /// yet, D1705).
-    fn teardown(&mut self) {
+    /// `Teardown`, once: every spawned object stopped and detached from
+    /// the engine, both names freed.
+    fn teardown(&mut self, engine: Option<&mut SceneProgram>, pool: &SharedPool) {
         if self.torn_down {
             return;
         }
         self.torn_down = true;
+        let mut engine = engine;
+        for (index, object) in self.spawned.iter().enumerate() {
+            let Some(object) = object else {
+                continue;
+            };
+            object.borrow_mut().stop(&mut pool.borrow_mut());
+            if let Some(engine) = engine.as_deref_mut() {
+                engine.player.detach(index as i32);
+            }
+        }
         self.name = None;
         self.script_file = None;
     }
+
+    /// `Spawn`: one object per entity the script's kinds make, attached
+    /// to its entity, then the initial writes. The props, characters,
+    /// sounds, lights and particle effects, the scene's arrival text, and
+    /// the `special/` and `camera/` remaps of a generic script are not the
+    /// port's yet (D1705).
+    fn spawn(&mut self, engine: &mut SceneProgram, sc: SpawnCx<'_, '_>) {
+        let player = &engine.player;
+        let count = player.live_entity_count() as i32;
+        let handles: Vec<i32> = player.entity_handles().collect();
+        let mut spawned: Vec<Option<SharedComponent>> = vec![None; count.max(0) as usize];
+        let file = self.script_file.clone().unwrap_or_default();
+        for index in 0..count {
+            let Some(snap) = player.entity_snap(index) else {
+                continue;
+            };
+            let handle = handles.get(index as usize).copied().unwrap_or(-1);
+            let user = |key: &[u8]| player.user_prop(handle, key);
+            if let Some(name) = user(b"priority")
+                && let Some(game) = sc.cx.game
+                && !game.rtc_slider.is_enabled(name, sc.cx.reports)
+            {
+                continue;
+            }
+            let reference = snap.flags & 1 != 0;
+            let name = snap.name.map(<[u8]>::to_vec);
+            let make = |kind| {
+                Some(Rc::new(RefCell::new(Component {
+                    frame: sc.frame,
+                    name: name.clone(),
+                    entity_type: snap.kind,
+                    reference,
+                    kind,
+                })))
+            };
+            let room_data = sc.room.and_then(|r| sc.cx.rooms.room_data(r));
+            let object = match snap.kind {
+                entity::SCENE => {
+                    if let Some(p) = user(b"priority") {
+                        self.priority = msvcrt_atoi(p);
+                    }
+                    let a = &snap.scene;
+                    make(ComponentKind::Scene {
+                        ambient: [
+                            f32::from_bits(a[0]),
+                            f32::from_bits(a[1]),
+                            f32::from_bits(a[2]),
+                        ],
+                    })
+                }
+                entity::MARKER => {
+                    let found = reference
+                        .then(|| find_created(sc.created, entity::MARKER, name.as_deref()))
+                        .flatten();
+                    if let Some(target) = found {
+                        make(ComponentKind::Reference {
+                            target: Some(target),
+                        })
+                    } else {
+                        let pose = if reference {
+                            room_data
+                                .and_then(|r| {
+                                    r.find_setpoint(
+                                        name.as_deref().unwrap_or_default(),
+                                        &file,
+                                        sc.cx.reports,
+                                    )
+                                })
+                                .map(|s| sc.frame.to_frame(&s.frame))
+                        } else {
+                            None
+                        };
+                        let local = pose.unwrap_or(Frame {
+                            pos: snap.pos,
+                            orient: snap.orient,
+                        });
+                        make(ComponentKind::Marker {
+                            world: Frame {
+                                pos: sc.frame.pos_from_frame(local.pos),
+                                orient: sc.frame.orient_from_frame(&local.orient),
+                            },
+                        })
+                    }
+                }
+                entity::MONITOR if !reference => {
+                    let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, true);
+                    make(ComponentKind::Camera { slot })
+                }
+                entity::CAMERA if !reference => {
+                    let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, false);
+                    make(ComponentKind::Camera { slot })
+                }
+                entity::CAMERA => {
+                    if let Some(target) = find_created(sc.created, entity::CAMERA, name.as_deref())
+                    {
+                        make(ComponentKind::Reference {
+                            target: Some(target),
+                        })
+                    } else if let Some(info) = room_data.and_then(|r| {
+                        r.find_camera(name.as_deref().unwrap_or_default(), &file, sc.cx.reports)
+                    }) {
+                        let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, false);
+                        let object = make(ComponentKind::Camera { slot });
+                        if let Some(o) = &object {
+                            let mut c = Controls {
+                                component: o.clone(),
+                                pool: sc.pool.clone(),
+                            };
+                            c.set_position(info.frame.pos);
+                            c.set_orientation(info.frame.orient);
+                            c.set_fov(snap.camera[0]);
+                            c.set_near(snap.camera[1]);
+                            c.set_far(snap.camera[2]);
+                        }
+                        object
+                    } else {
+                        make(ComponentKind::Reference { target: None })
+                    }
+                }
+                _ => None,
+            };
+            spawned[index as usize] = object;
+        }
+        for (index, object) in spawned.iter().enumerate() {
+            if let Some(o) = object {
+                engine.player.attach(
+                    index as i32,
+                    Box::new(Controls {
+                        component: o.clone(),
+                        pool: sc.pool.clone(),
+                    }),
+                );
+            }
+        }
+        for (index, object) in spawned.iter().enumerate() {
+            let Some(o) = object else {
+                continue;
+            };
+            let Some(snap) = engine.player.entity_snap(index as i32) else {
+                continue;
+            };
+            if snap.flags & 1 != 0 || snap.kind != entity::CAMERA {
+                continue;
+            }
+            let mut c = Controls {
+                component: o.clone(),
+                pool: sc.pool.clone(),
+            };
+            c.set_fov(snap.camera[0]);
+            c.set_near(snap.camera[1]);
+            c.set_far(snap.camera[2]);
+            if self.apply_spatial {
+                c.set_position(snap.pos);
+                c.set_orientation(snap.orient);
+            }
+        }
+        self.spawned = spawned;
+    }
+}
+
+/// `MsvcrtAtoi`: the leading decimal number, 0 for none.
+fn msvcrt_atoi(text: &[u8]) -> i32 {
+    let text = neuron_core::hash::c_str(text);
+    let mut i = 0;
+    while i < text.len() && matches!(text[i], b' ' | b'\t'..=b'\r') {
+        i += 1;
+    }
+    let negative = text.get(i) == Some(&b'-');
+    if matches!(text.get(i), Some(b'-' | b'+')) {
+        i += 1;
+    }
+    let mut value: i32 = 0;
+    while let Some(d) = text.get(i).filter(|c| c.is_ascii_digit()) {
+        value = value.wrapping_mul(10).wrapping_add(i32::from(d - b'0'));
+        i += 1;
+    }
+    if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    }
+}
+
+/// `FGfScriptManager::FindCreatedEntity(type, name)`: the first created
+/// object of that type and name among the findable sequences' running
+/// scripts.
+fn find_created(
+    created: &SharedCreated,
+    entity_type: i32,
+    name: Option<&[u8]>,
+) -> Option<SharedComponent> {
+    let name = name?;
+    created
+        .borrow()
+        .values()
+        .flatten()
+        .find(|c| c.borrow().matches(entity_type, name))
+        .cloned()
 }
 
 /// One script slot (`FGfScriptEntry`).
@@ -381,6 +647,8 @@ pub struct ScriptEntry {
     pub engine: Option<SceneProgram>,
     /// `+0x08`.
     pub file: Option<Vec<u8>>,
+    /// `+0x0c`: the script's frame.
+    pub frame: Frame,
     /// `+0x3c`.
     pub kind: i32,
 }
@@ -479,12 +747,27 @@ pub struct ScriptSequence {
     pub info_closed: bool,
     /// `+0x120`.
     pub name: Option<Vec<u8>>,
+    /// Its handle in the manager.
+    pub id: SequenceId,
+    /// The manager's camera pool.
+    pool: SharedPool,
+    /// The manager's created objects of findable sequences.
+    created: SharedCreated,
 }
 
 impl ScriptSequence {
     /// The constructor's defaults.
-    fn new(room: Option<u32>, findable: bool) -> ScriptSequence {
+    fn new(
+        id: SequenceId,
+        room: Option<u32>,
+        findable: bool,
+        pool: SharedPool,
+        created: SharedCreated,
+    ) -> ScriptSequence {
         ScriptSequence {
+            id,
+            pool,
+            created,
             bind_mode: 0,
             looping: false,
             field_05: false,
@@ -545,7 +828,8 @@ impl ScriptSequence {
             .and_then(|i| self.entries.get(i))
     }
 
-    /// `AddScript(file, kind, frame, engine)`: an entry appended, its
+    /// `AddScript(file, kind, frame, engine)`: an entry appended (framed
+    /// by `frame`), its
     /// engine loaded from the file when none is given; the arrival caption
     /// waits for its duration. A file that does not load leaves an entry
     /// without an engine, whose script finishes at once (the reference
@@ -554,6 +838,7 @@ impl ScriptSequence {
         &mut self,
         file: &[u8],
         kind: i32,
+        frame: Frame,
         engine: Option<SceneProgram>,
         cx: &mut ScriptCx<'_>,
     ) {
@@ -565,6 +850,7 @@ impl ScriptSequence {
             script: None,
             engine,
             file: Some(file.to_vec()),
+            frame,
             kind,
         });
     }
@@ -637,7 +923,18 @@ impl ScriptSequence {
         };
         let entry = &mut self.entries[at];
         if let Some(script) = entry.script.as_mut() {
-            script.start(entry.engine.as_mut(), entry.file.as_deref(), flags);
+            let spawn = SpawnCx {
+                cx,
+                room: self.room,
+                frame: entry.frame,
+                pool: &self.pool,
+                created: &self.created,
+            };
+            script.start(entry.engine.as_mut(), entry.file.as_deref(), flags, spawn);
+            if self.findable {
+                let objects = script.spawned.iter().flatten().cloned().collect();
+                self.created.borrow_mut().insert(self.id, objects);
+            }
         }
         if self.field_16 && cx.host.skip_latch() && self.playing && self.field_15 {
             self.skip = true;
@@ -726,10 +1023,13 @@ impl ScriptSequence {
         }
         let mut done = false;
         while self.skip && !done {
+            let pool = self.pool.clone();
             let (script, engine) = self.current_parts();
             script.paused = true;
-            script.update(engine, 0, cx.host);
-            script.teardown();
+            let mut engine = engine;
+            script.update(engine.as_deref_mut(), 0, cx.host);
+            script.teardown(engine, &pool);
+            self.created.borrow_mut().remove(&self.id);
             self.current = self.next_entry_index();
             if self.current >= self.count() {
                 self.current = -1;
@@ -743,11 +1043,14 @@ impl ScriptSequence {
             }
         }
         if !done {
+            let pool = self.pool.clone();
             let (script, engine) = self.current_parts();
-            if !script.update(engine, ms, cx.host) {
+            let mut engine = engine;
+            if !script.update(engine.as_deref_mut(), ms, cx.host) {
                 return !self.active;
             }
-            script.teardown();
+            script.teardown(engine, &pool);
+            self.created.borrow_mut().remove(&self.id);
             let next = self.next_entry_index();
             self.current = next;
             if next < self.count() {
@@ -800,6 +1103,18 @@ impl ScriptSequence {
         }
     }
 
+    /// The entries' scripts torn down as the sequence is deleted
+    /// (`~FGfScriptEntry`), stopped first unless already.
+    fn release(&mut self, host: &mut dyn SequenceHost) {
+        self.stop_playback(host);
+        for entry in &mut self.entries {
+            if let Some(script) = entry.script.as_mut() {
+                script.teardown(entry.engine.as_mut(), &self.pool);
+            }
+        }
+        self.created.borrow_mut().remove(&self.id);
+    }
+
     /// `RestartCurrent`: the current script restarted (`Restart`),
     /// playing again.
     pub fn restart_current(&mut self) {
@@ -821,6 +1136,9 @@ pub struct SequenceId(u32);
 pub struct ScriptManager {
     sequences: Vec<(SequenceId, ScriptSequence)>,
     next_id: u32,
+    /// The Gf camera pool (`G_GfCameraPool`).
+    pub pool: SharedPool,
+    created: SharedCreated,
 }
 
 impl ScriptManager {
@@ -829,8 +1147,9 @@ impl ScriptManager {
     pub fn create_sequence(&mut self, room: Option<u32>, findable: bool) -> SequenceId {
         let id = SequenceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        self.sequences
-            .push((id, ScriptSequence::new(room, findable)));
+        let sequence =
+            ScriptSequence::new(id, room, findable, self.pool.clone(), self.created.clone());
+        self.sequences.push((id, sequence));
         id
     }
 
@@ -863,7 +1182,7 @@ impl ScriptManager {
         while at < self.sequences.len() {
             if self.sequences[at].1.update(ms, cx) {
                 let (_, mut sequence) = self.sequences.remove(at);
-                sequence.stop_playback(cx.host);
+                sequence.release(cx.host);
             } else {
                 at += 1;
             }
@@ -904,14 +1223,14 @@ impl ScriptManager {
     pub fn destroy_sequence(&mut self, id: SequenceId, host: &mut dyn SequenceHost) {
         if let Some(at) = self.sequences.iter().position(|(i, _)| *i == id) {
             let (_, mut sequence) = self.sequences.remove(at);
-            sequence.stop_playback(host);
+            sequence.release(host);
         }
     }
 
     /// `DestroyAll`: every sequence stopped and deleted.
     pub fn destroy_all(&mut self, host: &mut dyn SequenceHost) {
         for (_, mut sequence) in std::mem::take(&mut self.sequences) {
-            sequence.stop_playback(host);
+            sequence.release(host);
         }
     }
 }
@@ -944,7 +1263,13 @@ mod tests {
     }
 
     fn sequence(kinds: &[i32]) -> ScriptSequence {
-        let mut s = ScriptSequence::new(Some(1), false);
+        let mut s = ScriptSequence::new(
+            SequenceId(0),
+            Some(1),
+            false,
+            SharedPool::default(),
+            SharedCreated::default(),
+        );
         for &k in kinds {
             s.entries.push(ScriptEntry {
                 kind: k,
@@ -994,10 +1319,12 @@ mod tests {
                 module: &mut module,
                 reports: &mut reports,
                 host: &mut host,
+                game: None,
+                rooms: &NoRooms,
             };
             let s = manager.sequence_mut(id).expect("listed");
-            s.add_script(b"missing.thn", kind::PLAIN, None, &mut cx);
-            s.add_script(b"", kind::PLAIN, None, &mut cx);
+            s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
+            s.add_script(b"", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
             s.rtc_id = 9;
             s.play(&mut cx);
             assert_eq!(s.current, 0);

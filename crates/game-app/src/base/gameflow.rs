@@ -149,7 +149,7 @@ pub fn base_frame(
     };
     if !skip_local_server_tick {
         let ms = state.script_milliseconds(dt);
-        host.update_scripts(ms);
+        host.update_scripts(ms, &*controller);
         controller.tick(dt as f32, server, host);
     }
     state.frame_result()

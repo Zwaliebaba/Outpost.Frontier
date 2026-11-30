@@ -33,13 +33,14 @@ use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::script_sequence::{NoHost, ScriptCx, ScriptManager};
+use super::script_sequence::{NoHost, RoomSource, ScriptCx, ScriptManager};
 use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
     room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
     room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line,
+    script_spawn_lines,
 };
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
@@ -280,11 +281,14 @@ impl LocationHost for ClientLocationHost<'_> {
                 player_ship,
             };
             let mut host = NoHost;
+            let rooms = (room, data);
             let mut cx = ScriptCx {
                 source: self.source,
                 module: self.scripts,
                 reports: self.reports,
                 host: &mut host,
+                game: Some(game),
+                rooms: &rooms,
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             // `RoomControlStartScenes` ends, either way, with the landing
@@ -292,10 +296,14 @@ impl LocationHost for ClientLocationHost<'_> {
             *self.landing_pending = false;
             if let Some((lines, frame)) = self.layout.as_mut() {
                 lines.push(room_scenes_line(*frame, room, &played.lists));
+                let pool = self.sequences.pool.borrow();
                 for (source, id) in &played.sequences {
                     if let Some(s) = self.sequences.sequence(*id)
                         && *source != SceneSource::Landing
                     {
+                        if let Some(entry) = s.current_entry() {
+                            lines.extend(script_spawn_lines(*frame, entry, &pool));
+                        }
                         lines.push(room_sequence_line(*frame, room, source.name(), s));
                     }
                 }
@@ -340,13 +348,15 @@ impl LocationHost for ClientLocationHost<'_> {
     }
     /// The scene sequences advanced; what they do to the rest of the
     /// client is not the host's yet (divergence D1705).
-    fn update_scripts(&mut self, ms: i32) {
+    fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
         let mut host = NoHost;
         let mut cx = ScriptCx {
             source: self.source,
             module: self.scripts,
             reports: self.reports,
             host: &mut host,
+            game: self.game,
+            rooms,
         };
         self.sequences.update(ms, &mut cx);
     }

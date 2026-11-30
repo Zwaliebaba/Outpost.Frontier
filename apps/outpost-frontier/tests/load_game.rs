@@ -302,8 +302,25 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
         "\"rec\":\"roomscenes\"",
         "\"rec\":\"roomseq\"",
     ];
-    let wanted = |l: &str| recs.iter().any(|r| l.contains(r));
     let text = std::fs::read_to_string(root.join("l1").join("layout.jsonl")).expect("layout.jsonl");
+    // The spawns of the room's scene scripts: the `gfspawn` records of the
+    // files a `roomseq` record names (the characters' own scripts spawn
+    // too, but the port has no character objects yet, D1706).
+    let file_of = |l: &str| -> Option<String> {
+        let at = l.find("\"file\":\"")? + 8;
+        let end = l[at..].find('"')?;
+        Some(l[at..at + end].to_owned())
+    };
+    let scene_files: std::collections::BTreeSet<String> = text
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"roomseq\""))
+        .filter_map(file_of)
+        .collect();
+    let wanted = |l: &str| {
+        recs.iter().any(|r| l.contains(r))
+            || (l.contains("\"rec\":\"gfspawn\"")
+                && file_of(l).is_some_and(|f| scene_files.contains(&f)))
+    };
     // The runtime's props are the loads just before its roomanims and
     // roompads records;
     // the props a scene script spawns later load too, but the scripts spawn
