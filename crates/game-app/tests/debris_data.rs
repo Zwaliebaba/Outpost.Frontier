@@ -35,8 +35,8 @@ fn the_shipped_debris_reads() {
         .find(create_id(b"debris_small_ship"))
         .expect("debris_small_ship");
     assert_eq!(d.death_method, DeathMethod::Exploding);
-    assert_eq!((d.lifetime_min, d.lifetime_max), (0.100_000_001, 5.0));
-    assert_eq!(d.linear_drag, 0.009_999_999_78);
+    assert_eq!((d.lifetime_min, d.lifetime_max), (0.1, 5.0));
+    assert_eq!(d.linear_drag, 0.01);
     assert_eq!(d.trail, create_id(b"gf_explosion_debris_trail01"));
     assert_eq!(d.explosion, create_id(b"explosion_small_debris"));
     println!("{} debris records", db.records.len());
