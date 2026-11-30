@@ -32,7 +32,10 @@ use crate::intro::options::PageOptions;
 use crate::intro::type_select::TypeSelect;
 use crate::neuronet::confirm::NnConfirm;
 use crate::neuronet::exit::NnExit;
+use crate::neuronet::mission_vendor::NnMissionVendor;
+use crate::neuronet::news::NnNews;
 use crate::neuronet::pause::NnPause;
+use crate::neuronet::prompt::NnPrompt;
 use crate::neuronet::repair::NnRepair;
 
 /// `USER_CANCEL`'s event id.
@@ -180,6 +183,9 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         // A quit's `DestroyWindow` is the owner's (D1191).
         return crate::neuronet::exit::on_event(ui, node, msg).is_some();
     }
+    if ui.widget::<NnPrompt>(node).is_some() {
+        return crate::neuronet::prompt::on_event(ui, node, msg).is_some();
+    }
     if let Some(page) = ui.widget_mut::<PageCharacterSelectSingle>(node) {
         return page.on_event(msg);
     }
@@ -188,6 +194,12 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     }
     if ui.widget::<NnRepair>(node).is_some() {
         return crate::neuronet::repair::on_event(ui, node, msg);
+    }
+    if ui.widget::<NnNews>(node).is_some() {
+        return crate::neuronet::news::on_event(ui, node, msg);
+    }
+    if ui.widget::<NnMissionVendor>(node).is_some() {
+        return crate::neuronet::mission_vendor::on_event(ui, node, msg);
     }
     ui.with_widget(node, false, |w, ui| {
         w.as_any_mut()

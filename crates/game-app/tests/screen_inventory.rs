@@ -121,11 +121,15 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_Inventory",
         Compared("dealer_data.rs", "NN_Inventory"),
     ),
-    (Factory, "NN_News", Planned("P5.10: the bar's news vendor")),
+    (
+        Factory,
+        "NN_News",
+        Compared("bar_vendors_data.rs", "NN_News"),
+    ),
     (
         Factory,
         "NN_MissionVendor",
-        Planned("P5.10: the bar's mission vendor"),
+        Compared("bar_vendors_data.rs", "NN_MissionVendor"),
     ),
     (
         Factory,
@@ -160,7 +164,11 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_Error",
         Planned("P5.1: the connection and login errors (D1109)"),
     ),
-    (Factory, "NN_Prompt", Planned("P5.10: the NeuroNet prompts")),
+    (
+        Factory,
+        "NN_Prompt",
+        Compared("nn_panels_data.rs", "NN_Prompt"),
+    ),
     (
         Factory,
         "NN_GroupControl",
