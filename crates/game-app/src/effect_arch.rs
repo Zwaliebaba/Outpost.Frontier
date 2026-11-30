@@ -678,6 +678,62 @@ impl Default for EffectLodSizes {
     }
 }
 
+/// The camera's numbers the LOD blend reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodCamera {
+    /// `GetXScaleOverNear` (slot +0x2c), stored as a float by the caller.
+    pub x_scale_over_near: f32,
+    /// `GetZNear` (slot +0x20).
+    pub z_near: f32,
+}
+
+/// `EffectLodRowBlend`: the blend for an effect of `radius` at `distance`,
+/// or `None` (the reference's false, with a blend of 0) when it is at or
+/// below the row's smallest screen size.
+#[must_use]
+pub fn lod_row_blend(
+    row: &EffectLodSizes,
+    cam: LodCamera,
+    distance: f32,
+    radius: f32,
+) -> Option<f32> {
+    if f64::from(distance) < 1e-05 {
+        return Some(1.0);
+    }
+    let screen = (f64::from(radius) / f64::from(distance))
+        * (f64::from(cam.z_near) * f64::from(cam.x_scale_over_near));
+    // At or below the smallest size, or NaN (`TEST AH,0x41 / JNZ`).
+    if screen.partial_cmp(&f64::from(row.min_screen_size)) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let min = f64::from(row.min_lod_screen_size);
+    let blend = (screen - min) / (f64::from(row.max_lod_screen_size) - min);
+    if blend > 1.0 {
+        return Some(1.0);
+    }
+    let blend = if blend < 0.0 { 0.0 } else { blend };
+    #[allow(clippy::cast_possible_truncation)]
+    Some(blend as f32)
+}
+
+/// `EffectTypeLodBlend`: the type's `lod_type` row (1 to 6) blends; any
+/// other type, or a type past the table, is drawn whole.
+#[must_use]
+pub fn type_lod_blend(
+    types: &[EffectTypeInfo; EFFECT_TYPE_COUNT],
+    lods: &[EffectLodSizes; EFFECT_LOD_TABLE_ROWS],
+    type_index: usize,
+    cam: LodCamera,
+    distance: f32,
+) -> Option<f32> {
+    match types.get(type_index) {
+        Some(info) if info.lod_type > 0 && (info.lod_type as usize) < EFFECT_LOD_TYPE_COUNT => {
+            lod_row_blend(&lods[info.lod_type as usize], cam, distance, info.radius)
+        }
+        _ => Some(1.0),
+    }
+}
+
 /// `FBeamEffectArch` (0x80 bytes): a `[BeamSpear]` (0) or `[BeamBolt]` (1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BeamEffectArch {
@@ -1387,5 +1443,37 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("invalid LOD type (bogus)"))
         );
+    }
+
+    #[test]
+    fn the_lod_blend_follows_the_screen_size() {
+        let row = EffectLodSizes {
+            max_lod_screen_size: 40.0,
+            min_lod_screen_size: 20.0,
+            min_screen_size: 10.0,
+        };
+        let cam = LodCamera {
+            x_scale_over_near: 400.0,
+            z_near: 1.0,
+        };
+        // The screen size is radius / distance * 400.
+        let at = |d: f32| lod_row_blend(&row, cam, d, 10.0);
+        assert_eq!(at(0.0), Some(1.0), "closer than 1e-5");
+        assert_eq!(at(50.0), Some(1.0), "80: above the largest");
+        assert_eq!(at(160.0), Some(0.25), "25");
+        assert_eq!(at(300.0), Some(0.0), "13.3: below the smallest LOD size");
+        assert_eq!(at(400.0), None, "10: not above the smallest size");
+        let mut types = EFFECT_TYPES;
+        types[3].lod_type = 0;
+        let lods = [row; EFFECT_LOD_TABLE_ROWS];
+        assert_eq!(
+            type_lod_blend(&types, &lods, 3, cam, 1e6),
+            Some(1.0),
+            "no LOD row"
+        );
+        types[3].lod_type = 2;
+        types[3].radius = 10.0;
+        assert_eq!(type_lod_blend(&types, &lods, 3, cam, 160.0), Some(0.25));
+        assert_eq!(type_lod_blend(&types, &lods, 99, cam, 160.0), Some(1.0));
     }
 }

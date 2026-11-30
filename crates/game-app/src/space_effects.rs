@@ -22,7 +22,10 @@ use neuron_client::render::ff::device::Backend;
 use neuron_core::hash::name_crc32;
 use neuron_core::math::{Transform, Vector};
 
-use crate::effect_arch::{EFFECT_TYPE_COUNT, EffectTypeInfo};
+use crate::effect_arch::{
+    EFFECT_LOD_TABLE_ROWS, EFFECT_TYPE_COUNT, EffectLodSizes, EffectTypeInfo, LodCamera,
+    type_lod_blend,
+};
 use crate::objects::{ClientObjects, ObjectView};
 use neuron_core::scene::InstanceId;
 
@@ -55,6 +58,9 @@ pub struct SpaceEffects {
     pub beam_texture: Option<u32>,
     /// The frame's state the walk reads.
     pub walk: WalkState,
+    /// The LOD blend's tables and the active camera's numbers; `None`
+    /// without an active camera.
+    pub lod: Option<LodTable>,
 }
 
 /// The values of [`WalkFrame`] the space state sets each frame.
@@ -121,6 +127,7 @@ impl Default for SpaceEffects {
             camera: None,
             beam_texture: None,
             walk: WalkState::default(),
+            lod: None,
         }
     }
 }
@@ -173,6 +180,20 @@ pub struct ObjectEffects<'a> {
     pub objects: &'a ClientObjects,
     /// Where their state is read.
     pub view: &'a dyn ObjectView,
+    /// The LOD blend's tables and camera; `None` draws every effect whole.
+    pub lod: Option<LodTable>,
+}
+
+/// What `EffectTypeLodBlend` reads: the type table, the `[EffectLOD]` rows
+/// and the frame's camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodTable {
+    /// `G_EffectTypeTable`.
+    pub types: [EffectTypeInfo; EFFECT_TYPE_COUNT],
+    /// `G_EffectLodTable`.
+    pub lods: [EffectLodSizes; EFFECT_LOD_TABLE_ROWS],
+    /// The camera's numbers.
+    pub cam: LodCamera,
 }
 
 impl ObjectEffects<'_> {
@@ -197,6 +218,14 @@ impl EffectHost for ObjectEffects<'_> {
         self.objects
             .iter()
             .any(|(_, o)| o.id == watch && self.view.pose(o).is_some())
+    }
+    /// `EffectTypeLodBlend(type, camera, distance)`; the walk asks only
+    /// with the `PARTICLEFX_LOD` option on.
+    fn lod_blend(&self, type_id: usize, distance: f32) -> Option<f32> {
+        match &self.lod {
+            Some(t) => type_lod_blend(&t.types, &t.lods, type_id, t.cam, distance),
+            None => Some(1.0),
+        }
     }
 }
 
@@ -231,6 +260,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         let host = ObjectEffects {
             objects: self.objects,
             view: self.view,
+            lod: self.effects.lod,
         };
         self.effects.draw_frame(scene, &host);
     }
@@ -346,6 +376,7 @@ mod tests {
         let host = ObjectEffects {
             objects: &objects,
             view: &world,
+            lod: None,
         };
         assert!(!host.watched(1));
         assert_eq!(host.instance_velocity(-1), None);
