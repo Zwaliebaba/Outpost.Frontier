@@ -150,7 +150,7 @@ namespace
 
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
-        "server.jsonl", "audio.jsonl"};
+        "server.jsonl", "audio.jsonl", "effects.jsonl"};
 
     struct FOracleState
     {
@@ -1489,6 +1489,23 @@ void OracleOnLocationAudio(unsigned LocationId, bool bKeepAudio)
     J.Uint("loc", LocationId);
     J.Bool("keep", bKeepAudio);
     OracleWriteRecord(kOracleAudio, J.Finish());
+}
+
+void OracleOnBoltFired(unsigned Barrel, unsigned OwnerId, bool bUseLook, float const* Pos3,
+                       float const* Orient9, float const* Vel3, float ProgressDenom)
+{
+    if (!G.bActive)
+        return;
+    FOracleJson J;
+    Head(J, "bolt");
+    J.Uint("barrel", Barrel);
+    J.Uint("owner", OwnerId);
+    J.Bool("look", bUseLook);
+    J.FloatArray("pos", Pos3, 3);
+    J.FloatArray("ori", Orient9, 9);
+    J.FloatArray("vel", Vel3, 3);
+    J.Float("denom", ProgressDenom);
+    OracleWriteRecord(kOracleEffects, J.Finish());
 }
 
 void OracleOnNebulaRead(char const* Path, FNebulaEffect const* Nebula, bool bOpened)
