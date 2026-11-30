@@ -15,7 +15,7 @@ use crate::render::effects::host::{FxCreateError, FxHandle, ParticleHost, Partic
 use crate::render::ff::device::Backend;
 use crate::render::particles::EffectError;
 
-use super::{EffectServices, Engine, LiveEffect, cleanup_effect};
+use super::{EffectServices, Engine, FxCall, FxOwner, LiveEffect, cleanup_effect};
 
 /// The engine's particle system for the space effects' calls. Dropping it
 /// settles the mesh factory's meshes, as the engine does after its effect
@@ -52,7 +52,11 @@ impl<B: Backend + 'static> EngineFx<'_, B> {
         ) -> R,
     ) -> Option<R> {
         let engine = &mut *self.engine;
-        let live = engine.effects.get_mut(fx.0).and_then(Option::as_mut)?;
+        let live = engine
+            .effects
+            .get_mut(fx.0)
+            .and_then(Option::as_mut)
+            .filter(|live| live.owner == FxOwner::Space)?;
         let mut side = engine.render.borrow_mut();
         let mut services = EffectServices {
             stack: &mut side.stack,
@@ -91,7 +95,9 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
             .create_effect(parent, vis.effect_crc, &mut services)
         {
             Ok(effect) => {
-                engine.effects.push(Some(LiveEffect { parent, effect }));
+                engine
+                    .effects
+                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Space)));
                 Ok(FxHandle(engine.effects.len() - 1))
             }
             Err(error) => {
@@ -106,7 +112,11 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
 
     fn cleanup(&mut self, fx: FxHandle) {
         let engine = &mut *self.engine;
-        let Some(live) = engine.effects.get_mut(fx.0).and_then(Option::take) else {
+        let slot = engine.effects.get_mut(fx.0);
+        let Some(live) = slot
+            .filter(|s| s.as_ref().is_some_and(|l| l.owner == FxOwner::Space))
+            .and_then(Option::take)
+        else {
             return;
         };
         let mut side = engine.render.borrow_mut();
@@ -155,15 +165,21 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
     }
 
     fn compose(&mut self, fx: FxHandle) {
-        self.with_live(fx, |live, particles, svc| {
-            live.effect.compose(particles, svc)
+        let frame = self.engine.frame_index;
+        let doubled = self.with_live(fx, |live, particles, svc| {
+            live.effect.compose(particles, svc);
+            live.mark(frame, FxCall::Compose)
         });
+        self.engine.fx_double_calls += usize::from(doubled == Some(true));
     }
 
     fn update(&mut self, fx: FxHandle, dt: f32) {
-        self.with_live(fx, |live, particles, svc| {
+        let frame = self.engine.frame_index;
+        let doubled = self.with_live(fx, |live, particles, svc| {
             live.effect.update(particles, dt, svc);
+            live.mark(frame, FxCall::Update)
         });
+        self.engine.fx_double_calls += usize::from(doubled == Some(true));
     }
 
     /// Runs in the engine's draw phase instead (see the module's notes).

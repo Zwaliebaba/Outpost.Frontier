@@ -1027,11 +1027,16 @@ fn the_space_effects_drive_an_engine_effect() {
             &mut fx,
             |p| p
         ));
-        for _ in 0..5 {
-            set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
-        }
+    }
+    // One walk a frame: the engine's frame leaves the space-owned effect
+    // to the walk, so nothing is composed, updated or drawn twice.
+    for _ in 0..5 {
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        let mut fx = engine.effects_host();
+        set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
         assert!(fx.take_reports().is_empty());
     }
+    assert_eq!(engine.fx_double_calls(), 0, "one owner per effect");
     assert!(
         set.get(id).and_then(|p| p.fx).is_some(),
         "the tube was made"
@@ -1040,6 +1045,14 @@ fn the_space_effects_drive_an_engine_effect() {
         engine.fx_mesh_count().0 > 0,
         "the tube's mesh appearances asked for meshes"
     );
+    // A second walk in the same frame composes and updates the effect a
+    // second time, and the count says so.
+    {
+        let mut fx = engine.effects_host();
+        set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
+    }
+    assert_eq!(engine.fx_double_calls(), 2, "the second compose and update");
+    let doubled = engine.fx_double_calls();
     {
         let mut fx = engine.effects_host();
         set.kill(id, &frame, &mut fx);
@@ -1047,10 +1060,13 @@ fn the_space_effects_drive_an_engine_effect() {
         // The caller lets go; the bucket's reference keeps it until the
         // walk drops it, at the end of its second.
         set.release(id, &mut fx);
-        for _ in 0..40 {
-            set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
-        }
-        assert!(set.get(id).is_none(), "the effect ended after its second");
     }
+    for _ in 0..40 {
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        let mut fx = engine.effects_host();
+        set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
+    }
+    assert!(set.get(id).is_none(), "the effect ended after its second");
+    assert_eq!(engine.fx_double_calls(), doubled, "one owner per effect");
     assert_eq!(engine.fx_mesh_count(), (0, 0), "its meshes were released");
 }

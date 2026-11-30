@@ -67,7 +67,7 @@ use crate::ui::quad_batch::{FfQuadDevice, QuadBatcher};
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer, capability};
 
 use super::ui_host::UiHost;
-use super::{EffectServices, Engine, RenderSide, apply_extents};
+use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 
 /// `D3DRS_ZFUNC`.
 const RS_ZFUNC: u32 = 23;
@@ -200,6 +200,8 @@ impl<B: Backend + 'static> Engine<B> {
         frame_mouse: Option<&mut dyn FrameMouse>,
     ) -> FrameReport {
         let mut report = FrameReport::default();
+        self.frame_index += 1;
+        let frame_index = self.frame_index;
         let frame_ms = input.frame_ms;
         let dt = input.delta_seconds;
         #[allow(clippy::cast_possible_truncation)]
@@ -261,7 +263,14 @@ impl<B: Backend + 'static> Engine<B> {
                 data: self.data.as_ref(),
                 meshes: Some(&mut self.fx_meshes),
             };
-            for live in self.effects.iter().flatten() {
+            // The space effects' own walk steps theirs.
+            for live in self.effects.iter_mut().flatten() {
+                if live.owner != FxOwner::Engine {
+                    continue;
+                }
+                let doubled = live.mark(frame_index, FxCall::Compose)
+                    | live.mark(frame_index, FxCall::Update);
+                self.fx_double_calls += usize::from(doubled);
                 live.effect.compose(&mut self.particles, &mut services);
                 live.effect
                     .update(&mut self.particles, effect_dt, &mut services);
@@ -342,7 +351,12 @@ impl<B: Backend + 'static> Engine<B> {
             );
             report.deformables += 1;
         }
-        if self.effects.iter().any(Option::is_some) {
+        if self
+            .effects
+            .iter()
+            .flatten()
+            .any(|live| live.owner == FxOwner::Engine)
+        {
             // SpaceEffectsDrawFrame's particle part: LESSEQUAL and no
             // dithering around the draw, the batcher option handed over.
             let RenderSide { stack, manager } = &mut *side;
@@ -360,7 +374,11 @@ impl<B: Backend + 'static> Engine<B> {
                 meshes: Some(&mut self.fx_meshes),
             };
             if self.particles.begin_draw(&mut services) >= 0 {
-                for live in self.effects.iter().flatten() {
+                for live in self.effects.iter_mut().flatten() {
+                    if live.owner != FxOwner::Engine {
+                        continue;
+                    }
+                    self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
                     live.effect.draw(&mut self.particles, camera, &mut services);
                     report.effects += 1;
                 }
