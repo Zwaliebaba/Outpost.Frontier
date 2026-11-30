@@ -264,19 +264,18 @@ fn effect_arch() {
     let mut out = Vec::new();
     let mut case: Option<String> = None;
     let mut db = EffectArchDb::default();
+    // The process's string cache, which outlives the cases as the oracle's
+    // does.
+    let mut strings = game_sim::data::string_cache::StringCache::new();
     for line in input_lines("effect_arch.list") {
         if let Some(name) = line.strip_prefix("case ") {
             if let Some(c) = &case {
                 effect_tables::render(c, &db, &mut out);
             }
             case = Some(name.to_owned());
-            // The tables start again; the string cache is the process's.
-            db = EffectArchDb {
-                interned: std::mem::take(&mut db.interned),
-                ..EffectArchDb::default()
-            };
+            db = EffectArchDb::default();
         } else if let Some(file) = line.strip_prefix("ini ") {
-            let grown = db.load_ini(&source, file.as_bytes(), &|_| false);
+            let grown = db.load_ini(&source, file.as_bytes(), &|_| false, &mut strings);
             out.push(format!(
                 "{{\"case\":\"{}\",\"ini\":\"{file}\",\"r\":\"{grown}\"}}",
                 case.as_deref().unwrap_or("")

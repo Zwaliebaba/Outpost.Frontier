@@ -21,7 +21,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use game_app::effect_arch::{EFFECT_TYPE_COUNT, EffectArchDb, effect_type_index};
-use game_sim::data::config::DataConfig;
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::data::string_cache::StringCache;
 use neuron_core::vfs::Host;
 
 #[path = "support/effect_tables.rs"]
@@ -34,7 +35,13 @@ fn the_shipped_effects_read() {
         println!("notice: outdir/ has no data; nothing was read");
         return;
     };
-    let db = EffectArchDb::from_config(&Host::new(root.join("data")), &config, &|_| true);
+    let mut strings = StringCache::new();
+    let db = EffectArchDb::from_config(
+        &Host::new(root.join("data")),
+        &config,
+        &|_| true,
+        &mut strings,
+    );
     println!(
         "{} effects, {} visual effects, {} beams, {} reports",
         db.effects.len(),
@@ -110,9 +117,15 @@ fn data_dump_effect_arch() {
     let mut lines = Vec::new();
     let mut db = EffectArchDb::default();
     let source = Host::new(root.join("DATA"));
+    // The client loads the effects after `DataConfig::startup`, interning in
+    // the cache the game data's load filled; the oracle's dump loads the
+    // game data first too (`RunGameDataDump`).
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let strings = &mut data.strings;
     for entry in &config.entries {
         if entry.key.eq_ignore_ascii_case(b"effects") {
-            let grown = db.load_ini(&source, &entry.value, &|_| false);
+            let grown = db.load_ini(&source, &entry.value, &|_| false, strings);
             lines.push(format!(
                 "{{\"case\":\"data\",\"ini\":\"{}\",\"r\":\"{grown}\"}}",
                 effect_tables::hex(&entry.value)
