@@ -32,6 +32,7 @@ use neuron_core::net::transport::Transport;
 use super::location::apply_location_audio;
 use super::market::{self, ClientMarket, ListGood};
 use super::room_data::RoomData;
+use super::script_sequence::RoomSource;
 use neuron_core::diag::{self, DumpFlags};
 
 use crate::audio::SoundCalls;
@@ -93,8 +94,9 @@ pub trait LocationHost {
     /// `RoomControlUpdateCharacter` on the room runtime of the record's
     /// room.
     fn update_room_character(&mut self, props: &CharacterProperties);
-    /// `RoomControlPlayScenes`, then `NavBarEnsure`.
-    fn room_entered(&mut self, room: u32);
+    /// `RoomControlPlayScenes` with the room's data and server state,
+    /// then `NavBarEnsure`.
+    fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb);
     /// `NavBarDestroy`.
     fn nav_bar_destroy(&mut self);
     /// `NnArrivalTextDestroy`.
@@ -107,6 +109,11 @@ pub trait LocationHost {
     fn base_changed(&mut self, base: u32, location: u32);
     /// `OracleNoteScreen("room", location)` at the start of a change.
     fn screen_room(&mut self, location: u32);
+    /// `RoomControlSetLandingPending`.
+    fn set_landing_pending(&mut self, _pending: bool) {}
+    /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
+    /// advanced, over the rooms' data.
+    fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
 }
 
 /// The controller's server over the client's link: the messages through
@@ -186,6 +193,12 @@ pub struct LocationController {
     pub keep_audio: bool,
     /// `+0x5a`: no server calls and no waits (`SetClientLocationNoServerNotify`).
     pub no_server_notify: bool,
+}
+
+impl RoomSource for LocationController {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        self.room(room)
+    }
 }
 
 impl LocationController {
@@ -469,7 +482,8 @@ impl LocationController {
             }
         }
         Self::drain_characters(server, host);
-        host.room_entered(room);
+        let data = self.rooms.get(&room).and_then(|e| e.data.as_ref());
+        host.room_entered(room, data, server.db());
     }
 
     /// The receiver's `UpsertClientLocationRoomCharacter` forwards to the
@@ -827,7 +841,7 @@ mod tests {
         fn update_room_character(&mut self, props: &CharacterProperties) {
             self.events.push(format!("character {}", props.key));
         }
-        fn room_entered(&mut self, room: u32) {
+        fn room_entered(&mut self, room: u32, _data: Option<&RoomData>, _db: &LocationDb) {
             self.events.push(format!("entered {room}"));
         }
         fn nav_bar_destroy(&mut self) {

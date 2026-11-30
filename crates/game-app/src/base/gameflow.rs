@@ -106,6 +106,7 @@ pub fn enter_gameflow_base(
     state.mission_briefing = false;
     state.state_five = false;
     state.quit = false;
+    host.set_landing_pending(!state.from_intro);
     controller.keep_audio = true;
     if location == 0 {
         controller.enter_base(base, server, host);
@@ -147,7 +148,8 @@ pub fn base_frame(
         0.0
     };
     if !skip_local_server_tick {
-        let _ = state.script_milliseconds(dt);
+        let ms = state.script_milliseconds(dt);
+        host.update_scripts(ms, &*controller);
         controller.tick(dt as f32, server, host);
     }
     state.frame_result()
