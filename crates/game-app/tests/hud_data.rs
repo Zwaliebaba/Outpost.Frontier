@@ -1013,7 +1013,15 @@ fn the_contact_list_and_the_target_in_flight() {
             }
             // The HUD's commands to the player's ship (the packets go to
             // the server; the world is the shared one).
-            let _ = hud::apply_commands(&mut ui, &mut world, Some(ship), &mut groups);
+            let _ = hud::apply_commands(
+                &mut ui,
+                &mut world,
+                Some(ship),
+                hud::PlayerCommandState {
+                    groups: &mut groups,
+                    equipment: &equipment,
+                },
+            );
             // The client's order: the interface's update, then the space
             // state's update, which ends with the HUD's reads of the
             // player, then the HUD camera's draw and the interface's.
@@ -1120,4 +1128,26 @@ fn the_weapon_groups_store_and_activate_the_ships_launchers() {
         groups.group_equip_ids(&world, Some(ship), 0, 16),
         active.iter().map(|l| l.0).collect::<Vec<_>>()
     );
+}
+
+/// The nanobots over the new player's ship: not asked for while the hull
+/// is whole, asked for (capped by the hold's count) once it is not.
+#[test]
+fn the_nanobots_are_used_only_on_a_damaged_hull() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, equipment) = he01_world();
+    let arch = create_id(NANOBOT_ARCH);
+    let Some(item) = equipment.iter().find(|e| e.arch_id == arch).cloned() else {
+        println!("notice: the new player carries no nanobots; nothing was compared");
+        return;
+    };
+    assert_eq!(hud::use_item(&world, ship, &item, true), None);
+    let o = world.get_mut(ship).unwrap();
+    o.simple.hit_pts *= 0.5;
+    let request = hud::use_item(&world, ship, &item, true).expect("a request");
+    assert_eq!(request.item_id, item.id);
+    assert_eq!(i32::from(request.count), item.count);
 }

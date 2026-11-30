@@ -13,7 +13,7 @@
 //! ([`set_input`]; the running client each frame through
 //! [`update_input`], from the player ship in the world, [`live`]). Left for the HUD's input and draw: the sub-target
 //! tool tip, the launcher toggling (`ToggleLauncher`), the rest of the
-//! command switch (`OnEvent`: the loot, repair, battery and fire commands,
+//! command switch (`OnEvent`: the loot tractor and the fire commands,
 //! D2002), the rows' clicks and `Draw` with `RefreshWeaponRows`' colours
 //! (divergence D1121).
 //!
@@ -261,6 +261,10 @@ pub enum ShipCommand {
     SelectGroup(i32),
     /// `ToggleLauncher(SubId)`.
     ToggleLauncher(u16),
+    /// The nanobots (0x8f).
+    UseRepair,
+    /// The shield batteries (0x90).
+    UseBattery,
 }
 
 fn r(v: f64) -> f32 {
@@ -818,6 +822,15 @@ impl HudStatus {
                 self.state
                     .pending
                     .push(ShipCommand::AutoLevel(self.auto_level));
+                true
+            }
+            // The nanobots and shield batteries (used by the client).
+            0x8f => {
+                self.state.pending.push(ShipCommand::UseRepair);
+                true
+            }
+            0x90 => {
+                self.state.pending.push(ShipCommand::UseBattery);
                 true
             }
             // USER_WEAPON_GROUP1 to 6: the group selected (applied by the

@@ -596,14 +596,18 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .objects
             .find(link.receiver.player.character_id, 1)
             .and_then(|(_, o)| o.handle);
+        let player = &mut link.receiver.player;
         let messages = crate::hud::apply_commands(
             ui,
             session.world(),
             ship,
-            &mut link.receiver.player.weapon_groups,
+            crate::hud::PlayerCommandState {
+                groups: &mut player.weapon_groups,
+                equipment: &player.equipment,
+            },
         );
         for message in messages {
-            link.send(ToServer::Common(message));
+            link.send(message);
         }
     }
 }

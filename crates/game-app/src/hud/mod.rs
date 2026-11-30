@@ -537,13 +537,19 @@ pub fn apply_commands(
     ui: &mut Ui,
     world: &mut game_sim::object::World,
     ship: Option<game_sim::object::ObjHandle>,
-    groups: &mut weapon_groups::WeaponGroups,
-) -> Vec<game_sim::protocol::CommonMessage> {
-    use game_sim::protocol::CommonMessage;
+    client: PlayerCommandState<'_>,
+) -> Vec<game_sim::protocol::ToServer> {
     use game_sim::protocol::common::SetWeaponGroup;
+    use game_sim::protocol::{CommonMessage, ToServer};
+    fn common(out: &mut Vec<ToServer>, message: CommonMessage) {
+        out.push(ToServer::Common(message));
+    }
+    let PlayerCommandState { groups, equipment } = client;
     let mut out = Vec::new();
     let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
-        packets.into_iter().map(CommonMessage::SetTarget)
+        packets
+            .into_iter()
+            .map(|p| ToServer::Common(CommonMessage::SetTarget(p)))
     };
     // The target panel's `USER_CLEAR_TARGET` (`ClearTargetOf`: the ship's
     // own target only).
@@ -560,7 +566,7 @@ pub fn apply_commands(
             crate::player_target::SUBOBJ_ID_NONE,
         )
     {
-        out.push(CommonMessage::SetTarget(p));
+        common(&mut out, CommonMessage::SetTarget(p));
     }
     // The status panel's ship commands, in order.
     let commands = ui
@@ -598,11 +604,42 @@ pub fn apply_commands(
             // A group selected: the current one stored first.
             status::ShipCommand::SelectGroup(group) => {
                 let text = groups.store_active(world, ship, groups.current);
-                out.push(CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }));
+                common(
+                    &mut out,
+                    CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }),
+                );
                 groups.current = group;
                 if !paused {
                     toggles = groups.activate(world, ship, group);
                 }
+            }
+            // The nanobots and shield batteries: the first entry of the
+            // archetype in the client's list used (`IObjAffect::use_item`)
+            // unless the hull or every shield is whole, with its UI sound.
+            status::ShipCommand::UseRepair | status::ShipCommand::UseBattery => {
+                let repair = command == status::ShipCommand::UseRepair;
+                let arch = neuron_core::id::create_id(if repair {
+                    status::NANOBOT_ARCH
+                } else {
+                    status::SHIELD_BATTERY_ARCH
+                });
+                let item = equipment.iter().find(|e| e.arch_id == arch);
+                let request = match (item, ship) {
+                    (Some(item), Some(ship)) => use_item(world, ship, item, repair),
+                    _ => None,
+                };
+                let sound = match (repair, request.is_some()) {
+                    (true, true) => 0x28,
+                    (false, true) => 0x29,
+                    (true, false) => 0x2a,
+                    (false, false) => 0x2b,
+                };
+                if let Some(request) = request {
+                    out.push(ToServer::Client(
+                        game_sim::protocol::ClientMessage::RequestUseItem(request),
+                    ));
+                }
+                ui.services.play_or_rewind_ui_sound_slot(sound);
             }
             // `ToggleLauncher`: only a launcher of the ship (`FindTargetEquip`,
             // `CELauncher::cast`): UI sound 0x17, the launcher toggled, an
@@ -632,11 +669,14 @@ pub fn apply_commands(
             toggles
                 .activate
                 .into_iter()
-                .map(CommonMessage::ActivateEquip),
+                .map(|p| ToServer::Common(CommonMessage::ActivateEquip(p))),
         );
         out.extend(targets(toggles.targets));
         if let Some(text) = toggles.text {
-            out.push(CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }));
+            common(
+                &mut out,
+                CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }),
+            );
         }
     }
     // The target panel's sub-target commands: the ship's command 0x1c
@@ -697,6 +737,54 @@ pub fn apply_commands(
         ));
     }
     out
+}
+
+/// What the client hands [`apply_commands`] of the player: the weapon
+/// groups (`G_WeaponGroups`) and the equipment list
+/// (`G_PlayerEquipDescList`).
+#[derive(Debug)]
+pub struct PlayerCommandState<'a> {
+    pub groups: &'a mut weapon_groups::WeaponGroups,
+    pub equipment: &'a [game_sim::protocol::records::EquipRecord],
+}
+
+/// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with
+/// `FClientEquippedObj::use_item` (`IObjAffect` slot 22): the hull below
+/// whole, or a shield below whole with hit points; then the item in the
+/// ship's hold, its count capped by the hold's, asked of the server
+/// (`SPRequestUseItem`).
+pub fn use_item(
+    world: &game_sim::object::World,
+    ship: game_sim::object::ObjHandle,
+    item: &game_sim::protocol::records::EquipRecord,
+    repair: bool,
+) -> Option<game_sim::protocol::to_server::RequestUseItem> {
+    let o = world.get(ship)?;
+    let eq = o.as_equipped()?;
+    #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+    let wanted = if repair {
+        // `!(get_relative_health() == 1.0)`: NaN uses them.
+        (o.simple.relative_health() as f32) != 1.0
+    } else {
+        eq.equipment
+            .traverse(game_sim::equip::types::SHIELD, false)
+            .into_iter()
+            .filter_map(|s| eq.equipment.get(s))
+            .any(|e| (e.relative_health() as f32) < 1.0 && e.max_hit_points() > 0.0)
+    };
+    if !wanted {
+        return None;
+    }
+    let cargo = eq.equipment.by_id(item.id)?;
+    let game_sim::equip::EquipKind::Cargo(c) = &cargo.kind else {
+        return None;
+    };
+    let count = c.count.min(u32::try_from(item.count).unwrap_or(0));
+    Some(game_sim::protocol::to_server::RequestUseItem {
+        object_id: o.simple.id,
+        item_id: item.id,
+        count: u16::try_from(count).unwrap_or(u16::MAX),
+    })
 }
 
 /// `OracleOnHudElementsLoaded`: `layout.jsonl`'s `hud` head and a
