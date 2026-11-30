@@ -191,7 +191,7 @@ pub fn destroy(ui: &mut Ui, window: &mut Option<NodeId>) {
 
 /// `GetIdsStringWWithRawFallback(ids, buffer, chars)`: the text without
 /// its terminator, empty without the catalogs.
-fn ids_text(catalogs: Option<&TextCatalogs>, ids: u32, chars: usize) -> Vec<u16> {
+pub(crate) fn ids_text(catalogs: Option<&TextCatalogs>, ids: u32, chars: usize) -> Vec<u16> {
     let Some(c) = catalogs else {
         return Vec::new();
     };
