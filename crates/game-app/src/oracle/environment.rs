@@ -187,3 +187,39 @@ pub fn nebula_line(frame: u32, path: &[u8], file: &NebulaFile) -> String {
     j.end_array();
     j.finish()
 }
+
+/// The `spacefields` record `OracleOnSpaceFields` writes as the scene's
+/// draw begins: the draw camera, the field controller (its index in the
+/// nebula list, -1 for none), the enclosure and radius squared, and each
+/// nebula's fog amount and near and far distances.
+#[must_use]
+pub fn space_fields_line(
+    frame: u32,
+    camera: [f32; 3],
+    fields: &crate::environment::fields::SpaceFields,
+    nebulae: &[crate::environment::fields::SpaceNebula],
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "spacefields");
+    j.begin_array("camera");
+    for v in camera {
+        j.item_float(v);
+    }
+    j.end_array();
+    let controller = fields
+        .controller
+        .map_or(-1, |c| i32::try_from(c).unwrap_or(-1));
+    j.int("controller", controller)
+        .int("enclosure", fields.enclosure)
+        .float("radius_sq", fields.radius_sq);
+    j.begin_array("nebulae");
+    for n in nebulae {
+        j.begin_object_item();
+        j.float("amount", n.fog_amount)
+            .float("near", n.fog_near_now)
+            .float("far", n.fog_far);
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}

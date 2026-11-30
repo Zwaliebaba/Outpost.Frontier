@@ -12,6 +12,8 @@
 #include "common_misc.h"
 #include "common_reputation.h"
 #include "common_universe.h"
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
 #include "neuroncomponents.h"
 #include "engine/sceneruntime.h"
 #include "ids_strings.h"
@@ -449,6 +451,52 @@ int FmtStrSprintf(FmtStr const* Fmt, wchar_t* Dest, int DestChars)
     return static_cast<int>(Cursor - Dest);
 }
 
+// Oracle instrumentation (P0.5): one engine instance load -- the file, whether the engine knew
+// the archetype (found) or the file did not open (missing), whether an instance was made, the
+// script set's names and durations (null without a set), and for a fresh load whether the file's
+// own material entry and each extra one resolved and whether the caller kept them.
+static void OracleOnEngineInstance(char const* File, bool Found, bool Missing, void* Instance,
+                                   FAnimScriptSet const* Scripts,
+                                   Archetype::FCliMaterialEntry* const* Materials, int MaterialCount,
+                                   bool Kept)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "engineinst");
+    J.Str("file", File);
+    J.Bool("found", Found);
+    J.Bool("missing", Missing);
+    J.Bool("instance", Instance != reinterpret_cast<void*>(static_cast<intptr_t>(-1)));
+    if (Scripts == nullptr)
+    {
+        J.Null("names");
+        J.Null("durations");
+    }
+    else
+    {
+        J.BeginArray("names");
+        for (int Index = 0; Index < Scripts->Count; ++Index)
+            J.Str(nullptr, Scripts->Names[Index]);
+        J.EndArray();
+        J.FloatArray("durations", Scripts->Durations, static_cast<unsigned>(Scripts->Count));
+    }
+    if (Materials == nullptr)
+    {
+        J.Null("materials");
+    }
+    else
+    {
+        J.BeginArray("materials");
+        for (int Index = 0; Index < MaterialCount; ++Index)
+            J.Bool(nullptr, Materials[Index] != nullptr);
+        J.EndArray();
+    }
+    J.Bool("kept", Kept);
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 void* MiscUtilLoadEngineInstance(char const* File, IFileSystem* /*Data*/, FAnimScriptSet* Scripts,
                                  void* /*Unused*/,
                                  Archetype::FCliVc6Vector<Archetype::FCliMaterialPathPair> const*
@@ -479,6 +527,7 @@ void* MiscUtilLoadEngineInstance(char const* File, IFileSystem* /*Data*/, FAnimS
             Scripts->Load(reinterpret_cast<unsigned long>(NeuronRuntime::Anim->OpenScript(Filesys)));
             DAEngine_release_filesystem(&Filesys);
         }
+        OracleOnEngineInstance(File, true, false, Created, Scripts, nullptr, 0, false); // Oracle instrumentation (P0.5)
         return Created;
     }
 
@@ -490,6 +539,7 @@ void* MiscUtilLoadEngineInstance(char const* File, IFileSystem* /*Data*/, FAnimS
         // -> 0041c5e9.
         FDUMP(0x100002, "%s(%d) : *** WARNING: file (%s) does not exist.", kMiscUtilCpp, 0xbe,
               File);
+        OracleOnEngineInstance(File, false, true, Instance, nullptr, nullptr, 0, false); // Oracle instrumentation (P0.5)
         return Instance;
     }
 
@@ -520,6 +570,16 @@ void* MiscUtilLoadEngineInstance(char const* File, IFileSystem* /*Data*/, FAnimS
         Scripts->Load(reinterpret_cast<unsigned long>(NeuronRuntime::Anim->OpenScript(Filesys)));
     // .
     DAEngine_release_filesystem(&Filesys);
+
+    // Oracle instrumentation (P0.5): the file's own entry, then the extra ones.
+    {
+        Archetype::FCliMaterialEntry* OracleMaterials[6];
+        OracleMaterials[0] = FileEntry;
+        for (int Index = 0; Index < ExtraCount; ++Index)
+            OracleMaterials[Index + 1] = ExtraEntries[Index];
+        OracleOnEngineInstance(File, false, false, Instance, Scripts, OracleMaterials,
+                               ExtraCount + 1, Entries != nullptr);
+    }
 
     // the entries appended to Entries (the routine at its end), the
     // file's own first -- or 0041c6a5..0041c6cd: each released through the routine.

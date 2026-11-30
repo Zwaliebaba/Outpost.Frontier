@@ -126,6 +126,17 @@ impl ClientObjectKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GameobjKey(u64);
 
+impl GameobjKey {
+    /// The effects' watch of the object (P5.6): the reference watches the
+    /// game object itself, so the watch names the registration, not the
+    /// object's id (every bolt's is 0). Keys count up from 0, so the low 32
+    /// bits stay distinct while fewer than 2^32 objects were registered.
+    #[must_use]
+    pub const fn watch(self) -> u32 {
+        self.0 as u32
+    }
+}
+
 /// One registered game object.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClientObject {

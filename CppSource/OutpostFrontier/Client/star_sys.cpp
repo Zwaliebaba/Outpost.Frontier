@@ -18,6 +18,8 @@
 #ifdef OUTPOST_FRONTIER_DX9RENDERER
 #include "nebula_volume.h" // NebulaVolume::RegisterNebula (port-only)
 #endif
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
 #include "player_behavior.h"
 #include "player_spawn.h"
 #include "space_dust.h"
@@ -942,6 +944,22 @@ void StarSysLeaveWithoutPlayer()
     StarSysLeave(nullptr);
 }
 
+// Oracle instrumentation (P0.5): what the nebulae's update sees this frame -- the camera's
+// position, its cut byte (+0xbc, as FNebulaEffect::Update reads it) and dt.
+static void OracleOnNebulaUpdate(void* Camera, float Dt)
+{
+    if (!OracleModeActive() || Camera == nullptr)
+        return;
+    float const* const Pos = static_cast<ICamera*>(Camera)->GetPosition();
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "nebulaupdate");
+    J.FloatArray("camera", Pos, 3);
+    J.Bool("cut", static_cast<unsigned char const*>(Camera)[0xbc] != 0);
+    J.Float("dt", Dt);
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 void StarSysUpdate(float Dt)
 {
     // .
@@ -962,6 +980,7 @@ void StarSysUpdate(float Dt)
         // list the field through its vtable slot 2 (+0x08) with (camera, dt).
         if (GetGameOption(0x27) != 0 && !G_Nebulae.empty())
         {
+            OracleOnNebulaUpdate(Camera, Dt); // Oracle instrumentation (P0.5)
             using FNebulaUpdateSlot = void(__thiscall*)(FNebulaEffect*, void*, float);
             for (std::list<FNebulaEffect*>::iterator It = G_Nebulae.begin();
                  It != G_Nebulae.end(); ++It)

@@ -74,6 +74,20 @@ fn uint_field(line: &str, key: &str) -> Option<u32> {
         .and_then(|v| v.parse().ok())
 }
 
+/// The records `OracleOnRoomLoaded` writes.
+const ROOM_RECORDS: [&str; 10] = [
+    "room",
+    "roomcam",
+    "roomlight",
+    "roomprop",
+    "roomsetpoint",
+    "roomchar",
+    "roomship",
+    "roomhotspot",
+    "roomflash",
+    "roomscene",
+];
+
 #[test]
 fn room_records_equal_the_cpp_client() {
     let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_DIR").map(PathBuf::from) else {
@@ -87,9 +101,13 @@ fn room_records_equal_the_cpp_client() {
     let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
     let cpp: Vec<&str> = text
         .lines()
-        .filter(|l| l.contains("\"rec\":\"room"))
-        // The room runtime's records are room_runtime_data's.
-        .filter(|l| !l.contains("\"rec\":\"roompads\"") && !l.contains("\"rec\":\"roomruntime\""))
+        // The room data's own records; the room runtime's are
+        // room_runtime_data's and load_game's.
+        .filter(|l| {
+            ROOM_RECORDS
+                .iter()
+                .any(|r| l.contains(&format!("\"rec\":\"{r}\"")))
+        })
         .collect();
     let mut module = ScriptModule::new();
     let mut reports = Reports::default();

@@ -143,6 +143,7 @@ jobs:
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
+        #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
         # Each run's user folder afterwards is copied to its out\user (the saves, for the port's
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
@@ -312,6 +313,8 @@ jobs:
           $result += RunOracle 'e2' 'environment_visit.txt' 'none'
           # The HUD's panels through their commands in flight (P5.7), from the same save.
           $result += RunOracle 'h1' 'hud_panels.txt' 'none'
+          SpaceSave
+          $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
@@ -418,6 +421,15 @@ jobs:
           # he01's space (run e1 of environment_visit.txt).
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\e1"
           cargo test --locked -p game-app --test environment_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The player's shots in he01 (P5.6): the client's bolts against run f1 of
+          # weapons_fire.txt; no bolt fails the comparison.
+          $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\f1"
+          cargo test --locked -p game-app --test weapons_fire_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The nebulae's fog and the field controller (P5.8), replayed from run e2 as well.
+          $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\e2"
+          cargo test --locked -p game-app --test environment_data space_field -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\a"
           cargo test --locked -p outpost-frontier --test local_server -- --nocapture
