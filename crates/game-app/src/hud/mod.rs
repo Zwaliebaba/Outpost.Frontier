@@ -21,6 +21,7 @@
 //! HUD's draw, which reads them, comes with the elements' draws.
 
 pub mod button_mover;
+pub mod caption;
 pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
@@ -30,6 +31,7 @@ pub mod receiver;
 pub mod status;
 pub mod steer;
 pub mod target;
+pub mod target_view;
 pub mod targetable_objects;
 pub mod visits;
 pub mod waypoint;
@@ -188,6 +190,8 @@ pub struct HudElements {
     /// The kept elements, in the file's order.
     pub items: Vec<Box<dyn HudItem>>,
     pub config: HudConfig,
+    /// The current system's solar names, for the target panel's caption.
+    pub solar_names: std::cell::RefCell<target_view::SolarNames>,
 }
 
 impl std::fmt::Debug for HudElements {
@@ -430,15 +434,14 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
     }
     // The target panel's player target (`SyncPlayerTarget`).
     if let Some(window) = window(target::SECTION) {
-        let target = match (player.world.as_deref(), ship) {
-            (Some(world), Some(h)) => Some(
-                world
-                    .inspect(h)
-                    .and_then(|i| i.ship)
-                    .and_then(|s| s.target)
-                    .and_then(|t| world.get(t))
-                    .map(|t| t.simple.id),
-            ),
+        let empty = std::collections::BTreeMap::new();
+        let visited = player.visited.unwrap_or(&empty);
+        let target = match (player.world.as_deref_mut(), ship) {
+            (Some(world), Some(h)) => {
+                let system = world.get(h).and_then(|o| o.simple.system).unwrap_or(0);
+                let mut names = hud.solar_names.borrow_mut();
+                Some(target_view::read(world, h, system, &mut names, visited))
+            }
             _ => None,
         };
         target::set_player_target(ui, window, target);

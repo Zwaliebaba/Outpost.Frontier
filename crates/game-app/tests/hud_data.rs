@@ -38,6 +38,7 @@ use game_sim::data::equip_desc::EquipDesc;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::records::EquipRecord;
+use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::montage;
 use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::shape::FixedTextures;
@@ -538,6 +539,61 @@ fn he01_world() -> (World, ObjHandle, Vec<EquipRecord>) {
     he01_world_at(Vector::new(0.0, 0.0, 0.0))
 }
 
+/// The running typewriters of the HUD's labels finished, the count: the
+/// typewriter off and the whole text shown, as `TextControl::Update` ends
+/// it. Without the Windows font backend a label has no glyph slots, so its
+/// typewriter never advances past the first character; the reference's
+/// finishes within the 40 frames each dump of the runs waits.
+fn whole_typewriter_text(ui: &mut Ui, elements: &hud::HudElements) -> usize {
+    let mut stack: Vec<_> = elements.items.iter().filter_map(|i| i.window()).collect();
+    let mut count = 0;
+    while let Some(id) = stack.pop() {
+        stack.extend(ui.children(id));
+        let whole = ui
+            .widget_mut::<TextControlWidget>(id)
+            .filter(|t| t.text.typewriter && !t.text.pending.is_empty())
+            .map(|t| {
+                t.text.typewriter = false;
+                t.text.pending.clone()
+            });
+        if let Some(whole) = whole {
+            ui.property(id, Property::SetText(Some(&whole)));
+            count += 1;
+        }
+    }
+    count
+}
+
+/// What the single-player server gives the shared world when the system
+/// loads (`SystemLoaded`, content's `FSystemInfo::LoadSolarNpcs`): each
+/// named `[Object]` with a known `reputation` group makes its solar vibe
+/// take that faction (`FSolarNpcReputation`, `SetAffiliation`). The test's
+/// world has no server, and the HUD's captions read the faction.
+fn solar_factions(world: &mut World, system: u32) {
+    let objects = {
+        let data = world.data();
+        let Some((source, sys)) = world.data_source().zip(data.universe.systems.get(&system))
+        else {
+            return;
+        };
+        let mut reports = game_sim::data::Reports(Vec::new());
+        data.universe
+            .system_objects(source, sys, world.strings(), &mut reports)
+    };
+    for o in objects {
+        let id = create_id(&o.nickname);
+        let group = world.reputation().get_id(&o.reputation);
+        if o.nickname.is_empty()
+            || id & 0x3fff_ffff == 0
+            || group == game_sim::data::reputation::MISSING_GROUP
+        {
+            continue;
+        }
+        let (vibes, reputation) = world.vibes();
+        let _ = vibes.set_affiliation(id.cast_signed(), group, false, reputation);
+    }
+}
+
 /// The same with the ship at `position`.
 fn he01_world_at(position: Vector) -> (World, ObjHandle, Vec<EquipRecord>) {
     let root = data_dir().join("..");
@@ -583,6 +639,7 @@ fn he01_world_at(position: Vector) -> (World, ObjHandle, Vec<EquipRecord>) {
     // The system's solars (`StarSystem::init`'s load), which the server
     // creates for the client.
     let _ = world.load_system_solars(he01);
+    solar_factions(&mut world, he01);
     let mut spawn = ShipSpawn::new(player.ship, 0, position, Matrix::IDENTITY);
     spawn.owner_player = 1;
     spawn.equipment = equipment;
@@ -858,6 +915,12 @@ fn visit_flags(dir: &Path) -> std::collections::BTreeMap<u32, u8> {
         .collect()
 }
 
+/// With `OUTPOST_CLIENT_ORACLE_TARGET_DIR` set to a run of
+/// `hud_target.txt`: the contact list's filter, the target commands and
+/// the target view against each of the run's tree dumps after the HUD's
+/// load, without masks. The world gets the factions the server's system
+/// load gives the solars ([`solar_factions`]), and the labels' typewriters
+/// finish at once ([`whole_typewriter_text`]).
 #[test]
 fn the_contact_list_and_the_target_in_flight() {
     let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_TARGET_DIR").map(PathBuf::from) else {
@@ -920,7 +983,7 @@ fn the_contact_list_and_the_target_in_flight() {
     let mut host = QuadHost::default();
     let mut frame = hud_frame;
     let mut compared = 0;
-    let mut masked_total = 0;
+    let mut typewriters = 0;
     for (dump, dump_frame) in dumps {
         while frame < dump_frame {
             for (_, line) in actions.iter().filter(|(f, _)| *f == frame) {
@@ -973,35 +1036,17 @@ fn the_contact_list_and_the_target_in_flight() {
             );
             hud::render(&mut ui, &mut elements, step as f32);
             ui.draw_all(&mut host);
+            typewriters += whole_typewriter_text(&mut ui, &elements);
             frame += 1;
         }
-        // D1125 (temporary): the target panel's view of a target (its
-        // names, the sub-target arrows) waits for P5.7's target view; in
-        // the dumps that show a target, its window is masked.
         let label = dump_label(&dir, dump);
-        let mask: &[&str] = if matches!(
-            label.as_str(),
-            "target-view" | "target-next" | "target-previous"
-        ) {
-            &["HUD_Target"]
-        } else {
-            &[]
-        };
-        // After the clear the reference's hidden labels keep the target's
-        // last names, which the port does not write yet.
-        let fields: &[(&str, &str)] = if label == "target-cleared" {
-            &[("TargetShipName", "text"), ("SubtargetName", "text")]
-        } else {
-            &[]
-        };
-        let (nodes, hidden) = compare_windows_masking(&ui, &elements, &text, dump, mask, fields);
-        println!(
-            "tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal, \
-             {hidden} masked (D1125)"
-        );
+        let nodes = compare_windows(&ui, &elements, &text, dump);
+        println!("tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal");
         compared += nodes;
-        masked_total += hidden;
     }
     assert!(compared > 0, "nothing was compared");
-    println!("t1: {compared} nodes compared, {masked_total} masked under D1125");
+    println!(
+        "t1: {compared} nodes compared, {typewriters} typewriter runs finished at once \
+         (no font backend)"
+    );
 }
