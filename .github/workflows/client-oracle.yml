@@ -140,6 +140,8 @@ jobs:
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
+        #   v1     bar_screens.txt: the same save, then the bar's news and mission vendors
+        #          opened and dumped (P5.10)
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
@@ -279,6 +281,7 @@ jobs:
           $result += RunOracle 'l1' 'load_game.txt' 'none'
           $result += RunOracle 'l2' 'load_game.txt' 'none'
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
+          $result += RunOracle 'v1' 'bar_screens.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
           # point 2.5 km past Dock_Ring_he01_01 from its planet. The opening scene leaves the
@@ -392,6 +395,10 @@ jobs:
           # nn-navmap, nn-inventory, nn-missionlog, nn-help, pause, loadsave-1 and loadsave-2 (and
           # r1's user folder for the saves).
           cargo test --locked -p game-app --test nn_panels_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The bar's vendors (P5.10): the news vendor and the mission vendor against run v1's
+          # tree dumps labelled bar-news, bar-missions and their closes.
+          cargo test --locked -p game-app --test bar_vendors_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
           # the first tree dump.
