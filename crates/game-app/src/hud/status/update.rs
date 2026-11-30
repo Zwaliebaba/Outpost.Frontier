@@ -367,17 +367,12 @@ impl Status {
     /// `HUD_Target_Base::HitTest` once its gates pass (D1121): the open
     /// panel's box around the hit centre.
     pub(super) fn hit_box(&self, ray: Vector) -> bool {
-        if !self.expanded {
-            return false;
-        }
-        let c = self.hit_center;
-        let hw = f64::from(self.hit_half_width);
-        let hh = f64::from(self.hit_half_height);
-        let scale = f64::from(r(f64::from(c.z) / f64::from(ray.z)));
-        let plane_x = r(scale * f64::from(ray.x));
-        let plane_y = r(scale * f64::from(ray.y));
-        let dx = f64::from(r(f64::from(plane_x) - (f64::from(c.x) - hw)));
-        let dy = f64::from(r((f64::from(c.y) + hh) - f64::from(plane_y)));
-        dx > 0.0 && dx < hw + hw && dy > 0.0 && hh + hh > dy
+        crate::hud::target_base_hit_box(
+            self.expanded,
+            self.hit_center,
+            self.hit_half_width,
+            self.hit_half_height,
+            ray,
+        )
     }
 }

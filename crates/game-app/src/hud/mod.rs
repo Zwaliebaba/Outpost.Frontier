@@ -328,6 +328,36 @@ pub struct EventGates {
     pub key_down: bool,
 }
 
+/// `HudTargetBase::HitTest`'s gate: the cursor drawn, the player's
+/// object there and no letterbox.
+pub fn target_base_hit_gate(ui: &mut Ui) -> bool {
+    ui.cursor_drawn && ui.services.player_ship() && !ui.services.letterbox_visible()
+}
+
+/// `HudTargetBase::HitTest`'s box: while open, the ray scaled to the hit
+/// plane's depth inside the box around `center`.
+#[must_use]
+pub fn target_base_hit_box(
+    expanded: bool,
+    center: neuron_core::math::Vector,
+    half_width: f32,
+    half_height: f32,
+    ray: neuron_core::math::Vector,
+) -> bool {
+    if !expanded {
+        return false;
+    }
+    let r = |v: f64| v as f32;
+    let hw = f64::from(half_width);
+    let hh = f64::from(half_height);
+    let scale = f64::from(r(f64::from(center.z) / f64::from(ray.z)));
+    let plane_x = r(scale * f64::from(ray.x));
+    let plane_y = r(scale * f64::from(ray.y));
+    let dx = f64::from(r(f64::from(plane_x) - (f64::from(center.x) - hw)));
+    let dy = f64::from(r((f64::from(center.y) + hh) - f64::from(plane_y)));
+    dx > 0.0 && dx < hw + hw && dy > 0.0 && hh + hh > dy
+}
+
 /// `Event::Handler::OnEvent` of a HUD element at `node`, `None` when the
 /// node is not one of the HUD's handlers (the dispatcher,
 /// [`crate::hud_events`], asks the others).

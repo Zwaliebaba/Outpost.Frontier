@@ -1110,8 +1110,16 @@ impl Widget for HudTarget {
     /// the player's object or with the letterbox up; open, the box round
     /// `HitCenter` first, then `WinControl::HitTest`. The HUD has no
     /// player object yet (D1125), so it is always false.
-    fn hit_test(&mut self, _ui: &mut Ui, _id: NodeId, _ray: Vector) -> bool {
-        false
+    /// `HudTargetBase::HitTest`.
+    fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        super::target_base_hit_gate(ui)
+            && (super::target_base_hit_box(
+                self.expanded,
+                self.hit_center,
+                self.hit_half_width,
+                self.hit_half_height,
+                ray,
+            ) || base::hit_test(ui, id, &self.control, ray))
     }
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);

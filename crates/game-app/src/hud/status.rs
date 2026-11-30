@@ -863,7 +863,8 @@ impl Widget for HudStatus {
     }
     /// `HUD_Target_Base::HitTest` without its gates (D1121).
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
-        self.state.hit_box(ray) || base::hit_test(ui, id, &self.control, ray)
+        crate::hud::target_base_hit_gate(ui)
+            && (self.state.hit_box(ray) || base::hit_test(ui, id, &self.control, ray))
     }
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);

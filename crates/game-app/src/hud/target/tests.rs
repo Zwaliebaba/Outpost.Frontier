@@ -263,3 +263,28 @@ fn the_sub_target_commands_step_through_the_view_s_keys() {
         ]
     );
 }
+
+#[test]
+fn the_hit_test_needs_the_cursor_the_player_and_no_letterbox() {
+    struct InFlight;
+    impl neuron_client::ui::services::UiServices for InFlight {
+        fn player_ship(&mut self) -> bool {
+            true
+        }
+    }
+    let (mut ui, id) = panel();
+    ui.widget_mut::<HudTarget>(id).unwrap().expanded = true;
+    // The ray through the open panel's hit box centre.
+    let ray = Vector::new(-0.387, -0.29, -1.0);
+    let hit = |ui: &mut Ui| ui.with_widget(id, false, |w, ui| w.hit_test(ui, id, ray));
+    ui.cursor_drawn = true;
+    assert!(!hit(&mut ui), "without the player's object");
+    ui.services = Box::new(InFlight);
+    ui.cursor_drawn = false;
+    assert!(!hit(&mut ui), "without the cursor");
+    ui.cursor_drawn = true;
+    assert!(hit(&mut ui));
+    // Collapsed, the box is not tested; the control's own hit test is.
+    ui.widget_mut::<HudTarget>(id).unwrap().expanded = false;
+    assert!(!hit(&mut ui));
+}
