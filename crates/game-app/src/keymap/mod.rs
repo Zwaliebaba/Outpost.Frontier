@@ -271,6 +271,13 @@ fn parse_key_cmd(reader: &mut IniReader, cmd: &mut KeyCmd) -> bool {
     cmd.nickname_id != 0
 }
 
+/// `VK_SHIFT`.
+pub const VK_SHIFT: u32 = 0x10;
+/// `VK_CONTROL`.
+pub const VK_CONTROL: u32 = 0x11;
+/// `VK_MENU` (Alt).
+pub const VK_MENU: u32 = 0x12;
+
 impl KeyMap {
     /// An empty key map, not loaded.
     #[must_use]
@@ -282,6 +289,47 @@ impl KeyMap {
     #[must_use]
     pub fn find_by_id(&self, id: u32) -> Option<usize> {
         self.commands.iter().position(|c| c.nickname_id == id)
+    }
+
+    /// `KeyMapIsCommandHeld(id)`: a binding of the command's first entry
+    /// whose modifiers are down (Shift 1, Ctrl 4, Alt 0x10, read through
+    /// `key_down` for each binding) and whose key is down, or for a mouse
+    /// binding (-1, -2, -3) whose button bit (1, 2, 4) is in
+    /// `mouse_buttons`; false without the command or a binding.
+    pub fn is_command_held(
+        &self,
+        id: u32,
+        key_down: &dyn Fn(u32) -> bool,
+        mouse_buttons: u32,
+    ) -> bool {
+        let Some(command) = self.find_by_id(id).map(|i| &self.commands[i]) else {
+            return false;
+        };
+        command.bindings.iter().any(|b| {
+            let mut modifiers = 0;
+            if key_down(VK_SHIFT) {
+                modifiers = 1;
+            }
+            if key_down(VK_CONTROL) {
+                modifiers |= 4;
+            }
+            if key_down(VK_MENU) {
+                modifiers |= 0x10;
+            }
+            if modifiers & b.modifiers != b.modifiers {
+                return false;
+            }
+            if b.virtual_key >= 0 {
+                return key_down(b.virtual_key.cast_unsigned());
+            }
+            let mask = match b.virtual_key {
+                -3 => 4,
+                -2 => 2,
+                -1 => 1,
+                _ => 0,
+            };
+            mouse_buttons & mask != 0
+        })
     }
 
     /// `FindKeyCmdByNickname`.

@@ -82,24 +82,6 @@ const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
     ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
 ];
 
-/// The commands of the `IDR_COCKPIT` key group, which the HUD camera's
-/// activation registers (`HudCameraActivate`, D2009): their script lines'
-/// `active` flag is masked, counted.
-const COCKPIT_COMMANDS: &[&str] = &["USER_NEXT_TARGET", "USER_PREV_TARGET"];
-
-/// `line` with the note's `active=` flag replaced by `*` when the line runs
-/// one of [`COCKPIT_COMMANDS`].
-fn mask_cockpit_flag(line: &str) -> Option<String> {
-    let command = COCKPIT_COMMANDS
-        .iter()
-        .any(|c| line.contains(&format!("\"text\":\"command {c}\"")));
-    if !command {
-        return None;
-    }
-    let at = line.find("active=")? + 7;
-    Some(format!("{}*{}", &line[..at], &line[at + 1..]))
-}
-
 fn outdir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
 }
@@ -398,26 +380,10 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         run.script.session()
     );
 
-    // session.jsonl, the cockpit commands' `active` flag masked (D2009).
-    let mut cockpit_masks = 0;
-    let mut masked_session = |lines: Vec<String>| -> Vec<String> {
-        lines
-            .into_iter()
-            .map(|l| match mask_cockpit_flag(&l) {
-                Some(m) => {
-                    cockpit_masks += 1;
-                    m
-                }
-                None => l,
-            })
-            .collect()
-    };
-    let ours = masked_session(compare::session_records(run.script.session()).lines);
-    let cpp = masked_session(compare::session_records(&lines(&run_dir, "session.jsonl")).lines);
-    println!(
-        "session.jsonl: {} records; masks D2009 {cockpit_masks}",
-        cpp.len()
-    );
+    // session.jsonl.
+    let ours = compare::session_records(run.script.session()).lines;
+    let cpp = compare::session_records(&lines(&run_dir, "session.jsonl")).lines;
+    println!("session.jsonl: {} records", cpp.len());
     let session_equal = ours == cpp;
     if !session_equal {
         println!(

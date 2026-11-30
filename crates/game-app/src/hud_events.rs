@@ -52,11 +52,11 @@ pub const WM_KEYUP: u32 = 0x101;
 /// The registry (`G_HudCmdRegistryPtr`), the input focus
 /// (`G_HudCmdMode1Filter`, `G_HudCmdFocusStack`) and the event record
 /// (`G_HudCmdRecord`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct HudEvents {
     /// `(event id, handler)`, ordered by the id as a signed number, equal
     /// ids in registration order (the C++'s multimap).
-    registry: Vec<(u32, NodeId)>,
+    registry: Vec<(u32, Handler)>,
     /// The handler that alone receives mode-1 events.
     focus: Option<NodeId>,
     /// The foci pushed aside, oldest first.
@@ -65,12 +65,34 @@ pub struct HudEvents {
     cancel: Vec<NodeId>,
     /// `HudCommandRecord()`: what the handler of an event reads.
     pub record: HudRecord,
+    /// The HUD camera's event face's state, shared with the space state's
+    /// controller ([`crate::hud_camera`]).
+    pub camera: crate::hud_camera::SharedHudCamera,
+}
+
+/// A registered `Event::Handler` face: a window's, or the HUD camera's
+/// (`FHudCamera`'s face at +0xf8), which is no window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handler {
+    Node(NodeId),
+    HudCamera,
+}
+
+impl PartialEq<NodeId> for Handler {
+    fn eq(&self, other: &NodeId) -> bool {
+        *self == Handler::Node(*other)
+    }
 }
 
 impl HudEvents {
     /// `HudRegisterCommandHandler(handler, msg)`: after every entry whose id
     /// is not above `msg` (signed); the same pair may be registered twice.
     pub fn register(&mut self, handler: NodeId, msg: u32) {
+        self.register_handler(Handler::Node(handler), msg);
+    }
+
+    /// [`Self::register`] for any face.
+    pub fn register_handler(&mut self, handler: Handler, msg: u32) {
         let at = self
             .registry
             .iter()
@@ -81,11 +103,17 @@ impl HudEvents {
 
     /// `HudUnregisterCommand(handler, msg)`: every entry of the pair.
     pub fn unregister(&mut self, handler: NodeId, msg: u32) {
-        self.registry.retain(|&(m, h)| m != msg || h != handler);
+        self.registry
+            .retain(|&(m, h)| m != msg || h != Handler::Node(handler));
     }
 
     /// `HudUnregisterCommandHandler(handler)`: every entry of the handler.
     pub fn unregister_all(&mut self, handler: NodeId) {
+        self.unregister_handler(Handler::Node(handler));
+    }
+
+    /// [`Self::unregister_all`] for any face.
+    pub fn unregister_handler(&mut self, handler: Handler) {
         self.registry.retain(|&(_, h)| h != handler);
     }
 
@@ -147,10 +175,12 @@ impl HudEvents {
     /// order (it calls them last first); in mode 1 only the input focus,
     /// when there is one.
     #[must_use]
-    pub fn handlers(&self, msg: u32, mode: i32) -> Vec<NodeId> {
+    pub fn handlers(&self, msg: u32, mode: i32) -> Vec<Handler> {
         self.registry
             .iter()
-            .filter(|&&(m, h)| m == msg && (mode != 1 || self.focus.is_none_or(|f| f == h)))
+            .filter(|&&(m, h)| {
+                m == msg && (mode != 1 || self.focus.is_none_or(|f| Handler::Node(f) == h))
+            })
             .map(|&(_, h)| h)
             .collect()
     }
@@ -221,11 +251,14 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
         }
         (events.handlers(msg, mode), events.record)
     };
-    if handlers
-        .into_iter()
-        .rev()
-        .any(|handler| on_event(ui, handler, msg, &record))
-    {
+    if handlers.into_iter().rev().any(|handler| match handler {
+        Handler::Node(node) => on_event(ui, node, msg, &record),
+        Handler::HudCamera => {
+            let camera = std::rc::Rc::clone(&events.borrow().camera);
+            let mut camera = camera.borrow_mut();
+            crate::hud_camera::on_event(ui, &mut camera, msg, &record)
+        }
+    }) {
         return true;
     }
     if mode != 1 || msg != EVENT_CANCEL || !record.down {
@@ -360,7 +393,7 @@ mod tests {
         events.register(b, 0xffff_ffff);
         assert_eq!(
             events.registry,
-            [(0xffff_ffff, b), (1, b), (15, a), (15, c)]
+            [(0xffff_ffff, b), (1, b), (15, a), (15, c)].map(|(m, h)| (m, Handler::Node(h)))
         );
         assert_eq!(events.handlers(EVENT_CANCEL, 1), [a, c]);
         events.push_input_focus(c);
@@ -372,7 +405,7 @@ mod tests {
         assert_eq!(events.input_focus(), None);
         events.unregister(c, EVENT_CANCEL);
         events.unregister_all(b);
-        assert_eq!(events.registry, [(15, a)]);
+        assert_eq!(events.registry, [(15, Handler::Node(a))]);
     }
 
     #[test]
