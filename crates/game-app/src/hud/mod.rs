@@ -22,6 +22,7 @@
 
 pub mod button_mover;
 pub mod caption;
+pub mod comm;
 pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
