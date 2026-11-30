@@ -857,6 +857,9 @@ fn the_contact_list_and_the_target_in_flight() {
                     hud_events::dispatch(&mut ui, &events, id, 1);
                 }
             }
+            // The HUD's commands to the player's ship (the packets go to
+            // the server; the world is the shared one).
+            let _ = hud::apply_selection(&mut ui, &mut world, Some(ship));
             // The client's order: the interface's update, then the space
             // state's update, which ends with the HUD's reads of the
             // player, then the HUD camera's draw and the interface's.

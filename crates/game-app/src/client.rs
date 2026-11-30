@@ -594,6 +594,24 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             keymap: &core.keymap,
             events: &core.events,
         });
+        // The HUD's commands that reach the player's ship, where the
+        // reference's handlers act on them.
+        if let (Some(ui), Some(session), Some(link)) = (
+            self.interface.ui(),
+            core.session.as_deref_mut(),
+            core.link.as_mut(),
+        ) {
+            let ship = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle);
+            for packet in crate::hud::apply_selection(ui, session.world(), ship) {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetTarget(packet),
+                ));
+            }
+        }
         let frame = run.script.frame();
         if let Some(log) = core.link.as_mut().and_then(|l| l.receiver.log.as_mut()) {
             log.set_frame(frame);

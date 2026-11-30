@@ -136,6 +136,82 @@ pub struct HudContactList {
     /// `G_ContactListLastScroll`: the first row the last layout showed,
     /// -1 before any.
     pub last_scroll: i64,
+    /// The player's object id and its ship's target's, as the client last
+    /// handed them ([`prepare`]): what `OnEvent` and `SelectEntry` read.
+    pub player_id: u32,
+    pub target_id: Option<u32>,
+    /// A row selected (`SendSelectTarget`'s object id), for the client to
+    /// apply with the player's ship ([`take_selection`]).
+    pub pending_select: Option<u32>,
+}
+
+impl HudContactList {
+    /// `HUD_ContactList::OnEvent` (`USER_NEXT_TARGET` 0x1d,
+    /// `USER_PREV_TARGET` 0x1e), for a player ship in space (`gates`):
+    /// with rows, the row after (before) the target's, wrapping and
+    /// stepping over the player's own row once; without a listed target
+    /// the first row.
+    pub fn on_event(&mut self, msg: u32, gates: super::EventGates) -> bool {
+        if gates.mouse_pick_blocked || !gates.player_ship {
+            return false;
+        }
+        let count = self.entries.len();
+        if count == 0 {
+            return false;
+        }
+        if let Some(target) = self.target_id
+            && let Some(found) = self
+                .entries
+                .iter()
+                .position(|e| e.object.is_some() && e.id == target)
+        {
+            let step = |row: usize, forward: bool| {
+                if forward {
+                    if row + 1 >= count { 0 } else { row + 1 }
+                } else if row == 0 {
+                    count - 1
+                } else {
+                    row - 1
+                }
+            };
+            let forward = match msg {
+                0x1d => true,
+                0x1e => false,
+                _ => return false,
+            };
+            let mut row = step(found, forward);
+            if self.entries[row].id == self.player_id {
+                row = step(row, forward);
+            }
+            self.select_entry(row);
+            return true;
+        }
+        self.select_entry(0);
+        true
+    }
+
+    /// `SelectEntry(index)`: an object's row targets the object
+    /// (`SendSelectTarget`) unless it is the player; the waypoints' rows
+    /// are D2003's.
+    fn select_entry(&mut self, index: usize) {
+        let Some(entry) = self.entries.get(index) else {
+            return;
+        };
+        if entry.kind == 4 || entry.kind == 3 {
+            return;
+        }
+        if entry.id == self.player_id {
+            return;
+        }
+        self.pending_select = Some(entry.id);
+    }
+}
+
+/// The row a command or a click selected since the last call: the object
+/// id `SendSelectTarget` names (the select-target command 0x1c).
+pub fn take_selection(ui: &mut Ui, window: NodeId) -> Option<u32> {
+    ui.widget_mut::<HudContactList>(window)
+        .and_then(|l| l.pending_select.take())
 }
 
 fn text_init(style: &'static [u8], position: Vector, width: f32, height: f32) -> TextInit<'static> {
@@ -461,12 +537,14 @@ const GROUP_NAME_DROP: f64 = 0.004;
 /// frame's draw: with the interface and HUD options on, the cursor, the
 /// player and no letterbox, the timers stepped by `frame_time` (the capped
 /// frame time) and, every three seconds or when dirty, the rows rebuilt
-/// from `source` (made only then).
+/// from `source` (made only then). `player` is the player's object id and
+/// its ship's target's, which the list's commands read.
 pub fn prepare<S: rebuild::ContactSource>(
     ui: &mut Ui,
     window: NodeId,
     frame_time: f64,
     single_player: bool,
+    player: (u32, Option<u32>),
     source: impl FnOnce() -> S,
 ) {
     let gate = ui
@@ -484,6 +562,7 @@ pub fn prepare<S: rebuild::ContactSource>(
     let Some(list) = ui.widget_mut::<HudContactList>(window) else {
         return;
     };
+    (list.player_id, list.target_id) = player;
     list.drawn = gate;
     if !gate {
         return;
