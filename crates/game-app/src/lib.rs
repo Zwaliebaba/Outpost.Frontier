@@ -347,7 +347,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut camera = cameras::StillCamera::new(mode.back_buffer());
     let mut window = Some(window);
     let mut frame_state = frame::FrameState::default();
-    // Engine-made effects already warned of in space frames (D1405).
+    // The previous frame's engine-made effects in a space frame (D1405).
     let mut warned_unowned = 0;
     loop {
         // UpdateClientTiming.
@@ -428,10 +428,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         let report = cx.interface.frame_scene(input, &mut camera, mouse, scene);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
-        // whenever more appear; an oracle run fails on it, and a debug
-        // build stops.
-        if report.unowned_effects > warned_unowned {
-            warned_unowned = report.unowned_effects;
+        // whenever the count rises from the frame before; an oracle run
+        // fails on it, and a debug build stops.
+        let rose = report.unowned_effects > warned_unowned;
+        warned_unowned = report.unowned_effects;
+        if rose {
             let text = format!(
                 "WARNING: {} engine-made effect(s) in a space frame are neither stepped nor drawn (D1405)",
                 report.unowned_effects
