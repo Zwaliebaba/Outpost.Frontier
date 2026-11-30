@@ -48,9 +48,11 @@ mod frame;
 pub mod lights;
 pub mod options;
 pub mod order;
+mod scene_fx;
 mod scene_host;
 mod shapes;
 pub mod sound;
+mod space_fx;
 pub mod ui_host;
 pub mod ui_meshes;
 #[cfg(windows)]
@@ -108,6 +110,7 @@ pub use frame::{FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
+pub use scene_fx::{SceneDraw, SceneEffects};
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
     SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
@@ -115,6 +118,7 @@ pub use scene_host::{
 };
 pub use shapes::StackShapes;
 pub use sound::{SoundId, SoundInfo, SoundTables};
+pub use space_fx::EngineFx;
 
 /// The interface's shared mesh and material file (`Win3DStartupManager`).
 const INTERFACE_GENERIC: &[u8] = b"interface\\interface.generic.vms";
@@ -242,6 +246,62 @@ struct Model {
 struct LiveEffect {
     parent: NodeId,
     effect: Effect,
+    /// Who steps and draws it: the engine's frame, or the space effects'
+    /// walk through [`EngineFx`] (one owner per effect).
+    owner: FxOwner,
+    /// The calls it had in the frame `ran.0`, to find a second one.
+    ran: (u64, FxRan),
+}
+
+/// Who steps and draws a live effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FxOwner {
+    /// Made by [`Engine::create_effect`]: the frame composes, updates and
+    /// draws it.
+    Engine,
+    /// Made through [`EngineFx`]: only the space effects' walk does.
+    Space,
+}
+
+/// The calls an effect had in one frame.
+#[derive(Clone, Copy, Debug, Default)]
+struct FxRan {
+    compose: u8,
+    update: u8,
+    draw: u8,
+}
+
+/// One of the per-frame calls on an effect.
+#[derive(Clone, Copy, Debug)]
+enum FxCall {
+    Compose,
+    Update,
+    Draw,
+}
+
+impl LiveEffect {
+    fn new(parent: NodeId, effect: Effect, owner: FxOwner) -> Self {
+        Self {
+            parent,
+            effect,
+            owner,
+            ran: (u64::MAX, FxRan::default()),
+        }
+    }
+
+    /// Counts `call` in `frame`; true when it is the frame's second.
+    fn mark(&mut self, frame: u64, call: FxCall) -> bool {
+        if self.ran.0 != frame {
+            self.ran = (frame, FxRan::default());
+        }
+        let slot = match call {
+            FxCall::Compose => &mut self.ran.1.compose,
+            FxCall::Update => &mut self.ran.1.update,
+            FxCall::Draw => &mut self.ran.1.draw,
+        };
+        *slot = slot.saturating_add(1);
+        *slot > 1
+    }
 }
 
 /// `ParticleEffectCleanupParticleFx`: the effect stopped (`Slot13(7)`) and
@@ -351,6 +411,10 @@ pub struct Engine<B: Backend + 'static> {
     deformable_events: Vec<DeformableEvent>,
     appearance: Option<Appearance>,
     effects: Vec<Option<LiveEffect>>,
+    /// The frames run, numbering the effects' per-frame calls.
+    frame_index: u64,
+    /// Second compose, update or draw calls on one effect in one frame.
+    fx_double_calls: usize,
     scripts: Vec<Option<Player>>,
     /// The client's sounds.
     sound: sound::EngineSound,
@@ -802,6 +866,8 @@ impl<B: Backend + 'static> Engine<B> {
             deformable_events: Vec::new(),
             appearance,
             effects,
+            frame_index: 0,
+            fx_double_calls: 0,
             scripts,
             sound,
             data: Some(data),
@@ -1163,7 +1229,8 @@ impl<B: Backend + 'static> Engine<B> {
         let parent = self.particles.create_node(NodeClass::Node);
         match self.particles.create_effect(parent, hash, &mut services) {
             Ok(effect) => {
-                self.effects.push(Some(LiveEffect { parent, effect }));
+                self.effects
+                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Engine)));
                 Ok(EffectId(self.effects.len() - 1))
             }
             Err(e) => {
@@ -1209,6 +1276,14 @@ impl<B: Backend + 'static> Engine<B> {
             cleanup_effect(&mut self.particles, live, &mut services);
         }
         self.settle_fx_meshes();
+    }
+
+    /// How many times an effect was composed, updated or drawn a second
+    /// time in one frame since the engine started: zero while every effect
+    /// has one owner.
+    #[must_use]
+    pub fn fx_double_calls(&self) -> usize {
+        self.fx_double_calls
     }
 
     /// The meshes of the client's mesh factory still held by the effects'

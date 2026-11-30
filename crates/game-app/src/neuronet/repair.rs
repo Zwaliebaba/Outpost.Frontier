@@ -988,13 +988,17 @@ impl Widget for NnRepair {
         self.total_cost = made.total_cost;
         self.not_enough_cash = made.not_enough_cash;
         self.show_player_cash(ui);
+        ui.services.push_cancel_handler(id, 0);
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The destructors: `WinControl`'s, then `Event::Handler`'s
+    /// (`HudDestroyEventHandler`: off the cancel stack).
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
+        ui.services.remove_cancel_handler(id, 0);
     }
     /// `NN_Repair::Update`: `Win3D::Update`, then the list rebuilt when the
     /// player's equipment, collision groups or hull moved. (The close out
@@ -1059,6 +1063,32 @@ pub fn set_input(ui: &mut Ui, id: NodeId, input: RepairInput) {
     if let Some(w) = ui.widget_mut::<NnRepair>(id) {
         w.input = input;
     }
+}
+
+/// `NN_Repair::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s close
+/// (0x10, which the cancel stack sends) hides the window, takes it off its
+/// parent and deletes it with its children (`DeleteSelf`); any other event
+/// is not taken. (`NavBarCloseService(false)` before the delete: D1140.)
+pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+    if msg != 0x10 {
+        return false;
+    }
+    if let Some(node) = ui.node_mut(id) {
+        node.flags &= 0xfc;
+    }
+    ui.reparent(id, None);
+    delete_self(ui, id);
+    true
+}
+
+/// `DeleteSelf`: every child's tree deleted (the next sibling read first),
+/// then `Destroy` (slot 10) and the window deleted.
+fn delete_self(ui: &mut Ui, id: NodeId) {
+    for child in ui.children(id) {
+        ui.delete_tree(child);
+    }
+    ui.destroy(id);
+    ui.delete(id);
 }
 
 #[cfg(test)]

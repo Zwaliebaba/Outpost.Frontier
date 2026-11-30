@@ -243,7 +243,8 @@ pub fn room_pads_line(frame: u32, runtime: &crate::base::room_runtime::RoomRunti
 }
 
 /// The `roomruntime` record `CreateRoomRuntime` writes at its end: the
-/// props and the buttons.
+/// props, the buttons, the character placements, the camera (without its
+/// viewport's parts) and the lights.
 #[must_use]
 pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRuntime) -> String {
     let mut j = head(frame, "roomruntime");
@@ -270,6 +271,32 @@ pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRu
             .int("behavior", b.behavior)
             .uint("location", b.location)
             .end_object();
+    }
+    j.end_array().begin_array("placements");
+    for name in &runtime.placements {
+        j.begin_object_item();
+        text(&mut j, "name", name.as_deref());
+        j.end_object();
+    }
+    j.end_array().begin_object("camera");
+    let cam = &runtime.camera;
+    floats(&mut j, "pos", &cam.position);
+    floats(&mut j, "orient", &cam.orientation);
+    j.float("half_fov_x", cam.half_fov_x_deg)
+        .float("z_near", cam.z_near)
+        .float("z_far", cam.z_far)
+        .end_object()
+        .begin_array("lights");
+    for w in &runtime.lights {
+        let l = &w.light;
+        j.begin_object_item()
+            .uint("group", u32::from(w.group))
+            .int("type", l.kind)
+            .uint("flags", u32::from(l.flags));
+        floats(&mut j, "d3d", &l.d3d.map(f32::from_bits));
+        floats(&mut j, "orient", &l.orient);
+        floats(&mut j, "position", &l.position);
+        j.end_object();
     }
     j.end_array();
     j.finish()
