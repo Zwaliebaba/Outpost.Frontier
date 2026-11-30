@@ -30,6 +30,7 @@ use game_app::hud::status::{
 };
 use game_app::hud::{self, FACTORIES};
 use game_app::hud_events::{self, EventServices, HudEvents};
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
@@ -40,7 +41,7 @@ use game_sim::protocol::records::EquipRecord;
 use neuron_client::ui::montage;
 use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::shape::FixedTextures;
-use neuron_client::ui::tree::Ui;
+use neuron_client::ui::tree::{Property, QuadHost, Ui};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
@@ -744,6 +745,139 @@ fn the_panels_follow_their_commands_in_flight() {
             );
             ui.update_all(step);
             hud::render(&mut ui, &mut elements, step as f32);
+            frame += 1;
+        }
+        let nodes = compare_windows(&ui, &elements, &text, dump);
+        println!("tree.jsonl dump {dump}: {nodes} nodes of the HUD's windows are equal");
+        compared += nodes;
+    }
+    assert!(compared > 0, "nothing was compared");
+}
+
+/// The script lines `click <name>` and `command <nickname>` of a run:
+/// `(frame, line)`.
+fn script_actions(dir: &Path) -> Vec<(u32, String)> {
+    let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    session
+        .lines()
+        .filter(|l| {
+            l.contains("\"rec\":\"script\"")
+                && (l.contains("\"text\":\"command ") || l.contains("\"text\":\"click "))
+        })
+        .map(|l| {
+            let text = quoted(l, "\"rec\":\"script\"", "text");
+            (field(l, "frame").parse().unwrap(), text.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn the_contact_list_and_the_target_in_flight() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_TARGET_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_TARGET_DIR is not set; nothing was compared");
+        return;
+    };
+    let events = Rc::new(RefCell::new(HudEvents::default()));
+    let state = Rc::new(RefCell::new(ClientServiceState::default()));
+    let services = EventServices {
+        inner: Box::new(ClientServices {
+            inner: Box::new(DataFiles(data_dir())),
+            state: Rc::clone(&state),
+        }),
+        events: Rc::clone(&events),
+    };
+    let Some((mut ui, mut elements, _)) = hud_with(Box::new(services)) else {
+        return;
+    };
+    state.borrow_mut().player_ship = true;
+    ui.cursor_drawn = true;
+    let (mut world, ship, equipment) = he01_world();
+    // The client's objects: every object of the system, as the server's
+    // creates register them, and the spatial partition.
+    let mut objects = ClientObjects::default();
+    let he01 = create_id(b"he01");
+    for h in world.objects_in(he01) {
+        let Some(o) = world.get(h) else { continue };
+        let Some(kind) = ClientObjectKind::of(o.kind) else {
+            continue;
+        };
+        let object = ClientObject {
+            id: o.simple.id,
+            kind,
+            archetype: o.archetype,
+            handle: Some(h),
+            remote_physics: false,
+        };
+        objects.register(object, &world);
+    }
+    objects.rebuild_spatial(&world);
+    let visited = std::collections::BTreeMap::new();
+    let (step, hud_frame) = step_and_hud_frame(&dir);
+    ui.frame_time = step;
+    let session_flags = session_flags(&dir);
+    let text = std::fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dumps = dumps_from(&dir, hud_frame);
+    let actions = script_actions(&dir);
+    assert!(
+        !dumps.is_empty(),
+        "the run has tree dumps after the HUD's load"
+    );
+    assert!(!actions.is_empty(), "the run has click and command lines");
+    let list = elements
+        .items
+        .iter()
+        .find(|i| i.name() == hud::contact_list::SECTION)
+        .and_then(|i| i.window())
+        .expect("HUD_ContactList");
+    let mut host = QuadHost::default();
+    let mut frame = hud_frame;
+    let mut compared = 0;
+    for (dump, dump_frame) in dumps {
+        while frame < dump_frame {
+            for (_, line) in actions.iter().filter(|(f, _)| *f == frame) {
+                if let Some(name) = line.strip_prefix("click ") {
+                    // The button's activation reaches its parent at once.
+                    let button = ui.find_by_name(name.as_bytes()).expect(name);
+                    let parent = ui.parent(button).unwrap_or(list);
+                    ui.property(
+                        parent,
+                        Property::FromChild {
+                            msg: 0x26,
+                            from: button,
+                            value: 0,
+                        },
+                    );
+                } else if let Some(nickname) = line.strip_prefix("command ") {
+                    let id = game_app::keymap::nickname_id(nickname.as_bytes());
+                    events.borrow_mut().record = HudRecord {
+                        message: hud_events::WM_KEYDOWN,
+                        down: true,
+                        ..HudRecord::default()
+                    };
+                    hud_events::dispatch(&mut ui, &events, id, 1);
+                }
+            }
+            // The client's order: the interface's update, then the space
+            // state's update, which ends with the HUD's reads of the
+            // player, then the HUD camera's draw and the interface's.
+            ui.update_all(step);
+            hud::update_flight(
+                &mut ui,
+                &elements,
+                hud::PlayerView {
+                    world: Some(&mut world),
+                    ship: Some(ship),
+                    session_flags,
+                    equipment: &equipment,
+                    camera_ship: true,
+                    objects: Some(&objects),
+                    visited: Some(&visited),
+                    frame_time: step,
+                    ..hud::PlayerView::default()
+                },
+            );
+            hud::render(&mut ui, &mut elements, step as f32);
+            ui.draw_all(&mut host);
             frame += 1;
         }
         let nodes = compare_windows(&ui, &elements, &text, dump);

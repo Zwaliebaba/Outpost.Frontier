@@ -8,8 +8,10 @@ use neuron_core::math::Vector;
 /// `kDefaultRadarRange`: the range without a scanner, and the limit under
 /// which a scanner's range bounds the search.
 pub const DEFAULT_RADAR_RANGE: f32 = 2500.0;
-/// `kNearRangeSq`: 5000 squared.
-pub const NEAR_RANGE_SQ: f64 = 25_000_000.0;
+/// `kNearRangeSq` (a `float`): 14000 squared.
+pub const NEAR_RANGE_SQ: f64 = 196_000_000.0;
+/// `kUnlimitedRange`: the limit of a search the scanner does not bound.
+pub const UNLIMITED_RANGE: f32 = 1.0e30;
 /// `kSpatialQueryRadius`.
 pub const SPATIAL_QUERY_RADIUS: f32 = 14_000.0;
 
@@ -223,7 +225,11 @@ fn solar_entry(
             shown.then_some(2)
         };
     }
-    if !(dist_sq < NEAR_RANGE_SQ) {
+    // Not nearer (or unordered): left out.
+    if !matches!(
+        dist_sq.partial_cmp(&NEAR_RANGE_SQ),
+        Some(std::cmp::Ordering::Less)
+    ) {
         return None;
     }
     if o.veilborn && filter != 3 {
@@ -278,7 +284,7 @@ pub fn rebuild(
     let (limited, limit) = if range < DEFAULT_RADAR_RANGE {
         (true, range)
     } else {
-        (false, f32::MAX)
+        (false, UNLIMITED_RANGE)
     };
     #[allow(clippy::cast_possible_truncation)]
     let range_sq = (f64::from(range) * f64::from(range)) as f32;
@@ -395,14 +401,14 @@ pub fn rebuild(
     // The client's watch list (D2003: none).
 
     // The player's target when nothing listed it.
-    if panel_mode != 2 && (filter == 0 || filter == 4) {
-        if let Some(target) = player.target
-            && !b.target_listed
-            && let Some(o) = src.find(target)
-            && let Some(kind) = classify(&o)
-        {
-            b.push(kind, &o);
-        }
+    if panel_mode != 2
+        && (filter == 0 || filter == 4)
+        && let Some(target) = player.target
+        && !b.target_listed
+        && let Some(o) = src.find(target)
+        && let Some(kind) = classify(&o)
+    {
+        b.push(kind, &o);
     }
 
     let mut entries = b.entries;

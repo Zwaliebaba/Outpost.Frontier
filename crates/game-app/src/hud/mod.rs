@@ -363,6 +363,12 @@ pub struct PlayerView<'a> {
     /// element (`HudElementListSetTarget`): the elements' `Target` and the
     /// status panel's view object.
     pub camera_ship: bool,
+    /// The client's objects (`ClientObjDb`).
+    pub objects: Option<&'a crate::objects::ClientObjects>,
+    /// The visit flags (`SetPlayerVisitFlags`).
+    pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
+    /// `GetClientFrameTimeCapped`, for the frame's draw.
+    pub frame_time: f64,
 }
 
 /// What the elements read of the player before an interface update:
@@ -416,6 +422,27 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             ..status::StatusInput::default()
         };
         status::update_input(ui, window, input);
+    }
+    // The contact list's draw: its timers and, when due, its rebuild from
+    // the client's objects.
+    if let (Some(window), Some(objects)) = (window(contact_list::SECTION), player.objects) {
+        let paused = ui.services.skip_local_server_tick();
+        let empty = std::collections::BTreeMap::new();
+        let visited = player.visited.unwrap_or(&empty);
+        let single_player = player.world.is_some();
+        let world = player.world.as_deref_mut();
+        contact_list::prepare(
+            ui,
+            window,
+            player.frame_time,
+            single_player,
+            || match world {
+                Some(world) => {
+                    contact_list::source::WorldContacts::read(world, objects, visited, ship, paused)
+                }
+                None => contact_list::source::WorldContacts::default(),
+            },
+        );
     }
 }
 
