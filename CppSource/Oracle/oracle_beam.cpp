@@ -224,6 +224,12 @@ namespace
     }
 }
 
+// The walk for the other suites' effects (oracle_particle_effect.cpp).
+void OracleEffectBucketWalk(FSpaceCamera* Cam, float Dt, int TypeIndex)
+{
+    OracleBucketWalk(Cam, Dt, TypeIndex);
+}
+
 void RunBeamWalkSuite()
 {
     Suite Out("beam_walk.jsonl");

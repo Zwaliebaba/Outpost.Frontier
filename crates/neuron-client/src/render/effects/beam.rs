@@ -430,7 +430,32 @@ pub struct BeamEffect {
     pub radius: f32,
 }
 
+/// `kProgressLengthPad`: added to the shape's lengths for the time the
+/// beam takes to reach them.
+const PROGRESS_LENGTH_PAD: f64 = 7.5;
+/// `kProgressFallback`: the length used without a shape.
+const PROGRESS_FALLBACK: f64 = 50.0;
+
 impl BeamEffect {
+    /// `BeamEffectSetProgressFromSpeed`: the time to full length is the
+    /// shape's core and tail lengths plus 7.5 (50 without a shape) over the
+    /// projectile's speed, evaluated as the reference's x87 does and
+    /// stored once (T11).
+    pub fn set_progress_from_speed(&mut self, speed: f32) {
+        let length = self.shape.map_or(PROGRESS_FALLBACK, |s| {
+            f64::from(s.core_length) + f64::from(s.tail_length) + PROGRESS_LENGTH_PAD
+        });
+        self.state.progress_denom = f32_of(length / f64::from(speed));
+    }
+
+    /// `BeamEffectSetHitFlags`: +0x70 bit 1 the beam hit something, bit 2
+    /// it hit the player.
+    pub fn set_hit_flags(&mut self, hit: bool, hit_player: bool) {
+        let f = self.state.flags;
+        let f = ((u8::from(hit) << 1 ^ f) & 2) ^ f;
+        self.state.flags = ((u8::from(hit_player) << 2 ^ f) & 4) ^ f;
+    }
+
     /// The constructor: the base's, the state's and a radius of 50.
     #[must_use]
     pub fn new(type_id: usize) -> Self {
@@ -737,5 +762,26 @@ mod tests {
             off,
             &mut batch
         ));
+    }
+
+    #[test]
+    fn the_progress_follows_the_speed_and_the_hit_flags_their_bits() {
+        let mut beam = BeamEffect::new(BEAM_EFFECT_TYPE);
+        beam.set_progress_from_speed(100.0);
+        assert_eq!(
+            beam.state.progress_denom, 0.5,
+            "50 over 100 without a shape"
+        );
+        let mut shape = shape(1);
+        shape.core_length = 10.0;
+        shape.tail_length = 2.5;
+        beam.shape = Some(shape);
+        beam.set_progress_from_speed(400.0);
+        assert_eq!(beam.state.progress_denom, 0.05, "(10 + 2.5 + 7.5) / 400");
+        beam.state.flags = 0b1001;
+        beam.set_hit_flags(true, false);
+        assert_eq!(beam.state.flags, 0b1011);
+        beam.set_hit_flags(false, true);
+        assert_eq!(beam.state.flags, 0b1101);
     }
 }

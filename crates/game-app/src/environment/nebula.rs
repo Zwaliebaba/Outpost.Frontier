@@ -418,6 +418,21 @@ pub struct NebulaFile {
     pub light: NebulaLight,
     /// The `exclusion` names of each `[Exclusion Zones]` section, in order.
     pub exclusions: Vec<Vec<u8>>,
+    /// Each `[Exclusion Zones]` section's `exclusion`, `fog_far` and
+    /// `zone_shell` lines, in order (`ParseExclusionZonesSection` applies
+    /// them against the zones it finds).
+    pub exclusion_sections: Vec<Vec<ExclusionLine>>,
+}
+
+/// A line of an `[Exclusion Zones]` section the fog reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExclusionLine {
+    /// `exclusion`: a zone's nickname.
+    Zone(Vec<u8>),
+    /// `fog_far`.
+    FogFar(f32),
+    /// `zone_shell`: the shell's name.
+    Shell(Vec<u8>),
 }
 
 impl NebulaFile {
@@ -501,11 +516,18 @@ impl NebulaFile {
                     }
                 }
             } else if reader.is_header(b"Exclusion Zones") {
+                let mut lines = Vec::new();
                 while reader.read_value() {
                     if reader.is_value(b"exclusion") {
                         self.exclusions.push(reader.value_string());
+                        lines.push(ExclusionLine::Zone(reader.value_string()));
+                    } else if reader.is_value(b"fog_far") {
+                        lines.push(ExclusionLine::FogFar(float(reader, 0)));
+                    } else if reader.is_value(b"zone_shell") {
+                        lines.push(ExclusionLine::Shell(reader.value_string()));
                     }
                 }
+                self.exclusion_sections.push(lines);
             }
         }
     }
