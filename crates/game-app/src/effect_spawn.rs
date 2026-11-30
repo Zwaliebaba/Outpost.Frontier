@@ -14,7 +14,7 @@
 
 use neuron_client::render::effects::host::{ParticleHost, ParticleVis};
 use neuron_client::render::effects::particle::{ParticleArch, ParticleEffect, start_particle};
-use neuron_client::render::effects::set::EffectId;
+use neuron_client::render::effects::set::{EffectHost, EffectId};
 use neuron_core::math::{Transform, Vector};
 
 use crate::effect_arch::{EffectArch, EffectArchDb, VisEffectArch};
@@ -59,7 +59,12 @@ impl Companion {
     }
 
     /// `CliEffectCompanionArmStop`: the particle killed (its slot 1).
-    pub fn arm_stop(&self, effects: &mut SpaceEffects, fx: &mut dyn ParticleHost) {
+    pub fn arm_stop(
+        &self,
+        effects: &mut SpaceEffects,
+        host: &dyn EffectHost,
+        fx: &mut dyn ParticleHost,
+    ) {
         if let Some(id) = self.particle {
             let SpaceEffects {
                 particles,
@@ -68,7 +73,7 @@ impl Companion {
                 beam_texture,
                 ..
             } = effects;
-            let frame = walk_frame(types, *walk, beam_texture.is_some(), true);
+            let frame = walk_frame(types, *walk, beam_texture.is_some(), true, host);
             particles.kill(id, &frame, fx);
         }
     }
@@ -106,6 +111,7 @@ impl EffectList {
         &mut self,
         companion: &mut Companion,
         effects: &mut SpaceEffects,
+        host: &dyn EffectHost,
         fx: &mut dyn ParticleHost,
     ) -> bool {
         let Some(node) = self
@@ -116,7 +122,7 @@ impl EffectList {
             return false;
         };
         node.clear(effects, fx);
-        companion.arm_stop(effects, fx);
+        companion.arm_stop(effects, host, fx);
         companion.clear(effects, fx);
         true
     }
@@ -127,18 +133,79 @@ impl EffectList {
         &mut self,
         filter: Option<u32>,
         effects: &mut SpaceEffects,
+        host: &dyn EffectHost,
         fx: &mut dyn ParticleHost,
     ) {
         for node in &mut self.nodes {
             if filter.is_some() && (node.arch.is_none() || node.arch != filter) {
                 continue;
             }
-            node.arm_stop(effects, fx);
+            node.arm_stop(effects, host, fx);
             node.clear(effects, fx);
         }
         for mut node in std::mem::take(&mut self.nodes) {
             node.clear(effects, fx);
         }
+    }
+}
+
+/// Where [`EffectList::detach_part`] moves a detached part's live effects:
+/// the new owner's list and its watch.
+pub struct NewOwner<'a> {
+    /// The new owner's effect list.
+    pub list: &'a mut EffectList,
+    /// The new owner (the particle's owner watcher).
+    pub watch: u32,
+}
+
+impl EffectList {
+    /// `CliEffectListDetachPart`: every node whose particle is attached to
+    /// `part` or one of its descendants (`is_descendant(part, instance)`)
+    /// leaves the list. With a new owner, one still alive (not dead) goes
+    /// to the end of the new owner's list and follows the new owner;
+    /// every other is stopped and released. A node attached to no instance
+    /// (-1) stays. (The sound and light parts are not ported, D1406: a
+    /// node holds a particle or nothing.)
+    pub fn detach_part(
+        &mut self,
+        part: i32,
+        mut new_owner: Option<NewOwner<'_>>,
+        is_descendant: &dyn Fn(i32, i32) -> bool,
+        effects: &mut SpaceEffects,
+        host: &dyn EffectHost,
+        fx: &mut dyn ParticleHost,
+    ) {
+        let mut kept = Vec::with_capacity(self.nodes.len());
+        for mut node in std::mem::take(&mut self.nodes) {
+            let Some(instance) = node
+                .particle
+                .and_then(|id| effects.particles.get(id))
+                .map(|p| p.base.instance)
+            else {
+                kept.push(node);
+                continue;
+            };
+            if instance == -1 || !is_descendant(part, instance) {
+                kept.push(node);
+                continue;
+            }
+            let moved = match new_owner.as_mut() {
+                Some(owner) if node.alive(effects) => {
+                    owner.list.insert(&node, effects);
+                    if let Some(p) = node.particle.and_then(|id| effects.particles.get_mut(id)) {
+                        p.base.watch = Some(owner.watch);
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if !moved {
+                node.arm_stop(effects, host, fx);
+                node.clear(effects, fx);
+            }
+            node.clear(effects, fx);
+        }
+        self.nodes = kept;
     }
 }
 
@@ -215,6 +282,7 @@ pub fn create_one_shot(
     list: Option<&mut EffectList>,
     options: SpawnOptions,
     want_companion: bool,
+    host: &dyn EffectHost,
     fx: &mut dyn ParticleHost,
 ) -> Option<Option<Companion>> {
     if !options.effects {
@@ -240,7 +308,13 @@ pub fn create_one_shot(
                 beam_texture,
                 ..
             } = &mut *effects;
-            let frame = walk_frame(types, *walk, beam_texture.is_some(), options.particles);
+            let frame = walk_frame(
+                types,
+                *walk,
+                beam_texture.is_some(),
+                options.particles,
+                host,
+            );
             let parch = particle_arch(db, arch);
             start_particle(particles, id, Some(&parch), &frame, fx, |p| p)
         };
@@ -286,6 +360,20 @@ mod tests {
         (db, arch)
     }
 
+    /// Every watched object lives, every instance at the origin.
+    struct Alive;
+    impl EffectHost for Alive {
+        fn instance_transform(&self, _instance: i32) -> Transform {
+            Transform::IDENTITY
+        }
+        fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+            None
+        }
+        fn watched(&self, _watch: u32) -> bool {
+            true
+        }
+    }
+
     const ON: SpawnOptions = SpawnOptions {
         effects: true,
         particles: true,
@@ -309,6 +397,7 @@ mod tests {
             Some(&mut list),
             ON,
             true,
+            &Alive,
             &mut NoParticles,
         )
         .expect("made");
@@ -344,7 +433,8 @@ mod tests {
                 None,
                 off,
                 true,
-                &mut NoParticles
+                &Alive,
+                &mut NoParticles,
             )
             .is_none()
         );
@@ -361,7 +451,8 @@ mod tests {
                 None,
                 no_particles,
                 true,
-                &mut NoParticles
+                &Alive,
+                &mut NoParticles,
             )
             .is_none(),
             "no part would live (sound and light not ported, D1406)"
@@ -377,7 +468,8 @@ mod tests {
                 None,
                 ON,
                 true,
-                &mut NoParticles
+                &Alive,
+                &mut NoParticles,
             )
             .is_none()
         );
@@ -402,17 +494,75 @@ mod tests {
             Some(&mut list),
             ON,
             true,
+            &Alive,
             &mut NoParticles,
         )
         .flatten()
         .expect("the companion");
         let id = companion.particle.expect("a particle");
-        assert!(list.remove(&mut companion, &mut effects, &mut NoParticles));
+        assert!(list.remove(&mut companion, &mut effects, &Alive, &mut NoParticles));
         assert_eq!(companion, Companion::default());
         // Killed (dead, frozen); only the bucket's link holds it now.
         let p = effects.particles.get(id).expect("still linked");
         assert_eq!(p.base.ref_count, 1);
-        list.clear(None, &mut effects, &mut NoParticles);
+        list.clear(None, &mut effects, &Alive, &mut NoParticles);
         assert!(list.nodes.is_empty());
+    }
+    #[test]
+    fn a_detached_part_hands_its_live_effects_to_the_new_owner() {
+        let (db, arch) = db();
+        let mut effects = SpaceEffects::default();
+        let mut list = EffectList::default();
+        let make = |effects: &mut SpaceEffects, list: &mut EffectList, instance: i32| {
+            create_one_shot(
+                effects,
+                &db,
+                &arch,
+                Placement::Attached {
+                    owner: Some(1),
+                    engine_index: instance,
+                    local: Transform::IDENTITY,
+                },
+                Some(list),
+                ON,
+                false,
+                &Alive,
+                &mut NoParticles,
+            )
+            .expect("made");
+        };
+        // Instance 5 is the part, 6 its child, 9 elsewhere.
+        make(&mut effects, &mut list, 5);
+        make(&mut effects, &mut list, 6);
+        make(&mut effects, &mut list, 9);
+        let under = |part: i32, i: i32| part == 5 && (i == 5 || i == 6);
+        let mut debris = EffectList::default();
+        list.detach_part(
+            5,
+            Some(NewOwner {
+                list: &mut debris,
+                watch: 42,
+            }),
+            &under,
+            &mut effects,
+            &Alive,
+            &mut NoParticles,
+        );
+        assert_eq!(list.nodes.len(), 1, "the effect elsewhere stays");
+        assert_eq!(debris.nodes.len(), 2);
+        for n in &debris.nodes {
+            let p = effects
+                .particles
+                .get(n.particle.expect("particle"))
+                .expect("live");
+            assert_eq!(p.base.watch, Some(42));
+            // The bucket's link and the new node.
+            assert_eq!(p.base.ref_count, 2);
+        }
+        // Without a new owner the part's effects are stopped and released.
+        let mut other = EffectList::default();
+        make(&mut effects, &mut other, 5);
+        other.detach_part(5, None, &under, &mut effects, &Alive, &mut NoParticles);
+        assert!(other.nodes.is_empty());
     }
 }

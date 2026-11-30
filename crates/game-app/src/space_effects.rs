@@ -155,9 +155,10 @@ pub(crate) fn walk_frame<'a>(
     walk: WalkState,
     beam_texture: bool,
     particles: bool,
+    host: &'a dyn EffectHost,
 ) -> WalkFrame<'a> {
     WalkFrame {
-        host: &FreeStanding,
+        host,
         types,
         generic_effect_perf: walk.generic_effect_perf,
         particles,
