@@ -6,7 +6,11 @@
 //! the original data in `outdir/`, and, with `OUTPOST_CLIENT_ORACLE_BASE_DIR`
 //! set to a C++ client-oracle run of `base_screens.txt` (run r1), against the
 //! run's tree dumps labelled `nn-navmap`, `nn-inventory`, `nn-missionlog`
-//! and `nn-help`.
+//! and `nn-help`; then the pause menu (`NN_Pause`, `game_app::neuronet::pause`)
+//! and the load and save window it opens in its save and load modes
+//! (`NN_LoadSave`, `game_app::neuronet::load_save`) against the dumps
+//! labelled `pause`, `loadsave-1` and `loadsave-2`, the saves listed from
+//! the run's user folder.
 //!
 //! The script opens the four panels in that order through their key-map
 //! commands, each dumped and then cancelled. The bar's open
@@ -31,10 +35,13 @@ use std::rc::Rc;
 
 use game_app::base::market::ClientMarket;
 use game_app::cameras::StillCamera;
+use game_app::intro::char_select_single::{Roster, RosterRow};
 use game_app::neuronet::help::{self, HelpInput};
 use game_app::neuronet::inventory::{self, InventoryInput};
+use game_app::neuronet::load_save::{self, LoadSaveInput};
 use game_app::neuronet::market::{self, MarketView};
 use game_app::neuronet::navmap::{self, NavMapInput, NavMapStatics};
+use game_app::neuronet::pause::{self, PauseAction, PauseInput};
 use game_app::neuronet::story_star::{self, StoryStarInput};
 use game_app::neuronet::{self, main_button};
 use game_app::oracle::tree::dump_nodes;
@@ -285,7 +292,8 @@ fn input(data: &GameData, base_id: u32) -> InventoryInput {
 }
 
 /// The subtree of the node named `name` among `lines` (one dump's node
-/// lines in order), with `i` and `p` counted from that node and without
+/// lines in order), with `i` and `p` counted from that node (a root's `p`
+/// stays -1) and without
 /// `rtti` and the text heights.
 fn subtree(lines: &[String], name: &str) -> Vec<String> {
     let Some(start) = lines
@@ -306,7 +314,12 @@ fn subtree(lines: &[String], name: &str) -> Vec<String> {
         let p: i64 = field(line, "p").parse().unwrap();
         let rebased = line
             .replacen(&format!("\"i\":{i},"), &format!("\"i\":{},", i - root), 1)
-            .replacen(&format!("\"p\":{p},"), &format!("\"p\":{},", p - root), 1)
+            // A root window's parent stays -1.
+            .replacen(
+                &format!("\"p\":{p},"),
+                &format!("\"p\":{},", if p == -1 { -1 } else { p - root }),
+                1,
+            )
             .replacen(&format!("\"d\":{d},"), &format!("\"d\":{},", d - depth), 1);
         out.push(comparable(&rebased));
     }
@@ -576,6 +589,117 @@ fn panel(
     frame(engine);
 }
 
+/// The character list the run's user folder holds (`<run>/user/Accts/
+/// SinglePlayer/*.fl`, the plain-text saves, decision O12), as the load and
+/// save window reads it: each save's `descrip_strid` text or its
+/// `Description`, money and rank; `Restart.fl` is the restart save. The
+/// folder is the run's at its end; the script makes no save, so it is the
+/// one the window listed. The order is the file names'.
+fn run_roster(dir: &Path, catalogs: &TextCatalogs) -> Roster {
+    let folder = dir.join("user/Accts/SinglePlayer");
+    let mut files: Vec<PathBuf> = fs::read_dir(&folder)
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.retain(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fl")));
+    files.sort();
+    let rows = files
+        .iter()
+        .zip(1..)
+        .filter_map(|(path, data)| {
+            let text = fs::read(path).ok()?;
+            let mut reader = IniReader::new();
+            if !reader.open_memory(&text) {
+                return None;
+            }
+            let (mut strid, mut description, mut money, mut rank) = (0, Vec::new(), 0, 0);
+            while reader.read_header() {
+                if !reader.is_header(b"Player") {
+                    continue;
+                }
+                while reader.read_value() {
+                    if reader.is_value(b"descrip_strid") {
+                        strid = reader.value_int(0);
+                    } else if reader.is_value(b"Description") {
+                        description = reader.value_string();
+                    } else if reader.is_value(b"money") {
+                        money = reader.value_int(0);
+                    } else if reader.is_value(b"rank") {
+                        rank = reader.value_int(0);
+                    }
+                }
+            }
+            let name = if strid != 0 {
+                catalogs.string(strid.cast_unsigned()).to_vec()
+            } else {
+                description.iter().map(|&b| u16::from(b)).collect()
+            };
+            let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+            Some(RosterRow {
+                name,
+                time: Vec::new(),
+                data,
+                is_restart: stem == "restart",
+                details: game_app::intro::char_select_single::RowDetails {
+                    money,
+                    rank,
+                    ship_name: None,
+                    location_name: None,
+                },
+            })
+        })
+        .collect();
+    Roster { status: 1, rows }
+}
+
+/// The pause menu's row `row` clicked on a fresh pause menu (the script's
+/// `USER_PAUSE`, then `clickat PauseButtonBox<row>`): the menu compared with
+/// the dump labelled `pause_label` when there is one, then the load and
+/// save window the row opens, compared with `label`'s dump, and cancelled.
+/// The main command handler is not in the port's registry (D1113), so the
+/// test calls `NnPauseOpen`'s make itself; docked in single player, with no
+/// letterboxed sequence running (the scripts can be skipped).
+#[allow(clippy::too_many_arguments)]
+fn pause_and_load_save(
+    engine: &mut Engine<RecordingBackend>,
+    text: &str,
+    roster: &Roster,
+    pause_label: Option<(&str, usize)>,
+    row: usize,
+    label: &str,
+    count: usize,
+) {
+    let input = PauseInput {
+        single_player: true,
+        docked: true,
+        can_skip_scripts: true,
+    };
+    let menu = pause::open(engine.ui_mut().unwrap(), input).expect("NN_Pause");
+    for _ in 0..2 {
+        frame(engine);
+    }
+    if let Some((pause_label, pause_count)) = pause_label {
+        compare_window(engine, text, pause_label, "NN_Pause", pause_count);
+    }
+    let action = pause::click_row(engine.ui_mut().unwrap(), menu, row);
+    let Some(PauseAction::LoadSave(mode)) = action else {
+        panic!("row {row} opens the load and save window: {action:?}");
+    };
+    let window = load_save::open(
+        engine.ui_mut().unwrap(),
+        LoadSaveInput {
+            mode,
+            roster: roster.clone(),
+        },
+    )
+    .expect("NN_LoadSave");
+    for _ in 0..2 {
+        frame(engine);
+    }
+    compare_window(engine, text, label, "NN_LoadSave", count);
+    load_save::cancel(engine.ui_mut().unwrap(), window);
+    frame(engine);
+}
+
 #[test]
 fn the_panels_equal_the_cpp_clients_dumps() {
     let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_BASE_DIR").map(PathBuf::from) else {
@@ -664,4 +788,35 @@ fn the_panels_equal_the_cpp_clients_dumps() {
         button,
         window,
     );
+    // USER_PAUSE, then the pause menu's second and third rows: the load and
+    // save window in its save and load modes.
+    let roster = run_roster(&dir, &catalogs());
+    assert!(
+        roster.rows.iter().any(|r| !r.is_restart),
+        "the run's user folder has a save"
+    );
+    pause_and_load_save(
+        &mut engine,
+        &text,
+        &roster,
+        Some(("pause", PAUSE_NODES)),
+        1,
+        "loadsave-1",
+        LOAD_SAVE_1_NODES,
+    );
+    pause_and_load_save(
+        &mut engine,
+        &text,
+        &roster,
+        None,
+        2,
+        "loadsave-2",
+        LOAD_SAVE_2_NODES,
+    );
 }
+
+/// The C++ dumps' node counts of the pause menu and the two load and save
+/// windows.
+const PAUSE_NODES: usize = 14;
+const LOAD_SAVE_1_NODES: usize = 30;
+const LOAD_SAVE_2_NODES: usize = 27;
