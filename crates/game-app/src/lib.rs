@@ -15,6 +15,7 @@ pub mod client_state;
 pub mod effect_arch;
 pub mod environment;
 pub mod frame;
+pub mod gf_light;
 pub mod hud;
 pub mod hud_events;
 pub mod input_router;
