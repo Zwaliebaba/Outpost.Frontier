@@ -192,16 +192,8 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NeuroNetMissionMessage",
         Planned("P5.11 (stream D)"),
     ),
-    (
-        Factory,
-        "NN_OfferDialog",
-        Planned("P5.11 (stream D)"),
-    ),
-    (
-        Factory,
-        "NN_Scanner",
-        Planned("P5.11 (stream D)"),
-    ),
+    (Factory, "NN_OfferDialog", Planned("P5.11 (stream D)")),
+    (Factory, "NN_Scanner", Planned("P5.11 (stream D)")),
     // Multiplayer.
     (Factory, "ChatControl", Multiplayer),
     (Factory, "ChatTextInputDisplay", Multiplayer),
