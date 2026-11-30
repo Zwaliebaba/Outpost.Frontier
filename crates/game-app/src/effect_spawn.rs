@@ -236,6 +236,101 @@ impl EffectList {
     }
 }
 
+/// How a beam weapon's projectile places its beam
+/// (`CliBeamActivateEffects`'s arguments and the projectile's state).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeamActivation {
+    /// The projectile (the beam's watch).
+    pub owner: u32,
+    /// Its engine instance (`get_index`).
+    pub engine_index: i32,
+    /// With a look direction: the direction and the projectile's
+    /// orientation; `None` places the beam along the projectile.
+    pub look: Option<(Vector, neuron_core::math::Matrix)>,
+    /// The projectile's speed (`get_velocity`'s length).
+    pub speed: f32,
+}
+
+/// What [`activate_beam`] made: the projectile's own reference to its beam
+/// (`BeamAlloc`, +0xd0) and its companion (+0xc0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BeamActivated {
+    /// `BeamAlloc`: the beam made, kept even when its start failed.
+    pub beam_alloc: Option<EffectId>,
+    /// The companion, holding the started beam.
+    pub companion: Companion,
+}
+
+/// `CliBeamActivateEffects` once the projectile's `const_effect` named
+/// `arch`: a beam when the archetype's `vis_beam` has a name, placed on
+/// the projectile (along its look direction when given: the projectile's
+/// orientation transposed, times `LookMatrix(direction)`), started, its
+/// progress set from the projectile's speed; a failed start releases the
+/// companion's reference. The owner's list gets the companion.
+#[allow(clippy::too_many_arguments)]
+pub fn activate_beam(
+    effects: &mut SpaceEffects,
+    db: &EffectArchDb,
+    arch: &EffectArch,
+    place: BeamActivation,
+    list: &mut EffectList,
+    host: &dyn EffectHost,
+    fx: &mut dyn ParticleHost,
+) -> BeamActivated {
+    use neuron_client::render::effects::beam::{BeamEffect, BeamStart, start_beam};
+    use neuron_core::math::{Matrix, look_matrix, mul_matrix};
+    let rotation = match place.look {
+        None => Matrix::IDENTITY,
+        Some((dir, orientation)) => {
+            let o = orientation.m;
+            let transposed = Matrix::from_rows([
+                [o[0][0], o[1][0], o[2][0]],
+                [o[0][1], o[1][1], o[2][1]],
+                [o[0][2], o[1][2], o[2][2]],
+            ]);
+            mul_matrix(&transposed, &look_matrix(dir))
+        }
+    };
+    let local = Transform::new(rotation, Vector::new(0.0, 0.0, 0.0));
+    let mut out = BeamActivated::default();
+    let vis = arch.vis_beam.as_deref().and_then(|n| db.beam(n));
+    if vis.is_some_and(|b| !b.nickname.is_empty()) {
+        let mut beam = BeamEffect::new(0);
+        beam.state.flags =
+            ((u8::from(place.look.is_some()) << 3 ^ beam.state.flags) & 8) ^ beam.state.flags;
+        let id = effects.beams.insert(beam);
+        out.beam_alloc = Some(id);
+        effects.beams.add_ref(id);
+        out.companion.beam = Some(id);
+    }
+    if let Some(id) = out.companion.beam {
+        if let Some(b) = effects.beams.get_mut(id) {
+            b.base.attach(Some(place.owner), place.engine_index, local);
+        }
+        let started = {
+            let SpaceEffects {
+                beams,
+                types,
+                walk,
+                beam_texture,
+                ..
+            } = &mut *effects;
+            let frame = walk_frame(types, *walk, beam_texture.is_some(), true, host);
+            start_beam(beams, id, vis.map(|b| b.shape()), &frame, |b| b)
+        };
+        if started == BeamStart::Started {
+            if let Some(b) = out.beam_alloc.and_then(|a| effects.beams.get_mut(a)) {
+                b.set_progress_from_speed(place.speed);
+            }
+        } else {
+            effects.beams.release(id, fx);
+            out.companion.beam = None;
+        }
+    }
+    list.insert(&out.companion, effects);
+    out
+}
+
 /// The particle system's view of a visual effect.
 fn particle_vis(vis: &VisEffectArch) -> ParticleVis {
     ParticleVis {
@@ -612,5 +707,67 @@ mod tests {
         assert_eq!(copy, Companion::default());
         // The caller's reference and the kill's link remain.
         assert!(effects.beams.get(id).is_some());
+    }
+
+    #[test]
+    fn a_beam_weapon_starts_its_beam_with_the_speed_and_keeps_it_on_failure() {
+        let text = b"[BeamSpear]\nnickname = spear\n\
+                     [Effect]\nnickname = laser_fx\neffect_type = EFT_WEAPON_PROJ\nvis_beam = spear\n";
+        let mut reader = neuron_core::ini::IniReader::new();
+        assert!(reader.open_memory(text));
+        let mut db = EffectArchDb::default();
+        db.read(
+            &mut reader,
+            &|_| false,
+            &mut game_sim::data::string_cache::StringCache::new(),
+        );
+        let arch = db.effects.values().next().cloned().expect("the effect");
+        let place = BeamActivation {
+            owner: 7,
+            engine_index: 3,
+            look: None,
+            speed: 950.0,
+        };
+        let mut effects = SpaceEffects {
+            beam_texture: Some(1),
+            ..SpaceEffects::default()
+        };
+        let mut list = EffectList::default();
+        let out = activate_beam(
+            &mut effects,
+            &db,
+            &arch,
+            place,
+            &mut list,
+            &Alive,
+            &mut NoParticles,
+        );
+        let id = out.companion.beam.expect("started");
+        assert_eq!(out.beam_alloc, Some(id));
+        let b = effects.beams.get(id).expect("live");
+        // BeamAlloc, the companion, the bucket's link and the list's node.
+        assert_eq!(b.base.ref_count, 4);
+        assert_eq!(b.base.watch, Some(7));
+        // Every shape float defaults to 1.0: (1 + 1 + 7.5) / 950.
+        assert_eq!(b.state.progress_denom, (9.5f64 / 950.0) as f32);
+        assert_eq!(list.nodes[0].beam, Some(id));
+
+        // Without the beam texture the start fails: the companion lets go,
+        // BeamAlloc and the link keep it.
+        let mut effects = SpaceEffects::default();
+        let mut list = EffectList::default();
+        let out = activate_beam(
+            &mut effects,
+            &db,
+            &arch,
+            place,
+            &mut list,
+            &Alive,
+            &mut NoParticles,
+        );
+        assert_eq!(out.companion.beam, None);
+        let id = out.beam_alloc.expect("made");
+        assert_eq!(effects.beams.get(id).map(|b| b.base.ref_count), Some(2));
+        assert_eq!(list.nodes[0].beam, None);
     }
 }
