@@ -7,8 +7,15 @@
 //! selects row 0 (the newest save, `AutoSave.fl`, which `single_player.txt`
 //! left in the first base) and loads it, and the page's state 12 selects
 //! the save in frame 191. The client then enters the save's base (client
-//! state 3), whose base entry (`BaseEnter`, `LocationEnter`, frame 192) is
-//! the bases' (P5.9); this test stops at the selection.
+//! state 3): GF's first update, in frame 192, enters it
+//! (`EnterGameflowBase`, `EnterClientLocationBase`), and the server answers
+//! with the start room, the base's lists and the room's (P5.9).
+//!
+//! The test does the same through the location controller against the
+//! same server, whose maps were built at the connection as the client
+//! builds them (D1702), and runs 29 more base frames. Every base and room
+//! message then finds its entry (none skipped), and the IClient lines up
+//! to frame 221 equal the C++ client's.
 //!
 //! The saves come from the client-oracle job: `OUTPOST_CLIENT_ORACLE_ROOT`
 //! names its output folder, whose `s2/user` is the user folder
@@ -18,6 +25,10 @@
 
 use std::path::{Path, PathBuf};
 
+use game_app::audio::Silent;
+use game_app::base::gameflow::{GameflowState, base_frame, enter_gameflow_base};
+use game_app::base::location_controller::{LinkServer, LocationController};
+use game_app::base::location_host::LocationParts;
 use game_app::login::{
     LoginSettings, connect, login_to_server, request_character_info, select_character_by_id,
 };
@@ -31,6 +42,10 @@ const PAGE_FRAME: u32 = 118;
 
 /// The frame the C++ client selects the save in.
 const SELECT_FRAME: u32 = 191;
+
+/// The last frame compared: the base entered at frame 192 and 29 base
+/// frames after it.
+const BASE_FRAMES_END: u32 = SELECT_FRAME + 30;
 
 /// The frames whose server step the C++ runs at 24-bit precision (D1400).
 const SINGLE_PRECISION_FRAMES: u32 = 2;
@@ -83,6 +98,10 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     let (mut session, client) =
         start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
     let mut link = ClientLink::new(client, ClientReceiver::new(true));
+    // The location maps, as the client builds them at the connection.
+    let data = session.world().data_arc();
+    let mut location = LocationController::new();
+    location.build_maps(&data.bases, &data.goods, &mut link.receiver.location);
     assert!(link.receiver.startup(1, 0x36d9));
     let mut t = 0.0;
     let mut now = || {
@@ -137,12 +156,81 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
         .as_ref()
         .map_or(0, |r| r.base_id);
     assert_eq!(base, 2_882_678_595);
+
+    // The save's base entered as client state 3's first frame enters it
+    // (GF Init(1), EnterGameflowBase with the save's location), then 30
+    // base frames, each the server's step and UpdateGameflowBaseFrame's.
+    let location_id = link
+        .receiver
+        .login
+        .selected
+        .as_ref()
+        .map_or(0, |r| r.location_id);
+    let source = session.world().data_host().expect("the server's data host");
+    let mut parts = LocationParts::default();
+    let mut sound = Silent::default();
+    let mut state = GameflowState::default();
+    assert!(state.init(1));
+    // Frame 192: the server's step, then the state's first update, which
+    // enters the base and runs the base frame; the frames after it each
+    // run the server's step and the base frame.
+    for n in SELECT_FRAME + 1..=BASE_FRAMES_END {
+        frame(&mut link, &mut session, n);
+        let mut host = parts.host(&source, &mut sound, None, None, true);
+        let mut server = LinkServer {
+            link: &mut link,
+            session: Some(&mut session),
+            now: &mut now,
+        };
+        if n == SELECT_FRAME + 1 {
+            assert!(enter_gameflow_base(
+                &mut state,
+                &mut location,
+                base,
+                location_id,
+                &mut server,
+                &mut host
+            ));
+            assert_eq!(
+                host.base_change.map(|c| c.base),
+                Some(base),
+                "the player's base set"
+            );
+        }
+        let next = base_frame(
+            &mut state,
+            &mut location,
+            n,
+            1.0 / 30.0,
+            false,
+            &mut server,
+            &mut host,
+        );
+        assert!(!host.sync_failed, "the base's synchronisation failed");
+        assert_eq!(next, 0, "the base frame stays in the base");
+    }
     let lines = link
         .receiver
         .log
         .take()
         .map(|mut l| l.take_lines())
         .unwrap_or_default();
+    let db = &link.receiver.location;
+    assert_eq!(db.skipped, 0, "a base or room message the maps do not know");
+    assert_eq!(location.current_base, base);
+    assert_ne!(
+        location.current_room, 0,
+        "the base's start location entered"
+    );
+    assert!(db.base(base).is_some(), "the base's runtime opened");
+    assert!(
+        db.room(location.current_room).is_some(),
+        "the start room's state opened"
+    );
+    println!(
+        "the base {base} entered in room {}; no base or room message skipped",
+        location.current_room
+    );
     let _ = std::fs::remove_dir_all(user);
 
     let text =
@@ -155,7 +243,7 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
                 .split(',')
                 .next()
                 .and_then(|f| f.parse::<u32>().ok())
-                .is_some_and(|f| f <= SELECT_FRAME)
+                .is_some_and(|f| f <= BASE_FRAMES_END)
         })
         .collect();
     // A comparison that judges nothing fails (the conductor's rule, after
@@ -169,7 +257,7 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     }
     assert_eq!(lines.len(), cpp.len());
     println!(
-        "the {} IClient lines up to frame {SELECT_FRAME} equal the C++ client's load_game.txt",
+        "the {} IClient lines up to frame {BASE_FRAMES_END} equal the C++ client's load_game.txt",
         lines.len()
     );
 }
