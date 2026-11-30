@@ -287,9 +287,9 @@ pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRu
             .end_object();
     }
     j.end_array().begin_array("placements");
-    for name in &runtime.placements {
+    for placement in &runtime.placements {
         j.begin_object_item();
-        text(&mut j, "name", name.as_deref());
+        text(&mut j, "name", placement.name.as_deref());
         j.end_object();
     }
     j.end_array().begin_object("camera");
@@ -313,5 +313,36 @@ pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRu
         j.end_object();
     }
     j.end_array();
+    j.finish()
+}
+
+/// The `roomcharupd` record `RoomControlUpdateCharacter` writes for a record
+/// it takes.
+#[must_use]
+pub fn room_char_line(
+    frame: u32,
+    room: u32,
+    key: u32,
+    update: crate::base::room_runtime::CharacterUpdate,
+) -> String {
+    use crate::base::room_runtime::CharacterUpdate;
+    let slot = |s: Option<usize>| s.map_or(-1, |s| i32::try_from(s).unwrap_or(-1));
+    let mut j = head(frame, "roomcharupd");
+    j.uint("room", room).uint("key", key);
+    match update {
+        CharacterUpdate::Updated { slot: s } => {
+            j.str("action", "update").int("slot", slot(Some(s)));
+        }
+        CharacterUpdate::New {
+            slot: s,
+            created,
+            placement,
+        } => {
+            j.str("action", "new")
+                .int("slot", slot(s))
+                .bool("created", created)
+                .int("placement", slot(placement));
+        }
+    }
     j.finish()
 }

@@ -167,6 +167,11 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
         .as_ref()
         .map_or(0, |r| r.location_id);
     let source = session.world().data_host().expect("the server's data host");
+    let game = session.world().data_arc();
+    let connection = link.receiver.login.connection_id;
+    // The room runtimes' records the host writes, as the client's oracle
+    // mode writes them to layout.jsonl.
+    let mut layout: Vec<String> = Vec::new();
     let mut parts = LocationParts::default();
     let mut sound = Silent::default();
     let mut state = GameflowState::default();
@@ -177,6 +182,9 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     for n in SELECT_FRAME + 1..=BASE_FRAMES_END {
         frame(&mut link, &mut session, n);
         let mut host = parts.host(&source, &mut sound, None, None, true);
+        host.game = Some(&game);
+        host.player_connection = connection;
+        host.layout = Some((&mut layout, n));
         let mut server = LinkServer {
             link: &mut link,
             session: Some(&mut session),
@@ -259,5 +267,46 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     println!(
         "the {} IClient lines up to frame {BASE_FRAMES_END} equal the C++ client's load_game.txt",
         lines.len()
+    );
+
+    // The room runtimes the base entry made (P5.9): their props' loads,
+    // pads, runtimes and characters, against l1's layout.jsonl. Frame 0's
+    // records are the oracle mode's own room probe, before the game.
+    let recs = [
+        "\"rec\":\"roompropload\"",
+        "\"rec\":\"roompads\"",
+        "\"rec\":\"roomruntime\"",
+        "\"rec\":\"roomcharupd\"",
+    ];
+    let wanted = |l: &str| recs.iter().any(|r| l.contains(r));
+    let text = std::fs::read_to_string(root.join("l1").join("layout.jsonl")).expect("layout.jsonl");
+    let cpp: Vec<&str> = text
+        .lines()
+        .filter(|l| wanted(l))
+        .filter(|l| {
+            let at = l.find("\"frame\":").map_or(0, |i| i + 8);
+            l[at..]
+                .split(',')
+                .next()
+                .and_then(|f| f.parse::<u32>().ok())
+                .is_some_and(|f| (1..=BASE_FRAMES_END).contains(&f))
+        })
+        .collect();
+    let port: Vec<&String> = layout.iter().filter(|l| wanted(l)).collect();
+    for (i, (p, c)) in port.iter().zip(&cpp).enumerate() {
+        assert_eq!(p.as_str(), *c, "room runtime record {}", i + 1);
+    }
+    assert_eq!(
+        port.len(),
+        cpp.len(),
+        "the room runtime record counts differ"
+    );
+    assert!(
+        cpp.iter().any(|l| l.contains(recs[3])),
+        "the base entry placed no character"
+    );
+    println!(
+        "the {} room runtime records up to frame {BASE_FRAMES_END} equal the C++ client's",
+        cpp.len()
     );
 }

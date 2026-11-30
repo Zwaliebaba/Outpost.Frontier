@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use game_sim::data::config::GameData;
 use game_sim::data::{DataSource, Reports};
+use game_sim::protocol::base_props::CharacterProperties;
 use neuron_client::scene_script::ScriptModule;
 use neuron_client::ui::tree::{NodeId, Property, Ui};
 use neuron_core::rng::CrtRand;
@@ -29,7 +30,7 @@ use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use crate::audio::SoundCalls;
-use crate::oracle::room::{room_pads_line, room_prop_load_line, room_runtime_line};
+use crate::oracle::room::{room_char_line, room_pads_line, room_prop_load_line, room_runtime_line};
 use crate::oracle::script::OracleScript;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
@@ -72,6 +73,8 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// `GetPlayerConnectionId`: another session's character is an rpc.
+    pub player_connection: u32,
     /// The render surface's width and height (`G_RenderSurfaceWidth`,
     /// `G_RenderSurfaceHeight`), for the rooms' cameras.
     pub surface: (u32, u32),
@@ -126,6 +129,7 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            player_connection: 0,
             surface: (1024, 768),
             runtimes: &mut self.runtimes,
             layout: None,
@@ -192,6 +196,18 @@ impl LocationHost for ClientLocationHost<'_> {
     /// `DestroyRoomRuntime`.
     fn destroy_room_runtime(&mut self, room: u32) {
         self.runtimes.remove(&room);
+    }
+    /// `RoomControlUpdateCharacter`; in the oracle mode its `roomcharupd`
+    /// record.
+    fn update_room_character(&mut self, props: &CharacterProperties) {
+        let Some(runtime) = self.runtimes.get_mut(&props.room_id) else {
+            return;
+        };
+        if let Some(update) = runtime.update_character(props, self.player_connection)
+            && let Some((lines, frame)) = self.layout.as_mut()
+        {
+            lines.push(room_char_line(*frame, props.room_id, props.key, update));
+        }
     }
     /// `NavBarEnsure`'s window; the room's scenes and the bar's rooms are
     /// not the host's yet (module documentation).

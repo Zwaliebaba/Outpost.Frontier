@@ -982,6 +982,10 @@ impl Gameflow {
             .as_ref()
             .and_then(|l| l.receiver.login.selected.as_ref())
             .map_or(0, |r| r.ship_archetype);
+        let player_connection = core
+            .link
+            .as_ref()
+            .map_or(0, |l| l.receiver.login.connection_id);
         let mut f = Some(f);
         let mut out = None;
         let mut change = None;
@@ -1010,6 +1014,7 @@ impl Gameflow {
             host.arrival_text = Some(&mut core.nn_arrival_text);
             host.game = Some(&game);
             host.player_ship_archetype = player_ship_archetype;
+            host.player_connection = player_connection;
             host.layout = layout;
             out = Some(f(
                 &mut self.state,

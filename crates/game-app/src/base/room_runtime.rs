@@ -31,6 +31,7 @@
 use game_sim::data::Reports;
 use game_sim::data::config::GameData;
 use game_sim::data::goods::GoodCategory;
+use game_sim::protocol::base_props::CharacterProperties;
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::make_location_id;
 
@@ -124,8 +125,142 @@ pub struct RoomRuntime {
     pub lights: Vec<GfLightWrapper>,
     /// `+0x500`.
     pub camera: ViewCamera,
-    /// `+0x504`: the placements' names.
-    pub placements: Vec<Option<Vec<u8>>>,
+    /// `+0x504`.
+    pub placements: Vec<RoomPlacement>,
+    /// `+0x518`: the room's characters, 0x40 slots.
+    pub characters: [Option<RoomCharacter>; CHARACTER_SLOTS],
+}
+
+/// The room's character slots (`+0x518`).
+pub const CHARACTER_SLOTS: usize = 0x40;
+
+/// A character placement (`FRoomCharPlacement`): its `CharPlaceInfo`'s
+/// fields and the character on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomPlacement {
+    /// `+0x00`.
+    pub name: Option<Vec<u8>>,
+    /// `+0x34`.
+    pub char_type: i32,
+    /// `+0x38`.
+    pub posture: i32,
+    /// The key of the character on it (`+0x04`), if any.
+    pub character: Option<u32>,
+}
+
+/// A room character (`FCharacterObject`'s record key and placement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomCharacter {
+    /// `Props.Key`.
+    pub key: u32,
+    /// The placement it stands on; `None` for an unplaced one (the
+    /// identity frame).
+    pub placement: Option<usize>,
+}
+
+/// What `RoomControlUpdateCharacter` did with a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterUpdate {
+    /// The slot's character took the record.
+    Updated {
+        /// The slot.
+        slot: usize,
+    },
+    /// A new character for the first free slot (`None` when every slot is
+    /// taken).
+    New {
+        /// The slot.
+        slot: Option<usize>,
+        /// A character was made (none when no placement fits).
+        created: bool,
+        /// Its placement, if it stands on one.
+        placement: Option<usize>,
+    },
+}
+
+impl RoomRuntime {
+    /// `RoomControlUpdateCharacter`: nothing for another room's record or
+    /// one without a costume; the slot of the record's key takes it;
+    /// otherwise a character for the first free slot
+    /// (`CreatePlacedCharacter`): on the free placement named by the record
+    /// (any case); for a pc or rpc record (another session's character is
+    /// an rpc, 2) on the first free placement of that type and posture
+    /// (none fitting makes no character); any other type stands on none.
+    /// With every slot taken the character is dropped (D1703).
+    pub fn update_character(
+        &mut self,
+        props: &CharacterProperties,
+        player_connection: u32,
+    ) -> Option<CharacterUpdate> {
+        if props.room_id != self.room {
+            return None;
+        }
+        let c = &props.costume;
+        if c.parts.iter().all(|&p| p == 0) && c.accessories.is_empty() {
+            return None;
+        }
+        if let Some(slot) = self
+            .characters
+            .iter()
+            .position(|ch| ch.is_some_and(|ch| ch.key == props.key))
+        {
+            return Some(CharacterUpdate::Updated { slot });
+        }
+        let free = self.characters.iter().position(Option::is_none);
+        let mut char_type = props.char_type.cast_signed();
+        if props.session_id != 0 && props.session_id != player_connection {
+            char_type = 2;
+        }
+        let named = props
+            .name_ansi
+            .as_deref()
+            .filter(|n| !n.is_empty() && n[0] != 0);
+        let open = |p: &RoomPlacement| p.character.is_none();
+        let character = if let Some(name) = named {
+            let name: Vec<u8> = name.iter().copied().take_while(|&b| b != 0).collect();
+            self.placements
+                .iter()
+                .position(|p| {
+                    open(p)
+                        && p.name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                })
+                .map(|i| RoomCharacter {
+                    key: props.key,
+                    placement: Some(i),
+                })
+        } else if char_type == 1 || char_type == 2 {
+            self.placements
+                .iter()
+                .position(|p| {
+                    open(p) && p.char_type == char_type && p.posture == props.posture.cast_signed()
+                })
+                .map(|i| RoomCharacter {
+                    key: props.key,
+                    placement: Some(i),
+                })
+        } else {
+            Some(RoomCharacter {
+                key: props.key,
+                placement: None,
+            })
+        };
+        if let Some(RoomCharacter {
+            placement: Some(i), ..
+        }) = character
+        {
+            self.placements[i].character = Some(props.key);
+        }
+        if let Some(slot) = free {
+            self.characters[slot] = character;
+        }
+        Some(CharacterUpdate::New {
+            slot: free,
+            created: character.is_some(),
+            placement: character.and_then(|c| c.placement),
+        })
+    }
 }
 
 /// What `CreateRoomRuntime`'s data side reads besides the room.
@@ -441,7 +576,12 @@ pub fn create(
         .characters
         .iter()
         .filter(|c| c.posture != 3)
-        .map(|c| c.name.clone())
+        .map(|c| RoomPlacement {
+            name: c.name.clone(),
+            char_type: c.char_type,
+            posture: c.posture,
+            character: None,
+        })
         .collect();
     let pads = ship_pads(room, inputs, reports);
     let buttons = buttons(room, base_id);
@@ -454,6 +594,7 @@ pub fn create(
         lights,
         camera,
         placements,
+        characters: [None; CHARACTER_SLOTS],
     }
 }
 
@@ -592,5 +733,112 @@ mod tests {
         let r = create(70, 7, &room, &inputs, &mut reports);
         assert_eq!(r.pads.player_pad, 1);
         assert!(!r.pads.pads[1].player);
+    }
+
+    #[test]
+    fn characters_take_their_slot_a_named_or_fitting_placement() {
+        let game = GameData::default();
+        let inputs = RuntimeInputs {
+            game: &game,
+            market: None,
+            player_ship_archetype: 0,
+            surface: (1024, 768),
+        };
+        let mut reports = Reports::default();
+        let mut r = create(70, 7, &RoomData::default(), &inputs, &mut reports);
+        let place = |name: &str, char_type, posture| RoomPlacement {
+            name: Some(name.as_bytes().to_vec()),
+            char_type,
+            posture,
+            character: None,
+        };
+        r.placements = vec![
+            place("Bar/Stand", 0, 3),
+            place("Pc", 1, 0),
+            place("Rpc", 2, 0),
+        ];
+        let props = |key, char_type, name: Option<&str>| {
+            let mut p = CharacterProperties {
+                key,
+                room_id: 70,
+                char_type,
+                name_ansi: name.map(|n| n.as_bytes().to_vec()),
+                ..CharacterProperties::default()
+            };
+            p.costume.parts = [1, 0, 0, 0];
+            p
+        };
+        // Another room's record and one without a costume do nothing.
+        let mut other = props(1, 0, None);
+        other.room_id = 71;
+        assert_eq!(r.update_character(&other, 9), None);
+        let mut bare = props(1, 0, None);
+        bare.costume.parts = [0; 4];
+        assert_eq!(r.update_character(&bare, 9), None);
+        // The named placement, in any case.
+        assert_eq!(
+            r.update_character(&props(10, 0, Some("bar/stand\0")), 9),
+            Some(CharacterUpdate::New {
+                slot: Some(0),
+                created: true,
+                placement: Some(0)
+            })
+        );
+        // The same key again updates its slot.
+        assert_eq!(
+            r.update_character(&props(10, 0, None), 9),
+            Some(CharacterUpdate::Updated { slot: 0 })
+        );
+        // Another session's pc is an rpc.
+        let mut rpc = props(11, 1, None);
+        rpc.session_id = 4;
+        assert_eq!(
+            r.update_character(&rpc, 9),
+            Some(CharacterUpdate::New {
+                slot: Some(1),
+                created: true,
+                placement: Some(2)
+            })
+        );
+        // The player's own pc; a second finds no free placement.
+        let mut pc = props(12, 1, None);
+        pc.session_id = 9;
+        assert_eq!(
+            r.update_character(&pc, 9),
+            Some(CharacterUpdate::New {
+                slot: Some(2),
+                created: true,
+                placement: Some(1)
+            })
+        );
+        assert_eq!(
+            r.update_character(&props(13, 1, None), 9),
+            Some(CharacterUpdate::New {
+                slot: Some(3),
+                created: false,
+                placement: None
+            })
+        );
+        // Any other type stands on no placement.
+        assert_eq!(
+            r.update_character(&props(14, 0, None), 9),
+            Some(CharacterUpdate::New {
+                slot: Some(3),
+                created: true,
+                placement: None
+            })
+        );
+        // Every slot taken: dropped (D1703).
+        for key in 100..100 + CHARACTER_SLOTS as u32 {
+            let _ = r.update_character(&props(key, 0, None), 9);
+        }
+        assert_eq!(
+            r.update_character(&props(999, 0, None), 9),
+            Some(CharacterUpdate::New {
+                slot: None,
+                created: true,
+                placement: None
+            })
+        );
     }
 }

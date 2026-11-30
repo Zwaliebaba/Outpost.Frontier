@@ -1299,6 +1299,36 @@ static void RoomControlDeleteCharacter(FRoomRuntime* Runtime, int Slot)
     Runtime->Slot518[Slot] = nullptr;
 }
 
+// Oracle instrumentation (P0.5): a room character as RoomControlUpdateCharacter placed it --
+// the room, the record's key, "update" (its slot's character took the record) or "new" (the free
+// slot, -1 for none), and for "new" whether a character was made and the placement that holds it
+// (its index, -1 when the character stands on none).
+static void OracleOnRoomCharacter(FRoomRuntime const* Runtime, CharacterProperties const& Props,
+                                  char const* Action, int Slot, FCharacterObject const* Created)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomcharupd");
+    J.Uint("room", Runtime->RoomId);
+    J.Uint("key", Props.Key);
+    J.Str("action", Action);
+    J.Int("slot", Slot);
+    if (Action[0] == 'n')
+    {
+        int Placement = -1;
+        for (size_t Index = 0; Index < Runtime->Placements.size(); ++Index)
+        {
+            if (Created != nullptr && Runtime->Placements[Index].Character == Created)
+                Placement = static_cast<int>(Index);
+        }
+        J.Bool("created", Created != nullptr);
+        J.Int("placement", Placement);
+    }
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 void RoomControlUpdateCharacter(FRoomRuntime* Runtime, CharacterProperties const& Props)
 {
     // . 0x00449e68..0x00449e84: this room's record, with a costume (the routine).
@@ -1325,6 +1355,7 @@ void RoomControlUpdateCharacter(FRoomRuntime* Runtime, CharacterProperties const
         Character->Props = Props;
         Character->UpdateHotspotEnabled();
         Runtime->Slot518[Slot]->SetOwnScript(Props.Script, 0);
+        OracleOnRoomCharacter(Runtime, Props, "update", Slot, nullptr); // Oracle instrumentation (P0.5)
         return;
     }
 
@@ -1341,6 +1372,7 @@ void RoomControlUpdateCharacter(FRoomRuntime* Runtime, CharacterProperties const
         }
     }
     FCharacterObject* const Character = CreatePlacedCharacter(Runtime->Placements, Props, Runtime);
+    OracleOnRoomCharacter(Runtime, Props, "new", Free, Character); // Oracle instrumentation (P0.5)
     if (Free == -1)
     {
         memcpy(Runtime->Flags514, &Character, sizeof(Runtime->Flags514));
