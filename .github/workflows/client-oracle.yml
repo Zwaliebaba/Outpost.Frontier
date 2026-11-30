@@ -142,6 +142,7 @@ jobs:
         #          repair room opened and dumped (P5.10)
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
+        #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
         # Each run's user folder afterwards is copied to its out\user (the saves, for the port's
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
@@ -309,6 +310,8 @@ jobs:
           SpaceSave
           $result += RunOracle 'e1' 'environment_visit.txt' 'none'
           $result += RunOracle 'e2' 'environment_visit.txt' 'none'
+          # The HUD's panels through their commands in flight (P5.7), from the same save.
+          $result += RunOracle 'h1' 'hud_panels.txt' 'none'
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
