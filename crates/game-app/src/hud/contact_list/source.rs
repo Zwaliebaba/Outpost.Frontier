@@ -1,0 +1,236 @@
+//! The contact list's [`ContactSource`] over the running client: the
+//! client's objects (`ClientObjects`) and, in single player, the shared
+//! world's objects behind them, read once per rebuild.
+
+use std::collections::BTreeMap;
+
+use game_sim::ai::world::AiWorld;
+use game_sim::equip::types;
+use game_sim::object::{KindData, ObjHandle, World, class};
+
+use super::rebuild::{ContactObject, ContactPlayer, ContactSource};
+use crate::objects::{ClientObjectKind, ClientObjects, GameobjKey};
+use neuron_core::math::Vector;
+
+/// `Vibe::GetAffiliation`'s "no group".
+const NO_AFFILIATION: u32 = 0xffff_ffff;
+
+/// The objects the rebuild reads, taken from the world.
+#[derive(Debug, Default)]
+pub struct WorldContacts {
+    paused: bool,
+    player: Option<ContactPlayer>,
+    ships: Vec<ContactObject>,
+    loot: Vec<ContactObject>,
+    large: Vec<ContactObject>,
+    spatial: Vec<(ContactObject, f32)>,
+    all: BTreeMap<u32, ContactObject>,
+}
+
+/// `GetAttitudeClass(player, object)`: the object's attitude toward the
+/// player, -1 at or below -0.6, 1 at or above 0.6, else (or failed) 0.
+/// The client object's eight-frame cache (`GetCachedAttitude`) is not
+/// kept (D2003).
+fn attitude_class(world: &World, object: ObjHandle, player: Option<ObjHandle>) -> i32 {
+    let Some(player) = player else {
+        return 0;
+    };
+    match world.attitude(object, player) {
+        Some(a) if a <= -0.6 => -1,
+        Some(a) if a >= 0.6 => 1,
+        _ => 0,
+    }
+}
+
+/// One object as the rebuild reads it; `None` when the world has none.
+fn contact_object(
+    world: &mut World,
+    h: ObjHandle,
+    player: Option<ObjHandle>,
+    player_group: u32,
+    visited: &BTreeMap<u32, u8>,
+    large_solar: bool,
+) -> Option<ContactObject> {
+    let attitude = attitude_class(world, h, player);
+    let (radius, center) = world.physical_radius_r(h);
+    let o = world.get(h)?;
+    let id = o.simple.id;
+    let ship = o.is(class::SHIP);
+    let equipped = o.as_equipped();
+    let cloak = equipped.map(|e| e.cloak_percent);
+    let vibe = equipped.map(|e| e.vibe);
+    let solar = match &o.data {
+        KindData::Solar(s) => Some((s.parent_nickname, s.visit_value)),
+        _ => None,
+    };
+    let (is_player, group) = o
+        .as_ship()
+        .map_or((false, 0), |s| (s.is_player, s.group_id));
+    let type_bits = o.is(class::SIMPLE).then_some(o.simple.type_bits);
+    let position = o.engine.position;
+    let archetype = o.archetype;
+    let data = world.data();
+    let veilborn = o.is(class::EQ_OBJ)
+        && (data
+            .archetypes
+            .ships
+            .get(&archetype)
+            .map(|s| s.eq_obj.veilborn)
+            .or_else(|| {
+                data.archetypes
+                    .solars
+                    .get(&archetype)
+                    .map(|s| s.eq_obj.veilborn)
+            })
+            .unwrap_or(false));
+    // `HudIsUnvisitedSolar`: a solar whose visit flags (the map's and its
+    // own) lack bit 0; the watch-listed exception has no watch list yet.
+    let unvisited = o.is(class::SOLAR)
+        && solar.is_some_and(|(_, own)| (visited.get(&id).copied().unwrap_or(0) | own) & 1 == 0);
+    let other_player_kind = if group != 0 && group == player_group {
+        0xf
+    } else {
+        0xe
+    };
+    let affiliation = if ship {
+        vibe.and_then(|v| match world.vibes().0.affiliation(v, false) {
+            (0, g) if g != NO_AFFILIATION => Some(g),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    Some(ContactObject {
+        id,
+        ship,
+        cloak,
+        solar_with_parent: solar.is_some_and(|(parent, _)| parent != 0),
+        type_bits,
+        is_player,
+        position,
+        center,
+        radius,
+        attitude,
+        affiliation,
+        veilborn,
+        other_player_kind,
+        unvisited,
+        large_solar,
+    })
+}
+
+impl WorldContacts {
+    /// The client's objects as the rebuild reads them, the player's ship
+    /// `ship` and the visit map `visited` (`SetPlayerVisitFlags`).
+    pub fn read(
+        world: &mut World,
+        objects: &ClientObjects,
+        visited: &BTreeMap<u32, u8>,
+        ship: Option<ObjHandle>,
+        paused: bool,
+    ) -> Self {
+        let mut out = Self {
+            paused,
+            ..Self::default()
+        };
+        let player_group = ship
+            .and_then(|h| world.get(h))
+            .and_then(|o| o.as_ship())
+            .map_or(0, |s| s.group_id);
+        let read = |world: &mut World, key: GameobjKey| -> Option<ContactObject> {
+            let h = objects.get(key)?.handle?;
+            contact_object(
+                world,
+                h,
+                ship,
+                player_group,
+                visited,
+                objects.is_large_solar(key),
+            )
+        };
+        for (key, o) in objects.iter() {
+            if let Some(c) = read(world, key) {
+                match o.kind {
+                    ClientObjectKind::Ship => out.ships.push(c.clone()),
+                    ClientObjectKind::Loot => out.loot.push(c.clone()),
+                    _ => {}
+                }
+                out.all.insert(c.id, c);
+            }
+        }
+        for &key in objects.large_solars() {
+            if let Some(c) = read(world, key) {
+                out.large.push(c);
+            }
+        }
+        if let Some(spatial) = objects.spatial() {
+            for entry in spatial {
+                if let Some(c) = read(world, entry.key) {
+                    out.spatial.push((c, entry.radius));
+                }
+            }
+        }
+        if let Some(h) = ship {
+            let target = world
+                .inspect(h)
+                .and_then(|i| i.ship)
+                .and_then(|s| s.target)
+                .and_then(|t| world.get(t))
+                .map(|t| t.simple.id);
+            let scanner_range = world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .and_then(|e| e.equipment.first(types::SCANNER))
+                .map(|s| s.id)
+                .and_then(|id| world.radar_range(h, id));
+            if let Some(o) = world.get(h) {
+                out.player = Some(ContactPlayer {
+                    id: o.simple.id,
+                    position: o.engine.position,
+                    target,
+                    scanner_range,
+                    // The formation list's ships are the target
+                    // increment's (D2003).
+                    formation: Vec::new(),
+                });
+            }
+        }
+        out
+    }
+}
+
+impl ContactSource for WorldContacts {
+    fn paused(&self) -> bool {
+        self.paused
+    }
+    fn player(&self) -> Option<ContactPlayer> {
+        self.player.clone()
+    }
+    fn ships(&self) -> Vec<ContactObject> {
+        self.ships.clone()
+    }
+    fn loot(&self) -> Vec<ContactObject> {
+        self.loot.clone()
+    }
+    fn large_solars(&self) -> Vec<ContactObject> {
+        self.large.clone()
+    }
+    /// The partition's entries whose sphere meets the query's, in the
+    /// partition's order (the reference's `QuerySphere` walks its tree;
+    /// the client's partition is a list, D2003).
+    fn spatial(&self, center: Vector, radius: f32) -> Vec<ContactObject> {
+        self.spatial
+            .iter()
+            .filter(|(c, r)| {
+                let dx = f64::from(c.position.x) - f64::from(center.x);
+                let dy = f64::from(c.position.y) - f64::from(center.y);
+                let dz = f64::from(c.position.z) - f64::from(center.z);
+                (dx * dx + dy * dy + dz * dz).sqrt() <= f64::from(radius) + f64::from(*r)
+            })
+            .map(|(c, _)| c.clone())
+            .collect()
+    }
+    fn find(&self, id: u32) -> Option<ContactObject> {
+        self.all.get(&id).cloned()
+    }
+}
