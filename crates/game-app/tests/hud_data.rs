@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use game_app::client_services::{ClientServiceState, ClientServices};
 use game_app::hud::status::{
     self, NANOBOT_ARCH, SHIELD_BATTERY_ARCH, StatusInput, StatusLauncher, StatusLegalHps,
     StatusShip,
@@ -683,11 +684,14 @@ fn the_panels_follow_their_commands_in_flight() {
         return;
     };
     // The elements register their commands with the client's registry
-    // (`EventServices`), which also answers the player ship.
+    // (`EventServices`); the client's services answer the player ship.
     let events = Rc::new(RefCell::new(HudEvents::default()));
-    events.borrow_mut().player_ship = true;
+    let state = Rc::new(RefCell::new(ClientServiceState { player_ship: true }));
     let services = EventServices {
-        inner: Box::new(DataFiles(data_dir())),
+        inner: Box::new(ClientServices {
+            inner: Box::new(DataFiles(data_dir())),
+            state,
+        }),
         events: Rc::clone(&events),
     };
     let Some((mut ui, mut elements, _)) = hud_with(Box::new(services)) else {
