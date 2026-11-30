@@ -135,8 +135,16 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_Preferences",
         Compared("client_run_data.rs", "menu_walk"),
     ),
-    (Factory, "NN_Pause", Compared("nn_panels_data.rs", "NN_Pause")),
-    (Factory, "NN_LoadSave", Compared("nn_panels_data.rs", "NN_LoadSave")),
+    (
+        Factory,
+        "NN_Pause",
+        Compared("nn_panels_data.rs", "NN_Pause"),
+    ),
+    (
+        Factory,
+        "NN_LoadSave",
+        Compared("nn_panels_data.rs", "NN_LoadSave"),
+    ),
     (
         Factory,
         "NN_Exit",
