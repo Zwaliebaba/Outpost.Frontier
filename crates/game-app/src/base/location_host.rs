@@ -72,6 +72,9 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// The render surface's width and height (`G_RenderSurfaceWidth`,
+    /// `G_RenderSurfaceHeight`), for the rooms' cameras.
+    pub surface: (u32, u32),
     /// The room runtimes made, by room.
     pub runtimes: &'a mut BTreeMap<u32, RoomRuntime>,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
@@ -123,6 +126,7 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            surface: (1024, 768),
             runtimes: &mut self.runtimes,
             layout: None,
             single_player,
@@ -174,6 +178,7 @@ impl LocationHost for ClientLocationHost<'_> {
             market,
             goods: &game.goods,
             player_ship_archetype: self.player_ship_archetype,
+            surface: self.surface,
         };
         let runtime = room_runtime::create(room, base, data, &inputs, self.reports);
         if let Some((lines, frame)) = self.layout.as_mut() {
