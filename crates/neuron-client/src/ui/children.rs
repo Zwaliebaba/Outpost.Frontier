@@ -3,8 +3,8 @@
 //! and, when the factory gives one, calls that control's `Init` with the
 //! remaining arguments. They answer the factory's result either way.
 //!
-//! The ones the game's screens need so far; the cycle and edit helpers
-//! follow with their screens.
+//! The ones the game's screens need so far; the cycle helper follows with
+//! its screen.
 
 use neuron_core::math::Vector;
 
@@ -344,6 +344,56 @@ pub fn create_rich_text_wire_button_control(
             init.caption_ids,
             init.command,
             init.edge_mask,
+        );
+    });
+    Some(id)
+}
+
+/// `WinControl::CreateWireStaticControl` (`WireStaticControl::Init`).
+pub fn create_wire_static_control(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: &[u8],
+    init: &WireButtonInit<'_>,
+) -> Option<NodeId> {
+    let id = make(ui, name, b"WireStaticControl", parent)?;
+    with::<WireWidget>(ui, id, |w, ui| {
+        w.wire.init_static(
+            ui,
+            id,
+            init.position,
+            init.half_extents,
+            init.always_white,
+            init.no_z_enable,
+            init.tooltip,
+            init.edge_mask,
+        );
+    });
+    Some(id)
+}
+
+/// `WinControl::CreateEditControl`: an `EditControl` with `TextControl`'s
+/// `Init` and no corner anchor.
+pub fn create_edit_control(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: &[u8],
+    init: &TextInit<'_>,
+) -> Option<NodeId> {
+    let id = make(ui, name, b"EditControl", parent)?;
+    with::<super::controls::text_control::EditControl>(ui, id, |t, ui| {
+        t.text.init(
+            ui,
+            id,
+            init.style,
+            init.position,
+            init.hardpoint,
+            init.width,
+            init.height,
+            init.ids,
+            init.justification,
+            init.tooltip,
+            false,
         );
     });
     Some(id)
