@@ -15,9 +15,13 @@
 //!   object is finished unless `process` is none, and a shatter breaks it
 //!   up.
 //!
-//! The shatter (`Shatter`, `CollectChildPieces`) and the innards debris
-//! (`SpawnInnardsDebris`) make debris objects (`client_debris.cpp`), which
-//! are not ported yet: [`ExplodeAction::update`] reports them (D1410).
+//! - **The debris** (decision O63): a shatter's pieces are the world's
+//!   (`World::collect_shatter_pieces`), each made debris
+//!   ([`crate::debris::DebrisObject`]) with a record drawn by weight
+//!   (`PickExplosionDebrisArch`), given a sphere body when it has none, and
+//!   flung from the object's centre of mass; the innards are `[Simple]`
+//!   objects spawned around the blast. The outcome hands the debris to the
+//!   caller.
 
 use game_sim::data::archetype::misc::Explosion;
 use game_sim::object::{ObjHandle, World};
@@ -85,7 +89,7 @@ pub struct ExplodeCx<'a> {
     /// The session's world.
     pub world: &'a mut World,
     /// The client's objects.
-    pub objects: &'a ClientObjects,
+    pub objects: &'a mut ClientObjects,
     /// The space state's effects.
     pub effects: &'a mut SpaceEffects,
     /// The effect archetypes.
@@ -98,21 +102,24 @@ pub struct ExplodeCx<'a> {
     pub player: Option<ObjHandle>,
     /// The client's `rand()`.
     pub rng: &'a mut CrtRand,
+    /// The debris archetypes (`[Data] debris`); `None` makes no debris.
+    pub debris: Option<&'a crate::debris_arch::DebrisArchDb>,
 }
 
 /// What an update asks of its caller beside the effects it started.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExplodeOutcome {
     /// The action goes on (its lifetime is still above 0, or NaN).
     pub running: bool,
     /// The object is finished (the game object's slot 87, `process` other
     /// than none, once the lifetime ran out).
     pub finish_owner: bool,
-    /// `process` is shatter: the object breaks into debris (not ported,
-    /// D1410).
+    /// `process` is shatter: the object broke into debris (`Shatter`).
     pub shatter: bool,
-    /// The innards debris is due (not ported, D1410).
+    /// The innards debris was spawned (`SpawnInnardsDebris`).
     pub innards_debris: bool,
+    /// The debris this update made, for the caller to run.
+    pub debris: Vec<crate::debris::DebrisObject>,
 }
 
 /// `Action_Explode`.
@@ -251,7 +258,7 @@ impl ExplodeAction {
                 continue;
             };
             let host = ObjectEffects {
-                objects: cx.objects,
+                objects: &*cx.objects,
                 view: &*cx.world,
                 lod: None,
                 fields: None,
@@ -275,13 +282,161 @@ impl ExplodeAction {
             && self.delay_reached_this_tick(self.arch.innards_debris_start_time)
         {
             out.innards_debris = true;
+            self.spawn_innards_debris(cx, &mut out);
         }
         if self.lifetime_ended_this_tick() {
             out.finish_owner = self.arch.process != 2;
-            out.shatter = self.arch.process == 0;
+            if self.arch.process == 0 {
+                out.shatter = true;
+                self.shatter(cx, &mut out);
+            }
         }
         out.running = !at_most(self.lifetime, 0.0);
         out
+    }
+
+    /// The debris parts of the context.
+    fn debris_cx<'b>(cx: &'b mut ExplodeCx<'_>) -> crate::debris::DebrisCx<'b> {
+        crate::debris::DebrisCx {
+            world: cx.world,
+            objects: cx.objects,
+            effects: cx.effects,
+            db: cx.db,
+            fx: cx.fx,
+            options: cx.options,
+            rng: cx.rng,
+        }
+    }
+
+    /// `Shatter`: each piece of the object's instance tree, at most
+    /// `num_child_pieces` (`CollectChildPieces`, the world's): a piece
+    /// without a radius is released; else, with a debris record drawn by
+    /// weight, it gets a sphere body when it has none (in the object's
+    /// collision group), becomes debris, carries the object's velocity, is
+    /// flung from the object's centre of mass by `debris_impulse` with a
+    /// random scatter of a quarter of it, and spun at random.
+    fn shatter(&self, cx: &mut ExplodeCx<'_>, out: &mut ExplodeOutcome) {
+        let Some(db) = cx.debris else {
+            return;
+        };
+        let pieces = cx
+            .world
+            .collect_shatter_pieces(self.owner, self.arch.num_child_pieces);
+        let group = cx.world.collision_group(self.owner);
+        for piece in pieces {
+            if !below(0.0, cx.world.object_radius_r(piece).0) {
+                cx.world.destroy(piece, 0);
+                continue;
+            }
+            let arch = pick_debris_arch(&self.arch.debris_types, db, cx.rng);
+            cx.world.build_piece_sphere(piece, &group);
+            let debris =
+                crate::debris::DebrisObject::for_object(piece, &arch, &mut Self::debris_cx(cx));
+            let owner_center = cx.world.center_of_mass(self.owner);
+            let owner_velocity = cx.world.velocity(self.owner);
+            let piece_center = cx.world.center_of_mass(piece);
+            let mut d = Vector::new(
+                r(e(piece_center.x) - e(owner_center.x)),
+                r(e(piece_center.y) - e(owner_center.y)),
+                r(e(piece_center.z) - e(owner_center.z)),
+            );
+            let distance = (e(d.y) * e(d.y) + e(d.z) * e(d.z) + e(d.x) * e(d.x)).sqrt();
+            if distance < 0.0001 {
+                d = random_on_unit_sphere(cx.rng);
+            }
+            let impulse = self.arch.debris_impulse;
+            let length = r((e(d.y) * e(d.y) + e(d.z) * e(d.z) + e(d.x) * e(d.x)).sqrt());
+            let scale = r(e(impulse) / e(length));
+            d = Vector::new(
+                r(e(d.x) * e(scale)),
+                r(e(d.y) * e(scale)),
+                r(e(d.z) * e(scale)),
+            );
+            let scatter =
+                game_sim::object::csys::random_inside_sphere(r(e(impulse) * 0.25), cx.rng);
+            d = Vector::new(
+                r(e(d.x) + e(scatter.x)),
+                r(e(d.y) + e(scatter.y)),
+                r(e(d.z) + e(scatter.z)),
+            );
+            cx.world.add_to_velocity(piece, owner_velocity);
+            if cx.world.body(piece).is_some() {
+                cx.world.linear_impulse(piece, d, 1.0);
+            }
+            let spin = game_sim::object::csys::random_inside_sphere(2.0, cx.rng);
+            cx.world.add_to_angular_velocity_os(piece, spin);
+            out.debris.push(debris);
+        }
+    }
+
+    /// `SpawnInnardsDebris`: `innards_debris_num` pieces, each a drawn
+    /// `innards_debris_object` at a random point inside the spawn radius
+    /// (`innards_debris_radius` when above 0, else the object's radius)
+    /// around the blast, in the object's collision group, flung along its
+    /// offset at up to twice `debris_impulse` plus the object's velocity,
+    /// and spun at random. No objects listed is reported and makes none.
+    fn spawn_innards_debris(&self, cx: &mut ExplodeCx<'_>, out: &mut ExplodeOutcome) {
+        let Some(db) = cx.debris else {
+            return;
+        };
+        let mut spawn_radius = cx.world.object_radius_r(self.owner).0;
+        if self.arch.innards_debris_radius > 0.0 {
+            spawn_radius = self.arch.innards_debris_radius;
+        }
+        let objects = self.arch.innards_debris_objects.clone();
+        let count = i32::try_from(objects.len()).unwrap_or(i32::MAX);
+        if count <= 0 || !below(0.0, self.arch.innards_debris_num) {
+            return;
+        }
+        let Some(system) = cx.world.get(self.owner).and_then(|o| o.simple.system) else {
+            return;
+        };
+        let group = cx.world.collision_group(self.owner);
+        let mut spawned = 0i32;
+        loop {
+            let pick = (cx.rng.rand().wrapping_mul(count)) / 32768;
+            let offset = game_sim::object::csys::random_inside_sphere(spawn_radius, cx.rng);
+            let at = Vector::new(
+                r(e(offset.x) + e(self.position.x)),
+                r(e(offset.y) + e(self.position.y)),
+                r(e(offset.z) + e(self.position.z)),
+            );
+            let simple = usize::try_from(pick)
+                .ok()
+                .and_then(|i| objects.get(i))
+                .copied()
+                .unwrap_or(0);
+            let arch = pick_debris_arch(&self.arch.debris_types, db, cx.rng);
+            if let Some(debris) = crate::debris::DebrisObject::from_simple(
+                system,
+                simple,
+                &arch,
+                at,
+                &mut Self::debris_cx(cx),
+            ) {
+                cx.world.set_collision_group(debris.handle, &group);
+                let speed2 = r(e(self.arch.debris_impulse) + e(self.arch.debris_impulse));
+                let length = (e(offset.y) * e(offset.y)
+                    + e(offset.z) * e(offset.z)
+                    + e(offset.x) * e(offset.x))
+                .sqrt();
+                let scale = r(f64::from(cx.rng.rand()) * e(RAND_SCALE) * e(speed2) / length);
+                let owner_velocity = cx.world.velocity(self.owner);
+                let v = Vector::new(
+                    r(e(r(e(offset.x) * e(scale))) + e(owner_velocity.x)),
+                    r(e(r(e(offset.y) * e(scale))) + e(owner_velocity.y)),
+                    r(e(r(e(offset.z) * e(scale))) + e(owner_velocity.z)),
+                );
+                cx.world.add_to_velocity(debris.handle, v);
+                let spin = game_sim::object::csys::random_inside_sphere(5.0, cx.rng);
+                cx.world.add_to_angular_velocity_os(debris.handle, spin);
+                out.debris.push(debris);
+            }
+            spawned += 1;
+            if !below(spawned as f32, self.arch.innards_debris_num) {
+                break;
+            }
+        }
     }
 
     /// `ApplyImpulse(target)`: a target whose centre of mass lies strictly
@@ -320,6 +475,26 @@ impl ExplodeAction {
             cx.world.add_impulse_at_point(target, push, self.position);
         }
     }
+}
+
+/// `PickExplosionDebrisArch(types)`: a roll in [0, 1) against the running
+/// sum of the weights (on the x87, so in double); the first entry the roll
+/// falls below is looked up, a miss or a roll past the end taking the
+/// default record.
+fn pick_debris_arch(
+    types: &[game_sim::data::archetype::misc::ExplosionDebris],
+    db: &crate::debris_arch::DebrisArchDb,
+    rng: &mut CrtRand,
+) -> crate::debris_arch::DebrisArch {
+    let roll = r(f64::from(rng.rand()) * e(RAND_SCALE));
+    let mut sum = 0.0f64;
+    for t in types {
+        sum += e(t.count);
+        if e(roll) < sum {
+            return db.find(t.debris).copied().unwrap_or(db.default);
+        }
+    }
+    db.default
 }
 
 #[cfg(test)]
