@@ -125,7 +125,7 @@ impl Default for SpaceEffects {
 
 /// The effects' answers about the world. The client's objects are not
 /// wired yet: every effect stands free.
-struct FreeStanding;
+pub(crate) struct FreeStanding;
 
 impl EffectHost for FreeStanding {
     fn instance_transform(&self, _instance: i32) -> Transform {
@@ -136,6 +136,26 @@ impl EffectHost for FreeStanding {
     }
     fn watched(&self, _watch: u32) -> bool {
         false
+    }
+}
+
+/// The walk's frame for a start or a kill outside the draw phase, with the
+/// `PARTICLES` option `particles`.
+pub(crate) fn walk_frame<'a>(
+    types: &'a [EffectTypeParams; EFFECT_TYPE_BUCKETS],
+    walk: WalkState,
+    beam_texture: bool,
+    particles: bool,
+) -> WalkFrame<'a> {
+    WalkFrame {
+        host: &FreeStanding,
+        types,
+        generic_effect_perf: walk.generic_effect_perf,
+        particles,
+        first_person: walk.first_person,
+        server_paused: walk.server_paused,
+        beam_texture,
+        particle_lod: walk.particle_lod,
     }
 }
 
