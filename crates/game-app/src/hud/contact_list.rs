@@ -27,6 +27,8 @@ use neuron_core::math::{Matrix, Vector};
 
 use super::HudItem;
 
+pub mod rebuild;
+
 /// The factory's section and the element's name.
 pub const SECTION: &[u8] = b"ContactList";
 /// The window's name and class name.
@@ -369,11 +371,40 @@ impl Widget for HudContactList {
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
-    /// `HUD_ContactList::SetProperty` takes only the clicks, the double
-    /// clicks and the scroll bar's moves (D1126); nothing reaches
-    /// `WinControl`'s handler.
-    fn property(&mut self, _ui: &mut Ui, _id: NodeId, _property: Property<'_>) -> isize {
-        0
+    /// `HUD_ContactList::SetProperty`: a filter button's click sets the
+    /// filter and marks the list dirty (unless the pick is blocked); the
+    /// scroll bar's move sets the first row. A row's click and double
+    /// click select the row's contact, which needs the player's target
+    /// (D1126). Nothing reaches `WinControl`'s handler.
+    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } => {
+                if mouse_pick_blocked(ui) {
+                    return 0;
+                }
+                // The buttons in the reference's order: important, ships,
+                // solar, all, loot; `filters` holds important, ships,
+                // solar, loot, all.
+                let modes = [(0, 0), (1, 1), (2, 2), (4, 4), (3, 3)];
+                for (slot, mode) in modes {
+                    if self.c.filters[slot] == Some(from) {
+                        self.filter_mode = mode;
+                        self.dirty = true;
+                        return 1;
+                    }
+                }
+                0
+            }
+            Property::ScrollChanged(from, value) => {
+                if !mouse_pick_blocked(ui) && self.c.scroll == Some(from) {
+                    self.scroll_pos = value.cast_unsigned();
+                }
+                0
+            }
+            _ => 0,
+        }
     }
 }
 

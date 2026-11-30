@@ -1,0 +1,461 @@
+//! `HUD_ContactList::RebuildContacts` (`hud_contact_list.cpp:1079-1755`)
+//! over a [`ContactSource`], what the list reads of the player, the
+//! client's objects and the world, and the entries' distances
+//! (`FHudContactEntry::FHudContactEntry`).
+
+use neuron_core::math::Vector;
+
+/// `kDefaultRadarRange`: the range without a scanner, and the limit under
+/// which a scanner's range bounds the search.
+pub const DEFAULT_RADAR_RANGE: f32 = 2500.0;
+/// `kNearRangeSq`: 5000 squared.
+pub const NEAR_RANGE_SQ: f64 = 25_000_000.0;
+/// `kSpatialQueryRadius`.
+pub const SPATIAL_QUERY_RADIUS: f32 = 14_000.0;
+
+/// One object as the list reads it (`IObjRW`, its `CObject`, its client
+/// object).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactObject {
+    /// `get_id`.
+    pub id: u32,
+    /// The object is a ship (class 0x503).
+    pub ship: bool,
+    /// An equipped object (class 0x103), with its `CloakPercent`.
+    pub cloak: Option<f32>,
+    /// A solar (class 0x303) with a parent (`GetParentNickname` not empty).
+    pub solar_with_parent: bool,
+    /// A simple object (class 3): its `TypeBits`.
+    pub type_bits: Option<u32>,
+    /// `bIsPlayer` of a ship.
+    pub is_player: bool,
+    /// `WorldPosition` (`get_position`).
+    pub position: Vector,
+    /// `get_physical_radius_r`: the centre and the radius.
+    pub center: Vector,
+    pub radius: f32,
+    /// `GetCachedAttitude`: -1 hostile.
+    pub attitude: i32,
+    /// `Reputation::Vibe::GetAffiliation` of a ship's vibe: `None` when it
+    /// fails or gives no group (0xffffffff).
+    pub affiliation: Option<u32>,
+    /// `IsVeilbornEqObj`.
+    pub veilborn: bool,
+    /// `OtherPlayerKind` of a player's ship.
+    pub other_player_kind: i32,
+    /// `HudIsUnvisitedSolar`.
+    pub unvisited: bool,
+    /// `IsLargeSolarCandidate` (the spatial pass leaves it out).
+    pub large_solar: bool,
+}
+
+/// The player, as the rebuild reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactPlayer {
+    /// `get_id` of the player's object.
+    pub id: u32,
+    /// `get_position`.
+    pub position: Vector,
+    /// The ship's target's id.
+    pub target: Option<u32>,
+    /// `CEScanner::GetRadarRange` of the list's scanner.
+    pub scanner_range: Option<f32>,
+    /// Single player's formation: the leader's ship and its followers.
+    pub formation: Vec<ContactObject>,
+}
+
+/// What `RebuildContacts` reads.
+pub trait ContactSource {
+    /// `ShouldSkipLocalServerTick`.
+    fn paused(&self) -> bool;
+    /// `GetPlayerObjRW` as a ship.
+    fn player(&self) -> Option<ContactPlayer>;
+    /// The client's ships (bucket 1), in link order.
+    fn ships(&self) -> Vec<ContactObject>;
+    /// The client's loot (bucket 7), in link order.
+    fn loot(&self) -> Vec<ContactObject>;
+    /// The large solars (`ClientObjDb_LargeSolarFirst` / `Next`).
+    fn large_solars(&self) -> Vec<ContactObject>;
+    /// The objects of the spatial bucket within `radius` of `center`, in
+    /// the query's order.
+    fn spatial(&self, center: Vector, radius: f32) -> Vec<ContactObject>;
+    /// `ClientObjDb_FindObject(id, 0)`.
+    fn find(&self, id: u32) -> Option<ContactObject>;
+}
+
+/// `FHudContactEntry`: a row of the list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactEntry {
+    /// The icon and tool tip row, 0 to 0xf.
+    pub kind: i32,
+    /// The object (none for a waypoint).
+    pub object: Option<ContactObject>,
+    /// `Distance`: to the surface of the object's sphere, at least 0.
+    pub distance: f32,
+    /// `Id`.
+    pub id: u32,
+    /// `Index`: a waypoint's.
+    pub index: i32,
+    /// `bWatchListed`.
+    pub watch_listed: bool,
+}
+
+/// The state the entries' constructor reads (`G_ContactPlayerPos`,
+/// `G_ContactTargetId`, `G_bContactTargetListed`).
+struct Builder {
+    player_id: u32,
+    player_pos: Vector,
+    target_id: u32,
+    target_listed: bool,
+    entries: Vec<ContactEntry>,
+}
+
+impl Builder {
+    /// `FHudContactEntry(kind, object, 0, 0, 0)` pushed back.
+    fn push(&mut self, kind: i32, object: &ContactObject) {
+        let id = object.id;
+        if self.target_id == id {
+            self.target_listed = true;
+        }
+        let mut distance = 0.0;
+        if id != self.player_id {
+            let dx = f64::from(object.center.x) - f64::from(self.player_pos.x);
+            let dy = f64::from(object.center.y) - f64::from(self.player_pos.y);
+            let dz = f64::from(object.center.z) - f64::from(self.player_pos.z);
+            #[allow(clippy::cast_possible_truncation)]
+            let d = ((dz * dz + dy * dy + dx * dx).sqrt() - f64::from(object.radius)) as f32;
+            distance = if d < 0.0 { 0.0 } else { d };
+        }
+        self.entries.push(ContactEntry {
+            kind,
+            object: Some(object.clone()),
+            distance,
+            id,
+            index: 0,
+            watch_listed: false,
+        });
+    }
+}
+
+/// `x - y` stored to a `float`.
+#[allow(clippy::cast_possible_truncation)]
+fn fdiff(a: f32, b: f32) -> f64 {
+    f64::from((f64::from(a) - f64::from(b)) as f32)
+}
+
+/// `|distance to the sphere|` against the range (the limited search).
+fn gap_beyond(object: &ContactObject, me: Vector, limit: f32, rounded: bool) -> bool {
+    let (dx, dy, dz) = if rounded {
+        (
+            fdiff(object.center.x, me.x),
+            fdiff(object.center.y, me.y),
+            fdiff(object.center.z, me.z),
+        )
+    } else {
+        (
+            f64::from(object.center.x) - f64::from(me.x),
+            f64::from(object.center.y) - f64::from(me.y),
+            f64::from(object.center.z) - f64::from(me.z),
+        )
+    };
+    let gap = ((dx * dx + dy * dy + dz * dz).sqrt() - f64::from(object.radius)).abs();
+    gap > f64::from(limit)
+}
+
+/// The kind of a ship (`AddShipEntry`'s test).
+fn ship_kind(o: &ContactObject) -> i32 {
+    let bits = o.type_bits.unwrap_or(0);
+    if o.is_player {
+        o.other_player_kind
+    } else if bits & 0x42_0000 != 0 {
+        8
+    } else if o.veilborn {
+        0xa
+    } else if bits & 0x10_0000 != 0 {
+        9
+    } else if bits & 0x20_0000 != 0 {
+        5
+    } else {
+        0
+    }
+}
+
+/// The solars' passes (the large solars and the spatial query): which
+/// entry an object gives, if any. `large` selects the large pass's
+/// differences and its "all or loot" test for the 0x2000 type.
+fn solar_entry(
+    o: &ContactObject,
+    me: Vector,
+    filter: i32,
+    solars_shown: bool,
+    large: bool,
+) -> Option<i32> {
+    let (dx, dy, dz) = if large {
+        (
+            fdiff(o.position.x, me.x),
+            fdiff(o.position.y, me.y),
+            fdiff(o.position.z, me.z),
+        )
+    } else {
+        (
+            f64::from(o.position.x) - f64::from(me.x),
+            f64::from(o.position.y) - f64::from(me.y),
+            f64::from(o.position.z) - f64::from(me.z),
+        )
+    };
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    let near = o.attitude == -1 && filter == 0 && dist_sq < NEAR_RANGE_SQ;
+    let shown = solars_shown || near;
+    let bits = o.type_bits.unwrap_or(0);
+    if bits & 0x60_0de3 != 0 {
+        if o.unvisited {
+            return None;
+        }
+        return if bits & 0x80 != 0 {
+            (dist_sq < NEAR_RANGE_SQ && shown).then_some(7)
+        } else if bits & 3 != 0 {
+            shown.then_some(1)
+        } else if bits & 0x20_0000 != 0 {
+            None
+        } else if bits & 0xc40 != 0 {
+            shown.then_some(6)
+        } else {
+            shown.then_some(2)
+        };
+    }
+    if !(dist_sq < NEAR_RANGE_SQ) {
+        return None;
+    }
+    if o.veilborn && filter != 3 {
+        return (o.attitude == -1 || solars_shown).then_some(0xa);
+    }
+    if bits & 0x9010 != 0 {
+        return (!o.unvisited && shown).then_some(0xc);
+    }
+    if bits & 0x2000 != 0 {
+        let allowed = if large {
+            shown
+        } else {
+            filter == 3 || filter == 4 || near
+        };
+        return (!o.unvisited && allowed).then_some(0xd);
+    }
+    None
+}
+
+/// `RebuildContacts`: `None` while the local server's tick is skipped (the
+/// list keeps its rows). `filter` is `FilterMode`, `panel_mode` the
+/// target panel's `GetMode(false)`. The best path, the player's waypoints
+/// and the client's watch list are not kept by the client yet (D2003):
+/// none is listed.
+#[must_use]
+pub fn rebuild(
+    src: &dyn ContactSource,
+    filter: i32,
+    panel_mode: i32,
+    single_player: bool,
+) -> Option<Vec<ContactEntry>> {
+    if src.paused() {
+        return None;
+    }
+    let Some(player) = src.player() else {
+        return Some(Vec::new());
+    };
+    let me = player.position;
+    let mut b = Builder {
+        player_id: player.id,
+        player_pos: me,
+        target_id: 0,
+        target_listed: false,
+        entries: Vec::new(),
+    };
+    // The best path's first point's object is left out (D2003: none).
+    let exclude = 0u32;
+    if filter == 0 || filter == 4 {
+        b.target_id = player.target.unwrap_or(0);
+    }
+    let range = player.scanner_range.unwrap_or(DEFAULT_RADAR_RANGE);
+    let (limited, limit) = if range < DEFAULT_RADAR_RANGE {
+        (true, range)
+    } else {
+        (false, f32::MAX)
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let range_sq = (f64::from(range) * f64::from(range)) as f32;
+
+    if panel_mode == 2 {
+        // The formation list: single player's leader and followers; the
+        // multiplayer group is P5.10's.
+        if single_player {
+            for o in &player.formation {
+                let kind = ship_kind(o);
+                b.push(kind, o);
+            }
+        }
+    } else {
+        if filter == 0 || filter == 1 || filter == 4 {
+            for ship in src.ships() {
+                if !ship.ship || ship.cloak.is_some_and(|c| c >= 1.0) || ship.id == exclude {
+                    continue;
+                }
+                let is_me = ship.id == player.id;
+                let mut in_range = false;
+                if !is_me {
+                    let dx = fdiff(ship.position.x, me.x);
+                    let dy = fdiff(ship.position.y, me.y);
+                    let dz = fdiff(ship.position.z, me.z);
+                    in_range = dy * dy + dz * dz + dx * dx < f64::from(range_sq);
+                }
+                if !in_range && (!ship.is_player || is_me) {
+                    continue;
+                }
+                if !ship.is_player && ship.affiliation.is_none() {
+                    continue;
+                }
+                if ship.is_player {
+                    if filter == 0 || filter == 4 {
+                        b.push(ship.other_player_kind, &ship);
+                    }
+                    continue;
+                }
+                let bits = ship.type_bits.unwrap_or(0);
+                let kind = if bits & 0x42_0000 != 0 {
+                    8
+                } else if bits & 0x10_0000 != 0 {
+                    9
+                } else if bits & 0x20_0000 != 0 {
+                    5
+                } else if ship.veilborn {
+                    0xa
+                } else {
+                    0
+                };
+                if ship.attitude == -1 || filter == 1 || filter == 4 {
+                    b.push(kind, &ship);
+                }
+            }
+        }
+        if filter == 3 || filter == 4 {
+            for loot in src.loot() {
+                if loot.id == exclude {
+                    continue;
+                }
+                if limited {
+                    if gap_beyond(&loot, me, limit, true) {
+                        continue;
+                    }
+                } else {
+                    let dx = fdiff(loot.position.x, me.x);
+                    let dy = fdiff(loot.position.y, me.y);
+                    let dz = fdiff(loot.position.z, me.z);
+                    if dx * dx + dy * dy + dz * dz > NEAR_RANGE_SQ {
+                        continue;
+                    }
+                }
+                b.push(0xb, &loot);
+            }
+        }
+        if filter != 1 {
+            let solars_shown = filter == 2 || filter == 4;
+            for solar in src.large_solars() {
+                if solar.cloak.is_some_and(|c| c >= 1.0) || solar.solar_with_parent {
+                    continue;
+                }
+                if solar.id == exclude {
+                    continue;
+                }
+                if limited && gap_beyond(&solar, me, limit, true) {
+                    continue;
+                }
+                if let Some(kind) = solar_entry(&solar, me, filter, solars_shown, true) {
+                    b.push(kind, &solar);
+                }
+            }
+            for o in src.spatial(me, SPATIAL_QUERY_RADIUS) {
+                if o.large_solar || o.id == exclude {
+                    continue;
+                }
+                if o.cloak.is_some_and(|c| c >= 1.0) || o.type_bits.is_none() {
+                    continue;
+                }
+                if o.solar_with_parent {
+                    continue;
+                }
+                if limited && gap_beyond(&o, me, limit, false) {
+                    continue;
+                }
+                if let Some(kind) = solar_entry(&o, me, filter, solars_shown, false) {
+                    b.push(kind, &o);
+                }
+            }
+        }
+        // The waypoints (D2003: none).
+    }
+
+    // The client's watch list (D2003: none).
+
+    // The player's target when nothing listed it.
+    if panel_mode != 2 && (filter == 0 || filter == 4) {
+        if let Some(target) = player.target
+            && !b.target_listed
+            && let Some(o) = src.find(target)
+            && let Some(kind) = classify(&o)
+        {
+            b.push(kind, &o);
+        }
+    }
+
+    let mut entries = b.entries;
+    if panel_mode != 2 {
+        // `list::sort`: stable, ascending.
+        entries.sort_by(|l, r| {
+            l.distance
+                .partial_cmp(&r.distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    Some(entries)
+}
+
+/// `ClassifyContact`: the row kind of an object, `None` for -1.
+#[must_use]
+pub fn classify(o: &ContactObject) -> Option<i32> {
+    let bits = o.type_bits?;
+    if o.ship {
+        return Some(ship_kind(o));
+    }
+    let kind = if bits & 0x80 != 0 {
+        7
+    } else if bits & 3 != 0 {
+        1
+    } else if bits & 0xc40 != 0 {
+        6
+    } else if bits & 0x60_0de0 != 0 {
+        2
+    } else if bits & 0x9010 != 0 {
+        0xc
+    } else if bits & 0x2000 != 0 {
+        0xd
+    } else if bits & 0x1000_0000 != 0 {
+        0xb
+    } else {
+        return None;
+    };
+    Some(kind)
+}
+
+/// The range text: metres under 2000, "N.NK" under 10000, "NK" under
+/// 99999, else `None` (ids 0x3ce).
+#[must_use]
+pub fn range_text(distance: f32) -> Option<String> {
+    let metres = neuron_core::num::trunc_to_i32(f64::from(distance));
+    if metres < 2000 {
+        Some(format!("{metres}"))
+    } else if metres < 10_000 {
+        Some(format!("{}.{}K", metres / 1000, (metres % 1000) / 100))
+    } else if metres < 99_999 {
+        Some(format!("{}K", metres / 1000))
+    } else {
+        None
+    }
+}
