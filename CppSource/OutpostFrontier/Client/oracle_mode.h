@@ -18,6 +18,7 @@
 //                                     OracleSeedRandom after srand
 //   client_timing.cpp TickFrameTimer  OracleFrameSeconds pacing and the fixed dt
 //   client_frame_tick.cpp             OracleFrameTick at the start of TickClientFrame
+//   nn_prompt.cpp PumpWhilePromptUp   OracleFrameTick in the prompt's modal loop
 //   client_state.cpp EnterClientState, menu_enter_state.cpp EnterMenuState,
 //   menu_universe_base.cpp ChangeClientLocation
 //                                     OracleNoteScreen
