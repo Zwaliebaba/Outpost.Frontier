@@ -142,6 +142,7 @@ jobs:
         #          repair room opened and dumped (P5.10)
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
+        #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
         # Each run's user folder afterwards is copied to its out\user (the saves, for the port's
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
@@ -309,6 +310,8 @@ jobs:
           SpaceSave
           $result += RunOracle 'e1' 'environment_visit.txt' 'none'
           $result += RunOracle 'e2' 'environment_visit.txt' 'none'
+          # The HUD's panels through their commands in flight (P5.7), from the same save.
+          $result += RunOracle 'h1' 'hud_panels.txt' 'none'
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
@@ -344,6 +347,7 @@ jobs:
           OUTPOST_CLIENT_ORACLE_SP_DIR: ${{ runner.temp }}\oracle-out\s1
           OUTPOST_CLIENT_ORACLE_BASE_DIR: ${{ runner.temp }}\oracle-out\r1
           OUTPOST_CLIENT_ORACLE_SPACE_DIR: ${{ runner.temp }}\oracle-out\e1
+          OUTPOST_CLIENT_ORACLE_PANELS_DIR: ${{ runner.temp }}\oracle-out\h1
           OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
         run: |
           cargo test --locked -p game-app --test keymap_data -- --nocapture
@@ -354,7 +358,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The HUD's elements and the NeuroNet windows of the space entry (P5.7) against
           # run s1's first tree dump in space, and the HUD's layout.jsonl records; the HUD's
-          # elements in flight against run e1's three tree dumps in space.
+          # elements in flight against run e1's three tree dumps in space; the target and status
+          # panels' commands against run h1 of hud_panels.txt.
           cargo test --locked -p game-app --test hud_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p game-app --test neuronet_data -- --nocapture
