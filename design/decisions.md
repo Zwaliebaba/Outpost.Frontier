@@ -217,8 +217,10 @@ this register.
 The permitted licences are listed in `deny.toml`. In use so far:
 
 - `toml`, in `xtask` and `neuron-client` (`user_state`, the per-user state
-  files of P4.1; `tests/rdl_cards.rs` reads the card sources, P4.12), and
-  `apps/outpost-server` (the dedicated server's configuration, P3.9).
+  files of P4.1; `tests/rdl_cards.rs` reads the card sources, P4.12),
+  `apps/outpost-server` (the dedicated server's configuration, P3.9), and
+  `apps/outpost-frontier`'s tests as a dev-dependency (`hud_flight` builds
+  the client's text catalogs from their sources, P5.7).
 - `flate2` 1.1 (MIT or Apache-2.0; `rust_backend`, that is `miniz_oxide`):
   `neuron-core::net::frame`, compressed batches only (P1.9).
 - `md-5` 0.10 (MIT or Apache-2.0; default features off):

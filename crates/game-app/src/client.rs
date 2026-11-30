@@ -548,6 +548,38 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.loading_screen.started = true;
         self.loading_requested = true;
     }
+    fn intro_mode_latch(&self) -> i32 {
+        self.intro_mode_latch
+    }
+    /// The page's row data word is the record's place in the list, from 1
+    /// ([`ClientCore::roster`]).
+    fn select_character(&mut self, data: i32) -> bool {
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let id = usize::try_from(data - 1)
+            .ok()
+            .and_then(|i| link.receiver.login.characters.as_ref()?.records.get(i))
+            .map(|r| r.character_id.clone());
+        id.is_some_and(|id| {
+            login::select_character_by_id(link, self.session.as_deref_mut(), &id, &mut *self.now)
+        })
+    }
+    fn select_auto_save(&mut self) -> bool {
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let id = login::find_auto_save_character(&link.receiver).map(|r| r.character_id.clone());
+        id.is_some_and(|id| {
+            login::select_character_by_id(link, self.session.as_deref_mut(), &id, &mut *self.now)
+        })
+    }
+    fn player_base_id(&self) -> u32 {
+        self.link
+            .as_ref()
+            .and_then(|l| l.receiver.login.selected.as_ref())
+            .map_or(0, |r| r.base_id)
+    }
     /// `LoadingScreenCreateProgressBar`; the startup image and the clear
     /// flag have no state yet.
     fn first_settled_frame(&mut self, ui: &mut Ui) {
@@ -976,7 +1008,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app.as_mut().map(|app| &mut app.effects)
     }
 
-    /// `InitSpaceState`: the dialogue with the server, true once the ship
+    /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
+    /// NeuroNet bar, the dialogue with the server, true once the ship
     /// launched (no answer in single player asks the client to quit); then
     /// the controller for the player's system with the "player" camera
     /// installed, as `InitSpaceState` installs it when none is.
@@ -991,6 +1024,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 single_player,
             );
         }
+        // `RegisterAcceleratorGroup("IDR_SPACE")` (the map was loaded at
+        // start-up: no file is read).
+        let _ = cx
+            .core
+            .keymap
+            .register_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
         let core = &mut cx.core;
         let Some(link) = core.link.as_mut() else {
             return false;
@@ -1023,9 +1062,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app = Some(app);
         true
     }
-    /// `DestroySpaceState`: the space application dropped, then
-    /// `NnSystemShutdown`.
+    /// `DestroySpaceState`: the `IDR_SPACE` group dropped, the space
+    /// application dropped, then `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let _ = cx
+            .core
+            .keymap
+            .unregister_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
         self.app = None;
         cx.core.services.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
@@ -1160,6 +1203,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
         }
         next
+    }
+}
+
+/// The key map's files once start-up loaded the map (`run` registers
+/// `IDR_ALWAYS_PRESENT` first): the space state's groups read none.
+struct LoadedKeyMap;
+
+impl crate::keymap::KeyMapFiles for LoadedKeyMap {
+    fn base(&mut self) -> (Option<Vec<u8>>, String) {
+        (None, crate::keymap::KEY_MAP_PATH.to_string())
+    }
+    fn user(&mut self) -> Option<Vec<u8>> {
+        None
     }
 }
 
