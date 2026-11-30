@@ -171,7 +171,7 @@ pub(crate) fn walk_frame<'a>(
 
 /// The effects' answers through the client's objects (P5.4a's
 /// [`ClientObjects`] and [`ObjectView`]): an effect's watch is its client
-/// object's id, alive while the view gives the object a pose; the instance
+/// object's key ([`crate::objects::GameobjKey::watch`]), alive while the view gives the object a pose; the instance
 /// reads go to the view's scene (`GetInstanceTransform`, and
 /// `GetInstanceUserData` then `get_velocity`). The game's particle-hiding
 /// rules (the cloak and the fields) and the LOD blend keep the defaults
@@ -239,7 +239,7 @@ impl EffectHost for ObjectEffects<'_> {
     fn watched(&self, watch: u32) -> bool {
         self.objects
             .iter()
-            .any(|(_, o)| o.id == watch && self.view.pose(o).is_some())
+            .any(|(k, o)| k.watch() == watch && self.view.pose(o).is_some())
     }
     /// `FParticleEffect::UpdateVisibility`'s first part, for a watched ship
     /// or solar (bucket 1 or 2): fully cloaked (+0x140 at least 1.0; a NaN
@@ -250,7 +250,7 @@ impl EffectHost for ObjectEffects<'_> {
         let Some((_, object)) = self
             .objects
             .iter()
-            .find(|(_, o)| o.id == watch && matches!(o.kind.bucket(), 1 | 2))
+            .find(|(k, o)| k.watch() == watch && matches!(o.kind.bucket(), 1 | 2))
         else {
             return false;
         };
@@ -481,8 +481,8 @@ mod tests {
         for (cloak, hidden) in [(1.0, true), (0.99, false), (f32::NAN, false)] {
             let view = Cloaked(cloak);
             let mut objects = ClientObjects::default();
-            objects.register(object(5, ClientObjectKind::Ship), &view);
-            objects.register(object(6, ClientObjectKind::Loot), &view);
+            let ship = objects.register(object(5, ClientObjectKind::Ship), &view);
+            let loot = objects.register(object(6, ClientObjectKind::Loot), &view);
             let host = ObjectEffects {
                 objects: &objects,
                 view: &view,
@@ -490,12 +490,12 @@ mod tests {
                 fields: None,
             };
             assert_eq!(
-                host.hides_particles(5, Vector::ZERO),
+                host.hides_particles(ship.watch(), Vector::ZERO),
                 hidden,
                 "cloak {cloak}"
             );
             assert!(
-                !host.hides_particles(6, Vector::ZERO),
+                !host.hides_particles(loot.watch(), Vector::ZERO),
                 "only ships and solars"
             );
         }
@@ -533,7 +533,7 @@ mod tests {
             }
         }
         let mut objects = ClientObjects::default();
-        objects.register(
+        let ship = objects.register(
             ClientObject {
                 id: 5,
                 kind: ClientObjectKind::Ship,
@@ -550,7 +550,7 @@ mod tests {
                 lod: None,
                 fields: Some(&f),
             }
-            .hides_particles(5, at)
+            .hides_particles(ship.watch(), at)
         };
         let near = Vector::new(0.0, 0.0, 10.0);
         let far = Vector::new(0.0, 0.0, 10.5);

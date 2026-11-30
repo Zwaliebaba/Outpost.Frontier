@@ -8,6 +8,8 @@
 #include "client_cliobj.h" // CliObjGetArchLodGlobals (the routine), CliObjEnvmapMaterial
 #include "cli_asteroid.h"
 #include "cli_nebula.h"
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
 #include "cli_projectile_fx.h" // CliEffectCompanionClear (the routine)
 #include "client_equip_fx.h"   // RemoveAppearanceInstanceValue (the routine)
 #include "client_objdb.h"
@@ -2476,6 +2478,49 @@ namespace
 
 }
 
+namespace
+{
+    // Oracle instrumentation (P0.5): the frame's field controller as SelectFieldControllers left
+    // it for the draw camera at Pos (its index in the star system's nebula list, -1 for none),
+    // the enclosure and radius squared, and each nebula's fog amount (+0x294) and fog near
+    // (+0x2ac) and far (+0x2b0) distances.
+    void OracleOnSpaceFields(float const* Pos)
+    {
+        if (!OracleModeActive())
+            return;
+        std::list<FNebulaEffect*>& Nebulae = StarSysNebulaList();
+        if (Nebulae.empty())
+            return;
+        int Controller = -1;
+        int Index = 0;
+        for (std::list<FNebulaEffect*>::iterator It = Nebulae.begin(); It != Nebulae.end();
+             ++It, ++Index)
+        {
+            if (*It == G_FieldController)
+                Controller = Index;
+        }
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "spacefields");
+        J.FloatArray("camera", Pos, 3);
+        J.Int("controller", Controller);
+        J.Int("enclosure", G_FieldEnclosure);
+        J.Float("radius_sq", G_FieldRadiusSq);
+        J.BeginArray("nebulae");
+        for (std::list<FNebulaEffect*>::iterator It = Nebulae.begin(); It != Nebulae.end(); ++It)
+        {
+            unsigned char const* const B = reinterpret_cast<unsigned char const*>(*It);
+            J.BeginObject(nullptr);
+            J.Float("amount", *reinterpret_cast<float const*>(B + 0x294));
+            J.Float("near", *reinterpret_cast<float const*>(B + 0x2ac));
+            J.Float("far", *reinterpret_cast<float const*>(B + 0x2b0));
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+}
+
 void SpaceObjDrawPass(FSpaceCamera* Cam, unsigned LayerFlags, unsigned Param2)
 {
     // (thiscall on the camera, RET 8). No test of `this`: the callers -- GameCamera
@@ -2543,6 +2588,7 @@ void SpaceObjDrawPass(FSpaceCamera* Cam, unsigned LayerFlags, unsigned Param2)
     G_SceneLayerFlags = LayerFlags;
     G_DrawCtxParam2 = Param2;
     SelectFieldControllers(Cam);
+    OracleOnSpaceFields(AsCamera(Cam)->GetPosition()); // Oracle instrumentation (P0.5)
 #ifdef OUTPOST_FRONTIER_DX9RENDERER
     // Port-only: which nebulae the Direct3D 9 volumetric nebula draws this frame, from inside
     // and from outside (nebula_volume.cpp); the opaque scene outside a nebula's core is drawn

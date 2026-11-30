@@ -356,6 +356,10 @@ pub struct World {
     systems: BTreeMap<u32, SystemObjects>,
     pub(crate) physics: PhysicsSystems,
     pub(crate) scene: Engine,
+    /// `Archetype::Munition::BEAM_ARCH_INDEX`: the empty compound a
+    /// munition without a model takes its instance from, made at load
+    /// (`LoadEquipment`'s tail, `Munition::LoadBeamArchIdx`).
+    pub(crate) beam_arch: neuron_core::scene::ArchetypeId,
     instances: BTreeMap<InstanceId, ObjHandle>,
     surfaces: BTreeMap<u32, Option<SurParts>>,
     pub(crate) controllers: BTreeMap<u64, (ObjHandle, ControllerRef)>,
@@ -484,6 +488,8 @@ impl World {
         let reputation = data.reputation.clone();
         let mut scene = Engine::new();
         scene.add_component(Box::new(Hardpoints::new()));
+        let beam_arch = scene
+            .create_compound_archetype(b"BEAM_ARCH", neuron_core::hash::name_crc32(b"BEAM_ARCH"));
         Self {
             data,
             config,
@@ -493,6 +499,7 @@ impl World {
             systems: BTreeMap::new(),
             physics: PhysicsSystems::new(constants),
             scene,
+            beam_arch,
             instances: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             controllers: BTreeMap::new(),

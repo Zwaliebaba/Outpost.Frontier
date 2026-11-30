@@ -404,3 +404,94 @@ fn every_system_nebula_finds_its_zone() {
     println!("{systems} systems: {nebulae} nebulae, each in its zone");
     assert!(nebulae > 10);
 }
+
+/// The hex float words of `key`'s value (`"key":["3f800000",…]` or
+/// `"key":"3f800000"`), in order.
+fn hex_floats(line: &str, key: &str) -> Vec<f32> {
+    let tag = format!("\"{key}\":");
+    let Some(at) = line.find(&tag).map(|i| i + tag.len()) else {
+        return Vec::new();
+    };
+    let rest = &line[at..];
+    let end = if rest.starts_with('[') {
+        rest.find(']').map_or(rest.len(), |i| i + 1)
+    } else {
+        rest.find([',', '}']).unwrap_or(rest.len())
+    };
+    rest[..end]
+        .split('"')
+        .filter(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_hexdigit()))
+        .filter_map(|w| u32::from_str_radix(w, 16).ok().map(f32::from_bits))
+        .collect()
+}
+
+/// `space_field_records_equal_the_cpp_client` (`OUTPOST_CLIENT_ORACLE_DIR`):
+/// the C++ run's nebula updates and field controllers in [`VISITED_SYSTEM`],
+/// replayed through the port's nebulae of that system
+/// (`fields::system_nebulae`, from the port's universe and system files).
+/// Each `nebulaupdate` record's camera position, cut flag and dt go to every
+/// nebula's `update_fog`; each `spacefields` record then equals the port's
+/// controller for its draw camera (`select_field_controllers`, the draw
+/// range from the system's far clip) with the nebulae's fog. A run with no
+/// `spacefields` record fails; without the variable it prints a notice.
+#[test]
+fn space_field_records_equal_the_cpp_client() {
+    use game_app::environment::fields::{FieldOptions, select_field_controllers, system_nebulae};
+    use game_app::oracle::environment::space_fields_line;
+    use game_sim::data::Reports;
+    use game_sim::data::config::{DataConfig, GameData};
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_DIR is not set; nothing was compared");
+        return;
+    };
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("outdir/");
+    let source = Host::new(data_dir());
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let id = data
+        .universe
+        .get_system_id(VISITED_SYSTEM, &mut Reports::default());
+    let system = data.universe.systems.get(&id).expect("the system");
+    let path = data
+        .universe
+        .system_file_path(data.strings.get(system.file));
+    let file = StarSystemFile::load(&source, &path).expect("the system file");
+    let draw_range = file
+        .far_clip
+        .map_or(20_000.0, |far| far.max(1000.0) - 1000.0);
+    let mut nebulae = system_nebulae(&data.universe, &file, &source, &mut Reports::default());
+    let on = FieldOptions {
+        effects: true,
+        nebula: true,
+    };
+    let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
+    let (mut updates, mut compared) = (0, 0);
+    for line in text.lines() {
+        if line.contains("\"rec\":\"nebulaupdate\"") {
+            let c = hex_floats(line, "camera");
+            let dt = hex_floats(line, "dt")[0];
+            let cut = line.contains("\"cut\":true");
+            for n in &mut nebulae {
+                n.update_fog([c[0], c[1], c[2]], cut, dt);
+            }
+            updates += 1;
+        } else if line.contains("\"rec\":\"spacefields\"") {
+            let frame = uint_field(line, "frame").expect("a frame");
+            let c = hex_floats(line, "camera");
+            let camera = [c[0], c[1], c[2]];
+            let (fields, _) = select_field_controllers(&nebulae, on, camera, draw_range);
+            assert_eq!(
+                space_fields_line(frame, camera, &fields, &nebulae),
+                line,
+                "frame {frame}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 0, "the run has no spacefields record");
+    println!(
+        "layout.jsonl: {updates} nebula updates replayed, {compared} spacefields records equal ({} nebulae)",
+        nebulae.len()
+    );
+}
