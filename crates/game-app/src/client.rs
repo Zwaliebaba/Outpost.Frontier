@@ -930,15 +930,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The HUD camera's draw (`HudCameraDraw`): with the camera
         // watching an object and the interface and HUD options on, the
         // elements' `Render` (`HudElementListRender`).
-        let watching = app
-            .cameras
-            .active_camera()
-            .is_some_and(|c| !c.has_no_target());
+        let watched = app.cameras.active_camera().and_then(|c| c.watched);
+        let watching = watched.is_some();
+        // `HudElementListSetTarget`: the watched object when it is a
+        // client ship.
+        let camera_ship = watched.is_some_and(|w| {
+            link.receiver.objects.iter().any(|(_, o)| {
+                o.handle == Some(w) && o.kind == crate::objects::ClientObjectKind::Ship
+            })
+        });
         let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0
             && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
-            let world = core.session.as_deref_mut().map(|s| s.world());
-            crate::hud::update_flight(ui, hud, world, ship);
+            let player = crate::hud::PlayerView {
+                world: core.session.as_deref_mut().map(|s| s.world()),
+                ship,
+                session_flags: link.receiver.player.session_flags,
+                equipment: &link.receiver.player.equipment,
+                mouse_flight_unlocked: app.flight.is_unlocked(&frame),
+                mouse_flight_hold_reached: app.flight.hold_reached(),
+                camera_ship,
+            };
+            crate::hud::update_flight(ui, hud, player);
             if watching && options {
                 #[allow(clippy::cast_possible_truncation)]
                 crate::hud::render(ui, hud, frame.frame_time as f32);
