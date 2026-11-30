@@ -1,0 +1,137 @@
+//! A room's runtime as `CreateRoomRuntime` builds it, against the C++
+//! client (work package P5.9).
+//!
+//! `room_runtime_records_equal_the_cpp_client` (`OUTPOST_CLIENT_ORACLE_DIR`):
+//! each `roomruntime` record of the run's `layout.jsonl` (the props and the
+//! buttons) and the `roompads` record before it (the ship pads) equal the
+//! port's `room_runtime::create` for that room. Everything the port uses is
+//! found from its own data: the room's file through the base list
+//! (`BaseDataList`), the base's market filled from the base's market and
+//! the goods list (the pads read only its stock flags, which do not depend
+//! on `rand`), and the RtcSlider. The player's ship archetype is the one
+//! the run's saved character holds (`user/Accts/SinglePlayer/AutoSave.fl`,
+//! `ship_archetype`; 0 without one), as the client's own state is not in
+//! the run's files. A run that made no room runtime fails. Without the
+//! variable it prints a notice.
+
+use std::path::PathBuf;
+
+use game_app::base::market::{self, ClientMarket, ListGood};
+use game_app::base::room_data::RoomData;
+use game_app::base::room_runtime::{self, RuntimeInputs};
+use game_app::oracle::room::{room_pads_line, room_runtime_line};
+use game_sim::data::Reports;
+use game_sim::data::config::{DataConfig, GameData};
+use neuron_client::scene_script::ScriptModule;
+use neuron_core::vfs::Host;
+
+fn outdir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+fn uint_field(line: &str, key: &str) -> Option<u32> {
+    let tag = format!("\"{key}\":");
+    let at = line.find(&tag)? + tag.len();
+    line[at..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The `ship_archetype` of the run's saved character, as an archetype id
+/// (`CreateID` of the nickname); 0 without one.
+fn saved_ship_archetype(dir: &std::path::Path) -> u32 {
+    let path = dir.join("user/Accts/SinglePlayer/AutoSave.fl");
+    let Ok(text) = std::fs::read(path) else {
+        return 0;
+    };
+    String::from_utf8_lossy(&text)
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("ship_archetype"))
+        .map_or(0, |(_, v)| neuron_core::id::create_id(v.trim().as_bytes()))
+}
+
+#[test]
+fn room_runtime_records_equal_the_cpp_client() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_DIR is not set; nothing was compared");
+        return;
+    };
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")
+        .expect("outdir/OutpostFrontier.ini");
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    let goods: Vec<ListGood> = data
+        .goods
+        .goods()
+        .iter()
+        .map(|g| ListGood {
+            id: g.id,
+            price: g.price,
+        })
+        .collect();
+    let archetype = saved_ship_archetype(&dir);
+
+    let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
+    let cpp: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"roompads\"") || l.contains("\"rec\":\"roomruntime\""))
+        .collect();
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let mut port = Vec::new();
+    let mut runtimes = 0;
+    for line in cpp.iter().filter(|l| l.contains("\"rec\":\"roomruntime\"")) {
+        let id = uint_field(line, "room").expect("a room id");
+        let frame = uint_field(line, "frame").expect("a frame");
+        let (base, room) = data
+            .bases
+            .bases
+            .iter()
+            .find_map(|b| {
+                b.rooms
+                    .iter()
+                    .flatten()
+                    .find(|r| r.room_id == id)
+                    .map(|r| (b, r))
+            })
+            .unwrap_or_else(|| panic!("room {id} is not in the base list"));
+        let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+        let mut client_market = ClientMarket::new();
+        market::fill(
+            &mut client_market,
+            base.price_variance,
+            &base.market,
+            &goods,
+            &mut || 0,
+        );
+        let inputs = RuntimeInputs {
+            rtc: &data.rtc_slider,
+            market: Some(&client_market),
+            goods: &data.goods,
+            player_ship_archetype: archetype,
+        };
+        let runtime = room_runtime::create(id, room.base_id, &room_data, &inputs, &mut reports);
+        port.push(room_pads_line(frame, &runtime));
+        port.push(room_runtime_line(frame, &runtime));
+        runtimes += 1;
+    }
+    if let Some(i) = cpp.iter().zip(&port).position(|(c, p)| *c != p.as_str()) {
+        panic!(
+            "record {} differs:\n  C++:  {}\n  port: {}",
+            i + 1,
+            cpp[i],
+            port[i]
+        );
+    }
+    assert_eq!(cpp.len(), port.len(), "the record counts differ");
+    assert!(runtimes > 0, "the run made no room runtime");
+    println!(
+        "layout.jsonl: {runtimes} room runtimes, {} records equal",
+        cpp.len()
+    );
+}

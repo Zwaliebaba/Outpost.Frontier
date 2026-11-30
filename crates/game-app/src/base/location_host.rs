@@ -7,22 +7,29 @@
 //! synchronisation are kept on the host for the state to apply, since the
 //! link they change is the controller's server during the step.
 //!
-//! Not yet the host's: the base's solar and visit flags after its load
-//! (`StoryStarForgetLastObjective` and the visit tail of
-//! `SetPlayerBaseId`), the room's runtime (`CreateRoomRuntime`,
-//! `DestroyRoomRuntime`) and its scenes (`RoomControlPlayScenes`), and the
-//! navigation bar's rooms (`OnLocationEntered`). They are P5.9's next
+//! The room runtimes are the data side of `CreateRoomRuntime`
+//! (`room_runtime`). Not yet the host's: the base's solar and visit flags
+//! after its load (`StoryStarForgetLastObjective` and the visit tail of
+//! `SetPlayerBaseId`), the rest of the room's runtime and its scenes
+//! (`RoomControlPlayScenes`), and the navigation bar's rooms
+//! (`OnLocationEntered`). They are P5.9's next
 //! increments; until then those calls do nothing.
 
+use std::collections::BTreeMap;
+
+use game_sim::data::config::GameData;
 use game_sim::data::{DataSource, Reports};
 use neuron_client::scene_script::ScriptModule;
 use neuron_client::ui::tree::{NodeId, Property, Ui};
 use neuron_core::rng::CrtRand;
 
 use super::location_controller::LocationHost;
+use super::market::ClientMarket;
 use super::nav_bar;
 use super::room_data::RoomData;
+use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use crate::audio::SoundCalls;
+use crate::oracle::room::{room_pads_line, room_runtime_line};
 use crate::oracle::script::OracleScript;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
@@ -60,6 +67,16 @@ pub struct ClientLocationHost<'a> {
     /// The arrival text's window (`G_NnArrivalText`), when the client keeps
     /// one.
     pub arrival_text: Option<&'a mut Option<NodeId>>,
+    /// The game data the room runtimes read (the RtcSlider, the goods);
+    /// without it no runtime is made.
+    pub game: Option<&'a GameData>,
+    /// `GetPlayerShipArchetypeId`: 0 without a ship.
+    pub player_ship_archetype: u32,
+    /// The room runtimes made, by room.
+    pub runtimes: &'a mut BTreeMap<u32, RoomRuntime>,
+    /// The oracle's `layout.jsonl` lines and the frame of its records, in
+    /// the oracle mode.
+    pub layout: Option<(&'a mut Vec<String>, u32)>,
     /// Single player (`SinglePlayer()`).
     pub single_player: bool,
     /// A synchronisation failed: single player asks to quit
@@ -81,6 +98,8 @@ pub struct LocationParts {
     pub reports: Reports,
     /// The C runtime's `rand`.
     pub rand: CrtRand,
+    /// The room runtimes made, by room.
+    pub runtimes: BTreeMap<u32, RoomRuntime>,
 }
 
 impl LocationParts {
@@ -102,6 +121,10 @@ impl LocationParts {
             ui,
             oracle,
             arrival_text: None,
+            game: None,
+            player_ship_archetype: 0,
+            runtimes: &mut self.runtimes,
+            layout: None,
             single_player,
             sync_failed: false,
             base_change: None,
@@ -134,8 +157,35 @@ impl LocationHost for ClientLocationHost<'_> {
     fn sync_failed(&mut self) {
         self.sync_failed = true;
     }
-    /// The room's runtime is not the host's yet (module documentation).
-    fn room_runtime(&mut self, _room: u32, _create: bool) {}
+    /// `CreateRoomRuntime`'s data side (`room_runtime::create`), kept by
+    /// room; in the oracle mode its `roompads` and `roomruntime` records.
+    fn create_room_runtime(
+        &mut self,
+        room: u32,
+        base: u32,
+        data: &RoomData,
+        market: Option<&ClientMarket>,
+    ) {
+        let Some(game) = self.game else {
+            return;
+        };
+        let inputs = RuntimeInputs {
+            rtc: &game.rtc_slider,
+            market,
+            goods: &game.goods,
+            player_ship_archetype: self.player_ship_archetype,
+        };
+        let runtime = room_runtime::create(room, base, data, &inputs, self.reports);
+        if let Some((lines, frame)) = self.layout.as_mut() {
+            lines.push(room_pads_line(*frame, &runtime));
+            lines.push(room_runtime_line(*frame, &runtime));
+        }
+        self.runtimes.insert(room, runtime);
+    }
+    /// `DestroyRoomRuntime`.
+    fn destroy_room_runtime(&mut self, room: u32) {
+        self.runtimes.remove(&room);
+    }
     /// `NavBarEnsure`'s window; the room's scenes and the bar's rooms are
     /// not the host's yet (module documentation).
     fn room_entered(&mut self, _room: u32) {

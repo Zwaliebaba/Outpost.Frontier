@@ -78,8 +78,17 @@ pub trait LocationHost {
     /// A synchronisation failed: single player quits, multiplayer is
     /// disconnected.
     fn sync_failed(&mut self);
-    /// `CreateRoomRuntime` (true) or `DestroyRoomRuntime` (false).
-    fn room_runtime(&mut self, room: u32, create: bool);
+    /// `CreateRoomRuntime` on the room's data, in its base with the base's
+    /// market.
+    fn create_room_runtime(
+        &mut self,
+        room: u32,
+        base: u32,
+        data: &RoomData,
+        market: Option<&ClientMarket>,
+    );
+    /// `DestroyRoomRuntime`.
+    fn destroy_room_runtime(&mut self, room: u32);
     /// `RoomControlPlayScenes`, then `NavBarEnsure`.
     fn room_entered(&mut self, room: u32);
     /// `NavBarDestroy`.
@@ -437,7 +446,12 @@ impl LocationController {
                 full: 1,
             }));
         }
-        host.room_runtime(room, true);
+        if let Some(entry) = self.rooms.get(&room)
+            && let Some(data) = entry.data.as_ref()
+        {
+            let market = self.bases.get(&entry.base).map(|b| &b.market);
+            host.create_room_runtime(room, entry.base, data, market);
+        }
         server.db().set_room_runtime(room, true);
         if !self.no_server_notify {
             let characters =
@@ -467,7 +481,7 @@ impl LocationController {
                 full: 0,
             }));
         }
-        host.room_runtime(room, false);
+        host.destroy_room_runtime(room);
         server.db().set_room_runtime(room, false);
         server.db().close_room(room);
     }
@@ -774,8 +788,17 @@ mod tests {
         fn sync_failed(&mut self) {
             self.events.push("sync failed".to_owned());
         }
-        fn room_runtime(&mut self, room: u32, create: bool) {
-            self.events.push(format!("runtime {room} {create}"));
+        fn create_room_runtime(
+            &mut self,
+            room: u32,
+            _: u32,
+            _: &RoomData,
+            _: Option<&ClientMarket>,
+        ) {
+            self.events.push(format!("runtime {room} true"));
+        }
+        fn destroy_room_runtime(&mut self, room: u32) {
+            self.events.push(format!("runtime {room} false"));
         }
         fn room_entered(&mut self, room: u32) {
             self.events.push(format!("entered {room}"));
