@@ -121,12 +121,18 @@ dump repair-closed
 # news and mission vendors among them), each dumped and cancelled. Run 46467695693 showed the
 # whole navigation bar hidden 300 frames after entering the bar (RoomControl1 and 2 already
 # carry news_vendor.3db and mission_vendor.3db), so a second dump 900 frames later shows
-# whether it comes back.
+# whether it comes back. Run 46483093143 showed it still hidden there (NavBar::Update hides
+# every button without the drawn cursor, during a fade or with a NeuroNet screen up), so a
+# USER_CANCEL then gives the cmdgates record's cursor and screen flags and may skip an entry
+# scene, and a third dump shows the bar after it.
 clickat ButtonControl2
 wait 300
 dump bar-room
 wait 900
 dump bar-room-later
+command USER_CANCEL
+wait 120
+dump bar-room-cancelled
 clickat RoomControl1
 wait 180
 dump bar-button1
