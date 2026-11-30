@@ -1,0 +1,46 @@
+# Oracle script (P0.5, P5.10): the first base's bar and its news and mission vendors.
+# Run after base_screens.txt, from the user folder it left.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\bar_screens.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# m01a.ini's trigger lce_bar (Cnd_LocEnter Bar, he01_01_Base) adds the RTC
+# M001a_s003x_Li01_01_nrml.ini, and its rtcd_bar raises a popup with a CLOSE button when that
+# RTC is done. Client-oracle run 46502918064 (this script with the bar dumped every 50 seconds
+# and a CLOSE clicked after each) showed none of it from this save: the bar's room buttons and
+# the cursor were up at entry, no CLOSE came in 150 seconds, and both vendors opened. The save
+# (MissionState's rtc is M001a_s004x, lce_bar's log entry 30010 is in) has lce_bar behind it.
+# base_screens.txt's bar, entered from the same save after the panels, the pause menu and the
+# dealers, has the room buttons hidden; that is a state the earlier steps leave, judged there.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The bar (ButtonControl2, bar.3db).
+clickat ButtonControl2
+wait 300
+dump bar-entry
+
+# The vendors: RoomControl1 carries news_vendor.3db and RoomControl2 mission_vendor.3db
+# (base_screens.txt's bar dumps), each clicked, dumped and cancelled.
+clickat RoomControl1
+wait 180
+dump bar-news
+command USER_CANCEL
+wait 60
+dump bar-news-closed
+clickat RoomControl2
+wait 180
+dump bar-missions
+command USER_CANCEL
+wait 60
+dump bar-missions-closed
