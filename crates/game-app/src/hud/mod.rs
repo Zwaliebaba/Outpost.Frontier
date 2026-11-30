@@ -14,7 +14,9 @@
 //! file's order.
 //!
 //! The port so far: the chain, the loader, the oracle's `hud` and
-//! `huditem` records, and the elements in [`FACTORIES`]. The `[HUD]`
+//! `huditem` records, the elements in [`FACTORIES`], what they read of the
+//! player's ship each frame ([`update_flight`]) and the HUD camera's
+//! render pass ([`render`]). The `[HUD]`
 //! section's shape database and static texture are kept by name: the
 //! HUD's draw, which reads them, comes with the elements' draws.
 
@@ -53,6 +55,37 @@ pub trait HudItem {
     /// The interface window the element is, when it is one.
     fn window(&self) -> Option<NodeId> {
         None
+    }
+    /// Slot `Render(Camera, DeltaSeconds)`, the HUD camera's draw
+    /// ([`render`]): nothing for most elements.
+    fn render(&mut self, _ui: &mut Ui, _cx: &RenderCx) {}
+}
+
+/// What `HudElementListRender` hands each element.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RenderCx {
+    /// `DeltaSeconds`, the capped frame time as a `float`.
+    pub dt: f32,
+    /// `G_HudTargetPanel`'s window, the target panel whose mode the
+    /// contact list follows.
+    pub target_panel: Option<NodeId>,
+}
+
+/// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
+/// draw (`HudCameraDraw`) runs when the camera watches an object and the
+/// interface and HUD options are on: every element's `Render` in the
+/// list's order. The elements' draws (the steering arrow, the waypoint's
+/// spin and the targetable objects' brackets) are D1117's; the contact
+/// list follows the target panel's mode here.
+pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32) {
+    let target_panel = hud
+        .items
+        .iter()
+        .find(|i| i.name() == target::SECTION)
+        .and_then(|i| i.window());
+    let cx = RenderCx { dt, target_panel };
+    for item in &mut hud.items {
+        item.render(ui, &cx);
     }
 }
 
@@ -277,6 +310,46 @@ pub fn load_hud_elements(
         }
     }
     out
+}
+
+/// What the elements read of the player's ship before an interface
+/// update (`world` and `ship`: the single-player world and the ship's
+/// handle there, `None` without them): the maneuver bar's
+/// [`maneuvers::ManeuverFlight`], read only when its `Update` will lay
+/// the bar out (the cursor drawn, the interface and HUD options on, the
+/// ship there and no letterbox).
+pub fn update_flight(
+    ui: &mut Ui,
+    hud: &HudElements,
+    world: Option<&mut game_sim::object::World>,
+    ship: Option<game_sim::object::ObjHandle>,
+) {
+    let Some(window) = hud
+        .items
+        .iter()
+        .find(|i| i.name() == maneuvers::SECTION)
+        .and_then(|i| i.window())
+    else {
+        return;
+    };
+    let shown = ui.cursor_drawn
+        && ui.services.game_option(maneuvers::OPT_INTERFACE_GROUP) != 0
+        && ui.services.game_option(maneuvers::OPT_HUD) != 0
+        && ship.is_some()
+        && !ui.services.letterbox_visible();
+    let flight = match world {
+        Some(world) if shown => {
+            // `HudIsMousePickBlocked`: the cursor is drawn and the ship
+            // there; the pause blocks it (the NeuroNet screen and the
+            // location's transition are D2000's).
+            let blocked = ui.services.skip_local_server_tick();
+            let ids = maneuvers::maneuver_ids(ui, window);
+            let mut player = crate::player_behavior::PlayerShip { world, ship };
+            maneuvers::ManeuverFlight::read(&mut player, &ids, blocked)
+        }
+        _ => None,
+    };
+    maneuvers::set_flight(ui, window, flight);
 }
 
 /// `OracleOnHudElementsLoaded`: `layout.jsonl`'s `hud` head and a

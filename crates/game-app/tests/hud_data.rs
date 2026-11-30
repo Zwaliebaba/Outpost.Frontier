@@ -10,9 +10,17 @@
 //! which only the Windows font backend gives. The interface first runs the
 //! oracle's fixed frames from the `hud` record's frame to the dump's, as
 //! the C++ client's updates did.
+//!
+//! With `OUTPOST_CLIENT_ORACLE_SPACE_DIR` set to a run of
+//! `environment_visit.txt` (a save in he01 with the new player's ship), the
+//! same windows against each of the run's tree dumps after the HUD's load,
+//! the client in flight: each frame the elements read the player ship of a
+//! world with that ship (`hud::update_flight`), the interface updates, and
+//! the HUD camera's draw runs the elements' render (`hud::render`).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use game_app::hud::status::{
     self, NANOBOT_ARCH, SHIELD_BATTERY_ARCH, StatusInput, StatusLauncher, StatusLegalHps,
@@ -22,6 +30,8 @@ use game_app::hud::{self, FACTORIES};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
+use game_sim::object::{ObjHandle, World};
 use neuron_client::ui::montage;
 use neuron_client::ui::services::UiServices;
 use neuron_client::ui::shape::FixedTextures;
@@ -30,6 +40,7 @@ use neuron_client::ui::widescreen::Surface;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
+use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
 
 /// The HUD's file as the port resolves it (decision O59 (3)): the shipped
@@ -303,26 +314,41 @@ fn quoted<'a>(text: &'a str, marker: &str, key: &str) -> &'a str {
     &line[at..at + line[at..].find('"').unwrap()]
 }
 
-/// The HUD's frames from its load (`layout.jsonl`'s `hud` record) to tree
-/// dump 3 (`session.jsonl`), at the run's fixed step, with the new
-/// player's status and the session flags the server sent
-/// (`SendCommonSetInterfaceState`, `iclient.jsonl`).
-fn run_to_dump_3(ui: &mut Ui, elements: &hud::HudElements, dir: &Path) {
+/// The run's fixed step and the frame of the HUD's load (`layout.jsonl`'s
+/// `hud` record).
+fn step_and_hud_frame(dir: &Path) -> (f64, u32) {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect(name);
-    let (session, layout, iclient) = (
-        read("session.jsonl"),
-        read("layout.jsonl"),
-        read("iclient.jsonl"),
-    );
+    let (session, layout) = (read("session.jsonl"), read("layout.jsonl"));
     let step = quoted(&session, "\"rec\":\"start\"", "frame_seconds");
     let step = f64::from_bits(u64::from_str_radix(step, 16).unwrap());
-    ui.frame_time = step;
-    let frame = |text: &str, marker: &str| -> u32 {
-        let line = text.lines().find(|l| l.contains(marker)).expect(marker);
-        field(line, "frame").parse().unwrap()
-    };
-    let frames =
-        frame(&session, "\"rec\":\"dump\",\"dump\":3,") - frame(&layout, "\"rec\":\"hud\"");
+    let line = layout
+        .lines()
+        .find(|l| l.contains("\"rec\":\"hud\""))
+        .expect("a hud record");
+    (step, field(line, "frame").parse().unwrap())
+}
+
+/// The tree dumps of the run at or after `from` (`session.jsonl`):
+/// `(dump, frame)`.
+fn dumps_from(dir: &Path, from: u32) -> Vec<(u32, u32)> {
+    let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    session
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"dump\"") && l.contains("\"tree\":true"))
+        .map(|l| {
+            (
+                field(l, "dump").parse().unwrap(),
+                field(l, "frame").parse().unwrap(),
+            )
+        })
+        .filter(|&(_, frame)| frame >= from)
+        .collect()
+}
+
+/// The status panel's input: the new player's status and the session
+/// flags the server sent (`SendCommonSetInterfaceState`, `iclient.jsonl`).
+fn set_status_input(ui: &mut Ui, elements: &hud::HudElements, dir: &Path) {
+    let iclient = std::fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
     let data = quoted(&iclient, "SendCommonSetInterfaceState", "Data");
     let flags = u32::from_str_radix(data, 16).unwrap().swap_bytes();
     let window = elements
@@ -339,11 +365,108 @@ fn run_to_dump_3(ui: &mut Ui, elements: &hud::HudElements, dir: &Path) {
             ..new_player_status()
         },
     );
+}
+
+/// The HUD's frames from its load (`layout.jsonl`'s `hud` record) to tree
+/// dump 3 (`session.jsonl`), at the run's fixed step, with the new
+/// player's status.
+fn run_to_dump_3(ui: &mut Ui, elements: &hud::HudElements, dir: &Path) {
+    let (step, hud_frame) = step_and_hud_frame(dir);
+    ui.frame_time = step;
+    let (_, dump_frame) = dumps_from(dir, 0)
+        .into_iter()
+        .find(|&(dump, _)| dump == 3)
+        .expect("dump 3");
+    set_status_input(ui, elements, dir);
     // The frames from the HUD's load to the dump: `Win3DUpdateAll` over
     // every window.
-    for _ in 0..frames {
+    for _ in hud_frame..dump_frame {
         ui.update_all(step);
     }
+}
+
+/// Each HUD window's subtree in the port's interface against the same
+/// window in the C++ dump `dump` of `text` (`tree.jsonl`); the count of
+/// nodes compared.
+fn compare_windows(ui: &Ui, elements: &hud::HudElements, text: &str, dump: u32) -> usize {
+    let prefix = format!("{{\"dump\":{dump},\"i\":");
+    let cpp: Vec<String> = text
+        .lines()
+        .filter(|l| l.starts_with(&prefix))
+        .map(String::from)
+        .collect();
+    let port = dump_nodes(ui, dump).nodes;
+    let mut compared = 0;
+    let mut windows = 0;
+    for item in &elements.items {
+        let Some(window) = item.window() else {
+            continue;
+        };
+        windows += 1;
+        let name = String::from_utf8_lossy(ui.node(window).unwrap().name()).into_owned();
+        let ours = subtree(&port, &name);
+        let theirs = subtree(&cpp, &name);
+        assert!(!theirs.is_empty(), "{name} is in the C++ dump {dump}");
+        for (a, b) in ours.iter().zip(&theirs) {
+            assert_eq!(a, b, "{name}, dump {dump}");
+        }
+        assert_eq!(ours.len(), theirs.len(), "{name}'s nodes, dump {dump}");
+        compared += ours.len();
+    }
+    // A comparison that judges nothing fails (the conductor's rule): the
+    // ten elements with a window (all but `HUD_Steer`) are compared.
+    assert_eq!(windows, 10, "the HUD's windows compared in dump {dump}");
+    compared
+}
+
+/// The client in flight: the data files, and the player's ship there
+/// (`GetPlayerObjRW`), as the client's services answer once the space
+/// state has the ship (`EventServices`).
+struct InFlight(DataFiles);
+
+impl UiServices for InFlight {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        self.0.data_file(path)
+    }
+    fn player_ship(&mut self) -> bool {
+        true
+    }
+}
+
+/// A world over `outdir/` with the save's system (he01) loaded and the
+/// new player's ship (`newplayer.fl`'s `ship_archetype`, which the
+/// client-oracle job's save keeps) in it, a player's. The ship's
+/// equipment and position do not reach the maneuver bar: without a
+/// target only the current behaviour and the manager's answers do.
+fn he01_world() -> (World, ObjHandle) {
+    let root = data_dir().join("..");
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("the ini");
+    let mut data = GameData::new();
+    data.load(&Host::new(data_dir()), &config, None);
+    let mut world =
+        World::new(Arc::new(data), WorldConfig::default()).with_assets(Assets::new(data_dir()));
+    let mut reader = IniReader::new();
+    let text = std::fs::read(root.join("newplayer.fl")).expect("newplayer.fl");
+    assert!(reader.open(b"newplayer.fl", text));
+    let mut archetype = None;
+    while reader.read_header() {
+        while reader.read_value() {
+            if reader.is_value(b"ship_archetype") {
+                archetype = Some(create_id(&reader.value_string_at(0)));
+            }
+        }
+    }
+    let he01 = create_id(b"he01");
+    world.load_system(he01);
+    let mut spawn = ShipSpawn::new(
+        archetype.expect("a ship_archetype"),
+        0,
+        Vector::new(0.0, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    spawn.owner_player = 1;
+    let ship = world.spawn_ship(he01, &spawn).expect("the ship spawns");
+    (world, ship)
 }
 
 #[test]
@@ -376,32 +499,7 @@ fn the_elements_equal_the_cpp_clients_first_dump_in_space() {
     };
     run_to_dump_3(&mut ui, &elements, &dir);
     let text = std::fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
-    let cpp: Vec<String> = text
-        .lines()
-        .filter(|l| l.starts_with("{\"dump\":3,\"i\":"))
-        .map(String::from)
-        .collect();
-    let port = dump_nodes(&ui, 3).nodes;
-    let mut compared = 0;
-    let mut windows = 0;
-    for item in &elements.items {
-        let Some(window) = item.window() else {
-            continue;
-        };
-        windows += 1;
-        let name = String::from_utf8_lossy(ui.node(window).unwrap().name()).into_owned();
-        let ours = subtree(&port, &name);
-        let theirs = subtree(&cpp, &name);
-        assert!(!theirs.is_empty(), "{name} is in the C++ dump");
-        for (a, b) in ours.iter().zip(&theirs) {
-            assert_eq!(a, b, "{name}");
-        }
-        assert_eq!(ours.len(), theirs.len(), "{name}'s nodes");
-        compared += ours.len();
-    }
-    // A comparison that judges nothing fails (the conductor's rule): the
-    // ten elements with a window (all but `HUD_Steer`) are compared.
-    assert_eq!(windows, 10, "the HUD's windows compared");
+    let compared = compare_windows(&ui, &elements, &text, 3);
     println!("tree.jsonl dump 3: {compared} nodes of the HUD's windows are equal");
 
     // `OracleOnHudElementsLoaded`: the `hud` head and every element's
@@ -429,4 +527,44 @@ fn the_elements_equal_the_cpp_clients_first_dump_in_space() {
         "layout.jsonl: the hud record and its {} items are equal",
         ours.len() - 1
     );
+}
+
+#[test]
+fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_SPACE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_SPACE_DIR is not set; nothing was compared");
+        return;
+    };
+    let Some((mut ui, mut elements, _)) = hud() else {
+        return;
+    };
+    ui.services = Box::new(InFlight(DataFiles(data_dir())));
+    ui.cursor_drawn = true;
+    let (mut world, ship) = he01_world();
+    let (step, hud_frame) = step_and_hud_frame(&dir);
+    ui.frame_time = step;
+    set_status_input(&mut ui, &elements, &dir);
+    let text = std::fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dumps = dumps_from(&dir, hud_frame);
+    assert!(
+        !dumps.is_empty(),
+        "the run has tree dumps after the HUD's load"
+    );
+    let mut frame = hud_frame;
+    let mut compared = 0;
+    for (dump, dump_frame) in dumps {
+        // Each frame: what the space state hands the HUD
+        // (`hud::update_flight`), `Win3DUpdateAll`, then the HUD camera's
+        // draw (`hud::render`), the camera watching the ship.
+        while frame < dump_frame {
+            hud::update_flight(&mut ui, &elements, Some(&mut world), Some(ship));
+            ui.update_all(step);
+            hud::render(&mut ui, &mut elements, step as f32);
+            frame += 1;
+        }
+        let nodes = compare_windows(&ui, &elements, &text, dump);
+        println!("tree.jsonl dump {dump}: {nodes} nodes of the HUD's windows are equal");
+        compared += nodes;
+    }
+    assert!(compared > 0, "nothing was compared");
 }
