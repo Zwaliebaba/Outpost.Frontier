@@ -510,6 +510,9 @@ impl World {
             {
                 b.advance(step, &mut o.engine.position);
             }
+            // `CBeam::move` puts the bullet's instance at its new
+            // position (`UpdateInstance`).
+            self.sync_instance(h);
         }
     }
 

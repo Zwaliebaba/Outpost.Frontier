@@ -739,6 +739,46 @@ impl Status {
 }
 
 impl HudStatus {
+    /// `HUD_Status::OnEvent` (the `Event::Handler` face), with a server
+    /// and a player ship in space (`gates`): the panel's commands. The
+    /// afterburner, auto-avoidance and auto-level toggles, the loot
+    /// tractor, the weapon groups and the launcher toggles reach the
+    /// player's ship and answer false here (D2002); so does the
+    /// afterburner key's release while the pick is blocked.
+    pub fn on_event(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        msg: u32,
+        gates: super::EventGates,
+    ) -> bool {
+        if gates.mouse_pick_blocked || !gates.player_ship {
+            return false;
+        }
+        match msg {
+            // USER_SWITCH_TO_PLAYER_SHIP, USER_SWITCH_TO_WEAPON_LIST: the
+            // panel opened, the weapon list hidden or shown (session flag
+            // 4).
+            0x56 | 0x57 => {
+                let show = msg == 0x57;
+                self.run(ui, id, |s, ui, input| {
+                    if !s.expanded {
+                        s.slot12(ui);
+                    }
+                    s.rows_on = i32::from(show);
+                    input.session_flags = (input.session_flags & !4) | if show { 4 } else { 0 };
+                });
+                true
+            }
+            // USER_STATUS, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
+            0x5e | 0x6d => {
+                self.run(ui, id, |s, ui, _| s.slot12(ui));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Runs `f` on the state and the input with the window back in its
     /// node, so that calls through the tree find it.
     fn run<R: Default>(

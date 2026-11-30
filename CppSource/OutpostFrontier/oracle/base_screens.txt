@@ -6,6 +6,15 @@
 waitscreen menu 1 900
 wait 90
 
+# The main menu's cancel (TypeSelect's USER_CANCEL, NnExitOpen) raises NN_Exit, dumped; the
+# dialog's own USER_CANCEL (0xf) is its cancel, which closes it without quitting.
+command USER_CANCEL
+wait 60
+dump exit
+command USER_CANCEL
+wait 60
+dump exit-closed
+
 # Load Game, as load_game.txt: the newest save, the first base.
 click text:LOAD GAME
 waitscreen menu 18 300
@@ -74,6 +83,23 @@ command USER_CANCEL
 wait 60
 dump loadsave-2-closed
 
+# The pause menu's last row (quit, nn_pause.cpp's action 5) raises the "quit?" NN_Confirm,
+# dumped and cancelled. Here in the base the menu has its five rows; in the bar (run
+# 46492402822) the scripts cannot be skipped, the menu has four and PauseButtonBox4 is absent.
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox4
+wait 120
+dump confirm-quit
+command USER_CANCEL
+wait 60
+dump confirm-quit-closed
+# The confirmation's "no" leaves the pause menu up; its own USER_CANCEL closes it before the
+# dealers.
+command USER_CANCEL
+wait 60
+dump pause-closed
+
 # The navigation bar's dealers (their meshes: commod_trader, equipment_dealer, ship_dealer)
 # each lead to a room; its salesman (salesman.3db: RoomControl2 in the commodity trader's
 # room, RoomControl3 in the other two, client-oracle run 45982622014's r1 dumps 6, 9 and 12)
@@ -121,12 +147,18 @@ dump repair-closed
 # news and mission vendors among them), each dumped and cancelled. Run 46467695693 showed the
 # whole navigation bar hidden 300 frames after entering the bar (RoomControl1 and 2 already
 # carry news_vendor.3db and mission_vendor.3db), so a second dump 900 frames later shows
-# whether it comes back.
+# whether it comes back. Run 46483093143 showed it still hidden there (NavBar::Update hides
+# every button without the drawn cursor, during a fade or with a NeuroNet screen up), so a
+# USER_CANCEL then gives the cmdgates record's cursor and screen flags and may skip an entry
+# scene, and a third dump shows the bar after it.
 clickat ButtonControl2
 wait 300
 dump bar-room
 wait 900
 dump bar-room-later
+command USER_CANCEL
+wait 120
+dump bar-room-cancelled
 clickat RoomControl1
 wait 180
 dump bar-button1

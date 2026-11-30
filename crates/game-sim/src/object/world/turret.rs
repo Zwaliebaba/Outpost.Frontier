@@ -690,6 +690,35 @@ impl World {
         self.filter_playbacks();
     }
 
+    /// Puts a gun's turret joints at `yaw` and `pitch` as a settled
+    /// [`World::update_anim`] leaves them: each channel's aim and current
+    /// angle, the joint's value in the scene, and the owner's instance tree
+    /// recomposed. Nothing is registered for the next animation update.
+    ///
+    /// It exists for the client oracle's firing comparison (P5.6,
+    /// `game-app/tests/weapons_fire_data.rs`), which rebuilds the guns the
+    /// reference's frame left turned (the `gun` record). No product code
+    /// calls it: the simulation turns joints only through `update_anim`.
+    pub fn set_gun_joints(&mut self, h: ObjHandle, id: SubObjId, yaw: f32, pitch: f32) {
+        let Some(gun) = self.gun_mut(h, id) else {
+            return;
+        };
+        let mut joints = Vec::new();
+        for (joint, value) in [(&mut gun.yaw, yaw), (&mut gun.pitch, pitch)] {
+            joint.desired = value;
+            joint.current = value;
+            if let Some(i) = joint.instance {
+                joints.push((i, value));
+            }
+        }
+        for (instance, value) in joints {
+            self.scene.set_joint_params(Some(instance), 0, &[value]);
+        }
+        if let Some(root) = self.objects.get(h).and_then(|o| o.engine.instance) {
+            self.scene.update_instance(Some(root), 0);
+        }
+    }
+
     /// The turret joints waiting for the next [`World::update_anim`], as
     /// (owner, gun, is the pitch joint).
     #[must_use]

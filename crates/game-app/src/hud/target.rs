@@ -466,6 +466,51 @@ impl Controls {
 }
 
 impl HudTarget {
+    /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
+    /// ship in space (`gates`): the panel's mode commands. The target
+    /// commands (the next and previous enemy, the closest enemy, the
+    /// sub-targets, the clear, the tractor, the scanner, the missiles, the
+    /// group invite and the trade request) need the player's target and
+    /// answer false here (D2002).
+    pub fn on_event(&mut self, ui: &mut Ui, msg: u32, gates: super::EventGates) -> bool {
+        if gates.mouse_pick_blocked || !gates.player_ship {
+            return false;
+        }
+        match msg {
+            // USER_CONTACT_LIST, USER_FORMATION_LIST: the list mode, the
+            // panel opened.
+            0x54 | 0x59 => {
+                self.mode = if msg == 0x54 { 0 } else { 2 };
+                if !self.expanded {
+                    self.slot12(ui);
+                }
+                true
+            }
+            // USER_TARGET, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
+            0x5f | 0x6d => {
+                self.slot12(ui);
+                true
+            }
+            // USER_SWITCH_TO_TARGET: the target view, the panel opened.
+            0x58 => {
+                self.mode = 1;
+                if !self.expanded {
+                    self.slot12(ui);
+                }
+                self.label_refresh_timer = 1.0;
+                true
+            }
+            // USER_FIRE_WEAPONS: the labels refreshed (`Slot15`, the view
+            // object's labels, has nothing to show without one, D1125);
+            // the event goes on to the other handlers.
+            0xcc => {
+                self.label_refresh_timer = 1.0;
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// `GetMode`: raw, the mode; otherwise the mode while open and neither
     /// animation runs, else 3.
     #[must_use]
