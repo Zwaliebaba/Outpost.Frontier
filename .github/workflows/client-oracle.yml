@@ -366,9 +366,9 @@ jobs:
           # against run r1's tree dumps labelled commodity-trader and equipment-dealer.
           cargo test --locked -p game-app --test dealer_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The NeuroNet bar's panels a base opens (P5.10): the player's own inventory, the mission
-          # log and the information window, against run r1's tree dumps labelled nn-inventory,
-          # nn-missionlog and nn-help.
+          # The NeuroNet bar's panels a base opens (P5.10): the navigation map, the player's own
+          # inventory, the mission log and the information window, against run r1's tree dumps
+          # labelled nn-navmap, nn-inventory, nn-missionlog and nn-help.
           cargo test --locked -p game-app --test nn_panels_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against

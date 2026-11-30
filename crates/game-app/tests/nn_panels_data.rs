@@ -1,18 +1,20 @@
 //! The NeuroNet bar's panels the player opens in a base (P5.10): the
+//! navigation map (`NeuroNetNavMap`, `game_app::neuronet::navmap`), the
 //! player's own inventory (`NN_Inventory`, `game_app::neuronet::inventory`),
 //! the mission log (`NeuroNetStoryStar`, `game_app::neuronet::story_star`)
 //! and the information window (`NN_Help`, `game_app::neuronet::help`), on
 //! the original data in `outdir/`, and, with `OUTPOST_CLIENT_ORACLE_BASE_DIR`
 //! set to a C++ client-oracle run of `base_screens.txt` (run r1), against the
-//! run's tree dumps labelled `nn-inventory`, `nn-missionlog` and `nn-help`.
+//! run's tree dumps labelled `nn-navmap`, `nn-inventory`, `nn-missionlog`
+//! and `nn-help`.
 //!
-//! The script opens the three panels in that order through their key-map
+//! The script opens the four panels in that order through their key-map
 //! commands, each dumped and then cancelled. The bar's open
 //! (`NN_MainButton::OpenPanel`, its slide and scale, then `OnScaleFinished`)
 //! is D1135's: the test stands in for its end, which makes the panel's
 //! window under the panel's button, places the button at the slot's origin,
 //! sends the window 0xef01 and shows it, and for its close, which sends
-//! 0xef02. The three are opened on one engine in the run's order, so the
+//! 0xef02. The four are opened on one engine in the run's order, so the
 //! rich-text windows' automatic bars take the manager's serial numbers as
 //! the reference's (`ScrollV_1` for the mission log, `ScrollV_2` for the
 //! information window). The engine is the recording backend with the fake
@@ -32,6 +34,7 @@ use game_app::cameras::StillCamera;
 use game_app::neuronet::help::{self, HelpInput};
 use game_app::neuronet::inventory::{self, InventoryInput};
 use game_app::neuronet::market::{self, MarketView};
+use game_app::neuronet::navmap::{self, NavMapInput, NavMapStatics};
 use game_app::neuronet::story_star::{self, StoryStarInput};
 use game_app::neuronet::{self, main_button};
 use game_app::oracle::tree::dump_nodes;
@@ -512,6 +515,38 @@ fn help_input(dir: &Path, data: &GameData, base_id: u32) -> HelpInput {
     }
 }
 
+/// The navigation map's input docked at the base `base_id` before `frame`:
+/// the player's system is the base's (the run's `SendServerSetStartRoom`
+/// names the base), with its name and whether it is one of the four the
+/// map never names; no waypoints and no best path, which the run's last
+/// `SendServerSetMissionObjectives` with no records leaves.
+fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMapInput {
+    let base = data.universe.bases.get(&base_id).expect("the base");
+    let system = data
+        .universe
+        .systems
+        .get(&base.system)
+        .expect("the base's system");
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let objectives = last_call(&iclient, "SendServerSetMissionObjectives", frame)
+        .expect("the run's mission objectives");
+    assert_eq!(
+        field(objectives, "Count"),
+        "0",
+        "the test builds no best path: {objectives}"
+    );
+    NavMapInput {
+        briefing: false,
+        player_system: base.system,
+        player_system_name_ids: system.strid_name,
+        player_system_hidden: navmap::HIDDEN_SYSTEMS
+            .iter()
+            .any(|n| create_id(n) == base.system),
+        waypoint_count: 0,
+        best_path_count: 0,
+    }
+}
+
 /// Opens, runs and dumps a panel as the script does: the window made under
 /// the bar's button `button` (slot `slot`), opened, `frames` frames, the
 /// comparison, then the close and a frame.
@@ -553,6 +588,27 @@ fn the_panels_equal_the_cpp_clients_dumps() {
     let Some(mut engine) = bar_engine() else {
         return;
     };
+    // USER_NAV_MAP: the navigation map of the player's system.
+    let (dump, _) = cpp_nodes(&text, "nn-navmap");
+    let input = navmap_input(&dir, &data, base, dump_frame(&text, dump));
+    let button = panel_button(&mut engine, b"NNNavmapButton");
+    let window = navmap::make(
+        engine.ui_mut().unwrap(),
+        button,
+        input,
+        NavMapStatics::default(),
+    )
+    .expect("NeuroNetNavMap");
+    panel(
+        &mut engine,
+        &text,
+        "nn-navmap",
+        "NeuroNetNavMap",
+        108,
+        0,
+        button,
+        window,
+    );
     // USER_INVENTORY: the player's own inventory.
     let button = panel_button(&mut engine, b"NNInventoryButton");
     let window = inventory::open_own(
