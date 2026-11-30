@@ -10,7 +10,7 @@ use crate::data::string_cache::StringCache;
 use crate::data::{Reports, value_f32};
 
 /// `Archetype::Asteroid` (`[Asteroid]` and `[AsteroidMine]`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Asteroid {
     /// The common fields; `type` defaults to `ASTEROID`.
     pub root: Root,
