@@ -109,13 +109,11 @@ pub trait Interface {
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
     }
-    /// `f` on the engine's particle system (P5.6: the effects the space
-    /// update starts and stops); without an engine, a host that makes none.
-    fn with_particles(
-        &mut self,
-        f: &mut dyn FnMut(&mut dyn neuron_client::render::effects::host::ParticleHost),
-    ) {
-        f(&mut neuron_client::render::effects::host::NoParticles);
+    /// `f` on the engine's particle system and the client's sound sources
+    /// (P5.6: the effects the space update starts and stops); without an
+    /// engine, hosts that make none.
+    fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
+        f(&mut crate::fx_host::no_fx());
     }
 }
 
@@ -143,11 +141,8 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn game_option(&self, index: u32) -> i32 {
         self.options.get(index)
     }
-    fn with_particles(
-        &mut self,
-        f: &mut dyn FnMut(&mut dyn neuron_client::render::effects::host::ParticleHost),
-    ) {
-        let mut fx = self.effects_host();
+    fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
+        let mut fx = crate::fx_host::EngineHosts(self.effects_host());
         f(&mut fx);
     }
 }
@@ -1034,7 +1029,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
             let mut lines = Vec::new();
-            interface.with_particles(&mut |fx| {
+            interface.with_fx(&mut |fx| {
                 lines = space_state::oracle_fire(
                     app,
                     link,
@@ -1050,7 +1045,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
         if !skip && let Some(session) = core.session.as_deref_mut() {
-            interface.with_particles(&mut |fx| {
+            interface.with_fx(&mut |fx| {
                 space_state::sweep_weapons(
                     app,
                     link,
