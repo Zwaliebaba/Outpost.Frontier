@@ -215,6 +215,12 @@ impl UiServices for EventServices {
     fn intro_environment(&mut self) -> bool {
         self.inner.intro_environment()
     }
+    fn player_ship(&mut self) -> bool {
+        self.inner.player_ship()
+    }
+    fn game_option(&mut self, index: u32) -> i32 {
+        self.inner.game_option(index)
+    }
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.inner.knowledge_map_reveal(ids);
     }
@@ -279,6 +285,30 @@ mod tests {
         events.unregister(c, EVENT_CANCEL);
         events.unregister_all(b);
         assert_eq!(events.registry, [(15, a)]);
+    }
+
+    #[test]
+    fn the_player_ship_and_the_game_options_pass_through() {
+        // An inner service whose answers differ from the trait's defaults, so
+        // a missing forward (which would fall back to them) fails.
+        struct Inner;
+        impl UiServices for Inner {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+            fn game_option(&mut self, index: u32) -> i32 {
+                0x100 + index as i32
+            }
+        }
+        let mut services = EventServices {
+            inner: Box::new(Inner),
+            events: Rc::default(),
+        };
+        assert!(services.player_ship());
+        assert_eq!(services.game_option(7), 0x107);
+        let mut defaults = neuron_client::ui::services::NoServices;
+        assert!(!defaults.player_ship());
+        assert_ne!(defaults.game_option(7), 0x107);
     }
 
     #[test]
