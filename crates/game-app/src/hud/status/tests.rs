@@ -185,7 +185,7 @@ fn the_panel_commands_toggle_it_and_switch_the_weapon_list() {
         mouse_pick_blocked: false,
         player_ship: true,
     };
-    let mut on_event = |ui: &mut Ui, msg: u32, gates| {
+    let on_event = |ui: &mut Ui, msg: u32, gates| {
         ui.with_widget(id, false, |w, ui| {
             w.as_any_mut()
                 .downcast_mut::<HudStatus>()
