@@ -985,6 +985,7 @@ fn the_contact_list_and_the_target_in_flight() {
     let mut compared = 0;
     let mut groups = hud::weapon_groups::WeaponGroups::default();
     let mut typewriters = 0;
+    let mut masked = 0;
     for (dump, dump_frame) in dumps {
         while frame < dump_frame {
             for (_, line) in actions.iter().filter(|(f, _)| *f == frame) {
@@ -1049,14 +1050,27 @@ fn the_contact_list_and_the_target_in_flight() {
             frame += 1;
         }
         let label = dump_label(&dir, dump);
-        let nodes = compare_windows(&ui, &elements, &text, dump);
-        println!("tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal");
+        // The dock maneuver turns the ship and charges its cruise engine:
+        // the reticle follows the target on screen (`Targetable_Objects`'
+        // `Render`, D2007, temporary) and the cruise caption is drawn
+        // (`HUD_CruiseProgress::Draw`, D1117, temporary).
+        let mask: &[&str] = if label == "maneuver-dock" {
+            &["Targetable_Objects", "HUD_CruiseProgress"]
+        } else {
+            &[]
+        };
+        let (nodes, hidden) = compare_windows_masked(&ui, &elements, &text, dump, mask);
+        masked += hidden;
+        println!(
+            "tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal, \
+             {hidden} masked"
+        );
         compared += nodes;
     }
     assert!(compared > 0, "nothing was compared");
     println!(
-        "t1: {compared} nodes compared, {typewriters} typewriter runs finished at once \
-         (no font backend)"
+        "t1: {compared} nodes compared, {masked} masked (D1117, D2007), {typewriters} \
+         typewriter runs finished at once (no font backend)"
     );
 }
 
