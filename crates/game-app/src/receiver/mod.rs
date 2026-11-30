@@ -148,8 +148,9 @@ pub struct PlayerState {
     pub session_flags: u32,
     /// The visit flags by id (`SetPlayerVisitFlags`).
     pub visited: BTreeMap<u32, u8>,
-    /// The weapon groups' block (`G_WeaponGroups.ReadFromServer`'s input).
-    pub weapon_groups: Vec<u8>,
+    /// The player's weapon groups (`G_WeaponGroups`), read from the
+    /// server's block (`ReadFromServer`).
+    pub weapon_groups: crate::hud::weapon_groups::WeaponGroups,
     /// The mission log's block (`StoryStarLoadHistory`'s input).
     pub mission_log: Vec<u8>,
     /// The music override (`StarSysSetMusicOverride`; the music is P5.5's).
@@ -815,14 +816,14 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendCommonSetWeaponGroup` (slot 91): the weapon
-    /// groups' block (`G_WeaponGroups.ReadFromServer`, P5.7's reader).
+    /// groups' block (`G_WeaponGroups.ReadFromServer`).
     fn set_weapon_group(&mut self, client_id: u32, m: SetWeaponGroup) {
         self.call(SLOT_SET_WEAPON_GROUP, "SendCommonSetWeaponGroup", |a| {
             a.uint("ClientId", client_id)
                 .bytes("Data", &m.data)
                 .uint("Size", block_size(&m.data));
         });
-        self.player.weapon_groups = m.data;
+        self.player.weapon_groups.read_from_server(&m.data);
     }
 
     /// `IClientImpl::SendCommonSetVisitedState` (slot 92): a count, then
