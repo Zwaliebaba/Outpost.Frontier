@@ -152,4 +152,15 @@ command USER_CANCEL
 wait 60
 dump bar-button3-closed
 
+# Last, as a dialog that does not close could disturb what follows: the pause menu's last row
+# (quit, nn_pause.cpp's action 5) raises the "quit?" NN_Confirm, which is dumped and cancelled.
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox4
+wait 120
+dump confirm-quit
+command USER_CANCEL
+wait 60
+dump confirm-quit-closed
+
 quit
