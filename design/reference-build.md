@@ -565,11 +565,13 @@ machine:
 
 With both output endpoints disabled, DirectSound still starts with software
 buffers, and the comm frames and the variation between runs stay the same.
-A session script therefore repeats only where DirectSound cannot start. Open
-for the owner: the fonts on the runner (installed by the job, or the runner
-taken as its own reference), where session scripts are compared (CI only, the
-Windows Audio service stopped, or an oracle switch that skips the sound
-manager), and leaving out `layout.jsonl`'s `path` in O53 (4).
+A session script therefore repeats only where DirectSound cannot start. The
+owner decided the three points this check left open on 2026-11-30 (decision
+O59): the runner is its own reference for the fonts, which the job does not
+install; the client-oracle job's runs are the reference for the session
+scripts, and local runs are for diagnosis; and `layout.jsonl`'s `path` is
+written relative to the run folder by the oracle mode and the port, so it
+stays compared rather than being left out under O53 (4).
 
 ### Hooks in existing files
 
