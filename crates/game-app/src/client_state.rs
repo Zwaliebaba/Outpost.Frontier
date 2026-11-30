@@ -83,6 +83,12 @@ pub trait Environment<C> {
     /// `Update(dt)` (slot 14): the state's frame, drawn and presented inside
     /// it; the answer is the state id to enter, 0 to stay.
     fn update(&mut self, cx: &mut C, dt: f32) -> i32;
+    /// The effects the state draws in the engine's draw phase (the space
+    /// state's `SpaceEffectsDrawFrame`); `None`, the default, leaves the
+    /// frame as it is.
+    fn scene_effects(&mut self) -> Option<&mut crate::space_effects::SpaceEffects> {
+        None
+    }
 }
 
 /// What `EnterClientState` does outside the state objects.
@@ -218,6 +224,13 @@ impl<C: StateHost> ClientStates<C> {
             Some(kind) => self.state(kind).update(cx, dt),
             None => 0,
         }
+    }
+
+    /// The current state's effects for the engine's draw phase
+    /// ([`Environment::scene_effects`]); `None` without a state.
+    pub fn scene_effects(&mut self) -> Option<&mut crate::space_effects::SpaceEffects> {
+        let kind = self.current?;
+        self.state(kind).scene_effects()
     }
 
     /// `CallClientStateUpdateSlot(dt)`: the current state's `Update`, the

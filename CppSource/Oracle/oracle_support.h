@@ -310,6 +310,9 @@ void RunEffectArchSuite();
 void RunBeamSuite();
 // P5.6: the beams' lifecycle in their bucket (oracle_beam.cpp); beam_walk.jsonl.
 void RunBeamWalkSuite();
+// P5.6: the particle effects on the particle system (oracle_particle_effect.cpp);
+// particle_effect.jsonl.
+void RunParticleEffectSuite();
 
 // P5.6: the shipped effect archetypes (the [Data] effects files) through EffectArchLoadIni; kind
 // "effect_arch" (oracle_effect_arch.cpp).
