@@ -11,6 +11,9 @@ game-logic.workspace = true
 game-sim.workspace = true
 neuron-core.workspace = true
 
+[dev-dependencies]
+neuron-client.workspace = true
+
 [lints]
 workspace = true
 
