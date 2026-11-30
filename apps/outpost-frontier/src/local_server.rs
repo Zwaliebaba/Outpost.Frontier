@@ -108,6 +108,9 @@ impl Session for LocalSession {
     fn world(&mut self) -> &mut World {
         &mut self.host.world
     }
+    fn world_ref(&self) -> &World {
+        &self.host.world
+    }
 
     fn update(&mut self) {
         self.host.update();
