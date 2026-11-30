@@ -96,10 +96,15 @@ wait 60
 dump repair-closed
 
 # The bar (ButtonControl2, bar.3db): its room, then each of its first three room buttons (the
-# news and mission vendors among them), each dumped and cancelled.
+# news and mission vendors among them), each dumped and cancelled. Run 46467695693 showed the
+# whole navigation bar hidden 300 frames after entering the bar (RoomControl1 and 2 already
+# carry news_vendor.3db and mission_vendor.3db), so a second dump 900 frames later shows
+# whether it comes back.
 clickat ButtonControl2
 wait 300
 dump bar-room
+wait 900
+dump bar-room-later
 clickat RoomControl1
 wait 180
 dump bar-button1
