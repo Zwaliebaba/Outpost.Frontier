@@ -52,6 +52,28 @@ command USER_CANCEL
 wait 60
 dump nn-help-closed
 
+# The pause menu (USER_PAUSE, the main command handler's NnPauseOpen) and the load and save
+# window it opens: docked in single player its buttons are resume, save, load, options and
+# quit (nn_pause.cpp, when the scripts can be skipped; else resume, load, options, quit), so
+# PauseButtonBox1 and PauseButtonBox2 open NN_LoadSave in its first two modes there.
+command USER_PAUSE
+wait 120
+dump pause
+clickat PauseButtonBox1
+wait 120
+dump loadsave-1
+command USER_CANCEL
+wait 60
+dump loadsave-1-closed
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox2
+wait 120
+dump loadsave-2
+command USER_CANCEL
+wait 60
+dump loadsave-2-closed
+
 # The navigation bar's dealers (their meshes: commod_trader, equipment_dealer, ship_dealer)
 # each lead to a room; its salesman (salesman.3db: RoomControl2 in the commodity trader's
 # room, RoomControl3 in the other two, client-oracle run 45982622014's r1 dumps 6, 9 and 12)
