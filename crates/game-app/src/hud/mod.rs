@@ -323,12 +323,20 @@ pub fn load_hud_elements(
 pub struct EventGates {
     pub mouse_pick_blocked: bool,
     pub player_ship: bool,
+    /// The command record's key went down or the command was posted
+    /// (`HudCommandRecord()->Byte18`).
+    pub key_down: bool,
 }
 
 /// `Event::Handler::OnEvent` of a HUD element at `node`, `None` when the
 /// node is not one of the HUD's handlers (the dispatcher,
 /// [`crate::hud_events`], asks the others).
-pub fn on_event(ui: &mut Ui, node: NodeId, msg: u32) -> Option<bool> {
+pub fn on_event(
+    ui: &mut Ui,
+    node: NodeId,
+    msg: u32,
+    record: &neuron_client::ui::services::HudRecord,
+) -> Option<bool> {
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
     let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
@@ -338,6 +346,7 @@ pub fn on_event(ui: &mut Ui, node: NodeId, msg: u32) -> Option<bool> {
     let gates = EventGates {
         mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
         player_ship: ui.services.player_ship(),
+        key_down: record.down,
     };
     Some(ui.with_widget(node, false, |w, ui| {
         let any = w.as_any_mut();
@@ -512,6 +521,23 @@ pub fn apply_selection(
         )
     {
         packets.push(p);
+    }
+    // The status panel's ship commands, in order (`SetPlayerAfterburner`,
+    // `SetPlayerAutoAvoidance`, `SetPlayerAutoLevel`).
+    let commands = ui
+        .find_by_name(status::NAME)
+        .and_then(|n| ui.widget_mut::<status::HudStatus>(n))
+        .map(|s| std::mem::take(&mut s.pending))
+        .unwrap_or_default();
+    if !commands.is_empty() {
+        let mut player = crate::player_behavior::PlayerShip { world, ship };
+        for command in commands {
+            match command {
+                status::ShipCommand::Afterburner(on) => player.afterburner(on),
+                status::ShipCommand::AutoAvoidance(on) => player.auto_avoidance(on),
+                status::ShipCommand::AutoLevel(on) => player.auto_level(on),
+            }
+        }
     }
     // The target panel's sub-target commands: the ship's command 0x1c
     // (`SpaceSendCommand`, `CliShipHandleEquipUpdate`): unless the local

@@ -12,8 +12,9 @@
 //! player and of the client is a [`StatusInput`] its owner sets
 //! ([`set_input`]; the running client each frame through
 //! [`update_input`], from the player ship in the world, [`live`]). Left for the HUD's input and draw: the sub-target
-//! tool tip, the launcher toggling (`ToggleLauncher`), the command switch
-//! (`OnEvent`), the weapon groups' first selection and `Draw` with
+//! tool tip, the launcher toggling (`ToggleLauncher`), the rest of the
+//! command switch (`OnEvent`: the loot, repair, battery and weapon group
+//! commands, D2002), the weapon groups' first selection and `Draw` with
 //! `RefreshWeaponRows`' colours (divergence D1121).
 //!
 //! The tenth row's number text reads ids `0x515 + 9` = 1310 before the
@@ -234,6 +235,24 @@ pub struct HudStatus {
     pub control: WinControl,
     pub state: Status,
     pub input: StatusInput,
+    /// `G_StatusAutoLevel` (1 at start) and `G_StatusAutoAvoidance` (0),
+    /// the toggles the panel's commands flip; kept by the panel (D2002).
+    pub auto_level: bool,
+    pub auto_avoidance: bool,
+    /// The ship commands the panel took, in order, for the client to
+    /// apply to the player's ship (`hud::apply_selection`).
+    pub pending: Vec<ShipCommand>,
+}
+
+/// A command of `HUD_Status::OnEvent` to the player's ship.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShipCommand {
+    /// `SetPlayerAfterburner`.
+    Afterburner(bool),
+    /// `SetPlayerAutoAvoidance`.
+    AutoAvoidance(bool),
+    /// `SetPlayerAutoLevel`.
+    AutoLevel(bool),
 }
 
 fn r(v: f64) -> f32 {
@@ -752,10 +771,42 @@ impl HudStatus {
         msg: u32,
         gates: super::EventGates,
     ) -> bool {
-        if gates.mouse_pick_blocked || !gates.player_ship {
+        // While the HUD may not pick only the afterburner key's release
+        // is acted on.
+        if gates.mouse_pick_blocked {
+            if msg == 0x3a && !gates.key_down {
+                self.pending.push(ShipCommand::Afterburner(false));
+            }
+            return false;
+        }
+        if !gates.player_ship {
             return false;
         }
         match msg {
+            // USER_AFTERBURN: 0x3c posted while the key is down, 0x3b
+            // once it is up.
+            0x3a => {
+                ui.services
+                    .post_command(if gates.key_down { 0x3c } else { 0x3b });
+                true
+            }
+            // The afterburner off and on.
+            0x3b | 0x3c => {
+                self.pending.push(ShipCommand::Afterburner(msg == 0x3c));
+                true
+            }
+            // USER_AUTO_AVOIDANCE, USER_AUTO_LEVEL: the toggle flipped.
+            0x3d => {
+                self.auto_avoidance = !self.auto_avoidance;
+                self.pending
+                    .push(ShipCommand::AutoAvoidance(self.auto_avoidance));
+                true
+            }
+            0x3e => {
+                self.auto_level = !self.auto_level;
+                self.pending.push(ShipCommand::AutoLevel(self.auto_level));
+                true
+            }
             // USER_SWITCH_TO_PLAYER_SHIP, USER_SWITCH_TO_WEAPON_LIST: the
             // panel opened, the weapon list hidden or shown (session flag
             // 4).
@@ -901,7 +952,10 @@ pub fn update_input(ui: &mut Ui, window: NodeId, input: StatusInput) {
 /// position, makes the window (`Create(0, 0)`), names it "HUD_Status",
 /// sets the hit centre and registers the panel's commands.
 pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> {
-    let mut window = HudStatus::default();
+    let mut window = HudStatus {
+        auto_level: true,
+        ..HudStatus::default()
+    };
     let s = &mut window.state;
     s.select_group = true;
     s.timer = 1.0;

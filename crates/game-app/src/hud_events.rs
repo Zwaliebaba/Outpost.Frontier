@@ -161,7 +161,7 @@ impl HudEvents {
 /// elements' ([`crate::hud::on_event`]), the ported screens' and the
 /// rich-text edit box's; false for any other node.
 fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
-    if let Some(taken) = crate::hud::on_event(ui, node, msg) {
+    if let Some(taken) = crate::hud::on_event(ui, node, msg, record) {
         return taken;
     }
     if let Some(column) = ui.widget_mut::<TypeSelect>(node) {

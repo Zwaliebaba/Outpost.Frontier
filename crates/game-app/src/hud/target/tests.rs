@@ -173,6 +173,7 @@ fn on_event(ui: &mut Ui, id: NodeId, msg: u32, gates: crate::hud::EventGates) ->
 const IN_FLIGHT: crate::hud::EventGates = crate::hud::EventGates {
     mouse_pick_blocked: false,
     player_ship: true,
+    key_down: true,
 };
 
 #[test]
@@ -188,6 +189,7 @@ fn the_mode_commands_set_the_mode_and_open_the_panel() {
     let blocked = crate::hud::EventGates {
         mouse_pick_blocked: true,
         player_ship: true,
+        key_down: true,
     };
     assert!(!on_event(&mut ui, id, 0x58, blocked));
     assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 0);
