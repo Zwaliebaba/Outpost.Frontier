@@ -10,10 +10,13 @@ pub mod boot_interface;
 pub mod cameras;
 pub mod chat;
 pub mod client;
+pub mod client_services;
 pub mod client_state;
 pub mod effect_arch;
+pub mod effect_spawn;
 pub mod environment;
 pub mod frame;
+pub mod gf_light;
 pub mod hud;
 pub mod hud_events;
 pub mod input_router;
@@ -39,6 +42,7 @@ pub mod session;
 pub mod space_camera;
 pub mod space_camera_first;
 pub mod space_camera_third;
+pub mod space_effects;
 pub mod space_frame;
 pub mod space_state;
 pub mod star_system;
@@ -345,6 +349,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut camera = cameras::StillCamera::new(mode.back_buffer());
     let mut window = Some(window);
     let mut frame_state = frame::FrameState::default();
+    // The previous frame's engine-made effects in a space frame (D1405).
+    let mut warned_unowned = 0;
     loop {
         // UpdateClientTiming.
         cx.core.clock.update(true, 0, || {
@@ -414,14 +420,54 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             ui_input: Vec::new(),
             ui_updated: true,
         };
-        match window.as_mut() {
-            Some(w) => {
-                cx.interface.frame_with_mouse(input, &mut camera, w);
-            }
-            None => {
-                cx.interface.frame(input, &mut camera);
+        // The current state's effects (the space state's
+        // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
+        // states' frames are the plain ones.
+        // With the client's objects the effects follow (the session's
+        // world, read only, beside the borrowed engine).
+        let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+        let view = cx
+            .core
+            .session
+            .as_deref()
+            .map(|s| s.world_ref() as &dyn crate::objects::ObjectView);
+        let mut space = states
+            .scene_effects()
+            .map(|effects| match (client_objects, view) {
+                (Some(objects), Some(view)) => {
+                    space_effects::Frame::Objects(space_effects::SpaceScene {
+                        effects,
+                        objects,
+                        view,
+                    })
+                }
+                _ => space_effects::Frame::Free(effects),
+            });
+        let scene = space.as_mut();
+        let mouse = window
+            .as_mut()
+            .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
+        let report = cx.interface.frame_scene(input, &mut camera, mouse, scene);
+        // Every space effect goes through the walk: an engine-made effect
+        // in a space frame is neither stepped nor drawn (D1405). Warned
+        // whenever the count rises from the frame before; an oracle run
+        // fails on it, and a debug build stops.
+        let rose = report.unowned_effects > warned_unowned;
+        warned_unowned = report.unowned_effects;
+        if rose {
+            let text = format!(
+                "WARNING: {} engine-made effect(s) in a space frame are neither stepped nor drawn (D1405)",
+                report.unowned_effects
+            );
+            writeln!(out, "{text}")?;
+            if cx.core.oracle.is_some() {
+                return Err(failure(text));
             }
         }
+        debug_assert_eq!(
+            report.unowned_effects, 0,
+            "engine-made effects in a space frame (D1405)"
+        );
         if let Some(e) = cx.interface.device().backend.errors.first() {
             return Err(failure(format!("renderer: {e}")));
         }

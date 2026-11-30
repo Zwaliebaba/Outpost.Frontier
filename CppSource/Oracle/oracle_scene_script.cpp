@@ -326,6 +326,7 @@ void RunNeuronClientSuites()
     RunMaterialSuites();
     RunBeamSuite();
     RunBeamWalkSuite();
+    RunParticleEffectSuite();
 }
 
 void RunSceneScriptDataDump(const std::vector<std::string>& Files)
