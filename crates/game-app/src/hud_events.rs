@@ -30,6 +30,9 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use crate::intro::char_select_single::PageCharacterSelectSingle;
 use crate::intro::options::PageOptions;
 use crate::intro::type_select::TypeSelect;
+use crate::neuronet::confirm::NnConfirm;
+use crate::neuronet::exit::NnExit;
+use crate::neuronet::pause::NnPause;
 use crate::neuronet::repair::NnRepair;
 
 /// `USER_CANCEL`'s event id.
@@ -164,8 +167,18 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     if let Some(taken) = crate::hud::on_event(ui, node, msg) {
         return taken;
     }
-    if let Some(column) = ui.widget_mut::<TypeSelect>(node) {
-        return column.on_event(msg);
+    if ui.widget::<TypeSelect>(node).is_some() {
+        return TypeSelect::on_event(ui, msg);
+    }
+    if ui.widget::<NnConfirm>(node).is_some() {
+        return crate::neuronet::confirm::on_event(ui, node, msg);
+    }
+    if ui.widget::<NnPause>(node).is_some() {
+        return crate::neuronet::pause::on_event(ui, node, msg);
+    }
+    if ui.widget::<NnExit>(node).is_some() {
+        // A quit's `DestroyWindow` is the owner's (D1191).
+        return crate::neuronet::exit::on_event(ui, node, msg).is_some();
     }
     if let Some(page) = ui.widget_mut::<PageCharacterSelectSingle>(node) {
         return page.on_event(msg);

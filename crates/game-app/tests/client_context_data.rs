@@ -269,6 +269,7 @@ fn menu_walk_runs_through_the_context() {
             keymap: Vec::new(),
             layout: Vec::new(),
             audio: Vec::new(),
+            effects: Vec::new(),
         }),
         &mut start,
         LocalServerRequest {

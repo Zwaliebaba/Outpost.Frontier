@@ -87,6 +87,12 @@ void OracleOnSoundCall(char const* Method, unsigned const* Uints, unsigned UintC
 // room's music and ambience the calls that follow set, and the keep-audio flag.
 void OracleOnLocationAudio(unsigned LocationId, bool bKeepAudio);
 
+// CliLauncherFireProjectiles (P5.6): one "bolt" record in effects.jsonl per barrel, with the
+// barrel, the owner's id, whether the bolt looks along the barrel, its position, orientation
+// (row-major) and velocity, and the beam's progress denominator (-1 without a beam).
+void OracleOnBoltFired(unsigned Barrel, unsigned OwnerId, bool bUseLook, float const* Pos3,
+                       float const* Orient9, float const* Vel3, float ProgressDenom);
+
 // CliAsteroidLoadFieldIni (cli_asteroid.cpp, P5.8): an `asteroidfield` record in
 // layout.jsonl with the values the field's file gave, written after its sections are read and
 // before the load applies them (or with opened false when the file did not open).
@@ -112,6 +118,7 @@ enum EOracleStream
     kOracleIClient,
     kOracleServer,
     kOracleAudio,
+    kOracleEffects,
     kOracleStreamCount
 };
 
