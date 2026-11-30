@@ -11,6 +11,7 @@
 #include "input_manager.h"      // MouseSetCursor (the routine)
 #include "login_mgr.h"          // G_Server (the field)
 #include "nn_modal.h"           // NnFloatBits
+#include "oracle_mode.h"         // OracleFrameTick (oracle instrumentation)
 #include "rich_text_win.h"
 #include "win3d.h"
 #include "win3d_renderables.h"  // Win3DFlushBeforeOverlayDraw (the routine)
@@ -413,6 +414,7 @@ namespace
         {
             Sleep(10);
             UpdateClientTiming();
+            OracleFrameTick(); // Oracle instrumentation (P5.10): the script runs under a prompt
             if (!PumpMessages(&ExitCode))
                 return false;
             if (bUpdateServer)

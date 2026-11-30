@@ -1,0 +1,230 @@
+//! What the target panel reads of the player's ship's target
+//! ([`super::target::TargetView`]), taken from the single-player world: its
+//! caption's fields (`HudBuildObjectCaption`'s reads), the visit test, the
+//! sub-target count (`RebuildSubTargets`), the rank and the scan range.
+
+use std::collections::BTreeMap;
+
+use game_sim::equip::{EquipKind, types};
+use game_sim::object::{KindData, ObjHandle, World, class};
+
+use super::caption::{CaptionObject, CaptionSystem};
+use super::target::TargetView;
+
+/// The solars' `ids_name` of a system (`CSimple::get_name`, read from the
+/// system file's `[Object]`s), by object id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SolarNames {
+    system: Option<u32>,
+    names: BTreeMap<u32, u32>,
+    bases: BTreeMap<u32, u32>,
+}
+
+impl SolarNames {
+    /// The names of `system`, read once.
+    fn of(&mut self, world: &World, system: u32) -> (BTreeMap<u32, u32>, BTreeMap<u32, u32>) {
+        if self.system != Some(system) {
+            self.system = Some(system);
+            self.names.clear();
+            self.bases.clear();
+            let data = world.data();
+            if let (Some(source), Some(sys)) =
+                (world.data_source(), data.universe.systems.get(&system))
+            {
+                let mut reports = game_sim::data::Reports(Vec::new());
+                for o in data
+                    .universe
+                    .system_objects(source, sys, world.strings(), &mut reports)
+                {
+                    let id = neuron_core::id::create_id(&o.nickname);
+                    self.names.insert(id, o.ids_name.cast_unsigned());
+                    if o.base != 0 {
+                        self.bases
+                            .entry(o.base)
+                            .or_insert(o.ids_name.cast_unsigned());
+                    }
+                }
+            }
+        }
+        (self.names.clone(), self.bases.clone())
+    }
+}
+
+/// The view of the ship `ship`'s target, `None` without a target.
+pub fn read(
+    world: &mut World,
+    ship: ObjHandle,
+    system: u32,
+    names: &mut SolarNames,
+    visited: &BTreeMap<u32, u8>,
+) -> Option<TargetView> {
+    let inspect = world.inspect(ship)?.ship?;
+    let target = inspect.target?;
+    let sub_target = inspect.sub_target;
+    let me = world.get(ship)?.engine.position;
+    let cargo_scan_range = world
+        .get(ship)
+        .and_then(|o| o.as_equipped())
+        .and_then(|e| e.equipment.first(types::SCANNER))
+        .and_then(|s| match &s.kind {
+            EquipKind::Scanner(sc) => Some(sc.cargo_scan_range),
+            _ => None,
+        });
+    let toughness = world.toughness(target);
+    let (names, bases) = names.of(world, system);
+    let affiliation = {
+        let vibe = world.get(target)?.as_equipped().map(|e| e.vibe);
+        vibe.and_then(|v| match world.vibes().0.affiliation(v, false) {
+            (0, g) if g != 0xffff_ffff => Some(g),
+            _ => None,
+        })
+    };
+    let short_name = affiliation.map_or(0, |g| world.reputation().get_short_name(g));
+    let o = world.get(target)?;
+    let id = o.simple.id;
+    let ship_view = o.is(class::SHIP);
+    let eq = o.as_equipped();
+    let solar = match &o.data {
+        KindData::Solar(s) => Some(s),
+        _ => None,
+    };
+    let data = world.data();
+    let ids_name = if ship_view {
+        data.archetypes
+            .ships
+            .get(&o.archetype)
+            .map_or(0, |a| a.eq_obj.root.ids_name.cast_unsigned())
+    } else {
+        names.get(&id).copied().unwrap_or(0)
+    };
+    let p = o.engine.position;
+    let distance = {
+        let dx = f64::from(p.x) - f64::from(me.x);
+        let dy = f64::from(p.y) - f64::from(me.y);
+        let dz = f64::from(p.z) - f64::from(me.z);
+        #[allow(clippy::cast_possible_truncation)]
+        let d = (dx * dx + dy * dy + dz * dz).sqrt() as f32;
+        d
+    };
+    // `RebuildSubTargets`: the collision groups and the connected attached
+    // equipment with a name (mask 0x1ee0).
+    let sub_target_count = eq.map_or(0, |e| {
+        let groups = e.arch_groups.len();
+        let parts = e
+            .equipment
+            .traverse(0x1ee0, false)
+            .into_iter()
+            .filter_map(|s| e.equipment.get(s))
+            .filter(|q| q.mount.as_ref().is_some_and(|m| m.connected) && q.arch.ids_name != 0)
+            .count();
+        i32::try_from(groups + parts).unwrap_or(i32::MAX)
+    });
+    let unvisited = o.is(class::SOLAR)
+        && solar.is_some_and(|s| (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0);
+    // The owner of a type 0x20 object's docking point: the solar whose base
+    // is it.
+    let owner_ids_name = (o.simple.type_bits & 0x20 != 0)
+        .then(|| eq.map_or(0, |e| e.docking_point_base))
+        .filter(|&b| b != 0)
+        .and_then(|base| bases.get(&base).copied());
+    let caption = CaptionObject {
+        type_bits: o.simple.type_bits,
+        ids_name,
+        watched: false,
+        eq_obj: o.is(class::EQ_OBJ),
+        affiliation,
+        short_name,
+        docking_base: eq.map_or(0, |e| e.docking_base),
+        owner_ids_name,
+        tradelane: None,
+        loot_units: None,
+        position: p,
+    };
+    let caption = CaptionObject {
+        tradelane: tradelane_names(world, target, me),
+        ..caption
+    };
+    let sys = world
+        .data()
+        .universe
+        .systems
+        .get(&system)
+        .map(|s| CaptionSystem {
+            strid_name: s.strid_name.cast_unsigned(),
+            nav_map_scale: s.nav_map_scale,
+        });
+    let o = world.get(target)?;
+    Some(TargetView {
+        id,
+        caption,
+        system: sys,
+        unvisited,
+        ship: ship_view,
+        player_ship: o.as_ship().is_some_and(|s| s.is_player),
+        loot: o.is(class::LOOT),
+        sub_target,
+        sub_target_count,
+        #[allow(clippy::cast_precision_loss)]
+        toughness: toughness as f32,
+        distance,
+        cargo_scan_range,
+    })
+}
+
+/// `HudTradelaneCaption`'s space names: the first and last rings of the
+/// lane the ring `ring` is on (following `PrevRing` and `NextRing`), swapped
+/// when the player is on the side of the ring's plane its -z axis points to.
+fn tradelane_names(
+    world: &World,
+    ring: ObjHandle,
+    player: neuron_core::math::Vector,
+) -> Option<(u32, u32)> {
+    let o = world.get(ring)?;
+    if !o.is(class::SOLAR) {
+        return None;
+    }
+    let m = o.engine.orientation;
+    // The ring's -z axis (its orientation times (0, 0, -1)), normalised.
+    let axis = neuron_core::math::Vector::new(-m.m[0][2], -m.m[1][2], -m.m[2][2]);
+    let inverse = 1.0
+        / (f64::from(axis.x) * f64::from(axis.x)
+            + f64::from(axis.y) * f64::from(axis.y)
+            + f64::from(axis.z) * f64::from(axis.z))
+        .sqrt();
+    #[allow(clippy::cast_possible_truncation)]
+    let (nx, ny) = (
+        (f64::from(axis.x) * inverse) as f32,
+        (f64::from(axis.y) * inverse) as f32,
+    );
+    let nz_exact = inverse * f64::from(axis.z);
+    #[allow(clippy::cast_possible_truncation)]
+    let nz = nz_exact as f32;
+    let pos = o.engine.position;
+    #[allow(clippy::cast_possible_truncation)]
+    let offset = (-(nz_exact * f64::from(pos.z)
+        + f64::from(ny) * f64::from(pos.y)
+        + f64::from(nx) * f64::from(pos.x))) as f32;
+    let side = player.z * nz + player.y * ny + player.x * nx + offset;
+    let swap = side > 0.0;
+    let solar = |h: ObjHandle| match &world.get(h)?.data {
+        KindData::Solar(s) => Some(s.as_ref().clone()),
+        _ => None,
+    };
+    let mut head = solar(ring)?;
+    while head.prev_ring != 0 {
+        head = solar(world.find(head.prev_ring)?)?;
+    }
+    let mut tail = solar(ring)?;
+    while tail.next_ring != 0 {
+        tail = solar(world.find(tail.next_ring)?)?;
+    }
+    let (first, second) = (head.tradelane_space_name, tail.tradelane_space_name);
+    if first == 0 || second == 0 {
+        return None;
+    }
+    Some(if swap {
+        (second, first)
+    } else {
+        (first, second)
+    })
+}
