@@ -324,6 +324,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut camera = cameras::StillCamera::new(mode.back_buffer());
     let mut window = Some(window);
     let mut frame_state = frame::FrameState::default();
+    // Engine-made effects already warned of in space frames (D1405).
+    let mut warned_unowned = 0;
     loop {
         // UpdateClientTiming.
         cx.core.clock.update(true, 0, || {
@@ -402,13 +404,24 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
         let report = cx.interface.frame_scene(input, &mut camera, mouse, scene);
         // Every space effect goes through the walk: an engine-made effect
-        // in a space frame would be neither stepped nor drawn (D1405).
-        if report.unowned_effects > 0 {
-            return Err(failure(format!(
-                "{} engine-made effect(s) in a space frame",
+        // in a space frame is neither stepped nor drawn (D1405). Warned
+        // whenever more appear; an oracle run fails on it, and a debug
+        // build stops.
+        if report.unowned_effects > warned_unowned {
+            warned_unowned = report.unowned_effects;
+            let text = format!(
+                "WARNING: {} engine-made effect(s) in a space frame are neither stepped nor drawn (D1405)",
                 report.unowned_effects
-            )));
+            );
+            writeln!(out, "{text}")?;
+            if cx.core.oracle.is_some() {
+                return Err(failure(text));
+            }
         }
+        debug_assert_eq!(
+            report.unowned_effects, 0,
+            "engine-made effects in a space frame (D1405)"
+        );
         if let Some(e) = cx.interface.device().backend.errors.first() {
             return Err(failure(format!("renderer: {e}")));
         }
