@@ -1299,6 +1299,36 @@ static void RoomControlDeleteCharacter(FRoomRuntime* Runtime, int Slot)
     Runtime->Slot518[Slot] = nullptr;
 }
 
+// Oracle instrumentation (P0.5): a room character as RoomControlUpdateCharacter placed it --
+// the room, the record's key, "update" (its slot's character took the record) or "new" (the free
+// slot, -1 for none), and for "new" whether a character was made and the placement that holds it
+// (its index, -1 when the character stands on none).
+static void OracleOnRoomCharacter(FRoomRuntime const* Runtime, CharacterProperties const& Props,
+                                  char const* Action, int Slot, FCharacterObject const* Created)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomcharupd");
+    J.Uint("room", Runtime->RoomId);
+    J.Uint("key", Props.Key);
+    J.Str("action", Action);
+    J.Int("slot", Slot);
+    if (Action[0] == 'n')
+    {
+        int Placement = -1;
+        for (size_t Index = 0; Index < Runtime->Placements.size(); ++Index)
+        {
+            if (Created != nullptr && Runtime->Placements[Index].Character == Created)
+                Placement = static_cast<int>(Index);
+        }
+        J.Bool("created", Created != nullptr);
+        J.Int("placement", Placement);
+    }
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 void RoomControlUpdateCharacter(FRoomRuntime* Runtime, CharacterProperties const& Props)
 {
     // . 0x00449e68..0x00449e84: this room's record, with a costume (the routine).
@@ -1325,6 +1355,7 @@ void RoomControlUpdateCharacter(FRoomRuntime* Runtime, CharacterProperties const
         Character->Props = Props;
         Character->UpdateHotspotEnabled();
         Runtime->Slot518[Slot]->SetOwnScript(Props.Script, 0);
+        OracleOnRoomCharacter(Runtime, Props, "update", Slot, nullptr); // Oracle instrumentation (P0.5)
         return;
     }
 
@@ -1341,6 +1372,7 @@ void RoomControlUpdateCharacter(FRoomRuntime* Runtime, CharacterProperties const
         }
     }
     FCharacterObject* const Character = CreatePlacedCharacter(Runtime->Placements, Props, Runtime);
+    OracleOnRoomCharacter(Runtime, Props, "new", Free, Character); // Oracle instrumentation (P0.5)
     if (Free == -1)
     {
         memcpy(Runtime->Flags514, &Character, sizeof(Runtime->Flags514));
@@ -1957,6 +1989,36 @@ void ClearRoomObjectList()
 // (thiscall, no arguments) -- start every RoomData animation found in the room's
 // main script: play it on the main instance into +0x64 and evaluate it at -2 (looped with
 // flag 2 when RoomData+0x94 marks it); FDUMP an error for a name the script does not have.
+// Oracle instrumentation (P0.5): the room's animations as RoomControlStartAnimations started
+// them -- the room script set's names, and per animation of the room its name, the set's index
+// (-1 when missing) and whether a playback was made.
+static void OracleOnRoomAnimations(FRoomRuntime* Runtime)
+{
+    if (!OracleModeActive())
+        return;
+    RoomData* Room = Runtime->Room;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomanims");
+    J.Uint("room", Runtime->RoomId);
+    J.Bool("script", Runtime->Scripts.Script != 0xffffffffu);
+    J.BeginArray("names");
+    for (int Index = 0; Index < Runtime->Scripts.Count; ++Index)
+        J.Str(nullptr, Runtime->Scripts.Names[Index]);
+    J.EndArray();
+    J.BeginArray("anims");
+    for (int Index = 0; Index < Room->AnimationCount; ++Index)
+    {
+        J.BeginObject(nullptr);
+        J.Str("name", Room->Animations[Index]);
+        J.Int("index", Runtime->Scripts.Find(Room->Animations[Index]));
+        J.Bool("playback", Runtime->Handles64[Index] != 0xffffffffu);
+        J.EndObject();
+    }
+    J.EndArray();
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 static void RoomControlStartAnimations(FRoomRuntime* Runtime)
 {
     RoomData* Room = Runtime->Room;
@@ -1982,6 +2044,7 @@ static void RoomControlStartAnimations(FRoomRuntime* Runtime)
         NeuronRuntime::Anim->EvalPlayback(Playback, Flags, -2.0f, 1.0f, AsOpaqueDword(0),
                                   AsOpaqueDword(1.0f), AsOpaqueDword(1.0f), AsOpaqueDword(0));
     }
+    OracleOnRoomAnimations(Runtime); // Oracle instrumentation (P0.5)
 }
 
 namespace
@@ -2193,6 +2256,35 @@ static void OracleOnRoomRuntime(FRoomRuntime* Runtime)
     OracleWriteRecord(kOracleLayout, J.Finish());
 }
 
+// Oracle instrumentation (P0.5): the room's flashlights as RoomControlLoadFlashlights made them
+// -- each light's colour, rate, phase, bulb and glow sizes, lit fraction and frame.
+static void OracleOnRoomFlashlights(FRoomRuntime* Runtime)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomflashlights");
+    J.Uint("room", Runtime->RoomId);
+    J.BeginArray("lights");
+    for (int Index = 0; Index < Runtime->FlashlightCount; ++Index)
+    {
+        FFlashLight const* Light = Runtime->Flashlights[Index];
+        J.BeginObject(nullptr);
+        J.FloatArray("color", &Light->Color.x, 3);
+        J.Float("rate", Light->Rate);
+        J.Float("phase", Light->Phase);
+        J.Float("bulb", Light->BulbSize);
+        J.Float("glow", Light->GlowSize);
+        J.Float("blink", Light->BlinkFraction);
+        J.FloatArray("orient", &Light->Orient.E[0][0], 9);
+        J.FloatArray("pos", &Light->Pos.x, 3);
+        J.EndObject();
+    }
+    J.EndArray();
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 FRoomRuntime* CreateRoomRuntime(RoomData* Room)
 {
     // operator new(0x13ac) then the routine. baseline leaves the bytes the routine does not
@@ -2269,6 +2361,7 @@ FRoomRuntime* CreateRoomRuntime(RoomData* Room)
     ClearHoveredHotspot();
     UnlockHotspotInput();
     OracleOnRoomRuntime(Runtime); // Oracle instrumentation (P0.5)
+    OracleOnRoomFlashlights(Runtime); // Oracle instrumentation (P0.5)
     return Runtime;
 }
 

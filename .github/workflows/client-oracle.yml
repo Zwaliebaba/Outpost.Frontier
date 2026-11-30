@@ -145,6 +145,8 @@ jobs:
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
+        #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
+        #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes (P5.10)
@@ -321,10 +323,14 @@ jobs:
           $result += RunOracle 'e2' 'environment_visit.txt' 'none'
           # The HUD's panels through their commands in flight (P5.7), from the same save.
           $result += RunOracle 'h1' 'hud_panels.txt' 'none'
+          # The HUD's contact list and target in flight (P5.7), from the same save.
+          $result += RunOracle 't1' 'hud_target.txt' 'none'
+          SpaceSave
+          $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
           # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
           # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
           # them, and five units of commodity_water (in he01_01_Base's market); the base stays.
-          # Run last, so the earlier runs' saves are unchanged. No save is committed (O15).
+          # Run last (after f1), so the earlier runs' saves are unchanged. No save is committed (O15).
           function CargoSave {
             $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
             if (-not $save -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host 'CargoSave: no AutoSave.fl'; return }
@@ -387,6 +393,7 @@ jobs:
           OUTPOST_CLIENT_ORACLE_BASE_DIR: ${{ runner.temp }}\oracle-out\r1
           OUTPOST_CLIENT_ORACLE_SPACE_DIR: ${{ runner.temp }}\oracle-out\e1
           OUTPOST_CLIENT_ORACLE_PANELS_DIR: ${{ runner.temp }}\oracle-out\h1
+          OUTPOST_CLIENT_ORACLE_TARGET_DIR: ${{ runner.temp }}\oracle-out\t1
           OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
         run: |
           cargo test --locked -p game-app --test keymap_data -- --nocapture
@@ -398,7 +405,8 @@ jobs:
           # The HUD's elements and the NeuroNet windows of the space entry (P5.7) against
           # run s1's first tree dump in space, and the HUD's layout.jsonl records; the HUD's
           # elements in flight against run e1's three tree dumps in space; the target and status
-          # panels' commands against run h1 of hud_panels.txt.
+          # panels' commands against run h1 of hud_panels.txt; the contact list and the target
+          # against run t1 of hud_target.txt.
           cargo test --locked -p game-app --test hud_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p game-app --test neuronet_data -- --nocapture
@@ -461,6 +469,15 @@ jobs:
           # he01's space (run e1 of environment_visit.txt).
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\e1"
           cargo test --locked -p game-app --test environment_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The player's shots in he01 (P5.6): the client's bolts against run f1 of
+          # weapons_fire.txt; no bolt fails the comparison.
+          $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\f1"
+          cargo test --locked -p game-app --test weapons_fire_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The nebulae's fog and the field controller (P5.8), replayed from run e2 as well.
+          $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\e2"
+          cargo test --locked -p game-app --test environment_data space_field -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\a"
           cargo test --locked -p outpost-frontier --test local_server -- --nocapture

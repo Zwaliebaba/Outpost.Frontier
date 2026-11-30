@@ -89,6 +89,7 @@ fn env<'a>(mixer: &'a mut Mixer<u32>, device: &'a mut Device, now: u32) -> Sound
         files: &Files,
         options: SoundOptions::default(),
         now,
+        attachments: &NoAttachments,
     }
 }
 

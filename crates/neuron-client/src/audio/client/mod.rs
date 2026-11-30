@@ -83,6 +83,8 @@ pub struct SoundEnv<'a> {
     pub options: SoundOptions,
     /// The manager's clock in milliseconds (`GetTickCount`).
     pub now: u32,
+    /// The engine instances attached sources follow.
+    pub attachments: &'a dyn Attachments,
 }
 
 /// A play key's handle: a source the caller holds a reference on.
@@ -138,6 +140,62 @@ pub trait Attachments {
     fn velocity(&self, instance: i32) -> [f32; 3];
 }
 
+/// An engine instance's frame as the game sets it
+/// ([`ClientSound::set_instance_frame`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InstanceFrame {
+    /// The world transform: the 3x3 row by row, then the translation.
+    pub transform: [f32; 12],
+    /// Its game object's velocity.
+    pub velocity: [f32; 3],
+}
+
+impl InstanceFrame {
+    fn transform(&self) -> neuron_core::math::Transform {
+        let t = &self.transform;
+        neuron_core::math::Transform {
+            rotation: neuron_core::math::Matrix::from_words([
+                t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8],
+            ]),
+            translation: neuron_core::math::Vector::from_words([t[9], t[10], t[11]]),
+        }
+    }
+}
+
+/// The game's instance frames first, then another set of attachments.
+struct Framed<'a> {
+    frames: &'a std::collections::BTreeMap<i32, InstanceFrame>,
+    fallback: &'a dyn Attachments,
+}
+
+impl Attachments for Framed<'_> {
+    fn to_world(&self, instance: i32, local: [f32; 3]) -> [f32; 3] {
+        match self.frames.get(&instance) {
+            Some(f) => neuron_core::math::transform_xform(
+                &f.transform(),
+                neuron_core::math::Vector::from_words(local),
+            )
+            .to_words(),
+            None => self.fallback.to_world(instance, local),
+        }
+    }
+    fn to_local(&self, instance: i32, world: [f32; 3]) -> [f32; 3] {
+        match self.frames.get(&instance) {
+            Some(f) => neuron_core::math::inverse_transform(
+                &f.transform(),
+                neuron_core::math::Vector::from_words(world),
+            )
+            .to_words(),
+            None => self.fallback.to_local(instance, world),
+        }
+    }
+    fn velocity(&self, instance: i32) -> [f32; 3] {
+        self.frames
+            .get(&instance)
+            .map_or_else(|| self.fallback.velocity(instance), |f| f.velocity)
+    }
+}
+
 /// No engine instances: attached points stay where they are.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoAttachments;
@@ -185,6 +243,10 @@ pub struct ClientSound {
     listener: [f32; 3],
     background_music: Option<SourceKey>,
     background_ambient: Option<SourceKey>,
+    /// The frames the game set for the engine instances its attached
+    /// sources follow, by instance; they come before the engine's
+    /// attachments.
+    instance_frames: std::collections::BTreeMap<i32, InstanceFrame>,
 }
 
 /// The `audio_*` masters in decibels.
@@ -312,9 +374,24 @@ impl ClientSound {
             listener: [0.0; 3],
             background_music: None,
             background_ambient: None,
+            instance_frames: std::collections::BTreeMap::new(),
         }
     }
 
+    /// The frame of engine instance `instance` as the game has it this
+    /// frame: its world transform (`GetInstanceTransform`) and its game
+    /// object's velocity (`GetInstanceUserData`'s `get_velocity`); `None`
+    /// forgets it, and the engine's attachments answer again.
+    pub fn set_instance_frame(&mut self, instance: i32, frame: Option<InstanceFrame>) {
+        match frame {
+            Some(f) => {
+                self.instance_frames.insert(instance, f);
+            }
+            None => {
+                self.instance_frames.remove(&instance);
+            }
+        }
+    }
     // --- the archetypes ---
 
     /// `LoadClientSoundArchIni`.
@@ -332,6 +409,13 @@ impl ClientSound {
     #[must_use]
     pub fn sound(&self, nickname: &[u8]) -> Option<ArchRef> {
         self.sounds.lookup_name(nickname).map(ArchRef::Sound)
+    }
+
+    /// A `[Sound]` archetype by id (`LookupClientSoundArch`): none for 0 or
+    /// an unknown id.
+    #[must_use]
+    pub fn sound_by_id(&self, id: u32) -> Option<ArchRef> {
+        self.sounds.lookup(id).map(ArchRef::Sound)
     }
 
     /// A line of a voice profile, by the profile's and the line's names
@@ -570,11 +654,33 @@ impl ClientSound {
                 view.position = local;
                 view.velocity = [s.block[6], s.block[7], s.block[8]];
             } else {
-                view.position = attachments.to_world(s.attach, local);
-                view.velocity = attachments.velocity(s.attach);
+                let frames = Framed {
+                    frames: &self.instance_frames,
+                    fallback: attachments,
+                };
+                view.position = frames.to_world(s.attach, local);
+                view.velocity = frames.velocity(s.attach);
             }
         }
         self.slot(key).view = view;
+    }
+
+    /// `CreateClientSoundSource3D` (`spatial`) or `CreateClientSoundSource`:
+    /// a new source with one reference, not playing.
+    pub fn create_source(&mut self, spatial: bool) -> SourceKey {
+        SourceKey(self.alloc(ClientSource::new(spatial)))
+    }
+
+    /// Slot 35 of `key`: the world position, kept in its attached
+    /// instance's frame (`InverseTransform`) when it has one.
+    pub fn set_world_position(&mut self, env: &SoundEnv<'_>, key: SourceKey, world: [f32; 3]) {
+        let frames = Framed {
+            frames: &self.instance_frames,
+            fallback: env.attachments,
+        };
+        if let Some(Some(source)) = self.slots.0.get_mut(key.0 as usize) {
+            source.set_position(world, &|instance, w| frames.to_local(instance, w));
+        }
     }
 
     /// `AddRef`.
@@ -694,7 +800,7 @@ impl ClientSound {
         source.ref_count += 1;
         source.playing = true;
         self.playing.push(key.0);
-        self.refresh(env, key.0, &NoAttachments);
+        self.refresh(env, key.0, env.attachments);
         true
     }
 
@@ -805,7 +911,7 @@ impl ClientSound {
                 self.stop(env, SourceKey(key));
             }
         }
-        self.refresh_all(env, &NoAttachments);
+        self.refresh_all(env, env.attachments);
         let SoundEnv {
             mixer, device, now, ..
         } = env;

@@ -187,3 +187,91 @@ pub fn nebula_line(frame: u32, path: &[u8], file: &NebulaFile) -> String {
     j.end_array();
     j.finish()
 }
+
+/// The `spacefields` record `OracleOnSpaceFields` writes as the scene's
+/// draw begins: the draw camera, the field controller (its index in the
+/// nebula list, -1 for none), the enclosure and radius squared, and each
+/// nebula's fog amount and near and far distances.
+#[must_use]
+pub fn space_fields_line(
+    frame: u32,
+    camera: [f32; 3],
+    fields: &crate::environment::fields::SpaceFields,
+    nebulae: &[crate::environment::fields::SpaceNebula],
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "spacefields");
+    j.begin_array("camera");
+    for v in camera {
+        j.item_float(v);
+    }
+    j.end_array();
+    let controller = fields
+        .controller
+        .map_or(-1, |c| i32::try_from(c).unwrap_or(-1));
+    j.int("controller", controller)
+        .int("enclosure", fields.enclosure)
+        .float("radius_sq", fields.radius_sq);
+    j.begin_array("nebulae");
+    for n in nebulae {
+        j.begin_object_item();
+        j.float("amount", n.fog_amount)
+            .float("near", n.fog_near_now)
+            .float("far", n.fog_far);
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
+/// The `spacedust` record `SpaceDustUpdate` leaves: its inputs (the
+/// camera transform, the dust detail, the background option), the dust
+/// names and particle counts, which effects live (fading, zone, system)
+/// and the intensities placed this update (null for none).
+#[must_use]
+pub fn space_dust_line<E>(
+    frame: u32,
+    camera: &neuron_core::math::Transform,
+    detail: f32,
+    background: bool,
+    dust: &crate::environment::dust::SpaceDust<E>,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "spacedust");
+    j.begin_array("camera");
+    for v in camera.rotation.to_words() {
+        j.item_float(v);
+    }
+    for v in camera.translation.to_words() {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.float("detail", detail)
+        .bool("background", background)
+        .str_bytes("system", &dust.system_dust)
+        .str_bytes("zone", &dust.zone_dust)
+        .int("zone_particles", dust.zone_particles)
+        .int("fading_particles", dust.fading_particles);
+    j.begin_array("live");
+    for live in [
+        dust.fading.is_some(),
+        dust.zone.is_some(),
+        dust.system.is_some(),
+    ] {
+        j.item_bool(live);
+    }
+    j.end_array();
+    j.begin_array("levels");
+    for level in dust.levels {
+        match level {
+            Some(l) => {
+                j.item_float(l);
+            }
+            None => {
+                j.item_null();
+            }
+        }
+    }
+    j.end_array();
+    j.finish()
+}

@@ -306,7 +306,7 @@ fn hp_name(
 }
 
 impl World {
-    fn require_system(&self, system: u32) -> Result<(), SpawnError> {
+    pub(crate) fn require_system(&self, system: u32) -> Result<(), SpawnError> {
         if self.physics.world(system).is_none() {
             return Err(SpawnError::UnknownSystem(system));
         }
@@ -375,7 +375,13 @@ impl World {
     /// `PhySys::BuildIVP_Real` (or `BuildIVP_Sphere` with `sphere`): the
     /// body from the root part's surface (the default part when the
     /// archetype has none), at the object's frame.
-    fn build_body(&mut self, h: ObjHandle, parms: CreateParms, sphere: Option<f32>, fixed: bool) {
+    pub(crate) fn build_body(
+        &mut self,
+        h: ObjHandle,
+        parms: CreateParms,
+        sphere: Option<f32>,
+        fixed: bool,
+    ) {
         let Some(obj) = self.objects.get(h) else {
             return;
         };
@@ -560,11 +566,11 @@ impl World {
     pub(crate) fn archetype_path(&self, kind: ObjectKind, archetype: u32) -> Vec<u8> {
         let a = &self.data.archetypes;
         let root = match kind {
-            ObjectKind::Ship => a.ships.get(&archetype).map(|s| s.eq_obj.root),
-            ObjectKind::Solar => a.solars.get(&archetype).map(|s| s.eq_obj.root),
-            ObjectKind::Asteroid => a.asteroids.get(&archetype).map(|s| s.root),
-            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&archetype).copied(),
-            _ => a.equipment.get(&archetype).map(|e| e.root),
+            ObjectKind::Ship => a.ships.get(&archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Solar => a.solars.get(&archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Asteroid => a.asteroids.get(&archetype).map(|s| &s.root),
+            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&archetype),
+            _ => a.equipment.get(&archetype).map(|e| &e.root),
         };
         root.map(|r| self.strings.get(r.da_archetype).to_vec())
             .unwrap_or_default()
