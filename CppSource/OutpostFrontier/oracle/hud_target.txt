@@ -61,4 +61,11 @@ clickat ContactListIcon1
 wait 40
 dump row-click
 
+# USER_MANEUVER_DOCK (0x79, HUD_Maneuvers::OnEvent): the bar's Dock maneuver with that target
+# (ActivateManeuver, RequestManeuver 7, the dock directive, IServer::SetManeuver); the bar shows
+# the running maneuver.
+command USER_MANEUVER_DOCK
+wait 60
+dump maneuver-dock
+
 quit

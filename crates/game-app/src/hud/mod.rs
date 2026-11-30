@@ -26,6 +26,7 @@ pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
 pub mod damage_indicator;
+pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
 pub mod status;
@@ -371,7 +372,8 @@ pub fn on_event(
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
     let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
-    if !is_target && !is_status && !is_list {
+    let is_bar = ui.widget::<maneuvers::HudManeuvers>(node).is_some();
+    if !is_target && !is_status && !is_list && !is_bar {
         return None;
     }
     let gates = EventGates {
@@ -386,6 +388,9 @@ pub fn on_event(
         }
         if let Some(l) = any.downcast_mut::<contact_list::HudContactList>() {
             return l.on_event(msg, gates);
+        }
+        if let Some(b) = any.downcast_mut::<maneuvers::HudManeuvers>() {
+            return b.on_event(ui, msg, gates);
         }
         any.downcast_mut::<status::HudStatus>()
             .is_some_and(|s| s.on_event(ui, node, msg, gates))
@@ -678,6 +683,28 @@ pub fn apply_commands(
                 CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }),
             );
         }
+    }
+    // The maneuver bar's commands and its throttle ramp.
+    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
+        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
+        Some((
+            n,
+            std::mem::take(&mut b.pending),
+            b.throttle_rate,
+            b.bar_state(),
+        ))
+    });
+    if let Some((node, commands, rate, mut state)) = bar {
+        let frame_time = ui.frame_time;
+        let packets = maneuver_input::apply(world, ship, &mut state, &commands, rate, frame_time);
+        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
+            b.set_bar_state(&state);
+        }
+        out.extend(
+            packets
+                .into_iter()
+                .map(|p| ToServer::Client(game_sim::protocol::ClientMessage::SetManeuver(p))),
+        );
     }
     // The target panel's sub-target commands: the ship's command 0x1c
     // (`SpaceSendCommand`, `CliShipHandleEquipUpdate`): unless the local

@@ -1151,3 +1151,43 @@ fn the_nanobots_are_used_only_on_a_damaged_hull() {
     assert_eq!(request.item_id, item.id);
     assert_eq!(i32::from(request.count), item.count);
 }
+
+/// The maneuver bar's dock request over the new player's ship in he01: with
+/// a trade lane ring as the target, the dock directive becomes the ship's
+/// behaviour and `SetManeuver` names the ring; without a target nothing is
+/// asked.
+#[test]
+fn the_dock_maneuver_docks_with_the_target() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, _) = he01_world_at(Vector::new(-33356.0, 0.0, -25300.0));
+    assert!(world.ensure_behavior_manager(ship));
+    let bar = hud::maneuver_input::BarState {
+        trail_distance: 100.0,
+        ..hud::maneuver_input::BarState::default()
+    };
+    let mut packets = Vec::new();
+    assert!(!hud::maneuver_input::request(
+        &mut world,
+        ship,
+        &bar,
+        7,
+        &mut packets
+    ));
+    assert!(packets.is_empty());
+    // A ring of he01's police lane (t1's first target).
+    let ring_id = 2_267_843_020;
+    let Some(ring) = world.find(ring_id) else {
+        println!("notice: the ring is not loaded; nothing was compared");
+        return;
+    };
+    let _ = game_app::player_target::set_target(&mut world, ship, Some(ring), 0xffff);
+    let accepted = hud::maneuver_input::request(&mut world, ship, &bar, 7, &mut packets);
+    let behavior = world.behavior_manager(ship).unwrap().state.behavior;
+    println!("dock accepted {accepted}, behaviour {behavior}");
+    assert_eq!(packets.len(), 1);
+    assert_eq!((packets[0].object_id, packets[0].field_08), (ring_id, 7));
+    assert_eq!(behavior, 7);
+}
