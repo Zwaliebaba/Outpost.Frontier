@@ -49,6 +49,12 @@ use crate::flash_light::FlashLight;
 use crate::gf_light::GfLightWrapper;
 
 /// `RoomControlHotspot.cpp`, for the unknown-behaviour report.
+/// The room animation slots (`+0x64`).
+const ROOM_ANIMATIONS: usize = 0x20;
+
+/// The source file `RoomControlStartAnimations`' reports name.
+const ROOM_CONTROL_CPP: &str = "Client\\gf\\RoomControl.cpp";
+
 /// The source file `FlashLightSetInfo::fixup`'s reports name.
 const ROOM_DATA_CPP: &str = "Common\\RoomData.cpp";
 
@@ -162,6 +168,11 @@ pub struct RoomRuntime {
     pub main_instance: Option<InstanceId>,
     /// `+0x81c`: the room's flashlights, each set's lights in order.
     pub flashlights: Vec<FlashLight>,
+    /// `+0x4c`: the room's script set, over the main prop's script.
+    pub scripts: ScriptSet,
+    /// `+0x64`: each room animation's playback, -1 (`None`) for one not
+    /// started.
+    pub animations: Vec<Option<u32>>,
 }
 
 /// The room's character slots (`+0x518`).
@@ -657,8 +668,20 @@ pub fn create(
         .rev()
         .find(|p| p.main)
         .and_then(RuntimeProp::instance);
-    let frames = flashlight_frames(room, main_instance, engine);
+    let frames = flashlight_frames(room, main_instance, engine.as_deref_mut());
     let flashlights = load_flashlights(room, &frames);
+    // The main prop's script into the room's set, then the room's
+    // animations started on the main instance.
+    let mut scripts = ScriptSet::default();
+    if let Some(script) = props
+        .iter()
+        .rev()
+        .find(|p| p.main)
+        .and_then(|p| p.scripts.script.clone())
+    {
+        scripts.load(Some(script));
+    }
+    let animations = start_animations(room, &scripts, main_instance, engine);
     let room_camera_info = setup_camera(room);
     let lights = room
         .lights
@@ -691,7 +714,44 @@ pub fn create(
         characters: [None; CHARACTER_SLOTS],
         main_instance,
         flashlights,
+        scripts,
+        animations,
     }
+}
+
+/// `RoomControlStartAnimations`: each room animation found in the room's
+/// set is played on the main instance and evaluated from its start
+/// (looping when the room says so); a missing one is reported. Without an
+/// engine none plays.
+fn start_animations(
+    room: &RoomData,
+    scripts: &ScriptSet,
+    main_instance: Option<InstanceId>,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
+) -> Vec<Option<u32>> {
+    let mut handles = vec![None; ROOM_ANIMATIONS.max(room.animations.len())];
+    for (index, (name, looped)) in room.animations.iter().enumerate() {
+        let Some(script) = scripts.find(name) else {
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "{ROOM_CONTROL_CPP}(237) : *** ERROR: animation name {} is not present in room mesh",
+                    String::from_utf8_lossy(name)
+                ),
+            );
+            continue;
+        };
+        let Some(engine) = engine.as_deref_mut() else {
+            continue;
+        };
+        let playback = scripts.play(engine, main_instance, script);
+        handles[index] = playback;
+        if let Some(id) = playback {
+            let flags = if *looped { 2 } else { 0 };
+            engine.eval_playback(id, flags, -2.0, 1.0, 0.0, 1.0, 1.0);
+        }
+    }
+    handles
 }
 
 /// `RoomData::fixup`'s flashlight sets (`FlashLightSetInfo::fixup`): each

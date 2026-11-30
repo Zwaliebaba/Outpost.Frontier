@@ -15,6 +15,10 @@
 //! run that made no room runtime fails. Without the
 //! variable it prints a notice.
 //!
+//! The room's animations (`RoomControlStartAnimations`, the `roomanims`
+//! record before each runtime's `roompads`) play on the main prop's
+//! instance in that engine.
+//!
 //! The room's flashlights (`RoomControlLoadFlashlights`, the
 //! `roomflashlights` record after each runtime's) are resolved on the main
 //! prop's instance in that engine.
@@ -32,7 +36,8 @@ use game_app::base::room_data::RoomData;
 use game_app::base::room_runtime::{self, RuntimeInputs, RuntimeProp};
 use game_app::oracle::engine::engine_instance_line;
 use game_app::oracle::room::{
-    room_flashlights_line, room_pads_line, room_prop_load_line, room_runtime_line,
+    room_animations_line, room_flashlights_line, room_pads_line, room_prop_load_line,
+    room_runtime_line,
 };
 use game_sim::data::Reports;
 use game_sim::data::config::{DataConfig, GameData};
@@ -138,6 +143,7 @@ fn room_runtime_records_equal_the_cpp_client() {
         .copied()
         .filter(|l| {
             l.contains("\"rec\":\"roompads\"")
+                || l.contains("\"rec\":\"roomanims\"")
                 || l.contains("\"rec\":\"roomruntime\"")
                 || l.contains("\"rec\":\"roomflashlights\"")
         })
@@ -229,6 +235,7 @@ fn room_runtime_records_equal_the_cpp_client() {
             );
             instances += 1;
         }
+        port.push(room_animations_line(frame, &runtime, &room_data));
         port.push(room_pads_line(frame, &runtime));
         port.push(room_runtime_line(frame, &runtime));
         port.push(room_flashlights_line(frame, &runtime));

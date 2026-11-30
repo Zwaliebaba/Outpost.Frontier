@@ -7,6 +7,8 @@
 
 use neuron_client::engine::{Engine, EngineInstances, MaterialEntry};
 use neuron_client::render::ff::device::Backend;
+use std::sync::Arc;
+
 use neuron_core::anim::AnimScript;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::scene::{ArchetypeId, InstanceId};
@@ -26,7 +28,7 @@ const MAX_EXTRA_MATERIALS: usize = 5;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptSet {
     /// `+0x0c`: the script, `None` for -1.
-    pub script: Option<AnimScript>,
+    pub script: Option<Arc<AnimScript>>,
     /// `+0x04`: the names.
     pub names: Vec<Vec<u8>>,
     /// `+0x08`: each name's `GetNamedDuration` (0 where the port's answers
@@ -38,7 +40,7 @@ impl ScriptSet {
     /// `FAnimScriptSet::Load(script)`: the script taken, and its names in
     /// `EnumScriptNames` order (ascending by name CRC) with their
     /// durations; the count.
-    pub fn load(&mut self, script: Option<AnimScript>) -> usize {
+    pub fn load(&mut self, script: Option<Arc<AnimScript>>) -> usize {
         if let Some(s) = &script {
             self.names = s.entries().map(|(_, e)| e.name.clone()).collect();
             self.durations = self
@@ -49,6 +51,18 @@ impl ScriptSet {
         }
         self.script = script;
         self.names.len()
+    }
+
+    /// `FAnimScriptSet::Play(root, index)`: `PlayScript` of the name at
+    /// `index` on the script under `root`; -1 (`None`) without a script.
+    pub fn play(
+        &self,
+        engine: &mut dyn InstanceEngine,
+        root: Option<InstanceId>,
+        index: usize,
+    ) -> Option<u32> {
+        let script = self.script.as_ref()?;
+        engine.play_script(script, root, self.names.get(index)?)
     }
 
     /// `FAnimScriptSet::Find`: the index of `name` (exact bytes), if any.
@@ -99,6 +113,26 @@ pub trait InstanceEngine {
     fn hardpoints(&mut self, instance: Option<InstanceId>) -> HardpointSummary;
     /// `GetInstanceTransform`: the instance's world transform.
     fn instance_transform(&mut self, instance: Option<InstanceId>) -> Transform;
+    /// `PlayScript(script, root, name, 0, 0)`: the playback, -1 (`None`)
+    /// for a name the script lacks.
+    fn play_script(
+        &mut self,
+        script: &Arc<AnimScript>,
+        root: Option<InstanceId>,
+        name: &[u8],
+    ) -> Option<u32>;
+    /// `EvalPlayback(id, flags, start, speed, blend, scale, factor, 0)`.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_playback(
+        &mut self,
+        id: u32,
+        flags: u32,
+        start: f32,
+        speed: f32,
+        blend: f32,
+        scale: f32,
+        factor: f32,
+    ) -> u32;
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
@@ -132,6 +166,26 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
         self.with_scene(|scene| out = scene.instance_transform(instance));
         out
     }
+    fn play_script(
+        &mut self,
+        script: &Arc<AnimScript>,
+        root: Option<InstanceId>,
+        name: &[u8],
+    ) -> Option<u32> {
+        EngineInstances::play_script(self, script, root, name)
+    }
+    fn eval_playback(
+        &mut self,
+        id: u32,
+        flags: u32,
+        start: f32,
+        speed: f32,
+        blend: f32,
+        scale: f32,
+        factor: f32,
+    ) -> u32 {
+        EngineInstances::eval_playback(self, id, flags, start, speed, blend, scale, factor)
+    }
 }
 
 impl<B: Backend + 'static> InstanceEngine for Engine<B> {
@@ -160,6 +214,27 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn instance_transform(&mut self, instance: Option<InstanceId>) -> Transform {
         self.instances().instance_transform(instance)
+    }
+    fn play_script(
+        &mut self,
+        script: &Arc<AnimScript>,
+        root: Option<InstanceId>,
+        name: &[u8],
+    ) -> Option<u32> {
+        self.instances().play_script(script, root, name)
+    }
+    fn eval_playback(
+        &mut self,
+        id: u32,
+        flags: u32,
+        start: f32,
+        speed: f32,
+        blend: f32,
+        scale: f32,
+        factor: f32,
+    ) -> u32 {
+        self.instances()
+            .eval_playback(id, flags, start, speed, blend, scale, factor)
     }
 }
 
@@ -209,7 +284,7 @@ pub fn load_engine_instance<B: Backend + 'static>(
             let script = engine
                 .open_file(file)
                 .and_then(|mut fs| EngineInstances::<B>::open_anim_script(&mut fs));
-            scripts.load(script);
+            scripts.load(script.map(Arc::new));
         }
         return LoadedInstance {
             instance,
@@ -257,7 +332,7 @@ pub fn load_engine_instance<B: Backend + 'static>(
         engine.release_archetype(a);
     }
     if let Some(scripts) = scripts {
-        scripts.load(EngineInstances::<B>::open_anim_script(&mut fs));
+        scripts.load(EngineInstances::<B>::open_anim_script(&mut fs).map(Arc::new));
     }
 
     let materials = Some(
@@ -298,7 +373,7 @@ mod tests {
         assert_eq!(set.find(b"sc_open"), None, "strcmp");
         // -1 keeps the table as it was (`Load` counts nothing).
         assert_eq!(set.load(None), 2);
-        assert_eq!(set.load(Some(AnimScript::new())), 0);
+        assert_eq!(set.load(Some(Arc::new(AnimScript::new()))), 0);
         assert!(set.script.is_some() && set.durations.is_empty());
     }
 }

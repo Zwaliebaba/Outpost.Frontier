@@ -451,6 +451,7 @@ impl<B: Backend + 'static> Engine<B> {
         let instances = super::instances::EngineInstances {
             scene: &self.scene,
             links: &self.links,
+            animation: &self.animation,
             render: &self.render,
             registry: &self.registry,
             data: self.data.as_ref(),

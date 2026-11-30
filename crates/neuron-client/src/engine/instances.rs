@@ -23,7 +23,7 @@ use neuron_core::math::Transform;
 use neuron_core::scene::{ArchetypeId, InstanceId};
 use neuron_core::vfs::{FileSystem, FsDesc, Host, UtfFileSystem};
 
-use super::scene_host::{RenderSide, SharedLinks, SharedScene};
+use super::scene_host::{RenderSide, SharedAnimation, SharedLinks, SharedScene};
 use super::{ArchiveLoad, Engine, Loaded, apply_extents, load_libraries};
 use crate::render::ff::device::Backend;
 use crate::render::mesh::vmesh::SharedRegistry;
@@ -62,6 +62,7 @@ const FILE_SYS_PATH: usize = 0x100;
 pub struct EngineInstances<'a, B: Backend + 'static> {
     pub(super) scene: &'a SharedScene,
     pub(super) links: &'a SharedLinks,
+    pub(super) animation: &'a SharedAnimation,
     pub(super) render: &'a Rc<RefCell<RenderSide<B>>>,
     pub(super) registry: &'a SharedRegistry,
     pub(super) data: Option<&'a Host>,
@@ -74,6 +75,7 @@ impl<B: Backend + 'static> Engine<B> {
         EngineInstances {
             scene: &self.scene,
             links: &self.links,
+            animation: &self.animation,
             render: &self.render,
             registry: &self.registry,
             data: self.data.as_ref(),
@@ -217,6 +219,39 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
     /// `f` on the scene engine (for a read such as a hardpoint summary).
     pub fn with_scene<R>(&self, f: impl FnOnce(&neuron_core::scene::Engine) -> R) -> R {
         f(&self.scene.borrow())
+    }
+
+    /// `IAnimation2::PlayScript(script, root, name, 0, 0)`: the playback,
+    /// `None` (-1) when the script has no such animation.
+    pub fn play_script(
+        &mut self,
+        script: &std::sync::Arc<AnimScript>,
+        root: Option<InstanceId>,
+        name: &[u8],
+    ) -> Option<u32> {
+        let scene = self.scene.borrow();
+        self.animation
+            .borrow_mut()
+            .play_script(&scene, script, root, name, 0, 0)
+    }
+
+    /// `IAnimation2::EvalPlayback(id, flags, start, speed, blend, scale,
+    /// factor, 0)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_playback(
+        &mut self,
+        id: u32,
+        flags: u32,
+        start: f32,
+        speed: f32,
+        blend: f32,
+        scale: f32,
+        factor: f32,
+    ) -> u32 {
+        let scene = self.scene.borrow();
+        self.animation
+            .borrow_mut()
+            .eval_playback(&scene, id, flags, start, speed, blend, scale, factor, None)
     }
 
     /// `IEngine::FindArchetype` by name: the archetype named `name` (its

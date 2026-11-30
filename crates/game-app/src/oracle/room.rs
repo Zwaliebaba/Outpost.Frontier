@@ -350,6 +350,40 @@ pub fn room_flashlights_line(
     j.finish()
 }
 
+/// The `roomanims` record `OracleOnRoomAnimations` writes: the room
+/// script set's names, and per room animation its index in the set (-1
+/// when missing) and whether it plays.
+#[must_use]
+pub fn room_animations_line(
+    frame: u32,
+    runtime: &crate::base::room_runtime::RoomRuntime,
+    room: &RoomData,
+) -> String {
+    let mut j = head(frame, "roomanims");
+    j.uint("room", runtime.room)
+        .bool("script", runtime.scripts.script.is_some());
+    j.begin_array("names");
+    for n in &runtime.scripts.names {
+        j.item_str_bytes(n);
+    }
+    j.end_array();
+    j.begin_array("anims");
+    for (i, (name, _)) in room.animations.iter().enumerate() {
+        let index = runtime
+            .scripts
+            .find(name)
+            .map_or(-1, |x| i32::try_from(x).unwrap_or(-1));
+        j.begin_object_item();
+        j.str_bytes("name", name).int("index", index).bool(
+            "playback",
+            runtime.animations.get(i).copied().flatten().is_some(),
+        );
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The `roomcharupd` record `RoomControlUpdateCharacter` writes for a record
 /// it takes.
 #[must_use]

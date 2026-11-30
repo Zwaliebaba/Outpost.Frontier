@@ -35,7 +35,8 @@ use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
-    room_char_line, room_flashlights_line, room_pads_line, room_prop_load_line, room_runtime_line,
+    room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
+    room_prop_load_line, room_runtime_line,
 };
 use crate::oracle::script::OracleScript;
 
@@ -218,6 +219,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     lines.push(l);
                 }
             }
+            lines.push(room_animations_line(*frame, &runtime, data));
             lines.push(room_pads_line(*frame, &runtime));
             lines.push(room_runtime_line(*frame, &runtime));
             lines.push(room_flashlights_line(*frame, &runtime));

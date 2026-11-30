@@ -1989,6 +1989,36 @@ void ClearRoomObjectList()
 // (thiscall, no arguments) -- start every RoomData animation found in the room's
 // main script: play it on the main instance into +0x64 and evaluate it at -2 (looped with
 // flag 2 when RoomData+0x94 marks it); FDUMP an error for a name the script does not have.
+// Oracle instrumentation (P0.5): the room's animations as RoomControlStartAnimations started
+// them -- the room script set's names, and per animation of the room its name, the set's index
+// (-1 when missing) and whether a playback was made.
+static void OracleOnRoomAnimations(FRoomRuntime* Runtime)
+{
+    if (!OracleModeActive())
+        return;
+    RoomData* Room = Runtime->Room;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomanims");
+    J.Uint("room", Runtime->RoomId);
+    J.Bool("script", Runtime->Scripts.Script != 0xffffffffu);
+    J.BeginArray("names");
+    for (int Index = 0; Index < Runtime->Scripts.Count; ++Index)
+        J.Str(nullptr, Runtime->Scripts.Names[Index]);
+    J.EndArray();
+    J.BeginArray("anims");
+    for (int Index = 0; Index < Room->AnimationCount; ++Index)
+    {
+        J.BeginObject(nullptr);
+        J.Str("name", Room->Animations[Index]);
+        J.Int("index", Runtime->Scripts.Find(Room->Animations[Index]));
+        J.Bool("playback", Runtime->Handles64[Index] != 0xffffffffu);
+        J.EndObject();
+    }
+    J.EndArray();
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 static void RoomControlStartAnimations(FRoomRuntime* Runtime)
 {
     RoomData* Room = Runtime->Room;
@@ -2014,6 +2044,7 @@ static void RoomControlStartAnimations(FRoomRuntime* Runtime)
         NeuronRuntime::Anim->EvalPlayback(Playback, Flags, -2.0f, 1.0f, AsOpaqueDword(0),
                                   AsOpaqueDword(1.0f), AsOpaqueDword(1.0f), AsOpaqueDword(0));
     }
+    OracleOnRoomAnimations(Runtime); // Oracle instrumentation (P0.5)
 }
 
 namespace
