@@ -30,6 +30,7 @@ use crate::intro::type_select::TypeSelect;
 use crate::neuronet::confirm::NnConfirm;
 use crate::neuronet::exit::NnExit;
 use crate::neuronet::pause::NnPause;
+use crate::neuronet::prompt::NnPrompt;
 
 /// `USER_CANCEL`'s event id.
 pub const EVENT_CANCEL: u32 = 0xf;
@@ -137,6 +138,9 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     if ui.widget::<NnExit>(node).is_some() {
         // A quit's `DestroyWindow` is the owner's (D1191).
         return crate::neuronet::exit::on_event(ui, node, msg).is_some();
+    }
+    if ui.widget::<NnPrompt>(node).is_some() {
+        return crate::neuronet::prompt::on_event(ui, node, msg).is_some();
     }
     if let Some(page) = ui.widget_mut::<PageCharacterSelectSingle>(node) {
         return page.on_event(msg);
