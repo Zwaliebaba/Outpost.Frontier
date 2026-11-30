@@ -55,4 +55,10 @@ command USER_CLEAR_TARGET
 wait 40
 dump target-cleared
 
+# A row's click (0x26 from ContactListIcon1, HUD_ContactList::SetProperty): the second row
+# becomes the target (SelectEntry).
+clickat ContactListIcon1
+wait 40
+dump row-click
+
 quit

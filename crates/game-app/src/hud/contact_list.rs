@@ -193,6 +193,13 @@ impl HudContactList {
         true
     }
 
+    /// The row (0 to 7) whose icon, range or name text `node` is.
+    fn row_of(&self, node: NodeId) -> Option<usize> {
+        (0..ROWS).find(|&r| {
+            [self.c.icons[r], self.c.range_texts[r], self.c.name_texts[r]].contains(&Some(node))
+        })
+    }
+
     /// `SelectEntry(index)`: an object's row targets the object
     /// (`SendSelectTarget`) unless it is the player; the waypoints' rows
     /// are D2003's.
@@ -469,9 +476,9 @@ impl Widget for HudContactList {
     }
     /// `HUD_ContactList::SetProperty`: a filter button's click sets the
     /// filter and marks the list dirty (unless the pick is blocked); the
-    /// scroll bar's move sets the first row. A row's click and double
-    /// click select the row's contact, which needs the player's target
-    /// (D1126). Nothing reaches `WinControl`'s handler.
+    /// scroll bar's move sets the first row; a row's click selects its
+    /// contact, and a double click also sets the target panel to the
+    /// target view. Nothing reaches `WinControl`'s handler.
     fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
         match property {
             Property::FromChild {
@@ -491,7 +498,32 @@ impl Widget for HudContactList {
                         return 1;
                     }
                 }
+                // A row's icon, range or name: its contact selected, UI
+                // sound 0.
+                if let Some(row) = self.row_of(from) {
+                    self.select_entry(self.scroll_pos as usize + row);
+                    ui.services.play_or_rewind_ui_sound_slot(0);
+                    return 1;
+                }
                 0
+            }
+            // A row's double click (no pick test): its contact selected and
+            // the target panel set to the target view.
+            Property::FromChild {
+                msg: 0x27, from, ..
+            } => {
+                let Some(row) = self.row_of(from) else {
+                    return 0;
+                };
+                self.select_entry(self.scroll_pos as usize + row);
+                if let Some(t) = ui
+                    .find_by_name(super::target::NAME)
+                    .and_then(|t| ui.widget_mut::<super::target::HudTarget>(t))
+                {
+                    t.set_mode(1);
+                }
+                ui.services.play_or_rewind_ui_sound_slot(0);
+                1
             }
             Property::ScrollChanged(from, value) => {
                 if !mouse_pick_blocked(ui) && self.c.scroll == Some(from) {
@@ -842,6 +874,68 @@ mod tests {
         assert_eq!(offset(&ui, c.name_texts[0]).y.to_bits(), 0x3c54_fdf5);
         assert_eq!(offset(&ui, c.icons[0]).y.to_bits(), 0x3a83_1270);
         assert_eq!(offset(&ui, c.icons[7]).y.to_bits(), 0xbdff_ffff);
+    }
+
+    #[test]
+    fn a_rows_click_selects_its_contact_and_a_double_click_opens_the_target() {
+        struct InFlight;
+        impl neuron_client::ui::services::UiServices for InFlight {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.services = Box::new(InFlight);
+        ui.cursor_drawn = true;
+        let mut reader = IniReader::new();
+        let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+        let panel = ui.alloc(Some(Box::new(crate::hud::target::HudTarget::default())));
+        ui.node_mut(panel)
+            .unwrap()
+            .set_name(Some(crate::hud::target::NAME));
+        ui.register(panel);
+        let c = {
+            let list = ui.widget_mut::<HudContactList>(id).unwrap();
+            list.entries = (0..10_u32)
+                .map(|i| rebuild::ContactEntry {
+                    id: 100 + i,
+                    ..rebuild::ContactEntry::default()
+                })
+                .collect();
+            list.scroll_pos = 2;
+            list.c
+        };
+        let click = |ui: &mut Ui, msg: i32, from: Option<NodeId>| {
+            ui.property(
+                id,
+                Property::FromChild {
+                    msg,
+                    from: from.unwrap(),
+                    value: 0,
+                },
+            )
+        };
+        // The second row's name: the fourth contact (the scroll is 2).
+        assert_eq!(click(&mut ui, 0x26, c.name_texts[1]), 1);
+        let pending = |ui: &mut Ui| {
+            ui.widget_mut::<HudContactList>(id)
+                .unwrap()
+                .pending_select
+                .take()
+        };
+        assert_eq!(pending(&mut ui), Some(103));
+        // A double click on the first row's icon: the third contact, and
+        // the target panel in the target view.
+        assert_eq!(click(&mut ui, 0x27, c.icons[0]), 1);
+        assert_eq!(pending(&mut ui), Some(102));
+        assert_eq!(
+            ui.widget::<crate::hud::target::HudTarget>(panel)
+                .unwrap()
+                .mode,
+            1
+        );
+        // Anything else is not taken.
+        assert_eq!(click(&mut ui, 0x27, c.scroll), 0);
     }
 
     #[test]
