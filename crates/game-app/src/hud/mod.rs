@@ -312,44 +312,80 @@ pub fn load_hud_elements(
     out
 }
 
-/// What the elements read of the player's ship before an interface
-/// update (`world` and `ship`: the single-player world and the ship's
-/// handle there, `None` without them): the maneuver bar's
-/// [`maneuvers::ManeuverFlight`], read only when its `Update` will lay
-/// the bar out (the cursor drawn, the interface and HUD options on, the
-/// ship there and no letterbox).
-pub fn update_flight(
-    ui: &mut Ui,
-    hud: &HudElements,
-    world: Option<&mut game_sim::object::World>,
-    ship: Option<game_sim::object::ObjHandle>,
-) {
-    let Some(window) = hud
-        .items
-        .iter()
-        .find(|i| i.name() == maneuvers::SECTION)
-        .and_then(|i| i.window())
-    else {
-        return;
+/// What the client hands the HUD each frame about the player
+/// (`GetPlayerObjRW` and the client's player state).
+#[derive(Debug, Default)]
+pub struct PlayerView<'a> {
+    /// The single-player world (`None` in multiplayer, whose own world is
+    /// P5.10's).
+    pub world: Option<&'a mut game_sim::object::World>,
+    /// The player's ship there.
+    pub ship: Option<game_sim::object::ObjHandle>,
+    /// The game session flags (`TestGameSessionFlags`).
+    pub session_flags: u32,
+    /// The player's equipment list (`G_PlayerEquipDescList`).
+    pub equipment: &'a [game_sim::protocol::records::EquipRecord],
+    /// `IsMouseFlightUnlocked`, `IsMouseFlightHoldThresholdReached`.
+    pub mouse_flight_unlocked: bool,
+    pub mouse_flight_hold_reached: bool,
+    /// The HUD camera watches a client ship, which its attach hands every
+    /// element (`HudElementListSetTarget`): the elements' `Target` and the
+    /// status panel's view object.
+    pub camera_ship: bool,
+}
+
+/// What the elements read of the player before an interface update:
+/// the maneuver bar's [`maneuvers::ManeuverFlight`], read only when its
+/// `Update` will lay the bar out (the cursor drawn, the interface and HUD
+/// options on, the ship there and no letterbox), and the status panel's
+/// [`status::StatusInput`] (its latches are the panel's own).
+pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
+    let window = |name: &[u8]| {
+        hud.items
+            .iter()
+            .find(|i| i.name() == name)
+            .and_then(|i| i.window())
     };
-    let shown = ui.cursor_drawn
-        && ui.services.game_option(maneuvers::OPT_INTERFACE_GROUP) != 0
-        && ui.services.game_option(maneuvers::OPT_HUD) != 0
-        && ship.is_some()
-        && !ui.services.letterbox_visible();
-    let flight = match world {
-        Some(world) if shown => {
-            // `HudIsMousePickBlocked`: the cursor is drawn and the ship
-            // there; the pause blocks it (the NeuroNet screen and the
-            // location's transition are D2000's).
-            let blocked = ui.services.skip_local_server_tick();
-            let ids = maneuvers::maneuver_ids(ui, window);
-            let mut player = crate::player_behavior::PlayerShip { world, ship };
-            maneuvers::ManeuverFlight::read(&mut player, &ids, blocked)
-        }
-        _ => None,
-    };
-    maneuvers::set_flight(ui, window, flight);
+    let ship = player.ship;
+    if let Some(window) = window(maneuvers::SECTION) {
+        let shown = ui.cursor_drawn
+            && ui.services.game_option(maneuvers::OPT_INTERFACE_GROUP) != 0
+            && ui.services.game_option(maneuvers::OPT_HUD) != 0
+            && ship.is_some()
+            && !ui.services.letterbox_visible();
+        let flight = match player.world.as_deref_mut() {
+            Some(world) if shown => {
+                let blocked = contact_list::mouse_pick_blocked(ui);
+                let ids = maneuvers::maneuver_ids(ui, window);
+                let mut ship = crate::player_behavior::PlayerShip { world, ship };
+                maneuvers::ManeuverFlight::read(&mut ship, &ids, blocked)
+            }
+            _ => None,
+        };
+        maneuvers::set_flight(ui, window, flight);
+    }
+    if let Some(window) = window(status::ITEM_NAME) {
+        let ship = match (player.world.as_deref_mut(), ship) {
+            (Some(world), Some(h)) => status::live::ship_from_world(world, h),
+            _ => None,
+        };
+        let count = |arch: &[u8]| {
+            status::live::non_mission_count(player.equipment, neuron_core::id::create_id(arch))
+        };
+        let input = status::StatusInput {
+            ship,
+            view_object: player.camera_ship,
+            target: player.camera_ship,
+            session_flags: player.session_flags,
+            mouse_flight_unlocked: player.mouse_flight_unlocked,
+            mouse_flight_hold_reached: player.mouse_flight_hold_reached,
+            mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
+            repair_count: count(status::NANOBOT_ARCH),
+            battery_count: count(status::SHIELD_BATTERY_ARCH),
+            ..status::StatusInput::default()
+        };
+        status::update_input(ui, window, input);
+    }
 }
 
 /// `OracleOnHudElementsLoaded`: `layout.jsonl`'s `hud` head and a

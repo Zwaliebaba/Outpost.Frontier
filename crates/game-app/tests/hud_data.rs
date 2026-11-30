@@ -30,8 +30,10 @@ use game_app::hud::{self, FACTORIES};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::data::equip_desc::EquipDesc;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
+use game_sim::protocol::records::EquipRecord;
 use neuron_client::ui::montage;
 use neuron_client::ui::services::UiServices;
 use neuron_client::ui::shape::FixedTextures;
@@ -345,12 +347,18 @@ fn dumps_from(dir: &Path, from: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// The status panel's input: the new player's status and the session
-/// flags the server sent (`SendCommonSetInterfaceState`, `iclient.jsonl`).
-fn set_status_input(ui: &mut Ui, elements: &hud::HudElements, dir: &Path) {
+/// The session flags the server sent (`SendCommonSetInterfaceState`,
+/// `iclient.jsonl`).
+fn session_flags(dir: &Path) -> u32 {
     let iclient = std::fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
     let data = quoted(&iclient, "SendCommonSetInterfaceState", "Data");
-    let flags = u32::from_str_radix(data, 16).unwrap().swap_bytes();
+    u32::from_str_radix(data, 16).unwrap().swap_bytes()
+}
+
+/// The status panel's input: the new player's status and the session
+/// flags.
+fn set_status_input(ui: &mut Ui, elements: &hud::HudElements, dir: &Path) {
+    let flags = session_flags(dir);
     let window = elements
         .items
         .iter()
@@ -433,40 +441,96 @@ impl UiServices for InFlight {
     }
 }
 
+/// `newplayer.fl`'s `[Player]` lines the save keeps: the ship archetype,
+/// the `equip` lines (nickname, hardpoint) and the `cargo` lines
+/// (nickname, count).
+struct NewPlayer {
+    ship: u32,
+    equip: Vec<(Vec<u8>, Vec<u8>)>,
+    cargo: Vec<(Vec<u8>, i32)>,
+}
+
+fn new_player() -> NewPlayer {
+    let root = data_dir().join("..");
+    let mut reader = IniReader::new();
+    let text = std::fs::read(root.join("newplayer.fl")).expect("newplayer.fl");
+    assert!(reader.open(b"newplayer.fl", text));
+    let mut out = NewPlayer {
+        ship: 0,
+        equip: Vec::new(),
+        cargo: Vec::new(),
+    };
+    while reader.read_header() {
+        if !reader.is_header(b"Player") {
+            continue;
+        }
+        while reader.read_value() {
+            if reader.is_value(b"ship_archetype") {
+                out.ship = create_id(&reader.value_string_at(0));
+            } else if reader.is_value(b"equip") {
+                out.equip
+                    .push((reader.value_string_at(0), reader.value_string_at(1)));
+            } else if reader.is_value(b"cargo") {
+                out.cargo
+                    .push((reader.value_string_at(0), reader.value_int(1)));
+            }
+        }
+    }
+    out
+}
+
 /// A world over `outdir/` with the save's system (he01) loaded and the
-/// new player's ship (`newplayer.fl`'s `ship_archetype`, which the
-/// client-oracle job's save keeps) in it, a player's. The ship's
-/// equipment and position do not reach the maneuver bar: without a
-/// target only the current behaviour and the manager's answers do.
-fn he01_world() -> (World, ObjHandle) {
+/// new player's ship in it, a player's, with `newplayer.fl`'s equipment
+/// and cargo, which the client-oracle job's save keeps (the ids counted
+/// from 1 in the file's order); and the player's equipment list as the
+/// server sends it (`SendServerSetEquipment`). The ship's position does
+/// not reach the HUD's windows without a target or contacts.
+fn he01_world() -> (World, ObjHandle, Vec<EquipRecord>) {
     let root = data_dir().join("..");
     let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("the ini");
     let mut data = GameData::new();
     data.load(&Host::new(data_dir()), &config, None);
     let mut world =
         World::new(Arc::new(data), WorldConfig::default()).with_assets(Assets::new(data_dir()));
-    let mut reader = IniReader::new();
-    let text = std::fs::read(root.join("newplayer.fl")).expect("newplayer.fl");
-    assert!(reader.open(b"newplayer.fl", text));
-    let mut archetype = None;
-    while reader.read_header() {
-        while reader.read_value() {
-            if reader.is_value(b"ship_archetype") {
-                archetype = Some(create_id(&reader.value_string_at(0)));
+    let player = new_player();
+    let mut equipment = Vec::new();
+    let mut records = Vec::new();
+    let mut id = 0u16;
+    let lines = player
+        .equip
+        .iter()
+        .map(|(n, hp)| (n, Some(hp), 1))
+        .chain(player.cargo.iter().map(|(n, count)| (n, None, *count)));
+    for (nickname, hardpoint, count) in lines {
+        id += 1;
+        let strings = world.strings_mut();
+        let mut desc = EquipDesc::new(strings);
+        desc.id = id;
+        desc.arch_id = create_id(nickname);
+        desc.count = count;
+        if let Some(hp) = hardpoint {
+            desc.equipped = 1;
+            if !hp.is_empty() {
+                desc.hardpoint = strings.alloc(hp, false);
             }
         }
+        records.push(EquipRecord {
+            count,
+            health: 1.0,
+            arch_id: desc.arch_id,
+            id,
+            equipped: desc.equipped,
+            ..EquipRecord::default()
+        });
+        equipment.push(desc);
     }
     let he01 = create_id(b"he01");
     world.load_system(he01);
-    let mut spawn = ShipSpawn::new(
-        archetype.expect("a ship_archetype"),
-        0,
-        Vector::new(0.0, 0.0, 0.0),
-        Matrix::IDENTITY,
-    );
+    let mut spawn = ShipSpawn::new(player.ship, 0, Vector::new(0.0, 0.0, 0.0), Matrix::IDENTITY);
     spawn.owner_player = 1;
+    spawn.equipment = equipment;
     let ship = world.spawn_ship(he01, &spawn).expect("the ship spawns");
-    (world, ship)
+    (world, ship, records)
 }
 
 #[test]
@@ -540,10 +604,10 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
     };
     ui.services = Box::new(InFlight(DataFiles(data_dir())));
     ui.cursor_drawn = true;
-    let (mut world, ship) = he01_world();
+    let (mut world, ship, equipment) = he01_world();
     let (step, hud_frame) = step_and_hud_frame(&dir);
     ui.frame_time = step;
-    set_status_input(&mut ui, &elements, &dir);
+    let session_flags = session_flags(&dir);
     let text = std::fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
     let dumps = dumps_from(&dir, hud_frame);
     assert!(
@@ -557,7 +621,18 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
         // (`hud::update_flight`), `Win3DUpdateAll`, then the HUD camera's
         // draw (`hud::render`), the camera watching the ship.
         while frame < dump_frame {
-            hud::update_flight(&mut ui, &elements, Some(&mut world), Some(ship));
+            hud::update_flight(
+                &mut ui,
+                &elements,
+                hud::PlayerView {
+                    world: Some(&mut world),
+                    ship: Some(ship),
+                    session_flags,
+                    equipment: &equipment,
+                    camera_ship: true,
+                    ..hud::PlayerView::default()
+                },
+            );
             ui.update_all(step);
             hud::render(&mut ui, &mut elements, step as f32);
             frame += 1;
@@ -567,4 +642,12 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
         compared += nodes;
     }
     assert!(compared > 0, "nothing was compared");
+    // The status panel read its weapon rows from the world's ship: the new
+    // player's two guns and counter-measure dropper, in the equipment
+    // manager's order.
+    let launchers = hud::status::live::ship_from_world(&mut world, ship)
+        .expect("the ship")
+        .launchers;
+    let hardpoints: Vec<&[u8]> = launchers.iter().map(|l| l.hardpoint.as_slice()).collect();
+    assert_eq!(hardpoints, [&b"HpWeapon01"[..], b"HpWeapon02", b"HpCM01"]);
 }
