@@ -12,9 +12,11 @@
 //! `TextControl` `text` and `tc`, found through the widgets' `text_win` and
 //! `text_control` slots (the C++'s `dynamic_cast`s).
 //!
-//! `tree.jsonl`'s node lines ([`dump_nodes`]) and the script's `click`
-//! targets ([`resolve_target`], [`click`]) are here too.
+//! `tree.jsonl`'s node lines ([`dump_nodes`]) and the script's `click`,
+//! `clickat` and `row` targets ([`resolve_target`], [`click`],
+//! [`click_at`], [`row`]) are here too.
 
+use neuron_client::ui::controls::list_box::{ListBox, UiListBox};
 use neuron_client::ui::message::{ButtonAction, MouseButton};
 use neuron_client::ui::tree::{NodeId, UNREGISTERED, Ui, VISIBLE};
 
@@ -246,6 +248,79 @@ pub fn click(ui: &mut Ui, spec: &str) -> Result<String, String> {
         u8::from(press),
         u8::from(release)
     ))
+}
+
+/// `DoClickAt(spec)`: the software cursor put over the target control's
+/// hit box (its position, offset and hit offset in `f64`, into the
+/// interface camera's frame through the transpose of its orientation and
+/// projected, rounded half up), then [`click`]'s press and release; the
+/// note adds the cursor.
+///
+/// # Errors
+///
+/// The note of [`resolve_target`], or "not a control", or "behind the
+/// camera".
+pub fn click_at(ui: &mut Ui, spec: &str) -> Result<String, String> {
+    let target = resolve_target(ui, spec)?;
+    let position = ui
+        .node(target)
+        .map_or_else(Default::default, |n| n.position);
+    let Some(control) = ui.win_control(target) else {
+        return Err("not a control".into());
+    };
+    let p = [
+        f64::from(position.x) + f64::from(control.offset.x) + f64::from(control.hit_offset.x),
+        f64::from(position.y) + f64::from(control.offset.y) + f64::from(control.hit_offset.y),
+        f64::from(position.z) + f64::from(control.offset.z) + f64::from(control.hit_offset.z),
+    ];
+    let cam = &ui.camera;
+    let m = cam.world.m;
+    let l: [f64; 3] = std::array::from_fn(|axis| {
+        f64::from(m[0][axis]) * p[0] + f64::from(m[1][axis]) * p[1] + f64::from(m[2][axis]) * p[2]
+    });
+    if l[2] >= 0.0 || l[2].is_nan() {
+        return Err("behind the camera".into());
+    }
+    let x = f64::from(cam.screen_center_x) + l[0] * f64::from(cam.x_scale) / -l[2];
+    let y = f64::from(cam.screen_center_y) + l[1] * f64::from(cam.y_scale) / -l[2];
+    // `static_cast<int>(X + 0.5)`: truncation toward zero.
+    let cursor = (
+        neuron_core::num::trunc_to_i32(x + 0.5),
+        neuron_core::num::trunc_to_i32(y + 0.5),
+    );
+    ui.cursor = cursor;
+    let note = click(ui, spec)?;
+    Ok(format!("{note} cursor={},{}", cursor.0, cursor.1))
+}
+
+/// The `ListBox` part of a node's widget (the C++'s `dynamic_cast` to
+/// `ListBox`, which a `UIListBox` is too).
+fn list_box(ui: &mut Ui, id: NodeId) -> Option<&mut ListBox> {
+    if ui.widget::<ListBox>(id).is_some() {
+        return ui.widget_mut::<ListBox>(id);
+    }
+    ui.widget_mut::<UiListBox>(id).map(|l| &mut l.list)
+}
+
+/// `DoRow(rest)`: `<target> <index>`; the list's hover row set to the
+/// index, then a left press `{-1, 2}` to the list; the note gives the
+/// press's answer and the selected row.
+///
+/// # Errors
+///
+/// The usage, the note of [`resolve_target`], or "not a list box".
+pub fn row(ui: &mut Ui, rest: &str) -> Result<String, String> {
+    let (spec, index) = super::script::first_word(rest);
+    let usage = || "usage: row <target> <index>".to_string();
+    let index = super::script::parse_unsigned(index).ok_or_else(usage)?;
+    let target = resolve_target(ui, spec)?;
+    let Some(list) = list_box(ui, target) else {
+        return Err("not a list box".into());
+    };
+    list.hover_index = index.cast_signed();
+    let press = ui.mouse_event(target, MouseButton::LEFT_DOWN);
+    let selected = list_box(ui, target).map_or(-1, |l| l.selected_index);
+    Ok(format!("press={} selected={selected}", u8::from(press)))
 }
 
 /// What a tree dump hands the script: the node lines and the root count.

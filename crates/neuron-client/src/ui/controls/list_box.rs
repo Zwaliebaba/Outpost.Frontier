@@ -372,16 +372,24 @@ impl ListBox {
     /// `ListBox::MouseEvent`: a left press or double click of a selectable
     /// list selects the hovered row and tells the parent.
     pub fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
-        if !self.selectable || event.field1() == 1 || event.field0() != -1 {
+        let Some((parent, pick)) = self.pick(ui, id, event) else {
             return false;
+        };
+        ui.send_child_message(parent, &pick);
+        true
+    }
+
+    /// `ListBox::MouseEvent`'s selection: the parent and the pick message
+    /// to send it, `None` when the event is not taken.
+    fn pick(&mut self, ui: &Ui, id: NodeId, event: MouseButton) -> Option<(NodeId, ChildMessage)> {
+        if !self.selectable || event.field1() == 1 || event.field0() != -1 {
+            return None;
         }
         self.selected_index = self.hover_index;
         if self.hover_index >= self.item_count {
             self.selected_index = -1;
         }
-        let Some(parent) = ui.parent(id) else {
-            return false;
-        };
+        let parent = ui.parent(id)?;
         let selected = self.selected_index;
         let text = if selected >= 0 && (selected as usize) < ROW_CAPACITY {
             self.item_text(selected).map(<[u16]>::to_vec)
@@ -391,18 +399,17 @@ impl ListBox {
         let double_click = match event.field1() {
             2 => false,
             3 => true,
-            _ => return false,
+            _ => return None,
         };
-        ui.send_child_message(
+        Some((
             parent,
-            &ChildMessage::ListPick {
+            ChildMessage::ListPick {
                 from: id,
                 double_click,
                 text,
                 index: selected,
             },
-        );
-        true
+        ))
     }
 
     /// The row object made on demand, bound to the list's font, given the
@@ -573,8 +580,17 @@ impl Widget for ListBox {
     fn mouse_over(&mut self, _ui: &mut Ui, _id: NodeId, _ray: Vector) {
         ListBox::mouse_over(self);
     }
+    /// The pick told to the parent with the list back in its node
+    /// ([`Ui::lend`]): the parent's slot 23 reads the list's rows and
+    /// selection, as the reference's parent reads them during the call.
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
-        ListBox::mouse_event(self, ui, id, event)
+        let Some((parent, pick)) = self.pick(ui, id, event) else {
+            return false;
+        };
+        ui.lend(id, self, |ui| {
+            ui.send_child_message(parent, &pick);
+        });
+        true
     }
 }
 
@@ -646,7 +662,14 @@ impl Widget for UiListBox {
     fn mouse_over(&mut self, _ui: &mut Ui, _id: NodeId, _ray: Vector) {
         self.list.mouse_over();
     }
+    /// As [`ListBox`]'s, with this list lent back to its node.
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
-        self.list.mouse_event(ui, id, event)
+        let Some((parent, pick)) = self.list.pick(ui, id, event) else {
+            return false;
+        };
+        ui.lend(id, self, |ui| {
+            ui.send_child_message(parent, &pick);
+        });
+        true
     }
 }
