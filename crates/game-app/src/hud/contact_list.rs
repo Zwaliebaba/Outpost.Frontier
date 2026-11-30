@@ -5,14 +5,17 @@
 //! title.
 //!
 //! The port so far: the construction (`HUD_ContactList::HUD_ContactList`
-//! and `Create`) and the window's update (`Update`). The list follows the
-//! target panel's mode in the HUD's render (`Render`) and fills its rows
-//! in the draw (`Draw`, `RebuildContacts`); those, the clicks
-//! (`SetProperty`), the events (`OnEvent`) and the update while hidden
-//! (`UpdateInactive`) need the client's objects and come with them
-//! (divergence D1126). Until they run, the window shows no row, which is
-//! the reference's list before its first draw.
-
+//! and `Create`), the update (`Update` behind `HudIsMousePickBlocked`),
+//! the following of the target panel's mode in the HUD's render
+//! (`Render`), the draw's rebuild over the client's objects
+//! ([`rebuild`], [`source`]; run before the draw by [`prepare`]) and its
+//! layout pass, the filters' and the scroll bar's messages
+//! (`SetProperty`), and the next and previous row's commands (`OnEvent`,
+//! `SelectEntry`), whose selection the client applies
+//! ([`take_selection`]). The labels, the colours, the rows' clicks and
+//! `UpdateInactive` are D1126's; the data the client does not keep yet
+//! (waypoints, the watch list, the formation) D2003's.
+//!
 use neuron_client::ui::children::{
     ButtonInit, TextInit, create_button_control, create_text_control,
 };

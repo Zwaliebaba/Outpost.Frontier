@@ -173,6 +173,42 @@ pub fn pick_next_target(world: &World, ship: ObjHandle) -> Option<ObjHandle> {
     nearest
 }
 
+/// `CliShipSetTarget(target, sub)` from the player (the ship's own
+/// target; `ClearTargetOf` with none): the target and sub-target set (a
+/// new target drops the sub-target) in the shared world, and the packet
+/// for the server when anything changed.
+#[must_use]
+pub fn set_target(
+    world: &mut World,
+    ship: ObjHandle,
+    target: Option<ObjHandle>,
+    sub: u16,
+) -> Option<SetTarget> {
+    let (current, current_sub) = world
+        .inspect(ship)
+        .and_then(|i| i.ship)
+        .map(|s| (s.target, s.sub_target))?;
+    let effective = if current == target {
+        sub
+    } else {
+        SUBOBJ_ID_NONE
+    };
+    if current == target && current_sub == effective {
+        return None;
+    }
+    let _ = world.command(
+        ship,
+        game_sim::object::Command::SetTarget(target, effective),
+    );
+    let id_of = |h: Option<ObjHandle>| h.and_then(|h| world.get(h)).map_or(0, |o| o.simple.id);
+    Some(SetTarget {
+        object_id: id_of(Some(ship)),
+        target_id: id_of(target),
+        sub_obj_id: SUBOBJ_ID_NONE,
+        target_sub_obj_id: effective,
+    })
+}
+
 /// `SetTargetWithGuns(target, sub)` from the player (`CliShipSetTarget`
 /// with the player's connection, then `CliEquippedObjSetGunTarget` for
 /// every gun): the ship's target and sub-target set (a new target drops
@@ -191,34 +227,13 @@ pub fn set_target_with_guns(
         post_fire_weapons: target.is_some(),
         packets: Vec::new(),
     };
-    let Some((current, current_sub)) = world
-        .inspect(ship)
-        .and_then(|i| i.ship)
-        .map(|s| (s.target, s.sub_target))
-    else {
-        return out;
-    };
     let id_of = |world: &World, h: Option<ObjHandle>| {
         h.and_then(|h| world.get(h)).map_or(0, |o| o.simple.id)
     };
     let ship_id = id_of(world, Some(ship));
     let target_id = id_of(world, target);
-    let effective = if current == target {
-        sub
-    } else {
-        SUBOBJ_ID_NONE
-    };
-    if !(current == target && current_sub == effective) {
-        let _ = world.command(
-            ship,
-            game_sim::object::Command::SetTarget(target, effective),
-        );
-        out.packets.push(SetTarget {
-            object_id: ship_id,
-            target_id,
-            sub_obj_id: SUBOBJ_ID_NONE,
-            target_sub_obj_id: effective,
-        });
+    if let Some(packet) = set_target(world, ship, target, sub) {
+        out.packets.push(packet);
     }
     let guns: Vec<u16> = world
         .get(ship)

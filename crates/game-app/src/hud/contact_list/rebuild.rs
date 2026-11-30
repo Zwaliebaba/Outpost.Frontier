@@ -465,3 +465,86 @@ pub fn range_text(distance: f32) -> Option<String> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixed {
+        player: ContactPlayer,
+        solars: Vec<ContactObject>,
+    }
+
+    impl ContactSource for Fixed {
+        fn paused(&self) -> bool {
+            false
+        }
+        fn player(&self) -> Option<ContactPlayer> {
+            Some(self.player.clone())
+        }
+        fn ships(&self) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn loot(&self) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn large_solars(&self) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn spatial(&self, _: Vector, _: f32) -> Vec<ContactObject> {
+            self.solars.clone()
+        }
+        fn find(&self, id: u32) -> Option<ContactObject> {
+            self.solars.iter().find(|o| o.id == id).cloned()
+        }
+    }
+
+    fn solar(id: u32, type_bits: u32, x: f32, radius: f32, unvisited: bool) -> ContactObject {
+        ContactObject {
+            id,
+            type_bits: Some(type_bits),
+            position: Vector::new(x, 0.0, 0.0),
+            center: Vector::new(x, 0.0, 0.0),
+            radius,
+            unvisited,
+            ..ContactObject::default()
+        }
+    }
+
+    #[test]
+    fn the_range_text_steps_from_metres_to_kilometres() {
+        assert_eq!(range_text(1999.9).as_deref(), Some("1999"));
+        assert_eq!(range_text(2345.0).as_deref(), Some("2.3K"));
+        assert_eq!(range_text(12_000.0).as_deref(), Some("12K"));
+        assert_eq!(range_text(99_999.0), None);
+    }
+
+    #[test]
+    fn the_all_filter_lists_visited_solars_nearest_first() {
+        let src = Fixed {
+            player: ContactPlayer {
+                id: 1,
+                ..ContactPlayer::default()
+            },
+            solars: vec![
+                solar(10, 0x100, 3000.0, 500.0, false),
+                solar(11, 0x80, 1000.0, 200.0, false),
+                // An unvisited station and a ring beyond 14000 are left out.
+                solar(12, 0x100, 2000.0, 100.0, true),
+                solar(13, 0x80, 15_000.0, 100.0, false),
+            ],
+        };
+        let rows = rebuild(&src, 4, 0, true).expect("not paused");
+        let ids: Vec<(i32, u32, f32)> = rows.iter().map(|e| (e.kind, e.id, e.distance)).collect();
+        assert_eq!(ids, [(7, 11, 800.0), (2, 10, 2500.0)]);
+        // The "important" filter shows neither.
+        assert!(rebuild(&src, 0, 0, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_contact_is_classified_by_its_type_bits() {
+        assert_eq!(classify(&solar(1, 0x2, 0.0, 0.0, false)), Some(1));
+        assert_eq!(classify(&solar(1, 0x2000, 0.0, 0.0, false)), Some(0xd));
+        assert_eq!(classify(&solar(1, 0, 0.0, 0.0, false)), None);
+    }
+}

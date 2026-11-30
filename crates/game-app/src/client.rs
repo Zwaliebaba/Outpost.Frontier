@@ -776,6 +776,8 @@ pub struct SpaceEnvironment {
     pub app: Option<space_state::SpaceApp>,
     /// The HUD's elements (`G_HudItemHead`), loaded with the cockpit.
     pub hud: Option<crate::hud::HudElements>,
+    /// The HUD camera's visit scan (`HudCameraScanVisits`).
+    pub visits: crate::hud::visits::VisitScan,
 }
 
 /// `LoadHudElementsFromIni` from the client's HUD file, with the oracle's
@@ -955,6 +957,33 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .find(link.receiver.player.character_id, 1)
             .and_then(|(_, o)| o.handle);
         core.services.borrow_mut().player_ship = ship.is_some();
+        // The HUD camera's update: the visit scan, each visit told to the
+        // server.
+        if app
+            .cameras
+            .active_camera()
+            .is_some_and(|c| !c.has_no_target())
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            let letterbox = interface
+                .ui()
+                .is_some_and(|ui| ui.services.letterbox_visible());
+            let notices = self.visits.update(
+                frame.frame_time,
+                letterbox,
+                session.world(),
+                &link.receiver.objects,
+                ship,
+                &mut link.receiver.player.visited,
+            );
+            for data in notices {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetVisitedState(
+                        game_sim::protocol::common::SetVisitedState { data },
+                    ),
+                ));
+            }
+        }
         // The HUD camera's draw (`HudCameraDraw`): with the camera
         // watching an object and the interface and HUD options on, the
         // elements' `Render` (`HudElementListRender`).

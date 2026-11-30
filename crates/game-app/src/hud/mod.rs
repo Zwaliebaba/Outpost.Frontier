@@ -31,6 +31,7 @@ pub mod status;
 pub mod steer;
 pub mod target;
 pub mod targetable_objects;
+pub mod visits;
 pub mod waypoint;
 
 use neuron_client::ui::tree::{NodeId, Ui};
@@ -427,6 +428,21 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         };
         status::update_input(ui, window, input);
     }
+    // The target panel's player target (`SyncPlayerTarget`).
+    if let Some(window) = window(target::SECTION) {
+        let target = match (player.world.as_deref(), ship) {
+            (Some(world), Some(h)) => Some(
+                world
+                    .inspect(h)
+                    .and_then(|i| i.ship)
+                    .and_then(|s| s.target)
+                    .and_then(|t| world.get(t))
+                    .map(|t| t.simple.id),
+            ),
+            _ => None,
+        };
+        target::set_player_target(ui, window, target);
+    }
     // The contact list's draw: its timers and, when due, its rebuild from
     // the client's objects.
     if let (Some(window), Some(objects)) = (window(contact_list::SECTION), player.objects) {
@@ -476,26 +492,47 @@ pub fn apply_selection(
     world: &mut game_sim::object::World,
     ship: Option<game_sim::object::ObjHandle>,
 ) -> Vec<game_sim::protocol::common::SetTarget> {
-    let Some(list) = ui.find_by_name(contact_list::NAME) else {
-        return Vec::new();
-    };
-    let Some(id) = contact_list::take_selection(ui, list) else {
-        return Vec::new();
+    let mut packets = Vec::new();
+    // The target panel's `USER_CLEAR_TARGET` (`ClearTargetOf`: the ship's
+    // own target only).
+    let clear = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_clear));
+    if clear
+        && let Some(ship) = ship
+        && let Some(p) = crate::player_target::set_target(
+            world,
+            ship,
+            None,
+            crate::player_target::SUBOBJ_ID_NONE,
+        )
+    {
+        packets.push(p);
+    }
+    let selection = ui
+        .find_by_name(contact_list::NAME)
+        .and_then(|list| contact_list::take_selection(ui, list));
+    let Some(id) = selection else {
+        return packets;
     };
     // `ShouldSkipLocalServerTick`: the ship ignores the command.
     if ui.services.skip_local_server_tick() {
-        return Vec::new();
+        return packets;
     }
     let (Some(ship), Some(target)) = (ship, world.find(id)) else {
-        return Vec::new();
+        return packets;
     };
-    crate::player_target::set_target_with_guns(
-        world,
-        ship,
-        Some(target),
-        crate::player_target::SUBOBJ_ID_NONE,
-    )
-    .packets
+    packets.extend(
+        crate::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(target),
+            crate::player_target::SUBOBJ_ID_NONE,
+        )
+        .packets,
+    );
+    packets
 }
 
 /// `OracleOnHudElementsLoaded`: `layout.jsonl`'s `hud` head and a
