@@ -112,6 +112,8 @@ pub struct ClientLocationHost<'a> {
     pub sync_failed: bool,
     /// The last base change of the step.
     pub base_change: Option<BaseChange>,
+    /// The RTC ids of the sequences that stopped during the step.
+    pub rtc_done: Vec<u32>,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -164,6 +166,7 @@ impl LocationParts {
             single_player,
             sync_failed: false,
             base_change: None,
+            rtc_done: Vec::new(),
         }
     }
 }
@@ -177,6 +180,7 @@ struct RoomCameras<'b> {
     runtimes: &'b BTreeMap<u32, RoomRuntime>,
     entering: Option<(u32, &'b RoomRuntime)>,
     pool: SharedPool,
+    rtc_done: &'b mut Vec<u32>,
 }
 
 impl SequenceHost for RoomCameras<'_> {
@@ -195,6 +199,9 @@ impl SequenceHost for RoomCameras<'_> {
             z_near: c.z_near,
             z_far: c.z_far,
         })
+    }
+    fn rtc_done(&mut self, id: u32) {
+        self.rtc_done.push(id);
     }
     /// `RoomCameraSetTransform`, `SetHalfFovX`, `SetZNear`, `SetZFar`.
     fn restore_room_camera(&mut self, room: u32, camera: &SavedCamera) {
@@ -356,6 +363,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 runtimes: self.runtimes,
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
+                rtc_done: &mut self.rtc_done,
             };
             let rooms = (room, data);
             let mut cx = ScriptCx {
@@ -421,6 +429,9 @@ impl LocationHost for ClientLocationHost<'_> {
             script.note_screen("room", location);
         }
     }
+    fn take_rtc_done(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.rtc_done)
+    }
     fn set_landing_pending(&mut self, pending: bool) {
         *self.landing_pending = pending;
     }
@@ -431,6 +442,7 @@ impl LocationHost for ClientLocationHost<'_> {
             runtimes: self.runtimes,
             entering: None,
             pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
         };
         let mut cx = ScriptCx {
             source: self.source,
