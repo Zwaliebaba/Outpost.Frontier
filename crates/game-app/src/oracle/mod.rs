@@ -5,6 +5,8 @@
 
 pub mod audio;
 pub mod compare;
+pub mod effects;
+pub mod engine;
 pub mod environment;
 pub mod iclient;
 pub mod json;
@@ -30,13 +32,14 @@ pub const DISPLAY: (u32, u32, i32) = (0x400, 0x300, 0x20);
 
 /// The files of one run (`kStreamFiles`), in stream order, without the
 /// C++'s `server.jsonl`.
-pub const FILES: [&str; 6] = [
+pub const FILES: [&str; 7] = [
     "session.jsonl",
     "tree.jsonl",
     "keymap.jsonl",
     "layout.jsonl",
     "iclient.jsonl",
     "audio.jsonl",
+    "effects.jsonl",
 ];
 
 /// One oracle run of the port's client: the script, the output folder and
@@ -54,6 +57,8 @@ pub struct OracleRun {
     pub layout: Vec<String>,
     /// `audio.jsonl` (`oracle::audio::AudioLog`'s lines).
     pub audio: Vec<String>,
+    /// `effects.jsonl` (`oracle::effects`' lines).
+    pub effects: Vec<String>,
 }
 
 impl OracleRun {
@@ -84,6 +89,7 @@ impl OracleRun {
             keymap: Vec::new(),
             layout: Vec::new(),
             audio: Vec::new(),
+            effects: Vec::new(),
         })
     }
 
@@ -102,19 +108,20 @@ impl OracleRun {
         );
     }
 
-    /// The five files written, each line ended by `\n`.
+    /// The seven files written, each line ended by `\n`.
     ///
     /// # Errors
     ///
     /// When a file cannot be written.
     pub fn write(&self, iclient: &[String]) -> std::io::Result<()> {
-        let streams: [&[String]; 6] = [
+        let streams: [&[String]; 7] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
             &self.layout,
             iclient,
             &self.audio,
+            &self.effects,
         ];
         for (name, lines) in FILES.iter().zip(streams) {
             let mut file = std::fs::File::create(self.out.join(name))?;
@@ -139,6 +146,8 @@ pub struct ClientHost<'a> {
     pub keymap: &'a key_map::KeyMap,
     /// The HUD command dispatcher's registry.
     pub events: &'a RefCell<HudEvents>,
+    /// The `fire` command's distance, for the space state's next update.
+    pub fire: &'a mut Option<u32>,
 }
 
 impl ClientHost<'_> {
@@ -224,5 +233,17 @@ impl script::OracleHost for ClientHost<'_> {
     }
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
+    }
+    /// The distance (1000 when none is given) handed to the space state,
+    /// which fires at the start of its update in this frame, before the
+    /// frame's simulation (the C++ fires at once, from the script).
+    fn fire(&mut self, arg: &str) -> Result<String, String> {
+        let distance = if arg.is_empty() {
+            1000
+        } else {
+            script::parse_unsigned(arg).ok_or("bad distance")?
+        };
+        *self.fire = Some(distance);
+        Ok(String::new())
     }
 }

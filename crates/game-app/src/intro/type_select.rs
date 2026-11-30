@@ -8,10 +8,11 @@
 //! second hidden frame of the slide-out hands the click's command to the
 //! menu as its next state.
 //!
-//! Not ported yet: the multiplayer notice and the LAN or Internet choice of
-//! command 4 and the exit dialog of command 0xb and of `USER_CANCEL`
-//! (`NnPromptRunYesNo`, `NnPromptRunChoice`, `RequestClientQuitDialog`:
-//! modal NeuroNet dialogs), divergence D1102.
+//! Command 0xb and `USER_CANCEL` raise the exit dialog
+//! (`RequestClientQuitDialog`, [`crate::neuronet::exit::open`]). Not ported
+//! yet: the multiplayer notice and the LAN or Internet choice of command 4
+//! (`NnPromptRunYesNo`, `NnPromptRunChoice`: modal NeuroNet prompts),
+//! divergence D1102.
 
 use neuron_client::text::font::FontId;
 use neuron_client::ui::children::{StaticInit, TextInit, create_text_control, init_static_control};
@@ -212,11 +213,14 @@ impl TypeSelect {
 
     /// `OnEvent` (the `Event::Handler` face at `+0x7c`, which `EnterCase1`
     /// registers for `USER_CANCEL`): the cancel opens the exit dialog
-    /// (`RequestClientQuitDialog`), a modal NeuroNet dialog not ported yet:
-    /// taken and answered as declined (D1102). Every other event is not
-    /// taken.
-    pub fn on_event(&mut self, msg: u32) -> bool {
-        msg == crate::hud_events::EVENT_CANCEL
+    /// (`RequestClientQuitDialog`, `NnExitOpen(false)`) and is taken. Every
+    /// other event is not taken.
+    pub fn on_event(ui: &mut Ui, msg: u32) -> bool {
+        if msg != crate::hud_events::EVENT_CANCEL {
+            return false;
+        }
+        let _ = crate::neuronet::exit::open(ui, false);
+        true
     }
 }
 
@@ -332,9 +336,14 @@ impl Widget for TypeSelect {
         ui.services.play_or_rewind_ui_sound_slot(0);
         match a {
             3 | 0xa | 0x10 => self.start_slide_out(a.cast_signed()),
-            // The multiplayer notice and the exit dialog are modal NeuroNet
-            // dialogs, not ported yet: answered as declined (D1102).
-            4 | 0xb => true,
+            // The multiplayer notice is a modal NeuroNet prompt, not ported
+            // yet: answered as declined (D1102).
+            4 => true,
+            // `RequestClientQuitDialog`: the exit dialog.
+            0xb => {
+                let _ = crate::neuronet::exit::open(ui, false);
+                true
+            }
             0x11 => {
                 self.next_state = 0x11;
                 true

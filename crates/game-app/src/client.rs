@@ -54,6 +54,7 @@ use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::LocationController;
 use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
+use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
 use crate::intro::char_select_single::{
@@ -98,9 +99,23 @@ pub trait Interface {
     fn with_ui_and_sound(&mut self, f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls)) {
         f(self.ui(), &mut Silent::default());
     }
+    /// [`Interface::with_ui_and_sound`] with the engine's instance calls
+    /// beside them (a base's rooms load their props); none without an
+    /// engine.
+    fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
+        self.with_ui_and_sound(&mut |ui, sound| f(ui, sound, None));
+    }
     /// `GetGameOption(index)`: the reference's default without an engine.
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
+    }
+    /// `f` on the engine's particle system (P5.6: the effects the space
+    /// update starts and stops); without an engine, a host that makes none.
+    fn with_particles(
+        &mut self,
+        f: &mut dyn FnMut(&mut dyn neuron_client::render::effects::host::ParticleHost),
+    ) {
+        f(&mut neuron_client::render::effects::host::NoParticles);
     }
 }
 
@@ -120,10 +135,27 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn with_ui_and_sound(&mut self, f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls)) {
         self.with_ui_and_client_sound(|ui, sound, env| f(ui, &mut SoundLayer { sound, env }));
     }
+    fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
+        self.with_ui_sound_and_instances(|ui, sound, env, mut instances| {
+            f(ui, &mut SoundLayer { sound, env }, Some(&mut instances));
+        });
+    }
     fn game_option(&self, index: u32) -> i32 {
         self.options.get(index)
     }
+    fn with_particles(
+        &mut self,
+        f: &mut dyn FnMut(&mut dyn neuron_client::render::effects::host::ParticleHost),
+    ) {
+        let mut fx = self.effects_host();
+        f(&mut fx);
+    }
 }
+
+/// What [`Interface::with_ui_sound_and_instances`] calls: the UI manager,
+/// the sound calls and the instance calls.
+pub type UiSoundInstances<'f> =
+    dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls, Option<&mut dyn InstanceEngine>) + 'f;
 
 /// `kGameOptInverseMouse`.
 const OPT_INVERSE_MOUSE: u32 = 0x17;
@@ -192,6 +224,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
     /// the first space entry with a server's data.
     ship_cameras: Option<crate::space_camera_third::ShipCameraTable>,
+    /// The weapons' data (`[Data] effects` and `[Data] equipment`), read
+    /// once, at the first space entry with a server's data.
+    weapon_data: Option<crate::weapons_fx::WeaponData>,
+    /// The oracle's `fire` command, for the space state's next update.
+    pub oracle_fire: Option<u32>,
     /// `Win3DFindByName("NN_Preferences") != nullptr` as the last interface
     /// update left it (the state machine asks without the interface).
     preferences_window: bool,
@@ -281,6 +318,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_main_button: None,
                 nn_arrival_text: None,
                 ship_cameras: None,
+                weapon_data: None,
+                oracle_fire: None,
                 preferences_window: false,
                 menu_column: None,
                 load_game_page: None,
@@ -691,6 +730,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             pending_state: &mut core.pending_state,
             keymap: &core.keymap,
             events: &core.events,
+            fire: &mut core.oracle_fire,
         });
         let frame = run.script.frame();
         // The HUD's commands the script's lines gave, where the
@@ -939,6 +979,34 @@ impl<C: Clock> ClientCore<'_, C> {
         self.ship_cameras.clone().unwrap_or_default()
     }
 
+    /// The weapons' data: `OutpostFrontier.ini`'s `[Data] effects` and
+    /// `[Data] equipment` files over the session's data root, read the
+    /// first time a session has them (the effect names interned in a copy
+    /// of the world's string cache, the sound names taken as known); empty
+    /// without.
+    fn weapon_data(&mut self) -> crate::weapons_fx::WeaponData {
+        if self.weapon_data.is_none()
+            && let Some(session) = self.session.as_deref()
+            && let Some(source) = session.world_ref().data_source()
+        {
+            let install = neuron_core::vfs::Host::new(self.request.install_dir.clone());
+            let config = game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini");
+            let mut strings = session.world_ref().data().strings.clone();
+            self.weapon_data = Some(config.map_or_else(Default::default, |config| {
+                crate::weapons_fx::WeaponData {
+                    effects: std::rc::Rc::new(crate::effect_arch::EffectArchDb::from_config(
+                        source,
+                        &config,
+                        &|_| true,
+                        &mut strings,
+                    )),
+                    cli: std::rc::Rc::new(crate::cli_arch::CliArchDb::from_config(source, &config)),
+                }
+            }));
+        }
+        self.weapon_data.clone().unwrap_or_default()
+    }
+
     /// `FindPerfOption("cockpit")->Applied`: -1 until applied.
     fn cockpit_option(&self) -> f32 {
         self.preferences.perf.applied(b"cockpit").unwrap_or(-1.0)
@@ -1017,6 +1085,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .map_or_else(Surface::default, |ui| ui.camera.surface);
         let mut app = launched_app(surface, system);
         app.ship_cameras = cx.core.ship_cameras();
+        app.weapon_data = cx.core.weapon_data();
         app.cockpit_option = cx.core.cockpit_option();
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
@@ -1055,7 +1124,43 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         interface.with_sound(&mut |s| {
             app.background_music_finished = s.background_music_finished();
         });
+        // The client's weapons (P5.6): the oracle's `fire` before the
+        // frame's simulation, the bolts' sweep after it.
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
+            particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
+        };
+        if let Some(distance) = core.oracle_fire.take()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
+            let mut lines = Vec::new();
+            interface.with_particles(&mut |fx| {
+                lines = space_state::oracle_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    distance,
+                    at,
+                );
+            });
+            if let Some(run) = core.oracle.as_mut() {
+                run.effects.extend(lines);
+            }
+        }
         let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
+        if !skip && let Some(session) = core.session.as_deref_mut() {
+            interface.with_particles(&mut |fx| {
+                space_state::sweep_weapons(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    dt,
+                );
+            });
+        }
         // What the HUD reads of the player's ship at the next interface
         // update (`GetPlayerObjRW`; nothing changes the world before it).
         let ship = link
@@ -1188,11 +1293,15 @@ impl Gameflow {
             .as_ref()
             .and_then(|l| l.receiver.login.selected.as_ref())
             .map_or(0, |r| r.ship_archetype);
+        let player_connection = core
+            .link
+            .as_ref()
+            .map_or(0, |l| l.receiver.login.connection_id);
         let mut f = Some(f);
         let mut out = None;
         let mut change = None;
         let mut failed = false;
-        interface.with_ui_and_sound(&mut |ui, sound| {
+        interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
             let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
                 return;
             };
@@ -1216,6 +1325,8 @@ impl Gameflow {
             host.arrival_text = Some(&mut core.nn_arrival_text);
             host.game = Some(&game);
             host.player_ship_archetype = player_ship_archetype;
+            host.player_connection = player_connection;
+            host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
             host.layout = layout;
             out = Some(f(
                 &mut self.state,

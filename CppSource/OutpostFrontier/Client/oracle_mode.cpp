@@ -53,6 +53,11 @@
 //                                      (slot 23, 0xf001) as a real click on the row does
 //   state <client state id>            G_PendingClientStateId = id: the frame enters that
 //                                      client state (client_state.h; 6 is the main menu)
+//   fire [distance]                    the player's ship fires as the HUD camera's first frame
+//                                      of a held fire key does: CliShipFireWeapons with no
+//                                      hardpoint list at the point <distance> (default 1000)
+//                                      ahead of the ship. effects.jsonl gets a "fire" record of
+//                                      the ship and a "gun" record per gun first
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -69,6 +74,7 @@
 //                  optlist.ini, the HUD element list
 //   iclient.jsonl  every IClient / IChatClient call (oracle_iclient_args.h)
 //   server.jsonl   the in-process server's clock (pub::GetRwTime) at the start of each frame
+//   effects.jsonl  the fire command's records and the bolts CliLauncherFireProjectiles makes
 //   shot_NNNN_<label>.bmp  screenshots, NNNN counting from 0001
 //
 // design/reference-build.md section 8 has every record layout.
@@ -93,6 +99,13 @@
 #include "text_win.h"              // TextWin
 #include "ui_page_desc.h"          // FUiPageData, FUiWidgetEntry, payloads
 #include "space_camera.h"          // FSpaceCamera (the clickat command)
+#include "cli_projectile_fx.h"     // CliShipFireWeapons (the fire command)
+#include "client_gameobj.h"        // FClientEquippedObj (the fire command)
+#include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
+#include "common_cobject.h"        // CEqObj (the fire command)
+#include "common_iface.h"          // IObjRW, IObjAffect (the fire command)
+#include "player_behavior.h"       // GetPlayerObjRW (the fire command)
+#include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
 #include "win3d.h"
 #include "wincontrol_base.h"
 
@@ -153,7 +166,7 @@ namespace
 
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
-        "server.jsonl", "audio.jsonl"};
+        "server.jsonl", "audio.jsonl", "effects.jsonl"};
 
     struct FOracleState
     {
@@ -721,6 +734,85 @@ namespace
         return bDown && bUp;
     }
 
+    // The fire command (P5.6): a "fire" record of the player's ship as it stands, a "gun"
+    // record per gun (its turret joints and barrel 0 in world space), then CliShipFireWeapons
+    // with no hardpoint list at the point <distance> (default 1000) ahead of the ship, as the
+    // HUD camera's first frame of a held fire key does (HudCameraUpdate).
+    bool DoFire(std::string const& Arg, std::string* Note)
+    {
+        unsigned Distance = 1000;
+        if (!Arg.empty() && !ParseUnsigned(Arg, &Distance))
+        {
+            *Note = "bad distance";
+            return false;
+        }
+        void* const PlayerRW = GetPlayerObjRW();
+        if (PlayerRW == nullptr)
+        {
+            *Note = "no player ship";
+            return false;
+        }
+        FClientEquippedObj* const Host = static_cast<FClientEquippedObj*>(
+            static_cast<FClientGameobj*>(static_cast<IObjRW*>(PlayerRW)));
+        CObject* const Obj = Host->Object;
+        if (Obj == nullptr || (static_cast<unsigned>(Obj->ObjectClass) & 0x103u) != 0x103u)
+        {
+            *Note = "the player object is no equipped object";
+            return false;
+        }
+        CEqObj* const Ship = static_cast<CEqObj*>(Obj);
+        Matrix const& M = Obj->Orientation;
+        Vector const Pos = Obj->WorldPosition;
+        // ahead is the ship's -Z.
+        Vector Aim;
+        Aim.x = static_cast<float>(Pos.x - static_cast<double>(M.E[0][2]) * Distance);
+        Aim.y = static_cast<float>(Pos.y - static_cast<double>(M.E[1][2]) * Distance);
+        Aim.z = static_cast<float>(Pos.z - static_cast<double>(M.E[2][2]) * Distance);
+        Vector const Vel = Obj->get_velocity();
+        Vector const Ang = Obj->get_angular_velocity();
+
+        float Ori9[9];
+        for (int Row = 0; Row < 3; ++Row)
+            for (int Col = 0; Col < 3; ++Col)
+                Ori9[Row * 3 + Col] = M.E[Row][Col];
+        float const Pos3[3] = {Pos.x, Pos.y, Pos.z};
+        float const Vel3[3] = {Vel.x, Vel.y, Vel.z};
+        float const Ang3[3] = {Ang.x, Ang.y, Ang.z};
+        float const Aim3[3] = {Aim.x, Aim.y, Aim.z};
+        {
+            FOracleJson J;
+            Head(J, "fire");
+            J.Uint("ship", Host->get_id());
+            J.FloatArray("pos", Pos3, 3);
+            J.FloatArray("ori", Ori9, 9);
+            J.FloatArray("vel", Vel3, 3);
+            J.FloatArray("angvel", Ang3, 3);
+            J.FloatArray("aim", Aim3, 3);
+            OracleWriteRecord(kOracleEffects, J.Finish());
+        }
+        CEquipTraverser Walk(EquipTypeGun);
+        for (CEGun* Gun = CEGun::cast(Ship->EquipManager.Traverse(Walk)); Gun != nullptr;
+             Gun = CEGun::cast(Ship->EquipManager.Traverse(Walk)))
+        {
+            Vector const BarrelPos = Gun->GetBarrelPosWS(0);
+            Vector const BarrelDir = Gun->GetBarrelDirWS(0);
+            float const BarrelPos3[3] = {BarrelPos.x, BarrelPos.y, BarrelPos.z};
+            float const BarrelDir3[3] = {BarrelDir.x, BarrelDir.y, BarrelDir.z};
+            FOracleJson J;
+            Head(J, "gun");
+            J.Uint("id", Gun->GetID());
+            J.Bool("active", Gun->IsActive());
+            J.Float("yaw", Gun->Yaw.Current);
+            J.Float("pitch", Gun->Pitch.Current);
+            J.FloatArray("barrelpos", BarrelPos3, 3);
+            J.FloatArray("barreldir", BarrelDir3, 3);
+            OracleWriteRecord(kOracleEffects, J.Finish());
+        }
+        CliShipFireWeapons(static_cast<IObjAffect*>(Host), nullptr, 0u, &Aim,
+                           static_cast<int>(GetPlayerConnectionId()));
+        return true;
+    }
+
     // Runs one script line. Returns false for an unknown command or bad arguments.
     bool Execute(std::string const& Command, std::string const& Rest, std::string* Note)
     {
@@ -775,6 +867,8 @@ namespace
             return DoCommand(Rest, Note);
         if (Command == "key")
             return DoKey(Rest, Note);
+        if (Command == "fire")
+            return DoFire(Rest, Note);
         if (Command == "click")
             return DoClick(Rest, Note);
         if (Command == "clickat")
@@ -1506,6 +1600,23 @@ void OracleOnLocationAudio(unsigned LocationId, bool bKeepAudio)
     J.Uint("loc", LocationId);
     J.Bool("keep", bKeepAudio);
     OracleWriteRecord(kOracleAudio, J.Finish());
+}
+
+void OracleOnBoltFired(unsigned Barrel, unsigned OwnerId, bool bUseLook, float const* Pos3,
+                       float const* Orient9, float const* Vel3, float ProgressDenom)
+{
+    if (!G.bActive)
+        return;
+    FOracleJson J;
+    Head(J, "bolt");
+    J.Uint("barrel", Barrel);
+    J.Uint("owner", OwnerId);
+    J.Bool("look", bUseLook);
+    J.FloatArray("pos", Pos3, 3);
+    J.FloatArray("ori", Orient9, 9);
+    J.FloatArray("vel", Vel3, 3);
+    J.Float("denom", ProgressDenom);
+    OracleWriteRecord(kOracleEffects, J.Finish());
 }
 
 void OracleOnNebulaRead(char const* Path, FNebulaEffect const* Nebula, bool bOpened)
