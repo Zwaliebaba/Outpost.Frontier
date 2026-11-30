@@ -11,13 +11,14 @@
 //! make, offset and mouse capture), `Update`'s pending close, `OnEvent`'s
 //! resume on 0xf, 0x11 and 0x14, and the buttons' clicks with
 //! [`do_action`]'s close and what it opens (the load and save window,
-//! [`super::load_save::open`]). Left for later (D1180): what `Create` does
-//! outside the window (closing the bar's panel, `NavBarCloseService`, the
-//! rollover, the arrow cursor), the server tick's hold and the cursor flag
-//! (`NnModalPauseGame`, `NnModalResumeGame`), the input focus, the
-//! preferences window and the confirmation dialogs (quit, disconnect) with
-//! their answers, the intro mode requests and the posted `USER_EXIT_GAME`,
-//! and the overlay batch flush in `Draw`.
+//! [`super::load_save::open`], and the quit's yes/no box,
+//! [`super::confirm::open`], whose yes posts `USER_EXIT_GAME`), and
+//! [`close_now`]. Left for later (D1180): what `Create` does outside the
+//! window (closing the bar's panel, `NavBarCloseService`, the rollover, the
+//! arrow cursor), the server tick's hold and the cursor flag
+//! (`NnModalPauseGame`, `NnModalResumeGame`), the
+//! preferences window, the disconnect's confirmation, the intro mode
+//! requests and the overlay batch flush in `Draw`.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -251,14 +252,21 @@ impl NnPause {
 
     /// `DoAction`: the row's action. Resume, the load and save window, the
     /// preferences window and the address book close the window first; the
-    /// dialogs keep it (D1180).
+    /// quit raises the yes/no box under it ([`super::confirm::open`]) and
+    /// the disconnect's box is D1180's.
     pub fn do_action(&mut self, ui: &mut Ui, id: NodeId, action: i32) -> Option<PauseAction> {
         let taken = match action {
             0 | 1 => PauseAction::Resume,
             2 => PauseAction::LoadSave(2),
             3 => PauseAction::LoadSave(1),
             4 => PauseAction::Preferences,
-            5 => return Some(PauseAction::ConfirmQuit),
+            5 => {
+                // `GetIdsStringWWithRawFallback(0x75b)`, `NnConfirmOpen(this,
+                // text, 0)`: the window stays.
+                let text = super::arrival_text::ids_text(ui.catalogs.as_deref(), 0x75b, 0x400);
+                super::confirm::open(ui, Some(id), &text, None);
+                return Some(PauseAction::ConfirmQuit);
+            }
             6 => PauseAction::AddressBook,
             7 => return Some(PauseAction::ConfirmDisconnect),
             _ => return None,
@@ -306,8 +314,8 @@ impl Widget for NnPause {
     }
     /// `NN_Pause::Create`: the plane, the frame, the title and a row per
     /// action, the captions and tool tips, the draw layer 100 and sub-layer
-    /// 6, the events 0x11, 0xf and 0x14; then `Win3D`'s. (What it does
-    /// outside the window is D1180's.)
+    /// 6, the input focus, the events 0x11, 0xf and 0x14; then `Win3D`'s.
+    /// (What it does outside the window is D1180's.)
     fn create(
         &mut self,
         ui: &mut Ui,
@@ -331,6 +339,9 @@ impl Widget for NnPause {
         }
         // `NnModalPauseGame`: the cursor forced on (D1180 for the tick).
         self.cursor_draw_flag = true;
+        // `HudPushInputFocus`: mode 1's events (the keys' `USER_CANCEL`)
+        // reach the menu alone, not the yes/no box it raises.
+        ui.services.push_input_focus(id);
         for msg in [0x11, 0xf, 0x14] {
             ui.services.register_event(id, msg);
         }
@@ -339,7 +350,10 @@ impl Widget for NnPause {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The destructors: the input focus popped; then `Event::Handler`'s and
+    /// `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.services.pop_input_focus(id);
         for msg in [0x11, 0xf, 0x14] {
             ui.services.unregister_event(id, msg);
         }
@@ -356,8 +370,18 @@ impl Widget for NnPause {
         base::mouse_event(ui, id, self, event)
     }
     /// `Slot23`: 0x3006 (the confirmation's answer) goes on to
-    /// `SetProperty` (D1180); always false.
-    fn broadcast(&mut self, _ui: &mut Ui, _id: NodeId, _msg: u32, _a: u32, _b: u32) -> bool {
+    /// `SetProperty`: a yes posts `USER_EXIT_GAME` (0xc5), releases the
+    /// mouse and closes the window at its next `Update` (the tick's resume
+    /// is D1180's); a no does nothing. Always false.
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
+        if msg == super::confirm::MSG_ANSWER && a == 1 {
+            ui.services.post_command(0xc5);
+            if self.control.captured {
+                self.control.captured = false;
+                ui.remove_capture(id);
+            }
+            self.close_pending = true;
+        }
         false
     }
     /// `SetProperty`: a click (0x26) from a row's box runs its action.
@@ -412,6 +436,40 @@ pub fn open(ui: &mut Ui, input: PauseInput) -> Option<NodeId> {
         }
     });
     Some(id)
+}
+
+/// `CloseNow` (`ResumeAndDelete`) on the window `id`: the mouse released,
+/// the children's trees, `Destroy` and the window deleted (the tick's
+/// resume is D1180's).
+pub fn close_now(ui: &mut Ui, id: NodeId) {
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(p) = w.as_any_mut().downcast_mut::<NnPause>() {
+            p.resume_and_delete(ui, id);
+        }
+    });
+    ui.reparent(id, None);
+    ui.delete_tree(id);
+}
+
+/// `NnPause::OnEvent` (the `Event::Handler` face): 0xf, 0x11 and 0x14
+/// resume (`DoAction(1)`: the window closed and deleted) and are taken;
+/// anything else is not.
+pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+    if !matches!(msg, 0xf | 0x11 | 0x14) {
+        return false;
+    }
+    let mut close = false;
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(p) = w.as_any_mut().downcast_mut::<NnPause>() {
+            p.pending_action = p.do_action(ui, id, 1);
+            close = p.close_pending;
+        }
+    });
+    if close {
+        ui.reparent(id, None);
+        ui.delete_tree(id);
+    }
+    true
 }
 
 /// `Win3DFindByClassName("NN_Pause")`.
