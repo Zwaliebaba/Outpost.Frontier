@@ -41,6 +41,9 @@ impl Session for Server {
     fn world(&mut self) -> &mut World {
         &mut self.world
     }
+    fn world_ref(&self) -> &World {
+        &self.world
+    }
     fn update(&mut self) {
         while let Some(event) = self.end.poll() {
             match event {

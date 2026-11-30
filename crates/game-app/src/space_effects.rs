@@ -209,10 +209,60 @@ impl SpaceEffects {
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
+    /// Without the client's objects every effect stands free.
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        self.draw_frame(scene, &FreeStanding);
+    }
+}
+
+/// The frame's space effects with the client's objects they follow: what
+/// the run loop hands the engine's draw phase each frame.
+pub struct SpaceScene<'a> {
+    /// The space state's effects.
+    pub effects: &'a mut SpaceEffects,
+    /// The client's objects.
+    pub objects: &'a ClientObjects,
+    /// Where their state is read (`Session::world_ref`).
+    pub view: &'a dyn ObjectView,
+}
+
+impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        let host = ObjectEffects {
+            objects: self.objects,
+            view: self.view,
+        };
+        self.effects.draw_frame(scene, &host);
+    }
+}
+
+/// The run loop's frame of space effects: with the client's objects when
+/// there is a session and a link, free-standing otherwise.
+pub enum Frame<'a> {
+    /// No objects to follow.
+    Free(&'a mut SpaceEffects),
+    /// With the client's objects.
+    Objects(SpaceScene<'a>),
+}
+
+impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        match self {
+            Frame::Free(effects) => effects.draw_frame(scene, &FreeStanding),
+            Frame::Objects(space) => SceneEffects::<B>::draw_phase(space, scene),
+        }
+    }
+}
+
+impl SpaceEffects {
     /// `SpaceEffectsDrawFrame(camera, frame time, -1)`: every particle
     /// bucket inside the particle pass, then the beams into one batch and
-    /// its flush.
-    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+    /// its flush, with `host` answering for the world.
+    pub fn draw_frame<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        host: &dyn EffectHost,
+    ) {
         if scene.game_option(OPT_EFFECTS) == 0 {
             return;
         }
@@ -223,7 +273,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
         let dt = scene.dt.min(0.1);
         let particles_on = scene.game_option(OPT_PARTICLES) != 0;
         let frame = WalkFrame {
-            host: &FreeStanding,
+            host,
             types: &self.types,
             generic_effect_perf: self.walk.generic_effect_perf,
             particles: particles_on,

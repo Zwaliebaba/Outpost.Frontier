@@ -421,7 +421,27 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
-        let scene = states.scene_effects();
+        // With the client's objects the effects follow (the session's
+        // world, read only, beside the borrowed engine).
+        let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+        let view = cx
+            .core
+            .session
+            .as_deref()
+            .map(|s| s.world_ref() as &dyn crate::objects::ObjectView);
+        let mut space = states
+            .scene_effects()
+            .map(|effects| match (client_objects, view) {
+                (Some(objects), Some(view)) => {
+                    space_effects::Frame::Objects(space_effects::SpaceScene {
+                        effects,
+                        objects,
+                        view,
+                    })
+                }
+                _ => space_effects::Frame::Free(effects),
+            });
+        let scene = space.as_mut();
         let mouse = window
             .as_mut()
             .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
