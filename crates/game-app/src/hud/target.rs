@@ -142,6 +142,9 @@ pub struct Controls {
     pub rank_text: Option<NodeId>,
 }
 
+/// `FHudSubTargetFlash::Duration`.
+const FLASH_SECONDS: f32 = 0.6;
+
 /// `RebuildSubTargets`' count.
 fn sub_target_total(view: &TargetView) -> i32 {
     i32::try_from(view.sub_targets.len()).unwrap_or(i32::MAX)
@@ -170,8 +173,12 @@ pub struct HudTarget {
     pub mover: ButtonMover,
     /// `ButtonScaler` (`+0x4e0`).
     pub scaler: ButtonScaler,
-    /// `SubTargetId` (`+0x3b4`).
+    /// `SubTargetId` (`+0x3b4`): the sub-target under the mouse.
     pub sub_target_id: u16,
+    /// `SubTargetFlash` (`FHudSubTargetFlash`): the flashing sub-target
+    /// (`SubId`, the player ship's) and its flash's timer.
+    pub flash_sub_id: u16,
+    pub flash_timer: f32,
     /// `HitCenter` (`+0x4b4`), `HitHalfWidth`, `HitHalfHeight`.
     pub hit_center: Vector,
     pub hit_half_width: f32,
@@ -892,6 +899,26 @@ impl HudTarget {
         }
     }
 
+    /// `FHudSubTargetFlash::Update`: a new sub-target restarts the flash
+    /// (UI sound 0x18 for one), and a running flash runs down to 0.
+    fn update_flash(&mut self, ui: &mut Ui, sub: u16) {
+        if sub != self.flash_sub_id {
+            self.flash_sub_id = sub;
+            self.flash_timer = FLASH_SECONDS;
+            if sub != SUBOBJ_ID_NONE {
+                ui.services.play_or_rewind_ui_sound_slot(0x18);
+            }
+        }
+        if self.flash_timer > 0.0 {
+            #[allow(clippy::cast_possible_truncation)]
+            let dt = ui.frame_time as f32;
+            self.flash_timer = r(f64::from(self.flash_timer) - f64::from(dt));
+            if self.flash_timer < 0.0 {
+                self.flash_timer = 0.0;
+            }
+        }
+    }
+
     /// `HUD_Target_Base::Update`: the children, the slide, then (open) the
     /// sub-target under the mouse, which the view object's parts give
     /// (none without one, D1125).
@@ -1027,7 +1054,7 @@ impl HudTarget {
             hide(ui, Some(name), hidden);
             // The flashing sub-target's name (`GetSubTargetName`), else the
             // location line; the label keeps its text when that fails.
-            let name = if self.sub_target_id == SUBOBJ_ID_NONE || view.sub_target_name == 0 {
+            let name = if self.flash_sub_id == SUBOBJ_ID_NONE || view.sub_target_name == 0 {
                 Vec::new()
             } else {
                 ui_ids(ui, view.sub_target_name)
@@ -1052,7 +1079,7 @@ impl HudTarget {
     /// scanner window told, the sub-targets counted again. The help
     /// window's object and the labels' colours are P5.10's and the draw's.
     fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
-        self.sub_target_id = SUBOBJ_ID_NONE;
+        self.flash_sub_id = SUBOBJ_ID_NONE;
         if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
             ui.send_broadcast(scanner, 0xef02, 0, 0);
         }
@@ -1249,8 +1276,8 @@ impl Widget for HudTarget {
             && let Some(view) = view.as_ref()
         {
             // The flashing sub-target follows the player's.
-            let changed = view.sub_target != self.sub_target_id;
-            self.sub_target_id = view.sub_target;
+            let changed = view.sub_target != self.flash_sub_id;
+            self.update_flash(ui, view.sub_target);
             if self.expanded && changed {
                 self.slot15(ui, Some(view));
                 other(ui, c.subtarget_name, 0x50, 1, 0x14);
@@ -1331,6 +1358,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     let id = ui.alloc(Some(Box::new(HudTarget {
         home_position: v(HOME),
         sub_target_id: SUBOBJ_ID_NONE,
+        flash_sub_id: SUBOBJ_ID_NONE,
         session_flags: 3,
         ..HudTarget::default()
     })));
