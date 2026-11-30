@@ -49,6 +49,7 @@ jobs:
       pull-requests: read
     outputs:
       data: ${{ steps.filter.outputs.data }}
+      sim: ${{ steps.filter.outputs.sim }}
     steps:
       - name: Check out the merge group's history
         # A merge group has no pull request files to ask the API for: the filter compares
@@ -78,6 +79,35 @@ jobs:
               - "crates/game-app/tests/effects_data.rs"
               - "crates/game-app/tests/support/effect_tables.rs"
               - "CppSource/**"
+              - "outdir/**"
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - "rust-toolchain.toml"
+              - ".cargo/**"
+              - ".github/workflows/data.yml"
+              - ".github/scripts/**"
+              - ".github/msvc-toolset.txt"
+            # Decision O60 (owner, 2026-11-30): on a pull request the server-side simulation
+            # checks (the repeat check, the seed ensemble and its comparison through the Rust
+            # world, about 40 minutes) run only when the pull request changes what they run:
+            # the simulation's crates, the C++ outside the client executable and outside
+            # Oracle.exe's client suites (the scenario oracle includes only oracle_json.h from
+            # the client, and runs only Oracle.exe's sim and server-side code), the data, the
+            # build's settings or this workflow. Pushes to main, the nightly run and manual
+            # runs always run them. The patterns are picomatch globs, any of which marks a
+            # file.
+            sim:
+              - "crates/neuron-core/**"
+              - "crates/game-sim/**"
+              - "crates/game-logic/**"
+              - "crates/neuron-server/**"
+              - "CppSource/*"
+              - "CppSource/!(OutpostFrontier|Oracle)/**"
+              - "CppSource/OutpostFrontier/Client/oracle_json.h"
+              - "CppSource/Oracle/!(oracle_*.cpp)"
+              - "CppSource/Oracle/*/**"
+              - "CppSource/Oracle/oracle_main.cpp"
+              - "CppSource/Oracle/oracle_@(sim|ai|game|physics|math|net|protocol|account|bus)*.cpp"
               - "outdir/**"
               - "Cargo.toml"
               - "Cargo.lock"
@@ -135,7 +165,8 @@ jobs:
           "key=ensemble-v1-$env:SOURCES-$hash" >> $env:GITHUB_OUTPUT
       - name: Restore the seed ensemble's outputs
         id: ensemble-cache
-        if: ${{ github.event_name != 'schedule' }}
+        # O60: a pull request that leaves the simulation's inputs alone skips the ensemble.
+        if: ${{ github.event_name != 'schedule' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.sim == 'true') }}
         uses: actions/cache/restore@v4
         with:
           key: ${{ steps.ensemble-key.outputs.key }}
@@ -441,7 +472,8 @@ jobs:
         # personality padding it copies holds stack garbage), and with
         # `comms off` no draw comes from Content's comm system. Each fight also runs once with
         # comms on: the records must be identical to the comms-off run before the first contact.
-        if: ${{ !cancelled() && steps.oracle-cache.outputs.cache-hit != 'true' }}
+        # O60: on a pull request, only when the simulation's inputs change (the Changes job).
+        if: ${{ !cancelled() && steps.oracle-cache.outputs.cache-hit != 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.sim == 'true') }}
         shell: pwsh
         run: |
           $root = "$env:RUNNER_TEMP\outpost-repeat"
@@ -527,7 +559,7 @@ jobs:
         # (tick.jsonl, events.jsonl, the munition_hit and collision_damage records of calls.jsonl,
         # the head of ai.jsonl with the pilots' personalities and attitudes, session.jsonl); the
         # session logs go to the summaries. It runs when the ensemble's own cache missed (O48).
-        if: ${{ !cancelled() && steps.ensemble-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.ensemble-cache.outputs.cache-hit != 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.sim == 'true') }}
         shell: pwsh
         run: |
           # The other oracle steps may have come from their cache (O48), so the templates the
@@ -885,8 +917,9 @@ jobs:
         # (scenario_replay's g2_seed_ensemble test). Each seed is judged exactly up to its first
         # contact or munition impact, ram_ship's first-contact damage within 5 % (owner,
         # 2026-11-19); after it the outcome statistics of the seeds, Rust's against the oracle's,
-        # are reported against the proposed bounds. Summary rust-ensemble.txt.
-        if: ${{ !cancelled() }}
+        # are reported against the proposed bounds. Summary rust-ensemble.txt. O60: on a pull
+        # request, only when the simulation's inputs change.
+        if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.sim == 'true') }}
         shell: pwsh
         run: |
           $env:OUTPOST_ENSEMBLE_DIR = "$env:RUNNER_TEMP\outpost-ensemble"

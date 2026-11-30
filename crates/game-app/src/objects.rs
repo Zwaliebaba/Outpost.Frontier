@@ -23,7 +23,8 @@
 //! records that `ClientObjDb_RegisterGameobj` was asked for the block.
 
 use game_sim::object::{ObjHandle, ObjectKind, World};
-use neuron_core::math::{Matrix, Vector};
+use neuron_core::math::{Matrix, Transform, Vector};
+use neuron_core::scene::InstanceId;
 
 /// `kLargeSolarRadiusThreshold`: a solar above this radius is drawn and
 /// updated as a large solar.
@@ -162,6 +163,26 @@ pub trait ObjectView {
     /// The object's pose; `None` when it has no `CObject` (the C++ skips
     /// those in its position queries).
     fn pose(&self, object: &ClientObject) -> Option<ObjectPose>;
+
+    /// `GetInstanceTransform(instance)` in the scene the objects' engine
+    /// instances live in: `None` for an instance that is not there (the
+    /// engine then answers the identity, which the effects use).
+    fn instance_transform(&self, _instance: InstanceId) -> Option<Transform> {
+        None
+    }
+
+    /// `GetInstanceUserData(instance)` then the object's `get_velocity`:
+    /// `None` when no object owns the instance (the reference's null user
+    /// data, which the effects test before the velocity).
+    fn instance_object_velocity(&self, _instance: InstanceId) -> Option<Vector> {
+        None
+    }
+
+    /// `CEqObj` +0x140, the cloak percentage; `None` for an object that is
+    /// no `CEqObj` (class `& 0x103` is not 0x103).
+    fn cloak_percent(&self, _object: &ClientObject) -> Option<f32> {
+        None
+    }
 }
 
 impl ObjectView for World {
@@ -178,6 +199,27 @@ impl ObjectView for World {
             type_bits: simple.then_some(o.simple.type_bits),
             vibe: o.equipped.as_ref().map(|e| e.vibe),
         })
+    }
+
+    /// In single player the shared world's scene holds the objects' engine
+    /// instances: the client draws no space object of its own yet (the
+    /// space camera's scene draw is P5.4's, D1405), so an effect attached
+    /// to an object's instance is attached to this scene's instance.
+    fn instance_transform(&self, instance: InstanceId) -> Option<Transform> {
+        self.scene()
+            .instance(instance)
+            .map(|_| self.scene().instance_transform(Some(instance)))
+    }
+
+    fn instance_object_velocity(&self, instance: InstanceId) -> Option<Vector> {
+        self.object_of_instance(instance).map(|h| self.velocity(h))
+    }
+
+    fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {
+        self.get(object.handle?)?
+            .equipped
+            .as_ref()
+            .map(|e| e.cloak_percent)
     }
 }
 

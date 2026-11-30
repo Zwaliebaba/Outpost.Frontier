@@ -231,6 +231,14 @@ pub trait UiServices {
     fn register_event(&mut self, node: NodeId, msg: u32) {}
     /// `Event::Handler::UnregisterEvent`.
     fn unregister_event(&mut self, node: NodeId, msg: u32) {}
+    /// `HudPushCancelHandler(handler, skip)`: the node's entries of the
+    /// cancel stack after its first `skip` removed, then the node pushed on
+    /// top; a mode-1 `USER_CANCEL` no handler takes pops the top and sends
+    /// it 0x10.
+    fn push_cancel_handler(&mut self, node: NodeId, skip: u32) {}
+    /// `HudRemoveCancelHandler(handler, skip)`: the node's entries of the
+    /// cancel stack after its first `skip` removed.
+    fn remove_cancel_handler(&mut self, node: NodeId, skip: u32) {}
     /// `new FLImeInputBox(owner)` while `IMEFocus::GetSingleton()` is set:
     /// `None` without an IME focus.
     fn create_ime_box(&mut self, owner: NodeId) -> Option<Box<dyn ImeBox>> {

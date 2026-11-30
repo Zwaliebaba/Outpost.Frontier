@@ -38,12 +38,14 @@
 //! compared with the dump's, the nodes' indices counted from the window,
 //! leaving out `rtti` (decision O53 (4)) and the text windows' heights.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use game_app::base::market::ClientMarket;
 use game_app::cameras::StillCamera;
+use game_app::hud_events::{EVENT_CANCEL, EventServices, HudEvents, dispatch};
 use game_app::intro::char_select_single::{Roster, RosterRow};
 use game_app::neuronet::help::{self, HelpInput};
 use game_app::neuronet::inventory::{self, InventoryInput};
@@ -828,22 +830,39 @@ fn the_panels_equal_the_cpp_clients_dumps() {
         "loadsave-2",
         LOAD_SAVE_2_NODES,
     );
-    // Last in the run: USER_PAUSE, then the pause menu's fifth row (quit),
-    // which raises the "quit?" box under it; USER_CANCEL says no.
+    // USER_PAUSE, then the pause menu's fifth row (quit), which raises the
+    // "quit?" box under it; USER_CANCEL closes the menu and the box.
     confirm_quit(&mut engine, &text);
 }
 
 /// The pause menu's quit and its yes/no box (`NN_Confirm`) against the
-/// dump labelled `confirm-quit`; then `USER_CANCEL`, which the box takes
-/// (it registered 0xf after the menu, and the HUD's handlers run newest
-/// first), and the dump labelled `confirm-quit-closed`: the box gone, the
-/// menu staying.
+/// dump labelled `confirm-quit`; then the keys' `USER_CANCEL`, a mode-1
+/// event that reaches the input focus alone: the menu (`HudPushInputFocus`
+/// in its `Create`; the box takes no focus). The menu resumes and deletes
+/// its children, the box with them, unanswered: the dump labelled
+/// `confirm-quit-closed` has neither. The script's second `USER_CANCEL`
+/// finds no handler (its key-down is not taken), and `pause-closed` has
+/// neither still.
 fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
     let input = PauseInput {
         single_player: true,
         docked: true,
         can_skip_scripts: true,
     };
+    // The client's HUD command registry over the engine's services, so the
+    // menu's input focus and events route the cancel as in the client.
+    let events = Rc::new(RefCell::new(HudEvents::default()));
+    {
+        let ui = engine.ui_mut().unwrap();
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+    }
     let menu = pause::open(engine.ui_mut().unwrap(), input).expect("NN_Pause");
     for _ in 0..2 {
         frame(engine);
@@ -858,36 +877,32 @@ fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
     }
     compare_window(engine, text, "confirm-quit", "NN_Confirm", CONFIRM_NODES);
     let ui = engine.ui_mut().unwrap();
+    // The keys' USER_CANCEL: a mode-1 key down, which the input focus alone
+    // receives; the menu holds it, so the box never sees the event.
+    assert_eq!(events.borrow().input_focus(), Some(menu));
+    events.borrow_mut().record.down = true;
     assert!(
-        confirm::on_event(ui, dialog, 0xf),
-        "the box takes the cancel"
+        dispatch(ui, &events, EVENT_CANCEL, 1),
+        "the menu takes the cancel"
     );
+    assert!(!ui.contains(dialog) && !ui.contains(menu));
+    assert_eq!(events.borrow().input_focus(), None);
+    // The script's second USER_CANCEL finds no handler.
+    assert!(!dispatch(ui, &events, EVENT_CANCEL, 1));
+    assert_eq!((ui.modal_capture_count, ui.key_focus()), (0, None));
     frame(engine);
-    let (dump, cpp) = cpp_nodes(text, "confirm-quit-closed");
-    assert!(!cpp.is_empty(), "the C++ dump {dump} has nodes");
-    assert!(
-        subtree(&cpp, "NN_Confirm").is_empty(),
-        "the C++ box is gone"
-    );
-    assert_eq!(
-        subtree(&cpp, "NN_Pause").len(),
-        PAUSE_NODES,
-        "the C++ menu stays"
-    );
-    let ui = engine.ui_mut().unwrap();
-    assert!(confirm::find(ui).is_none() && !ui.contains(dialog));
-    let port = dump_nodes(ui, dump).nodes;
-    assert_eq!(subtree(&port, "NN_Pause"), subtree(&cpp, "NN_Pause"));
-    println!("tree.jsonl dump {dump} (confirm-quit-closed): NN_Confirm gone, NN_Pause equal");
-    // The menu's own USER_CANCEL resumes and closes it.
-    assert!(pause::on_event(ui, menu, 0xf), "the menu takes the cancel");
-    frame(engine);
-    let (dump, cpp) = cpp_nodes(text, "pause-closed");
-    assert!(!cpp.is_empty(), "the C++ dump {dump} has nodes");
-    assert!(subtree(&cpp, "NN_Pause").is_empty(), "the C++ menu is gone");
-    let ui = engine.ui_mut().unwrap();
-    assert!(pause::find(ui).is_none() && !ui.contains(menu));
-    println!("tree.jsonl dump {dump} (pause-closed): NN_Pause gone");
+    for label in ["confirm-quit-closed", "pause-closed"] {
+        let (dump, cpp) = cpp_nodes(text, label);
+        assert!(!cpp.is_empty(), "the C++ dump {dump} has nodes");
+        assert!(
+            subtree(&cpp, "NN_Confirm").is_empty(),
+            "the C++ box is gone"
+        );
+        assert!(subtree(&cpp, "NN_Pause").is_empty(), "the C++ menu is gone");
+        let ui = engine.ui_mut().unwrap();
+        assert!(confirm::find(ui).is_none() && pause::find(ui).is_none());
+        println!("tree.jsonl dump {dump} ({label}): NN_Confirm and NN_Pause gone");
+    }
 }
 
 /// The C++ dumps' node counts of the pause menu and the two load and save

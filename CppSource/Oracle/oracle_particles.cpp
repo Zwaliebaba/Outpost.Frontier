@@ -1623,3 +1623,89 @@ void RunParticleSuites()
     ScriptSuite("particle_draw.jsonl", "particle_draw.list");
     ScriptSuite("particle_child.jsonl", "particle_child.list");
 }
+
+// P5.6: the particle system of one case of the particle_effect suite (oracle_particle_effect.cpp),
+// set up as ScriptSuite sets up its cases: the module reset, the recording texture library on
+// Out, a fresh ParticleFx and effect library bound to each other and to the runtime, no mesh
+// factory, and an in-memory file system for "ale".
+namespace
+{
+    FTexLib GEffectTextures;
+    FAleFs* GEffectFs = nullptr;
+}
+
+bool OracleParticleCaseBegin(Suite& Out, const std::string& Head, IParticleFx** OutFx,
+                             IFxEffectLibrary** OutLibrary)
+{
+    if (!Ready())
+        return false;
+    ResetModule();
+    ResetDraw();
+    GEffectTextures.Out = &Out;
+    GEffectTextures.Head = Head;
+    GEffectTextures.Entries.clear();
+    GEffectTextures.Playbacks.clear();
+    GEffectTextures.NextId = 1;
+    GLog.Out = &Out;
+    GLog.Head = Head;
+    GOuter.Textures = &GEffectTextures;
+    IParticleFx* const Fx = CreateParticleFx();
+    IFxEffectLibrary* const Library = CreateEffectLibrary();
+    if (Fx == nullptr || Library == nullptr)
+        return false;
+    G_TextureLibrary = &GEffectTextures;
+    Library->BindParticleFx(Fx, Fx);
+    G_RuntimeParticleFx = Fx;
+    G_RuntimeEffectLibrary = Library;
+    GMeshes.Reset();
+    G_FxMeshFactory = nullptr;
+    delete GEffectFs;
+    GEffectFs = new FAleFs();
+    *OutFx = Fx;
+    *OutLibrary = Library;
+    return true;
+}
+
+// "ale": the node library into the ParticleFx, the effects into the library; the two results.
+std::string OracleParticleAle(IParticleFx* Fx, IFxEffectLibrary* Library, const std::string& NodesHex,
+                              const std::string& EffectsHex)
+{
+    FillFs(*GEffectFs, NodesHex, EffectsHex);
+    const GENRESULT Nodes = Fx->LoadNodeLibrary(GEffectFs);
+    const GENRESULT Effects = Library->LoadAle(GEffectFs);
+    return Format("%ld,%ld", (long)Nodes, (long)Effects);
+}
+
+// "pool": an appearance pool reallocated.
+void OracleParticlePool(const std::string& Name, unsigned long Count)
+{
+    for (const FPoolName& Entry : PoolNames)
+        if (Name == Entry.Name)
+            AllocateAppearancePool(Entry.Pool, Count, *Entry.Stride);
+}
+
+// "seed": the generator's state.
+void OracleParticleSeed(unsigned long State, unsigned long Counter)
+{
+    G_ParticleFxRandState = State;
+    G_ParticleFxRandCounter = Counter;
+}
+
+// An effect's record and root counts.
+void OracleFxEffectCounts(IFxEffect* Effect, unsigned long* Nodes, long* Roots)
+{
+    FFxEffectObject* const Object = static_cast<FFxEffectObject*>(Effect);
+    *Nodes = Object->NodeCount_;
+    *Roots = Object->RootNodeCount_;
+}
+
+// The case's end: the bindings undone (the ParticleFx and the library are left alive, as in
+// ScriptSuite).
+void OracleParticleCaseEnd()
+{
+    G_TextureLibrary = nullptr;
+    G_FxMeshFactory = nullptr;
+    G_RuntimeParticleFx = nullptr;
+    G_RuntimeEffectLibrary = nullptr;
+    GLog.Out = nullptr;
+}

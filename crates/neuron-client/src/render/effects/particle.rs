@@ -406,6 +406,15 @@ impl SpaceEffect for ParticleEffect {
 }
 
 impl ParticleEffect {
+    /// `ParticleEffectCleanupParticleFx`: the particle-system effect stopped
+    /// and released with its folder (`Slot13(7)`, `Release`, the node
+    /// detached and released), when there is one.
+    pub fn cleanup_particle_fx(&mut self, fx: &mut dyn ParticleHost) {
+        if let Some(handle) = self.fx.take() {
+            fx.cleanup(handle);
+        }
+    }
+
     /// The nickname of the chosen visual effect, for the caller's reports.
     #[must_use]
     pub fn vis_nickname(&self) -> String {

@@ -30,6 +30,7 @@ pub mod main_button;
 pub mod market;
 pub mod navmap;
 pub mod pause;
+pub mod player_info;
 pub mod prompt;
 pub mod repair;
 pub mod ship_trader;
@@ -58,6 +59,7 @@ pub fn register(factory: &mut Factory) {
     confirm::register(factory);
     exit::register(factory);
     prompt::register(factory);
+    player_info::register(factory);
 }
 
 /// The end of the bar's open of a panel (`NN_MainButton::OpenPanel`, then
