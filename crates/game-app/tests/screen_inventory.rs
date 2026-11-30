@@ -160,7 +160,11 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_Error",
         Planned("P5.1: the connection and login errors (D1109)"),
     ),
-    (Factory, "NN_Prompt", Planned("P5.10: the NeuroNet prompts")),
+    (
+        Factory,
+        "NN_Prompt",
+        Compared("nn_panels_data.rs", "NN_Prompt"),
+    ),
     (
         Factory,
         "NN_GroupControl",
