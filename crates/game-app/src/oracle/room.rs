@@ -224,6 +224,20 @@ pub fn room_lines(data: &RoomData, name: RoomName<'_>, frame: u32) -> Vec<String
     lines
 }
 
+/// The `roompropload` record `FObjectProp::Load` writes for a room prop:
+/// its template's resolution.
+#[must_use]
+pub fn room_prop_load_line(frame: u32, prop: &crate::base::room_runtime::RuntimeProp) -> String {
+    let mut j = head(frame, "roompropload");
+    j.str_bytes("name", &prop.name)
+        .str_bytes("template", &prop.template)
+        .int("type", prop.category)
+        .uint("id", prop.id)
+        .bool("found", prop.found);
+    text(&mut j, "mesh", prop.mesh.as_deref());
+    j.finish()
+}
+
 /// The `roompads` record `FRoomShipPadTable::Build` writes: the player's
 /// pad and each pad's ships.
 #[must_use]

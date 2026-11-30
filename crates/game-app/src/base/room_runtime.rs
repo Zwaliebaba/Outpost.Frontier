@@ -29,8 +29,8 @@
 //! increments.
 
 use game_sim::data::Reports;
-use game_sim::data::goods::{GoodCategory, GoodList};
-use game_sim::data::rtc_slider::RtcSlider;
+use game_sim::data::config::GameData;
+use game_sim::data::goods::GoodCategory;
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::make_location_id;
 
@@ -49,6 +49,16 @@ const ROOM_CONTROL_HOTSPOT_CPP: &str = "Client\\Gf\\RoomControlHotspot.cpp";
 pub struct RuntimeProp {
     /// `+0x38`: the prop's name.
     pub name: Vec<u8>,
+    /// The record's template (`FPropData::Template`).
+    pub template: Vec<u8>,
+    /// `ResolveTemplate`'s id (0 for an unknown indirection, and for a
+    /// category `Load` does not handle).
+    pub id: u32,
+    /// The PetalDB record or archetype of that id was found.
+    pub found: bool,
+    /// The mesh it names (the record's mesh, or the archetype's
+    /// `DA_archetype`); `None` when not found.
+    pub mesh: Option<Vec<u8>>,
     /// `+0x34`: the record's category.
     pub category: i32,
     /// `+0x49`: the room's main prop.
@@ -120,13 +130,13 @@ pub struct RoomRuntime {
 
 /// What `CreateRoomRuntime`'s data side reads besides the room.
 pub struct RuntimeInputs<'a> {
-    /// `RtcSlider`.
-    pub rtc: &'a RtcSlider,
+    /// The game data: the RtcSlider, the goods (the packages' categories),
+    /// the universe (the base's ship and terrain nicknames), the PetalDB
+    /// and the archetypes (the props' templates).
+    pub game: &'a GameData,
     /// The base's market (`GetClientLocationBaseMarket`); `None` holds no
     /// packages.
     pub market: Option<&'a ClientMarket>,
-    /// The goods list (the packages' categories).
-    pub goods: &'a GoodList,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
     /// The render surface's width and height (`RoomCameraCreate`'s
@@ -231,22 +241,129 @@ pub fn room_camera(surface: (u32, u32), camera: &RoomCamera) -> ViewCamera {
     view
 }
 
-/// `RoomControlLoadProps`'s props.
-fn props(room: &RoomData, rtc: &RtcSlider, reports: &mut Reports) -> Vec<RuntimeProp> {
+/// `ObjectProp.cpp`, for the props' reports.
+const OBJECT_PROP_CPP: &str = "Client\\Gf\\ObjectProp.cpp";
+
+/// A base's ship or terrain nickname.
+type BaseSlot = fn(&game_sim::data::universe::Base) -> u32;
+
+/// `FObjectProp::ResolveTemplate`: an ordinary name is its id; a `$...`
+/// name (any case) is one of the base's ship and terrain nicknames; any
+/// other `$...` name is reported and resolves to 0.
+fn resolve_template(template: &[u8], base: u32, game: &GameData) -> u32 {
+    if template.first() != Some(&b'$') {
+        return neuron_core::id::create_id(template);
+    }
+    let b = game.universe.bases.get(&base);
+    let slot = |f: BaseSlot| b.map_or(0, f);
+    let names: [(&[u8], BaseSlot); 15] = [
+        (b"$ship_sml_01", |b| b.ship_sml[0]),
+        (b"$ship_sml_02", |b| b.ship_sml[1]),
+        (b"$ship_sml_03", |b| b.ship_sml[2]),
+        (b"$ship_mdm_01", |b| b.ship_mdm[0]),
+        (b"$ship_mdm_02", |b| b.ship_mdm[1]),
+        (b"$ship_mdm_03", |b| b.ship_mdm[2]),
+        (b"$ship_lrg_01", |b| b.ship_lrg[0]),
+        (b"$ship_lrg_02", |b| b.ship_lrg[1]),
+        (b"$ship_lrg_03", |b| b.ship_lrg[2]),
+        (b"$terrain_tiny", |b| b.terrain_tiny),
+        (b"$terrain_sml", |b| b.terrain_sml),
+        (b"$terrain_mdm", |b| b.terrain_mdm),
+        (b"$terrain_lrg", |b| b.terrain_lrg),
+        (b"$terrain_dyna_01", |b| b.terrain_dyna_01),
+        (b"$terrain_dyna_02", |b| b.terrain_dyna_02),
+    ];
+    if let Some((_, f)) = names.iter().find(|(n, _)| n.eq_ignore_ascii_case(template)) {
+        return slot(*f);
+    }
+    diag::dump(
+        DumpFlags::ERROR,
+        &format!(
+            "{OBJECT_PROP_CPP}(216) : *** ERROR: Invalid indirection template name {} in prop\n",
+            String::from_utf8_lossy(template)
+        ),
+    );
+    0
+}
+
+/// `FObjectProp::Load`'s resolution: the template's id, then the PetalDB
+/// record (categories 0, 5, 6) or the ship, solar, asteroid or equipment
+/// archetype (1 to 4) and the mesh it names; a missing one reported.
+fn resolve_prop(
+    template: &[u8],
+    category: i32,
+    base: u32,
+    game: &GameData,
+) -> (u32, bool, Option<Vec<u8>>) {
+    let shown = String::from_utf8_lossy(template).into_owned();
+    match category {
+        0 | 5 | 6 => {
+            let id = resolve_template(template, base, game);
+            let record = usize::try_from(category)
+                .ok()
+                .and_then(|c| game.petals.find(c, id));
+            if record.is_none() {
+                diag::dump(
+                    DumpFlags::ERROR,
+                    &format!(
+                        "{OBJECT_PROP_CPP}(134) : *** ERROR: No valid PetalDB archetype for prop {shown}\n"
+                    ),
+                );
+            }
+            (id, record.is_some(), record.map(|r| r.mesh.clone()))
+        }
+        1..=4 => {
+            let id = resolve_template(template, base, game);
+            let a = &game.archetypes;
+            let root = match category {
+                1 => a.ships.get(&id).map(|s| &s.eq_obj.root),
+                2 => a.solars.get(&id).map(|s| &s.eq_obj.root),
+                3 => a.asteroids.get(&id).map(|s| &s.root),
+                _ => a.equipment.get(&id).map(|s| &s.root),
+            };
+            if root.is_none() {
+                diag::dump(
+                    DumpFlags::ERROR,
+                    &format!(
+                        "{OBJECT_PROP_CPP}(105) : *** ERROR: No valid archetype for prop {shown}\n"
+                    ),
+                );
+            }
+            (
+                id,
+                root.is_some(),
+                root.map(|r| game.strings.get(r.da_archetype).to_vec()),
+            )
+        }
+        _ => (0, false, None),
+    }
+}
+
+/// `RoomControlLoadProps`'s props, each resolved as `FObjectProp::Load`
+/// resolves it.
+fn props(room: &RoomData, base: u32, game: &GameData, reports: &mut Reports) -> Vec<RuntimeProp> {
     room.props
         .iter()
-        .filter(|p| rtc.is_enabled_id(p.priority, reports))
-        .map(|p| RuntimeProp {
-            name: p.name.clone().unwrap_or_default(),
-            category: p.category,
-            main: p.room_main,
-            visible: p.visible,
-            lit: p.lit,
-            fog: p.fog,
-            running_lights: p.running_lights,
-            light_group: p.light_group,
-            layer: p.layer,
-            render: p.render_type.cast_signed(),
+        .filter(|p| game.rtc_slider.is_enabled_id(p.priority, reports))
+        .map(|p| {
+            let template = p.template.clone().unwrap_or_default();
+            let (id, found, mesh) = resolve_prop(&template, p.category, base, game);
+            RuntimeProp {
+                name: p.name.clone().unwrap_or_default(),
+                template,
+                id,
+                found,
+                mesh,
+                category: p.category,
+                main: p.room_main,
+                visible: p.visible,
+                lit: p.lit,
+                fog: p.fog,
+                running_lights: p.running_lights,
+                light_group: p.light_group,
+                layer: p.layer,
+                render: p.render_type.cast_signed(),
+            }
         })
         .collect()
 }
@@ -282,13 +399,13 @@ fn ship_pads(room: &RoomData, inputs: &RuntimeInputs<'_>, reports: &mut Reports)
     let player_pad = (0..pads.len()).find(|&i| free(&pads, i) && room.ships[i].player_ship);
     if let Some(i) = player_pad
         && inputs.player_ship_archetype != 0
-        && inputs.rtc.is_enabled(b"player_ship", reports)
+        && inputs.game.rtc_slider.is_enabled(b"player_ship", reports)
     {
         pads[i].player = true;
     }
     let packages = inputs
         .market
-        .map(|m| collect_category(m, inputs.goods, GoodCategory::Ship))
+        .map(|m| collect_category(m, &inputs.game.goods, GoodCategory::Ship))
         .unwrap_or_default();
     for good in packages {
         if let Some(i) = (0..pads.len()).find(|&i| free(&pads, i) && room.ships[i].for_sale) {
@@ -312,7 +429,7 @@ pub fn create(
     inputs: &RuntimeInputs<'_>,
     reports: &mut Reports,
 ) -> RoomRuntime {
-    let props = props(room, inputs.rtc, reports);
+    let props = props(room, base_id, inputs.game, reports);
     let room_camera_info = setup_camera(room);
     let lights = room
         .lights
@@ -421,8 +538,8 @@ mod tests {
             hotspot(99, None),
         ];
         room.ships = vec![ship(false, true), ship(true, false), ship(true, false)];
-        let mut rtc = RtcSlider::default();
-        rtc.settings.insert(
+        let mut game = GameData::default();
+        game.rtc_slider.settings.insert(
             disabled,
             game_sim::data::rtc_slider::Setting {
                 name_id: disabled,
@@ -430,11 +547,9 @@ mod tests {
                 compare_mode: 0,
             },
         );
-        let goods = GoodList::default();
         let inputs = RuntimeInputs {
-            rtc: &rtc,
+            game: &game,
             market: None,
-            goods: &goods,
             player_ship_archetype: 5,
             surface: (1024, 768),
         };

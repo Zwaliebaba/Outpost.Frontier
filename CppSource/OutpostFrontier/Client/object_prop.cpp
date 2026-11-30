@@ -6,6 +6,8 @@
 #include "engine_light.h"
 #include "game_options.h"
 #include "misc_util.h"
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
 
 #include "NeuronRuntime.h"
 #include "common_archetype.h"
@@ -170,6 +172,9 @@ void FObjectProp::Load(FPropData const& Data)
     char const* Template = Data.Template.c_str();
 
     Archetype::Root* Arch = nullptr;
+    unsigned OracleId = 0;                // Oracle instrumentation (P0.5)
+    bool bOracleFound = false;            // Oracle instrumentation (P0.5)
+    char const* OracleMesh = nullptr;     // Oracle instrumentation (P0.5)
     switch (Data.Type)
     {
     case 0:
@@ -180,23 +185,51 @@ void FObjectProp::Load(FPropData const& Data)
         unsigned const Id = ResolveTemplate(Template);
         PetalInterfaceDatabase::petal_record const* Record =
             PetalDB_get()->find_record(Data.Type, Id);
+        OracleId = Id;                                            // Oracle instrumentation (P0.5)
+        bOracleFound = Record != nullptr;                         // Oracle instrumentation (P0.5)
+        OracleMesh = Record != nullptr ? Record->Mesh.c_str() : nullptr; // Oracle instrumentation (P0.5)
         LoadPetal(Record, Template);
         break;
     }
     case 1:
-        Arch = Archetype::GetShip(ResolveTemplate(Template));
+        OracleId = ResolveTemplate(Template); // Oracle instrumentation (P0.5)
+        Arch = Archetype::GetShip(OracleId);
         break;
     case 2:
-        Arch = Archetype::GetSolar(ResolveTemplate(Template));
+        OracleId = ResolveTemplate(Template); // Oracle instrumentation (P0.5)
+        Arch = Archetype::GetSolar(OracleId);
         break;
     case 3:
-        Arch = Archetype::GetAsteroid(ResolveTemplate(Template));
+        OracleId = ResolveTemplate(Template); // Oracle instrumentation (P0.5)
+        Arch = Archetype::GetAsteroid(OracleId);
         break;
     case 4:
-        Arch = Archetype::GetEquipment(ResolveTemplate(Template));
+        OracleId = ResolveTemplate(Template); // Oracle instrumentation (P0.5)
+        Arch = Archetype::GetEquipment(OracleId);
         break;
     default:
         break;
+    }
+    // Oracle instrumentation (P0.5): the prop's template as Load resolved it -- the id
+    // (ResolveTemplate's), whether a PetalDB record or archetype was found, and the mesh it
+    // names (the record's, or the archetype's DA_archetype).
+    if (OracleModeActive())
+    {
+        if (Arch != nullptr)
+        {
+            bOracleFound = true;
+            OracleMesh = Arch->DaArchetype.Value;
+        }
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "roompropload");
+        J.Str("name", Name.c_str());
+        J.Str("template", Template);
+        J.Int("type", Data.Type);
+        J.Uint("id", OracleId);
+        J.Bool("found", bOracleFound);
+        J.Str("mesh", OracleMesh);
+        OracleWriteRecord(kOracleLayout, J.Finish());
     }
 
     if (Data.Type >= 1 && Data.Type <= 4)

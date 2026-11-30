@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use game_app::base::market::{self, ClientMarket, ListGood};
 use game_app::base::room_data::RoomData;
 use game_app::base::room_runtime::{self, RuntimeInputs};
-use game_app::oracle::room::{room_pads_line, room_runtime_line};
+use game_app::oracle::room::{room_pads_line, room_prop_load_line, room_runtime_line};
 use game_sim::data::Reports;
 use game_sim::data::config::{DataConfig, GameData};
 use neuron_client::scene_script::ScriptModule;
@@ -88,10 +88,24 @@ fn room_runtime_records_equal_the_cpp_client() {
     );
 
     let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
-    let cpp: Vec<&str> = text
-        .lines()
+    let lines: Vec<&str> = text.lines().collect();
+    let cpp: Vec<&str> = lines
+        .iter()
+        .copied()
         .filter(|l| l.contains("\"rec\":\"roompads\"") || l.contains("\"rec\":\"roomruntime\""))
         .collect();
+    // The `roompropload` records just before each `roompads` record: the
+    // runtime's props (a scene script's spawned props load elsewhere).
+    let mut prop_loads: Vec<Vec<&str>> = Vec::new();
+    let mut pending: Vec<&str> = Vec::new();
+    for l in &lines {
+        if l.contains("\"rec\":\"roompropload\"") {
+            pending.push(l);
+        } else if l.contains("\"rec\":\"roompads\"") {
+            prop_loads.push(std::mem::take(&mut pending));
+        }
+    }
+    let mut prop_records = 0;
     let mut module = ScriptModule::new();
     let mut reports = Reports::default();
     let mut port = Vec::new();
@@ -121,13 +135,30 @@ fn room_runtime_records_equal_the_cpp_client() {
             &mut || 0,
         );
         let inputs = RuntimeInputs {
-            rtc: &data.rtc_slider,
+            game: &data,
             market: Some(&client_market),
-            goods: &data.goods,
             player_ship_archetype: archetype,
             surface,
         };
         let runtime = room_runtime::create(id, room.base_id, &room_data, &inputs, &mut reports);
+        let loads = prop_loads.get(runtimes).cloned().unwrap_or_default();
+        let tail = &loads[loads.len().saturating_sub(runtime.props.len())..];
+        assert_eq!(
+            tail.len(),
+            runtime.props.len(),
+            "room {id}: the C++ run loaded {} props, the port makes {}",
+            tail.len(),
+            runtime.props.len()
+        );
+        for (c, prop) in tail.iter().zip(&runtime.props) {
+            assert_eq!(
+                room_prop_load_line(frame, prop),
+                *c,
+                "room {id}: the prop {}",
+                String::from_utf8_lossy(&prop.name)
+            );
+            prop_records += 1;
+        }
         port.push(room_pads_line(frame, &runtime));
         port.push(room_runtime_line(frame, &runtime));
         runtimes += 1;
@@ -143,7 +174,7 @@ fn room_runtime_records_equal_the_cpp_client() {
     assert_eq!(cpp.len(), port.len(), "the record counts differ");
     assert!(runtimes > 0, "the run made no room runtime");
     println!(
-        "layout.jsonl: {runtimes} room runtimes, {} records equal",
+        "layout.jsonl: {runtimes} room runtimes, {} records equal, {prop_records} prop loads equal",
         cpp.len()
     );
 }

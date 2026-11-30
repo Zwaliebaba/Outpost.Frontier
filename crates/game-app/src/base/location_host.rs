@@ -29,7 +29,7 @@ use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use crate::audio::SoundCalls;
-use crate::oracle::room::{room_pads_line, room_runtime_line};
+use crate::oracle::room::{room_pads_line, room_prop_load_line, room_runtime_line};
 use crate::oracle::script::OracleScript;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
@@ -174,14 +174,16 @@ impl LocationHost for ClientLocationHost<'_> {
             return;
         };
         let inputs = RuntimeInputs {
-            rtc: &game.rtc_slider,
+            game,
             market,
-            goods: &game.goods,
             player_ship_archetype: self.player_ship_archetype,
             surface: self.surface,
         };
         let runtime = room_runtime::create(room, base, data, &inputs, self.reports);
         if let Some((lines, frame)) = self.layout.as_mut() {
+            for prop in &runtime.props {
+                lines.push(room_prop_load_line(*frame, prop));
+            }
             lines.push(room_pads_line(*frame, &runtime));
             lines.push(room_runtime_line(*frame, &runtime));
         }
