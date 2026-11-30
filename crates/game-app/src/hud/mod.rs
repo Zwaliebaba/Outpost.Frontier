@@ -513,6 +513,46 @@ pub fn apply_selection(
     {
         packets.push(p);
     }
+    // The target panel's sub-target commands: the ship's command 0x1c
+    // (`SpaceSendCommand`, `CliShipHandleEquipUpdate`): unless the local
+    // server's tick is skipped, the view's object with the key as the
+    // target and every gun's (`CliShipSetTarget`, `CliEquippedObjSetGunTarget`).
+    let sub = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_sub_target.take());
+    if let (Some((id, key)), Some(ship)) = (sub, ship)
+        && !ui.services.skip_local_server_tick()
+        && let Some(object) = world.find(id)
+    {
+        packets.extend(
+            crate::player_target::set_target_with_guns(world, ship, Some(object), key).packets,
+        );
+    }
+    // The target panel's enemy commands (`HudTarget::OnEvent` 0x24 to
+    // 0x26): the picked enemy, when there is one, with the guns.
+    let enemy = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_enemy.take());
+    if let (Some(command), Some(ship)) = (enemy, ship) {
+        let picked = match command {
+            target::EnemyCommand::Next => crate::player_target::next_enemy(world, ship),
+            target::EnemyCommand::Previous => crate::player_target::previous_enemy(world, ship),
+            target::EnemyCommand::Closest => crate::player_target::pick_next_target(world, ship),
+        };
+        if let Some(enemy) = picked {
+            packets.extend(
+                crate::player_target::set_target_with_guns(
+                    world,
+                    ship,
+                    Some(enemy),
+                    crate::player_target::SUBOBJ_ID_NONE,
+                )
+                .packets,
+            );
+        }
+    }
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));

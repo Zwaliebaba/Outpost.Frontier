@@ -202,6 +202,62 @@ fn the_mode_commands_set_the_mode_and_open_the_panel() {
     assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 2);
     // USER_FIRE_WEAPONS goes on to the other handlers.
     assert!(!on_event(&mut ui, id, 0xcc, IN_FLIGHT));
-    // A target command is not taken yet (D2002).
-    assert!(!on_event(&mut ui, id, 0x24, IN_FLIGHT));
+    // The tractor command is not taken yet (D2002).
+    assert!(!on_event(&mut ui, id, 0x8b, IN_FLIGHT));
+}
+
+#[test]
+fn the_enemy_commands_wait_for_the_client() {
+    let (mut ui, id) = panel();
+    assert!(!on_event(
+        &mut ui,
+        id,
+        0x24,
+        crate::hud::EventGates::default()
+    ));
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().pending_enemy, None);
+    for (msg, command) in [
+        (0x24, EnemyCommand::Next),
+        (0x25, EnemyCommand::Previous),
+        (0x26, EnemyCommand::Closest),
+    ] {
+        assert!(on_event(&mut ui, id, msg, IN_FLIGHT));
+        let t = ui.widget_mut::<HudTarget>(id).unwrap();
+        assert_eq!(t.pending_enemy.take(), Some(command));
+        // The panel itself does not change.
+        assert_eq!(t.mode, 0);
+    }
+}
+
+#[test]
+fn the_sub_target_commands_step_through_the_view_s_keys() {
+    let (mut ui, id) = panel();
+    // Without a view the command is taken and picks nothing.
+    assert!(on_event(&mut ui, id, 0x21, IN_FLIGHT));
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().pending_sub_target, None);
+    let view = TargetView {
+        id: 7,
+        sub_targets: vec![1, 4, 9],
+        sub_target: SUBOBJ_ID_NONE,
+        ..TargetView::default()
+    };
+    set_player_target(&mut ui, id, Some(Some(view)));
+    let mut picks = Vec::new();
+    for msg in [0x21, 0x21, 0x21, 0x22, 0x22] {
+        assert!(on_event(&mut ui, id, msg, IN_FLIGHT));
+        let t = ui.widget_mut::<HudTarget>(id).unwrap();
+        picks.push(t.pending_sub_target.take());
+    }
+    // The count changed from 0 to 3: the cursor starts again at 0, then
+    // steps and wraps.
+    assert_eq!(
+        picks,
+        [
+            Some((7, 4)),
+            Some((7, 9)),
+            Some((7, 1)),
+            Some((7, 9)),
+            Some((7, 4))
+        ]
+    );
 }
