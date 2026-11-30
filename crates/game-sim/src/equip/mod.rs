@@ -410,7 +410,7 @@ impl Equip {
         Self {
             id,
             arch_id: arch.root.nickname,
-            arch: arch.root,
+            arch: arch.root.clone(),
             lootable: arch.lootable,
             active: false,
             destroyed: false,

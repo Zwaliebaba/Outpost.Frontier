@@ -61,6 +61,62 @@ pub struct SpaceEffects {
     /// The LOD blend's tables and the active camera's numbers; `None`
     /// without an active camera.
     pub lod: Option<LodTable>,
+    /// The frame's space fields as the star system's update left them
+    /// (P5.8's nebulae and `SelectFieldControllers`); `None` before the
+    /// first or without an active camera, when no field rule applies.
+    pub field_frame: Option<FieldFrame>,
+}
+
+/// The space fields of one frame, for the particle effects' field rules:
+/// the system's nebulae, the camera's field controller, the options and
+/// the camera's position.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldFrame {
+    /// The system's nebulae (`G_Nebulae`).
+    pub nebulae: Vec<crate::environment::fields::SpaceNebula>,
+    /// `SelectFieldControllers`' answer.
+    pub fields: crate::environment::fields::SpaceFields,
+    /// The `[EFFECTS]` and `NEBULA` options.
+    pub options: crate::environment::fields::FieldOptions,
+    /// The camera's position.
+    pub camera: Vector,
+}
+
+/// [`EffectFields`] over a [`FieldFrame`] and the client's objects. An
+/// object's own field is `StarSysFindNebula` at its position, which the
+/// reference's game object keeps from its last update with its previous
+/// field as the hint; the port asks without the hint, which differs only
+/// where nebulae overlap (D1405).
+pub struct FrameFields<'a> {
+    /// The frame's fields.
+    pub frame: &'a FieldFrame,
+    /// Where the objects' positions are read.
+    pub view: &'a dyn ObjectView,
+}
+
+impl EffectFields for FrameFields<'_> {
+    fn controller(&self) -> Option<usize> {
+        self.frame.fields.controller
+    }
+    fn enclosure(&self) -> i32 {
+        self.frame.fields.enclosure
+    }
+    fn radius_sq(&self) -> f32 {
+        self.frame.fields.radius_sq
+    }
+    fn object_field(&self, object: &crate::objects::ClientObject) -> Option<usize> {
+        let p = self.view.pose(object)?.position;
+        crate::environment::fields::find_nebula(
+            &self.frame.nebulae,
+            self.frame.options,
+            [p.x, p.y, p.z],
+            None,
+        )
+        .0
+    }
+    fn camera_position(&self) -> Vector {
+        self.frame.camera
+    }
 }
 
 /// The values of [`WalkFrame`] the space state sets each frame.
@@ -128,6 +184,7 @@ impl Default for SpaceEffects {
             beam_texture: None,
             walk: WalkState::default(),
             lod: None,
+            field_frame: None,
         }
     }
 }
@@ -171,7 +228,7 @@ pub(crate) fn walk_frame<'a>(
 
 /// The effects' answers through the client's objects (P5.4a's
 /// [`ClientObjects`] and [`ObjectView`]): an effect's watch is its client
-/// object's id, alive while the view gives the object a pose; the instance
+/// object's key ([`crate::objects::GameobjKey::watch`]), alive while the view gives the object a pose; the instance
 /// reads go to the view's scene (`GetInstanceTransform`, and
 /// `GetInstanceUserData` then `get_velocity`). The game's particle-hiding
 /// rules (the cloak and the fields) and the LOD blend keep the defaults
@@ -239,7 +296,7 @@ impl EffectHost for ObjectEffects<'_> {
     fn watched(&self, watch: u32) -> bool {
         self.objects
             .iter()
-            .any(|(_, o)| o.id == watch && self.view.pose(o).is_some())
+            .any(|(k, o)| k.watch() == watch && self.view.pose(o).is_some())
     }
     /// `FParticleEffect::UpdateVisibility`'s first part, for a watched ship
     /// or solar (bucket 1 or 2): fully cloaked (+0x140 at least 1.0; a NaN
@@ -250,7 +307,7 @@ impl EffectHost for ObjectEffects<'_> {
         let Some((_, object)) = self
             .objects
             .iter()
-            .find(|(_, o)| o.id == watch && matches!(o.kind.bucket(), 1 | 2))
+            .find(|(k, o)| k.watch() == watch && matches!(o.kind.bucket(), 1 | 2))
         else {
             return false;
         };
@@ -317,13 +374,19 @@ pub struct SpaceScene<'a> {
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        let frame = self.effects.field_frame.take();
+        let fields = frame.as_ref().map(|frame| FrameFields {
+            frame,
+            view: self.view,
+        });
         let host = ObjectEffects {
             objects: self.objects,
             view: self.view,
             lod: self.effects.lod,
-            fields: None,
+            fields: fields.as_ref().map(|f| f as &dyn EffectFields),
         };
         self.effects.draw_frame(scene, &host);
+        self.effects.field_frame = frame;
     }
 }
 
@@ -481,8 +544,8 @@ mod tests {
         for (cloak, hidden) in [(1.0, true), (0.99, false), (f32::NAN, false)] {
             let view = Cloaked(cloak);
             let mut objects = ClientObjects::default();
-            objects.register(object(5, ClientObjectKind::Ship), &view);
-            objects.register(object(6, ClientObjectKind::Loot), &view);
+            let ship = objects.register(object(5, ClientObjectKind::Ship), &view);
+            let loot = objects.register(object(6, ClientObjectKind::Loot), &view);
             let host = ObjectEffects {
                 objects: &objects,
                 view: &view,
@@ -490,12 +553,12 @@ mod tests {
                 fields: None,
             };
             assert_eq!(
-                host.hides_particles(5, Vector::ZERO),
+                host.hides_particles(ship.watch(), Vector::ZERO),
                 hidden,
                 "cloak {cloak}"
             );
             assert!(
-                !host.hides_particles(6, Vector::ZERO),
+                !host.hides_particles(loot.watch(), Vector::ZERO),
                 "only ships and solars"
             );
         }
@@ -533,7 +596,7 @@ mod tests {
             }
         }
         let mut objects = ClientObjects::default();
-        objects.register(
+        let ship = objects.register(
             ClientObject {
                 id: 5,
                 kind: ClientObjectKind::Ship,
@@ -550,7 +613,7 @@ mod tests {
                 lod: None,
                 fields: Some(&f),
             }
-            .hides_particles(5, at)
+            .hides_particles(ship.watch(), at)
         };
         let near = Vector::new(0.0, 0.0, 10.0);
         let far = Vector::new(0.0, 0.0, 10.5);

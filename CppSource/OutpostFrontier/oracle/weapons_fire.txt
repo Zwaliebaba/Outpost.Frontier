@@ -1,0 +1,28 @@
+# Oracle script (P0.5, P5.6): load the space save environment_visit.txt loads and fire the
+# player's guns, so the client records the shot and the bolts it makes (effects.jsonl).
+# Run after environment_visit.txt, from the same user folder: its newest save starts in space in
+# he01 with newplayer.fl's ship and equipment (.github/workflows/client-oracle.yml, step "Run the
+# oracle scripts"). No such save is committed: it is made from the game data (AGENTS.md,
+# decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\weapons_fire.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+
+# One shot 1000 ahead; the refire delay (0.12 s) has long passed by the second.
+fire
+wait 60
+fire 2000
+wait 60
+dump fired
+
+quit

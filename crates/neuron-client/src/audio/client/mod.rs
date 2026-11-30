@@ -83,6 +83,8 @@ pub struct SoundEnv<'a> {
     pub options: SoundOptions,
     /// The manager's clock in milliseconds (`GetTickCount`).
     pub now: u32,
+    /// The engine instances attached sources follow.
+    pub attachments: &'a dyn Attachments,
 }
 
 /// A play key's handle: a source the caller holds a reference on.
@@ -185,6 +187,9 @@ pub struct ClientSound {
     listener: [f32; 3],
     background_music: Option<SourceKey>,
     background_ambient: Option<SourceKey>,
+    /// The velocity of the game object on each engine instance that has
+    /// one (the instance's user data's `get_velocity`), by instance.
+    object_velocities: std::collections::BTreeMap<i32, [f32; 3]>,
 }
 
 /// The `audio_*` masters in decibels.
@@ -312,6 +317,21 @@ impl ClientSound {
             listener: [0.0; 3],
             background_music: None,
             background_ambient: None,
+            object_velocities: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The game object on engine instance `instance` and its velocity
+    /// (`GetInstanceUserData`, `get_velocity`), or none: an attached
+    /// source's velocity is its instance's object's, zero without one.
+    pub fn set_object_velocity(&mut self, instance: i32, velocity: Option<[f32; 3]>) {
+        match velocity {
+            Some(v) => {
+                self.object_velocities.insert(instance, v);
+            }
+            None => {
+                self.object_velocities.remove(&instance);
+            }
         }
     }
 
@@ -332,6 +352,13 @@ impl ClientSound {
     #[must_use]
     pub fn sound(&self, nickname: &[u8]) -> Option<ArchRef> {
         self.sounds.lookup_name(nickname).map(ArchRef::Sound)
+    }
+
+    /// A `[Sound]` archetype by id (`LookupClientSoundArch`): none for 0 or
+    /// an unknown id.
+    #[must_use]
+    pub fn sound_by_id(&self, id: u32) -> Option<ArchRef> {
+        self.sounds.lookup(id).map(ArchRef::Sound)
     }
 
     /// A line of a voice profile, by the profile's and the line's names
@@ -571,10 +598,28 @@ impl ClientSound {
                 view.velocity = [s.block[6], s.block[7], s.block[8]];
             } else {
                 view.position = attachments.to_world(s.attach, local);
-                view.velocity = attachments.velocity(s.attach);
+                view.velocity = self
+                    .object_velocities
+                    .get(&s.attach)
+                    .copied()
+                    .unwrap_or_else(|| attachments.velocity(s.attach));
             }
         }
         self.slot(key).view = view;
+    }
+
+    /// `CreateClientSoundSource3D` (`spatial`) or `CreateClientSoundSource`:
+    /// a new source with one reference, not playing.
+    pub fn create_source(&mut self, spatial: bool) -> SourceKey {
+        SourceKey(self.alloc(ClientSource::new(spatial)))
+    }
+
+    /// Slot 35 of `key`: the world position, kept in its attached
+    /// instance's frame (`InverseTransform`) when it has one.
+    pub fn set_world_position(&mut self, env: &SoundEnv<'_>, key: SourceKey, world: [f32; 3]) {
+        let attachments = env.attachments;
+        self.slot(key.0)
+            .set_position(world, &|instance, w| attachments.to_local(instance, w));
     }
 
     /// `AddRef`.
@@ -694,7 +739,7 @@ impl ClientSound {
         source.ref_count += 1;
         source.playing = true;
         self.playing.push(key.0);
-        self.refresh(env, key.0, &NoAttachments);
+        self.refresh(env, key.0, env.attachments);
         true
     }
 
@@ -805,7 +850,7 @@ impl ClientSound {
                 self.stop(env, SourceKey(key));
             }
         }
-        self.refresh_all(env, &NoAttachments);
+        self.refresh_all(env, env.attachments);
         let SoundEnv {
             mixer, device, now, ..
         } = env;
