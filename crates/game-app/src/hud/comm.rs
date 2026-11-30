@@ -208,13 +208,29 @@ pub struct CommChannel {
 }
 
 /// `IServer::CommComplete`'s arguments: the sender, the receiver, the
-/// last message id and the result.
+/// last message id and the result (`SUCCESS` 0, `CANCELLED` 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommCompleted {
     pub sender: u32,
     pub receiver: u32,
     pub msg: u32,
     pub result: CommResult,
+}
+
+impl CommCompleted {
+    /// `FLPACKET_CLIENT_COMMCOMPLETE`.
+    #[must_use]
+    pub fn packet(&self) -> game_sim::protocol::to_server::CommComplete {
+        game_sim::protocol::to_server::CommComplete {
+            field_00: self.sender,
+            field_04: self.receiver,
+            field_08: self.msg,
+            field_0c: match self.result {
+                CommResult::Success => 0,
+                CommResult::Cancelled => 2,
+            },
+        }
+    }
 }
 
 impl CommChannel {
@@ -699,3 +715,87 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests;
+
+/// The client's comm host over its sound layer, the shared world's
+/// objects and the interface.
+pub struct ClientComm<'a> {
+    pub sound: &'a mut dyn crate::audio::SoundCalls,
+    pub world: Option<&'a game_sim::object::World>,
+    pub objects: &'a crate::objects::ClientObjects,
+    pub player: Option<(u32, Vector)>,
+    pub letterbox: bool,
+    pub ui_sounds: Vec<u32>,
+    pub ids: &'a dyn Fn(u32) -> Vec<u16>,
+}
+
+impl CommHost for ClientComm<'_> {
+    fn has_voice(&self, voice: u32) -> bool {
+        self.sound.has_voice(voice)
+    }
+    fn message_priority(&self, voice: u32, msg: u32) -> Option<i32> {
+        self.sound.voice_priority(voice, msg)
+    }
+    fn play_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceId> {
+        self.sound
+            .play_voice_line(voice, msg, attenuation)
+            .map(|k| k.0)
+    }
+    fn is_finished(&self, source: SourceId) -> bool {
+        self.sound
+            .source_finished(neuron_client::audio::client::SourceKey(source))
+    }
+    fn set_attenuation(&mut self, source: SourceId, attenuation: f32) {
+        self.sound
+            .set_source_attenuation(neuron_client::audio::client::SourceKey(source), attenuation);
+    }
+    fn stop(&mut self, source: SourceId) {
+        self.sound
+            .release_source(neuron_client::audio::client::SourceKey(source));
+    }
+    fn push_ducking(&mut self) {
+        self.sound.push_ducking();
+    }
+    fn pop_ducking(&mut self) {
+        self.sound.pop_ducking();
+    }
+    fn ids_string(&self, ids: u32) -> Option<Vec<u16>> {
+        let s = (self.ids)(ids);
+        (!s.is_empty()).then_some(s)
+    }
+    fn object(&self, id: u32) -> Option<(Vector, f32)> {
+        if id == 0 {
+            return None;
+        }
+        let world = self.world?;
+        let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
+        let o = world.get(h)?;
+        Some((o.engine.position, o.engine.radius))
+    }
+    fn player(&self) -> Option<(u32, Vector)> {
+        self.player
+    }
+    fn letterbox(&self) -> bool {
+        self.letterbox
+    }
+    fn play_ui_sound(&mut self, slot: u32) {
+        self.ui_sounds.push(slot);
+    }
+    fn constants(&self) -> CommConstants {
+        let c = self
+            .world
+            .map(|w| w.data().constants.comm.clone())
+            .unwrap_or_default();
+        CommConstants {
+            conflict_priority_cutoff: c.comm_conflict_priority_cutoff,
+            walla_priority_cutoff: c.walla_priority_cutoff,
+            player_far_dist: c.comm_player_far_dist,
+            player_far_dist_atten: c.comm_player_far_dist_atten,
+            chatter_max_dist: c.chatter_max_dist,
+            chatter_start_atten: c.chatter_start_atten,
+            chatter_max_dist_atten: c.chatter_max_dist_atten,
+            walla_max_dist: c.walla_max_dist,
+            walla_start_atten: c.walla_start_atten,
+            walla_max_dist_atten: c.walla_max_dist_atten,
+        }
+    }
+}

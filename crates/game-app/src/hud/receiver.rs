@@ -132,6 +132,10 @@ pub struct PortraitCamera {
 pub struct HudReceiver {
     /// Channel A's window.
     pub window: CommWindow,
+    /// The two slots and their channels (`SlotA`, `SlotB`, `ChannelA`,
+    /// `ChannelB`), which the client steps each frame
+    /// ([`super::comm::CommSlots::update`]).
+    pub slots: super::comm::CommSlots,
     /// `+0x47c` "speaker_rotate" (`EulerMatrix`; zero until the file sets
     /// it). Channel A takes a copy.
     pub speaker_rotate: Matrix,
@@ -149,6 +153,7 @@ impl Default for HudReceiver {
     fn default() -> Self {
         Self {
             window: CommWindow::default(),
+            slots: super::comm::CommSlots::default(),
             speaker_rotate: Matrix::from_rows([[0.0; 3]; 3]),
             male_offset: Vector::ZERO,
             female_offset: Vector::ZERO,
