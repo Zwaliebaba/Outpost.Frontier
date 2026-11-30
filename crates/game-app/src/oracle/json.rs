@@ -195,6 +195,13 @@ impl OracleJson {
         self
     }
 
+    /// `Bool(nullptr, value)`.
+    pub fn item_bool(&mut self, value: bool) -> &mut Self {
+        self.sep(None);
+        self.text.push_str(if value { "true" } else { "false" });
+        self
+    }
+
     /// `Uint(nullptr, value)`.
     pub fn item_uint(&mut self, value: u32) -> &mut Self {
         self.sep(None);

@@ -2,9 +2,13 @@
 //! (`common_csys.cpp:207`), `RandomVector` (`common_misc.cpp:481`),
 //! `random_inside_sphere` (`common_misc.cpp:527`), `random_inside_ring`
 //! (`common_misc.cpp:601`) and
-//! `RotateWorldToObjectSpace` (`common_cobject_internal.h`).
+//! `RotateWorldToObjectSpace` (`common_cobject_internal.h`) and
+//! `Csys_interpolate` (`common_csys.cpp:676`).
 
-use neuron_core::math::{Matrix, Vector, transpose_transform};
+use neuron_core::math::{
+    Matrix, Transform, Vector, matrix_to_quaternion, quat_slerp, quaternion_to_matrix,
+    transpose_transform,
+};
 use neuron_core::rng::CrtRand;
 
 fn e(v: f32) -> f64 {
@@ -118,6 +122,31 @@ pub fn rotate_world_to_object(orientation: &Matrix, v: Vector) -> Vector {
     transpose_transform(orientation, v)
 }
 
+/// `Csys_interpolate(a, b, t)`: the position moved `t` of the way from
+/// `a`'s to `b`'s, rounded where the reference's x87 code stores to
+/// `float` (the z difference and `dx * t`, then each component), and the
+/// orientation slerped between the two as quaternions.
+#[must_use]
+pub fn csys_interpolate(a: &Transform, b: &Transform, t: f32) -> Transform {
+    let (pa, pb) = (a.translation, b.translation);
+    let dx = e(pb.x) - e(pa.x);
+    let dy = e(pb.y) - e(pa.y);
+    let dz = r(e(pb.z) - e(pa.z));
+    let dx_t = r(dx * e(t));
+    let translation = Vector {
+        x: r(e(dx_t) + e(pa.x)),
+        y: r(dy * e(t) + e(pa.y)),
+        z: r(e(dz) * e(t) + e(pa.z)),
+    };
+    let qb = matrix_to_quaternion(&b.rotation);
+    let qa = matrix_to_quaternion(&a.rotation);
+    let q = quat_slerp(&qa, &qb, t);
+    Transform {
+        rotation: quaternion_to_matrix(&q),
+        translation,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +181,21 @@ mod tests {
         let v = random_vector(2.0, &mut rng);
         let len = (e(v.x) * e(v.x) + e(v.y) * e(v.y) + e(v.z) * e(v.z)).sqrt();
         assert!((len - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn interpolation_moves_the_position_and_turns_the_orientation() {
+        let a = Transform::IDENTITY;
+        let mut b = Transform::IDENTITY;
+        b.translation = Vector::new(2.0, 4.0, -8.0);
+        // A quarter turn about z.
+        b.rotation = Matrix::from_rows([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
+        let mid = super::csys_interpolate(&a, &b, 0.5);
+        assert_eq!(mid.translation, Vector::new(1.0, 2.0, -4.0));
+        let m = mid.rotation.m;
+        assert!((m[0][0] - core::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((m[2][2] - 1.0).abs() < 1e-6);
+        let end = super::csys_interpolate(&a, &b, 1.0);
+        assert_eq!(end.translation, b.translation);
     }
 }
