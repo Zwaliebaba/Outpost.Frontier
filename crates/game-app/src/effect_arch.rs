@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use game_sim::data::DataSource;
+use game_sim::data::string_cache::StringCache;
 use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
 
@@ -907,10 +908,6 @@ pub struct EffectArchDb {
     pub lods: [EffectLodSizes; EFFECT_LOD_TABLE_ROWS],
     /// The reports, in order.
     pub reports: Vec<String>,
-    /// The spellings `StringAlloc(name, false)` hands back, by lower-case
-    /// name: the first spelling interned wins. The reference's cache is the
-    /// process's; the owner carries this one from load to load (D1403).
-    pub interned: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 impl Default for EffectArchDb {
@@ -921,7 +918,6 @@ impl Default for EffectArchDb {
             beams: BTreeMap::new(),
             types: EFFECT_TYPES,
             lods: [EffectLodSizes::default(); EFFECT_LOD_TABLE_ROWS],
-            interned: BTreeMap::new(),
             reports: Vec::new(),
         }
     }
@@ -929,6 +925,14 @@ impl Default for EffectArchDb {
 
 fn key(name: &[u8]) -> Vec<u8> {
     name.to_ascii_lowercase()
+}
+
+/// `StringAlloc(text, false)`: the spelling the process's cache holds for
+/// `text`, the first any loader interned (empty when the cache is full, as
+/// the reference's shared empty string).
+fn intern(strings: &mut StringCache, text: &[u8]) -> Vec<u8> {
+    let handle = strings.alloc(text, false);
+    strings.get(handle).to_vec()
 }
 
 /// `EffectTypeIndexFromName`: the row whose name matches exactly
@@ -944,50 +948,65 @@ pub fn effect_type_index(name: &[u8]) -> usize {
 impl EffectArchDb {
     /// `EffectArchLoadIni(path, false)`: one effects file from `source`;
     /// returns how many effect archetypes the registry gained.
+    ///
+    /// The names the reference passes through `StringAlloc(name, false)`
+    /// (the `[VisEffect]` and beam nicknames, and the names `vis_effect`,
+    /// `vis_generic` and `vis_beam` look up) are interned in `strings`, the
+    /// process's cache, so a name takes the first spelling any loader
+    /// interned.
     pub fn load_ini(
         &mut self,
         source: &dyn DataSource,
         path: &[u8],
         sound_known: &dyn Fn(u32) -> bool,
+        strings: &mut StringCache,
     ) -> usize {
         let before = self.effects.len();
         let Some(mut reader) = game_sim::data::open_ini(source, path) else {
             return 0;
         };
-        self.read(&mut reader, sound_known);
+        self.read(&mut reader, sound_known, strings);
         self.effects.len() - before
     }
 
     /// Every `[Data] effects` file of `config`, in file order
-    /// (`DataConfigProgress`'s `effects` key).
+    /// (`DataConfigProgress`'s `effects` key), interning in `strings`.
+    /// The client loads them after `DataConfig::startup`, so `strings` is
+    /// the cache the game data's load filled.
     #[must_use]
     pub fn from_config(
         source: &dyn DataSource,
         config: &game_sim::data::config::DataConfig,
         sound_known: &dyn Fn(u32) -> bool,
+        strings: &mut StringCache,
     ) -> Self {
         let mut db = Self::default();
         for entry in &config.entries {
             if entry.key.eq_ignore_ascii_case(b"effects") {
-                db.load_ini(source, &entry.value, sound_known);
+                db.load_ini(source, &entry.value, sound_known, strings);
             }
         }
         db
     }
 
     /// The sections of an open reader, in the reference's test order.
-    pub fn read(&mut self, reader: &mut IniReader, sound_known: &dyn Fn(u32) -> bool) {
+    pub fn read(
+        &mut self,
+        reader: &mut IniReader,
+        sound_known: &dyn Fn(u32) -> bool,
+        strings: &mut StringCache,
+    ) {
         while reader.read_header() {
             if reader.is_header(b"Effect") {
-                self.load_effect(reader, sound_known);
+                self.load_effect(reader, sound_known, strings);
             } else if reader.is_header(b"EffectLOD") {
                 self.load_lod(reader);
             } else if reader.is_header(b"EffectType") {
                 self.load_type(reader);
             } else if reader.is_header(b"VisEffect") {
-                self.load_vis_effect(reader);
+                self.load_vis_effect(reader, strings);
             } else if reader.is_header(b"BeamSpear") || reader.is_header(b"BeamBolt") {
-                self.load_beam(reader);
+                self.load_beam(reader, strings);
             }
         }
     }
@@ -1017,10 +1036,15 @@ impl EffectArchDb {
     /// The `[Effect]` branch: a new archetype, its values, then the
     /// registry; a repeated nickname is warned about and dropped (the
     /// reference's reload merge is not taken: `[Data]` loads with false).
-    fn load_effect(&mut self, reader: &mut IniReader, sound_known: &dyn Fn(u32) -> bool) {
+    fn load_effect(
+        &mut self,
+        reader: &mut IniReader,
+        sound_known: &dyn Fn(u32) -> bool,
+        strings: &mut StringCache,
+    ) {
         let mut arch = EffectArch::default();
         while reader.read_value() {
-            self.effect_value(&mut arch, reader, sound_known);
+            self.effect_value(&mut arch, reader, sound_known, strings);
         }
         if self.effects.contains_key(&arch.nickname_id) {
             self.reports.push(format!(
@@ -1038,6 +1062,7 @@ impl EffectArchDb {
         arch: &mut EffectArch,
         reader: &mut IniReader,
         sound_known: &dyn Fn(u32) -> bool,
+        strings: &mut StringCache,
     ) {
         if reader.is_value(b"nickname") {
             arch.nickname_id = create_id(&reader.value_string());
@@ -1058,7 +1083,7 @@ impl EffectArchDb {
             }
         } else if reader.is_value(b"vis_effect") || reader.is_value(b"vis_generic") {
             let generic = reader.is_value(b"vis_generic");
-            let name = self.intern(reader.value_string());
+            let name = intern(strings, &reader.value_string());
             let found = self.vis_effect(&name).map(|v| v.nickname.clone());
             if found.is_none() {
                 self.reports.push(format!(
@@ -1073,7 +1098,7 @@ impl EffectArchDb {
                 arch.vis_effect = found;
             }
         } else if reader.is_value(b"vis_beam") {
-            let name = self.intern(reader.value_string());
+            let name = intern(strings, &reader.value_string());
             arch.vis_beam = self.beam(&name).map(|b| b.nickname.clone());
             if arch.vis_beam.is_none() {
                 self.reports.push(format!(
@@ -1218,18 +1243,13 @@ impl EffectArchDb {
         }
     }
 
-    /// `StringAlloc(text, false)`: the first spelling of `text` interned.
-    fn intern(&mut self, text: Vec<u8>) -> Vec<u8> {
-        self.interned.entry(key(&text)).or_insert(text).clone()
-    }
-
     /// `VisEffectLoadSection`: `nickname` selects (finds or inserts) the
     /// entry; keys before it are dropped.
-    fn load_vis_effect(&mut self, reader: &mut IniReader) {
+    fn load_vis_effect(&mut self, reader: &mut IniReader, strings: &mut StringCache) {
         let mut current: Option<Vec<u8>> = None;
         while reader.read_value() {
             if reader.is_value(b"nickname") {
-                let nick = self.intern(reader.value_string());
+                let nick = intern(strings, &reader.value_string());
                 let k = key(&nick);
                 self.vis_effects.entry(k.clone()).or_default().nickname = nick;
                 current = Some(k);
@@ -1256,11 +1276,11 @@ impl EffectArchDb {
     /// `LoadBeamSection`: `nickname` selects (finds or inserts with the
     /// defaults) the beam, its kind from the header; the last selected one
     /// is clamped at the section's end.
-    fn load_beam(&mut self, reader: &mut IniReader) {
+    fn load_beam(&mut self, reader: &mut IniReader, strings: &mut StringCache) {
         let mut current: Option<Vec<u8>> = None;
         while reader.read_value() {
             if reader.is_value(b"nickname") {
-                let nick = self.intern(reader.value_string());
+                let nick = intern(strings, &reader.value_string());
                 let k = key(&nick);
                 let beam = self.beams.entry(k.clone()).or_default();
                 beam.nickname = nick;
@@ -1288,7 +1308,11 @@ mod tests {
         let mut reader = IniReader::new();
         assert!(reader.open_memory(text));
         let mut db = EffectArchDb::default();
-        db.read(&mut reader, &|id| id == create_id(b"fire_snd"));
+        db.read(
+            &mut reader,
+            &|id| id == create_id(b"fire_snd"),
+            &mut StringCache::new(),
+        );
         db
     }
 
