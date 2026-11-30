@@ -863,79 +863,7 @@ mod tests {
         assert!(effects.beams.get(id).is_some());
     }
 
-    /// Sound sources that keep what they are told.
-    #[derive(Default)]
-    struct Sounds {
-        /// Each source's references, attach, playing state and looping.
-        sources: Vec<(i32, i32, bool, bool)>,
-        /// The sounds that start (by id).
-        known: Vec<u32>,
-        calls: Vec<String>,
-    }
-
-    impl SoundSources for Sounds {
-        fn create_source_3d(&mut self) -> Option<SourceKey> {
-            self.sources.push((1, -1, false, false));
-            Some(SourceKey(
-                u32::try_from(self.sources.len() - 1).expect("few"),
-            ))
-        }
-        fn set_pose(
-            &mut self,
-            s: SourceKey,
-            attach: Option<neuron_core::scene::InstanceId>,
-            local: &[f32; 12],
-        ) {
-            let attach = attach.map_or(-1, |i| i32::try_from(i.index()).expect("small"));
-            self.sources[s.0 as usize].1 = attach;
-            self.calls
-                .push(format!("pose {} {attach} {:?}", s.0, &local[9..]));
-        }
-        fn set_world_position(&mut self, s: SourceKey, world: [f32; 3]) {
-            self.calls.push(format!("world {} {world:?}", s.0));
-        }
-        fn set_velocity(&mut self, s: SourceKey, velocity: [f32; 3]) {
-            self.calls.push(format!("velocity {} {velocity:?}", s.0));
-        }
-        fn set_looping(&mut self, s: SourceKey, looping: bool) {
-            self.sources[s.0 as usize].3 = looping;
-        }
-        fn start(&mut self, s: SourceKey, id: u32, extra: i32) -> bool {
-            assert_eq!(extra, 0);
-            let ok = self.known.contains(&id);
-            self.sources[s.0 as usize].2 = ok;
-            ok
-        }
-        fn is_active(&self, s: SourceKey) -> bool {
-            let (refs, _, playing, _) = self.sources[s.0 as usize];
-            refs > 0 && playing
-        }
-        fn stop(&mut self, s: SourceKey) {
-            self.sources[s.0 as usize].2 = false;
-            self.calls.push(format!("stop {}", s.0));
-        }
-        fn add_ref(&mut self, s: SourceKey) {
-            self.sources[s.0 as usize].0 += 1;
-        }
-        fn set_instance_frame(
-            &mut self,
-            instance: neuron_core::scene::InstanceId,
-            frame: Option<([f32; 12], [f32; 3])>,
-        ) {
-            self.calls.push(format!(
-                "frame {} {:?}",
-                instance.index(),
-                frame.map(|(t, v)| (t[9], v[2]))
-            ));
-        }
-        fn release(&mut self, s: SourceKey) -> i32 {
-            self.sources[s.0 as usize].0 -= 1;
-            self.sources[s.0 as usize].0
-        }
-        fn attach_handle(&self, s: SourceKey) -> i32 {
-            self.sources[s.0 as usize].1
-        }
-    }
+    use crate::fx_host::RecordingSounds as Sounds;
 
     fn sound_arch(looping: bool) -> EffectArch {
         EffectArch {
@@ -1003,7 +931,10 @@ mod tests {
         // The spawn's own reference went; the companion's and the list's
         // remain. Looping by the flag, attached to instance 6.
         assert_eq!(fx.sounds.sources[0], (2, 6, true, true));
-        assert_eq!(fx.sounds.calls, ["pose 0 6 [1.0, 2.0, 3.0]"]);
+        assert_eq!(
+            fx.sounds.calls,
+            ["pose 0 6 [1.0, 2.0, 3.0]", "start 0 0xa2cb7c4a 0"]
+        );
         assert_eq!(list.nodes.len(), 1);
         assert!(companion.alive(&effects, &fx));
 
@@ -1012,7 +943,7 @@ mod tests {
         list.detach_part(6, None, &|p, i| p == i, &mut effects, &Alive, &mut fx);
         assert!(list.nodes.is_empty());
         assert_eq!(
-            fx.sounds.calls[1..],
+            fx.sounds.calls[2..],
             ["pose 0 -1 [0.0, 0.0, 0.0]", "stop 0"]
         );
         assert_eq!(fx.sounds.sources[0].0, 1, "the companion's reference");
@@ -1100,7 +1031,11 @@ mod tests {
         assert_eq!(made, Some(None), "made, no companion asked for");
         assert_eq!(
             fx.sounds.calls,
-            ["world 0 [5.0, 6.0, 7.0]", "velocity 0 [0.0, 0.0, -9.0]"]
+            [
+                "world 0 [5.0, 6.0, 7.0]",
+                "velocity 0 [0.0, 0.0, -9.0]",
+                "start 0 0xa2cb7c4a 0"
+            ]
         );
         // Not looping; the spawn's reference released, nothing holds it.
         assert_eq!(fx.sounds.sources[0], (0, -1, true, false));

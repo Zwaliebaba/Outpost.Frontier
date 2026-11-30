@@ -698,6 +698,8 @@ where
         options: weapons.options,
         player: Some(ship),
         player_id: link.receiver.login.connection_id,
+        first_person: app.cameras.active()
+            == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
     };
     let (lines, messages) =
