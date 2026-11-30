@@ -37,7 +37,11 @@
 //!    of `SpaceEffectsDrawFrame`: `LESSEQUAL` and no dithering around it,
 //!    the `BATCH_PARTICLES` option handed to `SetUseMaterialBatcher`; the
 //!    child effects draw as their appearances' children and the mesh
-//!    appearances' meshes through the render manager).
+//!    appearances' meshes through the render manager). A frame whose owner
+//!    draws its scene's effects ([`Engine::frame_scene`], the space state)
+//!    runs that owner's draw phase here instead ([`super::SceneEffects`]):
+//!    every effect is then the owner's walk's, which steps and draws it in
+//!    one pass as `SpaceEffectsDrawFrame` does, and step 3 leaves it alone.
 //! 6. `ClearWin3DBuffers(0x100)`, `Win3DSetDepthFunc(4)`, `Win3DDrawAll`
 //!    through the engine's draw host ([`super::ui_host::UiHost`]: the
 //!    immediate-mode layer, the line batchers, the control meshes with
@@ -60,17 +64,15 @@
 use crate::input::mouse::MousePlatform;
 use crate::render::appearance::{AppearanceServices, Camera, MeshView};
 use crate::render::ff::device::{Backend, ClearFlags};
-use crate::render::particles::ParticleDraw;
 use crate::render::stack::{StackAppearance, draw_deformable};
 use crate::ui::message::Input;
 use crate::ui::quad_batch::{FfQuadDevice, QuadBatcher};
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer, capability};
 
+use super::scene_fx::{SceneDraw, SceneEffects};
 use super::ui_host::UiHost;
 use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 
-/// `D3DRS_ZFUNC`.
-const RS_ZFUNC: u32 = 23;
 /// `D3DRS_DITHERENABLE`.
 const RS_DITHERENABLE: u32 = 26;
 /// `D3DTSS_MIPFILTER`.
@@ -133,6 +135,9 @@ pub struct FrameReport {
     pub scripts: usize,
     /// Effects updated and drawn.
     pub effects: usize,
+    /// Engine-made effects a scene-effects frame left alone (none in the
+    /// game: every space effect is the walk's).
+    pub unowned_effects: usize,
     /// Model instance trees drawn (the backdrop and star sphere included).
     pub models: usize,
     /// Deformable models drawn.
@@ -175,7 +180,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// own mouse model is updated first when `input.mouse` gives it a
     /// device, and the cursor is drawn at it.
     pub fn frame(&mut self, input: FrameInput<'_>, camera: &mut dyn Camera) -> FrameReport {
-        self.run_frame(input, camera, None)
+        self.run_frame(input, camera, None, None)
     }
 
     /// [`Engine::frame`] with the game's mouse: after the interface's draw
@@ -189,7 +194,23 @@ impl<B: Backend + 'static> Engine<B> {
         camera: &mut dyn Camera,
         mouse: &mut dyn FrameMouse,
     ) -> FrameReport {
-        self.run_frame(input, camera, Some(mouse))
+        self.run_frame(input, camera, Some(mouse), None)
+    }
+
+    /// [`Engine::frame`] or [`Engine::frame_with_mouse`] for a frame whose
+    /// owner draws its scene's effects: `scene`'s draw phase runs in step 5
+    /// after the deformables, in place of the engine's own effects (the
+    /// space state's `SpaceEffectsDrawFrame`). Every live effect is then
+    /// the scene's; `None` is the plain frame.
+    pub fn frame_scene<S: SceneEffects<B>>(
+        &mut self,
+        input: FrameInput<'_>,
+        camera: &mut dyn Camera,
+        mouse: Option<&mut dyn FrameMouse>,
+        scene: Option<&mut S>,
+    ) -> FrameReport {
+        let scene = scene.map(|s| s as &mut dyn SceneEffects<B>);
+        self.run_frame(input, camera, mouse, scene)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -198,6 +219,7 @@ impl<B: Backend + 'static> Engine<B> {
         input: FrameInput<'_>,
         camera: &mut dyn Camera,
         frame_mouse: Option<&mut dyn FrameMouse>,
+        scene: Option<&mut dyn SceneEffects<B>>,
     ) -> FrameReport {
         let mut report = FrameReport::default();
         self.frame_index += 1;
@@ -265,7 +287,7 @@ impl<B: Backend + 'static> Engine<B> {
             };
             // The space effects' own walk steps theirs.
             for live in self.effects.iter_mut().flatten() {
-                if live.owner != FxOwner::Engine {
+                if live.owner != FxOwner::Engine || scene.is_some() {
                     continue;
                 }
                 let doubled = live.mark(frame_index, FxCall::Compose)
@@ -351,21 +373,25 @@ impl<B: Backend + 'static> Engine<B> {
             );
             report.deformables += 1;
         }
-        if self
+        drop(side);
+        // The engine's own effects. In a frame whose owner draws its scene's
+        // effects (the space state) every effect is the walk's, as every
+        // space effect goes through `SpaceEffectsDrawFrame`'s buckets: one
+        // the engine made is counted in the report and neither stepped nor
+        // drawn (no game code makes one).
+        let engine_owned = self
             .effects
             .iter()
             .flatten()
-            .any(|live| live.owner == FxOwner::Engine)
+            .filter(|live| live.owner == FxOwner::Engine)
+            .count();
+        if scene.is_some() {
+            report.unowned_effects = engine_owned;
+        } else if engine_owned > 0
+            && let Some(saved) = self.particle_pass_begin()
         {
-            // SpaceEffectsDrawFrame's particle part: LESSEQUAL and no
-            // dithering around the draw, the batcher option handed over.
+            let mut side = self.render.borrow_mut();
             let RenderSide { stack, manager } = &mut *side;
-            let z_func = ParticleDraw::render_state(stack, RS_ZFUNC);
-            ParticleDraw::set_render_state(stack, RS_ZFUNC, 4);
-            let dither = ParticleDraw::render_state(stack, RS_DITHERENABLE);
-            ParticleDraw::set_render_state(stack, RS_DITHERENABLE, 0);
-            self.particles
-                .set_use_material_batcher(self.particle_batcher);
             let mut services = EffectServices {
                 stack,
                 manager: Some(manager),
@@ -373,20 +399,29 @@ impl<B: Backend + 'static> Engine<B> {
                 data: self.data.as_ref(),
                 meshes: Some(&mut self.fx_meshes),
             };
-            if self.particles.begin_draw(&mut services) >= 0 {
-                for live in self.effects.iter_mut().flatten() {
-                    if live.owner != FxOwner::Engine {
-                        continue;
-                    }
-                    self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
-                    live.effect.draw(&mut self.particles, camera, &mut services);
-                    report.effects += 1;
+            for live in self.effects.iter_mut().flatten() {
+                if live.owner != FxOwner::Engine {
+                    continue;
                 }
-                self.particles.end_draw(camera, &mut services);
+                self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
+                live.effect.draw(&mut self.particles, camera, &mut services);
+                report.effects += 1;
             }
-            ParticleDraw::set_render_state(stack, RS_DITHERENABLE, dither);
-            ParticleDraw::set_render_state(stack, RS_ZFUNC, z_func);
+            drop(side);
+            self.particle_pass_end(camera, saved, true);
         }
+        // The frame owner's scene effects (`SpaceEffectsDrawFrame`).
+        if let Some(scene) = scene {
+            let mut draw = SceneDraw {
+                engine: self,
+                camera,
+                dt: dt_f32,
+                drawn: 0,
+            };
+            scene.draw_phase(&mut draw);
+            report.effects += draw.drawn;
+        }
+        let mut side = self.render.borrow_mut();
 
         // 6. The interface over the scene.
         self.elapsed += dt;

@@ -36,6 +36,7 @@ pub mod session;
 pub mod space_camera;
 pub mod space_camera_first;
 pub mod space_camera_third;
+pub mod space_effects;
 pub mod space_frame;
 pub mod space_state;
 pub mod star_system;
@@ -392,14 +393,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             ui_input: Vec::new(),
             ui_updated: true,
         };
-        match window.as_mut() {
-            Some(w) => {
-                cx.interface.frame_with_mouse(input, &mut camera, w);
-            }
-            None => {
-                cx.interface.frame(input, &mut camera);
-            }
-        }
+        // The current state's effects (the space state's
+        // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
+        // states' frames are the plain ones.
+        let scene = states.scene_effects();
+        let mouse = window
+            .as_mut()
+            .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
+        cx.interface.frame_scene(input, &mut camera, mouse, scene);
         if let Some(e) = cx.interface.device().backend.errors.first() {
             return Err(failure(format!("renderer: {e}")));
         }

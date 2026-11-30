@@ -6,8 +6,8 @@
 //! The visual effect's reference and the `.ale` load on its first
 //! reference (`VisEffectArchAddRef`, `VisEffectArchRelease`) are the
 //! game's: the client's host wraps this one. The draw (`Slot9`) needs the
-//! frame's camera and the particle system's `BeginDraw`, so it runs in the
-//! engine's draw phase, not through this host.
+//! frame's camera and the particle system's `BeginDraw`: it draws only in
+//! the frame's particle pass ([`super::SceneDraw::particle_pass`]).
 
 use neuron_core::fx_data::NodeClass;
 
@@ -15,7 +15,9 @@ use crate::render::effects::host::{FxCreateError, FxHandle, ParticleHost, Partic
 use crate::render::ff::device::Backend;
 use crate::render::particles::EffectError;
 
-use super::{EffectServices, Engine, FxCall, FxOwner, LiveEffect, cleanup_effect};
+use crate::render::appearance::Camera;
+
+use super::{EffectServices, Engine, FxCall, FxOwner, LiveEffect, RenderSide, cleanup_effect};
 
 /// The engine's particle system for the space effects' calls. Dropping it
 /// settles the mesh factory's meshes, as the engine does after its effect
@@ -23,6 +25,9 @@ use super::{EffectServices, Engine, FxCall, FxOwner, LiveEffect, cleanup_effect}
 pub struct EngineFx<'e, B: Backend + 'static> {
     engine: &'e mut Engine<B>,
     reports: Vec<String>,
+    /// The frame's camera inside the particle pass, where the host draws.
+    camera: Option<&'e mut dyn Camera>,
+    drawn: usize,
 }
 
 impl<B: Backend + 'static> Engine<B> {
@@ -31,11 +36,29 @@ impl<B: Backend + 'static> Engine<B> {
         EngineFx {
             engine: self,
             reports: Vec::new(),
+            camera: None,
+            drawn: 0,
+        }
+    }
+
+    /// The host inside the particle pass, drawing with `camera`.
+    pub(super) fn drawing_host<'e>(&'e mut self, camera: &'e mut dyn Camera) -> EngineFx<'e, B> {
+        EngineFx {
+            engine: self,
+            reports: Vec::new(),
+            camera: Some(camera),
+            drawn: 0,
         }
     }
 }
 
 impl<B: Backend + 'static> EngineFx<'_, B> {
+    /// Effects drawn through this host.
+    #[must_use]
+    pub fn drawn(&self) -> usize {
+        self.drawn
+    }
+
     /// The reports the effects made, in order.
     pub fn take_reports(&mut self) -> Vec<String> {
         std::mem::take(&mut self.reports)
@@ -182,8 +205,37 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
         self.engine.fx_double_calls += usize::from(doubled == Some(true));
     }
 
-    /// Runs in the engine's draw phase instead (see the module's notes).
-    fn draw(&mut self, _fx: FxHandle) {}
+    /// `Slot9` with the frame's camera, inside the particle pass
+    /// ([`super::SceneDraw::particle_pass`]); outside it there is no camera
+    /// and nothing is drawn.
+    fn draw(&mut self, fx: FxHandle) {
+        let Some(camera) = self.camera.as_deref_mut() else {
+            return;
+        };
+        let engine = &mut *self.engine;
+        let frame = engine.frame_index;
+        let Some(live) = engine
+            .effects
+            .get_mut(fx.0)
+            .and_then(Option::as_mut)
+            .filter(|live| live.owner == FxOwner::Space)
+        else {
+            return;
+        };
+        let mut side = engine.render.borrow_mut();
+        let RenderSide { stack, manager } = &mut *side;
+        let mut services = EffectServices {
+            stack,
+            manager: Some(manager),
+            scene: &engine.scene,
+            data: engine.data.as_ref(),
+            meshes: Some(&mut engine.fx_meshes),
+        };
+        engine.fx_double_calls += usize::from(live.mark(frame, FxCall::Draw));
+        live.effect
+            .draw(&mut engine.particles, camera, &mut services);
+        self.drawn += 1;
+    }
 
     fn report(&mut self, text: String) {
         self.reports.push(text);

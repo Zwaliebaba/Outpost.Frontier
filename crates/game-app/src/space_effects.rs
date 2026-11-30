@@ -1,0 +1,233 @@
+//! The space state's effects in the frame (`SpaceEffectsDrawFrame`,
+//! `space_scene_obj_draw.cpp`; work package P5.6): the live particle
+//! effects and beams in their type buckets, walked in the engine's draw
+//! phase through [`SceneEffects`].
+//!
+//! The reference has no other step for them: the bucket walk creates,
+//! places, composes, updates and draws each effect in one pass, between
+//! the particle system's `BeginDraw` and `EndDraw`; the beams are walked
+//! after it into one vertex batch, flushed with the `code_beam` texture.
+//! The space camera's `DrawScene` around the call (its lights, fog and
+//! near and far planes, the jump tunnel's two typed calls) is P5.4's and
+//! not ported (D1405).
+
+use neuron_client::engine::{SceneDraw, SceneEffects};
+use neuron_client::render::effects::batch::EffectVertexBatch;
+use neuron_client::render::effects::beam::BeamEffect;
+use neuron_client::render::effects::particle::ParticleEffect;
+use neuron_client::render::effects::set::{
+    EFFECT_TYPE_BUCKETS, EffectCamera, EffectHost, EffectSet, EffectTypeParams, WalkFrame,
+};
+use neuron_client::render::ff::device::Backend;
+use neuron_core::hash::name_crc32;
+use neuron_core::math::{Transform, Vector};
+
+use crate::effect_arch::{EFFECT_TYPE_COUNT, EffectTypeInfo};
+
+/// `kGameOptEffectsGroup` (`[EFFECTS]`).
+pub const OPT_EFFECTS: u32 = 0x25;
+/// `kGameOptParticles` (`PARTICLES`).
+pub const OPT_PARTICLES: u32 = 0x26;
+/// The particle buckets: `SpaceEffectsDrawFrame(-1)` walks types below
+/// this inside the particle pass.
+pub const PARTICLE_TYPES: usize = 0x2b;
+/// The beam types the walk visits after the particle pass.
+pub const BEAM_TYPES: std::ops::RangeInclusive<usize> = 0x2c..=0x2e;
+
+/// The space state's live effects.
+#[derive(Debug)]
+pub struct SpaceEffects {
+    /// The particle effects (`FParticleEffect`).
+    pub particles: EffectSet<ParticleEffect>,
+    /// The beams (`FBeamEffect`).
+    pub beams: EffectSet<BeamEffect>,
+    /// `G_EffectVertexBatch`.
+    pub batch: EffectVertexBatch,
+    /// `G_EffectTypeTable` as the walk reads it.
+    pub types: [EffectTypeParams; EFFECT_TYPE_BUCKETS],
+    /// The frame's camera as the effects read it; `None` draws nothing
+    /// (no space camera is active).
+    pub camera: Option<EffectCamera>,
+    /// `G_BeamEffectTexture`'s frame 0, once the `code_beam` shape is
+    /// loaded.
+    pub beam_texture: Option<u32>,
+    /// The frame's state the walk reads.
+    pub walk: WalkState,
+}
+
+/// The values of [`WalkFrame`] the space state sets each frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkState {
+    /// `GenericEffectPerf` (the performance options' generic effects).
+    pub generic_effect_perf: f32,
+    /// The camera is the cockpit's.
+    pub first_person: bool,
+    /// The single-player server is paused.
+    pub server_paused: bool,
+    /// The `PARTICLE_LOD` option.
+    pub particle_lod: bool,
+}
+
+impl Default for WalkState {
+    fn default() -> Self {
+        Self {
+            generic_effect_perf: 1.0,
+            first_person: false,
+            server_paused: false,
+            particle_lod: false,
+        }
+    }
+}
+
+/// The type table's rows as the walk reads them (one per bucket).
+#[must_use]
+pub fn walk_types(
+    table: &[EffectTypeInfo; EFFECT_TYPE_COUNT],
+) -> [EffectTypeParams; EFFECT_TYPE_BUCKETS] {
+    let mut types = [EffectTypeParams {
+        priority: 0.0,
+        generic_priority: 0.0,
+        radius: 0.0,
+        visibility_offscreen: false,
+        update_offscreen: false,
+        run_time: 0.0,
+        pbubble_near: 0.0,
+        pbubble_far: 0.0,
+    }; EFFECT_TYPE_BUCKETS];
+    for (row, info) in types.iter_mut().zip(table) {
+        *row = EffectTypeParams {
+            priority: info.priority,
+            generic_priority: info.generic_priority,
+            radius: info.radius,
+            visibility_offscreen: info.visibility_offscreen,
+            update_offscreen: info.update_offscreen,
+            run_time: info.run_time,
+            pbubble_near: info.pbubble_near,
+            pbubble_far: info.pbubble_far,
+        };
+    }
+    types
+}
+
+impl Default for SpaceEffects {
+    fn default() -> Self {
+        Self {
+            particles: EffectSet::default(),
+            beams: EffectSet::default(),
+            batch: EffectVertexBatch::default(),
+            types: walk_types(&crate::effect_arch::EFFECT_TYPES),
+            camera: None,
+            beam_texture: None,
+            walk: WalkState::default(),
+        }
+    }
+}
+
+/// The effects' answers about the world. The client's objects are not
+/// wired yet: every effect stands free.
+struct FreeStanding;
+
+impl EffectHost for FreeStanding {
+    fn instance_transform(&self, _instance: i32) -> Transform {
+        Transform::IDENTITY
+    }
+    fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+        None
+    }
+    fn watched(&self, _watch: u32) -> bool {
+        false
+    }
+}
+
+impl SpaceEffects {
+    /// Live effects of both kinds.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.particles.iter().count() + self.beams.iter().count()
+    }
+}
+
+impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
+    /// `SpaceEffectsDrawFrame(camera, frame time, -1)`: every particle
+    /// bucket inside the particle pass, then the beams into one batch and
+    /// its flush.
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        if scene.game_option(OPT_EFFECTS) == 0 {
+            return;
+        }
+        let Some(cam) = self.camera else {
+            return;
+        };
+        scene.set_quad_material_key(name_crc32(b"effects"));
+        let dt = scene.dt.min(0.1);
+        let particles_on = scene.game_option(OPT_PARTICLES) != 0;
+        let frame = WalkFrame {
+            host: &FreeStanding,
+            types: &self.types,
+            generic_effect_perf: self.walk.generic_effect_perf,
+            particles: particles_on,
+            first_person: self.walk.first_person,
+            server_paused: self.walk.server_paused,
+            beam_texture: self.beam_texture.is_some(),
+            particle_lod: self.walk.particle_lod,
+        };
+        if particles_on {
+            let (set, batch) = (&mut self.particles, &mut self.batch);
+            scene.particle_pass(|fx| {
+                for type_id in 0..PARTICLE_TYPES {
+                    set.walk(type_id, dt, &cam, &frame, batch, fx);
+                }
+            });
+        }
+        let flush = self.beams.iter().next().is_some() && self.beam_texture.is_some();
+        if flush {
+            self.batch.reset();
+        }
+        {
+            let mut fx = scene.host();
+            for type_id in BEAM_TYPES {
+                self.beams
+                    .walk(type_id, dt, &cam, &frame, &mut self.batch, &mut fx);
+            }
+        }
+        if flush && let Some(texture) = self.beam_texture {
+            scene.flush_beams(&self.batch, &cam.view.to_words(), texture);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_walk_reads_the_type_table() {
+        let types = walk_types(&crate::effect_arch::EFFECT_TYPES);
+        let first = crate::effect_arch::EFFECT_TYPES[0];
+        assert_eq!(types[0].radius, first.radius);
+        assert_eq!(types[0].run_time, first.run_time);
+        let last = crate::effect_arch::EFFECT_TYPES[EFFECT_TYPE_BUCKETS - 1];
+        assert_eq!(types[EFFECT_TYPE_BUCKETS - 1].priority, last.priority);
+    }
+
+    #[test]
+    fn the_space_controller_hands_its_camera_to_the_effects() {
+        let surface = neuron_client::ui::widescreen::Surface::default();
+        let mut app = crate::space_state::SpaceApp::new(surface, 1);
+        app.refresh_effect_camera();
+        assert!(app.effects.camera.is_none(), "no camera is active");
+        let _ = app.cameras.switch_mode(b"player");
+        app.refresh_effect_camera();
+        let cam = app.effects.camera.expect("the player camera");
+        let active = app.cameras.active_camera().expect("active");
+        assert_eq!(cam.z_near, active.camera.z_near);
+        assert_eq!(cam.plane_x, active.camera.plane_x);
+    }
+
+    #[test]
+    fn a_new_set_holds_nothing() {
+        let effects = SpaceEffects::default();
+        assert_eq!(effects.live(), 0);
+        assert!(effects.camera.is_none());
+    }
+}

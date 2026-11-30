@@ -922,6 +922,7 @@ fn the_engine_draws_a_planet_and_its_atmosphere() {
 /// destructor cleans the effect up and releases its meshes.
 #[test]
 fn the_space_effects_drive_an_engine_effect() {
+    use neuron_client::engine::{SceneDraw, SceneEffects};
     use neuron_client::render::effects::batch::EffectVertexBatch;
     use neuron_client::render::effects::host::ParticleVis;
     use neuron_client::render::effects::particle::{ParticleArch, ParticleEffect, start_particle};
@@ -929,6 +930,29 @@ fn the_space_effects_drive_an_engine_effect() {
         EFFECT_TYPE_BUCKETS, EffectCamera, EffectHost, EffectSet, EffectTypeParams, WalkFrame,
     };
     use neuron_core::math::{Transform, Vector};
+
+    /// The space state's draw phase in miniature: `walks` walks of the
+    /// bucket inside the particle pass.
+    struct Space<'a> {
+        set: &'a mut EffectSet<ParticleEffect>,
+        frame: &'a WalkFrame<'a>,
+        cam: &'a EffectCamera,
+        batch: &'a mut EffectVertexBatch,
+        walks: usize,
+        reports: usize,
+    }
+    impl SceneEffects<RecordingBackend> for Space<'_> {
+        fn draw_phase(&mut self, scene: &mut SceneDraw<'_, RecordingBackend>) {
+            let dt = scene.dt;
+            assert!(scene.particle_pass(|fx| {
+                for _ in 0..self.walks {
+                    self.set
+                        .walk(TYPE, dt, self.cam, self.frame, self.batch, fx);
+                }
+                self.reports += fx.take_reports().len();
+            }));
+        }
+    }
 
     struct Free;
     impl EffectHost for Free {
@@ -1028,15 +1052,59 @@ fn the_space_effects_drive_an_engine_effect() {
             |p| p
         ));
     }
-    // One walk a frame: the engine's frame leaves the space-owned effect
-    // to the walk, so nothing is composed, updated or drawn twice.
+    // One walk a frame, in the frame's draw phase: the engine leaves the
+    // space-owned effect to the walk, so nothing is composed, updated or
+    // drawn twice, and the walk draws it.
+    let mut drawn = 0;
+    let mut space = Space {
+        set: &mut set,
+        frame: &frame,
+        cam: &cam,
+        batch: &mut batch,
+        walks: 1,
+        reports: 0,
+    };
     for _ in 0..5 {
-        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
-        let mut fx = engine.effects_host();
-        set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
-        assert!(fx.take_reports().is_empty());
+        let report = engine.frame_scene(
+            FrameInput::idle(1.0 / 30.0),
+            &mut Viewer,
+            None,
+            Some(&mut space),
+        );
+        drawn += report.effects;
+        assert_eq!(report.unowned_effects, 0);
     }
+    assert_eq!(space.reports, 0);
+    assert_eq!(drawn, 5, "the walk drew the tube each frame");
     assert_eq!(engine.fx_double_calls(), 0, "one owner per effect");
+    // Two walks in one frame compose, update and draw it a second time,
+    // and the count says so.
+    space.walks = 2;
+    engine.frame_scene(
+        FrameInput::idle(1.0 / 30.0),
+        &mut Viewer,
+        None,
+        Some(&mut space),
+    );
+    space.walks = 1;
+    assert_eq!(
+        engine.fx_double_calls(),
+        3,
+        "the second compose, update and draw"
+    );
+    let doubled = engine.fx_double_calls();
+    // An effect the engine made, in a frame whose effects are the scene's:
+    // counted, neither stepped nor drawn.
+    let stray = engine.create_effect(b"gf_TLR_tube").expect("the tube");
+    let report = engine.frame_scene(
+        FrameInput::idle(1.0 / 30.0),
+        &mut Viewer,
+        None,
+        Some(&mut space),
+    );
+    assert_eq!(report.unowned_effects, 1);
+    assert_eq!(report.effects, 1, "only the walk's effect is drawn");
+    engine.destroy_effect(stray);
     assert!(
         set.get(id).and_then(|p| p.fx).is_some(),
         "the tube was made"
@@ -1045,14 +1113,6 @@ fn the_space_effects_drive_an_engine_effect() {
         engine.fx_mesh_count().0 > 0,
         "the tube's mesh appearances asked for meshes"
     );
-    // A second walk in the same frame composes and updates the effect a
-    // second time, and the count says so.
-    {
-        let mut fx = engine.effects_host();
-        set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
-    }
-    assert_eq!(engine.fx_double_calls(), 2, "the second compose and update");
-    let doubled = engine.fx_double_calls();
     {
         let mut fx = engine.effects_host();
         set.kill(id, &frame, &mut fx);
@@ -1061,10 +1121,21 @@ fn the_space_effects_drive_an_engine_effect() {
         // walk drops it, at the end of its second.
         set.release(id, &mut fx);
     }
+    let mut space = Space {
+        set: &mut set,
+        frame: &frame,
+        cam: &cam,
+        batch: &mut batch,
+        walks: 1,
+        reports: 0,
+    };
     for _ in 0..40 {
-        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
-        let mut fx = engine.effects_host();
-        set.walk(TYPE, 1.0 / 30.0, &cam, &frame, &mut batch, &mut fx);
+        engine.frame_scene(
+            FrameInput::idle(1.0 / 30.0),
+            &mut Viewer,
+            None,
+            Some(&mut space),
+        );
     }
     assert!(set.get(id).is_none(), "the effect ended after its second");
     assert_eq!(engine.fx_double_calls(), doubled, "one owner per effect");
