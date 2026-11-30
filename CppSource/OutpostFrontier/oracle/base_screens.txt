@@ -55,5 +55,66 @@ dump ship-dealer-closed
 clickat RoomControl1
 wait 120
 dump repair
+command USER_CANCEL
+wait 60
+dump repair-closed
+
+# The bar (ButtonControl2, bar.3db): its room, then each of its first three room buttons (the
+# news and mission vendors among them), each dumped and cancelled. Appended after the screens
+# above, so their dump numbers do not move.
+clickat ButtonControl2
+wait 90
+dump bar-room
+clickat RoomControl1
+wait 180
+dump bar-button1
+command USER_CANCEL
+wait 60
+dump bar-button1-closed
+clickat RoomControl2
+wait 180
+dump bar-button2
+command USER_CANCEL
+wait 60
+dump bar-button2-closed
+clickat RoomControl3
+wait 180
+dump bar-button3
+command USER_CANCEL
+wait 60
+dump bar-button3-closed
+
+# The NeuroNet bar's panels (nn_main_button.cpp's icons): the navigation map, the inventory,
+# the mission log, the player's information and the help, each opened, dumped and cancelled.
+clickat NNNavmapButtonRoot
+wait 120
+dump nn-navmap
+command USER_CANCEL
+wait 60
+dump nn-navmap-closed
+clickat NNInventoryButtonRoot
+wait 120
+dump nn-inventory
+command USER_CANCEL
+wait 60
+dump nn-inventory-closed
+clickat NNMissionLogButtonRoot
+wait 120
+dump nn-missionlog
+command USER_CANCEL
+wait 60
+dump nn-missionlog-closed
+clickat NNPlayerInfoButtonRoot
+wait 120
+dump nn-playerinfo
+command USER_CANCEL
+wait 60
+dump nn-playerinfo-closed
+clickat NNHelpButtonRoot
+wait 120
+dump nn-help
+command USER_CANCEL
+wait 60
+dump nn-help-closed
 
 quit
