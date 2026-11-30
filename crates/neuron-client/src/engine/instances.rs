@@ -1,0 +1,233 @@
+//! The engine calls the client's model loaders make
+//! (`MiscUtilLoadEngineInstance` and its kin, work package P5.9): the
+//! material cache of `client_cliobj.cpp` (`FCliMaterialEntry`, keyed by the
+//! path's name CRC and counted), `Archetype::Load` over an open archive,
+//! and the scene engine's archetypes, instances and animation scripts.
+//!
+//! The material cache's entry holds the groups its archive's libraries
+//! loaded; its last release unloads them, and the engine's teardown
+//! unloads those of the entries left (`FlushMaterialCache`).
+
+use std::collections::BTreeMap;
+
+use neuron_core::anim::AnimScript;
+use neuron_core::hash::name_crc32;
+use neuron_core::scene::{ArchetypeId, InstanceId};
+use neuron_core::vfs::{FileSystem, UtfFileSystem};
+
+use super::{ArchiveLoad, Engine, Loaded, apply_extents, load_libraries};
+use crate::render::ff::device::Backend;
+
+/// A material cache entry (`FCliMaterialEntry*`), named by its path's CRC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MaterialEntry(u32);
+
+impl MaterialEntry {
+    /// The path's name CRC (`+0x00`).
+    #[must_use]
+    pub fn path_crc(self) -> u32 {
+        self.0
+    }
+}
+
+/// One cached entry: the groups its archive's libraries loaded, and its
+/// count.
+#[derive(Default)]
+pub(super) struct CachedMaterial {
+    load: ArchiveLoad,
+    groups: Loaded,
+    refs: i32,
+}
+
+/// The material cache (`GMaterialCacheByCrc`).
+#[derive(Default)]
+pub(super) struct MaterialCache {
+    entries: BTreeMap<u32, CachedMaterial>,
+}
+
+/// `GetFileSysPath`'s buffer (`0x100` characters).
+const FILE_SYS_PATH: usize = 0x100;
+
+impl<B: Backend + 'static> Engine<B> {
+    /// An archive of the data opened by its path
+    /// (`DAEngine_create_filesystem`), if it opens.
+    #[must_use]
+    pub fn open_file(&self, path: &[u8]) -> Option<UtfFileSystem> {
+        self.open_archive(path).ok()
+    }
+
+    /// `ResolveMaterialEntryFromFs(fs, path, force_apply, -1)`: the cache's
+    /// entry for `path`, which gains a count, or a new one loaded from
+    /// `fs`'s libraries (none loaded: no entry); with `force_apply` the
+    /// entry's material group is verified and its textures resolved, hit
+    /// or new. The texture group argument only matters below the perf
+    /// option's full texture quality, which the port does not set.
+    pub fn resolve_material_entry_from_fs(
+        &mut self,
+        fs: UtfFileSystem,
+        path: &[u8],
+        force_apply: bool,
+    ) -> Option<MaterialEntry> {
+        self.resolve_material_entry_with(path, force_apply, |_| Some(fs))
+    }
+
+    /// `ResolveMaterialEntry(path, force_apply, -1)`: as
+    /// [`Engine::resolve_material_entry_from_fs`], opening `path` for a new
+    /// entry; an archive that does not open leaves an empty entry in the
+    /// cache, which is returned.
+    pub fn resolve_material_entry(
+        &mut self,
+        path: &[u8],
+        force_apply: bool,
+    ) -> Option<MaterialEntry> {
+        self.resolve_material_entry_with(path, force_apply, |engine| engine.open_file(path))
+    }
+
+    fn resolve_material_entry_with(
+        &mut self,
+        path: &[u8],
+        force_apply: bool,
+        open: impl FnOnce(&Self) -> Option<UtfFileSystem>,
+    ) -> Option<MaterialEntry> {
+        let crc = name_crc32(path);
+        if let Some(entry) = self.material_cache.entries.get_mut(&crc) {
+            entry.refs += 1;
+        } else {
+            let mut entry = CachedMaterial {
+                refs: 1,
+                ..CachedMaterial::default()
+            };
+            if let Some(fs) = open(self) {
+                let load = load_libraries(&self.render, &self.registry, &mut entry.groups, fs);
+                if load.textures.is_none()
+                    && load.materials.is_none()
+                    && !load.animations
+                    && entry.groups.meshes.is_empty()
+                {
+                    return None;
+                }
+                entry.load = load;
+            }
+            self.material_cache.entries.insert(crc, entry);
+        }
+        if force_apply && let Some(group) = self.material_cache.entries[&crc].load.materials {
+            let mut side = self.render.borrow_mut();
+            side.stack.with_batcher(|b, s| {
+                b.library_mut().apply_verify_group(s, group.cast_signed());
+                b.library_mut()
+                    .resolve_textures_group(s, group.cast_signed(), 0.0);
+            });
+        }
+        Some(MaterialEntry(crc))
+    }
+
+    /// `ReleaseMaterialEntrySlot`: one count less; the last unloads the
+    /// entry's groups and takes it out of the cache. The count left, -1
+    /// for an entry the cache does not hold.
+    pub fn release_material_entry(&mut self, entry: MaterialEntry) -> i32 {
+        let Some(cached) = self.material_cache.entries.get_mut(&entry.0) else {
+            return -1;
+        };
+        cached.refs -= 1;
+        let left = cached.refs;
+        if left <= 0
+            && let Some(cached) = self.material_cache.entries.remove(&entry.0)
+        {
+            self.unload_entry(cached);
+        }
+        left
+    }
+
+    /// `DestroyMaterialEntryResources`: the entry's groups unloaded,
+    /// meshes, materials and material animations before the textures.
+    fn unload_entry(&mut self, cached: CachedMaterial) {
+        let mut side = self.render.borrow_mut();
+        let stack = &mut side.stack;
+        let mut groups = cached.groups;
+        for list in std::mem::take(&mut groups.meshes) {
+            self.registry.borrow_mut().unload_library(stack, list);
+        }
+        for group in std::mem::take(&mut groups.materials) {
+            stack.with_batcher(|b, s| b.library_mut().delete_group(s, group.cast_signed()));
+        }
+        if let Some(animations) = stack.shading.animations.as_mut() {
+            for group in std::mem::take(&mut groups.animations) {
+                animations.unload_group(group);
+            }
+        }
+        let (textures, mut pipeline) = stack.shading.texture_parts();
+        for group in std::mem::take(&mut groups.textures) {
+            textures.garbage_collect(group, &mut pipeline);
+        }
+    }
+
+    /// `FlushMaterialCache` at the teardown: every entry's groups handed
+    /// to the engine's own list, which the teardown unloads next.
+    pub(super) fn flush_material_cache(&mut self) {
+        let mut loaded = self.loaded.borrow_mut();
+        for (_, cached) in std::mem::take(&mut self.material_cache.entries) {
+            let g = cached.groups;
+            loaded.meshes.extend(g.meshes);
+            loaded.materials.extend(g.materials);
+            loaded.animations.extend(g.animations);
+            loaded.textures.extend(g.textures);
+        }
+    }
+
+    /// The count of the cache's entry, if it holds one.
+    #[must_use]
+    pub fn material_entry_refs(&self, entry: MaterialEntry) -> Option<i32> {
+        self.material_cache.entries.get(&entry.0).map(|e| e.refs)
+    }
+
+    /// `IEngine::FindArchetype` by name: the archetype named `name` (its
+    /// name CRC), taking a reference.
+    pub fn find_archetype(&mut self, name: &[u8]) -> Option<ArchetypeId> {
+        self.scene.borrow_mut().find_archetype(name_crc32(name))
+    }
+
+    /// `Archetype::Load(fs, &handle, null)`: the archetype named by the
+    /// archive's own path, found (taking a reference) or made from it.
+    /// The reference answers true either way; `None` is its -1 handle.
+    pub fn load_archetype(&mut self, fs: &mut UtfFileSystem) -> Option<ArchetypeId> {
+        let path = fs.file_sys_path(FILE_SYS_PATH);
+        if let Some(found) = self.find_archetype(&path) {
+            return Some(found);
+        }
+        let made = self
+            .scene
+            .borrow_mut()
+            .create_archetype_handle(&path, Some(fs))
+            .ok()
+            .flatten();
+        self.links.borrow_mut().take_made();
+        made
+    }
+
+    /// `IEngine::CreateInstance(archetype, 0)`.
+    pub fn create_instance(&mut self, archetype: ArchetypeId) -> Option<InstanceId> {
+        self.links.borrow_mut().take_made();
+        let instance = self.scene.borrow_mut().create_instance(archetype);
+        self.links.borrow_mut().take_made();
+        apply_extents(&self.scene, &self.links);
+        instance
+    }
+
+    /// `IEngine::ReleaseHandle`.
+    pub fn release_archetype(&mut self, archetype: ArchetypeId) -> u32 {
+        self.scene.borrow_mut().release_handle(archetype)
+    }
+
+    /// `IEngine::DestroyInstance`.
+    pub fn destroy_instance(&mut self, instance: InstanceId) {
+        self.scene.borrow_mut().destroy_instance(instance);
+    }
+
+    /// `IAnimation2::OpenScript(fs)`: the archive's animation script,
+    /// `None` for the reference's -1 (no `Animation` node, or a malformed
+    /// one).
+    #[must_use]
+    pub fn open_anim_script(fs: &mut dyn FileSystem) -> Option<AnimScript> {
+        AnimScript::open(fs).ok().flatten()
+    }
+}

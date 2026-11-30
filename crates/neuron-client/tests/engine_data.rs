@@ -623,6 +623,60 @@ fn models_of_one_file_name_in_several_folders_stay_apart() {
     assert_ne!(archetypes[1], archetypes[2]);
 }
 
+/// The material cache and the archetype calls of the client's model
+/// loaders (`client_cliobj.cpp`, `MiscUtilLoadEngineInstance`): an entry
+/// is counted per resolve and leaves the cache at its last release; an
+/// archive with no library makes none; `Archetype::Load` names the
+/// archetype by the archive's own path, which `FindArchetype` then finds.
+#[test]
+fn the_material_cache_counts_its_entries_and_archetypes_load_by_path() {
+    let data = outdir().join("data");
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(outdir().join("NeuronComponents.ini")),
+        fs::read(outdir().join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir/ has no data: nothing to load");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let path: &[u8] = b"bases\\generic\\mount_beige.3db";
+    let first = engine
+        .resolve_material_entry(path, true)
+        .expect("the archive's libraries");
+    let again = engine.resolve_material_entry(path, true);
+    assert_eq!(again, Some(first));
+    assert_eq!(engine.material_entry_refs(first), Some(2));
+    assert_eq!(engine.release_material_entry(first), 1);
+    assert_eq!(engine.release_material_entry(first), 0);
+    assert_eq!(engine.material_entry_refs(first), None, "out of the cache");
+    assert_eq!(engine.release_material_entry(first), -1);
+    // A missing archive leaves an empty entry, which is returned.
+    let missing = engine.resolve_material_entry(b"no\\such.3db", true);
+    assert!(missing.is_some());
+
+    assert_eq!(engine.find_archetype(path), None);
+    let mut fs = engine.open_file(path).expect("the archive");
+    let archetype = engine.load_archetype(&mut fs).expect("an archetype");
+    let instance = engine.create_instance(archetype).expect("an instance");
+    assert_eq!(engine.find_archetype(path), Some(archetype));
+    engine.release_archetype(archetype);
+    let script = Engine::<RecordingBackend>::open_anim_script(&mut fs);
+    assert!(script.is_none(), "a mount has no animation");
+    engine.destroy_instance(instance);
+    engine.release_archetype(archetype);
+    assert_eq!(engine.find_archetype(path), None, "its last reference went");
+}
+
 /// The particle effects' client wiring over the original data: the mesh
 /// appearance of the trade lane tube (`gf_TLR_tube`) asks the engine's mesh
 /// factory for `fx\misc\TLRtube.3db` (divergence D490), whose instances the

@@ -95,8 +95,9 @@ pub(crate) fn take_f32(dst: &mut f32, src: f32) {
 
 /// What every archetype reads (`Archetype::Root`). The engine side of the
 /// C++ record (mesh and script handles, load count, collision surfaces,
-/// the client companion) is not data and is not kept here.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// the client companion) is not data and is not kept here, but for the
+/// companion's material files.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Root {
     /// `nickname`: its `CreateID`.
     pub nickname: u32,
@@ -122,6 +123,11 @@ pub struct Root {
     pub has_rotation_inertia: bool,
     /// `phantom_physics`.
     pub phantom_physics: bool,
+    /// The client companion's `material_library` files, each with the
+    /// line's third value (-1 when empty), in order (`FCliObj`'s
+    /// `MaterialPaths`, read by `ReadUnknown`). `inherit` copies them;
+    /// a redefinition keeps the record's own.
+    pub material_paths: Vec<(CacheString, i32)>,
 }
 
 impl Default for Root {
@@ -139,6 +145,7 @@ impl Default for Root {
             rotation_inertia: [0.0; 3],
             has_rotation_inertia: false,
             phantom_physics: false,
+            material_paths: Vec::new(),
         }
     }
 }
@@ -180,8 +187,18 @@ impl Root {
             self.has_rotation_inertia = true;
         } else if reader.is_value(b"phantom_physics") {
             self.phantom_physics = reader.value_bool(0);
+        } else if reader.is_value(b"mission_property") {
+        } else if reader.is_value(b"material_library") {
+            // The companion's `ReadUnknown`.
+            let id = if reader.is_value_empty(2) {
+                -1
+            } else {
+                reader.value_int(2)
+            };
+            let path = strings.alloc(&reader.value_string(), true);
+            self.material_paths.push((path, id));
         } else {
-            return reader.is_value(b"mission_property");
+            return false;
         }
         true
     }
@@ -204,7 +221,7 @@ impl Root {
     /// it (they put the nickname back).
     pub fn inherit(&mut self, donor: &Self) {
         let nickname = self.nickname;
-        *self = *donor;
+        self.clone_from(donor);
         self.nickname = nickname;
     }
 }

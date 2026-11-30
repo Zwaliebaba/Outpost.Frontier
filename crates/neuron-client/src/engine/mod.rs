@@ -45,6 +45,7 @@ pub mod camera;
 pub mod deform_anim;
 mod effects;
 mod frame;
+mod instances;
 pub mod lights;
 pub mod options;
 pub mod order;
@@ -53,6 +54,7 @@ mod shapes;
 pub mod sound;
 pub mod ui_host;
 pub mod ui_meshes;
+pub use instances::MaterialEntry;
 #[cfg(windows)]
 pub mod windows;
 
@@ -372,6 +374,7 @@ pub struct Engine<B: Backend + 'static> {
     backdrop: Option<ModelId>,
     starsphere: Option<ModelId>,
     loaded: Rc<RefCell<Loaded>>,
+    material_cache: instances::MaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
     batchers: crate::ui::win3d_renderables::LineBatchers,
     quads: crate::ui::quad_batch::QuadBatcher,
@@ -819,6 +822,7 @@ impl<B: Backend + 'static> Engine<B> {
             backdrop: None,
             starsphere: None,
             loaded,
+            material_cache: instances::MaterialCache::default(),
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
             batchers: crate::ui::win3d_renderables::LineBatchers::new(),
             quads: crate::ui::quad_batch::QuadBatcher::new(),
@@ -1523,6 +1527,7 @@ impl<B: Backend + 'static> Engine<B> {
 
         // The libraries the system container keeps (D451): meshes,
         // materials and material animations before the textures they hold.
+        self.flush_material_cache();
         {
             let mut side = self.render.borrow_mut();
             let stack = &mut side.stack;

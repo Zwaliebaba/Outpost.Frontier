@@ -560,11 +560,11 @@ impl World {
     pub(crate) fn archetype_path(&self, kind: ObjectKind, archetype: u32) -> Vec<u8> {
         let a = &self.data.archetypes;
         let root = match kind {
-            ObjectKind::Ship => a.ships.get(&archetype).map(|s| s.eq_obj.root),
-            ObjectKind::Solar => a.solars.get(&archetype).map(|s| s.eq_obj.root),
-            ObjectKind::Asteroid => a.asteroids.get(&archetype).map(|s| s.root),
-            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&archetype).copied(),
-            _ => a.equipment.get(&archetype).map(|e| e.root),
+            ObjectKind::Ship => a.ships.get(&archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Solar => a.solars.get(&archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Asteroid => a.asteroids.get(&archetype).map(|s| &s.root),
+            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&archetype),
+            _ => a.equipment.get(&archetype).map(|e| &e.root),
         };
         root.map(|r| self.strings.get(r.da_archetype).to_vec())
             .unwrap_or_default()

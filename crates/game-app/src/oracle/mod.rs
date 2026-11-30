@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod compare;
+pub mod engine;
 pub mod environment;
 pub mod iclient;
 pub mod json;

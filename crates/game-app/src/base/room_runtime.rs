@@ -60,6 +60,10 @@ pub struct RuntimeProp {
     /// The mesh it names (the record's mesh, or the archetype's
     /// `DA_archetype`); `None` when not found.
     pub mesh: Option<Vec<u8>>,
+    /// The extra material files its engine instance loads with the mesh:
+    /// the PetalDB record's extras, or the archetype companion's
+    /// `material_library` files.
+    pub materials: Vec<Vec<u8>>,
     /// `+0x34`: the record's category.
     pub category: i32,
     /// `+0x49`: the room's main prop.
@@ -429,7 +433,7 @@ fn resolve_prop(
     category: i32,
     base: u32,
     game: &GameData,
-) -> (u32, bool, Option<Vec<u8>>) {
+) -> (u32, bool, Option<Vec<u8>>, Vec<Vec<u8>>) {
     let shown = String::from_utf8_lossy(template).into_owned();
     match category {
         0 | 5 | 6 => {
@@ -445,7 +449,20 @@ fn resolve_prop(
                     ),
                 );
             }
-            (id, record.is_some(), record.map(|r| r.mesh.clone()))
+            let materials = record
+                .map(|r| {
+                    r.extras
+                        .iter()
+                        .map(|&e| game.strings.get(e).to_vec())
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                id,
+                record.is_some(),
+                record.map(|r| r.mesh.clone()),
+                materials,
+            )
         }
         1..=4 => {
             let id = resolve_template(template, base, game);
@@ -464,13 +481,22 @@ fn resolve_prop(
                     ),
                 );
             }
+            let materials = root
+                .map(|r| {
+                    r.material_paths
+                        .iter()
+                        .map(|&(p, _)| game.strings.get(p).to_vec())
+                        .collect()
+                })
+                .unwrap_or_default();
             (
                 id,
                 root.is_some(),
                 root.map(|r| game.strings.get(r.da_archetype).to_vec()),
+                materials,
             )
         }
-        _ => (0, false, None),
+        _ => (0, false, None, Vec::new()),
     }
 }
 
@@ -482,13 +508,14 @@ fn props(room: &RoomData, base: u32, game: &GameData, reports: &mut Reports) -> 
         .filter(|p| game.rtc_slider.is_enabled_id(p.priority, reports))
         .map(|p| {
             let template = p.template.clone().unwrap_or_default();
-            let (id, found, mesh) = resolve_prop(&template, p.category, base, game);
+            let (id, found, mesh, materials) = resolve_prop(&template, p.category, base, game);
             RuntimeProp {
                 name: p.name.clone().unwrap_or_default(),
                 template,
                 id,
                 found,
                 mesh,
+                materials,
                 category: p.category,
                 main: p.room_main,
                 visible: p.visible,

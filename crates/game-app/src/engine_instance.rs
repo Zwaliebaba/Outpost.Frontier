@@ -1,0 +1,194 @@
+//! The client's engine instances of model files (`misc_util.cpp`'s
+//! `MiscUtilLoadEngineInstance`, `anim_script_set.cpp`'s `FAnimScriptSet`;
+//! work package P5.9), shared by the room props and characters and by the
+//! space objects (P5.4b). Its calls take no room or object types: the
+//! caller hands the file, the extra material files, and where the script
+//! names and material entries go.
+
+use neuron_client::engine::{Engine, MaterialEntry};
+use neuron_client::render::ff::device::Backend;
+use neuron_core::anim::AnimScript;
+use neuron_core::scene::{ArchetypeId, InstanceId};
+
+use game_sim::data::Reports;
+
+/// The source file the loader's warnings name (`kMiscUtilCpp`).
+const MISC_UTIL_CPP: &str = "Client\\cmn\\MiscUtil.cpp";
+
+/// At most this many extra material files (`ResolveMaterialEntryList`'s
+/// `Max`).
+const MAX_EXTRA_MATERIALS: usize = 5;
+
+/// A named-script table (`FAnimScriptSet`): the script and, in its order,
+/// each name and its duration.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptSet {
+    /// `+0x0c`: the script, `None` for -1.
+    pub script: Option<AnimScript>,
+    /// `+0x04`: the names.
+    pub names: Vec<Vec<u8>>,
+    /// `+0x08`: each name's `GetNamedDuration` (0 where the port's answers
+    /// none, D48).
+    pub durations: Vec<f32>,
+}
+
+impl ScriptSet {
+    /// `FAnimScriptSet::Load(script)`: the script taken, and its names in
+    /// `EnumScriptNames` order (ascending by name CRC) with their
+    /// durations; the count.
+    pub fn load(&mut self, script: Option<AnimScript>) -> usize {
+        if let Some(s) = &script {
+            self.names = s.entries().map(|(_, e)| e.name.clone()).collect();
+            self.durations = self
+                .names
+                .iter()
+                .map(|n| s.named_duration(n).unwrap_or(0.0))
+                .collect();
+        }
+        self.script = script;
+        self.names.len()
+    }
+
+    /// `FAnimScriptSet::Find`: the index of `name` (exact bytes), if any.
+    #[must_use]
+    pub fn find(&self, name: &[u8]) -> Option<usize> {
+        self.names.iter().position(|n| n == name)
+    }
+}
+
+/// What [`load_engine_instance`] made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoadedInstance {
+    /// The instance, `None` for the reference's -1.
+    pub instance: Option<InstanceId>,
+    /// `*OutHandle`: the archetype's handle, as found or loaded (its
+    /// reference already released).
+    pub archetype: Option<ArchetypeId>,
+    /// The engine knew the archetype already.
+    pub found: bool,
+    /// The file did not open.
+    pub missing: bool,
+    /// For a fresh load, whether the file's own material entry and each
+    /// extra one resolved (kept by the caller or released).
+    pub materials: Option<Vec<bool>>,
+}
+
+/// `MiscUtilLoadEngineInstance(file, data, scripts, 0, material_paths,
+/// entries, &handle)`.
+///
+/// An archetype the engine knows (by the file's name CRC) is instanced
+/// and its reference released, and the scripts read from the file opened
+/// again. Otherwise the file is opened (a warning and no instance when it
+/// does not exist), its own material entry resolved and those of at most
+/// five extra files, the archetype loaded (`Archetype::Load`, which never
+/// fails), instanced and released, the scripts read, and the material
+/// entries appended to `entries`, the file's own first, or released when
+/// there is no `entries`.
+pub fn load_engine_instance<B: Backend + 'static>(
+    engine: &mut Engine<B>,
+    file: &[u8],
+    scripts: Option<&mut ScriptSet>,
+    material_paths: &[Vec<u8>],
+    entries: Option<&mut Vec<Option<MaterialEntry>>>,
+    reports: &mut Reports,
+) -> LoadedInstance {
+    if let Some(found) = engine.find_archetype(file) {
+        let instance = engine.create_instance(found);
+        engine.release_archetype(found);
+        if let Some(scripts) = scripts {
+            let script = engine
+                .open_file(file)
+                .and_then(|mut fs| Engine::<B>::open_anim_script(&mut fs));
+            scripts.load(script);
+        }
+        return LoadedInstance {
+            instance,
+            archetype: Some(found),
+            found: true,
+            missing: false,
+            materials: None,
+        };
+    }
+
+    let Some(mut fs) = engine.open_file(file) else {
+        reports.push(
+            MISC_UTIL_CPP,
+            0xbe,
+            format!(
+                "{MISC_UTIL_CPP}(190) : *** WARNING: file ({}) does not exist.",
+                String::from_utf8_lossy(file)
+            ),
+        );
+        return LoadedInstance {
+            missing: true,
+            ..LoadedInstance::default()
+        };
+    };
+
+    let own = engine
+        .open_file(file)
+        .and_then(|own| engine.resolve_material_entry_from_fs(own, file, true));
+    if material_paths.len() > MAX_EXTRA_MATERIALS {
+        reports.push(
+            "Client\\cmn\\MaterialLib.cpp",
+            0x14a,
+            "Client\\cmn\\MaterialLib.cpp(330) : *** ERROR: too many material files passed to the material loader\n",
+        );
+    }
+    let extras: Vec<Option<MaterialEntry>> = material_paths
+        .iter()
+        .take(MAX_EXTRA_MATERIALS)
+        .map(|p| engine.resolve_material_entry(p, true))
+        .collect();
+
+    let archetype = engine.load_archetype(&mut fs);
+    let instance = archetype.and_then(|a| engine.create_instance(a));
+    if let Some(a) = archetype {
+        engine.release_archetype(a);
+    }
+    if let Some(scripts) = scripts {
+        scripts.load(Engine::<B>::open_anim_script(&mut fs));
+    }
+
+    let materials = Some(
+        std::iter::once(own)
+            .chain(extras.iter().copied())
+            .map(|e| e.is_some())
+            .collect(),
+    );
+    if let Some(entries) = entries {
+        entries.push(own);
+        entries.extend(extras);
+    } else {
+        for entry in std::iter::once(own).chain(extras).flatten() {
+            engine.release_material_entry(entry);
+        }
+    }
+    LoadedInstance {
+        instance,
+        archetype,
+        found: false,
+        missing: false,
+        materials,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_set_without_a_script_keeps_no_names() {
+        let mut set = ScriptSet {
+            names: vec![b"Sc_loop".to_vec(), b"Sc_open".to_vec()],
+            durations: vec![1.0, 2.0],
+            script: None,
+        };
+        assert_eq!(set.find(b"Sc_open"), Some(1));
+        assert_eq!(set.find(b"sc_open"), None, "strcmp");
+        // -1 keeps the table as it was (`Load` counts nothing).
+        assert_eq!(set.load(None), 2);
+        assert_eq!(set.load(Some(AnimScript::new())), 0);
+        assert!(set.script.is_some() && set.durations.is_empty());
+    }
+}
