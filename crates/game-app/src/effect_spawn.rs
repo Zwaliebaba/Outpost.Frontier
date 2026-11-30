@@ -37,6 +37,9 @@ pub struct Companion {
     pub arch: Option<u32>,
     /// +0x08 the particle effect.
     pub particle: Option<EffectId>,
+    /// +0x08 when the slot holds a beam instead (the beam weapons'
+    /// companion, `CliBeamActivateEffects`): at most one of the two is set.
+    pub beam: Option<EffectId>,
 }
 
 impl Companion {
@@ -44,9 +47,15 @@ impl Companion {
     /// and light parts are not ported, D1406).
     #[must_use]
     pub fn alive(&self, effects: &SpaceEffects) -> bool {
-        self.particle
+        let particle = self
+            .particle
             .and_then(|id| effects.particles.get(id))
-            .is_some_and(|p| p.base.flags & 2 == 0)
+            .map(|p| p.base.flags);
+        let beam = self
+            .beam
+            .and_then(|id| effects.beams.get(id))
+            .map(|b| b.base.flags);
+        particle.or(beam).is_some_and(|flags| flags & 2 == 0)
     }
 
     /// A copy with its own references (`CliEffectListCopyPayload`).
@@ -55,10 +64,14 @@ impl Companion {
         if let Some(id) = self.particle {
             effects.particles.add_ref(id);
         }
+        if let Some(id) = self.beam {
+            effects.beams.add_ref(id);
+        }
         *self
     }
 
-    /// `CliEffectCompanionArmStop`: the particle killed (its slot 1).
+    /// `CliEffectCompanionArmStop`: the effect killed (its slot 1, a
+    /// particle's or a beam's).
     pub fn arm_stop(
         &self,
         effects: &mut SpaceEffects,
@@ -76,6 +89,17 @@ impl Companion {
             let frame = walk_frame(types, *walk, beam_texture.is_some(), true, host);
             particles.kill(id, &frame, fx);
         }
+        if let Some(id) = self.beam {
+            let SpaceEffects {
+                beams,
+                types,
+                walk,
+                beam_texture,
+                ..
+            } = effects;
+            let frame = walk_frame(types, *walk, beam_texture.is_some(), true, host);
+            beams.kill(id, &frame, fx);
+        }
     }
 
     /// `CliEffectCompanionClear`: each reference released, the companion
@@ -83,6 +107,9 @@ impl Companion {
     pub fn clear(&mut self, effects: &mut SpaceEffects, fx: &mut dyn ParticleHost) {
         if let Some(id) = self.particle.take() {
             effects.particles.release(id, fx);
+        }
+        if let Some(id) = self.beam.take() {
+            effects.beams.release(id, fx);
         }
         self.arch = None;
     }
@@ -117,7 +144,7 @@ impl EffectList {
         let Some(node) = self
             .nodes
             .iter_mut()
-            .find(|n| n.particle == companion.particle)
+            .find(|n| n.particle == companion.particle && n.beam == companion.beam)
         else {
             return false;
         };
@@ -327,6 +354,7 @@ pub fn create_one_shot(
     let mut local = Companion {
         arch: Some(arch.nickname_id),
         particle,
+        beam: None,
     };
     if !local.alive(effects) {
         local.clear(effects, fx);
@@ -564,5 +592,25 @@ mod tests {
         make(&mut effects, &mut other, 5);
         other.detach_part(5, None, &under, &mut effects, &Alive, &mut NoParticles);
         assert!(other.nodes.is_empty());
+    }
+
+    #[test]
+    fn a_beam_companion_holds_and_releases_its_beam() {
+        use neuron_client::render::effects::beam::{BEAM_EFFECT_TYPE, BeamEffect};
+        let mut effects = SpaceEffects::default();
+        let id = effects.beams.insert(BeamEffect::new(BEAM_EFFECT_TYPE));
+        let companion = Companion {
+            arch: Some(1),
+            particle: None,
+            beam: Some(id),
+        };
+        assert!(companion.alive(&effects));
+        let mut copy = companion.copy(&mut effects);
+        assert_eq!(effects.beams.get(id).map(|b| b.base.ref_count), Some(2));
+        copy.arm_stop(&mut effects, &Alive, &mut NoParticles);
+        copy.clear(&mut effects, &mut NoParticles);
+        assert_eq!(copy, Companion::default());
+        // The caller's reference and the kill's link remain.
+        assert!(effects.beams.get(id).is_some());
     }
 }
