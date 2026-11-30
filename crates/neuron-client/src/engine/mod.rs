@@ -51,6 +51,7 @@ pub mod order;
 mod scene_host;
 mod shapes;
 pub mod sound;
+mod space_fx;
 pub mod ui_host;
 pub mod ui_meshes;
 #[cfg(windows)]
@@ -115,6 +116,7 @@ pub use scene_host::{
 };
 pub use shapes::StackShapes;
 pub use sound::{SoundId, SoundInfo, SoundTables};
+pub use space_fx::EngineFx;
 
 /// The interface's shared mesh and material file (`Win3DStartupManager`).
 const INTERFACE_GENERIC: &[u8] = b"interface\\interface.generic.vms";

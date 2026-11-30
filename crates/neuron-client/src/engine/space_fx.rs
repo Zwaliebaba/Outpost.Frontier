@@ -1,0 +1,175 @@
+//! The engine's particle system as the space effects call it
+//! ([`ParticleHost`], work package P5.6): an effect of the effect library
+//! made by its hash under a folder node of its own, and the `IFxEffect`
+//! calls on it, with the engine's services.
+//!
+//! The visual effect's reference and the `.ale` load on its first
+//! reference (`VisEffectArchAddRef`, `VisEffectArchRelease`) are the
+//! game's: the client's host wraps this one. The draw (`Slot9`) needs the
+//! frame's camera and the particle system's `BeginDraw`, so it runs in the
+//! engine's draw phase, not through this host.
+
+use neuron_core::fx_data::NodeClass;
+
+use crate::render::effects::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
+use crate::render::ff::device::Backend;
+use crate::render::particles::EffectError;
+
+use super::{EffectServices, Engine, LiveEffect, cleanup_effect};
+
+/// The engine's particle system for the space effects' calls. Dropping it
+/// settles the mesh factory's meshes, as the engine does after its effect
+/// walk (D493).
+pub struct EngineFx<'e, B: Backend + 'static> {
+    engine: &'e mut Engine<B>,
+    reports: Vec<String>,
+}
+
+impl<B: Backend + 'static> Engine<B> {
+    /// The particle system for the space effects' calls.
+    pub fn effects_host(&mut self) -> EngineFx<'_, B> {
+        EngineFx {
+            engine: self,
+            reports: Vec::new(),
+        }
+    }
+}
+
+impl<B: Backend + 'static> EngineFx<'_, B> {
+    /// The reports the effects made, in order.
+    pub fn take_reports(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reports)
+    }
+
+    /// Runs `f` on a live effect with the particle system and the services.
+    fn with_live<R>(
+        &mut self,
+        fx: FxHandle,
+        f: impl FnOnce(
+            &mut LiveEffect,
+            &mut crate::render::particles::ParticleFx,
+            &mut EffectServices<'_, B>,
+        ) -> R,
+    ) -> Option<R> {
+        let engine = &mut *self.engine;
+        let live = engine.effects.get_mut(fx.0).and_then(Option::as_mut)?;
+        let mut side = engine.render.borrow_mut();
+        let mut services = EffectServices {
+            stack: &mut side.stack,
+            manager: None,
+            scene: &engine.scene,
+            data: engine.data.as_ref(),
+            meshes: Some(&mut engine.fx_meshes),
+        };
+        Some(f(live, &mut engine.particles, &mut services))
+    }
+}
+
+impl<B: Backend + 'static> Drop for EngineFx<'_, B> {
+    fn drop(&mut self) {
+        self.engine.settle_fx_meshes();
+    }
+}
+
+impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
+    /// A folder node, then `CreateEffect(folder, effect_crc)`. A failed
+    /// create releases the folder, which the reference keeps until the
+    /// effect is deleted and then leaks; nothing reads it.
+    fn create(&mut self, vis: &ParticleVis) -> Result<FxHandle, FxCreateError> {
+        let engine = &mut *self.engine;
+        let mut side = engine.render.borrow_mut();
+        let mut services = EffectServices {
+            stack: &mut side.stack,
+            manager: None,
+            scene: &engine.scene,
+            data: engine.data.as_ref(),
+            meshes: Some(&mut engine.fx_meshes),
+        };
+        let parent = engine.particles.create_node(NodeClass::Node);
+        match engine
+            .particles
+            .create_effect(parent, vis.effect_crc, &mut services)
+        {
+            Ok(effect) => {
+                engine.effects.push(Some(LiveEffect { parent, effect }));
+                Ok(FxHandle(engine.effects.len() - 1))
+            }
+            Err(error) => {
+                engine.particles.release(parent, &mut services);
+                Err(match error {
+                    EffectError::UnknownEffect => FxCreateError::NotFound,
+                    _ => FxCreateError::Failed,
+                })
+            }
+        }
+    }
+
+    fn cleanup(&mut self, fx: FxHandle) {
+        let engine = &mut *self.engine;
+        let Some(live) = engine.effects.get_mut(fx.0).and_then(Option::take) else {
+            return;
+        };
+        let mut side = engine.render.borrow_mut();
+        let mut services = EffectServices {
+            stack: &mut side.stack,
+            manager: None,
+            scene: &engine.scene,
+            data: engine.data.as_ref(),
+            meshes: Some(&mut engine.fx_meshes),
+        };
+        cleanup_effect(&mut engine.particles, live, &mut services);
+    }
+
+    /// The game's: the client's host releases the visual effect.
+    fn release_vis(&mut self, _vis: &ParticleVis) {}
+
+    fn dispatch(&mut self, fx: FxHandle, flags: u32) {
+        self.with_live(fx, |live, particles, svc| {
+            live.effect.dispatch(particles, flags, svc);
+        });
+    }
+
+    fn finished(&mut self, fx: FxHandle, flags: u32) -> bool {
+        self.with_live(fx, |live, particles, _| {
+            live.effect.finished(particles, flags)
+        })
+        .unwrap_or(true)
+    }
+
+    fn set_intensity(&mut self, fx: FxHandle, value: f32) {
+        self.with_live(fx, |live, particles, _| {
+            live.effect.set_outer_time(particles, value);
+        });
+    }
+
+    fn set_lod(&mut self, fx: FxHandle, value: f32) {
+        self.with_live(fx, |live, particles, _| {
+            live.effect.set_lod_input(particles, value);
+        });
+    }
+
+    fn place(&mut self, fx: FxHandle, xform: &[f32; 12]) {
+        self.with_live(fx, |live, particles, _| {
+            live.effect.set_transform(particles, 0, xform);
+        });
+    }
+
+    fn compose(&mut self, fx: FxHandle) {
+        self.with_live(fx, |live, particles, svc| {
+            live.effect.compose(particles, svc)
+        });
+    }
+
+    fn update(&mut self, fx: FxHandle, dt: f32) {
+        self.with_live(fx, |live, particles, svc| {
+            live.effect.update(particles, dt, svc);
+        });
+    }
+
+    /// Runs in the engine's draw phase instead (see the module's notes).
+    fn draw(&mut self, _fx: FxHandle) {}
+
+    fn report(&mut self, text: String) {
+        self.reports.push(text);
+    }
+}
