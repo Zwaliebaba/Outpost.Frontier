@@ -149,7 +149,8 @@ jobs:
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
-        #          commodities and a commodity's trade routes (P5.10)
+        #          commodities and a commodity's trade routes, then a save the account
+        #          folder's deny ACE makes fail (NN_Error 0x5cd) (P5.10)
         # Each run's user folder afterwards is copied to its out\user (the saves, for the port's
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
@@ -356,7 +357,17 @@ jobs:
             Get-Content $save.FullName | Where-Object { $_ -match '^\s*(system|base|ship_archetype|cargo)\s*=' } | Write-Host
           }
           CargoSave
+          # k1's failed save (NN_Error 0x5cd): the user may not add files to the account folder
+          # during the run, so a new save's file cannot be created; the existing saves stay
+          # writable (a deny ACE on the folder alone, not inherited). Removed after the run.
+          $acct = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
+          if ($acct) {
+            icacls "$acct" /deny "${env:USERNAME}:(WD)" | Write-Host
+          } else {
+            Write-Host 'k1: no account folder; the failed save will not fail'
+          }
           $result += RunOracle 'k1' 'cargo_screens.txt' 'none'
+          if ($acct) { icacls "$acct" /remove:d "${env:USERNAME}" | Write-Host }
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
@@ -435,6 +446,11 @@ jobs:
           # The bar's vendors (P5.10): the news vendor and the mission vendor against run v1's
           # tree dumps labelled bar-news, bar-missions and their closes.
           cargo test --locked -p game-app --test bar_vendors_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A commodity's trade routes (P5.10) against run k1's tree dumps labelled
+          # commodity-by-base and its close, then the failed save's error box (error-save-failed,
+          # error-closed).
+          cargo test --locked -p game-app --test cargo_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
           # the first tree dump.

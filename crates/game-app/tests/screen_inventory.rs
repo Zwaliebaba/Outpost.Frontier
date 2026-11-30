@@ -97,7 +97,7 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NN_CommodityByBase",
-        Planned("P5.10: the inventory's commodity-by-base view"),
+        Compared("cargo_data.rs", "NN_CommodityByBase"),
     ),
     // The base screens.
     (Factory, "NavBar", Compared("navbar_data.rs", "NavBar")),
@@ -163,8 +163,8 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         Factory,
         "NN_Error",
         Planned(
-            "P5.10: a run that overwrites a read-only save (NN_LoadSave's failed save, ids \
-             0x5cd); nn_error_data.rs checks the C++ source's construction meanwhile",
+            "P5.10: run k1's failed save (cargo_data.rs compares it once a run has the dump \
+             error-save-failed); nn_error_data.rs checks the C++ source's construction",
         ),
     ),
     (

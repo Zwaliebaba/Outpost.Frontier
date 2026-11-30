@@ -21,6 +21,7 @@ use neuron_core::math::Vector;
 
 pub mod arrival_text;
 pub mod cargo_bar;
+pub mod commodity_by_base;
 pub mod confirm;
 pub mod error;
 pub mod exit;
@@ -67,6 +68,7 @@ pub fn register(factory: &mut Factory) {
     player_info::register(factory);
     news::register(factory);
     mission_vendor::register(factory);
+    commodity_by_base::register(factory);
 }
 
 /// The end of the bar's open of a panel (`NN_MainButton::OpenPanel`, then

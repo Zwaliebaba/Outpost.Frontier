@@ -37,3 +37,27 @@ dump commodity-by-base
 command USER_CANCEL
 wait 60
 dump commodity-by-base-closed
+
+# A save that cannot be written (NN_Error, ids 0x5cd). The workflow denies the user the right
+# to add files to the account folder (icacls ... /deny (WD)) before this run, so a new save's
+# file cannot be created while the existing saves stay writable. The pause menu's save row
+# (PauseButtonBox1, docked in single player: NN_LoadSave in its save mode, as base_screens.txt
+# shows), then its Save button with no row selected and an empty description: a new save
+# (NnLoadSave::SaveGame, no overwrite question), IServer::SaveGame's PlayerData_SaveGame picks a
+# free Save%04x name, SaveGame_Writer::Open's fopen fails and the server counts the failure;
+# RefreshSaveList's RequestCharacterInfo answers the count and NnErrorOpen(0x5cd) raises the
+# box over the window. The box's OK button closes it, the keys' USER_CANCEL the window.
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox1
+wait 120
+dump error-loadsave
+clickat LoadSave_SaveGame
+wait 60
+dump error-save-failed
+clickat ErrorOkayButton
+wait 60
+dump error-closed
+command USER_CANCEL
+wait 60
+dump error-loadsave-closed
