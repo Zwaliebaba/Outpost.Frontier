@@ -312,6 +312,37 @@ pub fn load_hud_elements(
     out
 }
 
+/// The tests every HUD handler makes before its commands
+/// (`HudIsMousePickBlocked`, `GetPlayerObjRW` a ship).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventGates {
+    pub mouse_pick_blocked: bool,
+    pub player_ship: bool,
+}
+
+/// `Event::Handler::OnEvent` of a HUD element at `node`, `None` when the
+/// node is not one of the HUD's handlers (the dispatcher,
+/// [`crate::hud_events`], asks the others).
+pub fn on_event(ui: &mut Ui, node: NodeId, msg: u32) -> Option<bool> {
+    let is_target = ui.widget::<target::HudTarget>(node).is_some();
+    let is_status = ui.widget::<status::HudStatus>(node).is_some();
+    if !is_target && !is_status {
+        return None;
+    }
+    let gates = EventGates {
+        mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
+        player_ship: ui.services.player_ship(),
+    };
+    Some(ui.with_widget(node, false, |w, ui| {
+        let any = w.as_any_mut();
+        if let Some(t) = any.downcast_mut::<target::HudTarget>() {
+            return t.on_event(ui, msg, gates);
+        }
+        any.downcast_mut::<status::HudStatus>()
+            .is_some_and(|s| s.on_event(ui, node, msg, gates))
+    }))
+}
+
 /// What the client hands the HUD each frame about the player
 /// (`GetPlayerObjRW` and the client's player state).
 #[derive(Debug, Default)]
