@@ -16,6 +16,64 @@ waitscreen client 3 900
 wait 300
 dump base
 
+# The NeuroNet bar's panels, first, while the base is fresh, through their key-map commands
+# (NN_MainButton::OnEvent's 0x63 to 0x6b; a click on the bar's icons posts the same events):
+# the navigation map, the inventory, the story star (the mission log), the player's
+# information and the help, each opened, dumped and cancelled. The command notes give the
+# gates OnEvent tests.
+command USER_NAV_MAP
+wait 120
+dump nn-navmap
+command USER_CANCEL
+wait 60
+dump nn-navmap-closed
+command USER_INVENTORY
+wait 120
+dump nn-inventory
+command USER_CANCEL
+wait 60
+dump nn-inventory-closed
+command USER_STORY_STAR
+wait 120
+dump nn-missionlog
+command USER_CANCEL
+wait 60
+dump nn-missionlog-closed
+command USER_PLAYER_STATS
+wait 120
+dump nn-playerinfo
+command USER_CANCEL
+wait 60
+dump nn-playerinfo-closed
+command USER_HELP
+wait 120
+dump nn-help
+command USER_CANCEL
+wait 60
+dump nn-help-closed
+
+# The pause menu (USER_PAUSE, the main command handler's NnPauseOpen) and the load and save
+# window it opens: docked in single player its buttons are resume, save, load, options and
+# quit (nn_pause.cpp, when the scripts can be skipped; else resume, load, options, quit), so
+# PauseButtonBox1 and PauseButtonBox2 open NN_LoadSave in its first two modes there.
+command USER_PAUSE
+wait 120
+dump pause
+clickat PauseButtonBox1
+wait 120
+dump loadsave-1
+command USER_CANCEL
+wait 60
+dump loadsave-1-closed
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox2
+wait 120
+dump loadsave-2
+command USER_CANCEL
+wait 60
+dump loadsave-2-closed
+
 # The navigation bar's dealers (their meshes: commod_trader, equipment_dealer, ship_dealer)
 # each lead to a room; its salesman (salesman.3db: RoomControl2 in the commodity trader's
 # room, RoomControl3 in the other two, client-oracle run 45982622014's r1 dumps 6, 9 and 12)
@@ -55,5 +113,37 @@ dump ship-dealer-closed
 clickat RoomControl1
 wait 120
 dump repair
+command USER_CANCEL
+wait 60
+dump repair-closed
+
+# The bar (ButtonControl2, bar.3db): its room, then each of its first three room buttons (the
+# news and mission vendors among them), each dumped and cancelled. Run 46467695693 showed the
+# whole navigation bar hidden 300 frames after entering the bar (RoomControl1 and 2 already
+# carry news_vendor.3db and mission_vendor.3db), so a second dump 900 frames later shows
+# whether it comes back.
+clickat ButtonControl2
+wait 300
+dump bar-room
+wait 900
+dump bar-room-later
+clickat RoomControl1
+wait 180
+dump bar-button1
+command USER_CANCEL
+wait 60
+dump bar-button1-closed
+clickat RoomControl2
+wait 180
+dump bar-button2
+command USER_CANCEL
+wait 60
+dump bar-button2-closed
+clickat RoomControl3
+wait 180
+dump bar-button3
+command USER_CANCEL
+wait 60
+dump bar-button3-closed
 
 quit

@@ -982,3 +982,231 @@ fn the_engine_draws_a_planet_and_its_atmosphere() {
     assert_eq!(packets, 10, "the planet's faces and its atmosphere shell");
     engine.destroy_model(planet);
 }
+
+/// P5.6: a space particle effect of the effect set driven through the
+/// engine's particle system (`Engine::effects_host`). Started and walked,
+/// it makes `gf_TLR_tube` on its first visible tick, which then lives in
+/// the engine, and it steps it each frame. Killed, it winds down with its
+/// run time pinned to a second. When its last reference goes, the
+/// destructor cleans the effect up and releases its meshes.
+#[test]
+fn the_space_effects_drive_an_engine_effect() {
+    use neuron_client::engine::{SceneDraw, SceneEffects};
+    use neuron_client::render::effects::batch::EffectVertexBatch;
+    use neuron_client::render::effects::host::ParticleVis;
+    use neuron_client::render::effects::particle::{ParticleArch, ParticleEffect, start_particle};
+    use neuron_client::render::effects::set::{
+        EFFECT_TYPE_BUCKETS, EffectCamera, EffectHost, EffectSet, EffectTypeParams, WalkFrame,
+    };
+    use neuron_core::math::{Transform, Vector};
+
+    /// The space state's draw phase in miniature: `walks` walks of the
+    /// bucket inside the particle pass.
+    struct Space<'a> {
+        set: &'a mut EffectSet<ParticleEffect>,
+        frame: &'a WalkFrame<'a>,
+        cam: &'a EffectCamera,
+        batch: &'a mut EffectVertexBatch,
+        walks: usize,
+        reports: usize,
+    }
+    impl SceneEffects<RecordingBackend> for Space<'_> {
+        fn draw_phase(&mut self, scene: &mut SceneDraw<'_, RecordingBackend>) {
+            let dt = scene.dt;
+            assert!(scene.particle_pass(|fx| {
+                for _ in 0..self.walks {
+                    self.set
+                        .walk(TYPE, dt, self.cam, self.frame, self.batch, fx);
+                }
+                self.reports += fx.take_reports().len();
+            }));
+        }
+    }
+
+    struct Free;
+    impl EffectHost for Free {
+        fn instance_transform(&self, _instance: i32) -> Transform {
+            Transform::IDENTITY
+        }
+        fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+            None
+        }
+        fn watched(&self, _watch: u32) -> bool {
+            false
+        }
+    }
+
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("FX").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine
+        .load_effects(b"FX\\MISC\\gf_tlr_tube.ale")
+        .expect("the tube's effects");
+    engine
+        .load_effects(b"FX\\MISC\\standardeffects.ale")
+        .expect("the standard effects");
+
+    const TYPE: usize = 5;
+    let mut types = [EffectTypeParams {
+        priority: 1.0,
+        generic_priority: 0.0,
+        radius: 40.0,
+        visibility_offscreen: false,
+        update_offscreen: false,
+        run_time: -1.0,
+        pbubble_near: 1000.0,
+        pbubble_far: 2000.0,
+    }; EFFECT_TYPE_BUCKETS];
+    types[TYPE].run_time = -1.0;
+    let frame = WalkFrame {
+        host: &Free,
+        types: &types,
+        generic_effect_perf: 1.0,
+        particles: true,
+        first_person: false,
+        server_paused: false,
+        beam_texture: true,
+        particle_lod: false,
+    };
+    let cam = EffectCamera {
+        view: Transform::IDENTITY,
+        z_near: 1.0,
+        plane_x: [0.70710677, 0.0, 0.70710677],
+        plane_y: [0.0, 0.8, 0.6],
+    };
+    let arch = ParticleArch {
+        effect_type: TYPE,
+        vis_effect: Some(ParticleVis {
+            nickname: b"gf_TLR_tube".to_vec(),
+            effect_crc: neuron_core::fx_data::name_hash(b"gf_TLR_tube"),
+            particlefx: b"fx\\misc\\gf_tlr_tube.ale".to_vec(),
+        }),
+        vis_generic: None,
+    };
+
+    let mut set: EffectSet<ParticleEffect> = EffectSet::default();
+    let mut effect = ParticleEffect::new(0);
+    effect.base.local.translation = Vector::new(0.0, 0.0, -100.0);
+    let id = set.insert(effect);
+    let mut batch = EffectVertexBatch::default();
+    {
+        let mut fx = engine.effects_host();
+        assert!(start_particle(
+            &mut set,
+            id,
+            Some(&arch),
+            &frame,
+            &mut fx,
+            |p| p
+        ));
+    }
+    // One walk a frame, in the frame's draw phase: the engine leaves the
+    // space-owned effect to the walk, so nothing is composed, updated or
+    // drawn twice, and the walk draws it.
+    let mut drawn = 0;
+    let mut space = Space {
+        set: &mut set,
+        frame: &frame,
+        cam: &cam,
+        batch: &mut batch,
+        walks: 1,
+        reports: 0,
+    };
+    for _ in 0..5 {
+        let report = engine.frame_scene(
+            FrameInput::idle(1.0 / 30.0),
+            &mut Viewer,
+            None,
+            Some(&mut space),
+        );
+        drawn += report.effects;
+        assert_eq!(report.unowned_effects, 0);
+    }
+    assert_eq!(space.reports, 0);
+    assert_eq!(drawn, 5, "the walk drew the tube each frame");
+    assert_eq!(engine.fx_double_calls(), 0, "one owner per effect");
+    // Two walks in one frame compose, update and draw it a second time,
+    // and the count says so.
+    space.walks = 2;
+    engine.frame_scene(
+        FrameInput::idle(1.0 / 30.0),
+        &mut Viewer,
+        None,
+        Some(&mut space),
+    );
+    space.walks = 1;
+    assert_eq!(
+        engine.fx_double_calls(),
+        3,
+        "the second compose, update and draw"
+    );
+    let doubled = engine.fx_double_calls();
+    // An effect the engine made, in a frame whose effects are the scene's:
+    // counted, neither stepped nor drawn.
+    let stray = engine.create_effect(b"gf_TLR_tube").expect("the tube");
+    let report = engine.frame_scene(
+        FrameInput::idle(1.0 / 30.0),
+        &mut Viewer,
+        None,
+        Some(&mut space),
+    );
+    assert_eq!(report.unowned_effects, 1);
+    assert_eq!(report.effects, 1, "only the walk's effect is drawn");
+    engine.destroy_effect(stray);
+    assert!(
+        set.get(id).and_then(|p| p.fx).is_some(),
+        "the tube was made"
+    );
+    assert!(
+        engine.fx_mesh_count().0 > 0,
+        "the tube's mesh appearances asked for meshes"
+    );
+    {
+        let mut fx = engine.effects_host();
+        set.kill(id, &frame, &mut fx);
+        assert_eq!(set.get(id).map(|p| p.run_time), Some(1.0));
+        // The caller lets go; the bucket's reference keeps it until the
+        // walk drops it, at the end of its second.
+        set.release(id, &mut fx);
+    }
+    let mut space = Space {
+        set: &mut set,
+        frame: &frame,
+        cam: &cam,
+        batch: &mut batch,
+        walks: 1,
+        reports: 0,
+    };
+    for _ in 0..40 {
+        engine.frame_scene(
+            FrameInput::idle(1.0 / 30.0),
+            &mut Viewer,
+            None,
+            Some(&mut space),
+        );
+    }
+    assert!(set.get(id).is_none(), "the effect ended after its second");
+    assert_eq!(engine.fx_double_calls(), doubled, "one owner per effect");
+    assert_eq!(engine.fx_mesh_count(), (0, 0), "its meshes were released");
+}
