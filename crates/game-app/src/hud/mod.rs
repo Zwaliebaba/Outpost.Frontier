@@ -477,6 +477,25 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         };
         status::update_input(ui, window, input);
     }
+    // The cruise caption's engine (the player ship's first engine).
+    if let Some(window) = window(cruise_progress::NAME) {
+        let input = match (player.world.as_deref(), ship) {
+            (Some(world), Some(h)) => world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .and_then(|e| e.equipment.first(game_sim::equip::types::ENGINE))
+                .and_then(|e| match &e.kind {
+                    game_sim::equip::EquipKind::Engine(s) => Some(cruise_progress::CruiseInput {
+                        cruise_active: s.cruise_active,
+                        charge_time: s.arch.cruise_charge_time,
+                        elapsed: s.cruise_charge_elapsed,
+                    }),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        cruise_progress::set_input(ui, window, input);
+    }
     // The target panel's player target (`SyncPlayerTarget`).
     if let Some(window) = window(target::SECTION) {
         let empty = std::collections::BTreeMap::new();

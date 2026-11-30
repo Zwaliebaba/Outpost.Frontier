@@ -1027,6 +1027,9 @@ fn the_contact_list_and_the_target_in_flight() {
             // state's update, which ends with the HUD's reads of the
             // player, then the HUD camera's draw and the interface's.
             ui.update_all(step);
+            // The single-player server's tick: the shared world's step.
+            #[allow(clippy::cast_possible_truncation)]
+            world.step(create_id(b"he01"), step as f32);
             // The HUD camera's update in the space state's: the visit scan.
             let _ = scan.update(step, false, &mut world, &objects, Some(ship), &mut visited);
             hud::update_flight(
@@ -1052,14 +1055,15 @@ fn the_contact_list_and_the_target_in_flight() {
         let label = dump_label(&dir, dump);
         // The dock maneuver turns the ship and charges its cruise engine:
         // the reticle follows the target on screen (`Targetable_Objects`'
-        // `Render`, D2007, temporary) and the cruise caption is drawn
-        // (`HUD_CruiseProgress::Draw`, D1117, temporary).
-        let mask: &[&str] = if label == "maneuver-dock" {
-            &["Targetable_Objects", "HUD_CruiseProgress"]
+        // `Render`, D2007, temporary), and the cruise caption's percentage
+        // runs two points ahead of the reference's in this harness (D2008,
+        // temporary).
+        let (windows, fields): (&[&str], &[(&str, &str)]) = if label == "maneuver-dock" {
+            (&["Targetable_Objects"], &[("CruiseProgressText", "text")])
         } else {
-            &[]
+            (&[], &[])
         };
-        let (nodes, hidden) = compare_windows_masked(&ui, &elements, &text, dump, mask);
+        let (nodes, hidden) = compare_windows_masking(&ui, &elements, &text, dump, windows, fields);
         masked += hidden;
         println!(
             "tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal, \
@@ -1069,7 +1073,7 @@ fn the_contact_list_and_the_target_in_flight() {
     }
     assert!(compared > 0, "nothing was compared");
     println!(
-        "t1: {compared} nodes compared, {masked} masked (D1117, D2007), {typewriters} \
+        "t1: {compared} nodes compared, {masked} masked (D2007, D2008), {typewriters} \
          typewriter runs finished at once (no font backend)"
     );
 }
