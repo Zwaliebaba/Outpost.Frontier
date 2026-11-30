@@ -98,6 +98,10 @@ pub trait SoundSources {
     fn stop(&mut self, source: SourceKey);
     /// `AddRef`.
     fn add_ref(&mut self, source: SourceKey);
+    /// The game object on `instance` moves at `velocity` (none: the
+    /// instance carries no object), which the sources attached to it take
+    /// (`GetInstanceUserData`, `get_velocity`).
+    fn set_object_velocity(&mut self, instance: InstanceId, velocity: Option<[f32; 3]>);
     /// `Release`: the references left (at 0 the source is gone).
     fn release(&mut self, source: SourceKey) -> i32;
 }
@@ -108,6 +112,7 @@ impl SoundSources for Silent {
     }
     fn set_pose(&mut self, _: SourceKey, _: Option<InstanceId>, _: &[f32; 12]) {}
     fn add_ref(&mut self, _: SourceKey) {}
+    fn set_object_velocity(&mut self, _: InstanceId, _: Option<[f32; 3]>) {}
     fn set_world_position(&mut self, _: SourceKey, _: [f32; 3]) {}
     fn set_velocity(&mut self, _: SourceKey, _: [f32; 3]) {}
     fn set_looping(&mut self, _: SourceKey, _: bool) {}
@@ -136,6 +141,11 @@ impl SoundSources for SoundLayer<'_, '_> {
     fn add_ref(&mut self, source: SourceKey) {
         if self.sound.source(source).is_some() {
             self.sound.add_ref(source);
+        }
+    }
+    fn set_object_velocity(&mut self, instance: InstanceId, velocity: Option<[f32; 3]>) {
+        if let Ok(i) = i32::try_from(instance.index()) {
+            self.sound.set_object_velocity(i, velocity);
         }
     }
     fn set_world_position(&mut self, source: SourceKey, world: [f32; 3]) {

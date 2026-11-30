@@ -275,10 +275,10 @@ macro_rules! sound_env {
 
 /// The scene engine's instances as the sources' attachments
 /// (`GetInstanceTransform`, `GetInstanceUserData`): a point through the
-/// instance's world transform and back. The instances carry no game object
-/// yet, so an attached source's velocity is zero, as the reference's is
-/// for an instance without user data. A scene busy elsewhere leaves the
-/// point where it is.
+/// instance's world transform and back. An instance's object velocity is
+/// the one the game set ([`ClientSound::set_object_velocity`]); this answers
+/// zero, as the reference does for an instance without user data. A scene
+/// busy elsewhere leaves the point where it is.
 pub struct SceneAttachments<'a>(pub &'a super::scene_host::SharedScene);
 
 impl SceneAttachments<'_> {

@@ -187,6 +187,9 @@ pub struct ClientSound {
     listener: [f32; 3],
     background_music: Option<SourceKey>,
     background_ambient: Option<SourceKey>,
+    /// The velocity of the game object on each engine instance that has
+    /// one (the instance's user data's `get_velocity`), by instance.
+    object_velocities: std::collections::BTreeMap<i32, [f32; 3]>,
 }
 
 /// The `audio_*` masters in decibels.
@@ -314,6 +317,21 @@ impl ClientSound {
             listener: [0.0; 3],
             background_music: None,
             background_ambient: None,
+            object_velocities: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The game object on engine instance `instance` and its velocity
+    /// (`GetInstanceUserData`, `get_velocity`), or none: an attached
+    /// source's velocity is its instance's object's, zero without one.
+    pub fn set_object_velocity(&mut self, instance: i32, velocity: Option<[f32; 3]>) {
+        match velocity {
+            Some(v) => {
+                self.object_velocities.insert(instance, v);
+            }
+            None => {
+                self.object_velocities.remove(&instance);
+            }
         }
     }
 
@@ -580,7 +598,11 @@ impl ClientSound {
                 view.velocity = [s.block[6], s.block[7], s.block[8]];
             } else {
                 view.position = attachments.to_world(s.attach, local);
-                view.velocity = attachments.velocity(s.attach);
+                view.velocity = self
+                    .object_velocities
+                    .get(&s.attach)
+                    .copied()
+                    .unwrap_or_else(|| attachments.velocity(s.attach));
             }
         }
         self.slot(key).view = view;
