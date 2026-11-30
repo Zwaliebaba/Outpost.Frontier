@@ -694,8 +694,11 @@ impl World {
     /// [`World::update_anim`] leaves them: each channel's aim and current
     /// angle, the joint's value in the scene, and the owner's instance tree
     /// recomposed. Nothing is registered for the next animation update.
-    /// For a comparison that rebuilds a gun the reference's frame left
-    /// turned (the client oracle's `gun` record, P5.6).
+    ///
+    /// It exists for the client oracle's firing comparison (P5.6,
+    /// `game-app/tests/weapons_fire_data.rs`), which rebuilds the guns the
+    /// reference's frame left turned (the `gun` record). No product code
+    /// calls it: the simulation turns joints only through `update_anim`.
     pub fn set_gun_joints(&mut self, h: ObjHandle, id: SubObjId, yaw: f32, pitch: f32) {
         let Some(gun) = self.gun_mut(h, id) else {
             return;
