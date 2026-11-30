@@ -414,3 +414,127 @@ pub fn room_char_line(
     }
     j.finish()
 }
+
+/// The `roomscenes` record `RoomControlStartScenes` writes: the three
+/// scene lists, each path with its flag.
+#[must_use]
+pub fn room_scenes_line(
+    frame: u32,
+    room: u32,
+    lists: &crate::base::room_scenes::SceneLists,
+) -> String {
+    let mut j = head(frame, "roomscenes");
+    j.uint("room", room);
+    for (name, list) in [
+        ("ambient", &lists.ambient),
+        ("traffic", &lists.traffic),
+        ("once", &lists.once),
+    ] {
+        j.begin_array(name);
+        for (path, flag) in list {
+            j.begin_object_item()
+                .str_bytes("path", path)
+                .uint("flag", u32::from(*flag))
+                .end_object();
+        }
+        j.end_array();
+    }
+    j.finish()
+}
+
+/// The `roomseq` record of a sequence `RoomControlStartScenes` made and
+/// played: its list, its current entry and its flags.
+#[must_use]
+pub fn room_sequence_line(
+    frame: u32,
+    room: u32,
+    list: &str,
+    s: &crate::base::script_sequence::ScriptSequence,
+) -> String {
+    let mut j = head(frame, "roomseq");
+    j.uint("room", room)
+        .str("list", list)
+        .int("count", s.count())
+        .int("current", s.current);
+    if let Some(entry) = s.current_entry() {
+        j.str_bytes("file", entry.file.as_deref().unwrap_or_default())
+            .int("kind", entry.kind)
+            .bool("engine", entry.engine.is_some())
+            .int("duration", entry.script.as_ref().map_or(-1, |x| x.duration))
+            .bool("fade", entry.script.as_ref().is_some_and(|x| x.fade));
+    }
+    j.bool("findable", s.findable)
+        .int("bind", s.bind_mode)
+        .bool("loop", s.looping)
+        .bool("letterbox", s.letterbox)
+        .bool("spatial", s.apply_spatial)
+        .bool("camera", s.restore_camera)
+        .bool("player", s.restore_player)
+        .int("priority", s.priority)
+        .bool("propsroom", s.props_to_room)
+        .bool("soundfade", s.sounds_use_fade)
+        .bool("active", s.active)
+        .bool("skip", s.skip);
+    j.finish()
+}
+
+/// The `gfspawn` records `FGfScript::Spawn` writes for its SCENE, MARKER,
+/// CAMERA and MONITOR entities: whether an object was made and, for a
+/// created one, its state after the initial writes.
+#[must_use]
+pub fn script_spawn_lines(
+    frame: u32,
+    entry: &crate::base::script_sequence::ScriptEntry,
+    pool: &crate::base::scene_components::CameraPool,
+) -> Vec<String> {
+    use crate::base::scene_components::{ComponentKind, entity};
+    let (Some(script), Some(engine)) = (entry.script.as_ref(), entry.engine.as_ref()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (index, object) in script.spawned.iter().enumerate() {
+        let Some(snap) = engine.player().entity_snap(index as i32) else {
+            continue;
+        };
+        if !matches!(
+            snap.kind,
+            entity::SCENE | entity::MARKER | entity::CAMERA | entity::MONITOR
+        ) {
+            continue;
+        }
+        let reference = snap.flags & 1 != 0;
+        let mut j = head(frame, "gfspawn");
+        j.str_bytes("file", script.script_file.as_deref().unwrap_or_default())
+            .int("index", index as i32)
+            .int("type", snap.kind)
+            .str_bytes("name", snap.name.unwrap_or_default())
+            .bool("ref", reference)
+            .bool("made", object.is_some());
+        if let Some(o) = object
+            && !reference
+        {
+            match &o.borrow().kind {
+                ComponentKind::Camera { slot } => {
+                    j.int("slot", *slot);
+                    if let Some(s) = usize::try_from(*slot).ok().and_then(|s| pool.slots.get(s)) {
+                        j.float_array("pos", &s.pos)
+                            .float_array("orient", &s.orient)
+                            .float("fov", s.half_fov_x)
+                            .float("near", s.z_near)
+                            .float("far", s.z_far);
+                    }
+                }
+                ComponentKind::Marker { world } => {
+                    j.float_array("pos", &world.pos)
+                        .float_array("orient", &world.orient);
+                }
+                ComponentKind::Scene { ambient } => {
+                    j.float_array("ambient", ambient);
+                }
+                ComponentKind::Reference { .. } => {}
+            }
+        }
+        out.push(j.finish());
+    }
+    out
+}

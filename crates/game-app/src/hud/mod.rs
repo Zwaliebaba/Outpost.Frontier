@@ -26,6 +26,7 @@ pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
 pub mod damage_indicator;
+pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
 pub mod status;
@@ -35,6 +36,7 @@ pub mod target_view;
 pub mod targetable_objects;
 pub mod visits;
 pub mod waypoint;
+pub mod weapon_groups;
 
 use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_core::ini::IniReader;
@@ -323,21 +325,61 @@ pub fn load_hud_elements(
 pub struct EventGates {
     pub mouse_pick_blocked: bool,
     pub player_ship: bool,
+    /// The command record's key went down or the command was posted
+    /// (`HudCommandRecord()->Byte18`).
+    pub key_down: bool,
+}
+
+/// `HudTargetBase::HitTest`'s gate: the cursor drawn, the player's
+/// object there and no letterbox.
+pub fn target_base_hit_gate(ui: &mut Ui) -> bool {
+    ui.cursor_drawn && ui.services.player_ship() && !ui.services.letterbox_visible()
+}
+
+/// `HudTargetBase::HitTest`'s box: while open, the ray scaled to the hit
+/// plane's depth inside the box around `center`.
+#[must_use]
+pub fn target_base_hit_box(
+    expanded: bool,
+    center: neuron_core::math::Vector,
+    half_width: f32,
+    half_height: f32,
+    ray: neuron_core::math::Vector,
+) -> bool {
+    if !expanded {
+        return false;
+    }
+    let r = |v: f64| v as f32;
+    let hw = f64::from(half_width);
+    let hh = f64::from(half_height);
+    let scale = f64::from(r(f64::from(center.z) / f64::from(ray.z)));
+    let plane_x = r(scale * f64::from(ray.x));
+    let plane_y = r(scale * f64::from(ray.y));
+    let dx = f64::from(r(f64::from(plane_x) - (f64::from(center.x) - hw)));
+    let dy = f64::from(r((f64::from(center.y) + hh) - f64::from(plane_y)));
+    dx > 0.0 && dx < hw + hw && dy > 0.0 && hh + hh > dy
 }
 
 /// `Event::Handler::OnEvent` of a HUD element at `node`, `None` when the
 /// node is not one of the HUD's handlers (the dispatcher,
 /// [`crate::hud_events`], asks the others).
-pub fn on_event(ui: &mut Ui, node: NodeId, msg: u32) -> Option<bool> {
+pub fn on_event(
+    ui: &mut Ui,
+    node: NodeId,
+    msg: u32,
+    record: &neuron_client::ui::services::HudRecord,
+) -> Option<bool> {
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
     let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
-    if !is_target && !is_status && !is_list {
+    let is_bar = ui.widget::<maneuvers::HudManeuvers>(node).is_some();
+    if !is_target && !is_status && !is_list && !is_bar {
         return None;
     }
     let gates = EventGates {
         mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
         player_ship: ui.services.player_ship(),
+        key_down: record.down,
     };
     Some(ui.with_widget(node, false, |w, ui| {
         let any = w.as_any_mut();
@@ -346,6 +388,9 @@ pub fn on_event(ui: &mut Ui, node: NodeId, msg: u32) -> Option<bool> {
         }
         if let Some(l) = any.downcast_mut::<contact_list::HudContactList>() {
             return l.on_event(msg, gates);
+        }
+        if let Some(b) = any.downcast_mut::<maneuvers::HudManeuvers>() {
+            return b.on_event(ui, msg, gates);
         }
         any.downcast_mut::<status::HudStatus>()
             .is_some_and(|s| s.on_event(ui, node, msg, gates))
@@ -432,6 +477,25 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         };
         status::update_input(ui, window, input);
     }
+    // The cruise caption's engine (the player ship's first engine).
+    if let Some(window) = window(cruise_progress::NAME) {
+        let input = match (player.world.as_deref(), ship) {
+            (Some(world), Some(h)) => world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .and_then(|e| e.equipment.first(game_sim::equip::types::ENGINE))
+                .and_then(|e| match &e.kind {
+                    game_sim::equip::EquipKind::Engine(s) => Some(cruise_progress::CruiseInput {
+                        cruise_active: s.cruise_active,
+                        charge_time: s.arch.cruise_charge_time,
+                        elapsed: s.cruise_charge_elapsed,
+                    }),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        cruise_progress::set_input(ui, window, input);
+    }
     // The target panel's player target (`SyncPlayerTarget`).
     if let Some(window) = window(target::SECTION) {
         let empty = std::collections::BTreeMap::new();
@@ -484,18 +548,33 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
 }
 
 /// The HUD's commands that reach the player's ship, applied right after
-/// the frame's command dispatch (where the reference's handlers act):
-/// the contact list's selected row (`SendSelectTarget`, the select-target
-/// command 0x1c that the ship's `Slot1cc` turns into `SetTargetWithGuns`).
-/// Answers the `FLPACKET_COMMON_SETTARGET` packets for the server. The
+/// the frame's command dispatch (where the reference's handlers act), in
+/// the order the panels took them: the target panel's clear, the status
+/// panel's ship commands (the afterburner, the flight toggles, the weapon
+/// groups and the launcher toggles), the target panel's sub-target and
+/// enemy commands, and the contact list's selected row (`SendSelectTarget`,
+/// the select-target command 0x1c that the ship's `Slot1cc` turns into
+/// `SetTargetWithGuns`). Answers the packets for the server, in order. The
 /// camera's command slots (`HandleCommand70`, `HandleCommand74`), which
-/// take none of the select command, are not asked (D2003).
-pub fn apply_selection(
+/// take none of these commands, are not asked (D2003).
+pub fn apply_commands(
     ui: &mut Ui,
     world: &mut game_sim::object::World,
     ship: Option<game_sim::object::ObjHandle>,
-) -> Vec<game_sim::protocol::common::SetTarget> {
-    let mut packets = Vec::new();
+    client: PlayerCommandState<'_>,
+) -> Vec<game_sim::protocol::ToServer> {
+    use game_sim::protocol::common::SetWeaponGroup;
+    use game_sim::protocol::{CommonMessage, ToServer};
+    fn common(out: &mut Vec<ToServer>, message: CommonMessage) {
+        out.push(ToServer::Common(message));
+    }
+    let PlayerCommandState { groups, equipment } = client;
+    let mut out = Vec::new();
+    let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
+        packets
+            .into_iter()
+            .map(|p| ToServer::Common(CommonMessage::SetTarget(p)))
+    };
     // The target panel's `USER_CLEAR_TARGET` (`ClearTargetOf`: the ship's
     // own target only).
     let clear = ui
@@ -511,31 +590,247 @@ pub fn apply_selection(
             crate::player_target::SUBOBJ_ID_NONE,
         )
     {
-        packets.push(p);
+        common(&mut out, CommonMessage::SetTarget(p));
+    }
+    // The status panel's ship commands, in order.
+    let commands = ui
+        .find_by_name(status::NAME)
+        .and_then(|n| ui.widget_mut::<status::HudStatus>(n))
+        .map(|s| std::mem::take(&mut s.state.pending))
+        .unwrap_or_default();
+    // `ShouldSkipLocalServerTick`: the ship ignores the space commands
+    // (the launcher toggles, `CliShipHandleEquipUpdate`).
+    let paused = ui.services.skip_local_server_tick();
+    for command in commands {
+        let mut toggles = weapon_groups::WeaponGroupPackets::default();
+        match command {
+            status::ShipCommand::Afterburner(on) => {
+                crate::player_behavior::PlayerShip { world, ship }.afterburner(on);
+            }
+            status::ShipCommand::AutoAvoidance(on) => {
+                crate::player_behavior::PlayerShip { world, ship }.auto_avoidance(on);
+            }
+            status::ShipCommand::AutoLevel(on) => {
+                crate::player_behavior::PlayerShip { world, ship }.auto_level(on);
+            }
+            // The first update with a view: group 0 stored from the active
+            // launchers when it is new, else activated.
+            status::ShipCommand::FirstGroup => {
+                if groups.groups.iter().any(|g| g.id == 0) {
+                    if !paused {
+                        toggles = groups.activate(world, ship, 0);
+                    }
+                } else {
+                    toggles.text = Some(groups.store_active(world, ship, 0));
+                    groups.current = 0;
+                }
+            }
+            // A group selected: the current one stored first.
+            status::ShipCommand::SelectGroup(group) => {
+                let text = groups.store_active(world, ship, groups.current);
+                common(
+                    &mut out,
+                    CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }),
+                );
+                groups.current = group;
+                if !paused {
+                    toggles = groups.activate(world, ship, group);
+                }
+            }
+            // The nanobots and shield batteries: the first entry of the
+            // archetype in the client's list used (`IObjAffect::use_item`)
+            // unless the hull or every shield is whole, with its UI sound.
+            status::ShipCommand::UseRepair | status::ShipCommand::UseBattery => {
+                let repair = command == status::ShipCommand::UseRepair;
+                let arch = neuron_core::id::create_id(if repair {
+                    status::NANOBOT_ARCH
+                } else {
+                    status::SHIELD_BATTERY_ARCH
+                });
+                let item = equipment.iter().find(|e| e.arch_id == arch);
+                let request = match (item, ship) {
+                    (Some(item), Some(ship)) => use_item(world, ship, item, repair),
+                    _ => None,
+                };
+                let sound = match (repair, request.is_some()) {
+                    (true, true) => 0x28,
+                    (false, true) => 0x29,
+                    (true, false) => 0x2a,
+                    (false, false) => 0x2b,
+                };
+                if let Some(request) = request {
+                    out.push(ToServer::Client(
+                        game_sim::protocol::ClientMessage::RequestUseItem(request),
+                    ));
+                }
+                ui.services.play_or_rewind_ui_sound_slot(sound);
+            }
+            // `ToggleLauncher`: only a launcher of the ship (`FindTargetEquip`,
+            // `CELauncher::cast`): UI sound 0x17, the launcher toggled, an
+            // active gun aimed at the ship's target (locally), and the
+            // groups' current one stored again.
+            status::ShipCommand::ToggleLauncher(equip) => {
+                let launcher = ship.filter(|&h| {
+                    world
+                        .get(h)
+                        .and_then(|o| o.as_equipped())
+                        .and_then(|eq| eq.equipment.by_id(equip))
+                        .is_some_and(|e| e.type_bits & game_sim::equip::types::LAUNCHER != 0)
+                });
+                if let Some(ship) = launcher {
+                    ui.services.play_or_rewind_ui_sound_slot(0x17);
+                    if !paused {
+                        toggles
+                            .activate
+                            .extend(weapon_groups::toggle_launcher(world, ship, equip));
+                    }
+                    weapon_groups::aim_toggled_gun(world, ship, equip);
+                    toggles.text = Some(groups.store_active(world, Some(ship), groups.current));
+                }
+            }
+        }
+        out.extend(
+            toggles
+                .activate
+                .into_iter()
+                .map(|p| ToServer::Common(CommonMessage::ActivateEquip(p))),
+        );
+        out.extend(targets(toggles.targets));
+        if let Some(text) = toggles.text {
+            common(
+                &mut out,
+                CommonMessage::SetWeaponGroup(SetWeaponGroup { data: text }),
+            );
+        }
+    }
+    // The maneuver bar's commands and its throttle ramp.
+    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
+        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
+        Some((
+            n,
+            std::mem::take(&mut b.pending),
+            b.throttle_rate,
+            b.bar_state(),
+        ))
+    });
+    if let Some((node, commands, rate, mut state)) = bar {
+        let frame_time = ui.frame_time;
+        let packets = maneuver_input::apply(world, ship, &mut state, &commands, rate, frame_time);
+        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
+            b.set_bar_state(&state);
+        }
+        out.extend(
+            packets
+                .into_iter()
+                .map(|p| ToServer::Client(game_sim::protocol::ClientMessage::SetManeuver(p))),
+        );
+    }
+    // The target panel's sub-target commands: the ship's command 0x1c
+    // (`SpaceSendCommand`, `CliShipHandleEquipUpdate`): unless the local
+    // server's tick is skipped, the view's object with the key as the
+    // target and every gun's (`CliShipSetTarget`, `CliEquippedObjSetGunTarget`).
+    let sub = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_sub_target.take());
+    if let (Some((id, key)), Some(ship)) = (sub, ship)
+        && !paused
+        && let Some(object) = world.find(id)
+    {
+        out.extend(targets(
+            crate::player_target::set_target_with_guns(world, ship, Some(object), key).packets,
+        ));
+    }
+    // The target panel's enemy commands (`HudTarget::OnEvent` 0x24 to
+    // 0x26): the picked enemy, when there is one, with the guns.
+    let enemy = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_enemy.take());
+    if let (Some(command), Some(ship)) = (enemy, ship) {
+        let picked = match command {
+            target::EnemyCommand::Next => crate::player_target::next_enemy(world, ship),
+            target::EnemyCommand::Previous => crate::player_target::previous_enemy(world, ship),
+            target::EnemyCommand::Closest => crate::player_target::pick_next_target(world, ship),
+        };
+        if let Some(enemy) = picked {
+            out.extend(targets(
+                crate::player_target::set_target_with_guns(
+                    world,
+                    ship,
+                    Some(enemy),
+                    crate::player_target::SUBOBJ_ID_NONE,
+                )
+                .packets,
+            ));
+        }
     }
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));
-    let Some(id) = selection else {
-        return packets;
-    };
-    // `ShouldSkipLocalServerTick`: the ship ignores the command.
-    if ui.services.skip_local_server_tick() {
-        return packets;
+    if let (Some(id), Some(ship)) = (selection, ship)
+        && !paused
+        && let Some(target) = world.find(id)
+    {
+        out.extend(targets(
+            crate::player_target::set_target_with_guns(
+                world,
+                ship,
+                Some(target),
+                crate::player_target::SUBOBJ_ID_NONE,
+            )
+            .packets,
+        ));
     }
-    let (Some(ship), Some(target)) = (ship, world.find(id)) else {
-        return packets;
+    out
+}
+
+/// What the client hands [`apply_commands`] of the player: the weapon
+/// groups (`G_WeaponGroups`) and the equipment list
+/// (`G_PlayerEquipDescList`).
+#[derive(Debug)]
+pub struct PlayerCommandState<'a> {
+    pub groups: &'a mut weapon_groups::WeaponGroups,
+    pub equipment: &'a [game_sim::protocol::records::EquipRecord],
+}
+
+/// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with
+/// `FClientEquippedObj::use_item` (`IObjAffect` slot 22): the hull below
+/// whole, or a shield below whole with hit points; then the item in the
+/// ship's hold, its count capped by the hold's, asked of the server
+/// (`SPRequestUseItem`).
+pub fn use_item(
+    world: &game_sim::object::World,
+    ship: game_sim::object::ObjHandle,
+    item: &game_sim::protocol::records::EquipRecord,
+    repair: bool,
+) -> Option<game_sim::protocol::to_server::RequestUseItem> {
+    let o = world.get(ship)?;
+    let eq = o.as_equipped()?;
+    #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+    let wanted = if repair {
+        // `!(get_relative_health() == 1.0)`: NaN uses them.
+        (o.simple.relative_health() as f32) != 1.0
+    } else {
+        eq.equipment
+            .traverse(game_sim::equip::types::SHIELD, false)
+            .into_iter()
+            .filter_map(|s| eq.equipment.get(s))
+            .any(|e| (e.relative_health() as f32) < 1.0 && e.max_hit_points() > 0.0)
     };
-    packets.extend(
-        crate::player_target::set_target_with_guns(
-            world,
-            ship,
-            Some(target),
-            crate::player_target::SUBOBJ_ID_NONE,
-        )
-        .packets,
-    );
-    packets
+    if !wanted {
+        return None;
+    }
+    let cargo = eq.equipment.by_id(item.id)?;
+    let game_sim::equip::EquipKind::Cargo(c) = &cargo.kind else {
+        return None;
+    };
+    let count = c.count.min(u32::try_from(item.count).unwrap_or(0));
+    Some(game_sim::protocol::to_server::RequestUseItem {
+        object_id: o.simple.id,
+        item_id: item.id,
+        count: u16::try_from(count).unwrap_or(u16::MAX),
+    })
 }
 
 /// `OracleOnHudElementsLoaded`: `layout.jsonl`'s `hud` head and a

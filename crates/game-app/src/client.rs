@@ -618,6 +618,39 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
     }
 }
 
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// The HUD's commands that reach the player's ship applied in single
+    /// player's shared world, their packets sent (`hud::apply_commands`).
+    fn apply_hud_commands(&mut self) {
+        let core = &mut self.core;
+        let (Some(ui), Some(session), Some(link)) = (
+            self.interface.ui(),
+            core.session.as_deref_mut(),
+            core.link.as_mut(),
+        ) else {
+            return;
+        };
+        let ship = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        let player = &mut link.receiver.player;
+        let messages = crate::hud::apply_commands(
+            ui,
+            session.world(),
+            ship,
+            crate::hud::PlayerCommandState {
+                groups: &mut player.weapon_groups,
+                equipment: &player.equipment,
+            },
+        );
+        for message in messages {
+            link.send(message);
+        }
+    }
+}
+
 impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
@@ -634,26 +667,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             events: &core.events,
             fire: &mut core.oracle_fire,
         });
-        // The HUD's commands that reach the player's ship, where the
-        // reference's handlers act on them.
-        if let (Some(ui), Some(session), Some(link)) = (
-            self.interface.ui(),
-            core.session.as_deref_mut(),
-            core.link.as_mut(),
-        ) {
-            let ship = link
-                .receiver
-                .objects
-                .find(link.receiver.player.character_id, 1)
-                .and_then(|(_, o)| o.handle);
-            for packet in crate::hud::apply_selection(ui, session.world(), ship) {
-                link.send(ToServer::Common(
-                    game_sim::protocol::CommonMessage::SetTarget(packet),
-                ));
-            }
-        }
         let frame = run.script.frame();
-        if let Some(log) = core.link.as_mut().and_then(|l| l.receiver.log.as_mut()) {
+        // The HUD's commands the script's lines gave, where the
+        // reference's handlers act on them.
+        self.apply_hud_commands();
+        if let Some(log) = self
+            .core
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.log.as_mut())
+        {
             log.set_frame(frame);
         }
     }
@@ -718,6 +741,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         ui.update_all(dt);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The HUD's commands the interface's keys and clicks gave.
+        self.apply_hud_commands();
     }
     fn tick_local_server(&mut self, dt: f32) {
         let skip = self.skip_local_server_tick();
