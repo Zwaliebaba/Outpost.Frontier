@@ -897,6 +897,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     /// `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         self.app = None;
+        cx.core.events.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
@@ -918,6 +919,31 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             app.background_music_finished = s.background_music_finished();
         });
         let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
+        // What the HUD reads of the player's ship at the next interface
+        // update (`GetPlayerObjRW`; nothing changes the world before it).
+        let ship = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        core.events.borrow_mut().player_ship = ship.is_some();
+        // The HUD camera's draw (`HudCameraDraw`): with the camera
+        // watching an object and the interface and HUD options on, the
+        // elements' `Render` (`HudElementListRender`).
+        let watching = app
+            .cameras
+            .active_camera()
+            .is_some_and(|c| !c.has_no_target());
+        let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0
+            && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
+        if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
+            let world = core.session.as_deref_mut().map(|s| s.world());
+            crate::hud::update_flight(ui, hud, world, ship);
+            if watching && options {
+                #[allow(clippy::cast_possible_truncation)]
+                crate::hud::render(ui, hud, frame.frame_time as f32);
+            }
+        }
         if let Some(change) = app.music_change.take() {
             interface.with_sound(&mut |s| {
                 let _ =
