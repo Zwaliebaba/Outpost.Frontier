@@ -18,15 +18,18 @@
 //! world with that ship (`hud::update_flight`), the interface updates, and
 //! the HUD camera's draw runs the elements' render (`hud::render`).
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use game_app::client_services::{ClientServiceState, ClientServices};
 use game_app::hud::status::{
     self, NANOBOT_ARCH, SHIELD_BATTERY_ARCH, StatusInput, StatusLauncher, StatusLegalHps,
     StatusShip,
 };
 use game_app::hud::{self, FACTORIES};
+use game_app::hud_events::{self, EventServices, HudEvents};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
@@ -35,7 +38,7 @@ use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::records::EquipRecord;
 use neuron_client::ui::montage;
-use neuron_client::ui::services::UiServices;
+use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::shape::FixedTextures;
 use neuron_client::ui::tree::Ui;
 use neuron_client::ui::widescreen::Surface;
@@ -123,6 +126,11 @@ fn catalogs() -> TextCatalogs {
 
 /// The interface and the HUD's elements, `None` without the data.
 fn hud() -> Option<(Ui, hud::HudElements, Vec<String>)> {
+    hud_with(Box::new(DataFiles(data_dir())))
+}
+
+/// The same with `services` installed before the load.
+fn hud_with(services: Box<dyn UiServices>) -> Option<(Ui, hud::HudElements, Vec<String>)> {
     if !data_dir().join("INTERFACE").is_dir() {
         println!("notice: outdir/ has no data; nothing was built");
         return None;
@@ -142,7 +150,7 @@ fn hud() -> Option<(Ui, hud::HudElements, Vec<String>)> {
     );
     let hud_ini = shipped_hud_ini();
     let ini = files.data_file(&hud_ini.file);
-    ui.services = Box::new(files);
+    ui.services = services;
     let mut warnings = Vec::new();
     let elements = hud::load_hud_elements(&mut ui, &hud_ini.path, ini, FACTORIES, &mut |w| {
         warnings.push(w);
@@ -650,4 +658,97 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
         .launchers;
     let hardpoints: Vec<&[u8]> = launchers.iter().map(|l| l.hardpoint.as_slice()).collect();
     assert_eq!(hardpoints, [&b"HpWeapon01"[..], b"HpWeapon02", b"HpCM01"]);
+}
+
+/// The script lines `command <nickname>` of a run (`session.jsonl`'s
+/// `script` records): `(frame, nickname)`.
+fn script_commands(dir: &Path) -> Vec<(u32, String)> {
+    let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    session
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"script\"") && l.contains("\"text\":\"command "))
+        .map(|l| {
+            let text = quoted(l, "\"rec\":\"script\"", "text");
+            (
+                field(l, "frame").parse().unwrap(),
+                text.trim_start_matches("command ").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_panels_follow_their_commands_in_flight() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_PANELS_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_PANELS_DIR is not set; nothing was compared");
+        return;
+    };
+    // The elements register their commands with the client's registry
+    // (`EventServices`); the client's services answer the player ship.
+    let events = Rc::new(RefCell::new(HudEvents::default()));
+    // The space state sets the player ship after the HUD's load, at the
+    // end of its first update.
+    let state = Rc::new(RefCell::new(ClientServiceState::default()));
+    let services = EventServices {
+        inner: Box::new(ClientServices {
+            inner: Box::new(DataFiles(data_dir())),
+            state: Rc::clone(&state),
+        }),
+        events: Rc::clone(&events),
+    };
+    let Some((mut ui, mut elements, _)) = hud_with(Box::new(services)) else {
+        return;
+    };
+    state.borrow_mut().player_ship = true;
+    ui.cursor_drawn = true;
+    let (mut world, ship, equipment) = he01_world();
+    let (step, hud_frame) = step_and_hud_frame(&dir);
+    ui.frame_time = step;
+    let session_flags = session_flags(&dir);
+    let text = std::fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dumps = dumps_from(&dir, hud_frame);
+    let commands = script_commands(&dir);
+    assert!(
+        !dumps.is_empty(),
+        "the run has tree dumps after the HUD's load"
+    );
+    assert!(!commands.is_empty(), "the run has command lines");
+    let mut frame = hud_frame;
+    let mut compared = 0;
+    for (dump, dump_frame) in dumps {
+        while frame < dump_frame {
+            // A script line runs in its frame's oracle tick, after that
+            // frame's dump and before the interface's next update: the
+            // key-down record to the registered handlers
+            // (`HudDispatchCommand`, mode 1).
+            for (_, nickname) in commands.iter().filter(|(f, _)| *f == frame) {
+                let id = game_app::keymap::nickname_id(nickname.as_bytes());
+                events.borrow_mut().record = HudRecord {
+                    message: hud_events::WM_KEYDOWN,
+                    down: true,
+                    ..HudRecord::default()
+                };
+                hud_events::dispatch(&mut ui, &events, id, 1);
+            }
+            hud::update_flight(
+                &mut ui,
+                &elements,
+                hud::PlayerView {
+                    world: Some(&mut world),
+                    ship: Some(ship),
+                    session_flags,
+                    equipment: &equipment,
+                    camera_ship: true,
+                    ..hud::PlayerView::default()
+                },
+            );
+            ui.update_all(step);
+            hud::render(&mut ui, &mut elements, step as f32);
+            frame += 1;
+        }
+        let nodes = compare_windows(&ui, &elements, &text, dump);
+        println!("tree.jsonl dump {dump}: {nodes} nodes of the HUD's windows are equal");
+        compared += nodes;
+    }
+    assert!(compared > 0, "nothing was compared");
 }

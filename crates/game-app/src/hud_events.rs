@@ -161,9 +161,13 @@ impl HudEvents {
     }
 }
 
-/// `Event::Handler::OnEvent` (slot 0) of the handler at `node`: the ported
-/// screens' and the rich-text edit box's; false for any other node.
+/// `Event::Handler::OnEvent` (slot 0) of the handler at `node`: the HUD's
+/// elements' ([`crate::hud::on_event`]), the ported screens' and the
+/// rich-text edit box's; false for any other node.
 fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
+    if let Some(taken) = crate::hud::on_event(ui, node, msg) {
+        return taken;
+    }
     if ui.widget::<TypeSelect>(node).is_some() {
         return TypeSelect::on_event(ui, msg);
     }
