@@ -275,24 +275,33 @@ jobs:
           $result += RunOracle 'l2' 'load_game.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
-          # point 2.5 km past Dock_Ring_he01_01 from its planet.
+          # point 2.5 km past Dock_Ring_he01_01 from its planet. The opening scene leaves the
+          # player docked without a ship (the save has no ship_archetype), so the new player's
+          # ship and equipment from the run folder's newplayer.fl go in with the position.
           # Only the runner's user folder changes; no save is committed (decision O15).
           function SpaceSave {
             $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
             if (-not $save) { Write-Host 'SpaceSave: no AutoSave.fl'; return }
             # Only the [Player] section's keys; other sections keep theirs.
+            $ship = @()
+            $template = ''
+            foreach ($l in Get-Content "$run\newplayer.fl") {
+              if ($l -match '^\s*\[(.+)\]') { $template = $Matches[1] }
+              if ($template -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { $ship += $l.Trim() }
+            }
             $section = ''
             $lines = foreach ($l in Get-Content $save.FullName) {
               if ($l -match '^\s*\[(.+)\]') { $section = $Matches[1] }
               if ($section -ne 'Player') { $l; continue }
-              if ($l -match '^\s*(base|last_base|location|pos|rotate)\s*=') { continue }
-              if ($l -match '^\s*system\s*=') { 'system = he01'; 'pos = -33267,0,-26300'; 'rotate = 0,0,0'; continue }
+              if ($l -match '^\s*(base|last_base|location|pos|rotate|ship_archetype|equip|cargo)\s*=') { continue }
+              if ($l -match '^\s*system\s*=') { 'system = he01'; 'pos = -33267,0,-26300'; 'rotate = 0,0,0'; $ship; continue }
               $l
             }
             $lines | Set-Content -Encoding ascii $save.FullName
             $save.LastWriteTime = Get-Date
             Write-Host "SpaceSave: $($save.FullName)"
-            Get-Content $save.FullName | Where-Object { $_ -match '^\s*(system|base|last_base|location|pos|rotate)\s*=' } | Write-Host
+            Get-Content $save.FullName | Where-Object { $_ -match '^\s*(system|base|last_base|location|pos|rotate|ship_archetype)\s*=' } | Write-Host
+            Write-Host "SpaceSave: $($ship.Count) ship lines from newplayer.fl"
           }
           SpaceSave
           $result += RunOracle 'e1' 'environment_visit.txt' 'none'
