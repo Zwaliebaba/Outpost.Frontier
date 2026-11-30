@@ -143,6 +143,53 @@ fn guns_fire_bullets_that_hit_a_target() {
 }
 
 #[test]
+fn a_bullet_has_a_beam_arch_instance_that_follows_it() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to fire");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let spawn = game_sim::object::world::ProjectileSpawn {
+        archetype: create_id(b"li_gun01_mark01_ammo"),
+        owner: 0,
+        position: Vector::new(10.0, 20.0, 30.0),
+        orientation: Matrix::IDENTITY,
+        velocity: Vector::new(0.0, 0.0, -750.0),
+        target: None,
+        angular_velocity: Vector::ZERO,
+    };
+    let bullet = world.create_bullet(system, &spawn).expect("a bullet");
+    // li_gun01_mark01_ammo has no DA_archetype: the shared BEAM_ARCH node.
+    let instance = world
+        .get(bullet)
+        .and_then(|o| o.engine.instance)
+        .expect("an instance");
+    assert_eq!(world.object_of_instance(instance), Some(bullet));
+    let archetype = world
+        .scene()
+        .instance_archetype(instance)
+        .expect("its archetype");
+    assert_eq!(
+        world.scene().archetype(archetype).map(|a| a.name.clone()),
+        Some(b"BEAM_ARCH".to_vec())
+    );
+    let at = |w: &game_sim::object::World| w.scene().instance_transform(Some(instance)).translation;
+    assert_eq!(at(&world), Vector::new(10.0, 20.0, 30.0));
+    world.move_beams(system, 0.1);
+    let moved = world.get(bullet).expect("bullet").engine.position;
+    assert_eq!(at(&world), moved, "the beam pass moves the instance");
+    assert!(moved.z < 30.0);
+    world.destroy(bullet, 0);
+    world.step(system, 1.0 / 30.0);
+    assert!(world.object_of_instance(instance).is_none());
+    assert!(
+        world.scene().instance(instance).is_none(),
+        "the instance went with it"
+    );
+}
+
+#[test]
 fn destruction_is_deferred_and_handles_expire() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
         return;

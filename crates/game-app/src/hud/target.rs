@@ -163,6 +163,10 @@ pub struct HudTarget {
     pub label_refresh_timer: f32,
     /// `bHadViewObject`.
     pub had_view_object: bool,
+    /// The player's ship's target as the client last handed it
+    /// ([`set_player_target`]): `None` without the player's ship
+    /// (`HUDItem::Target` empty), `Some(None)` without a target.
+    pub player_target: Option<Option<u32>>,
     /// `bScannerOpen`.
     pub scanner_open: bool,
     /// `Mode` (`+0x648`): 0 contact list, 1 target, 2 formation.
@@ -176,6 +180,9 @@ pub struct HudTarget {
     pub rank: f32,
     /// `bClearPlayerTarget`.
     pub clear_player_target: bool,
+    /// `USER_CLEAR_TARGET` asked the player's target cleared, for the
+    /// client to apply (`hud::apply_selection`).
+    pub pending_clear: bool,
     /// `bFirstUpdate`.
     pub first_update: bool,
     /// The game session flags (`GSessionFlags`, `TestGameSessionFlags`):
@@ -465,7 +472,67 @@ impl Controls {
     }
 }
 
+/// Hands the panel the player's ship's target for its next update
+/// (`None`: no player ship).
+pub fn set_player_target(ui: &mut Ui, window: NodeId, target: Option<Option<u32>>) {
+    if let Some(t) = ui.widget_mut::<HudTarget>(window) {
+        t.player_target = target;
+    }
+}
+
 impl HudTarget {
+    /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
+    /// ship in space (`gates`): the panel's mode commands. The target
+    /// commands (the next and previous enemy, the closest enemy, the
+    /// sub-targets, the clear, the tractor, the scanner, the missiles, the
+    /// group invite and the trade request) need the player's target and
+    /// answer false here (D2002).
+    pub fn on_event(&mut self, ui: &mut Ui, msg: u32, gates: super::EventGates) -> bool {
+        if gates.mouse_pick_blocked || !gates.player_ship {
+            return false;
+        }
+        match msg {
+            // USER_CONTACT_LIST, USER_FORMATION_LIST: the list mode, the
+            // panel opened.
+            0x54 | 0x59 => {
+                self.mode = if msg == 0x54 { 0 } else { 2 };
+                if !self.expanded {
+                    self.slot12(ui);
+                }
+                true
+            }
+            // USER_TARGET, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
+            0x5f | 0x6d => {
+                self.slot12(ui);
+                true
+            }
+            // USER_SWITCH_TO_TARGET: the target view, the panel opened.
+            0x58 => {
+                self.mode = 1;
+                if !self.expanded {
+                    self.slot12(ui);
+                }
+                self.label_refresh_timer = 1.0;
+                true
+            }
+            // USER_CLEAR_TARGET: the player's target cleared (applied by
+            // the client, `ClearTargetOf`); the event goes on.
+            0x23 => {
+                self.pending_clear = true;
+                self.clear_player_target = false;
+                false
+            }
+            // USER_FIRE_WEAPONS: the labels refreshed (`Slot15`, the view
+            // object's labels, has nothing to show without one, D1125);
+            // the event goes on to the other handlers.
+            0xcc => {
+                self.label_refresh_timer = 1.0;
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// `GetMode`: raw, the mode; otherwise the mode while open and neither
     /// animation runs, else 3.
     #[must_use]
@@ -856,7 +923,16 @@ impl Widget for HudTarget {
             }
             self.formation_available = formation;
         }
-        // The player ship's target becomes the view object (D1125: none).
+        // The player ship's target becomes the view object
+        // (`SyncPlayerTarget`, `SetViewObject`): a lost target drops the
+        // open panel back to the contact list. The view object's own
+        // display waits for P5.7's target view (D1125).
+        if let Some(target) = self.player_target {
+            if target.is_none() && self.had_view_object && self.expanded {
+                self.mode = 0;
+            }
+            self.had_view_object = target.is_some();
+        }
         if self.mode != self.shown_mode {
             self.check_mode_buttons(ui, true);
         }

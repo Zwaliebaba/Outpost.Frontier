@@ -285,6 +285,13 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     app.fields =
         crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range)
             .0;
+    // The particle effects' field rules read the same frame (P5.6, D1405).
+    app.effects.field_frame = Some(crate::space_effects::FieldFrame {
+        nebulae: nebulae.clone(),
+        fields: app.fields,
+        options,
+        camera: p,
+    });
 }
 
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
@@ -424,6 +431,10 @@ pub struct SpaceApp {
     /// The live effects, walked in the frame's draw phase
     /// (`SpaceEffectsDrawFrame`).
     pub effects: crate::space_effects::SpaceEffects,
+    /// The client's launchers and bolts (P5.6).
+    pub weapons: crate::weapons_fx::WeaponsFx,
+    /// What they read.
+    pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
     pub nebulae: Option<Vec<SpaceNebula>>,
     /// The field controller of the frame (`SelectFieldControllers`).
@@ -485,6 +496,8 @@ impl SpaceApp {
             rand: neuron_core::rng::CrtRand::default(),
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
+            weapons: crate::weapons_fx::WeaponsFx::default(),
+            weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
@@ -638,4 +651,85 @@ where
     }
     app.refresh_effect_camera();
     if app.leave_requested { 6 } else { 0 }
+}
+
+/// The client's weapons in the space frame (P5.6): the effects' options
+/// and the engine's particle system.
+pub struct WeaponsFrame<'a> {
+    /// The `[EFFECTS]` and `PARTICLES` options.
+    pub options: crate::effect_spawn::SpawnOptions,
+    /// The engine's particle system.
+    pub fx: &'a mut dyn neuron_client::render::effects::host::ParticleHost,
+}
+
+/// The oracle's `fire` command at the start of the space update, before
+/// the frame's simulation: the player's ship fires (`DoFire`) and the
+/// requests go to the server; the `effects.jsonl` lines. Nothing without
+/// the player's ship.
+pub fn oracle_fire<T, S>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    session: &mut S,
+    weapons: WeaponsFrame<'_>,
+    distance: u32,
+    frame: u32,
+) -> Vec<String>
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+    S: Session + ?Sized,
+{
+    let single_player = session.single_player();
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let Some(ship) = ship else {
+        return Vec::new();
+    };
+    let data = app.weapon_data.clone();
+    let mut cx = crate::weapons_fx::FireCx {
+        world: session.world(),
+        objects: &mut link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        fx: weapons.fx,
+        options: weapons.options,
+        player: Some(ship),
+        player_id: link.receiver.login.connection_id,
+        single_player,
+    };
+    let (lines, messages) =
+        crate::weapons_fx::oracle_fire(&mut app.weapons, &mut cx, ship, distance, frame);
+    for m in messages {
+        link.send(ToServer::Common(
+            game_sim::protocol::CommonMessage::FireWeapon(m),
+        ));
+    }
+    lines
+}
+
+/// After the frame's simulation: the bolts' pending effects and the bolts
+/// the world ended ([`crate::weapons_fx::WeaponsFx::sweep`]).
+pub fn sweep_weapons<T, S>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    session: &mut S,
+    weapons: WeaponsFrame<'_>,
+    dt: f32,
+) where
+    S: Session + ?Sized,
+{
+    let data = app.weapon_data.clone();
+    app.weapons.sweep(
+        session.world_ref(),
+        &mut link.receiver.objects,
+        &mut app.effects,
+        &data.effects,
+        &data.cli,
+        weapons.options,
+        weapons.fx,
+        dt,
+    );
 }

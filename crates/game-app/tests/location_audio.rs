@@ -48,6 +48,7 @@ fn env<'a>(mixer: &'a mut Mixer<u32>, device: &'a mut SilentDevice) -> SoundEnv<
         files: &NoWavs,
         options: SoundOptions::default(),
         now: 0,
+        attachments: &neuron_client::audio::client::NoAttachments,
     }
 }
 

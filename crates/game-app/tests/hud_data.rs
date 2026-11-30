@@ -18,15 +18,19 @@
 //! world with that ship (`hud::update_flight`), the interface updates, and
 //! the HUD camera's draw runs the elements' render (`hud::render`).
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use game_app::client_services::{ClientServiceState, ClientServices};
 use game_app::hud::status::{
     self, NANOBOT_ARCH, SHIELD_BATTERY_ARCH, StatusInput, StatusLauncher, StatusLegalHps,
     StatusShip,
 };
 use game_app::hud::{self, FACTORIES};
+use game_app::hud_events::{self, EventServices, HudEvents};
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
@@ -35,9 +39,9 @@ use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::records::EquipRecord;
 use neuron_client::ui::montage;
-use neuron_client::ui::services::UiServices;
+use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::shape::FixedTextures;
-use neuron_client::ui::tree::Ui;
+use neuron_client::ui::tree::{Property, QuadHost, Ui};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
@@ -123,6 +127,11 @@ fn catalogs() -> TextCatalogs {
 
 /// The interface and the HUD's elements, `None` without the data.
 fn hud() -> Option<(Ui, hud::HudElements, Vec<String>)> {
+    hud_with(Box::new(DataFiles(data_dir())))
+}
+
+/// The same with `services` installed before the load.
+fn hud_with(services: Box<dyn UiServices>) -> Option<(Ui, hud::HudElements, Vec<String>)> {
     if !data_dir().join("INTERFACE").is_dir() {
         println!("notice: outdir/ has no data; nothing was built");
         return None;
@@ -142,7 +151,7 @@ fn hud() -> Option<(Ui, hud::HudElements, Vec<String>)> {
     );
     let hud_ini = shipped_hud_ini();
     let ini = files.data_file(&hud_ini.file);
-    ui.services = Box::new(files);
+    ui.services = services;
     let mut warnings = Vec::new();
     let elements = hud::load_hud_elements(&mut ui, &hud_ini.path, ini, FACTORIES, &mut |w| {
         warnings.push(w);
@@ -397,6 +406,32 @@ fn run_to_dump_3(ui: &mut Ui, elements: &hud::HudElements, dir: &Path) {
 /// window in the C++ dump `dump` of `text` (`tree.jsonl`); the count of
 /// nodes compared.
 fn compare_windows(ui: &Ui, elements: &hud::HudElements, text: &str, dump: u32) -> usize {
+    compare_windows_masked(ui, elements, text, dump, &[]).0
+}
+
+/// The same with the windows named in `masked` left out (each mask names
+/// its temporary divergence row at the caller, decision O53 (4)); the
+/// nodes compared and the nodes masked.
+fn compare_windows_masked(
+    ui: &Ui,
+    elements: &hud::HudElements,
+    text: &str,
+    dump: u32,
+    masked: &[&str],
+) -> (usize, usize) {
+    compare_windows_masking(ui, elements, text, dump, masked, &[])
+}
+
+/// The same, also masking `fields`: `(node name, key)` pairs whose value
+/// is left out of both sides (each counted as masked).
+fn compare_windows_masking(
+    ui: &Ui,
+    elements: &hud::HudElements,
+    text: &str,
+    dump: u32,
+    masked: &[&str],
+    fields: &[(&str, &str)],
+) -> (usize, usize) {
     let prefix = format!("{{\"dump\":{dump},\"i\":");
     let cpp: Vec<String> = text
         .lines()
@@ -405,6 +440,7 @@ fn compare_windows(ui: &Ui, elements: &hud::HudElements, text: &str, dump: u32) 
         .collect();
     let port = dump_nodes(ui, dump).nodes;
     let mut compared = 0;
+    let mut hidden = 0;
     let mut windows = 0;
     for item in &elements.items {
         let Some(window) = item.window() else {
@@ -414,8 +450,21 @@ fn compare_windows(ui: &Ui, elements: &hud::HudElements, text: &str, dump: u32) 
         let name = String::from_utf8_lossy(ui.node(window).unwrap().name()).into_owned();
         let ours = subtree(&port, &name);
         let theirs = subtree(&cpp, &name);
+        if masked.contains(&name.as_str()) {
+            assert!(!theirs.is_empty(), "{name} is in the C++ dump {dump}");
+            hidden += theirs.len();
+            continue;
+        }
         assert!(!theirs.is_empty(), "{name} is in the C++ dump {dump}");
         for (a, b) in ours.iter().zip(&theirs) {
+            let (mut a, mut b) = (a.clone(), b.clone());
+            for &(node, key) in fields {
+                if field(&b, "name") == format!("\"{node}\"") {
+                    a = mask_from(&a, 0, key);
+                    b = mask_from(&b, 0, key);
+                    hidden += 1;
+                }
+            }
             assert_eq!(a, b, "{name}, dump {dump}");
         }
         assert_eq!(ours.len(), theirs.len(), "{name}'s nodes, dump {dump}");
@@ -424,7 +473,7 @@ fn compare_windows(ui: &Ui, elements: &hud::HudElements, text: &str, dump: u32) 
     // A comparison that judges nothing fails (the conductor's rule): the
     // ten elements with a window (all but `HUD_Steer`) are compared.
     assert_eq!(windows, 10, "the HUD's windows compared in dump {dump}");
-    compared
+    (compared, hidden)
 }
 
 /// The client in flight: the data files, and the player's ship there
@@ -486,6 +535,11 @@ fn new_player() -> NewPlayer {
 /// server sends it (`SendServerSetEquipment`). The ship's position does
 /// not reach the HUD's windows without a target or contacts.
 fn he01_world() -> (World, ObjHandle, Vec<EquipRecord>) {
+    he01_world_at(Vector::new(0.0, 0.0, 0.0))
+}
+
+/// The same with the ship at `position`.
+fn he01_world_at(position: Vector) -> (World, ObjHandle, Vec<EquipRecord>) {
     let root = data_dir().join("..");
     let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("the ini");
     let mut data = GameData::new();
@@ -526,7 +580,10 @@ fn he01_world() -> (World, ObjHandle, Vec<EquipRecord>) {
     }
     let he01 = create_id(b"he01");
     world.load_system(he01);
-    let mut spawn = ShipSpawn::new(player.ship, 0, Vector::new(0.0, 0.0, 0.0), Matrix::IDENTITY);
+    // The system's solars (`StarSystem::init`'s load), which the server
+    // creates for the client.
+    let _ = world.load_system_solars(he01);
+    let mut spawn = ShipSpawn::new(player.ship, 0, position, Matrix::IDENTITY);
     spawn.owner_player = 1;
     spawn.equipment = equipment;
     let ship = world.spawn_ship(he01, &spawn).expect("the ship spawns");
@@ -650,4 +707,301 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
         .launchers;
     let hardpoints: Vec<&[u8]> = launchers.iter().map(|l| l.hardpoint.as_slice()).collect();
     assert_eq!(hardpoints, [&b"HpWeapon01"[..], b"HpWeapon02", b"HpCM01"]);
+}
+
+/// The script lines `command <nickname>` of a run (`session.jsonl`'s
+/// `script` records): `(frame, nickname)`.
+fn script_commands(dir: &Path) -> Vec<(u32, String)> {
+    let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    session
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"script\"") && l.contains("\"text\":\"command "))
+        .map(|l| {
+            let text = quoted(l, "\"rec\":\"script\"", "text");
+            (
+                field(l, "frame").parse().unwrap(),
+                text.trim_start_matches("command ").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_panels_follow_their_commands_in_flight() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_PANELS_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_PANELS_DIR is not set; nothing was compared");
+        return;
+    };
+    // The elements register their commands with the client's registry
+    // (`EventServices`); the client's services answer the player ship.
+    let events = Rc::new(RefCell::new(HudEvents::default()));
+    // The space state sets the player ship after the HUD's load, at the
+    // end of its first update.
+    let state = Rc::new(RefCell::new(ClientServiceState::default()));
+    let services = EventServices {
+        inner: Box::new(ClientServices {
+            inner: Box::new(DataFiles(data_dir())),
+            state: Rc::clone(&state),
+        }),
+        events: Rc::clone(&events),
+    };
+    let Some((mut ui, mut elements, _)) = hud_with(Box::new(services)) else {
+        return;
+    };
+    state.borrow_mut().player_ship = true;
+    ui.cursor_drawn = true;
+    let (mut world, ship, equipment) = he01_world();
+    let (step, hud_frame) = step_and_hud_frame(&dir);
+    ui.frame_time = step;
+    let session_flags = session_flags(&dir);
+    let text = std::fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dumps = dumps_from(&dir, hud_frame);
+    let commands = script_commands(&dir);
+    assert!(
+        !dumps.is_empty(),
+        "the run has tree dumps after the HUD's load"
+    );
+    assert!(!commands.is_empty(), "the run has command lines");
+    let mut frame = hud_frame;
+    let mut compared = 0;
+    for (dump, dump_frame) in dumps {
+        while frame < dump_frame {
+            // A script line runs in its frame's oracle tick, after that
+            // frame's dump and before the interface's next update: the
+            // key-down record to the registered handlers
+            // (`HudDispatchCommand`, mode 1).
+            for (_, nickname) in commands.iter().filter(|(f, _)| *f == frame) {
+                let id = game_app::keymap::nickname_id(nickname.as_bytes());
+                events.borrow_mut().record = HudRecord {
+                    message: hud_events::WM_KEYDOWN,
+                    down: true,
+                    ..HudRecord::default()
+                };
+                hud_events::dispatch(&mut ui, &events, id, 1);
+            }
+            hud::update_flight(
+                &mut ui,
+                &elements,
+                hud::PlayerView {
+                    world: Some(&mut world),
+                    ship: Some(ship),
+                    session_flags,
+                    equipment: &equipment,
+                    camera_ship: true,
+                    ..hud::PlayerView::default()
+                },
+            );
+            ui.update_all(step);
+            hud::render(&mut ui, &mut elements, step as f32);
+            frame += 1;
+        }
+        let nodes = compare_windows(&ui, &elements, &text, dump);
+        println!("tree.jsonl dump {dump}: {nodes} nodes of the HUD's windows are equal");
+        compared += nodes;
+    }
+    assert!(compared > 0, "nothing was compared");
+}
+
+/// The label of a tree dump (`session.jsonl`).
+fn dump_label(dir: &Path, dump: u32) -> String {
+    let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    let marker = format!("\"rec\":\"dump\",\"dump\":{dump},");
+    quoted(&session, &marker, "label").to_owned()
+}
+
+/// The script lines `clickat <name>` and `command <nickname>` of a run:
+/// `(frame, line)`.
+fn script_actions(dir: &Path) -> Vec<(u32, String)> {
+    let session = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    session
+        .lines()
+        .filter(|l| {
+            l.contains("\"rec\":\"script\"")
+                && (l.contains("\"text\":\"command ") || l.contains("\"text\":\"clickat "))
+        })
+        .map(|l| {
+            let text = quoted(l, "\"rec\":\"script\"", "text");
+            (field(l, "frame").parse().unwrap(), text.to_owned())
+        })
+        .collect()
+}
+
+/// The bytes of a hex string (`iclient.jsonl`'s blocks).
+fn hex_bytes(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// Where the server launched the player (`SendServerLaunch`'s position,
+/// bytes 28 to 40 of its block, after the id, the base, the dock and the
+/// orientation).
+fn launch_position(dir: &Path) -> Vector {
+    let iclient = std::fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let info = hex_bytes(quoted(&iclient, "SendServerLaunch", "Info"));
+    let f = |at: usize| f32::from_le_bytes(info[at..at + 4].try_into().unwrap());
+    Vector::new(f(28), f(32), f(36))
+}
+
+/// The visit flags the server sent (`SendCommonSetVisitedState`): a
+/// count, then an id and a flag byte each.
+fn visit_flags(dir: &Path) -> std::collections::BTreeMap<u32, u8> {
+    let iclient = std::fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let data = hex_bytes(quoted(&iclient, "SendCommonSetVisitedState", "Data"));
+    let count = u32::from_le_bytes(data[0..4].try_into().unwrap()) as usize;
+    (0..count)
+        .filter_map(|i| {
+            let at = 4 + i * 5;
+            let id = u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?);
+            Some((id, *data.get(at + 4)?))
+        })
+        .collect()
+}
+
+#[test]
+fn the_contact_list_and_the_target_in_flight() {
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_TARGET_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_TARGET_DIR is not set; nothing was compared");
+        return;
+    };
+    let events = Rc::new(RefCell::new(HudEvents::default()));
+    let state = Rc::new(RefCell::new(ClientServiceState::default()));
+    let services = EventServices {
+        inner: Box::new(ClientServices {
+            inner: Box::new(DataFiles(data_dir())),
+            state: Rc::clone(&state),
+        }),
+        events: Rc::clone(&events),
+    };
+    let Some((mut ui, mut elements, _)) = hud_with(Box::new(services)) else {
+        return;
+    };
+    state.borrow_mut().player_ship = true;
+    ui.cursor_drawn = true;
+    let (mut world, ship, equipment) = he01_world_at(launch_position(&dir));
+    // The client's objects: every object of the system, as the server's
+    // creates register them, and the spatial partition.
+    let mut objects = ClientObjects::default();
+    let he01 = create_id(b"he01");
+    for h in world.objects_in(he01) {
+        let Some(o) = world.get(h) else { continue };
+        let Some(kind) = ClientObjectKind::of(o.kind) else {
+            continue;
+        };
+        let object = ClientObject {
+            id: o.simple.id,
+            kind,
+            archetype: o.archetype,
+            handle: Some(h),
+            remote_physics: false,
+        };
+        objects.register(object, &world);
+    }
+    objects.rebuild_spatial(&world);
+    let mut visited = visit_flags(&dir);
+    let mut scan = hud::visits::VisitScan::default();
+    let (step, hud_frame) = step_and_hud_frame(&dir);
+    ui.frame_time = step;
+    let session_flags = session_flags(&dir);
+    let text = std::fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dumps = dumps_from(&dir, hud_frame);
+    let actions = script_actions(&dir);
+    assert!(
+        !dumps.is_empty(),
+        "the run has tree dumps after the HUD's load"
+    );
+    assert!(!actions.is_empty(), "the run has click and command lines");
+    let list = elements
+        .items
+        .iter()
+        .find(|i| i.name() == hud::contact_list::SECTION)
+        .and_then(|i| i.window())
+        .expect("HUD_ContactList");
+    let mut host = QuadHost::default();
+    let mut frame = hud_frame;
+    let mut compared = 0;
+    let mut masked_total = 0;
+    for (dump, dump_frame) in dumps {
+        while frame < dump_frame {
+            for (_, line) in actions.iter().filter(|(f, _)| *f == frame) {
+                if let Some(name) = line.strip_prefix("clickat ") {
+                    // The cursor over the button, its press and release: the
+                    // button's activation reaches its parent at once.
+                    let button = ui.find_by_name(name.as_bytes()).expect(name);
+                    let parent = ui.parent(button).unwrap_or(list);
+                    ui.property(
+                        parent,
+                        Property::FromChild {
+                            msg: 0x26,
+                            from: button,
+                            value: 0,
+                        },
+                    );
+                } else if let Some(nickname) = line.strip_prefix("command ") {
+                    let id = game_app::keymap::nickname_id(nickname.as_bytes());
+                    events.borrow_mut().record = HudRecord {
+                        message: hud_events::WM_KEYDOWN,
+                        down: true,
+                        ..HudRecord::default()
+                    };
+                    hud_events::dispatch(&mut ui, &events, id, 1);
+                }
+            }
+            // The HUD's commands to the player's ship (the packets go to
+            // the server; the world is the shared one).
+            let _ = hud::apply_selection(&mut ui, &mut world, Some(ship));
+            // The client's order: the interface's update, then the space
+            // state's update, which ends with the HUD's reads of the
+            // player, then the HUD camera's draw and the interface's.
+            ui.update_all(step);
+            // The HUD camera's update in the space state's: the visit scan.
+            let _ = scan.update(step, false, &mut world, &objects, Some(ship), &mut visited);
+            hud::update_flight(
+                &mut ui,
+                &elements,
+                hud::PlayerView {
+                    world: Some(&mut world),
+                    ship: Some(ship),
+                    session_flags,
+                    equipment: &equipment,
+                    camera_ship: true,
+                    objects: Some(&objects),
+                    visited: Some(&visited),
+                    frame_time: step,
+                    ..hud::PlayerView::default()
+                },
+            );
+            hud::render(&mut ui, &mut elements, step as f32);
+            ui.draw_all(&mut host);
+            frame += 1;
+        }
+        // D1125 (temporary): the target panel's view of a target (its
+        // names, the sub-target arrows) waits for P5.7's target view; in
+        // the dumps that show a target, its window is masked.
+        let label = dump_label(&dir, dump);
+        let mask: &[&str] = if matches!(
+            label.as_str(),
+            "target-view" | "target-next" | "target-previous"
+        ) {
+            &["HUD_Target"]
+        } else {
+            &[]
+        };
+        // After the clear the reference's hidden labels keep the target's
+        // last names, which the port does not write yet.
+        let fields: &[(&str, &str)] = if label == "target-cleared" {
+            &[("TargetShipName", "text"), ("SubtargetName", "text")]
+        } else {
+            &[]
+        };
+        let (nodes, hidden) = compare_windows_masking(&ui, &elements, &text, dump, mask, fields);
+        println!(
+            "tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal, \
+             {hidden} masked (D1125)"
+        );
+        compared += nodes;
+        masked_total += hidden;
+    }
+    assert!(compared > 0, "nothing was compared");
+    println!("t1: {compared} nodes compared, {masked_total} masked under D1125");
 }
