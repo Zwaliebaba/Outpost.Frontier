@@ -22,7 +22,12 @@ use neuron_client::render::ff::device::Backend;
 use neuron_core::hash::name_crc32;
 use neuron_core::math::{Transform, Vector};
 
-use crate::effect_arch::{EFFECT_TYPE_COUNT, EffectTypeInfo};
+use crate::effect_arch::{
+    EFFECT_LOD_TABLE_ROWS, EFFECT_TYPE_COUNT, EffectLodSizes, EffectTypeInfo, LodCamera,
+    type_lod_blend,
+};
+use crate::objects::{ClientObjects, ObjectView};
+use neuron_core::scene::InstanceId;
 
 /// `kGameOptEffectsGroup` (`[EFFECTS]`).
 pub const OPT_EFFECTS: u32 = 0x25;
@@ -53,6 +58,9 @@ pub struct SpaceEffects {
     pub beam_texture: Option<u32>,
     /// The frame's state the walk reads.
     pub walk: WalkState,
+    /// The LOD blend's tables and the active camera's numbers; `None`
+    /// without an active camera.
+    pub lod: Option<LodTable>,
 }
 
 /// The values of [`WalkFrame`] the space state sets each frame.
@@ -119,13 +127,14 @@ impl Default for SpaceEffects {
             camera: None,
             beam_texture: None,
             walk: WalkState::default(),
+            lod: None,
         }
     }
 }
 
 /// The effects' answers about the world. The client's objects are not
 /// wired yet: every effect stands free.
-struct FreeStanding;
+pub(crate) struct FreeStanding;
 
 impl EffectHost for FreeStanding {
     fn instance_transform(&self, _instance: i32) -> Transform {
@@ -139,6 +148,147 @@ impl EffectHost for FreeStanding {
     }
 }
 
+/// The walk's frame for a start or a kill outside the draw phase, with the
+/// `PARTICLES` option `particles`.
+pub(crate) fn walk_frame<'a>(
+    types: &'a [EffectTypeParams; EFFECT_TYPE_BUCKETS],
+    walk: WalkState,
+    beam_texture: bool,
+    particles: bool,
+    host: &'a dyn EffectHost,
+) -> WalkFrame<'a> {
+    WalkFrame {
+        host,
+        types,
+        generic_effect_perf: walk.generic_effect_perf,
+        particles,
+        first_person: walk.first_person,
+        server_paused: walk.server_paused,
+        beam_texture,
+        particle_lod: walk.particle_lod,
+    }
+}
+
+/// The effects' answers through the client's objects (P5.4a's
+/// [`ClientObjects`] and [`ObjectView`]): an effect's watch is its client
+/// object's id, alive while the view gives the object a pose; the instance
+/// reads go to the view's scene (`GetInstanceTransform`, and
+/// `GetInstanceUserData` then `get_velocity`). The game's particle-hiding
+/// rules (the cloak and the fields) and the LOD blend keep the defaults
+/// until the spawns wire them (D1405).
+pub struct ObjectEffects<'a> {
+    /// The client's objects.
+    pub objects: &'a ClientObjects,
+    /// Where their state is read.
+    pub view: &'a dyn ObjectView,
+    /// The LOD blend's tables and camera; `None` draws every effect whole.
+    pub lod: Option<LodTable>,
+    /// The space fields; `None` without them (no field rule applies, as
+    /// without a field controller).
+    pub fields: Option<&'a dyn EffectFields>,
+}
+
+/// The space fields the particle effects' visibility test reads (P5.8's
+/// `SelectFieldControllers` globals and each object's own field from
+/// `StarSysFindNebula`, stream C's `game-app::environment::fields`). A
+/// field is its index in the star system's nebula list.
+pub trait EffectFields {
+    /// `GetSpaceFieldController`: the field the camera is in.
+    fn controller(&self) -> Option<usize>;
+    /// `GetSpaceFieldEnclosure`: 0 outside, 1 partly, 2 fully inside.
+    fn enclosure(&self) -> i32;
+    /// `GetSpaceFieldRadiusSq`.
+    fn radius_sq(&self) -> f32;
+    /// The object's own field (`Gameobj` slot 0x18c's answer, which the
+    /// object sets from `StarSysFindNebula` in its update).
+    fn object_field(&self, object: &crate::objects::ClientObject) -> Option<usize>;
+    /// The camera's position (its slot 0x0c).
+    fn camera_position(&self) -> Vector;
+}
+
+/// What `EffectTypeLodBlend` reads: the type table, the `[EffectLOD]` rows
+/// and the frame's camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodTable {
+    /// `G_EffectTypeTable`.
+    pub types: [EffectTypeInfo; EFFECT_TYPE_COUNT],
+    /// `G_EffectLodTable`.
+    pub lods: [EffectLodSizes; EFFECT_LOD_TABLE_ROWS],
+    /// The camera's numbers.
+    pub cam: LodCamera,
+}
+
+impl ObjectEffects<'_> {
+    fn instance(instance: i32) -> Option<InstanceId> {
+        u32::try_from(instance).ok().map(InstanceId::from_index)
+    }
+}
+
+impl EffectHost for ObjectEffects<'_> {
+    /// An instance that is gone answers the identity, as the engine's
+    /// `GetInstanceTransform` does.
+    fn instance_transform(&self, instance: i32) -> Transform {
+        Self::instance(instance)
+            .and_then(|i| self.view.instance_transform(i))
+            .unwrap_or(Transform::IDENTITY)
+    }
+    fn instance_velocity(&self, instance: i32) -> Option<Vector> {
+        self.view
+            .instance_object_velocity(Self::instance(instance)?)
+    }
+    fn watched(&self, watch: u32) -> bool {
+        self.objects
+            .iter()
+            .any(|(_, o)| o.id == watch && self.view.pose(o).is_some())
+    }
+    /// `FParticleEffect::UpdateVisibility`'s first part, for a watched ship
+    /// or solar (bucket 1 or 2): fully cloaked (+0x140 at least 1.0; a NaN
+    /// does not hide), or, with a field controller, outside every field
+    /// while the camera is fully inside one, inside another field, or
+    /// strictly beyond the field's radius from the camera.
+    fn hides_particles(&self, watch: u32, world: Vector) -> bool {
+        let Some((_, object)) = self
+            .objects
+            .iter()
+            .find(|(_, o)| o.id == watch && matches!(o.kind.bucket(), 1 | 2))
+        else {
+            return false;
+        };
+        if self.view.cloak_percent(object).is_some_and(|c| c >= 1.0) {
+            return true;
+        }
+        let Some(fields) = self.fields else {
+            return false;
+        };
+        let Some(controller) = fields.controller() else {
+            return false;
+        };
+        match fields.object_field(object) {
+            // Outside every field while the camera is fully inside one.
+            None => fields.enclosure() == 2,
+            // Inside another field than the camera's.
+            Some(field) if field != controller => true,
+            // Strictly beyond the field's radius from the camera; each
+            // difference rounded to a float, the sum on the x87.
+            Some(_) => {
+                let cam = fields.camera_position();
+                let dx = f64::from(world.x - cam.x);
+                let dy = f64::from(world.y - cam.y);
+                let dz = f64::from(world.z - cam.z);
+                (dz * dz + dy * dy) + dx * dx > f64::from(fields.radius_sq())
+            }
+        }
+    }
+    /// `EffectTypeLodBlend(type, camera, distance)`; the walk asks only
+    /// with the `PARTICLEFX_LOD` option on.
+    fn lod_blend(&self, type_id: usize, distance: f32) -> Option<f32> {
+        match &self.lod {
+            Some(t) => type_lod_blend(&t.types, &t.lods, type_id, t.cam, distance),
+            None => Some(1.0),
+        }
+    }
+}
+
 impl SpaceEffects {
     /// Live effects of both kinds.
     #[must_use]
@@ -148,10 +298,62 @@ impl SpaceEffects {
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
+    /// Without the client's objects every effect stands free.
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        self.draw_frame(scene, &FreeStanding);
+    }
+}
+
+/// The frame's space effects with the client's objects they follow: what
+/// the run loop hands the engine's draw phase each frame.
+pub struct SpaceScene<'a> {
+    /// The space state's effects.
+    pub effects: &'a mut SpaceEffects,
+    /// The client's objects.
+    pub objects: &'a ClientObjects,
+    /// Where their state is read (`Session::world_ref`).
+    pub view: &'a dyn ObjectView,
+}
+
+impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        let host = ObjectEffects {
+            objects: self.objects,
+            view: self.view,
+            lod: self.effects.lod,
+            fields: None,
+        };
+        self.effects.draw_frame(scene, &host);
+    }
+}
+
+/// The run loop's frame of space effects: with the client's objects when
+/// there is a session and a link, free-standing otherwise.
+pub enum Frame<'a> {
+    /// No objects to follow.
+    Free(&'a mut SpaceEffects),
+    /// With the client's objects.
+    Objects(SpaceScene<'a>),
+}
+
+impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
+    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        match self {
+            Frame::Free(effects) => effects.draw_frame(scene, &FreeStanding),
+            Frame::Objects(space) => SceneEffects::<B>::draw_phase(space, scene),
+        }
+    }
+}
+
+impl SpaceEffects {
     /// `SpaceEffectsDrawFrame(camera, frame time, -1)`: every particle
     /// bucket inside the particle pass, then the beams into one batch and
-    /// its flush.
-    fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+    /// its flush, with `host` answering for the world.
+    pub fn draw_frame<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        host: &dyn EffectHost,
+    ) {
         if scene.game_option(OPT_EFFECTS) == 0 {
             return;
         }
@@ -162,7 +364,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
         let dt = scene.dt.min(0.1);
         let particles_on = scene.game_option(OPT_PARTICLES) != 0;
         let frame = WalkFrame {
-            host: &FreeStanding,
+            host,
             types: &self.types,
             generic_effect_perf: self.walk.generic_effect_perf,
             particles: particles_on,
@@ -225,9 +427,152 @@ mod tests {
     }
 
     #[test]
+    fn no_objects_watch_nothing_and_place_at_the_origin() {
+        use game_sim::object::world::WorldConfig;
+        let world = game_sim::object::World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let objects = ClientObjects::default();
+        let host = ObjectEffects {
+            objects: &objects,
+            view: &world,
+            lod: None,
+            fields: None,
+        };
+        assert!(!host.watched(1));
+        assert_eq!(host.instance_velocity(-1), None);
+        assert_eq!(host.instance_velocity(0), None);
+        assert_eq!(host.instance_transform(-1), Transform::IDENTITY);
+    }
+
+    #[test]
     fn a_new_set_holds_nothing() {
         let effects = SpaceEffects::default();
         assert_eq!(effects.live(), 0);
         assert!(effects.camera.is_none());
+    }
+
+    #[test]
+    fn a_fully_cloaked_ship_hides_its_particles() {
+        use crate::objects::{ClientObject, ClientObjectKind, ObjectPose};
+        struct Cloaked(f32);
+        impl ObjectView for Cloaked {
+            fn pose(&self, _: &ClientObject) -> Option<ObjectPose> {
+                Some(ObjectPose {
+                    position: Vector::ZERO,
+                    orientation: neuron_core::math::Matrix::IDENTITY,
+                    radius: 1.0,
+                    type_bits: None,
+                    vibe: None,
+                })
+            }
+            fn cloak_percent(&self, _: &ClientObject) -> Option<f32> {
+                Some(self.0)
+            }
+        }
+        let object = |id, kind| ClientObject {
+            id,
+            kind,
+            archetype: 0,
+            handle: None,
+            remote_physics: false,
+        };
+        for (cloak, hidden) in [(1.0, true), (0.99, false), (f32::NAN, false)] {
+            let view = Cloaked(cloak);
+            let mut objects = ClientObjects::default();
+            objects.register(object(5, ClientObjectKind::Ship), &view);
+            objects.register(object(6, ClientObjectKind::Loot), &view);
+            let host = ObjectEffects {
+                objects: &objects,
+                view: &view,
+                lod: None,
+                fields: None,
+            };
+            assert_eq!(
+                host.hides_particles(5, Vector::ZERO),
+                hidden,
+                "cloak {cloak}"
+            );
+            assert!(
+                !host.hides_particles(6, Vector::ZERO),
+                "only ships and solars"
+            );
+        }
+    }
+
+    #[test]
+    fn the_field_rules_hide_particles_across_fields() {
+        use crate::objects::{ClientObject, ClientObjectKind, ObjectPose};
+        struct Plain;
+        impl ObjectView for Plain {
+            fn pose(&self, _: &ClientObject) -> Option<ObjectPose> {
+                None
+            }
+        }
+        struct Fields {
+            controller: Option<usize>,
+            enclosure: i32,
+            object: Option<usize>,
+        }
+        impl EffectFields for Fields {
+            fn controller(&self) -> Option<usize> {
+                self.controller
+            }
+            fn enclosure(&self) -> i32 {
+                self.enclosure
+            }
+            fn radius_sq(&self) -> f32 {
+                100.0
+            }
+            fn object_field(&self, _: &ClientObject) -> Option<usize> {
+                self.object
+            }
+            fn camera_position(&self) -> Vector {
+                Vector::ZERO
+            }
+        }
+        let mut objects = ClientObjects::default();
+        objects.register(
+            ClientObject {
+                id: 5,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: None,
+                remote_physics: false,
+            },
+            &Plain,
+        );
+        let hides = |f: Fields, at: Vector| {
+            ObjectEffects {
+                objects: &objects,
+                view: &Plain,
+                lod: None,
+                fields: Some(&f),
+            }
+            .hides_particles(5, at)
+        };
+        let near = Vector::new(0.0, 0.0, 10.0);
+        let far = Vector::new(0.0, 0.0, 10.5);
+        let f = |controller, enclosure, object| Fields {
+            controller,
+            enclosure,
+            object,
+        };
+        assert!(!hides(f(None, 2, None), near), "no field controller");
+        assert!(
+            hides(f(Some(1), 2, None), near),
+            "outside while the camera is inside"
+        );
+        assert!(
+            !hides(f(Some(1), 1, None), near),
+            "the camera only partly inside"
+        );
+        assert!(hides(f(Some(1), 2, Some(0)), near), "another field");
+        assert!(
+            !hides(f(Some(1), 2, Some(1)), near),
+            "at the radius exactly"
+        );
+        assert!(hides(f(Some(1), 2, Some(1)), far), "beyond the radius");
     }
 }

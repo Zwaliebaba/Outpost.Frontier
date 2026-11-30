@@ -387,6 +387,19 @@ impl SpaceApp {
     /// near plane and side planes), for the frame's draw phase; none
     /// without an active camera.
     pub fn refresh_effect_camera(&mut self) {
+        self.effects.lod = self.cameras.active_camera().map(|c| {
+            #[allow(clippy::cast_possible_truncation)]
+            let x_scale_over_near = c.camera.x_scale_over_near() as f32;
+            crate::space_effects::LodTable {
+                types: crate::effect_arch::EFFECT_TYPES,
+                lods: [crate::effect_arch::EffectLodSizes::default();
+                    crate::effect_arch::EFFECT_LOD_TABLE_ROWS],
+                cam: crate::effect_arch::LodCamera {
+                    x_scale_over_near,
+                    z_near: c.camera.z_near,
+                },
+            }
+        });
         self.effects.camera = self.cameras.active_camera_mut().map(|c| {
             let camera = &mut c.camera;
             neuron_client::render::effects::set::EffectCamera {
