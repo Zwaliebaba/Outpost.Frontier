@@ -33,7 +33,8 @@ use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::script_sequence::{NoHost, RoomSource, ScriptCx, ScriptManager};
+use super::scene_components::{CameraWrite, SharedPool};
+use super::script_sequence::{RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost};
 use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
@@ -167,7 +168,77 @@ impl LocationParts {
     }
 }
 
+/// The sequences' host over the room runtimes' cameras: a camera read
+/// from the runtime (or from the copy of the room being entered, which is
+/// out of the map while its scenes start), a restore queued with the
+/// pool's writes, in their order. The other effects are not the host's yet
+/// (D1705).
+struct RoomCameras<'b> {
+    runtimes: &'b BTreeMap<u32, RoomRuntime>,
+    entering: Option<(u32, &'b RoomRuntime)>,
+    pool: SharedPool,
+}
+
+impl SequenceHost for RoomCameras<'_> {
+    fn room_camera(&mut self, room: u32) -> Option<SavedCamera> {
+        let runtime = match self.entering {
+            Some((r, runtime)) if r == room => runtime,
+            _ => self.runtimes.get(&room)?,
+        };
+        let c = &runtime.camera;
+        let mut transform = [0.0; 12];
+        transform[..9].copy_from_slice(&c.orientation);
+        transform[9..].copy_from_slice(&c.position);
+        Some(SavedCamera {
+            transform,
+            half_fov_x: c.half_fov_x_deg,
+            z_near: c.z_near,
+            z_far: c.z_far,
+        })
+    }
+    /// `RoomCameraSetTransform`, `SetHalfFovX`, `SetZNear`, `SetZFar`.
+    fn restore_room_camera(&mut self, room: u32, camera: &SavedCamera) {
+        let mut orient = [0.0; 9];
+        orient.copy_from_slice(&camera.transform[..9]);
+        let mut pos = [0.0; 3];
+        pos.copy_from_slice(&camera.transform[9..]);
+        for w in [
+            CameraWrite::Orientation(orient),
+            CameraWrite::Position(pos),
+            CameraWrite::HalfFovX(camera.half_fov_x),
+            CameraWrite::ZNear(camera.z_near),
+            CameraWrite::ZFar(camera.z_far),
+        ] {
+            self.pool.borrow_mut().queue(room, w);
+        }
+    }
+}
+
+/// A write to a room runtime's camera (`RoomCameraSet*`).
+fn apply_camera_write(runtimes: &mut BTreeMap<u32, RoomRuntime>, room: u32, write: CameraWrite) {
+    let Some(runtime) = runtimes.get_mut(&room) else {
+        return;
+    };
+    let c = &mut runtime.camera;
+    match write {
+        CameraWrite::Position(p) => c.set_position(p),
+        CameraWrite::Orientation(o) => c.set_orientation(o),
+        CameraWrite::HalfFovX(v) => c.set_half_fov_x(v),
+        CameraWrite::ZNear(v) => c.set_z_near(v),
+        CameraWrite::ZFar(v) => c.set_z_far(v),
+    }
+}
+
 impl ClientLocationHost<'_> {
+    /// The pool's queued writes (with the sequences' restores), in order,
+    /// applied to the rooms' cameras.
+    fn apply_camera_writes(&mut self) {
+        let writes = self.sequences.pool.borrow_mut().take_writes();
+        for (room, write) in writes {
+            apply_camera_write(self.runtimes, room, write);
+        }
+    }
+
     /// The interface's window `name`, when there is one.
     fn find(&mut self, name: &[u8]) -> Option<(&mut Ui, NodeId)> {
         let ui = self.ui.as_deref_mut()?;
@@ -271,8 +342,8 @@ impl LocationHost for ClientLocationHost<'_> {
             .runtimes
             .values()
             .any(|r| usize::try_from(r.pads.player_pad).is_ok_and(|p| r.pads.pads[p].player));
-        if let (Some(game), Some(data), Some(runtime)) =
-            (self.game, data, self.runtimes.get_mut(&room))
+        if let (Some(game), Some(data), Some(mut runtime)) =
+            (self.game, data, self.runtimes.remove(&room))
         {
             let inputs = SceneInputs {
                 game,
@@ -280,7 +351,12 @@ impl LocationHost for ClientLocationHost<'_> {
                 landing_pending: *self.landing_pending,
                 player_ship,
             };
-            let mut host = NoHost;
+            let snapshot = runtime.clone();
+            let mut host = RoomCameras {
+                runtimes: self.runtimes,
+                entering: Some((room, &snapshot)),
+                pool: self.sequences.pool.clone(),
+            };
             let rooms = (room, data);
             let mut cx = ScriptCx {
                 source: self.source,
@@ -291,6 +367,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 rooms: &rooms,
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
+            self.runtimes.insert(room, runtime);
             // `RoomControlStartScenes` ends, either way, with the landing
             // no longer pending.
             *self.landing_pending = false;
@@ -308,6 +385,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     }
                 }
             }
+            self.apply_camera_writes();
         }
         if let Some(ui) = self.ui.as_deref_mut() {
             let _ = nav_bar::ensure(ui);
@@ -349,7 +427,11 @@ impl LocationHost for ClientLocationHost<'_> {
     /// The scene sequences advanced; what they do to the rest of the
     /// client is not the host's yet (divergence D1705).
     fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
-        let mut host = NoHost;
+        let mut host = RoomCameras {
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+        };
         let mut cx = ScriptCx {
             source: self.source,
             module: self.scripts,
@@ -359,6 +441,7 @@ impl LocationHost for ClientLocationHost<'_> {
             rooms,
         };
         self.sequences.update(ms, &mut cx);
+        self.apply_camera_writes();
     }
 }
 

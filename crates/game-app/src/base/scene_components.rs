@@ -259,6 +259,12 @@ impl CameraPool {
         }
     }
 
+    /// A write to a room's camera made outside the pool (a sequence's
+    /// camera restore), queued after the pool's own.
+    pub fn queue(&mut self, room: u32, write: CameraWrite) {
+        self.writes.push((room, write));
+    }
+
     /// The writes to the rooms' cameras since the last take, in order.
     pub fn take_writes(&mut self) -> Vec<(u32, CameraWrite)> {
         std::mem::take(&mut self.writes)
