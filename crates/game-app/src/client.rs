@@ -893,8 +893,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app = Some(app);
         true
     }
-    fn destroy(&mut self, _cx: &mut ClientContext<'_, I, C>) {
+    /// `DestroySpaceState`: the space application dropped, then
+    /// `NnSystemShutdown`.
+    fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         self.app = None;
+        nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// `UpdateSpaceState`: 0 to stay, 6 to leave space.
@@ -925,14 +928,25 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     }
 }
 
+/// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
+/// without an interface).
+fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    if let Some(ui) = cx.interface.ui() {
+        crate::neuronet::system_shutdown(
+            ui,
+            &mut cx.core.nn_main_button,
+            &mut cx.core.nn_arrival_text,
+        );
+    }
+}
+
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
 /// frame enters the player's base (`EnterGameflowBase`), each frame after
 /// it steps the base (`UpdateGameflowBaseFrame`), and `Destroy` leaves it
 /// (`LeaveGameflowBase`). The first frame also starts the NeuroNet bar
-/// (`NnSystemInit(true)`, stream A's `neuronet::main_button`);
-/// `NnSystemShutdown` on `Destroy` has no port yet (D1703; the space state
-/// does not call it either), and the black frame before the base is entered
-/// draws nothing yet.
+/// (`NnSystemInit(true)`, `neuronet::main_button`) and `Destroy` ends it
+/// (`NnSystemShutdown`, [`crate::neuronet::system_shutdown`]); the black
+/// frame before the base is entered draws nothing yet.
 #[derive(Debug, Default)]
 pub struct Gameflow {
     state: crate::base::gameflow::GameflowState,
@@ -960,7 +974,14 @@ impl Gameflow {
     ) -> Option<R> {
         let (interface, core) = (&mut cx.interface, &mut cx.core);
         let source = core.session.as_mut()?.world().data_host()?;
+        let game = core.session.as_mut()?.world().data_arc();
         let single_player = !core.multiplayer;
+        let frame = core.frame;
+        let player_ship_archetype = core
+            .link
+            .as_ref()
+            .and_then(|l| l.receiver.login.selected.as_ref())
+            .map_or(0, |r| r.ship_archetype);
         let mut f = Some(f);
         let mut out = None;
         let mut change = None;
@@ -974,11 +995,17 @@ impl Gameflow {
                 session: core.session.as_deref_mut(),
                 now: &mut *core.now,
             };
-            let oracle = core.oracle.as_mut().map(|r| &mut r.script);
+            let (oracle, layout) = match core.oracle.as_mut() {
+                Some(r) => (Some(&mut r.script), Some((&mut r.layout, frame))),
+                None => (None, None),
+            };
             let mut host = core
                 .location_parts
                 .host(&source, sound, ui, oracle, single_player);
             host.arrival_text = Some(&mut core.nn_arrival_text);
+            host.game = Some(&game);
+            host.player_ship_archetype = player_ship_archetype;
+            host.layout = layout;
             out = Some(f(
                 &mut self.state,
                 &mut core.location,
@@ -1016,11 +1043,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, param: i32) -> bool {
         self.state.init(param)
     }
-    /// `GF::Destroy`: the base left, then no first frame pending.
+    /// `GF::Destroy`: the base left, `NnSystemShutdown`, then no first frame
+    /// pending.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let _ = self.with_location(cx, |_, controller, server, host| {
             crate::base::gameflow::leave_gameflow_base(controller, server, host);
         });
+        nn_system_shutdown(cx);
         self.state.destroy();
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}

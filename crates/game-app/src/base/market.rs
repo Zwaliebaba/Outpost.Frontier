@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use game_sim::data::base::{MarketGood, TransactionType};
+use game_sim::data::goods::{GoodCategory, GoodList};
 use game_sim::protocol::to_server::{ClientMessage, GfGoodBuy, GfGoodSell};
 use neuron_core::num::trunc_to_i32;
 
@@ -73,6 +74,26 @@ pub fn fill(
             },
         );
     }
+}
+
+/// `ClientMarketCollectCategory`: the market's goods in id order that are
+/// in stock (`stock > 0`) and whose good is of `category`.
+#[must_use]
+pub fn collect_category(
+    market: &ClientMarket,
+    goods: &GoodList,
+    category: GoodCategory,
+) -> Vec<u32> {
+    market
+        .iter()
+        .filter(|(_, entry)| entry.stock > 0)
+        .filter(|(_, entry)| {
+            goods
+                .find_by_id(entry.info.good_id)
+                .is_some_and(|g| g.category == category)
+        })
+        .map(|(_, entry)| entry.info.good_id)
+        .collect()
 }
 
 /// `ClientMarketGetPrice`: the price times the scale, truncated, at most
