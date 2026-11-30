@@ -258,6 +258,7 @@ pub trait SpaceEffect {
 }
 
 /// The live effects and `G_EffectTypeBuckets`.
+#[derive(Debug)]
 pub struct EffectSet<K> {
     effects: Vec<Option<K>>,
     free: Vec<usize>,

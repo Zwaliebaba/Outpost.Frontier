@@ -16,7 +16,7 @@
 //! [`close_now`]. Left for later (D1180): what `Create` does outside the
 //! window (closing the bar's panel, `NavBarCloseService`, the rollover, the
 //! arrow cursor), the server tick's hold and the cursor flag
-//! (`NnModalPauseGame`, `NnModalResumeGame`), the input focus, the
+//! (`NnModalPauseGame`, `NnModalResumeGame`), the
 //! preferences window, the disconnect's confirmation, the intro mode
 //! requests and the overlay batch flush in `Draw`.
 
@@ -314,8 +314,8 @@ impl Widget for NnPause {
     }
     /// `NN_Pause::Create`: the plane, the frame, the title and a row per
     /// action, the captions and tool tips, the draw layer 100 and sub-layer
-    /// 6, the events 0x11, 0xf and 0x14; then `Win3D`'s. (What it does
-    /// outside the window is D1180's.)
+    /// 6, the input focus, the events 0x11, 0xf and 0x14; then `Win3D`'s.
+    /// (What it does outside the window is D1180's.)
     fn create(
         &mut self,
         ui: &mut Ui,
@@ -339,6 +339,9 @@ impl Widget for NnPause {
         }
         // `NnModalPauseGame`: the cursor forced on (D1180 for the tick).
         self.cursor_draw_flag = true;
+        // `HudPushInputFocus`: mode 1's events (the keys' `USER_CANCEL`)
+        // reach the menu alone, not the yes/no box it raises.
+        ui.services.push_input_focus(id);
         for msg in [0x11, 0xf, 0x14] {
             ui.services.register_event(id, msg);
         }
@@ -347,7 +350,10 @@ impl Widget for NnPause {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The destructors: the input focus popped; then `Event::Handler`'s and
+    /// `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.services.pop_input_focus(id);
         for msg in [0x11, 0xf, 0x14] {
             ui.services.unregister_event(id, msg);
         }

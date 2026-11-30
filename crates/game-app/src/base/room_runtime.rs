@@ -14,9 +14,19 @@
 //!   `player_ship` is enabled; then each ship package of the base's market
 //!   goes on the first free for-sale pad.
 //!
-//! The props' meshes and scripts, the animations, the room's lights and
-//! camera, the character placements, the flash lights, and the fade,
-//! letterbox and cursor calls are the runtime's next increments.
+//! - The room's lights: one [`GfLightWrapper`] per room light
+//!   (`GfLightWrapperCreate` with the light's frame, `D3DLIGHT8`,
+//!   direction and group).
+//! - The camera: `RoomCameraCreate` over the render surface, then
+//!   `InstallRoomDataCamera` with the room's camera (`RoomData::fixup`'s
+//!   `setup_Camera`: the camera of the room's `[Camera]` name, one of the
+//!   three debug poses, or the default).
+//! - The character placements (`BuildCharacterPlacements`): every
+//!   placement whose posture is not 3.
+//!
+//! The props' meshes and scripts, the animations, the flash lights, and
+//! the fade, letterbox and cursor calls are the runtime's next
+//! increments.
 
 use game_sim::data::Reports;
 use game_sim::data::goods::{GoodCategory, GoodList};
@@ -24,8 +34,11 @@ use game_sim::data::rtc_slider::RtcSlider;
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::make_location_id;
 
+use neuron_client::engine::camera::ViewCamera;
+
 use super::market::{ClientMarket, collect_category};
-use super::room_data::RoomData;
+use super::room_data::{Frame, RoomCamera, RoomData};
+use crate::gf_light::GfLightWrapper;
 
 /// `RoomControlHotspot.cpp`, for the unknown-behaviour report.
 const ROOM_CONTROL_HOTSPOT_CPP: &str = "Client\\Gf\\RoomControlHotspot.cpp";
@@ -85,7 +98,7 @@ pub struct ShipPads {
 }
 
 /// A room's runtime, its data side.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoomRuntime {
     /// `+0x38`.
     pub room: u32,
@@ -97,6 +110,12 @@ pub struct RoomRuntime {
     pub buttons: Vec<RoomButton>,
     /// `+0x1020`.
     pub pads: ShipPads,
+    /// `+0xe4`, `+0x2e4`.
+    pub lights: Vec<GfLightWrapper>,
+    /// `+0x500`.
+    pub camera: ViewCamera,
+    /// `+0x504`: the placements' names.
+    pub placements: Vec<Option<Vec<u8>>>,
 }
 
 /// What `CreateRoomRuntime`'s data side reads besides the room.
@@ -110,6 +129,106 @@ pub struct RuntimeInputs<'a> {
     pub goods: &'a GoodList,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// The render surface's width and height (`RoomCameraCreate`'s
+    /// viewport).
+    pub surface: (u32, u32),
+}
+
+/// `ResetRoomCamera`: at the origin, identity, 35 degrees, 0.25 to 1e6.
+fn default_camera() -> RoomCamera {
+    RoomCamera {
+        name: None,
+        frame: Frame::IDENTITY,
+        fov: 35.0,
+        near: 0.25,
+        far: 1_000_000.0,
+    }
+}
+
+/// A debug pose's camera: the position and the 3x3 row by row, as bits.
+fn debug_camera(pos: [u32; 3], orient: [u32; 9]) -> RoomCamera {
+    RoomCamera {
+        name: None,
+        frame: Frame {
+            pos: pos.map(f32::from_bits),
+            orient: orient.map(f32::from_bits),
+        },
+        ..default_camera()
+    }
+}
+
+/// `RoomData::setup_Camera`: the default without a camera name; the three
+/// debug names (any case) install their fixed poses; any other name takes
+/// the first camera of that name (any case), or keeps the default.
+#[must_use]
+pub fn setup_camera(room: &RoomData) -> RoomCamera {
+    let Some(name) = room.camera_name.as_deref() else {
+        return default_camera();
+    };
+    if name.eq_ignore_ascii_case(b"debug_detailtest") {
+        return debug_camera(
+            [0xbf80_4189, 0x3fb5_8106, 0x4033_a5e3],
+            [
+                0x3f7c_28f6,
+                0xbcfc_5048,
+                0x3e2d_ab9f,
+                0xbaaa_64c3,
+                0x3f7b_8bac,
+                0x3e3d_bf48,
+                0xbe30_89a0,
+                0xbe3b_2fec,
+                0x3f77_c84b,
+            ],
+        );
+    }
+    if name.eq_ignore_ascii_case(b"debug_straight_up") {
+        return RoomCamera {
+            frame: Frame {
+                pos: [0.0; 3],
+                orient: [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0],
+            },
+            ..default_camera()
+        };
+    }
+    if name.eq_ignore_ascii_case(b"debug_anim") {
+        // The 3x3 is built from three columns.
+        return debug_camera(
+            [0xc034_3958, 0x3f98_51ec, 0x409f_f7cf],
+            [
+                0x3d25_2157,
+                0xbe33_3db0,
+                0x3f7b_d662,
+                0xbdd2_dcb1,
+                0x3f7a_8390,
+                0x3e36_9ec3,
+                0xbf7e_6e44,
+                0xbdde_2ac3,
+                0x3caf_8bdf,
+            ],
+        );
+    }
+    room.cameras
+        .iter()
+        .find(|c| {
+            c.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+        .map_or_else(default_camera, Clone::clone)
+}
+
+/// `RoomCameraCreate`, then `InstallRoomDataCamera` with `camera`.
+#[must_use]
+pub fn room_camera(surface: (u32, u32), camera: &RoomCamera) -> ViewCamera {
+    let mut view = ViewCamera::new(surface, 35.0, 0.25, 1_000_000.0);
+    let mut transform = [0.0; 12];
+    transform[..9].copy_from_slice(&camera.frame.orient);
+    transform[9..].copy_from_slice(&camera.frame.pos);
+    view.set_transform(&transform);
+    view.set_half_fov_x(camera.fov);
+    view.set_z_near(camera.near);
+    view.set_z_far(camera.far);
+    view
 }
 
 /// `RoomControlLoadProps`'s props.
@@ -194,6 +313,19 @@ pub fn create(
     reports: &mut Reports,
 ) -> RoomRuntime {
     let props = props(room, inputs.rtc, reports);
+    let room_camera_info = setup_camera(room);
+    let lights = room
+        .lights
+        .iter()
+        .map(|l| GfLightWrapper::create(&l.frame.words(), &l.d3d, l.direction, l.light_group))
+        .collect();
+    let camera = room_camera(inputs.surface, &room_camera_info);
+    let placements = room
+        .characters
+        .iter()
+        .filter(|c| c.posture != 3)
+        .map(|c| c.name.clone())
+        .collect();
     let pads = ship_pads(room, inputs, reports);
     let buttons = buttons(room, base_id);
     RoomRuntime {
@@ -202,6 +334,9 @@ pub fn create(
         props,
         buttons,
         pads,
+        lights,
+        camera,
+        placements,
     }
 }
 
@@ -254,6 +389,27 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_is_the_named_one_a_debug_pose_or_the_default() {
+        let mut room = RoomData::default();
+        assert_eq!(setup_camera(&room).fov, 35.0);
+        room.cameras.push(RoomCamera {
+            name: Some(b"Cam_Bar".to_vec()),
+            frame: Frame::IDENTITY,
+            fov: 20.0,
+            near: 0.5,
+            far: 100.0,
+        });
+        room.camera_name = Some(b"cam_bar".to_vec());
+        assert_eq!(setup_camera(&room).fov, 20.0, "names compare in any case");
+        room.camera_name = Some(b"DEBUG_STRAIGHT_UP".to_vec());
+        assert_eq!(setup_camera(&room).frame.orient[5], -1.0);
+        room.camera_name = Some(b"missing".to_vec());
+        assert_eq!(setup_camera(&room).near, 0.25);
+        let view = room_camera((1024, 768), &setup_camera(&room));
+        assert_eq!((view.z_near, view.z_far), (0.25, 1_000_000.0));
+    }
+
+    #[test]
     fn props_buttons_and_pads_follow_the_room() {
         let mut room = RoomData::default();
         let disabled = neuron_core::id::create_id(b"disabled_prop");
@@ -280,6 +436,7 @@ mod tests {
             market: None,
             goods: &goods,
             player_ship_archetype: 5,
+            surface: (1024, 768),
         };
         let mut reports = Reports::default();
         let r = create(70, 7, &room, &inputs, &mut reports);
