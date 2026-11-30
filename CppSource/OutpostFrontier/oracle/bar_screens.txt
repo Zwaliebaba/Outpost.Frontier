@@ -1,0 +1,60 @@
+# Oracle script (P0.5, P5.10): the first base's bar, its entry scene played out, then its news
+# and mission vendors. Run after base_screens.txt, from the user folder it left.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\bar_screens.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# Entering he01's bar runs M01A's trigger lce_bar (m01a.ini: Cnd_LocEnter Bar, he01_01_Base):
+# Act_AddRTC M001a_s003x_Li01_01_nrml.ini, whose character encounter plays
+# scripts\story\s003x_nrml_manhtn_bar_li_01_Bar_01.thn. While it plays the cursor is hidden
+# and NavBar hides every button (base_screens.txt's bar dumps). When it is done, trigger
+# rtcd_bar (Cnd_RTCDone) raises Act_Popupdialog 21892 with a CLOSE button (21930), and
+# pux_roomnav waits for that popup's close. The script waits the scene out, dumping the bar
+# every 50 seconds and clicking a visible CLOSE after each, then opens the two vendors.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The bar (ButtonControl2, bar.3db) and its entry scene.
+clickat ButtonControl2
+wait 300
+dump bar-entry
+wait 1500
+dump bar-50s
+clickat text:CLOSE
+wait 120
+dump bar-50s-close
+wait 1380
+dump bar-100s
+clickat text:CLOSE
+wait 120
+dump bar-100s-close
+wait 1380
+dump bar-150s
+clickat text:CLOSE
+wait 120
+dump bar-150s-close
+
+# The vendors: RoomControl1 carries news_vendor.3db and RoomControl2 mission_vendor.3db
+# (base_screens.txt's bar dumps), each clicked, dumped and cancelled.
+clickat RoomControl1
+wait 180
+dump bar-news
+command USER_CANCEL
+wait 60
+dump bar-news-closed
+clickat RoomControl2
+wait 180
+dump bar-missions
+command USER_CANCEL
+wait 60
+dump bar-missions-closed
