@@ -132,6 +132,8 @@ pub enum ObjectKind {
     DynamicAsteroid,
     /// `CEquipmentObj` (0x2001): the body of physically attached equipment.
     EquipmentObject,
+    /// A plain `CObject` (1): a piece of debris (decision O63).
+    Object,
 }
 
 impl ObjectKind {
@@ -149,6 +151,7 @@ impl ObjectKind {
             Self::Asteroid => class::ASTEROID,
             Self::DynamicAsteroid => class::DYNAMIC_ASTEROID,
             Self::EquipmentObject => class::EQUIPMENT_OBJ,
+            Self::Object => class::OBJECT,
         }
     }
 
@@ -395,6 +398,8 @@ pub enum KindData {
     Asteroid(asteroid::AsteroidData),
     /// `CDynamicAsteroid`.
     DynamicAsteroid(asteroid::DynamicAsteroidData),
+    /// A plain `CObject`: nothing of its own.
+    Object,
     /// `CEquipmentObj`: the owner and the item.
     EquipmentObject {
         /// The equipped object the item hangs on.
