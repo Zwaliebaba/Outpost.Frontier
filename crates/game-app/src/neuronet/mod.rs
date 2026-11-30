@@ -23,6 +23,7 @@ pub mod cargo_bar;
 pub mod inventory;
 pub mod main_button;
 pub mod market;
+pub mod player_info;
 pub mod repair;
 pub mod ship_trader;
 pub mod ship_view;
@@ -40,6 +41,7 @@ pub fn register(factory: &mut Factory) {
     ship_trader::register(factory);
     ship_view::register(factory);
     inventory::register(factory);
+    player_info::register(factory);
 }
 
 /// `NnSystemShutdown` (`nn_modal.cpp`), which `GF::Destroy`, the space
