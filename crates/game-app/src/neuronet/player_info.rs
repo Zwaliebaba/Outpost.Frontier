@@ -1,0 +1,819 @@
+//! The NeuroNet player-information sheet (`nn_player_info.cpp`, the
+//! factory class "NN_PlayerInfo"): "PLAYER STATUS", the player's statistics
+//! on the right (level, worth, missions, kills by ship class, play time,
+//! visits) and six rows of the factions the player has met on the left,
+//! each with its reputation bars.
+//!
+//! The NeuroNet bar opens it as panel 0x65 (`NN_MainButton::OpenPanel`,
+//! `OnScaleFinished`): the window made under the bar's player-information
+//! button, the button placed at the panel's origin, the window shown
+//! ([`panel_opened`]; the bar's update and animations are D1135's).
+//!
+//! The port so far: the construction (`NN_PlayerInfo::NN_PlayerInfo`,
+//! `Create`), `Draw`'s rows (filled from the first row, the rest hidden,
+//! the frame column joined), `SortFactions`, the statistics and the faction
+//! list of `OnPlayerStats` over a [`PlayerStats`] and a [`PlayerInfoInput`]
+//! its owner sets, and `SetProperty`'s scroll and infocard close. Left
+//! (D1151): the visit flags of "he_p_grp" told to the server, the stats
+//! request once a second, the close button, the faction infocard
+//! (`ShowFactionInfocard`), the reputation bars' darkening quads and the
+//! pulsed colour of the player's own faction, and slot 23's 0xEF02.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use neuron_client::ui::children::{
+    ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_rich_text_win,
+    create_static_control, create_text_control, create_ui_scroll, create_wire_button_control,
+};
+use neuron_client::ui::control::{WinControl, base};
+use neuron_client::ui::controls::wire::join_column;
+use neuron_client::ui::factory::Factory;
+use neuron_client::ui::message::MouseButton;
+use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::num::trunc_to_i32;
+
+/// The factory class and the window's name.
+pub const CLASS: &[u8] = b"NN_PlayerInfo";
+const CLASS_NAME: &str = "NN_PlayerInfo";
+
+/// The bar's panel id and the button it opens under.
+pub const PANEL_ID: i32 = 0x65;
+pub const PANEL_BUTTON: &[u8] = b"NNPlayerInfoButton";
+
+/// The faction rows and the statistics.
+pub const ROWS: usize = 6;
+pub const STATS: usize = 13;
+
+const INFO_WINDOW_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp";
+const CLOSE_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\x.3db";
+const UNFRIENDLY_BAR_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\PSTAT_grandienthate.3db";
+const FRIENDLY_BAR_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\PSTAT_grandientlove.3db";
+
+/// `G_HudChromeColorRgba`.
+const HUD_CHROME_RGBA: [u8; 4] = [0x87, 0xc3, 0xe0, 0xc0];
+
+/// `Create`'s heading table: each statistic's ids, 1 for a gap of 0.015, 0
+/// ends it.
+const HEADING_IDS: [u32; 16] = [
+    0x61d, 0x61e, 0x61f, 1, 0x64b, 0x641, 0x646, 0x647, 0x648, 0x649, 1, 0x64a, 0x64c, 0x64d,
+    0x64e, 0,
+];
+
+/// The statistics heading ids 0x640 ("STATS"), the next level's "Max Level"
+/// and "Mission".
+pub const IDS_STATS: u32 = 0x640;
+pub const IDS_MAX_LEVEL: u32 = 0x3e4;
+pub const IDS_MISSION: u32 = 0x620;
+
+/// The game option the draw reads (`kGameOptHud`).
+const GAME_OPT_HUD: u32 = 10;
+
+/// `G_NnPaletteArgb_679ba8`, `_679b84` and `_679bac`: red, white and green.
+const PALETTE_RED: u32 = 0xff26_26ff;
+const PALETTE_WHITE: u32 = 0xffff_ffff;
+const PALETTE_GREEN: u32 = 0xff1d_bf3b;
+
+/// The REQUEST_PLAYER_STATS block (`FNnPlayerStatsBlock` with its two
+/// tables) as the server sends it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerStats {
+    pub total_missions: i32,
+    pub total_time_seconds: f32,
+    pub systems_visited: i32,
+    pub bases_visited: i32,
+    pub jump_holes_found: i32,
+    pub level: i32,
+    pub worth: i32,
+    /// `0x7fffffff` for the top level, `<= 0` for a mission.
+    pub next_level_requirement: i32,
+    /// Kills per ship archetype.
+    pub ship_kills: Vec<(u32, i32)>,
+    /// Feeling per reputation group.
+    pub reputations: Vec<(u32, f32)>,
+}
+
+/// What the window reads of the game and the player besides the block (the
+/// reference's globals).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerInfoInput {
+    /// `SinglePlayer()`.
+    pub single_player: bool,
+    /// The player's affiliation (`Vibe::GetAffiliation`; `u32::MAX` in
+    /// single player).
+    pub affiliation: u32,
+    /// `GetPlayerVisitFlags` over the visit map: the groups with an entry.
+    pub visit_flags: BTreeMap<u32, u8>,
+    /// `Reputation::IsStoryFaction`.
+    pub story_factions: BTreeSet<u32>,
+    /// `Reputation::get_name`: each group's name ids.
+    pub group_names: BTreeMap<u32, u32>,
+    /// `Archetype::GetShip(id)->ObjectType` of the ship archetypes.
+    pub ship_types: BTreeMap<u32, u32>,
+}
+
+/// `HudReputationBand`.
+#[must_use]
+pub fn reputation_band(attitude: f32) -> i32 {
+    if attitude <= -0.6 {
+        0
+    } else if attitude <= -0.2 {
+        1
+    } else if attitude >= 0.6 {
+        4
+    } else if attitude > 0.2 {
+        3
+    } else {
+        2
+    }
+}
+
+/// `NnReputationColorArgb`.
+#[must_use]
+pub fn reputation_colour(attitude: f32) -> u32 {
+    if attitude <= -0.6 {
+        PALETTE_RED
+    } else if attitude >= 0.6 {
+        PALETTE_GREEN
+    } else {
+        PALETTE_WHITE
+    }
+}
+
+/// One faction row (`FNnPlayerInfoFaction`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Faction {
+    pub group: u32,
+    pub attitude: f32,
+}
+
+/// `SortFactions`: bubble passes until one swaps nothing, ascending by
+/// attitude, the affiliation counted 10 higher; a pair swaps only when the
+/// first is greater.
+pub fn sort_factions(factions: &mut [Faction], affiliation: u32) {
+    let key = |f: &Faction| {
+        let mut k = f64::from(f.attitude);
+        if f.group == affiliation {
+            k += 10.0;
+        }
+        k
+    };
+    let mut sorted = false;
+    while !sorted {
+        sorted = true;
+        for pair in 0..factions.len().saturating_sub(1) {
+            if key(&factions[pair]) > key(&factions[pair + 1]) {
+                factions.swap(pair, pair + 1);
+                sorted = false;
+            }
+        }
+    }
+}
+
+/// The window.
+pub struct NnPlayerInfo {
+    pub control: WinControl,
+    pub input: PlayerInfoInput,
+    pub close_button: Option<NodeId>,
+    pub player_stats_title: Option<NodeId>,
+    pub faction_frames: [Option<NodeId>; ROWS],
+    pub faction_names: [Option<NodeId>; ROWS],
+    pub unfriendly_bars: [Option<NodeId>; ROWS],
+    pub friendly_bars: [Option<NodeId>; ROWS],
+    pub scroll: Option<NodeId>,
+    pub stat_values: [Option<NodeId>; STATS],
+    pub stat_headings: [Option<NodeId>; STATS],
+    pub faction_info_card: Option<NodeId>,
+    pub close_infocard_button: Option<NodeId>,
+    pub close_infocard_text: Option<NodeId>,
+    /// `+0x410`.
+    pub factions: Vec<Faction>,
+    /// `+0x420`: the scroll's value.
+    pub first_row: i32,
+    /// `+0x424`.
+    pub stats_request_timer: f32,
+}
+
+impl Default for NnPlayerInfo {
+    fn default() -> Self {
+        Self {
+            control: WinControl::default(),
+            input: PlayerInfoInput {
+                affiliation: u32::MAX,
+                ..PlayerInfoInput::default()
+            },
+            close_button: None,
+            player_stats_title: None,
+            faction_frames: [None; ROWS],
+            faction_names: [None; ROWS],
+            unfriendly_bars: [None; ROWS],
+            friendly_bars: [None; ROWS],
+            scroll: None,
+            stat_values: [None; STATS],
+            stat_headings: [None; STATS],
+            faction_info_card: None,
+            close_infocard_button: None,
+            close_infocard_text: None,
+            factions: Vec::new(),
+            first_row: 0,
+            stats_request_timer: 0.0,
+        }
+    }
+}
+
+fn v(x: f32, y: f32, z: f32) -> Vector {
+    Vector::new(x, y, z)
+}
+
+fn prop(ui: &mut Ui, id: Option<NodeId>, property: Property<'_>) {
+    if let Some(id) = id {
+        ui.property(id, property);
+    }
+}
+
+fn flags_and(ui: &mut Ui, id: Option<NodeId>, mask: u8) {
+    if let Some(n) = id.and_then(|i| ui.node_mut(i)) {
+        n.flags &= mask;
+    }
+}
+
+fn flags_or(ui: &mut Ui, id: Option<NodeId>, bits: u8) {
+    if let Some(n) = id.and_then(|i| ui.node_mut(i)) {
+        n.flags |= bits;
+    }
+}
+
+/// `ACTIVE | VISIBLE` cleared (`Flags &= 0xfc`).
+const HIDE: u8 = !(ACTIVE | VISIBLE);
+
+#[allow(clippy::too_many_arguments)]
+fn text(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    style: &[u8],
+    position: Vector,
+    size: (f32, f32),
+    ids: u32,
+    justification: i32,
+    corner_anchor: bool,
+) -> Option<NodeId> {
+    create_text_control(
+        ui,
+        id,
+        name,
+        &TextInit {
+            style: Some(style),
+            position,
+            width: size.0,
+            height: size.1,
+            ids,
+            justification,
+            corner_anchor,
+            ..TextInit::default()
+        },
+    )
+}
+
+/// The float `f64(a) + f64(b)` stored.
+fn add(a: f32, b: f32) -> f32 {
+    (f64::from(a) + f64::from(b)) as f32
+}
+
+impl NnPlayerInfo {
+    /// `Create`'s children, in its order.
+    #[allow(clippy::too_many_lines)]
+    fn create_children(&mut self, ui: &mut Ui, id: NodeId) {
+        self.close_button = create_button_control(
+            ui,
+            id,
+            b"PlayerInfoCloseButton",
+            Some(CLOSE_MESH),
+            &ButtonInit {
+                sound: Some(b"ui_select_item"),
+                position: v(0.405, 0.239, 0.0),
+                half_extents: v(0.018, 0.018, 0.0),
+                tooltip: 0x409,
+                ..ButtonInit::default()
+            },
+        );
+        text(
+            ui,
+            id,
+            b"PlayerInfoMainTitle",
+            b"PageHeader",
+            v(-0.418, 0.257, 0.0),
+            (0.839, 0.03),
+            0x3a3,
+            1,
+            true,
+        );
+        text(
+            ui,
+            id,
+            b"PlayerInfoTitle",
+            b"SubHeader",
+            v(-0.405, 0.21, 0.0),
+            (0.35, 0.03),
+            0x632,
+            1,
+            true,
+        );
+        self.player_stats_title = text(
+            ui,
+            id,
+            b"PlayerStatsTitle",
+            b"SubHeader",
+            v(0.009, 0.21, 0.0),
+            (0.355, 0.03),
+            IDS_STATS,
+            1,
+            true,
+        );
+        // The infocard, invisible.
+        self.faction_info_card = create_rich_text_win(
+            ui,
+            id,
+            b"FactionInfoCard",
+            0.384,
+            0.34,
+            v(0.01, 0.172, 0.0),
+            true,
+        );
+        flags_and(ui, self.faction_info_card, !VISIBLE);
+        self.close_infocard_button = create_wire_button_control(
+            ui,
+            id,
+            b"NavMapCloseInfocardButton",
+            &WireButtonInit {
+                sound: Some(b"ui_select_item"),
+                position: v(0.2, -0.21, 0.0),
+                half_extents: v(0.133, 0.026, 0.0),
+                tooltip: 0x32b,
+                ..WireButtonInit::default()
+            },
+        );
+        self.close_infocard_text = text(
+            ui,
+            id,
+            b"NavMapCloseInfocardText",
+            b"ButtonText",
+            v(0.07, -0.19, 0.0),
+            (0.262, 0.03),
+            0x3a1,
+            1,
+            true,
+        );
+        flags_and(ui, self.close_infocard_button, HIDE);
+        flags_and(ui, self.close_infocard_text, HIDE);
+
+        // Six faction rows: the row's base Y is -0.01f less the row times
+        // 0.068f, kept wide for the frame and stored as a float for the
+        // rest.
+        let mut colour = HUD_CHROME_RGBA;
+        colour[3] /= 3;
+        for row in 0..ROWS {
+            let row_y = f64::from(-0.01f32) - f64::from(row as u8) * f64::from(0.068f32);
+            let row_yf = row_y as f32;
+            self.faction_frames[row] = create_wire_button_control(
+                ui,
+                id,
+                format!("PlayerInfoFactionFrame{row}").as_bytes(),
+                &WireButtonInit {
+                    sound: Some(b"ui_item_select"),
+                    position: v(-0.231, (row_y + f64::from(0.149f32)) as f32, 0.0),
+                    half_extents: v(0.173, 0.034, 0.0),
+                    ..WireButtonInit::default()
+                },
+            );
+            self.faction_names[row] = text(
+                ui,
+                id,
+                format!("PlayerInfoFactionName{row}").as_bytes(),
+                b"ItemName",
+                v(f32::from_bits(0xbe66_6667), add(row_yf, 0.16), 0.0),
+                (0.358, 0.04),
+                0,
+                1,
+                false,
+            );
+            let bar_y = add(row_yf, 0.134);
+            let bar = |x: f32| StaticInit {
+                offset: v(x, bar_y, 0.0),
+                half_extents: v(0.061, 0.014, 0.0),
+                no_mesh_render: true,
+                no_clear_render: true,
+                ..StaticInit::default()
+            };
+            self.unfriendly_bars[row] = create_static_control(
+                ui,
+                id,
+                format!("PlayerInfoUnfriendlyBar{row}").as_bytes(),
+                Some(UNFRIENDLY_BAR_MESH),
+                &bar(-0.292),
+            );
+            prop(
+                ui,
+                self.unfriendly_bars[row],
+                Property::Colours(colour, colour),
+            );
+            self.friendly_bars[row] = create_static_control(
+                ui,
+                id,
+                format!("PlayerInfofriendlyBar{row}").as_bytes(),
+                Some(FRIENDLY_BAR_MESH),
+                &bar(f32::from_bits(0xbe2e_7d57)),
+            );
+            prop(
+                ui,
+                self.friendly_bars[row],
+                Property::Colours(colour, colour),
+            );
+        }
+        self.scroll = create_ui_scroll(
+            ui,
+            id,
+            b"PlayerInfoScroll",
+            v(-0.045, 0.176, 0.0),
+            0.019,
+            0.412,
+            0,
+            5,
+            6,
+            false,
+        );
+
+        // The heading and value pairs, top down from 0.19; a 1 is a gap of
+        // 0.015. Outside single player the worth and next-level pairs are
+        // hidden and take no room.
+        let mut y = 0.0f32;
+        let mut pair = 0;
+        for (index, &ids) in HEADING_IDS.iter().enumerate() {
+            if ids == 0 {
+                break;
+            }
+            if ids == 1 {
+                y = add(y, 0.015);
+                continue;
+            }
+            let pair_y = (f64::from(0.19f32) - f64::from(y) - f64::from(0.03f32)) as f32;
+            let heading = text(
+                ui,
+                id,
+                format!("PlayerInfoHeading{pair}").as_bytes(),
+                b"ItemName",
+                v(0.19, pair_y, 0.0),
+                (0.358, 0.04),
+                ids,
+                0,
+                false,
+            );
+            self.stat_headings[pair] = heading;
+            self.stat_values[pair] = text(
+                ui,
+                id,
+                format!("PlayerInfoStat{pair}").as_bytes(),
+                b"ItemName",
+                v(0.38, pair_y, 0.0),
+                (0.188, 0.04),
+                0,
+                0,
+                false,
+            );
+            if !self.input.single_player && (index == 1 || index == 2) {
+                flags_and(ui, heading, HIDE);
+                flags_and(ui, self.stat_values[pair], HIDE);
+            } else {
+                y = add(y, 0.03);
+            }
+            pair += 1;
+        }
+        prop(ui, self.scroll, Property::ScrollRange(0, -1));
+    }
+
+    fn set_text(ui: &mut Ui, id: Option<NodeId>, text: &[u16]) {
+        prop(ui, id, Property::SetText(Some(text)));
+    }
+
+    fn set_int(ui: &mut Ui, id: Option<NodeId>, value: i32) {
+        let text: Vec<u16> = value.to_string().encode_utf16().collect();
+        Self::set_text(ui, id, &text);
+    }
+
+    /// `OnPlayerStats`: the statistics' texts, then the faction list rebuilt
+    /// from the reputations (each group with a visit entry whose flags have
+    /// bit 0 and that is no story faction), sorted, and the scroll's range.
+    pub fn on_player_stats(&mut self, ui: &mut Ui, stats: &PlayerStats) {
+        Self::set_int(ui, self.stat_values[6], stats.systems_visited);
+        Self::set_int(ui, self.stat_values[7], stats.bases_visited);
+        Self::set_int(ui, self.stat_values[8], stats.jump_holes_found);
+        let total = trunc_to_i32(f64::from(stats.total_time_seconds));
+        let (seconds, minutes, hours) = (total % 60, total / 60 % 60, total / 60 / 60);
+        let time: Vec<u16> = format!("{hours:02}:{minutes:02}:{seconds:02}")
+            .encode_utf16()
+            .collect();
+        Self::set_text(ui, self.stat_values[5], &time);
+        let (mut freighters, mut transports, mut battleships, mut fighters) = (0i32, 0, 0, 0);
+        for &(arch, count) in &stats.ship_kills {
+            let Some(&kind) = self.input.ship_types.get(&arch) else {
+                continue;
+            };
+            let slot = if kind & 0x20000 != 0 {
+                &mut freighters
+            } else if kind & 0x10_0000 != 0 {
+                &mut transports
+            } else if kind & 0x28_0000 != 0 {
+                &mut battleships
+            } else {
+                &mut fighters
+            };
+            *slot = slot.wrapping_add(count);
+        }
+        Self::set_int(ui, self.stat_values[9], fighters);
+        Self::set_int(ui, self.stat_values[10], freighters);
+        Self::set_int(ui, self.stat_values[11], transports);
+        Self::set_int(ui, self.stat_values[12], battleships);
+        let all = battleships
+            .wrapping_add(transports)
+            .wrapping_add(freighters)
+            .wrapping_add(fighters);
+        Self::set_int(ui, self.stat_values[4], all);
+        Self::set_int(ui, self.stat_values[3], stats.total_missions);
+        Self::set_int(ui, self.stat_values[0], stats.level);
+        let worth = super::repair::format_grouped_number(ui, stats.worth, -1);
+        Self::set_text(ui, self.stat_values[1], &worth);
+        let next = match stats.next_level_requirement {
+            0x7fff_ffff => ids_text(ui, IDS_MAX_LEVEL),
+            r if r > 0 => super::repair::format_grouped_number(ui, r, -1),
+            _ => ids_text(ui, IDS_MISSION),
+        };
+        Self::set_text(ui, self.stat_values[2], &next);
+
+        self.factions.clear();
+        for &(group, feeling) in &stats.reputations {
+            let Some(&flags) = self.input.visit_flags.get(&group) else {
+                continue;
+            };
+            if flags & 1 == 0 || self.input.story_factions.contains(&group) {
+                continue;
+            }
+            self.factions.push(Faction {
+                group,
+                attitude: feeling,
+            });
+        }
+        sort_factions(&mut self.factions, self.input.affiliation);
+        let last = (self.factions.len() as i32).wrapping_sub(1);
+        prop(ui, self.scroll, Property::ScrollRange(0, last));
+    }
+
+    /// `Draw`'s rows (with the HUD option on): the six rows from the first
+    /// row, a row past the count hidden; a shown row's name, colour and
+    /// frame caption by its attitude. Then the frame column joined.
+    fn draw_rows(&self, ui: &mut Ui) {
+        let count = self.factions.len() as i32;
+        for row in 0..ROWS {
+            let index = self.first_row.wrapping_add(row as i32);
+            let parts = [
+                self.faction_names[row],
+                self.faction_frames[row],
+                self.unfriendly_bars[row],
+                self.friendly_bars[row],
+            ];
+            if index >= count {
+                for p in parts {
+                    flags_and(ui, p, HIDE);
+                }
+                continue;
+            }
+            for p in parts {
+                flags_or(ui, p, ACTIVE | VISIBLE);
+            }
+            let Some(faction) = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.factions.get(i))
+            else {
+                continue;
+            };
+            let name = self
+                .input
+                .group_names
+                .get(&faction.group)
+                .copied()
+                .unwrap_or(0);
+            prop(
+                ui,
+                self.faction_names[row],
+                Property::Other(0x1e, name as usize, 0),
+            );
+            // The player's own group's pulse: D1151.
+            let colour = reputation_colour(faction.attitude).to_le_bytes();
+            prop(ui, self.faction_names[row], Property::Colour(colour, true));
+            let caption = match reputation_band(faction.attitude) {
+                4 => 0x634,
+                0 => 0x636,
+                _ => 0x635,
+            };
+            prop(ui, self.faction_frames[row], Property::Other(3, caption, 0));
+        }
+        let frames: Vec<NodeId> = self.faction_frames.iter().flatten().copied().collect();
+        if frames.len() == ROWS {
+            join_column(ui, &frames);
+        }
+    }
+
+    /// The infocard's close button: the card, its button and caption
+    /// hidden, the statistics shown again (outside single player not the
+    /// worth and next-level pairs), the title back to "STATS".
+    fn close_infocard(&self, ui: &mut Ui) {
+        flags_and(ui, self.faction_info_card, !VISIBLE);
+        flags_and(ui, self.close_infocard_button, HIDE);
+        flags_and(ui, self.close_infocard_text, HIDE);
+        for stat in 0..STATS {
+            if self.input.single_player || (stat != 1 && stat != 2) {
+                flags_or(ui, self.stat_values[stat], ACTIVE | VISIBLE);
+                flags_or(ui, self.stat_headings[stat], ACTIVE | VISIBLE);
+            }
+        }
+        prop(
+            ui,
+            self.player_stats_title,
+            Property::Other(0x1e, IDS_STATS as usize, 0),
+        );
+    }
+}
+
+/// `GetIdsStringWWithRawFallback` into a scratch of 0x100 characters.
+fn ids_text(ui: &Ui, ids: u32) -> Vec<u16> {
+    let Some(c) = ui.catalogs.as_deref() else {
+        return Vec::new();
+    };
+    let mut buffer = [0u16; 0x100];
+    let n = c.string_with_card_fallback_into(ids, &mut buffer);
+    let mut text = buffer[..n].to_vec();
+    if let Some(end) = text.iter().position(|&u| u == 0) {
+        text.truncate(end);
+    }
+    text
+}
+
+impl Widget for NnPlayerInfo {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn win_control(&self) -> Option<&WinControl> {
+        Some(&self.control)
+    }
+    fn win_control_mut(&mut self) -> Option<&mut WinControl> {
+        Some(&mut self.control)
+    }
+    fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        base::hit_test(ui, id, &self.control, ray)
+    }
+    fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
+        base::set_position(ui, id, &mut self.control, position);
+    }
+    fn set_orientation(&mut self, ui: &mut Ui, id: NodeId, orientation: Matrix) {
+        base::set_orientation(ui, id, &mut self.control, orientation);
+    }
+    /// `NN_PlayerInfo::Create`: the window's mesh and hit box, every
+    /// control, then `SetOffset(0, 0, 0)`, `SetPosition` at its position,
+    /// the stats timer 1.0 and `Win3D::Create`.
+    fn create(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        parent: Option<NodeId>,
+        _payload: &mut Payload<'_>,
+    ) -> bool {
+        let _ = base::set_mesh(ui, id, &mut self.control, INFO_WINDOW_MESH, b"");
+        let _ = self.control.half_extents_from_mesh();
+        let mut children = NnPlayerInfo {
+            input: self.input.clone(),
+            ..NnPlayerInfo::default()
+        };
+        ui.lend(id, self, |ui| children.create_children(ui, id));
+        self.close_button = children.close_button;
+        self.player_stats_title = children.player_stats_title;
+        self.faction_frames = children.faction_frames;
+        self.faction_names = children.faction_names;
+        self.unfriendly_bars = children.unfriendly_bars;
+        self.friendly_bars = children.friendly_bars;
+        self.scroll = children.scroll;
+        self.stat_values = children.stat_values;
+        self.stat_headings = children.stat_headings;
+        self.faction_info_card = children.faction_info_card;
+        self.close_infocard_button = children.close_infocard_button;
+        self.close_infocard_text = children.close_infocard_text;
+        self.factions.clear();
+        base::set_offset(ui, id, self, Vector::ZERO);
+        let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
+        self.set_position(ui, id, position);
+        self.stats_request_timer = 1.0;
+        ui.base_create(id, parent)
+    }
+    fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
+        base::destroy(ui, id, &mut self.control);
+    }
+    fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        base::on_delete(ui, id, &mut self.control);
+    }
+    /// `NN_PlayerInfo::Draw`: nothing with the HUD option off; else the
+    /// rows, then `WinControl::Draw`. (The bars' quads and the stats
+    /// request: D1151.)
+    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if ui.services.game_option(GAME_OPT_HUD) == 0 {
+            return;
+        }
+        self.draw_rows(ui);
+        ui.draw_children(id, host);
+    }
+    fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
+        base::mouse_event(ui, id, self, event)
+    }
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
+        base::broadcast(ui, id, self, msg)
+    }
+    /// `NN_PlayerInfo::SetProperty`: the scroll's value, the infocard's
+    /// close button; everything else answers 0. (The close button and the
+    /// faction frames' infocard: D1151.)
+    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::ScrollChanged(from, value) if Some(from) == self.scroll => {
+                self.first_row = value;
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.close_infocard_button => {
+                self.close_infocard(ui);
+                1
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// `WINFACTORY<NN_PlayerInfo>`.
+pub fn register(factory: &mut Factory) {
+    factory.register(CLASS_NAME, || Box::new(NnPlayerInfo::default()));
+}
+
+/// The bar's open of the panel (`OnScaleFinished`, the bar's update and
+/// animations being D1135's): the window made under the panel's button
+/// with `input`, the button placed at the panel's origin, the window's
+/// slot 23 0xEF01 (`WinControl`'s, which takes nothing) and the window
+/// shown.
+pub fn panel_opened(
+    ui: &mut Ui,
+    button: NodeId,
+    origin: Vector,
+    input: PlayerInfoInput,
+) -> Option<NodeId> {
+    let id = ui.create_by_class(Some(CLASS), CLASS, Some(button), &mut Payload::None)?;
+    if let Some(w) = ui.widget_mut::<NnPlayerInfo>(id) {
+        w.input = input;
+    }
+    ui.set_position(button, origin);
+    flags_or(ui, Some(id), ACTIVE | VISIBLE);
+    Some(id)
+}
+
+/// `NnPlayerInfoOnPlayerStats` with an open window `id`.
+pub fn on_player_stats(ui: &mut Ui, id: NodeId, stats: &PlayerStats) {
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(w) = w.as_any_mut().downcast_mut::<NnPlayerInfo>() {
+            w.on_player_stats(ui, stats);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bands_and_colours_follow_the_attitude() {
+        assert_eq!(
+            [-0.6, -0.5, -0.2, 0.0, 0.2, 0.3, 0.6].map(reputation_band),
+            [0, 1, 1, 2, 2, 3, 4]
+        );
+        assert_eq!(reputation_colour(-0.6), PALETTE_RED);
+        assert_eq!(reputation_colour(0.0), PALETTE_WHITE);
+        assert_eq!(reputation_colour(0.6), PALETTE_GREEN);
+    }
+
+    #[test]
+    fn the_sort_puts_the_affiliation_last() {
+        let f = |group, attitude| Faction { group, attitude };
+        let mut list = vec![f(1, 0.5), f(2, -0.3), f(3, 0.9), f(4, -0.3)];
+        sort_factions(&mut list, 2);
+        assert_eq!(
+            list.iter().map(|f| f.group).collect::<Vec<_>>(),
+            [4, 1, 3, 2]
+        );
+    }
+}
