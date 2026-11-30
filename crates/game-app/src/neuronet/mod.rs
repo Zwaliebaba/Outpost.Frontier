@@ -21,14 +21,19 @@ use neuron_core::math::Vector;
 
 pub mod arrival_text;
 pub mod cargo_bar;
+pub mod confirm;
+pub mod exit;
 pub mod help;
 pub mod inventory;
 pub mod load_save;
 pub mod main_button;
 pub mod market;
+pub mod mission_vendor;
 pub mod navmap;
+pub mod news;
 pub mod pause;
 pub mod player_info;
+pub mod prompt;
 pub mod repair;
 pub mod ship_trader;
 pub mod ship_view;
@@ -38,8 +43,9 @@ pub mod story_star;
 /// `WINFACTORY<NN_ArrivalText>`, `WINFACTORY<NN_Repair>`,
 /// `WINFACTORY<CargoBarControl>`, `WINFACTORY<NN_ShipTrader>`,
 /// `WINFACTORY<ShipViewControl>`, `WINFACTORY<NN_Inventory>`,
-/// `WINFACTORY<NN_Dealer>`, `WINFACTORY<NeuroNetStoryStar>` and
-/// `WINFACTORY<NN_Help>`).
+/// `WINFACTORY<NN_Dealer>`, `WINFACTORY<NeuroNetStoryStar>`,
+/// `WINFACTORY<NN_Help>`, `WINFACTORY<NN_News>` and
+/// `WINFACTORY<NN_MissionVendor>`).
 pub fn register(factory: &mut Factory) {
     main_button::register(factory);
     arrival_text::register(factory);
@@ -53,7 +59,12 @@ pub fn register(factory: &mut Factory) {
     navmap::register(factory);
     pause::register(factory);
     load_save::register(factory);
+    confirm::register(factory);
+    exit::register(factory);
+    prompt::register(factory);
     player_info::register(factory);
+    news::register(factory);
+    mission_vendor::register(factory);
 }
 
 /// The end of the bar's open of a panel (`NN_MainButton::OpenPanel`, then

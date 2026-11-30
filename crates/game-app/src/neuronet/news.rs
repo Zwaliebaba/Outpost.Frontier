@@ -1,0 +1,1172 @@
+//! The news vendor of a base (`nn_news.cpp`, the factory class "NN_News"):
+//! five rows of the base's news (the location controller's news bucket,
+//! copied and sorted once), a scroll bar, the selected item's headline and
+//! story, its icon, a video window and a ticker scrolling the flagged
+//! headlines and the base's commodity prices.
+//!
+//! The bar room's news hotspot makes it (`NewsVendorButton::Activate`:
+//! `WinFactoryCreate("NN_News", "NN_News", 0, 0)`, no parent and no
+//! placement): [`open`].
+//!
+//! The port so far: the construction and `Create` (every control, the
+//! sorted news, the ticker, the rows and the selected item), `Update`'s
+//! ticker scroll, `Draw`'s state (the row layers, the box column),
+//! `SetProperty`'s hover, scroll, move, row click and closes, `OnEvent`'s
+//! close and the cancel stack's push and removal, over a [`NewsInput`] its
+//! owner gives (the base's news from the location controller's mirror,
+//! the base's commodities from its client market). Left for later
+//! (D1210): the video screen's texture swap, the result callback and the
+//! navigation bar's close (`NavBarCloseService`), the open sound's stop,
+//! and the mad-lib values a news text could carry (D1212).
+
+use std::cmp::Ordering;
+
+use game_sim::data::goods::{GoodCategory, GoodList};
+use game_sim::protocol::base_props::NewsBroadcastProperties;
+use game_sim::protocol::fmtstr::{FmtStr, FmtValue};
+use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
+use neuron_client::ui::children::{
+    ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_rich_text_win,
+    create_static_control, create_text_control, create_ui_scroll, create_wire_button_control,
+};
+use neuron_client::ui::control::{WinControl, base};
+use neuron_client::ui::controls::rich_text_win::RichTextWin;
+use neuron_client::ui::controls::text_control::TextControlWidget;
+use neuron_client::ui::controls::wire::join_column;
+use neuron_client::ui::factory::Factory;
+use neuron_client::ui::message::MouseButton;
+use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_client::ui::widescreen::equivalent_surface_width;
+use neuron_core::math::{Matrix, Vector};
+
+use super::arrival_text::{char_upper, ids_text};
+use super::repair::format_grouped_number;
+use crate::base::market::{self as client_market, ClientMarket};
+
+/// The factory class and the window's name.
+pub const CLASS: &[u8] = b"NN_News";
+const CLASS_NAME: &str = "NN_News";
+
+/// The rows.
+pub const ROWS: usize = 5;
+
+const BACKGROUND_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_background.cmp";
+const HEADLINE_FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_headlineframe.3db";
+const STORY_FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_textframe.3db";
+const VIDEO_FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_videowindow.3db";
+/// The video screen (the mission vendor's mesh).
+pub(crate) const VIDEO_SCREEN_MESH: &[u8] =
+    b"Interface\\NeuroNet\\MissionVendor\\MV_videoscreen.3db";
+pub(crate) const CLOSE_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\x.3db";
+pub(crate) const HEADLINE_ICON_MESH: &[u8] =
+    b"Interface\\NeuroNet\\NewsVendor\\NEWS_headlineicon.3db";
+pub(crate) const SELECT_SOUND: &[u8] = b"ui_select_item";
+/// The ticker's text style and the font whose widths it scrolls by
+/// (`G_NewsTickerStyle`).
+const TICKER_STYLE: &[u8] = b"NewsTicker";
+const OPEN_SOUND: &[u8] = b"news_vendor_open";
+
+/// The seven icon meshes of the news categories (`IconPaths`).
+const ICON_MESHES: [&[u8]; 7] = [
+    HEADLINE_ICON_MESH,
+    b"Interface\\NeuroNet\\NewsVendor\\NEWS_missioncriticalnews.3db",
+    b"Interface\\NeuroNet\\NewsVendor\\NEWS_worldnews.3db",
+    b"Interface\\NeuroNet\\NewsVendor\\NEWS_missionlead.3db",
+    b"Interface\\NeuroNet\\NewsVendor\\NEWS_system.3db",
+    b"Interface\\NeuroNet\\NewsVendor\\NEWS_faction.3db",
+    b"Interface\\NeuroNet\\NewsVendor\\NEWS_universe.3db",
+];
+/// Their tooltips (`IconIds`).
+const ICON_IDS: [i32; 7] = [0x4ae, 0x4af, 0x4b0, 0x4b1, 0x67c, 0x67d, 0x67e];
+/// The tooltip of an unknown category.
+const DEFAULT_ICON_IDS: i32 = 0x42b;
+/// The story's style.
+pub(crate) const STORY_STYLE: u16 = 0x9ca4;
+/// The ticker's length: the text is built until it has at least this many
+/// characters, and kept under `TICKER_CAPACITY`.
+const TICKER_MIN: usize = 0x80;
+const TICKER_CAPACITY: usize = 0x400;
+/// The most characters the ticker shows (`TickerView`).
+const TICKER_VIEW: usize = 0x100;
+/// `L" --- "`.
+const SEPARATOR: &str = " --- ";
+
+/// A commodity of the base's market as the ticker reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickerGood {
+    /// The market entry's transaction type (`Info.Type`).
+    pub transaction: i32,
+    /// `floor(ClientMarketGetPrice)`.
+    pub price: i32,
+    /// The good's `ids_name` (`GoodInfo +0x88`).
+    pub name_ids: i32,
+}
+
+/// The base's commodities in the order the ticker walks them
+/// (`ClientMarketCollectCategory(market, &goods, 0)`): each with its
+/// transaction type, its price and its name; a good the goods list does
+/// not have is left out (the reference reads through null).
+#[must_use]
+pub fn ticker_goods(goods: &GoodList, market: &ClientMarket) -> Vec<TickerGood> {
+    client_market::collect_category(market, goods, GoodCategory::Commodity)
+        .into_iter()
+        .filter_map(|id| {
+            let good = goods.find_by_id(id)?;
+            let price = client_market::price(market, id);
+            Some(TickerGood {
+                transaction: client_market::transaction_type(market, id),
+                price: f64::from(price).floor() as i32,
+                name_ids: good.ids_name,
+            })
+        })
+        .collect()
+}
+
+/// What the window reads of the client at its `Create`; given by its owner
+/// when it makes it.
+#[derive(Clone, Debug, Default)]
+pub struct NewsInput {
+    /// The news of the base the player is in, in the bucket's list order
+    /// (`GetClientLocationBaseNews(GetClientLocationCurrentBase())`).
+    pub news: Vec<NewsBroadcastProperties>,
+    /// The base's commodities ([`ticker_goods`]).
+    pub ticker_goods: Vec<TickerGood>,
+}
+
+/// `FmtStrSprintf(fmt, buffer, chars)`: the mad-lib's text with each
+/// `%<code><index>[v<digit>]` escape replaced by its value. The escapes
+/// of the values this port formats: `%s` (a text id; 2 is none), `%d` (a
+/// grouped number) and `%!` (a nested string); the others write nothing
+/// (D1212). A string without a mad-lib is empty; the text stops one short
+/// of `chars`.
+pub(crate) fn fmt_sprintf(ui: &Ui, fmt: &FmtStr, chars: usize) -> Vec<u16> {
+    let mut out = Vec::new();
+    if chars == 0 || fmt.mad_lib_id == 0 {
+        return out;
+    }
+    let template = ids_text(ui.catalogs.as_deref(), fmt.mad_lib_id, 0x1000);
+    let limit = chars - 1;
+    let push = |out: &mut Vec<u16>, text: &[u16]| {
+        let room = limit.saturating_sub(out.len());
+        out.extend_from_slice(&text[..text.len().min(room)]);
+    };
+    let digit = |u: u16| (u16::from(b'0')..=u16::from(b'9')).contains(&u);
+    let mut percent = false;
+    let mut i = 0;
+    while i < template.len() && out.len() < limit {
+        let code = template[i];
+        i += 1;
+        if code == u16::from(b'%') {
+            percent = true;
+            continue;
+        }
+        if !percent {
+            out.push(code);
+            continue;
+        }
+        percent = false;
+        let mut index: u32 = 0;
+        let mut count = 0;
+        while i < template.len() && digit(template[i]) && count < 0x3f {
+            index = index
+                .wrapping_mul(10)
+                .wrapping_add(u32::from(template[i] - u16::from(b'0')));
+            i += 1;
+            count += 1;
+        }
+        if template.get(i) == Some(&u16::from(b'v'))
+            && template
+                .get(i + 1)
+                .copied()
+                .is_some_and(|u| digit(u & 0xff))
+        {
+            i += 2;
+        }
+        let index = index as u8;
+        let found = fmt
+            .values
+            .iter()
+            .find(|v| v.tag() == code && v.flags() == index);
+        match (code, found) {
+            (0x73, Some(FmtValue::Value { value, .. })) if *value != 2 => {
+                let text = ids_text(ui.catalogs.as_deref(), *value, 0x400);
+                push(&mut out, &text);
+            }
+            (0x64, Some(FmtValue::Value { value, .. })) => {
+                let text = format_grouped_number(ui, value.cast_signed(), 0x1f);
+                if out.len() + text.len() < limit + 1 {
+                    push(&mut out, &text);
+                }
+            }
+            (0x21, Some(FmtValue::Nested { fmt: nested, .. })) => {
+                let room = chars - out.len();
+                let text = fmt_sprintf(ui, nested, room);
+                push(&mut out, &text);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `KnowledgeMapRevealFmtStr`: the mad-lib, each text id value and each
+/// nested string marked known. (The system, base and other ids the
+/// reference looks up first: D1212.)
+pub(crate) fn reveal(ui: &mut Ui, fmt: &FmtStr) {
+    ui.services.knowledge_map_reveal(fmt.mad_lib_id);
+    for value in &fmt.values {
+        match value {
+            FmtValue::Value {
+                tag: 0x73, value, ..
+            } => ui.services.knowledge_map_reveal(*value),
+            FmtValue::Nested { fmt, .. } => reveal(ui, fmt),
+            _ => {}
+        }
+    }
+}
+
+/// The story's display list: style 0x9ca4 and the text (markup when it
+/// parses).
+pub(crate) fn story_list(text: &[u16]) -> RenderDisplayList {
+    let mut list = RenderDisplayList::new();
+    list.push(RdlNode::Style(STORY_STYLE));
+    append_text_maybe_markup(&mut list, text, false);
+    list
+}
+
+pub(crate) fn prop(ui: &mut Ui, id: Option<NodeId>, property: Property<'_>) {
+    if let Some(id) = id {
+        ui.property(id, property);
+    }
+}
+
+pub(crate) fn v(x: f32, y: f32, z: f32) -> Vector {
+    Vector::new(x, y, z)
+}
+
+/// `a + b` evaluated in double and stored as a float.
+pub(crate) fn add(a: f32, b: f32) -> f32 {
+    (f64::from(a) + f64::from(b)) as f32
+}
+
+/// Row `row`'s y: `FILD row`, `FMUL 0.0615f`, subtracted from `top`, stored
+/// once as a float.
+pub(crate) fn row_y(top: f32, row: usize) -> f32 {
+    (f64::from(top) - row as f64 * f64::from(0.0615f32)) as f32
+}
+
+/// The static control idiom of the vendors' frames: wire render off, no
+/// colouring, no clear render.
+pub(crate) fn frame_static(ui: &mut Ui, id: NodeId, name: &[u8], mesh: &[u8], at: Vector) {
+    create_background(ui, id, name, mesh, at);
+}
+
+/// [`frame_static`]'s control, kept (the vendors' backgrounds).
+pub(crate) fn create_background(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    mesh: &[u8],
+    at: Vector,
+) -> Option<NodeId> {
+    create_static_control(
+        ui,
+        id,
+        name,
+        Some(mesh),
+        &StaticInit {
+            offset: at,
+            no_wire_render: true,
+            no_coloring: true,
+            no_clear_render: true,
+            ..StaticInit::default()
+        },
+    )
+}
+
+/// The row icons' and the selected item's icon's static controls: wire
+/// render off, no clear render.
+pub(crate) fn icon_static(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    at: Vector,
+    half: Vector,
+) -> Option<NodeId> {
+    create_static_control(
+        ui,
+        id,
+        name,
+        Some(HEADLINE_ICON_MESH),
+        &StaticInit {
+            offset: at,
+            half_extents: half,
+            no_wire_render: true,
+            no_clear_render: true,
+            ..StaticInit::default()
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    style: &[u8],
+    at: Vector,
+    width: f32,
+    ids: u32,
+    justification: i32,
+    corner_anchor: bool,
+) -> Option<NodeId> {
+    create_text_control(
+        ui,
+        id,
+        name,
+        &TextInit {
+            style: Some(style),
+            position: at,
+            width,
+            height: 0.03,
+            ids,
+            justification,
+            corner_anchor,
+            ..TextInit::default()
+        },
+    )
+}
+
+pub(crate) fn wire(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    sound: Option<&[u8]>,
+    at: Vector,
+    half: Vector,
+    tooltip: i32,
+) -> Option<NodeId> {
+    create_wire_button_control(
+        ui,
+        id,
+        name,
+        &WireButtonInit {
+            sound,
+            position: at,
+            half_extents: half,
+            tooltip,
+            ..WireButtonInit::default()
+        },
+    )
+}
+
+pub(crate) fn close_button(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    at: Vector,
+    half: f32,
+    tooltip: i32,
+) -> Option<NodeId> {
+    create_button_control(
+        ui,
+        id,
+        name,
+        Some(CLOSE_MESH),
+        &ButtonInit {
+            sound: Some(SELECT_SOUND),
+            position: at,
+            half_extents: v(half, half, 0.0),
+            tooltip,
+            ..ButtonInit::default()
+        },
+    )
+}
+
+/// The rich-text story pane: scrolled to the top, cleared and refilled
+/// (`order_scroll_first`) or cleared, refilled and scrolled to the top.
+pub(crate) fn fill_story(
+    ui: &mut Ui,
+    pane: Option<NodeId>,
+    list: &RenderDisplayList,
+    scroll_first: bool,
+) {
+    let Some(pane) = pane else { return };
+    ui.with_widget(pane, (), |w, ui| {
+        if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
+            if scroll_first {
+                r.base.set_scroll_origin(ui, 0, 0);
+            }
+            r.clear_content();
+            r.append_content(list);
+            if !scroll_first {
+                r.base.set_scroll_origin(ui, 0, 0);
+            }
+        }
+    });
+}
+
+/// The children `Create` makes, in its order.
+#[derive(Default)]
+struct Children {
+    background: Option<NodeId>,
+    close_button: Option<NodeId>,
+    headline_icons: [Option<NodeId>; ROWS],
+    icon_frames: [Option<NodeId>; ROWS],
+    headline_boxes: [Option<NodeId>; ROWS],
+    headlines: [Option<NodeId>; ROWS],
+    headline_positions: [Vector; ROWS],
+    scroll: Option<NodeId>,
+    ticker: Option<NodeId>,
+    story_icon: Option<NodeId>,
+    story_headline: Option<NodeId>,
+    story_text: Option<NodeId>,
+}
+
+impl Children {
+    fn create(ui: &mut Ui, id: NodeId, base_position: Vector) -> Self {
+        let (x, y, z) = (base_position.x, base_position.y, base_position.z);
+        let mut made = Self {
+            background: create_background(
+                ui,
+                id,
+                b"NewsBackground",
+                BACKGROUND_MESH,
+                v(add(x, 0.0), add(y, 0.0), add(z, 0.0)),
+            ),
+            ..Self::default()
+        };
+        frame_static(
+            ui,
+            id,
+            b"NewsHeadlinesFrame",
+            HEADLINE_FRAME_MESH,
+            v(add(x, -0.215), add(y, 0.217), add(z, 0.0)),
+        );
+        frame_static(
+            ui,
+            id,
+            b"NewsStoryFrame",
+            STORY_FRAME_MESH,
+            v(add(x, -0.006), add(y, -0.149), z),
+        );
+        frame_static(
+            ui,
+            id,
+            b"NewsVideoFrame",
+            VIDEO_FRAME_MESH,
+            v(add(x, 0.364), add(y, 0.24), z),
+        );
+        text(
+            ui,
+            id,
+            b"NewsTitle",
+            b"PageHeader",
+            v(add(x, -0.003), add(y, 0.471), z),
+            1.22,
+            0x4ab,
+            1,
+            false,
+        );
+        // The video screen's material group (`MiscUtilLoadMaterialLibrary`)
+        // is the renderer's (D1210); the screen itself.
+        frame_static(
+            ui,
+            id,
+            b"NewsVideoScreen",
+            VIDEO_SCREEN_MESH,
+            v(add(x, 0.364), add(y, 0.24), z),
+        );
+        made.close_button = close_button(
+            ui,
+            id,
+            b"NewsCloseButton",
+            v(add(x, 0.591), add(y, 0.461), z),
+            0.02,
+            0x42a,
+        );
+        let top = v(add(x, -0.39), add(y, 0.36), z);
+        for row in 0..ROWS {
+            let ry = row_y(top.y, row);
+            made.headline_icons[row] = icon_static(
+                ui,
+                id,
+                format!("NewsHeadlineIcon{row}").as_bytes(),
+                v(add(top.x, -0.125), ry, top.z),
+                Vector::ZERO,
+            );
+            made.icon_frames[row] = wire(
+                ui,
+                id,
+                format!("NewsHeadlineIconFrame{row}").as_bytes(),
+                Some(SELECT_SOUND),
+                v(add(top.x, -0.125), ry, top.z),
+                v(0.03, 0.03, 0.0),
+                0x42b,
+            );
+            made.headline_boxes[row] = wire(
+                ui,
+                id,
+                format!("NewsHeadlineBox{row}").as_bytes(),
+                None,
+                v(add(top.x, 0.19), ry, top.z),
+                v(0.245, 0.031, 0.0),
+                0x42b,
+            );
+            let at = v(add(top.x, -0.045), add(ry, 0.036), top.z);
+            made.headline_positions[row] = at;
+            made.headlines[row] = text(
+                ui,
+                id,
+                format!("NewsHeadlineHeadline{row}").as_bytes(),
+                b"NewsMission",
+                at,
+                0.475,
+                0,
+                0,
+                true,
+            );
+            // The headline's string goes multi-line unless it already is.
+            if let Some(t) = made.headlines[row].and_then(|i| ui.widget_mut::<TextControlWidget>(i))
+            {
+                t.text.text.set_multi_line(true);
+            }
+        }
+        made.scroll = create_ui_scroll(
+            ui,
+            id,
+            b"NewsHeadlineScroll",
+            v(add(x, 0.09), add(y, 0.397), z),
+            0.019,
+            0.317,
+            0,
+            5,
+            5,
+            false,
+        );
+        made.ticker = text(
+            ui,
+            id,
+            b"NewsTicker",
+            TICKER_STYLE,
+            v(add(x, 0.105), add(y, -0.342), z),
+            1.35,
+            0,
+            0,
+            false,
+        );
+        made.story_icon = icon_static(
+            ui,
+            id,
+            b"NewsStoryIcon",
+            v(-0.535, -0.111, base_position.z),
+            v(0.03, 0.03, 0.0),
+        );
+        made.story_headline = text(
+            ui,
+            id,
+            b"NewsStoryHeadline",
+            b"Normal",
+            v(add(x, 0.02), add(y, -0.006), z),
+            1.18,
+            0,
+            1,
+            false,
+        );
+        made.story_text = create_rich_text_win(
+            ui,
+            id,
+            b"NewsStoryText",
+            1.08,
+            0.27,
+            v(add(x, -0.556), add(y, -0.051), z),
+            true,
+        );
+        made
+    }
+}
+
+/// The window (`NN_News`'s `WinControl` face and its state).
+#[derive(Default)]
+pub struct NnNews {
+    pub control: WinControl,
+    pub input: NewsInput,
+    /// `+0x330` {0, -0.1, -1.498}, set by `Create`.
+    pub base_position: Vector,
+    /// `+0x344..+0x34c`: the ticker's text and its characters' widths.
+    pub ticker_text: Vec<u16>,
+    pub ticker_widths: Vec<i32>,
+    /// `+0x350`: pixels into `ticker_text[ticker_index]`.
+    pub ticker_scroll: f32,
+    /// `+0x354`: the first character shown.
+    pub ticker_index: usize,
+    /// `+0x560`: the selected item's logo texture (its swap: D1210).
+    pub video_texture: Option<Vec<u8>>,
+    /// `+0x578`: the first item in row 0.
+    pub scroll_offset: i32,
+    /// `+0x580`: the selected item, -1 none.
+    pub selected: i32,
+    /// `+0x584`: the sorted copy of the bucket.
+    pub news: Vec<NewsBroadcastProperties>,
+    /// `+0x660`: the item under the mouse, -1 none.
+    pub hovered: i32,
+    /// `+0x664`: the row last clicked, -1 none.
+    pub clicked: i32,
+    pub close_button: Option<NodeId>,
+    pub ticker: Option<NodeId>,
+    pub headline_icons: [Option<NodeId>; ROWS],
+    pub icon_frames: [Option<NodeId>; ROWS],
+    pub headline_boxes: [Option<NodeId>; ROWS],
+    pub headlines: [Option<NodeId>; ROWS],
+    pub headline_positions: [Vector; ROWS],
+    pub scroll: Option<NodeId>,
+    pub story_headline: Option<NodeId>,
+    pub story_text: Option<NodeId>,
+    pub story_icon: Option<NodeId>,
+    pub background: Option<NodeId>,
+}
+
+impl NnNews {
+    /// `NN_News::NN_News`.
+    #[must_use]
+    pub fn new(input: NewsInput) -> Self {
+        Self {
+            input,
+            hovered: -1,
+            ..Self::default()
+        }
+    }
+
+    /// The icon mesh and tooltip of a category: the first and 0x42b
+    /// unless the category is one of the seven.
+    fn icon_for(category: u32) -> (&'static [u8], i32) {
+        let index = category as usize;
+        if index < ICON_MESHES.len() {
+            (ICON_MESHES[index], ICON_IDS[index])
+        } else {
+            (ICON_MESHES[0], DEFAULT_ICON_IDS)
+        }
+    }
+
+    /// `LoadNews`: the bucket copied in four passes over its list (flag 2
+    /// set, then category 1, then flag 1 set, then the rest), the rows from
+    /// the top, item 0 selected, the scroll range.
+    fn load_news(&mut self, ui: &mut Ui) {
+        let source = &self.input.news;
+        let mut taken = vec![false; source.len()];
+        let mut sorted = Vec::with_capacity(source.len());
+        for pass in 0..4 {
+            for (index, item) in source.iter().enumerate() {
+                if taken[index] {
+                    continue;
+                }
+                let take = match pass {
+                    0 => item.flag2,
+                    1 => item.category == 1,
+                    2 => item.flag1,
+                    _ => true,
+                };
+                if take {
+                    sorted.push(item.clone());
+                    taken[index] = true;
+                }
+            }
+        }
+        self.news = sorted;
+        self.scroll_offset = 0;
+        self.selected = 0;
+        let last = self.news.len() as i32 - 1;
+        prop(ui, self.scroll, Property::ScrollRange(0, last));
+    }
+
+    /// `RefreshRows`: the rows from the scroll offset, each shown with its
+    /// item's icon, tooltip, headline (a single line moved 0.016 down) and
+    /// selection; every unused row hidden and cleared.
+    fn refresh_rows(&self, ui: &mut Ui) {
+        let mut row = 0;
+        let start = self.scroll_offset.max(0) as usize;
+        for (index, item) in self.news.iter().enumerate().skip(start) {
+            let controls = [
+                self.headline_icons[row],
+                self.icon_frames[row],
+                self.headline_boxes[row],
+                self.headlines[row],
+            ];
+            for c in controls {
+                prop(ui, c, Property::Inactive(false));
+            }
+            for c in controls {
+                prop(ui, c, Property::Hidden(false));
+            }
+            let (mesh, ids) = Self::icon_for(item.category);
+            prop(ui, self.headline_icons[row], Property::Mesh(mesh, b""));
+            prop(ui, self.icon_frames[row], Property::ToolTip(ids));
+            let headline = fmt_sprintf(ui, &item.body, 0x400);
+            prop(ui, self.headlines[row], Property::SetText(Some(&headline)));
+            // `FontStringChildCount` of the headline: its last layout's
+            // lines, none before its first draw (D437, D1210).
+            let lines =
+                self.headlines[row].map_or(0, |h| ui.property(h, Property::Other(0x21, 0, 0)));
+            let stored = self.headline_positions[row];
+            let mut moved = stored;
+            if (lines as u32) < 2 {
+                moved.y = (f64::from(stored.y) - 0.016) as f32;
+            }
+            prop(ui, self.headlines[row], Property::Offset(moved));
+            let selected = usize::from(index as i32 == self.selected);
+            prop(ui, self.icon_frames[row], Property::Other(0xc, selected, 0));
+            prop(
+                ui,
+                self.headline_boxes[row],
+                Property::Other(0xc, selected, 0),
+            );
+            row += 1;
+            if row >= ROWS {
+                return;
+            }
+        }
+        for row in row..ROWS {
+            let controls = [
+                self.headline_icons[row],
+                self.icon_frames[row],
+                self.headline_boxes[row],
+                self.headlines[row],
+            ];
+            for c in controls {
+                prop(ui, c, Property::Inactive(true));
+            }
+            for c in controls {
+                prop(ui, c, Property::Hidden(true));
+            }
+            prop(
+                ui,
+                self.headline_icons[row],
+                Property::Mesh(ICON_MESHES[0], b""),
+            );
+            prop(ui, self.headline_boxes[row], Property::Other(0x1e, 0, 0));
+            prop(ui, self.headlines[row], Property::Other(0x1e, 0, 0));
+        }
+    }
+
+    /// The selected item, when it is one of the news (the reference reads
+    /// past the array for a selection outside it; D1210).
+    fn selected_item(&self) -> Option<&NewsBroadcastProperties> {
+        usize::try_from(self.selected)
+            .ok()
+            .and_then(|i| self.news.get(i))
+    }
+
+    /// `ShowSelected`: the item's headline, its story in the pane, its
+    /// logo texture (the swap: D1210) and its icon.
+    fn show_selected(&mut self, ui: &mut Ui) {
+        if self.selected == -1 {
+            return;
+        }
+        let Some(item) = self.selected_item().cloned() else {
+            return;
+        };
+        let headline = fmt_sprintf(ui, &item.body, 0x1000);
+        prop(ui, self.story_headline, Property::SetText(Some(&headline)));
+        let story = fmt_sprintf(ui, &item.logo, 0x1000);
+        fill_story(ui, self.story_text, &story_list(&story), true);
+        let texture = item
+            .logo_texture
+            .clone()
+            .unwrap_or_else(|| b"genericnews".to_vec());
+        if self.video_texture.as_deref() != Some(texture.as_slice()) {
+            self.video_texture = Some(texture);
+        }
+        let (mesh, ids) = Self::icon_for(item.category);
+        prop(ui, self.story_icon, Property::Mesh(mesh, b""));
+        prop(ui, self.story_icon, Property::ToolTip(ids));
+    }
+
+    /// The two reveals of the selected item's headline and story.
+    fn reveal_selected(&self, ui: &mut Ui) {
+        if let Some(item) = self.selected_item().cloned() {
+            reveal(ui, &item.body);
+            reveal(ui, &item.logo);
+        }
+    }
+
+    /// `BuildTicker`: the flagged headlines and the base's commodities
+    /// ("NAME price"), each followed by " --- " while it fits, repeated
+    /// until the text has at least 0x80 characters (or is empty); then the
+    /// characters' widths in the ticker's font and the slice from 0.
+    fn build_ticker(&mut self, ui: &mut Ui) {
+        let separator: Vec<u16> = SEPARATOR.encode_utf16().collect();
+        let space = [u16::from(b' ')];
+        let mut buffer: Vec<u16> = Vec::new();
+        let mut total = 0usize;
+        loop {
+            for item in &self.news {
+                if !item.flag1 {
+                    continue;
+                }
+                let part = fmt_sprintf(ui, &item.body, 0x100);
+                let length = separator.len() + part.len() + total;
+                if length >= TICKER_CAPACITY {
+                    continue;
+                }
+                buffer.extend_from_slice(&part);
+                buffer.extend_from_slice(&separator);
+                total = length;
+            }
+            for good in &self.input.ticker_goods {
+                if good.transaction != 2 && good.transaction != 0 {
+                    continue;
+                }
+                if good.price <= 0 || good.name_ids == 0 {
+                    continue;
+                }
+                let name = ids_text(ui.catalogs.as_deref(), good.name_ids.cast_unsigned(), 0x100);
+                let part = char_upper(&name);
+                let number: Vec<u16> = good.price.to_string().encode_utf16().collect();
+                let length = separator.len() + number.len() + space.len() + part.len() + total;
+                if length >= TICKER_CAPACITY {
+                    continue;
+                }
+                buffer.extend_from_slice(&part);
+                buffer.extend_from_slice(&space);
+                buffer.extend_from_slice(&number);
+                buffer.extend_from_slice(&separator);
+                total = length;
+            }
+            if total == 0 || total >= TICKER_MIN {
+                break;
+            }
+        }
+        self.ticker_widths = vec![0; buffer.len()];
+        if let Some(fonts) = ui.fonts.as_mut()
+            && let Some(id) = fonts.find_font(TICKER_STYLE)
+            && let Some((font, mut cx)) = fonts.font_cx(id)
+        {
+            font.char_widths(&mut cx, &buffer, &mut self.ticker_widths);
+        }
+        self.ticker_text = buffer;
+        self.ticker_show(ui, 0, 0.0);
+    }
+
+    /// `TickerShow(start, offset)`: the characters from `start` (wrapping)
+    /// that fit 0.73125 of the surface's width from `-offset`, at most
+    /// 0x100; then the slice and its trims (the left one `offset`, the
+    /// right one the overhang).
+    fn ticker_show(&self, ui: &mut Ui, start: usize, offset: f32) {
+        let length = self.ticker_text.len();
+        if length == 0 {
+            return;
+        }
+        let mut x = -f64::from(offset);
+        let surface_width = equivalent_surface_width(&ui.camera.surface);
+        let limit = surface_width * f64::from(0.73125f32);
+        let mut view = Vec::new();
+        for count in 0..length {
+            let index = (count + start) % length;
+            // An unordered or not-less compare stops (`TEST AH,5` + `JP`).
+            if count >= TICKER_VIEW || x.partial_cmp(&limit) != Some(Ordering::Less) {
+                break;
+            }
+            view.push(self.ticker_text[index]);
+            x += f64::from(self.ticker_widths[index]);
+        }
+        let overhang = (x - limit) as f32;
+        prop(ui, self.ticker, Property::SetText(Some(&view)));
+        prop(ui, self.ticker, Property::Other(0x22, 0, 1));
+        prop(
+            ui,
+            self.ticker,
+            Property::Other(0x23, offset.to_bits() as usize, overhang.to_bits() as usize),
+        );
+    }
+
+    /// `Update`'s ticker: 50 pixels a second, whole characters dropped,
+    /// the rest rounded to pixels.
+    fn scroll_ticker(&mut self, ui: &mut Ui) {
+        if self.ticker_text.is_empty() {
+            return;
+        }
+        let dt = ui.frame_time;
+        self.ticker_scroll = (dt * 50.0 + f64::from(self.ticker_scroll)) as f32;
+        let mut width = self.ticker_widths[self.ticker_index];
+        if f64::from(self.ticker_scroll) >= f64::from(width) {
+            loop {
+                self.ticker_scroll = (f64::from(self.ticker_scroll) - f64::from(width)) as f32;
+                self.ticker_index += 1;
+                if self.ticker_index >= self.ticker_text.len() {
+                    self.ticker_index = 0;
+                }
+                width = self.ticker_widths[self.ticker_index];
+                // `TEST AH,0x41` + `JNP`: repeats while the width is not above.
+                if !matches!(
+                    f64::from(width).partial_cmp(&f64::from(self.ticker_scroll)),
+                    Some(Ordering::Less | Ordering::Equal)
+                ) {
+                    break;
+                }
+            }
+        }
+        let offset = (f64::from(self.ticker_scroll) + 0.5).floor() as i32 as f32;
+        self.ticker_show(ui, self.ticker_index, offset);
+    }
+
+    /// `Draw`'s state: every child at layer 0x64, the hovered row's frame
+    /// and box 0x65, the selected row's 0x66 (while a row was clicked);
+    /// the box column joined, the background 0x63 and the story 0x67.
+    fn draw_state(&self, ui: &mut Ui, id: NodeId) {
+        let row_controls = |row: i32| -> [Option<NodeId>; 2] {
+            usize::try_from(row)
+                .ok()
+                .filter(|&r| r < ROWS)
+                .map_or([None, None], |r| {
+                    [self.icon_frames[r], self.headline_boxes[r]]
+                })
+        };
+        let hovered = row_controls(self.hovered - self.scroll_offset);
+        let selected = row_controls(self.selected - self.scroll_offset);
+        for child in ui.children(id) {
+            let mut layer = 0x64;
+            if self.hovered >= 0 && hovered.contains(&Some(child)) {
+                layer = 0x65;
+            }
+            if self.clicked >= 0 && selected.contains(&Some(child)) {
+                layer = 0x66;
+            }
+            if let Some(n) = ui.node_mut(child) {
+                n.draw_layer = layer;
+            }
+        }
+        let boxes: Vec<NodeId> = self.headline_boxes.iter().flatten().copied().collect();
+        if boxes.len() == ROWS {
+            join_column(ui, &boxes);
+        }
+        for (node, layer) in [(self.background, 0x63), (self.story_text, 0x67)] {
+            if let Some(n) = node.and_then(|n| ui.node_mut(n)) {
+                n.draw_layer = layer;
+            }
+        }
+    }
+
+    /// The row whose icon frame or box is `from`.
+    fn row_of(&self, from: NodeId) -> Option<usize> {
+        (0..ROWS)
+            .find(|&r| self.icon_frames[r] == Some(from) || self.headline_boxes[r] == Some(from))
+    }
+
+    /// `SetProperty`'s hover walk (0x2c, 0x2d, and 0x3e after its scroll):
+    /// the hovered item written (0x2c) or cleared on every pass until the
+    /// sender's row is found; then the row's other wire button gets the
+    /// same message.
+    fn hover(&mut self, ui: &mut Ui, msg: i32, from: NodeId) {
+        let found = self.row_of(from);
+        let passes = found.map_or(ROWS, |r| r + 1);
+        for row in 0..passes {
+            let item = self.scroll_offset + row as i32;
+            if msg == 0x2c {
+                self.hovered = item;
+            } else if self.hovered == item {
+                self.hovered = -1;
+            }
+        }
+        let Some(row) = found else { return };
+        for other in [self.icon_frames[row], self.headline_boxes[row]] {
+            if other != Some(from) {
+                prop(ui, other, Property::Other(msg, 0, 0));
+            }
+        }
+    }
+
+    /// A row clicked (no match selects the scroll offset minus one, as the
+    /// reference does): the rows, the selected item and its reveals.
+    fn row_clicked(&mut self, ui: &mut Ui, from: NodeId) {
+        self.clicked = self.row_of(from).map_or(-1, |r| r as i32);
+        self.selected = self.scroll_offset + self.clicked;
+        self.refresh_rows(ui);
+        self.show_selected(ui);
+        self.reveal_selected(ui);
+    }
+}
+
+impl Widget for NnNews {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn win_control(&self) -> Option<&WinControl> {
+        Some(&self.control)
+    }
+    fn win_control_mut(&mut self) -> Option<&mut WinControl> {
+        Some(&mut self.control)
+    }
+    fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        base::hit_test(ui, id, &self.control, ray)
+    }
+    fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
+        base::set_position(ui, id, &mut self.control, position);
+    }
+    fn set_orientation(&mut self, ui: &mut Ui, id: NodeId, orientation: Matrix) {
+        base::set_orientation(ui, id, &mut self.control, orientation);
+    }
+    /// `NN_News::Create`: the extents, hit offset and base position, every
+    /// control, layer 0x64, no offset at its position; the news, the
+    /// ticker, the rows, the selected item and its reveals; the cancel
+    /// handler and the open sound; then `Win3D::Create`.
+    fn create(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        parent: Option<NodeId>,
+        _payload: &mut Payload<'_>,
+    ) -> bool {
+        self.control.half_extents = v(0.43, 0.3, 0.0);
+        self.control.hit_offset = v(0.0, 0.033, -1.0);
+        self.base_position = v(0.0, -0.1, -1.498);
+        let base_position = self.base_position;
+        let mut made = Children::default();
+        ui.lend(id, self, |ui| {
+            made = Children::create(ui, id, base_position)
+        });
+        self.background = made.background;
+        self.close_button = made.close_button;
+        self.headline_icons = made.headline_icons;
+        self.icon_frames = made.icon_frames;
+        self.headline_boxes = made.headline_boxes;
+        self.headlines = made.headlines;
+        self.headline_positions = made.headline_positions;
+        self.scroll = made.scroll;
+        self.ticker = made.ticker;
+        self.story_icon = made.story_icon;
+        self.story_headline = made.story_headline;
+        self.story_text = made.story_text;
+        if let Some(n) = ui.node_mut(id) {
+            n.draw_layer = 0x64;
+        }
+        base::set_offset(ui, id, self, Vector::ZERO);
+        let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
+        self.set_position(ui, id, position);
+        self.load_news(ui);
+        self.build_ticker(ui);
+        self.refresh_rows(ui);
+        self.show_selected(ui);
+        self.reveal_selected(ui);
+        ui.services.push_cancel_handler(id, 0);
+        // The open sound (`PlayClientSoundArch`; its stop: D1210).
+        ui.services.play_sound_arch(OPEN_SOUND);
+        ui.base_create(id, parent)
+    }
+    fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
+        base::destroy(ui, id, &mut self.control);
+    }
+    /// The destructors: `WinControl`'s, then `Event::Handler`'s (off the
+    /// cancel stack).
+    fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        base::on_delete(ui, id, &mut self.control);
+        ui.services.remove_cancel_handler(id, 0);
+    }
+    /// `NN_News::Update`: the ticker, then `Win3D::Update`.
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        self.scroll_ticker(ui);
+        ui.base_update(id);
+    }
+    /// `NN_News::Draw` (the button montage's flush is the renderer's).
+    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        self.draw_state(ui, id);
+        ui.draw_children(id, host);
+    }
+    fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
+        base::mouse_event(ui, id, self, event)
+    }
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
+        base::broadcast(ui, id, self, msg)
+    }
+    /// `NN_News::SetProperty`: every message answers 0 and none reaches
+    /// `WinControl`'s.
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::Other(0x4e, _, _) => {
+                ui.lend(id, self, |ui| delete_self(ui, id));
+            }
+            Property::ScrollChanged(from, value) => {
+                if Some(from) == self.scroll && value != self.scroll_offset {
+                    self.scroll_offset = value;
+                    self.refresh_rows(ui);
+                }
+                self.hover(ui, 0x3e, from);
+            }
+            Property::FromChild {
+                msg: msg @ (0x2c | 0x2d),
+                from,
+                ..
+            } => self.hover(ui, msg, from),
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } => {
+                if Some(from) == self.close_button {
+                    // The callback and `NavBarCloseService(false)`: D1210.
+                    ui.lend(id, self, |ui| delete_self(ui, id));
+                } else {
+                    self.row_clicked(ui, from);
+                }
+            }
+            _ => {}
+        }
+        0
+    }
+}
+
+/// `WINFACTORY<NN_News>`.
+pub fn register(factory: &mut Factory) {
+    factory.register(CLASS_NAME, || Box::new(NnNews::new(NewsInput::default())));
+}
+
+/// `NewsVendorButton::Activate`: an open news window closed (its tree
+/// deleted; `NavBarCloseService(false)`: D1210), then the window made with
+/// no parent, reading `input`.
+pub fn open(ui: &mut Ui, input: NewsInput) -> Option<NodeId> {
+    if let Some(old) = ui.find_by_name(CLASS) {
+        ui.delete_tree(old);
+    }
+    let id = ui.create(
+        Box::new(NnNews::new(input)),
+        Some(CLASS_NAME),
+        None,
+        &mut Payload::None,
+    )?;
+    if let Some(n) = ui.node_mut(id) {
+        n.set_name(Some(CLASS));
+    }
+    Some(id)
+}
+
+/// Property 0x42: the window moved to `target` (`SetOffset`, then
+/// `SetPosition` at its position).
+pub fn place(ui: &mut Ui, id: NodeId, target: Vector) {
+    ui.with_widget(id, (), |w, ui| {
+        base::set_offset(ui, id, w, target);
+        let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
+        w.set_position(ui, id, position);
+    });
+}
+
+/// `NN_News::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s close
+/// (0x10, which the cancel stack sends) deletes the window with its
+/// children (`DeleteSelf`); any other event is not taken. (The callback
+/// and `NavBarCloseService(false)` before it: D1210.)
+pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+    if msg != 0x10 {
+        return false;
+    }
+    delete_self(ui, id);
+    true
+}
+
+/// `DeleteSelf`: every child's tree deleted (the next sibling read first),
+/// then `Destroy` (slot 10) and the window deleted.
+pub(crate) fn delete_self(ui: &mut Ui, id: NodeId) {
+    for child in ui.children(id) {
+        ui.delete_tree(child);
+    }
+    ui.destroy(id);
+    ui.delete(id);
+}

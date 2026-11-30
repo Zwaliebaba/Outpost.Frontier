@@ -18,6 +18,10 @@
 #include "common_ini.h"
 #include "common_misc.h"
 #include "neuroncomponents.h"
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
+
+#include <cstring> // Oracle instrumentation (P0.5): memcpy
 #include "x86math.h"
 
 namespace
@@ -113,8 +117,19 @@ namespace
 
     // / 0054c186..0054c1c8 / 0054c22b..0054c283: place the effect on the
     // dust frame, set its intensity, mark it (+0x08 |= 1) and link it (the routine).
+    // Oracle instrumentation (P0.5): the intensity placed this update on the fading, zone and
+    // system effects (negative for none).
+    float G_OracleDustLevels[3] = {-1.0f, -1.0f, -1.0f};
+
     void PlaceDustEffect(FParticleEffect* Effect, FTransform const& DustXform, float Intensity)
     {
+        // Oracle instrumentation (P0.5).
+        if (Effect == G_FadingDustEffect)
+            G_OracleDustLevels[0] = Intensity;
+        else if (Effect == G_ZoneDustEffect)
+            G_OracleDustLevels[1] = Intensity;
+        else if (Effect == G_SystemDustEffect)
+            G_OracleDustLevels[2] = Intensity;
         Effect->LocalXform = DustXform;
         Effect->SetIntensity(Intensity);
         Effect->Flags08 = static_cast<unsigned char>(Effect->Flags08 | 1);
@@ -146,9 +161,65 @@ void SpaceDustShutdown()
     G_SystemDustAtFullDetail = 0;
 }
 
+namespace
+{
+    // Oracle instrumentation (P0.5): a spacedust record when SpaceDustUpdate returns -- its
+    // inputs (the camera transform, the dust detail, the background option) and what it left
+    // (the system and zone dust names, the particle counts, which effects live and the
+    // intensities placed this update, null for none).
+    struct FOracleDustRecord
+    {
+        float Camera[12];
+        float Detail;
+        bool bBackground;
+
+        ~FOracleDustRecord()
+        {
+            if (!OracleModeActive())
+                return;
+            FOracleJson J;
+            J.Uint("frame", OracleFrameNumber());
+            J.Str("rec", "spacedust");
+            J.FloatArray("camera", Camera, 12);
+            J.Float("detail", Detail);
+            J.Bool("background", bBackground);
+            J.Str("system", G_SystemDust.Value != nullptr ? G_SystemDust.Value : "");
+            J.Str("zone", G_ZoneDust.Value != nullptr ? G_ZoneDust.Value : "");
+            J.Int("zone_particles", G_ZoneDustParticles);
+            J.Int("fading_particles", G_FadingDustParticles);
+            J.BeginArray("live");
+            J.Bool(nullptr, G_FadingDustEffect != nullptr);
+            J.Bool(nullptr, G_ZoneDustEffect != nullptr);
+            J.Bool(nullptr, G_SystemDustEffect != nullptr);
+            J.EndArray();
+            J.BeginArray("levels");
+            for (int Index = 0; Index < 3; ++Index)
+            {
+                if (G_OracleDustLevels[Index] < 0.0f)
+                    J.Null(nullptr);
+                else
+                    J.Float(nullptr, G_OracleDustLevels[Index]);
+            }
+            J.EndArray();
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
+    };
+}
+
 void SpaceDustUpdate(Universe::ISystem const* System, void* Camera)
 {
     // .
+
+    // Oracle instrumentation (P0.5): the record's inputs, written when the update returns.
+    FOracleDustRecord OracleRecord;
+    {
+        FTransform const* const OracleCam = (FTransform const*)((ICamera*)Camera)->GetOrientation();
+        memcpy(OracleRecord.Camera, OracleCam, sizeof(OracleRecord.Camera));
+        OracleRecord.Detail = GetPerfSpaceDustDetail();
+        OracleRecord.bBackground = GetGameOption(kGameOptBackgroundGroup) != 0;
+        for (int Index = 0; Index < 3; ++Index)
+            G_OracleDustLevels[Index] = -1.0f;
+    }
 
     // background option off -- drop every dust effect (no early return).
     if (GetGameOption(kGameOptBackgroundGroup) == 0 &&

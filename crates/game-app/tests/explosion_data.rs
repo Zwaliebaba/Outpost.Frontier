@@ -1,0 +1,179 @@
+//! The client's explosions on the original data (`outdir/`, decision O15;
+//! work package P5.6).
+//!
+//! - `a_fighter_explodes_and_finishes`: `explosion_cv_fighter` on a
+//!   fighter starts its effect (delay 0) in the first update, draws its
+//!   lifetime between 0 and 0.15, and once the lifetime runs out finishes
+//!   the fighter with a shatter (`process = shatter`).
+//! - `a_blast_pushes_the_players_ship_in_reach`: no shipped explosion has
+//!   an impulse, so one is made: a blast of radius 100 and impulse 50000
+//!   pushes the player's ship 50 m away, away from the blast, and leaves
+//!   one 500 m away alone; the exploding ship itself is not pushed.
+//!
+//! Without the data each prints a notice.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use game_app::effect_arch::EffectArchDb;
+use game_app::effect_spawn::SpawnOptions;
+use game_app::explosion::{ExplodeAction, ExplodeCx};
+use game_app::objects::ClientObjects;
+use game_app::space_effects::SpaceEffects;
+use game_sim::data::archetype::misc::Explosion;
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
+use game_sim::object::{ObjHandle, World};
+use neuron_client::render::effects::host::NoParticles;
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::rng::CrtRand;
+use neuron_core::vfs::Host;
+
+fn outdir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+fn fixture() -> Option<(World, EffectArchDb)> {
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let config = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), config).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    Some((world, db))
+}
+
+fn fighter(world: &mut World, at: Vector) -> ObjHandle {
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        at,
+        Matrix::IDENTITY,
+    );
+    world
+        .spawn_ship(create_id(b"he01"), &spawn)
+        .expect("a fighter")
+}
+
+#[test]
+fn a_fighter_explodes_and_finishes() {
+    let Some((mut world, db)) = fixture() else {
+        println!("notice: outdir/ has no data; nothing exploded");
+        return;
+    };
+    let arch = world
+        .data()
+        .archetypes
+        .explosions
+        .get(&create_id(b"explosion_cv_fighter"))
+        .cloned()
+        .expect("explosion_cv_fighter");
+    let ship = fighter(&mut world, Vector::new(15000.0, 3000.0, -25000.0));
+    let objects = ClientObjects::default();
+    let mut effects = SpaceEffects::default();
+    let mut fx = NoParticles;
+    let mut rng = CrtRand::default();
+    let mut cx = ExplodeCx {
+        world: &mut world,
+        objects: &objects,
+        effects: &mut effects,
+        db: &db,
+        fx: &mut fx,
+        options: SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        player: None,
+        rng: &mut rng,
+    };
+    let (mut action, flash, first) = ExplodeAction::create(
+        &arch,
+        ship,
+        Vector::new(15000.0, 3000.0, -25000.0),
+        &mut cx,
+        false,
+    );
+    assert_eq!(flash, None, "no player ship");
+    assert!(
+        (0.0..=0.15).contains(&action.lifetime),
+        "{}",
+        action.lifetime
+    );
+    assert_eq!(
+        cx.effects.particles.iter().count(),
+        1,
+        "the delay-0 effect started"
+    );
+    let mut last = first;
+    let mut ticks = 0;
+    while last.running {
+        last = action.update(1.0 / 30.0, &mut cx, false);
+        ticks += 1;
+        assert!(ticks < 10, "the lifetime runs out");
+    }
+    assert!(last.finish_owner && last.shatter, "{last:?}");
+    assert!(!last.innards_debris);
+    assert_eq!(
+        cx.effects.particles.iter().count(),
+        1,
+        "no effect starts twice"
+    );
+    // A done owner stops it.
+    assert_eq!(action.update(1.0, &mut cx, true), Default::default());
+}
+
+#[test]
+fn a_blast_pushes_the_players_ship_in_reach() {
+    let Some((mut world, db)) = fixture() else {
+        println!("notice: outdir/ has no data; nothing exploded");
+        return;
+    };
+    let blast = Vector::new(0.0, 0.0, 0.0);
+    let exploding = fighter(&mut world, blast);
+    let near = fighter(&mut world, Vector::new(50.0, 0.0, 0.0));
+    let far = fighter(&mut world, Vector::new(500.0, 0.0, 0.0));
+    let mut arch = Explosion::new(create_id(b"test_blast"));
+    arch.radius = 100.0;
+    arch.impulse = 50000.0;
+    let objects = ClientObjects::default();
+    let mut effects = SpaceEffects::default();
+    let mut fx = NoParticles;
+    let mut rng = CrtRand::default();
+    for (player, pushed) in [(near, true), (far, false), (exploding, false)] {
+        let before = world.velocity(player);
+        let mut cx = ExplodeCx {
+            world: &mut world,
+            objects: &objects,
+            effects: &mut effects,
+            db: &db,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            player: Some(player),
+            rng: &mut rng,
+        };
+        let _ = ExplodeAction::create(&arch, exploding, blast, &mut cx, false);
+        world.step_physics(create_id(b"he01"), 1.0 / 30.0);
+        let after = world.velocity(player);
+        if pushed {
+            assert!(
+                after.x > before.x + 1.0,
+                "pushed away: {before:?} to {after:?}"
+            );
+        } else {
+            assert!(
+                (after.x - before.x).abs() < 1e-3,
+                "not pushed: {before:?} to {after:?}"
+            );
+        }
+    }
+}

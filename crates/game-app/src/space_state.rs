@@ -285,6 +285,13 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     app.fields =
         crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range)
             .0;
+    // The particle effects' field rules read the same frame (P5.6, D1405).
+    app.effects.field_frame = Some(crate::space_effects::FieldFrame {
+        nebulae: nebulae.clone(),
+        fields: app.fields,
+        options,
+        camera: p,
+    });
 }
 
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
