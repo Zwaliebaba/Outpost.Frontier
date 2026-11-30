@@ -455,6 +455,19 @@ from a new game to the end on the original data. Saves interchange with the
 C++ build at any point. Interface-tree dumps equal the oracle for every
 screen.
 
+Decision O62 (owner, 2026-11-30) makes the gate checkable with six work
+items. G5.1 is a screen inventory whose test fails for any single-player
+screen without a client-oracle tree comparison (stream A, started at once).
+G5.2 is a save-interchange matrix over each of the 14 story missions' start,
+a base and space, in both directions (stream B). G5.3 runs each story mission
+from its start save for a fixed number of frames in both clients and compares
+the tree dumps, the IClient log and `audio.jsonl` (stream C). G5.4 is a
+screenshot set compared within a tolerance for the owner's review (stream D).
+G5.5 reviews every temporary divergence row of D1100 to D2299 (each stream).
+G5.6 is the gate report on one data run and client-oracle run on main (the
+conductor). The owner plays the campaign in the port from a new game to the
+end, and its findings are fixed before the owner signs the gate off.
+
 ### Phase 6 — multiplayer and extras
 
 | ID | Work | Size |
