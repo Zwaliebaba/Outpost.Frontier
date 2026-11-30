@@ -25,8 +25,12 @@
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
 //!   [`crate::space_state::update`]; its flight frame's HUD, letterbox and
 //!   panel flags stay false for now (D1112).
-//! - [`Gameflow`] (client state 3, a base) and [`MissionBriefing`]: stubs
-//!   that do not start (P5.9 and P5.10 bring them).
+//! - [`Gameflow`] (client state 3, `GF`, a base, stream C's P5.9): its
+//!   first frame enters the player's base through the location controller
+//!   (`crate::base::gameflow`), each later frame steps it, and `Destroy`
+//!   leaves the base.
+//! - [`MissionBriefing`] (client state 8): a stub that does not start
+//!   (P5.10 brings it).
 //!
 //! The client's first two frames run at the x87's 24 bits (D1400's client
 //! side): the context counts the frames ([`ClientCore::frame`]) and answers
@@ -84,6 +88,11 @@ pub trait Interface {
     fn with_sound(&mut self, f: &mut dyn FnMut(&mut dyn SoundCalls)) {
         f(&mut Silent::default());
     }
+    /// `f` on the UI manager and the client's sound calls together (a
+    /// base's location change touches both).
+    fn with_ui_and_sound(&mut self, f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls)) {
+        f(self.ui(), &mut Silent::default());
+    }
     /// `GetGameOption(index)`: the reference's default without an engine.
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
@@ -102,6 +111,9 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     }
     fn with_sound(&mut self, f: &mut dyn FnMut(&mut dyn SoundCalls)) {
         self.with_client_sound(|sound, env| f(&mut SoundLayer { sound, env }));
+    }
+    fn with_ui_and_sound(&mut self, f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn SoundCalls)) {
+        self.with_ui_and_client_sound(|ui, sound, env| f(ui, &mut SoundLayer { sound, env }));
     }
     fn game_option(&self, index: u32) -> i32 {
         self.options.get(index)
@@ -127,6 +139,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's maps and state (`menu_universe_base.cpp`,
     /// P5.9).
     pub location: LocationController,
+    /// The location controller's host's own parts (the rooms' scene-script
+    /// module, the reads' reports, `rand`).
+    pub location_parts: crate::base::location_host::LocationParts,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -210,6 +225,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 oracle,
                 keymap: KeyMap::new(),
                 location: LocationController::new(),
+                location_parts: crate::base::location_host::LocationParts::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 intro_mode_request: 0,
@@ -825,21 +841,144 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     }
 }
 
-/// Client state 3 (`GF`, a base): a stub that does not start; the bases are
-/// P5.9's.
+/// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
+/// frame enters the player's base (`EnterGameflowBase`), each frame after
+/// it steps the base (`UpdateGameflowBaseFrame`), and `Destroy` leaves it
+/// (`LeaveGameflowBase`). The NeuroNet system's start and end
+/// (`NnSystemInit(true)`, `NnSystemShutdown`) come with stream A's
+/// NeuroNet windows; the black frame before the base is entered draws
+/// nothing yet.
 #[derive(Debug, Default)]
-pub struct Gameflow;
+pub struct Gameflow {
+    state: crate::base::gameflow::GameflowState,
+}
+
+/// `gameflow.cpp`, for the state's reports.
+const GAMEFLOW_CPP: &str = "Client\\gf\\Gameflow.cpp";
+
+impl Gameflow {
+    /// `f` with the location controller, its server over the client's link
+    /// and its host over the client's parts; then the host's base change
+    /// goes to the selected character (`G_PlayerBaseId`,
+    /// `G_PlayerFactionScratch`) and a failed synchronisation asks single
+    /// player to quit or disconnects multiplayer. Without a link or a
+    /// session's data, `f` does not run.
+    fn with_location<I: Interface, C: Clock, R>(
+        &mut self,
+        cx: &mut ClientContext<'_, I, C>,
+        f: impl FnOnce(
+            &mut crate::base::gameflow::GameflowState,
+            &mut LocationController,
+            &mut dyn crate::base::location_controller::LocationServer,
+            &mut dyn crate::base::location_controller::LocationHost,
+        ) -> R,
+    ) -> Option<R> {
+        let (interface, core) = (&mut cx.interface, &mut cx.core);
+        let source = core.session.as_mut()?.world().data_host()?;
+        let single_player = !core.multiplayer;
+        let mut f = Some(f);
+        let mut out = None;
+        let mut change = None;
+        let mut failed = false;
+        interface.with_ui_and_sound(&mut |ui, sound| {
+            let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
+                return;
+            };
+            let mut server = crate::base::location_controller::LinkServer {
+                link,
+                session: core.session.as_deref_mut(),
+                now: &mut *core.now,
+            };
+            let oracle = core.oracle.as_mut().map(|r| &mut r.script);
+            let mut host = core
+                .location_parts
+                .host(&source, sound, ui, oracle, single_player);
+            out = Some(f(
+                &mut self.state,
+                &mut core.location,
+                &mut server,
+                &mut host,
+            ));
+            change = host.base_change;
+            failed = host.sync_failed;
+        });
+        if let Some(c) = change
+            && let Some(r) = core
+                .link
+                .as_mut()
+                .and_then(|l| l.receiver.login.selected.as_mut())
+        {
+            r.base_id = c.base;
+            r.location_id = c.location;
+        }
+        if failed {
+            if single_player {
+                core.quit_requested = true;
+            } else if let Some(l) = core.link.as_mut() {
+                l.receiver.login.server_disconnected = true;
+            }
+        }
+        out
+    }
+}
 
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::Gameflow
     }
-    fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
-        false
+    /// `GF::Init(Param)`.
+    fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, param: i32) -> bool {
+        self.state.init(param)
     }
-    fn destroy(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// `GF::Destroy`: the base left, then no first frame pending.
+    fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let _ = self.with_location(cx, |_, controller, server, host| {
+            crate::base::gameflow::leave_gameflow_base(controller, server, host);
+        });
+        self.state.destroy();
+    }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
-    fn update(&mut self, _cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
+    /// `GF::Update`: the first frame enters the player's base (a location
+    /// other than 0 in multiplayer is reported and dropped); then, unless
+    /// the client is quitting, the base frame's answer; otherwise 0.
+    fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
+        if self.state.first_frame_pending {
+            self.state.first_frame_pending = false;
+            let (base, mut location) = cx
+                .core
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.selected.as_ref())
+                .map_or((0, 0), |r| (r.base_id, r.location_id));
+            if cx.core.multiplayer && location != 0 {
+                neuron_core::diag::dump(
+                    neuron_core::diag::DumpFlags::ERROR,
+                    &format!(
+                        "{GAMEFLOW_CPP}(167) : *** ERROR: Invalid non-empty location {location} in multiplayer\n"
+                    ),
+                );
+                location = 0;
+            }
+            if base & 0x3fff_ffff != 0 {
+                let _ = self.with_location(cx, |state, controller, server, host| {
+                    crate::base::gameflow::enter_gameflow_base(
+                        state, controller, base, location, server, host,
+                    )
+                });
+            }
+            self.state.base_entered = true;
+        }
+        if !cx.core.quit_requested && self.state.base_entered {
+            let skip = cx.core.clock.skip_local_server_tick(!cx.core.multiplayer);
+            let (frame, frame_dt) = (cx.core.frame, cx.core.frame_dt);
+            return self
+                .with_location(cx, |state, controller, server, host| {
+                    crate::base::gameflow::base_frame(
+                        state, controller, frame, frame_dt, skip, server, host,
+                    )
+                })
+                .unwrap_or(0);
+        }
         0
     }
 }
@@ -869,7 +1008,7 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
 {
     ClientStates::new(
         Box::new(SpaceEnvironment::default()),
-        Box::new(Gameflow),
+        Box::new(Gameflow::default()),
         Box::new(IntroFocus::default()),
         Box::new(MissionBriefing),
     )

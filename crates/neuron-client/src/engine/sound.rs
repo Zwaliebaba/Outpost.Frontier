@@ -410,6 +410,24 @@ impl<B: Backend + 'static> Engine<B> {
         f(client, env)
     }
 
+    /// [`Engine::with_client_sound`] with the UI manager beside it, for a
+    /// game step that changes both (a base's location change).
+    pub fn with_ui_and_client_sound<R>(
+        &mut self,
+        f: impl FnOnce(Option<&mut crate::ui::tree::Ui>, &mut ClientSound, SoundEnv<'_>) -> R,
+    ) -> R {
+        let (client, mixer, device, wavs, options, now) = sound_env!(self);
+        let ui = self.ui.as_mut();
+        let env = SoundEnv {
+            mixer,
+            device,
+            files: &wavs,
+            options,
+            now,
+        };
+        f(ui, client, env)
+    }
+
     /// Releases a handle [`Engine::play_sound_with`] gave.
     pub fn release_sound_source(&mut self, key: SourceKey) {
         let (client, mixer, device, wavs, options, now) = sound_env!(self);

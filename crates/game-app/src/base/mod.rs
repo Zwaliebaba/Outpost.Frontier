@@ -1,6 +1,7 @@
 //! Bases (work package P5.9): the rooms, their hotspots, scene-script
 //! hosts and characters, and the navigation bar.
 
+pub mod gameflow;
 pub mod location;
 pub mod location_controller;
 pub mod location_host;
