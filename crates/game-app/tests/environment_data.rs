@@ -355,3 +355,51 @@ fn every_named_shape_is_in_its_panels() {
     println!("{named} shapes named; misses: {misses:?}");
     assert!(misses.is_empty(), "{misses:?}");
 }
+
+/// `every_system_nebula_finds_its_zone`: each system's nebulae as
+/// `StarSysLoadIni` makes them (`fields::system_nebulae`), found from the
+/// port's universe and system files, all keep their zone (D1704 does not
+/// apply to the shipped data), and each zone's centre is inside its own
+/// nebula. Without the data it prints a notice.
+#[test]
+fn every_system_nebula_finds_its_zone() {
+    use game_app::environment::fields::{FieldOptions, find_nebula, system_nebulae};
+    use game_sim::data::config::{DataConfig, GameData};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was read");
+        return;
+    };
+    let source = Host::new(data_dir());
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let on = FieldOptions {
+        effects: true,
+        nebula: true,
+    };
+    let (mut systems, mut nebulae) = (0, 0);
+    for system in data.universe.systems.values() {
+        let path = data
+            .universe
+            .system_file_path(data.strings.get(system.file));
+        let Some(file) = StarSystemFile::load(&source, &path) else {
+            continue;
+        };
+        let made = system_nebulae(&data.universe, &file, &source);
+        assert_eq!(
+            made.len(),
+            file.nebulae.len(),
+            "{}: a nebula lost its zone",
+            String::from_utf8_lossy(&path)
+        );
+        for (i, n) in made.iter().enumerate() {
+            let centre = [n.zone.pos.x, n.zone.pos.y, n.zone.pos.z];
+            let (found, factor) = find_nebula(&made, on, centre, Some(i));
+            assert_eq!((found, factor), (Some(i), 1.0), "the zone's centre");
+        }
+        systems += 1;
+        nebulae += made.len();
+    }
+    println!("{systems} systems: {nebulae} nebulae, each in its zone");
+    assert!(nebulae > 10);
+}
