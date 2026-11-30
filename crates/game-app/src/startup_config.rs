@@ -169,6 +169,18 @@ impl StartupConfig {
     }
 }
 
+/// `GetFileSysPath(out, rel, NeuronRuntime::Data)`: the data path
+/// (`[OutpostFrontier] data path`, `.\data` in the shipped INI), a `\` and
+/// the file relative to the data root, as the C++ client names the files it
+/// reads from the data tree (`.\data\interface\hud.ini`).
+#[must_use]
+pub fn file_sys_path(data_path: &[u8], rel: &[u8]) -> Vec<u8> {
+    let mut path = data_path.to_vec();
+    path.push(b'\\');
+    path.extend_from_slice(rel);
+    path
+}
+
 /// `ApplyDisplayCmdlineOverrides`: `+B`/`-B` turn the border off/on, `+F`/
 /// `-F` fullscreen off/on, `+M<size>` picks a mode by width, `+W` (either
 /// sign) windowed. True when any of them was given.

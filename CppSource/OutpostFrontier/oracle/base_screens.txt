@@ -1,0 +1,59 @@
+# Oracle script (P0.5, P5.10): the first base's dealer screens, from the save of the first base.
+# Run after single_player.txt, from the user folder it left, as load_game.txt is.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\base_screens.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The navigation bar's dealers (their meshes: commod_trader, equipment_dealer, ship_dealer)
+# each lead to a room; its salesman (salesman.3db: RoomControl2 in the commodity trader's
+# room, RoomControl3 in the other two, client-oracle run 45982622014's r1 dumps 6, 9 and 12)
+# clicks the room's dealer character (NavBar's dealer tab, types 5, 7 and 8), whose
+# window (NN_Dealer, NN_ShipTrader) is dumped and cancelled.
+clickat ButtonControl3
+wait 90
+dump commodity-room
+clickat RoomControl2
+wait 180
+dump commodity-trader
+command USER_CANCEL
+wait 60
+dump commodity-trader-closed
+
+clickat ButtonControl4
+wait 90
+dump equipment-room
+clickat RoomControl3
+wait 180
+dump equipment-dealer
+command USER_CANCEL
+wait 60
+dump equipment-dealer-closed
+
+clickat ButtonControl5
+wait 90
+dump ship-room
+clickat RoomControl3
+wait 180
+dump ship-dealer
+command USER_CANCEL
+wait 60
+dump ship-dealer-closed
+
+# The repair room (RoomControl1, repair.3db).
+clickat RoomControl1
+wait 120
+dump repair
+
+quit

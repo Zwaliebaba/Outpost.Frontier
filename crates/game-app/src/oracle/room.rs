@@ -223,3 +223,54 @@ pub fn room_lines(data: &RoomData, name: RoomName<'_>, frame: u32) -> Vec<String
     }
     lines
 }
+
+/// The `roompads` record `FRoomShipPadTable::Build` writes: the player's
+/// pad and each pad's ships.
+#[must_use]
+pub fn room_pads_line(frame: u32, runtime: &crate::base::room_runtime::RoomRuntime) -> String {
+    let mut j = head(frame, "roompads");
+    j.uint("room", runtime.room)
+        .int("player_pad", runtime.pads.player_pad)
+        .begin_array("pads");
+    for pad in &runtime.pads.pads {
+        j.begin_object_item()
+            .bool("player", pad.player)
+            .uint("sale", pad.sale)
+            .end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
+/// The `roomruntime` record `CreateRoomRuntime` writes at its end: the
+/// props and the buttons.
+#[must_use]
+pub fn room_runtime_line(frame: u32, runtime: &crate::base::room_runtime::RoomRuntime) -> String {
+    let mut j = head(frame, "roomruntime");
+    j.uint("room", runtime.room)
+        .uint("base", runtime.base)
+        .begin_array("props");
+    for p in &runtime.props {
+        j.begin_object_item()
+            .str_bytes("name", &p.name)
+            .int("type", p.category)
+            .bool("main", p.main)
+            .bool("visible", p.visible)
+            .bool("lit", p.lit)
+            .bool("fog", p.fog)
+            .bool("running_lights", p.running_lights)
+            .uint("light_group", u32::from(p.light_group))
+            .uint("layer", u32::from(p.layer))
+            .int("render", p.render)
+            .end_object();
+    }
+    j.end_array().begin_array("buttons");
+    for b in &runtime.buttons {
+        j.begin_object_item()
+            .int("behavior", b.behavior)
+            .uint("location", b.location)
+            .end_object();
+    }
+    j.end_array();
+    j.finish()
+}

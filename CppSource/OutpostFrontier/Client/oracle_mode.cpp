@@ -82,12 +82,14 @@
 #include "client_state.h"          // G_PendingClientStateId
 #include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand
 #include "hud_element_list.h"      // HUDItem
+#include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
 #include "list_box.h"              // ListBox (the row command)
 #include "menu_keymap_config.h"    // FKeyCmd, FKeyMapGroup, the oracle views
 #include "nn_preferences.h"        // NnPreferences, FKeyRow, FPrefOption
 #include "nn_text_control.h"       // NnTextControl
 #include "text_win.h"              // TextWin
 #include "ui_page_desc.h"          // FUiPageData, FUiWidgetEntry, payloads
+#include "space_camera.h"          // FSpaceCamera (the clickat command)
 #include "win3d.h"
 #include "wincontrol_base.h"
 
@@ -123,6 +125,28 @@ namespace
     // bounds on one tree walk, against a corrupt tree.
     unsigned const kMaxTreeNodes = 100000u;
     int const kMaxTreeDepth = 64;
+
+    // Decision O59 (3): a path under the run folder (the working directory, which the
+    // client-oracle job sets to the run) is written relative to it, so the layout records'
+    // paths compare on any machine. A relative path, or one elsewhere, is written as given.
+    char const* RunRelativePath(char const* Path)
+    {
+        if (Path == nullptr)
+            return Path;
+        char Folder[MAX_PATH];
+        DWORD const Length = GetCurrentDirectoryA(MAX_PATH, Folder);
+        if (Length == 0 || Length >= MAX_PATH)
+            return Path;
+        if (_strnicmp(Path, Folder, Length) != 0)
+            return Path;
+        char const* Rest = Path + Length;
+        // the folder's own trailing separator (a drive root), else the path's.
+        if (Folder[Length - 1] == '\\' || Folder[Length - 1] == '/')
+            return Rest;
+        if (*Rest == '\\' || *Rest == '/')
+            return Rest + 1;
+        return Path;
+    }
 
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
@@ -536,6 +560,50 @@ namespace
         return true;
     }
 
+    // clickat <target>: the software cursor put over the target's hit box (its position, offset
+    // and hit offset, projected through the interface camera: the inverse of
+    // ScreenToNearPlane), then the press and release of click. The buttons hit-test the
+    // cursor's ray on release (NnButtonControl::MouseEvent), which click's parked pointer
+    // misses; click itself is left as it is, so the other scripts' dumps do not move.
+    bool DoClickAt(std::string const& Spec, std::string* Note)
+    {
+        Win3D* const Target = ResolveTarget(Spec, Note);
+        if (Target == nullptr)
+            return false;
+        WinControl* const Control = dynamic_cast<WinControl*>(Target);
+        FSpaceCamera* const Cam = Win3DGetCamera();
+        if (Control == nullptr || Cam == nullptr)
+        {
+            *Note = Control == nullptr ? "not a control" : "no camera";
+            return false;
+        }
+        double P[3];
+        for (int Axis = 0; Axis < 3; ++Axis)
+            P[Axis] = static_cast<double>(Target->Position[Axis]) + Control->Offset[Axis] +
+                      Control->HitOffset[Axis];
+        // Into the camera's frame: the transpose of its row-major orientation.
+        double L[3];
+        for (int Axis = 0; Axis < 3; ++Axis)
+            L[Axis] = Cam->World[Axis] * P[0] + Cam->World[3 + Axis] * P[1] +
+                      Cam->World[6 + Axis] * P[2];
+        if (!(L[2] < 0.0))
+        {
+            *Note = "behind the camera";
+            return false;
+        }
+        double const X = Cam->ScreenCenterX + L[0] * Cam->XScale / -L[2];
+        double const Y = Cam->ScreenCenterY + L[1] * Cam->YScale / -L[2];
+        int const CursorX = static_cast<int>(X + 0.5);
+        int const CursorY = static_cast<int>(Y + 0.5);
+        SetClientSoftwareCursor(CursorX, CursorY);
+        if (!DoClick(Spec, Note))
+            return false;
+        char Text[96];
+        sprintf(Text, " cursor=%d,%d", CursorX, CursorY);
+        *Note += Text;
+        return true;
+    }
+
     bool DoRow(std::string const& Rest, std::string* Note)
     {
         std::string IndexText;
@@ -692,6 +760,8 @@ namespace
             return DoKey(Rest, Note);
         if (Command == "click")
             return DoClick(Rest, Note);
+        if (Command == "clickat")
+            return DoClickAt(Rest, Note);
         if (Command == "row")
             return DoRow(Rest, Note);
         if (Command == "state")
@@ -898,7 +968,7 @@ namespace
             FPrefOption const& Row = Rows[Index];
             FOracleJson J;
             Head(J, "opt");
-            J.Str("path", Path);
+            J.Str("path", RunRelativePath(Path));
             J.Str("section", Section);
             J.Uint("i", static_cast<unsigned>(Index));
             J.Int("id", Row.Id);
@@ -1134,7 +1204,7 @@ void OracleOnPageDescLoaded(char const* Path, bool bOk, FUiPageData const* Data)
 
     FOracleJson HeadJ;
     Head(HeadJ, "page");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Bool("ok", bOk);
     HeadJ.Float("aspect", Data != nullptr ? Data->Aspect : 0.0f);
     HeadJ.Uint("entries", Count);
@@ -1145,7 +1215,7 @@ void OracleOnPageDescLoaded(char const* Path, bool bOk, FUiPageData const* Data)
         FUiWidgetEntry const* const Entry = Data->Entries[Index];
         FOracleJson J;
         Head(J, "widget");
-        J.Str("path", Path);
+        J.Str("path", RunRelativePath(Path));
         J.Uint("i", Index);
         J.Str("type", Entry->TypeName);
         J.Str("name", Entry->InstanceName);
@@ -1165,7 +1235,7 @@ void OracleOnWinControlIni(char const* Path, Win3D* Control)
 
     FOracleJson HeadJ;
     Head(HeadJ, "winini");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Uint("nodes", static_cast<unsigned>(Nodes.size()));
     Layout(HeadJ);
 
@@ -1173,7 +1243,7 @@ void OracleOnWinControlIni(char const* Path, Win3D* Control)
     {
         FOracleJson J;
         Head(J, "winnode");
-        J.Str("path", Path);
+        J.Str("path", RunRelativePath(Path));
         NodeFields(J, Nodes[Index], static_cast<int>(Index));
         Layout(J);
     }
@@ -1185,7 +1255,7 @@ void OracleOnKeyListLoaded(char const* Path, NnPreferences const* Preferences)
         return;
     FOracleJson HeadJ;
     Head(HeadJ, "keylist");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.BeginArray("group_names");
     for (int Group = 0; Group < 3; ++Group)
         HeadJ.Int(nullptr, Preferences->GroupNameIds[Group]);
@@ -1200,7 +1270,7 @@ void OracleOnKeyListLoaded(char const* Path, NnPreferences const* Preferences)
             FKeyRow const& Row = Rows[Index];
             FOracleJson J;
             Head(J, "keyrow");
-            J.Str("path", Path);
+            J.Str("path", RunRelativePath(Path));
             J.Int("group", Group);
             J.Uint("i", static_cast<unsigned>(Index));
             KeyRowKey(J, "primary", Row.Primary);
@@ -1221,7 +1291,7 @@ void OracleOnOptListLoaded(char const* Path, bool bOpened, NnPreferences const* 
         return;
     FOracleJson HeadJ;
     Head(HeadJ, "optlist");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Bool("opened", bOpened);
     HeadJ.Uint("seed_mode", Preferences->bSeedMode);
     Layout(HeadJ);
@@ -1240,7 +1310,7 @@ void OracleOnHudElementsLoaded(char const* Path, HUDItem* Head_, int StaticBlend
 
     FOracleJson HeadJ;
     Head(HeadJ, "hud");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Int("static_blend", StaticBlend);
     HeadJ.Uint("items", Count);
     Layout(HeadJ);
@@ -1320,7 +1390,7 @@ void OracleOnAsteroidFieldRead(char const* Path, FCliAsteroid const* Field, int 
         return;
     FOracleJson J;
     Head(J, "asteroidfield");
-    J.Str("path", Path);
+    J.Str("path", RunRelativePath(Path));
     J.Bool("opened", bOpened);
     J.Int("cube_size", Field->CubeSize);
     J.Int("fill_dist", Field->FillDistAt24);
@@ -1430,7 +1500,7 @@ void OracleOnNebulaRead(char const* Path, FNebulaEffect const* Nebula, bool bOpe
     int const* const I = reinterpret_cast<int const*>(B);
     FOracleJson J;
     Head(J, "nebula");
-    J.Str("path", Path);
+    J.Str("path", RunRelativePath(Path));
     J.Bool("opened", bOpened);
     J.BeginObject("exterior");
     J.Float("bit_radius", F[0xa4 / 4]);
@@ -1734,7 +1804,7 @@ void OracleOnRoomLoaded(RoomData const* Room)
         FOracleJson J;
         RoomHead(J, "roomscene", Room, Index);
         J.Int("type", Script->Type);
-        J.Str("path", Script->Path);
+        J.Str("path", RunRelativePath(Script->Path));
         J.Uint("priority", Script->Priority);
         Layout(J);
     }
