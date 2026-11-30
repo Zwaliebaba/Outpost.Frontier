@@ -88,6 +88,8 @@ fn room_records_equal_the_cpp_client() {
     let cpp: Vec<&str> = text
         .lines()
         .filter(|l| l.contains("\"rec\":\"room"))
+        // The room runtime's records are room_runtime_data's.
+        .filter(|l| !l.contains("\"rec\":\"roompads\"") && !l.contains("\"rec\":\"roomruntime\""))
         .collect();
     let mut module = ScriptModule::new();
     let mut reports = Reports::default();
