@@ -3,7 +3,9 @@
 //! ([`main_button`], "NN_MainButton") and the arrival caption
 //! ([`arrival_text`], "NN_ArrivalText"); the base's repair window
 //! ([`repair`], "NN_Repair") and the hold bar its rows use
-//! ([`cargo_bar`], "CargoBarControl").
+//! ([`cargo_bar`], "CargoBarControl"); the base's ship dealer
+//! ([`ship_trader`], "NN_ShipTrader") and the 3D ship view it shows
+//! ([`ship_view`], "ShipViewControl").
 //!
 //! The reference keeps each window in a field (`G_NnMainButton`,
 //! `G_NnArrivalText`) that the window's constructor sets and its destructor
@@ -17,13 +19,18 @@ pub mod arrival_text;
 pub mod cargo_bar;
 pub mod main_button;
 pub mod repair;
+pub mod ship_trader;
+pub mod ship_view;
 
 /// Registers the factory classes (`WINFACTORY<NN_MainButton>`,
-/// `WINFACTORY<NN_ArrivalText>`, `WINFACTORY<NN_Repair>` and
-/// `WINFACTORY<CargoBarControl>`).
+/// `WINFACTORY<NN_ArrivalText>`, `WINFACTORY<NN_Repair>`,
+/// `WINFACTORY<CargoBarControl>`, `WINFACTORY<NN_ShipTrader>` and
+/// `WINFACTORY<ShipViewControl>`).
 pub fn register(factory: &mut Factory) {
     main_button::register(factory);
     arrival_text::register(factory);
     repair::register(factory);
     cargo_bar::register(factory);
+    ship_trader::register(factory);
+    ship_view::register(factory);
 }

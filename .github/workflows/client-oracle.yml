@@ -346,6 +346,9 @@ jobs:
           # The base's repair window (P5.10) against run r1's tree dump labelled repair.
           cargo test --locked -p game-app --test repair_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The base's ship dealer (P5.10) against run r1's tree dump labelled ship-dealer.
+          cargo test --locked -p game-app --test ship_trader_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
           # the first tree dump.
           cargo test --locked -p game-app --test boot_interface_data --test loading_screen_data --test intro_menu_data --test char_select_single_data --test options_data -- --nocapture
