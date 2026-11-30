@@ -201,9 +201,7 @@ pub fn hud_ini(engine_ini: &[u8], data_path: &[u8]) -> Option<HudIni> {
         while reader.read_value() {
             if reader.is_value(b"HUD") {
                 let file = reader.value_string();
-                let mut path = data_path.to_vec();
-                path.push(b'\\');
-                path.extend_from_slice(&file);
+                let mut path = crate::startup_config::file_sys_path(data_path, &file);
                 path.truncate(0x103);
                 found = Some(HudIni { path, file });
             }
