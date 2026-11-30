@@ -683,16 +683,23 @@ namespace
             Record->Byte18 = 0;
             Up = HudDispatchCommand(Id, 1) != 0 ? 1 : 0;
         }
-        // The gates NN_MainButton::OnEvent and the HUD's handlers test (HudIsMousePickBlocked's
-        // terms) and whether a handler holds the input focus, which filters mode-1 dispatches.
-        char Text[192];
-        sprintf(Text,
-                "id=%u active=%d vk=%d mods=%u down=%d up=%d nnscreen=%d cursor=%d paused=%d "
-                "transition=%d pickblocked=%d focus=%d",
-                Id, bActive ? 1 : 0, Binding.VirtualKey, Binding.Modifiers, Down, Up,
-                G_bNnScreenUp ? 1 : 0, static_cast<int>(GetClientMouseCursorDrawFlag()),
-                IsClientServerTickPaused() ? 1 : 0, IsClientLocationInTransition() ? 1 : 0,
-                HudIsMousePickBlocked() ? 1 : 0, HudGetInputFocus() != nullptr ? 1 : 0);
+        char Text[96];
+        sprintf(Text, "id=%u active=%d vk=%d mods=%u down=%d up=%d", Id, bActive ? 1 : 0,
+                Binding.VirtualKey, Binding.Modifiers, Down, Up);
+        // A record of its own (the client comparisons keep only the screen, dump, waitscreen and
+        // script records): the gates NN_MainButton::OnEvent and the HUD's handlers test
+        // (HudIsMousePickBlocked's terms) and whether a handler holds the input focus, which
+        // filters mode-1 dispatches. It comes before the command's script record.
+        FOracleJson Gates;
+        Head(Gates, "cmdgates");
+        Gates.Uint("id", Id);
+        Gates.Bool("nnscreen", G_bNnScreenUp);
+        Gates.Int("cursor", static_cast<int>(GetClientMouseCursorDrawFlag()));
+        Gates.Bool("paused", IsClientServerTickPaused());
+        Gates.Bool("transition", IsClientLocationInTransition());
+        Gates.Bool("pickblocked", HudIsMousePickBlocked());
+        Gates.Bool("focus", HudGetInputFocus() != nullptr);
+        Session(Gates);
         *Note = Text;
         return true;
     }
