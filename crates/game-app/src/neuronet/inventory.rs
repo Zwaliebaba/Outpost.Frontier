@@ -1,0 +1,2474 @@
+//! The NeuroNet inventory and the commodity and equipment dealers
+//! (`nn_inventory.cpp`, `nn_dealer.cpp`; the factory classes "NN_Inventory"
+//! and "NN_Dealer"). A dealer is an inventory window in dealer mode
+//! (`NN_Dealer : NN_Inventory`) that sits next to the player's inventory
+//! (its `+0x974`, which points back through its own `+0x360`); both are
+//! [`NnInventory`] here, the dealer with [`NnInventory::dealer_mode`] set.
+//!
+//! The base's dealer character opens them ([`open_dealer`],
+//! `NnInventoryOpenDealer`): the inventory under the NeuroNet bar's
+//! inventory button, the dealer next to it, both bound and opened; the
+//! bar's open animation then places the button at the panel's origin and
+//! shows the inventory ([`panel_opened`]; the bar's update is D1135's).
+//!
+//! The port so far is the windows' trees as they open with the player
+//! docked: the constructors, `Create`, both `Slot45`s, `BindControls`,
+//! `SetMode`, `Update` (the dealer's list from the base's market,
+//! [`super::market`]), `RefreshItemList` and `UpdateRowVisibility`,
+//! `FillItemRow` for the market's rows, the open (property 0x48, slot 23's
+//! 0xEF01) and the draw's state. Left for later (D1148): the player's ship
+//! in the inventory (its hardpoint and loadout rows, the 3D view's ship and
+//! the hold), the selection and everything it drives (the info card, the
+//! buy, sell and quantity controls, the error lines), the windows' events,
+//! clicks, drag and drop, the close, the ship dealer's trade mode 2, the
+//! own inventory window, the jettison panel out of a base, the draw's bar
+//! quads, and the dealer's rank and player-stats requests.
+
+use std::rc::Rc;
+
+use neuron_client::ui::children::{
+    ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_edit_control,
+    create_rich_text_win, create_static_control, create_text_control, create_toggle_button_control,
+    create_ui_scroll, create_wire_button_control, create_wire_static_control,
+};
+use neuron_client::ui::control::{WinControl, base, find_child};
+use neuron_client::ui::controls::rich_text_win::RichTextWin;
+use neuron_client::ui::controls::text_control::TextControlWidget;
+use neuron_client::ui::controls::wire::{WireWidget, join_column};
+use neuron_client::ui::factory::Factory;
+use neuron_client::ui::message::MouseButton;
+use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::num::trunc_to_i32;
+
+use super::arrival_text::{char_upper, format_strings, ids_text};
+use super::cargo_bar::{self, CargoBarInit};
+use super::market::{MarketView, StockedGood};
+use super::repair::format_grouped_number;
+use super::ship_view::{self, ShipViewInit};
+use crate::base::market as client_market;
+
+/// The inventory's factory class and window name.
+pub const INVENTORY: &[u8] = b"NN_Inventory";
+const INVENTORY_CLASS: &str = "NN_Inventory";
+/// The dealer's factory class and window name.
+pub const DEALER: &[u8] = b"NN_Dealer";
+const DEALER_CLASS: &str = "NN_Dealer";
+
+/// The NeuroNet bar's inventory panel (`NnPanelSlot(0x66)`).
+pub const PANEL_ID: i32 = 0x66;
+/// The panel's origin next to a dealer (`NnInventoryOpenDealer`'s
+/// `NnMainButtonSetPanelOrigin`).
+pub const DEALER_PANEL_ORIGIN: Vector = Vector::new(
+    f32::from_bits(0xbf23_d70a),
+    f32::from_bits(0x3ea8_f5c3),
+    f32::from_bits(0xbfa4_dd2f),
+);
+
+/// The rows on a page.
+pub const ROWS: usize = 5;
+
+const SELECT_SOUND: &[u8] = b"ui_select_item";
+const ITEM_SOUND: &[u8] = b"ui_item_select";
+const FILTER_SOUND: &[u8] = b"ui_filter_select";
+const PLACEHOLDER_MESH: &[u8] = b"equipment\\models\\weapons\\li_rad_launcher.cmp";
+const GREEN_SQUARE: &[u8] = b"Interface\\NeuroNet\\Inventory\\INV_green_square.3db";
+const CLOSE_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\x.3db";
+/// `G_NnPaletteArgb_679bac`.
+const PALETTE_ARGB: u32 = 0xff1d_bf3b;
+/// `G_HudChromeColorRgba` read as a dword.
+const HUD_CHROME: u32 = u32::from_le_bytes([0x87, 0xc3, 0xe0, 0xc0]);
+/// `G_NnGoodDealIcons`.
+const GOOD_DEAL_ICONS: [&[u8]; 6] = [
+    b"Interface\\NeuroNet\\Inventory\\INV_green_circle.3db",
+    b"Interface\\NeuroNet\\Inventory\\INV_red_circle.3db",
+    b"Interface\\NeuroNet\\Inventory\\INV_yellow_circle.3db",
+    b"Interface\\NeuroNet\\Inventory\\INV_green_square.3db",
+    b"Interface\\NeuroNet\\Inventory\\INV_red_square.3db",
+    b"Interface\\NeuroNet\\Inventory\\INV_yellow_square.3db",
+];
+/// The credits line's prefix ("CREDITS $").
+const IDS_CREDITS: i32 = 0x476;
+/// `G_NnTextScratchCapacity`.
+const SCRATCH_CHARS: usize = 0x1000;
+/// The game option of the HUD (`kGameOptHud`).
+const GAME_OPT_HUD: u32 = 10;
+
+/// What the windows read of the client's state (the reference's globals).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InventoryInput {
+    /// The market of the base the player is docked at
+    /// (`GetClientLocationCurrentBase`, `GetClientLocationBaseMarket`);
+    /// `None` out of a base.
+    pub market: Option<Rc<MarketView>>,
+    /// `GetPlayerCredits`.
+    pub credits: i32,
+    /// `GetPlayerShipArchetypeId`; the windows with a ship are D1148's.
+    pub ship_arch_id: u32,
+    /// `G_NnInventoryLastMode`: the player's own inventory's last filter,
+    /// 0 until that window opens.
+    pub last_mode: i32,
+    /// `GetClientCurrentBaseStridName`, 0 for none.
+    pub base_name_ids: i32,
+    /// `NnDealer::GetBaseFactionFeeling`.
+    pub base_feeling: f32,
+    /// `GetPlayerRankLevel`.
+    pub rank_level: i32,
+    /// `SinglePlayer()`.
+    pub single_player: bool,
+    /// `MAX_PLAYER_AMMO`.
+    pub max_player_ammo: i32,
+}
+
+impl InventoryInput {
+    fn docked(&self) -> bool {
+        self.market.is_some()
+    }
+}
+
+/// One row's controls (`+0x3e8..+0x49c`, by name).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Row {
+    pub name: Option<NodeId>,
+    pub view: Option<NodeId>,
+    pub price: Option<NodeId>,
+    pub quantity: Option<NodeId>,
+    pub button: Option<NodeId>,
+    pub mesh: Option<NodeId>,
+    pub good_deal: Option<NodeId>,
+    pub mission_text: Option<NodeId>,
+    pub damage: Option<NodeId>,
+    pub toggle: Option<NodeId>,
+}
+
+/// The dealer's transfer panel (`+0x364..+0x37c`, the quantity `+0x9d0`),
+/// which the open copies to the partner inventory.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Transfer {
+    pub button: Option<NodeId>,
+    pub view: Option<NodeId>,
+    pub mesh: Option<NodeId>,
+    pub name: Option<NodeId>,
+    pub damage: Option<NodeId>,
+    pub price: Option<NodeId>,
+    pub good_deal: Option<NodeId>,
+}
+
+impl Transfer {
+    fn complete(&self) -> bool {
+        self.mesh.is_some()
+            && self.name.is_some()
+            && self.damage.is_some()
+            && self.price.is_some()
+            && self.good_deal.is_some()
+    }
+}
+
+/// The dealer's own controls (`+0x994..+0x9f0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DealerControls {
+    pub welcome_text: Option<NodeId>,
+    pub welcome_line: Option<NodeId>,
+    pub welcome_help: Option<NodeId>,
+    pub buy_text: Option<NodeId>,
+    pub buy_arrow: Option<NodeId>,
+    pub sell_text: Option<NodeId>,
+    pub sell_arrow: Option<NodeId>,
+    pub buy_sell_trade_button: Option<NodeId>,
+    pub quantity_prompt: Option<NodeId>,
+    pub quantity_slider: Option<NodeId>,
+    pub quantity_text: Option<NodeId>,
+    pub quantity_price: Option<NodeId>,
+    pub quantity_total: Option<NodeId>,
+    pub quantity_total_text: Option<NodeId>,
+    pub quantity_edit: Option<NodeId>,
+    pub transfer_quantity: Option<NodeId>,
+    pub error_help: Option<NodeId>,
+    pub plus_minus: Option<NodeId>,
+    pub transfer_price_text: Option<NodeId>,
+}
+
+/// The window (`NN_Inventory`, and `NN_Dealer` in dealer mode).
+#[derive(Debug, Default)]
+pub struct NnInventory {
+    pub control: WinControl,
+    /// What the window reads; set by its owner after the factory made it.
+    pub input: InventoryInput,
+    /// `+0x35c`: an `NN_Dealer`.
+    pub dealer_mode: bool,
+    /// `+0x360`: the inventory's dealer.
+    pub dealer: Option<NodeId>,
+    /// `NN_Dealer +0x974`: the dealer's inventory.
+    pub inventory: Option<NodeId>,
+    /// `NN_Dealer +0x978`: 1 commodities, 2 ships, 3 equipment.
+    pub trade_mode: i32,
+    /// `+0x32c`: the filter (0 weapons, 1 ammo, 2 equipment, 3 the hold,
+    /// 4 commodities).
+    pub mode: i32,
+    /// `+0x3c4`.
+    pub first_row: i32,
+    /// `+0x3c8`: the row count the list last had.
+    pub row_count: i32,
+    /// `+0x3a4`.
+    pub selected_index: i32,
+    /// `+0x3cc`.
+    pub hover_index: i32,
+    /// `+0x4e7`.
+    pub need_bind: bool,
+    pub rows: [Row; ROWS],
+    pub inventory_scroll: Option<NodeId>,
+    pub player_cash: Option<NodeId>,
+    pub player_title: Option<NodeId>,
+    pub close_button: Option<NodeId>,
+    pub filter_weapons: Option<NodeId>,
+    pub filter_cargo_bay: Option<NodeId>,
+    pub filter_equipment: Option<NodeId>,
+    pub filter_commodity: Option<NodeId>,
+    pub filter_ammo: Option<NodeId>,
+    pub info_card_info: Option<NodeId>,
+    pub info_card_view: Option<NodeId>,
+    /// `+0x398..+0x3a0`: the dealer's three panes.
+    pub info_card_facts: Option<NodeId>,
+    pub info_card_stats: Option<NodeId>,
+    pub info_card_values: Option<NodeId>,
+    pub jettison_button: Option<NodeId>,
+    /// `FInventoryShipModel::ShipView` (`ShipView_Control`).
+    pub ship_view: Option<NodeId>,
+    /// `FInventoryShipModel::ShipArchId`.
+    pub ship_arch_id: u32,
+    pub transfer: Transfer,
+    pub dealer_controls: DealerControls,
+    /// `+0x388`, `+0x38c`, `+0x390`: the selected entry's price, count and
+    /// archetype.
+    pub transfer_price: i32,
+    pub transfer_count: i32,
+    pub transfer_arch: u32,
+    /// `+0x4e0`: the card shows the ship.
+    pub field_4e0: bool,
+    pub field_4e2: bool,
+    /// `+0x4e4`, `+0x4e5`: opened.
+    pub field_4e4: bool,
+    pub result_4e5: bool,
+    pub field_4e6: bool,
+    pub field_4e8: i32,
+    pub field_4ec: i32,
+    pub field_910: i32,
+    /// `+0x914`: the jettison's pause.
+    pub field_914: f32,
+    /// `+0x3b8`, `+0x3b9`, `+0x3c0`, `+0x3c1`: a trade's flags.
+    pub field_3b8: bool,
+    pub field_3b9: bool,
+    pub field_3c0: bool,
+    pub field_3c1: bool,
+    /// `NN_Dealer +0x980`, `+0x984`, `+0x988`, `+0x98c`, `+0x9f4`.
+    pub field_980: i32,
+    pub field_984: bool,
+    pub field_988: i32,
+    pub field_98c: bool,
+    pub field_9f4: bool,
+    /// `NN_Dealer +0x990`.
+    pub base_feeling: f32,
+}
+
+fn prop(ui: &mut Ui, id: Option<NodeId>, property: Property<'_>) {
+    if let Some(id) = id {
+        ui.property(id, property);
+    }
+}
+
+fn hide(ui: &mut Ui, id: Option<NodeId>, hidden: bool) {
+    prop(ui, id, Property::Hidden(hidden));
+}
+
+fn flags_and(ui: &mut Ui, id: Option<NodeId>, mask: u8) {
+    if let Some(n) = id.and_then(|i| ui.node_mut(i)) {
+        n.flags &= mask;
+    }
+}
+
+fn flags_or(ui: &mut Ui, id: Option<NodeId>, bits: u8) {
+    if let Some(n) = id.and_then(|i| ui.node_mut(i)) {
+        n.flags |= bits;
+    }
+}
+
+fn v(x: f32, y: f32, z: f32) -> Vector {
+    Vector::new(x, y, z)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    style: &[u8],
+    position: Vector,
+    size: (f32, f32),
+    ids: u32,
+    justification: i32,
+    tooltip: i32,
+    corner_anchor: bool,
+) -> Option<NodeId> {
+    create_text_control(
+        ui,
+        id,
+        name,
+        &TextInit {
+            style: Some(style),
+            position,
+            width: size.0,
+            height: size.1,
+            ids,
+            justification,
+            tooltip,
+            corner_anchor,
+            ..TextInit::default()
+        },
+    )
+}
+
+fn wire(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    position: Vector,
+    half: Vector,
+    tooltip: i32,
+) -> Option<NodeId> {
+    create_wire_button_control(
+        ui,
+        id,
+        name,
+        &WireButtonInit {
+            sound: Some(ITEM_SOUND),
+            position,
+            half_extents: half,
+            tooltip,
+            ..WireButtonInit::default()
+        },
+    )
+}
+
+/// `CreateStaticControl` with the arguments 0, 0, 0, then `wire_colour`
+/// (no wire render, no colouring, render to window, no clear render) and
+/// the force radius.
+fn static_control(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    mesh: &[u8],
+    position: Vector,
+    half: Vector,
+    icon: bool,
+) -> Option<NodeId> {
+    create_static_control(
+        ui,
+        id,
+        name,
+        Some(mesh),
+        &StaticInit {
+            offset: position,
+            half_extents: half,
+            no_wire_render: true,
+            no_coloring: icon,
+            render_to_window: icon,
+            no_clear_render: true,
+            force_radius: if icon { 0x50 } else { 0 },
+            ..StaticInit::default()
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    mesh: &[u8],
+    sound: &[u8],
+    position: Vector,
+    half: Vector,
+    tooltip: i32,
+) -> Option<NodeId> {
+    create_button_control(
+        ui,
+        id,
+        name,
+        Some(mesh),
+        &ButtonInit {
+            sound: Some(sound),
+            position,
+            half_extents: half,
+            action_button: 1,
+            tooltip,
+            ..ButtonInit::default()
+        },
+    )
+}
+
+fn damage_bar(ui: &mut Ui, id: NodeId, name: &[u8], position: Vector) -> Option<NodeId> {
+    cargo_bar::create(
+        ui,
+        id,
+        name,
+        b"",
+        &CargoBarInit {
+            offset: position,
+            half_extents: v(0.03, 0.003, 0.0),
+            horizontal: true,
+            tooltip2_ids: 0x43c,
+            color: PALETTE_ARGB,
+            highlight_color: PALETTE_ARGB,
+            ..CargoBarInit::default()
+        },
+    )
+}
+
+/// The text control idiom after the welcome and error lines: the label's
+/// string goes multi-line unless it already is.
+fn make_multi_line(ui: &mut Ui, id: Option<NodeId>) {
+    if let Some(t) = id.and_then(|i| ui.widget_mut::<TextControlWidget>(i)) {
+        t.text.text.set_multi_line(true);
+    }
+}
+
+/// `a op b` evaluated in double and stored as a float.
+fn dsub(a: f32, b: f32) -> f64 {
+    f64::from(a) - f64::from(b)
+}
+
+/// `_wcsicmp` in the C locale: `A`..`Z` folded to lower case.
+fn wcsicmp(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
+    let fold = |u: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&u) {
+            u + 32
+        } else {
+            u
+        }
+    };
+    a.iter()
+        .copied()
+        .map(fold)
+        .chain(std::iter::once(0))
+        .cmp(b.iter().copied().map(fold).chain(std::iter::once(0)))
+}
+
+/// Runs `f` on the window `id` (taken out of its node for the call).
+fn with_window<R>(
+    ui: &mut Ui,
+    id: Option<NodeId>,
+    f: impl FnOnce(&mut NnInventory, &mut Ui, NodeId) -> R,
+) -> Option<R> {
+    let id = id?;
+    ui.with_widget(id, None, |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<NnInventory>()
+            .map(|w| f(w, ui, id))
+    })
+}
+
+impl NnInventory {
+    /// `NN_Dealer::NN_Dealer`: the inventory's constructor, then the
+    /// dealer's fields (trade mode 1). The base's feeling comes with the
+    /// input; the single player's rank refresh and the multiplayer's
+    /// player-stats request are D1148's.
+    #[must_use]
+    pub fn new_dealer() -> Self {
+        Self {
+            dealer_mode: true,
+            trade_mode: 1,
+            field_980: 1,
+            field_988: 1,
+            field_9f4: true,
+            ..Self::new_inventory()
+        }
+    }
+
+    /// `NN_Inventory::NN_Inventory` (`ResetFields`).
+    #[must_use]
+    pub fn new_inventory() -> Self {
+        Self {
+            row_count: -1,
+            selected_index: -1,
+            hover_index: -1,
+            ..Self::default()
+        }
+    }
+
+    fn catalog_text(ui: &Ui, ids: u32, chars: usize) -> Vec<u16> {
+        ids_text(ui.catalogs.as_deref(), ids, chars)
+    }
+
+    fn dealer_trade_mode(&self, ui: &Ui) -> Option<i32> {
+        self.dealer
+            .and_then(|d| ui.widget::<NnInventory>(d))
+            .map(|d| d.trade_mode)
+    }
+
+    // ---- Slot45: the controls ------------------------------------------
+
+    /// `NN_Inventory::Slot45`: the controls of the inventory next to a
+    /// dealer (the own window's and the out-of-base jettison panel are
+    /// D1148's).
+    #[allow(clippy::too_many_lines)]
+    fn create_inventory_controls(&mut self, ui: &mut Ui, id: NodeId) {
+        let mut show_filters = true;
+        let mut show_commodity = true;
+        let base = Vector::ZERO;
+        let filter_base = Vector::ZERO;
+        let mut price_column = 0.025_f32;
+        let dealer_trade = self.dealer_trade_mode(ui);
+        if let Some(trade) = dealer_trade {
+            let _ = base::set_mesh(
+                ui,
+                id,
+                &mut self.control,
+                b"Interface\\NeuroNet\\Inventory\\INV_biginforcard.cmp",
+                b"",
+            );
+            self.control.half_extents = v(0.66, 0.397, 0.0);
+            self.control.hit_offset = v(0.64, -0.398, 0.0);
+            if trade == 1 {
+                show_filters = false;
+                show_commodity = false;
+                price_column = 0.0;
+            } else if trade == 3 {
+                show_commodity = false;
+            }
+        }
+        if self.input.ship_arch_id == 0 && dealer_trade.is_none() {
+            show_filters = false;
+            show_commodity = false;
+        }
+        ui.lend(id, self, |ui| {
+            let _ = text(
+                ui,
+                id,
+                b"PlayerTitle",
+                b"PageHeader",
+                v(base.x + 0.219, base.y + -0.039, base.z + 0.0),
+                (0.394, 0.03),
+                0x213f,
+                1,
+                0,
+                false,
+            );
+            let _ = text(
+                ui,
+                id,
+                b"PlayerCash",
+                b"SubHeader",
+                v(base.x + 0.219, base.y + -0.072, base.z + 0.0),
+                (0.394, 0.03),
+                0,
+                1,
+                0,
+                false,
+            );
+            let price_x = price_column + 0.293;
+            for row in 0..ROWS {
+                let number = row + 1;
+                let offset = f64::from(row as u8) * f64::from(-0.068_f32);
+                let row_y = offset as f32;
+                let button_y = (offset - 0.131) as f32;
+                let _ = wire(
+                    ui,
+                    id,
+                    format!("ItemButton{number}").as_bytes(),
+                    v(base.x + 0.067, base.y + button_y, base.z + 0.0),
+                    v(0.035, 0.0335, 0.0),
+                    0,
+                );
+                let _ = wire(
+                    ui,
+                    id,
+                    format!("ItemView0{number}").as_bytes(),
+                    v(base.x + 0.248, base.y + button_y, base.z + 0.0),
+                    v(0.138, 0.034, 0.0),
+                    0,
+                );
+                let mesh_offset = dsub(row_y, 0.131);
+                let mesh_row_y = mesh_offset as f32;
+                let _ = static_control(
+                    ui,
+                    id,
+                    format!("ItemMesh{number}").as_bytes(),
+                    PLACEHOLDER_MESH,
+                    v(
+                        base.x + 0.066_999_994,
+                        (f64::from(base.y) + mesh_offset) as f32,
+                        base.z,
+                    ),
+                    v(0.036, 0.041, 0.0),
+                    true,
+                );
+                let _ = text(
+                    ui,
+                    id,
+                    format!("ItemName0{number}").as_bytes(),
+                    b"ItemName",
+                    v(
+                        base.x + 0.256,
+                        (dsub(row_y, 0.118) + f64::from(base.y)) as f32,
+                        base.z,
+                    ),
+                    (0.27, 0.04),
+                    0,
+                    0,
+                    0,
+                    false,
+                );
+                let quantity_offset = dsub(row_y, 0.148);
+                let quantity_row_y = quantity_offset as f32;
+                let _ = text(
+                    ui,
+                    id,
+                    format!("ItemQuantity0{number}").as_bytes(),
+                    b"ItemName",
+                    v(
+                        base.x + 0.171,
+                        (quantity_offset + f64::from(base.y)) as f32,
+                        base.z,
+                    ),
+                    (0.1, 0.04),
+                    0,
+                    0,
+                    0xbcf,
+                    false,
+                );
+                let _ = create_toggle_button_control(
+                    ui,
+                    id,
+                    format!("EquipToggle{number}").as_bytes(),
+                    Some(b"Interface\\neuronet\\inventory\\unmount.3db"),
+                    &ButtonInit {
+                        mesh2: Some(b"Interface\\neuronet\\inventory\\mount.3db"),
+                        position: v(
+                            base.x + 0.047_000_002,
+                            (dsub(row_y, 0.11) + f64::from(base.y)) as f32,
+                            base.z + 0.001,
+                        ),
+                        half_extents: v(0.012, 0.012, 0.0),
+                        tooltip: 0x426,
+                        tooltip2: 0x425,
+                        ..ButtonInit::default()
+                    },
+                );
+                let _ = damage_bar(
+                    ui,
+                    id,
+                    format!("ItemDamage{number}").as_bytes(),
+                    v(
+                        base.x + 0.066_999_994,
+                        (dsub(row_y, 0.158) + f64::from(base.y)) as f32,
+                        base.z + 0.001,
+                    ),
+                );
+                let _ = text(
+                    ui,
+                    id,
+                    format!("ItemPrice0{number}").as_bytes(),
+                    b"ItemName",
+                    v(
+                        price_x + base.x,
+                        (dsub(row_y, 0.152) + f64::from(base.y)) as f32,
+                        base.z,
+                    ),
+                    (0.12, 0.04),
+                    0xbd4,
+                    2,
+                    0xbd4,
+                    false,
+                );
+                if dealer_trade == Some(1) {
+                    let _ = static_control(
+                        ui,
+                        id,
+                        format!("ItemGoodDeal0{number}").as_bytes(),
+                        GREEN_SQUARE,
+                        v(base.x + 0.365, quantity_row_y + base.y, base.z + 0.001),
+                        v(0.012, 0.012, 0.0),
+                        false,
+                    );
+                }
+                let made = text(
+                    ui,
+                    id,
+                    format!("CargoMissionText{number}").as_bytes(),
+                    b"ItemName",
+                    v(base.x + 0.183, mesh_row_y + base.y, base.z),
+                    (0.17, 0.04),
+                    0,
+                    2,
+                    0,
+                    true,
+                );
+                if let Some(w) = ui.widget_mut::<NnInventory>(id) {
+                    w.rows[row].mission_text = made;
+                }
+            }
+            let _ = create_ui_scroll(
+                ui,
+                id,
+                b"Inventory_Scroll",
+                v(base.x + 0.3989, base.y - 0.099, base.z),
+                0.019,
+                0.335,
+                0,
+                5,
+                5,
+                false,
+            );
+            let half = v(0.017, 0.017, 0.0);
+            if show_filters {
+                let y = filter_base.y - 0.463;
+                for (name, mesh, x, tooltip) in [
+                    (
+                        &b"Filter_Weapons"[..],
+                        &b"Interface\\NeuroNet\\Inventory\\weaponsicon.3db"[..],
+                        0.226_f32,
+                        0x2135,
+                    ),
+                    (
+                        b"Filter_Ammo",
+                        b"Interface\\NeuroNet\\Inventory\\ammo.3db",
+                        0.26,
+                        0x214a,
+                    ),
+                    (
+                        b"Filter_Equipment",
+                        b"Interface\\NeuroNet\\Inventory\\equipmenticon.3db",
+                        0.294,
+                        0x2142,
+                    ),
+                    (
+                        b"Filter_CargoBay",
+                        b"Interface\\NeuroNet\\Inventory\\cargobay.3db",
+                        0.33,
+                        0x2141,
+                    ),
+                ] {
+                    let _ = button(
+                        ui,
+                        id,
+                        name,
+                        mesh,
+                        FILTER_SOUND,
+                        v(filter_base.x + x, y, filter_base.z),
+                        half,
+                        tooltip,
+                    );
+                }
+            }
+            if show_commodity {
+                let _ = button(
+                    ui,
+                    id,
+                    b"Filter_Commodity",
+                    b"Interface\\NeuroNet\\Inventory\\commodities.3db",
+                    FILTER_SOUND,
+                    v(filter_base.x + 0.364, filter_base.y - 0.463, filter_base.z),
+                    half,
+                    0x2138,
+                );
+            }
+            // The hold's bars and label come with the ship (D1148).
+            let view = ship_view::create_ship_view_control(
+                ui,
+                id,
+                b"ShipView_Control",
+                &ShipViewInit {
+                    rot_speed: [0.0; 3],
+                    offset: [base.x + 0.25, base.y - 0.245, base.z],
+                    ypr: [0.0; 3],
+                    view_size: [0.13, -0.147, 0.0],
+                    show_rect: false,
+                    show_wire: false,
+                    rect_color: HUD_CHROME,
+                    wire_color: 0xffff_ffff,
+                },
+            );
+            flags_and(ui, view, 0xfc);
+            // The ship view's info button comes with the ship, and docked
+            // there is no jettison panel (D1148).
+        });
+    }
+
+    /// `NN_Dealer::Slot45`: the dealer's controls.
+    #[allow(clippy::too_many_lines)]
+    fn create_dealer_controls(&mut self, ui: &mut Ui, id: NodeId) {
+        let trade = self.trade_mode;
+        let price_column = if trade == 1 { 0.0 } else { 0.025_f32 };
+        let input = self.input.clone();
+        let mut transfer = Transfer::default();
+        let mut controls = DealerControls::default();
+        let mut close = None;
+        let mut facts = (None, None, None);
+        ui.lend(id, self, |ui| {
+            let _ = text(
+                ui,
+                id,
+                b"PlayerTitle",
+                b"PageHeader",
+                v(f32::from_bits(0x3f87_0a3e), -0.039, 0.0),
+                (0.394, 0.03),
+                0x2143,
+                1,
+                0,
+                false,
+            );
+            let price_x = price_column + f32::from_bits(0x3f90_8313);
+            for row in 0..ROWS {
+                let number = row + 1;
+                let offset = f64::from(row as u8) * f64::from(-0.068_f32);
+                let row_y = offset as f32;
+                let button_y = (offset - 0.131) as f32;
+                let _ = wire(
+                    ui,
+                    id,
+                    format!("ItemButton{number}").as_bytes(),
+                    v(0.903, button_y, 0.0),
+                    v(0.035, 0.0335, 0.0),
+                    0,
+                );
+                let _ = wire(
+                    ui,
+                    id,
+                    format!("ItemView0{number}").as_bytes(),
+                    v(1.084, button_y, 0.0),
+                    v(0.138, 0.034, 0.0),
+                    0,
+                );
+                let _ = static_control(
+                    ui,
+                    id,
+                    format!("ItemMesh{number}").as_bytes(),
+                    PLACEHOLDER_MESH,
+                    v(0.903, dsub(row_y, 0.131) as f32, 0.0),
+                    v(0.036, 0.041, 0.0),
+                    true,
+                );
+                let _ = text(
+                    ui,
+                    id,
+                    format!("ItemName0{number}").as_bytes(),
+                    b"ItemName",
+                    v(1.092, dsub(row_y, 0.118) as f32, 0.0),
+                    (0.27, 0.04),
+                    0,
+                    0,
+                    0,
+                    false,
+                );
+                let quantity_y = dsub(row_y, 0.148) as f32;
+                let _ = text(
+                    ui,
+                    id,
+                    format!("ItemQuantity0{number}").as_bytes(),
+                    b"ItemName",
+                    v(1.01, quantity_y, 0.0),
+                    (0.1, 0.04),
+                    0,
+                    0,
+                    0xbcf,
+                    false,
+                );
+                let _ = text(
+                    ui,
+                    id,
+                    format!("ItemPrice0{number}").as_bytes(),
+                    b"ItemName",
+                    v(price_x, dsub(row_y, 0.152) as f32, 0.0),
+                    (0.12, 0.04),
+                    0xbd4,
+                    2,
+                    0xbd4,
+                    false,
+                );
+                if trade == 1 {
+                    let _ = static_control(
+                        ui,
+                        id,
+                        format!("ItemGoodDeal0{number}").as_bytes(),
+                        GREEN_SQUARE,
+                        v(1.201, quantity_y, 0.0001),
+                        v(0.012, 0.012, 0.0),
+                        false,
+                    );
+                }
+            }
+            let info = v(0.09, -0.537, 0.0);
+            let _ = create_rich_text_win(ui, id, b"InfoCard_Info", 1.09, 0.255, info, true);
+            facts.0 = create_rich_text_win(ui, id, b"InfoCard_Facts", 0.5, 0.265, info, true);
+            flags_and(ui, facts.0, 0xfc);
+            facts.1 = create_rich_text_win(
+                ui,
+                id,
+                b"InfoCard_Stats",
+                0.29,
+                0.265,
+                v(0.69, -0.537, 0.0),
+                true,
+            );
+            flags_and(ui, facts.1, 0xfc);
+            facts.2 = create_rich_text_win(
+                ui,
+                id,
+                b"InfoCard_Values",
+                0.17,
+                0.265,
+                v(0.99, -0.537, 0.0),
+                true,
+            );
+            flags_and(ui, facts.2, 0xfc);
+            let _ = create_ui_scroll(
+                ui,
+                id,
+                b"Inventory_Scroll",
+                v(1.2349, -0.099, 0.0),
+                0.019,
+                0.335,
+                0,
+                5,
+                5,
+                false,
+            );
+            close = button(
+                ui,
+                id,
+                b"Inventory_Close",
+                CLOSE_MESH,
+                SELECT_SOUND,
+                v(1.251, -0.04, 0.0),
+                v(0.02, 0.02, 0.0),
+                0x409,
+            );
+            controls.welcome_text = text(
+                ui,
+                id,
+                b"WelcomeText",
+                b"SubHeader",
+                v(0.645, -0.05, 0.0),
+                (0.37, 0.06),
+                0,
+                1,
+                0,
+                false,
+            );
+            make_multi_line(ui, controls.welcome_text);
+            let (help_y, line_y) = if trade == 2 {
+                (-0.131, -0.072)
+            } else {
+                (-0.2_f32, -0.143_f32)
+            };
+            controls.welcome_line = static_control(
+                ui,
+                id,
+                b"WelcomeLine",
+                b"Interface\\NeuroNet\\Inventory\\partitionline.3db",
+                v(0.643, line_y, 0.0),
+                Vector::ZERO,
+                false,
+            );
+            let (title_ids, help_ids) = match trade {
+                1 => (Some(0x48b), 0x478),
+                2 => (
+                    Some(0x486),
+                    if input.ship_arch_id != 0 {
+                        0x489
+                    } else {
+                        0x499
+                    },
+                ),
+                3 => (Some(0x48c), 0x47d),
+                _ => (None, 0),
+            };
+            let title = title_ids.map_or_else(Vec::new, |ids| Self::catalog_text(ui, ids, 0x40));
+            controls.welcome_help = text(
+                ui,
+                id,
+                b"WelcomeHelp",
+                b"Normal",
+                v(0.657, help_y, 0.0),
+                (0.35, 0.06),
+                help_ids,
+                0,
+                0,
+                false,
+            );
+            make_multi_line(ui, controls.welcome_help);
+            if input.base_name_ids != 0 {
+                let welcome = if trade == 2 {
+                    title
+                } else {
+                    let base_name =
+                        Self::catalog_text(ui, input.base_name_ids.cast_unsigned(), 0x40);
+                    let format = Self::catalog_text(ui, 0x477, 0x3f);
+                    char_upper(&format_strings(&format, &[&base_name, &title]))
+                };
+                prop(ui, controls.welcome_text, Property::SetText(Some(&welcome)));
+            }
+            controls.buy_text = text(
+                ui,
+                id,
+                b"BuyText",
+                b"ButtonText",
+                v(0.683, -0.081, 0.0),
+                (0.164, 0.06),
+                0xbc8,
+                1,
+                0,
+                false,
+            );
+            controls.buy_arrow = static_control(
+                ui,
+                id,
+                b"BuyArrow",
+                b"Interface\\NeuroNet\\Inventory\\INV_buyarrow.3db",
+                v(0.563, -0.074, 0.0),
+                Vector::ZERO,
+                false,
+            );
+            controls.sell_text = text(
+                ui,
+                id,
+                b"SellText",
+                b"ButtonText",
+                v(0.601, -0.081, 0.0),
+                (0.164, 0.06),
+                0xbc9,
+                1,
+                0,
+                false,
+            );
+            controls.sell_arrow = static_control(
+                ui,
+                id,
+                b"SellArrow",
+                b"Interface\\NeuroNet\\Inventory\\INV_sellarrow.3db",
+                v(0.726, -0.073, 0.0),
+                Vector::ZERO,
+                false,
+            );
+            controls.buy_sell_trade_button = create_wire_button_control(
+                ui,
+                id,
+                b"BuySellTradeButton",
+                &WireButtonInit {
+                    sound: Some(ITEM_SOUND),
+                    position: v(0.645, -0.073, 0.0),
+                    half_extents: v(0.134, 0.026, 0.0),
+                    tooltip: 0xbc8,
+                    ..WireButtonInit::default()
+                },
+            );
+            transfer.button = create_wire_static_control(
+                ui,
+                id,
+                b"TransferItemButton",
+                &WireButtonInit {
+                    position: v(0.502, -0.171, 0.0),
+                    half_extents: v(0.035, 0.0335, 0.0),
+                    ..WireButtonInit::default()
+                },
+            );
+            transfer.view = create_wire_static_control(
+                ui,
+                id,
+                b"TransferItemView",
+                &WireButtonInit {
+                    position: v(0.683, -0.171, 0.0),
+                    half_extents: v(0.138, 0.034, 0.0),
+                    ..WireButtonInit::default()
+                },
+            );
+            transfer.mesh = static_control(
+                ui,
+                id,
+                b"TransferItemMesh",
+                PLACEHOLDER_MESH,
+                v(0.502, -0.171, 0.0),
+                v(0.036, 0.041, 0.0),
+                true,
+            );
+            transfer.name = text(
+                ui,
+                id,
+                b"TransferItemName",
+                b"ItemName",
+                v(0.691, f32::from_bits(0xbe21_cac0), 0.0),
+                (0.27, 0.04),
+                0,
+                0,
+                0,
+                false,
+            );
+            controls.transfer_quantity = text(
+                ui,
+                id,
+                b"TransferItemQuantity",
+                b"ItemName",
+                v(f32::from_bits(0x3f1b_e76c), -0.188, 0.0),
+                (0.1, 0.04),
+                0,
+                0,
+                0xbcf,
+                false,
+            );
+            transfer.damage = damage_bar(
+                ui,
+                id,
+                b"TransferItemDamage",
+                v(0.502, f32::from_bits(0xbe4a_c084), 0.001),
+            );
+            prop(ui, transfer.damage, Property::Other(0x19, 0x10000, 0));
+            transfer.price = text(
+                ui,
+                id,
+                b"TransferItemPrice",
+                b"ItemName",
+                v(price_column + f32::from_bits(0x3f3a_5e36), -0.192, 0.0),
+                (0.12, 0.04),
+                0xbd4,
+                2,
+                0xbd4,
+                false,
+            );
+            transfer.good_deal = static_control(
+                ui,
+                id,
+                b"TransferItemGoodDeal",
+                GREEN_SQUARE,
+                v(0.8, -0.188, 0.001),
+                v(0.012, 0.012, 0.0),
+                false,
+            );
+            if let Some(n) = transfer.good_deal.and_then(|i| ui.node_mut(i)) {
+                n.hit_priority = 100;
+            }
+            let (prompt_y, total_y, text_y, slider_y, price_y) = if trade == 2 {
+                (f32::from_bits(0xbe7c_ed91), -0.424, -0.337, -0.263, -0.382)
+            } else {
+                (
+                    f32::from_bits(0xbe85_1eb8),
+                    -0.461_f32,
+                    -0.359_f32,
+                    -0.28_f32,
+                    -0.41_f32,
+                )
+            };
+            controls.quantity_prompt = text(
+                ui,
+                id,
+                b"QuantityPrompt",
+                b"Normal",
+                v(0.648, prompt_y, 0.0),
+                (0.384, 0.06),
+                0x479,
+                1,
+                0,
+                false,
+            );
+            controls.quantity_slider = create_ui_scroll(
+                ui,
+                id,
+                b"QuantitySlider",
+                v(0.494, slider_y, 0.0),
+                0.314,
+                0.019,
+                0,
+                5,
+                1,
+                true,
+            );
+            if let Some(s) = controls
+                .quantity_slider
+                .and_then(|i| ui.widget_mut::<neuron_client::ui::controls::scroll::UiScroll>(i))
+            {
+                s.step_mode = true;
+                s.page = 1.0;
+            }
+            controls.quantity_text = text(
+                ui,
+                id,
+                b"QuantityText",
+                b"Normal",
+                v(0.706, text_y, 0.0),
+                (0.384, 0.06),
+                0x47a,
+                0,
+                0,
+                false,
+            );
+            controls.quantity_price = text(
+                ui,
+                id,
+                b"QuantityPrice",
+                b"Normal",
+                v(0.706, price_y, 0.0),
+                (0.384, 0.06),
+                0x47b,
+                0,
+                0,
+                false,
+            );
+            controls.quantity_total = text(
+                ui,
+                id,
+                b"QuantityTotal",
+                b"Normal",
+                v(0.706, total_y, 0.0),
+                (0.384, 0.06),
+                0x47c,
+                0,
+                0,
+                false,
+            );
+            controls.transfer_price_text = text(
+                ui,
+                id,
+                b"TransferPriceText",
+                b"Normal",
+                v(0.864, price_y, 0.0),
+                (0.384, 0.06),
+                0,
+                0,
+                0,
+                false,
+            );
+            controls.quantity_total_text = text(
+                ui,
+                id,
+                b"QuantityTotalText",
+                b"Normal",
+                v(0.864, total_y, 0.0),
+                (0.384, 0.06),
+                0,
+                0,
+                0,
+                false,
+            );
+            controls.error_help = text(
+                ui,
+                id,
+                b"ErrorHelp",
+                b"Normal",
+                v(0.645, -0.072, 0.0),
+                (0.352, 0.06),
+                0,
+                0,
+                0,
+                false,
+            );
+            make_multi_line(ui, controls.error_help);
+            prop(ui, controls.error_help, Property::Colour([0xff; 4], true));
+            controls.plus_minus = text(
+                ui,
+                id,
+                b"PlusMinus",
+                b"Normal",
+                v(0.677, total_y, 0.0),
+                (0.05, 0.06),
+                0x481,
+                0,
+                0,
+                false,
+            );
+            controls.quantity_edit = create_edit_control(
+                ui,
+                id,
+                b"QuantityEdit",
+                &TextInit {
+                    style: Some(b"Normal"),
+                    position: v(0.864, text_y, 0.0),
+                    width: 0.384,
+                    height: 0.06,
+                    ..TextInit::default()
+                },
+            );
+            prop(ui, controls.quantity_edit, Property::Other(0x43, 1, 8));
+            prop(ui, controls.quantity_edit, Property::Other(0x44, 1, 0));
+            // The ship dealer's continue, back and price controls: trade
+            // mode 2 is D1148's.
+        });
+        self.transfer = transfer;
+        self.dealer_controls = controls;
+        self.close_button = close;
+        self.info_card_facts = facts.0;
+        self.info_card_stats = facts.1;
+        self.info_card_values = facts.2;
+        if trade == 2 {
+            self.field_98c = true;
+        }
+    }
+
+    fn slot45(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.dealer_mode {
+            self.create_dealer_controls(ui, id);
+        } else {
+            self.create_inventory_controls(ui, id);
+        }
+    }
+
+    // ---- BindControls -----------------------------------------------------
+
+    /// `NN_Inventory::BindControls`: the controls, found by name; the rows'
+    /// priorities and properties; the filter; the ship (none: D1148) and
+    /// the list.
+    fn bind_controls(&mut self, ui: &mut Ui, id: NodeId) {
+        self.need_bind = false;
+        self.slot45(ui, id);
+        let find = |ui: &Ui, name: &[u8]| find_child(ui, id, name);
+        self.inventory_scroll = find(ui, b"Inventory_Scroll");
+        self.player_cash = find(ui, b"PlayerCash");
+        for (row, r) in self.rows.iter_mut().enumerate() {
+            let n = row + 1;
+            r.name = find(ui, format!("ItemName0{n}").as_bytes());
+            r.view = find(ui, format!("ItemView0{n}").as_bytes());
+            r.price = find(ui, format!("ItemPrice0{n}").as_bytes());
+            r.quantity = find(ui, format!("ItemQuantity0{n}").as_bytes());
+            r.button = find(ui, format!("ItemButton{n}").as_bytes());
+            r.mesh = find(ui, format!("ItemMesh{n}").as_bytes());
+            r.good_deal = find(ui, format!("ItemGoodDeal0{n}").as_bytes());
+            r.damage = find(ui, format!("ItemDamage{n}").as_bytes());
+            r.toggle = find(ui, format!("EquipToggle{n}").as_bytes());
+        }
+        for row in self.rows {
+            for c in [row.good_deal, row.mission_text, row.toggle] {
+                if let Some(n) = c.and_then(|i| ui.node_mut(i)) {
+                    n.hit_priority = 100;
+                }
+            }
+            prop(ui, row.damage, Property::Other(0x19, 0x10000, 0));
+            prop(ui, row.toggle, Property::Other(0x34, 1, 0));
+            prop(ui, row.button, Property::Other(0x35, 1, 0));
+        }
+        self.info_card_info = find(ui, b"InfoCard_Info");
+        self.info_card_view = find(ui, b"InfoCard_View");
+        if let Some(close) = find(ui, b"InfoCard_Close")
+            && let Some(n) = ui.node_mut(close)
+        {
+            n.hit_priority = 100;
+        }
+        self.filter_weapons = find(ui, b"Filter_Weapons");
+        self.filter_cargo_bay = find(ui, b"Filter_CargoBay");
+        self.filter_equipment = find(ui, b"Filter_Equipment");
+        self.filter_commodity = find(ui, b"Filter_Commodity");
+        self.filter_ammo = find(ui, b"Filter_Ammo");
+        self.ship_view = find(ui, b"ShipView_Control");
+        let last_mode = self.input.last_mode;
+        self.set_mode(ui, id, last_mode, true);
+        self.jettison_button = find(ui, b"JettisonButton");
+        self.ship_arch_id = self.input.ship_arch_id;
+        // `LoadShip` resets the view and returns without a ship; with one
+        // the ship's load and the view's hardpoints are D1148's.
+        self.refresh_item_list(ui);
+        self.player_title = find(ui, b"PlayerTitle");
+        if !self.dealer_mode && self.dealer.is_none() {
+            self.field_4e0 = true;
+        }
+    }
+
+    // ---- the filter and the selection ---------------------------------------
+
+    /// `UpdateFilterButtons`.
+    fn update_filter_buttons(&self, ui: &mut Ui) {
+        for (button, mode) in [
+            (self.filter_cargo_bay, 3),
+            (self.filter_weapons, 0),
+            (self.filter_equipment, 2),
+            (self.filter_commodity, 4),
+            (self.filter_ammo, 1),
+        ] {
+            prop(
+                ui,
+                button,
+                Property::Other(0xc, usize::from(self.mode == mode), 0),
+            );
+        }
+    }
+
+    /// `SetMode`: the filter, the first row and the selection, mirrored on
+    /// the dealer outside trade mode 1, and the ship view's mode.
+    fn set_mode(&mut self, ui: &mut Ui, id: NodeId, mode: i32, propagate: bool) {
+        self.mode = mode;
+        // The own inventory's `G_NnInventoryLastMode` store: D1148.
+        self.first_row = 0;
+        self.selected_index = -1;
+        self.update_filter_buttons(ui);
+        prop(
+            ui,
+            self.inventory_scroll,
+            Property::ScrollValue(self.first_row),
+        );
+        self.clear_selection(ui, id);
+        prop(ui, self.inventory_scroll, Property::ScrollValue(0));
+        if propagate && let Some(dealer) = self.dealer {
+            let trade = self.dealer_trade_mode(ui);
+            if trade.is_some_and(|t| t != 1) {
+                let current = self.mode;
+                ui.lend(id, self, |ui| {
+                    let _ = with_window(ui, Some(dealer), |d, ui, did| {
+                        d.set_mode(ui, did, current, true);
+                        d.clear_selection(ui, did);
+                    });
+                });
+            }
+        }
+        let view_mode = match mode {
+            0 => Some(0),
+            2 => Some(1),
+            1 | 3..=5 => Some(2),
+            _ => None,
+        };
+        if let Some(m) = view_mode {
+            prop(ui, self.ship_view, Property::Other(0x4c, m, 0));
+        }
+    }
+
+    /// `ClearSelection` (the ship model's `ShowItem` has no ship: D1148).
+    fn clear_selection(&mut self, ui: &mut Ui, id: NodeId) {
+        self.selected_index = -1;
+        // `ShowQuantityControls(false)`: only the jettison panel, which a
+        // docked window does not have.
+        if let Some(dealer) = self.dealer {
+            if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+                d.field_4e8 = 0;
+                d.field_4ec = 0;
+            } else {
+                ui.lend(id, self, |ui| {
+                    let _ = with_window(ui, Some(dealer), |d, _, _| {
+                        d.field_4e8 = 0;
+                        d.field_4ec = 0;
+                    });
+                });
+            }
+        }
+    }
+
+    // ---- the list -----------------------------------------------------------
+
+    /// `RefreshItemList` over the ship model's loadout. Without a ship the
+    /// loadout is empty (`LoadShip` keeps nothing), so the list has no row:
+    /// the credits, the rows hidden, the scroll range, the info card. The
+    /// hardpoint, loadout and ammo rows of a ship are D1148's.
+    fn refresh_item_list(&mut self, ui: &mut Ui) {
+        if let Some(cash) = self.player_cash {
+            let text = format_grouped_number(ui, self.input.credits, IDS_CREDITS);
+            ui.property(cash, Property::SetText(Some(&text)));
+        }
+        let counter = 0;
+        self.field_4e6 = false;
+        self.field_910 = 0;
+        self.update_row_visibility(ui, counter);
+        // No jettison button docked; the ship's damage bar comes with it.
+        if counter != self.row_count {
+            self.selected_index = -1;
+            prop(
+                ui,
+                self.inventory_scroll,
+                Property::ScrollRange(0, counter - 1),
+            );
+            if self.first_row != 0 && (self.first_row + 5).cast_unsigned() > counter.cast_unsigned()
+            {
+                self.first_row = if counter.cast_unsigned() > 5 {
+                    counter - 5
+                } else {
+                    0
+                };
+                prop(
+                    ui,
+                    self.inventory_scroll,
+                    Property::ScrollValue(self.first_row),
+                );
+            }
+            self.row_count = counter;
+            self.refresh_item_list(ui);
+        }
+        let dealer_selected = self
+            .dealer
+            .and_then(|d| ui.widget::<NnInventory>(d))
+            .map(|d| d.selected_index);
+        if self.selected_index != -1 || dealer_selected.is_some_and(|s| s != -1) {
+            self.field_4e0 = false;
+            if let Some(d) = self.dealer.and_then(|d| ui.widget_mut::<NnInventory>(d)) {
+                d.field_4e0 = false;
+            }
+            if self.dealer_mode
+                && let Some(i) = self.inventory.and_then(|i| ui.widget_mut::<NnInventory>(i))
+            {
+                i.field_4e0 = false;
+            }
+        }
+        if !self.dealer_mode && self.dealer.is_none() && self.selected_index == -1 {
+            self.field_4e0 = true;
+        }
+        if self.field_4e0 {
+            // The own window's ship card: D1148.
+        } else if self.selected_index == -1 && dealer_selected == Some(-1) {
+            if self.dealer_trade_mode(ui) == Some(2) {
+                // The ship dealer's card: D1148.
+            } else {
+                self.clear_info_card(ui);
+            }
+        }
+    }
+
+    /// `ClearInfoCard`: the dealer's card and panes scrolled back and
+    /// emptied.
+    fn clear_info_card(&mut self, ui: &mut Ui) {
+        let mut cards = Vec::new();
+        if self.dealer_mode {
+            cards.push(self.info_card_info);
+        }
+        if let Some(d) = self.dealer.and_then(|d| ui.widget::<NnInventory>(d)) {
+            cards.push(d.info_card_info);
+        }
+        if self.info_card_facts.is_some() {
+            cards.extend([
+                self.info_card_facts,
+                self.info_card_stats,
+                self.info_card_values,
+            ]);
+        }
+        for card in cards.into_iter().flatten() {
+            ui.with_widget(card, (), |w, ui| {
+                if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
+                    r.base.set_scroll_origin(ui, 0, 0);
+                    r.clear_content();
+                }
+            });
+        }
+        self.field_4e8 = 0;
+        if let Some(d) = self.dealer.and_then(|d| ui.widget_mut::<NnInventory>(d)) {
+            d.field_4e8 = 0;
+        }
+    }
+
+    /// `UpdateRowVisibility`: the rows past the list hidden, the price
+    /// columns where no price applies, the equip toggles, the item trio.
+    fn update_row_visibility(&self, ui: &mut Ui, count: i32) {
+        let hide_all = self.dealer_mode && self.field_98c;
+        let dealer = self
+            .dealer
+            .and_then(|d| ui.widget::<NnInventory>(d).map(|w| (d, w.trade_mode)));
+        let dealer_hidden =
+            dealer.is_some_and(|(d, _)| ui.node(d).is_some_and(|n| n.flags & VISIBLE == 0));
+        let mut no_price = true;
+        if let Some((_, trade)) = dealer {
+            if (trade == 3 && self.mode != 4) || (trade == 1 && self.mode == 4) {
+                no_price = false;
+            }
+            if trade == 2 {
+                no_price = false;
+            }
+        }
+        if self.dealer_mode {
+            no_price = false;
+        }
+        for (r, row) in self.rows.iter().enumerate() {
+            let hidden =
+                (self.first_row + r as i32).cast_unsigned() >= count.cast_unsigned() || hide_all;
+            let hide_price = hidden || dealer_hidden || no_price;
+            hide(ui, row.name, hidden);
+            hide(ui, row.price, hide_price);
+            if hidden {
+                hide(ui, row.quantity, true);
+            }
+            hide(ui, row.good_deal, hide_price);
+            hide(ui, row.damage, hidden);
+            hide(ui, row.mission_text, hidden);
+            if row.toggle.is_some() {
+                if hidden || self.mode == 4 || self.mode == 1 {
+                    hide(ui, row.toggle, true);
+                }
+                if self.dealer_mode {
+                    if self.trade_mode != 2 {
+                        prop(ui, row.toggle, Property::Inactive(true));
+                    }
+                } else if !self.input.docked() {
+                    prop(ui, row.toggle, Property::Inactive(true));
+                }
+            }
+            if row.view.is_some() && row.button.is_some() && row.mesh.is_some() {
+                hide(ui, row.button, false);
+                hide(ui, row.mesh, hidden);
+                hide(ui, row.view, false);
+                prop(ui, row.view, Property::Inactive(hidden));
+                prop(ui, row.button, Property::Inactive(hidden));
+                if hidden {
+                    prop(ui, row.view, Property::ToolTip(0));
+                    prop(ui, row.button, Property::ToolTip(0));
+                }
+            }
+        }
+        // The trade-route pair is the own window's (D1148).
+    }
+
+    /// `FillItemRow` for a market entry (health 0, no toggle, not
+    /// equipped, no mission, no empty-hardpoint text, the count not forced):
+    /// the row on the page filled, the counter advanced; whether the entry
+    /// is the selected one.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn fill_market_row(
+        &mut self,
+        ui: &mut Ui,
+        counter: &mut i32,
+        good: &StockedGood,
+        filter: i32,
+        count: i32,
+        price: i32,
+        usable: bool,
+    ) -> bool {
+        let arch_id = good.arch_id;
+        if arch_id == 0 {
+            return false;
+        }
+        let mut transfer = (self.dealer_mode || self.dealer.is_some()) && self.transfer.complete();
+        if filter != self.mode && filter != -1 {
+            return false;
+        }
+        let selected = *counter == self.selected_index;
+        if !selected {
+            transfer = false;
+        }
+        if transfer {
+            if let Some(d) = self.dealer.and_then(|d| ui.widget_mut::<NnInventory>(d)) {
+                d.transfer_arch = arch_id;
+                d.transfer_count = count;
+                d.transfer_price = price;
+            } else {
+                self.transfer_count = count;
+                self.transfer_arch = arch_id;
+                self.transfer_price = price;
+            }
+        }
+        let Some(arch_good) = good.arch_good.clone() else {
+            return false;
+        };
+        let row = (*counter - self.first_row).cast_unsigned() as usize;
+        if row < ROWS {
+            let r = self.rows[row];
+            let selected_flag = usize::from(selected);
+            if let Some(name) = r.name {
+                match &good.equipment {
+                    None => {
+                        ui.property(name, Property::Other(0x1e, 0, 0));
+                    }
+                    Some(equipment) => {
+                        let class = if self.mode == 0 || self.mode == 2 {
+                            equipment.class_number
+                        } else {
+                            0
+                        };
+                        if class != 0 {
+                            let mut caption = Self::catalog_text(
+                                ui,
+                                equipment.ids_name.cast_unsigned(),
+                                SCRATCH_CHARS,
+                            );
+                            caption.extend(Self::catalog_text(ui, 0x3df, SCRATCH_CHARS));
+                            caption.extend(class.to_string().encode_utf16());
+                            caption.extend(Self::catalog_text(ui, 0x3e0, SCRATCH_CHARS));
+                            caption.truncate(SCRATCH_CHARS - 1);
+                            ui.property(name, Property::SetText(Some(&caption)));
+                            if transfer {
+                                prop(ui, self.transfer.name, Property::SetText(Some(&caption)));
+                            }
+                        } else {
+                            let ids = equipment.ids_name.cast_unsigned() as usize;
+                            ui.property(name, Property::Other(0x1e, ids, 0));
+                            if transfer {
+                                prop(ui, self.transfer.name, Property::Other(0x1e, ids, 0));
+                            }
+                        }
+                    }
+                }
+                ui.property(name, Property::Other(0xc, selected_flag, 0));
+            }
+            if let Some(quantity) = r.quantity {
+                let force_zero =
+                    self.dealer_mode && (self.trade_mode != 2 || !arch_good.combinable);
+                let shown = if force_zero { 0 } else { count };
+                let show_count = if force_zero { false } else { shown > 0 };
+                if show_count {
+                    let digits: Vec<u16> = shown.to_string().encode_utf16().collect();
+                    ui.property(quantity, Property::SetText(Some(&digits)));
+                    ui.property(quantity, Property::Other(0xc, selected_flag, 0));
+                    ui.property(quantity, Property::Hidden(false));
+                } else {
+                    ui.property(quantity, Property::SetText(Some(&[])));
+                }
+                if self.mode == 3 {
+                    ui.property(quantity, Property::Hidden(!self.dealer_mode));
+                }
+                if !self.dealer_mode && (self.mode == 0 || self.mode == 2) {
+                    ui.property(quantity, Property::Hidden(true));
+                }
+            }
+            if let Some(price_text) = r.price {
+                if price > 0 {
+                    let text = format_grouped_number(ui, price, -1);
+                    ui.property(price_text, Property::SetText(Some(&text)));
+                    ui.property(price_text, Property::Other(0xc, selected_flag, 0));
+                    if transfer {
+                        prop(ui, self.transfer.price, Property::SetText(Some(&text)));
+                        flags_or(ui, self.transfer.good_deal, ACTIVE | VISIBLE);
+                        let show = if self.dealer_mode {
+                            self.trade_mode == 1
+                        } else {
+                            self.dealer_trade_mode(ui) == Some(1)
+                        };
+                        if show {
+                            flags_or(ui, self.transfer.good_deal, ACTIVE | VISIBLE);
+                        } else {
+                            flags_and(ui, self.transfer.good_deal, 0xfc);
+                        }
+                    }
+                    prop(ui, r.good_deal, Property::Inactive(false));
+                } else {
+                    ui.property(price_text, Property::SetText(Some(&[])));
+                    prop(ui, r.good_deal, Property::Inactive(true));
+                    if transfer {
+                        prop(ui, self.transfer.price, Property::SetText(Some(&[])));
+                        prop(ui, self.transfer.good_deal, Property::Inactive(true));
+                    }
+                }
+            }
+            prop(ui, r.mission_text, Property::SetText(Some(&[])));
+            if let Some(damage) = r.damage {
+                ui.property(damage, Property::Other(0x40, 100, 0));
+                ui.property(damage, Property::Other(0x3f, 0xff26_26ff, 0));
+            }
+            if r.toggle.is_some() {
+                // A market row shows no toggle in the weapons and equipment
+                // filters without a free hardpoint (no ship: D1148), and
+                // none in the others.
+                prop(ui, r.toggle, Property::Hidden(true));
+            }
+            if let Some(deal) = r.good_deal {
+                let (icon, ids) = match &self.input.market {
+                    None => (0, 0),
+                    Some(market) => {
+                        if self.dealer.is_some() {
+                            let p = f64::from(client_market::price(&market.market, arch_good.id));
+                            if p >= f64::from(arch_good.good_sell_price) {
+                                (0, 0x41a)
+                            } else if p > f64::from(arch_good.bad_sell_price) {
+                                (2, 0x41c)
+                            } else {
+                                (1, 0x41b)
+                            }
+                        } else {
+                            let p = f64::from(client_market::price(&market.market, arch_good.id));
+                            if p <= f64::from(arch_good.good_buy_price) {
+                                (3, 0x417)
+                            } else if p < f64::from(arch_good.bad_buy_price) {
+                                (5, 0x419)
+                            } else {
+                                (4, 0x418)
+                            }
+                        }
+                    }
+                };
+                ui.property(deal, Property::Mesh(GOOD_DEAL_ICONS[icon], b""));
+                ui.property(deal, Property::ToolTip(ids));
+                if transfer {
+                    prop(ui, self.transfer.good_deal, Property::ToolTip(ids));
+                    prop(
+                        ui,
+                        self.transfer.good_deal,
+                        Property::Mesh(GOOD_DEAL_ICONS[icon], b""),
+                    );
+                }
+            }
+            prop(ui, r.view, Property::Other(0xc, selected_flag, 0));
+            if let (Some(mesh), Some(button)) = (r.mesh, r.button) {
+                if let Some(icon) = &arch_good.item_icon {
+                    ui.property(mesh, Property::Mesh(icon, b""));
+                    if transfer {
+                        prop(ui, self.transfer.mesh, Property::Mesh(icon, b""));
+                    }
+                }
+                ui.property(mesh, Property::Other(0x19, 0x10000, 0x10000));
+                prop(ui, self.info_card_view, Property::Other(0x19, 0, 0));
+                ui.property(mesh, Property::Other(0xc, selected_flag, 0));
+                ui.property(button, Property::Other(0xc, selected_flag, 0));
+                ui.property(button, Property::ToolTip(arch_good.ids_name));
+            }
+            if let (Some(button), Some(view), Some(name), Some(price_text), Some(quantity)) =
+                (r.button, r.view, r.name, r.price, r.quantity)
+            {
+                let grey = !usable && !selected;
+                let dark = [0x80, 0x80, 0x80, 0xff];
+                let light = [0xc0, 0xc0, 0xc0, 0xff];
+                ui.property(button, Property::Colour(dark, grey));
+                ui.property(view, Property::Colour(dark, grey));
+                ui.property(price_text, Property::Colour(light, grey));
+                ui.property(name, Property::Colour(light, grey));
+                ui.property(quantity, Property::Colour(light, grey));
+            }
+        }
+        *counter += 1;
+        selected
+    }
+
+    // ---- the dealer's market list -------------------------------------------
+
+    /// `CanBuyGood`: always outside the equipment dealer; the base's
+    /// feeling and rank requirements, then a hardpoint for it in the
+    /// partner's weapons and equipment filters (none without a ship:
+    /// D1148) and a launcher in its ammo filter (none in an empty loadout).
+    fn can_buy_good(&self, ui: &Ui, good_id: u32) -> bool {
+        if self.trade_mode != 3 {
+            return true;
+        }
+        let Some(market) = &self.input.market else {
+            return false;
+        };
+        let rank_required = client_market::min_level(&market.market, good_id);
+        let rank = self.input.rank_level;
+        let feeling_required = client_market::min_rep(&market.market, good_id);
+        if f64::from(feeling_required) > f64::from(self.base_feeling) {
+            return false;
+        }
+        if (0..0x3e7).contains(&rank)
+            && f64::from(rank) < f64::from(rank_required)
+            && self.input.single_player
+        {
+            return false;
+        }
+        let partner_mode = self
+            .inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .map_or(0, |i| i.mode);
+        if partner_mode == 0 || partner_mode == 2 {
+            return false;
+        }
+        if partner_mode == 1 {
+            return false;
+        }
+        true
+    }
+
+    /// `SortMarketGoodsByName`: the goods this player can buy first, each
+    /// group by the equipment's name (`_wcsicmp`), in bubble passes.
+    fn sort_by_name(&self, ui: &Ui, goods: &mut Vec<StockedGood>) {
+        let mut records: Vec<(StockedGood, bool, Vec<u16>)> = goods
+            .drain(..)
+            .map(|g| {
+                let can_buy = self.can_buy_good(ui, g.good_id);
+                let name = g.equipment.as_ref().map_or_else(Vec::new, |e| {
+                    Self::catalog_text(ui, e.ids_name.cast_unsigned(), 0x40)
+                });
+                (g, can_buy, name)
+            })
+            .collect();
+        let mut sorted = false;
+        while !sorted {
+            sorted = true;
+            for pair in 0..records.len().saturating_sub(1) {
+                let (a, b) = (&records[pair], &records[pair + 1]);
+                let swap = (!a.1 && b.1)
+                    || (a.1 == b.1 && wcsicmp(&a.2, &b.2) == std::cmp::Ordering::Greater);
+                if swap {
+                    records.swap(pair, pair + 1);
+                    sorted = false;
+                }
+            }
+        }
+        goods.extend(records.into_iter().map(|r| r.0));
+    }
+
+    /// `SortEquipmentMarketGoods`: buyable first, then the class, the
+    /// special flag and the package price.
+    fn sort_equipment(&self, ui: &Ui, goods: &mut Vec<StockedGood>) {
+        let mut records: Vec<(StockedGood, bool, u32, bool, f32)> = goods
+            .drain(..)
+            .map(|g| {
+                let price = self.market_package_price(ui, g.good_id).cast_unsigned() as f32;
+                let can_buy = self.can_buy_good(ui, g.good_id);
+                let (class, special) = g
+                    .equipment
+                    .as_ref()
+                    .map_or((0, false), |e| (e.class_type, e.special));
+                (g, can_buy, class, special, price)
+            })
+            .collect();
+        let mut sorted = false;
+        while !sorted {
+            sorted = true;
+            for pair in 0..records.len().saturating_sub(1) {
+                let (a, b) = (&records[pair], &records[pair + 1]);
+                let swap = if !a.1 && b.1 {
+                    true
+                } else if a.1 == b.1 {
+                    if a.2.cast_signed() > b.2.cast_signed() {
+                        true
+                    } else if a.2 == b.2 {
+                        u8::from(a.3) > u8::from(b.3)
+                            || (a.3 == b.3 && f64::from(a.4) > f64::from(b.4))
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if swap {
+                    records.swap(pair, pair + 1);
+                    sorted = false;
+                }
+            }
+        }
+        goods.extend(records.into_iter().map(|r| r.0));
+    }
+
+    /// The can-buy flags the sorts leave in the market entries, by good.
+    fn can_buy_flags(&self, ui: &Ui, goods: &[StockedGood]) -> Vec<bool> {
+        goods
+            .iter()
+            .map(|g| self.can_buy_good(ui, g.good_id))
+            .collect()
+    }
+
+    /// `GetMarketPackagePrice`: the good's market price, plus its free ammo
+    /// that the market stocks, the hold takes and the ammo cap allows (the
+    /// partner's ship: no hold without one).
+    fn market_package_price(&self, ui: &Ui, good_id: u32) -> i32 {
+        let Some(market) = &self.input.market else {
+            return 0;
+        };
+        let mut price = trunc_to_i32(f64::from(client_market::price(&market.market, good_id)));
+        let Some(good) = market.stocked.iter().find(|g| g.good_id == good_id) else {
+            return price;
+        };
+        let Some(ammo) = &good.free_ammo else {
+            return price;
+        };
+        let mut count = ammo.count;
+        if ammo.stock <= 0 {
+            count = 0;
+        } else if ammo.stock < count {
+            count = ammo.stock;
+        }
+        let gun_volume = good.equipment.as_ref().map_or(0.0, |e| e.volume);
+        let owner_ship = if self.dealer_mode {
+            self.inventory
+                .and_then(|i| ui.widget::<NnInventory>(i))
+                .map_or(0, |i| i.ship_arch_id)
+        } else {
+            self.ship_arch_id
+        };
+        if f64::from(gun_volume) > 0.0 && f64::from(ammo.volume) > 0.0 {
+            // No ship: capacity and use 0 (with one: D1148).
+            let (capacity, used) = (0.0_f32, 0.0_f32);
+            let _ = owner_ship;
+            let mut fit = trunc_to_i32(
+                (f64::from(capacity) - f64::from(used) - f64::from(gun_volume))
+                    / f64::from(ammo.volume),
+            );
+            if fit < 0 {
+                fit = 0;
+            }
+            if count > fit {
+                count = fit;
+            }
+        }
+        let room = self.input.max_player_ammo;
+        if count > room {
+            count = room;
+        }
+        price = price.wrapping_add(count.wrapping_mul(ammo.price));
+        price
+    }
+
+    /// `RefreshMarketList`: the commodity (1) or equipment (3) dealer's rows
+    /// from the base's market, the row count's bookkeeping.
+    fn refresh_market_list(&mut self, ui: &mut Ui) {
+        let Some(market) = self.input.market.clone() else {
+            return;
+        };
+        let mut category = 0;
+        if self.trade_mode == 1 {
+            self.mode = 4;
+        } else if self.trade_mode == 3 {
+            category = 1;
+        }
+        let mut goods: Vec<StockedGood> = market.collect_category(category).cloned().collect();
+        if self.trade_mode == 3 {
+            self.sort_equipment(ui, &mut goods);
+        } else {
+            self.sort_by_name(ui, &mut goods);
+        }
+        let can_buy = self.can_buy_flags(ui, &goods);
+        let mut counter = 0;
+        for (good, can) in goods.iter().zip(can_buy) {
+            let stock = market.market.get(&good.good_id).map_or(0, |e| e.stock);
+            if stock <= 0 {
+                continue;
+            }
+            let filter = if self.trade_mode == 3 {
+                good.filter_mode
+            } else if good.arch_price_zero {
+                5
+            } else {
+                4
+            };
+            let price = self.market_package_price(ui, good.good_id);
+            let _ = self.fill_market_row(ui, &mut counter, good, filter, stock, price, can);
+            // A selected entry's card: D1148 (no selection is made yet).
+        }
+        self.field_4e2 = false;
+        self.update_row_visibility(ui, counter);
+        if counter != self.row_count {
+            prop(
+                ui,
+                self.inventory_scroll,
+                Property::ScrollRange(0, counter - 1),
+            );
+            if self.first_row != 0 && (self.first_row + 5).cast_unsigned() > counter.cast_unsigned()
+            {
+                self.first_row = if counter.cast_unsigned() > 5 {
+                    counter - 5
+                } else {
+                    0
+                };
+                prop(
+                    ui,
+                    self.inventory_scroll,
+                    Property::ScrollValue(self.first_row),
+                );
+            }
+            self.row_count = counter;
+            self.refresh_market_list(ui);
+        }
+        if counter == 0 || self.selected_index.cast_unsigned() >= counter.cast_unsigned() {
+            self.selected_index = -1;
+        }
+        // The equipment dealer's selected good on the partner's 3D view:
+        // D1148.
+    }
+
+    // ---- Update ---------------------------------------------------------------
+
+    /// `NN_Inventory::Update`: the children, a pending bind, the list, the
+    /// scroll bar without a ship, the jettison's pause.
+    fn inventory_update(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.base_update(id);
+        if self.need_bind {
+            self.bind_controls(ui, id);
+            // `G_NnMainButton->FreeScaledBackground()`: the bar's
+            // background is D1135's.
+        }
+        self.refresh_item_list(ui);
+        if self.input.ship_arch_id == 0 {
+            prop(ui, self.inventory_scroll, Property::ScrollRange(0, 0));
+        }
+        if self.field_914 > 0.0 {
+            // `GetClientFrameTimeCapped`: the interface's frame time.
+            let remaining = f64::from(self.field_914) - ui.frame_time;
+            self.field_914 = remaining as f32;
+            if remaining < 0.0 {
+                self.field_914 = 0.0;
+            }
+        }
+    }
+
+    /// `NN_Dealer::Update`: the partner's visibility and panes, the
+    /// children, then while active the list and the welcome, buy, sell,
+    /// transfer and quantity controls from the two windows' selections.
+    fn dealer_update(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(inv) = self.inventory {
+            let visible = ui.node(inv).map_or(0, |n| n.flags & VISIBLE);
+            if let Some(n) = ui.node_mut(id) {
+                n.flags = (n.flags & !VISIBLE) | visible;
+            }
+            let (facts, stats, values) = (
+                self.info_card_facts,
+                self.info_card_stats,
+                self.info_card_values,
+            );
+            if let Some(i) = ui.widget_mut::<NnInventory>(inv)
+                && i.info_card_facts.is_none()
+            {
+                i.info_card_facts = facts;
+                i.info_card_stats = stats;
+                i.info_card_values = values;
+            }
+        }
+        ui.base_update(id);
+        if ui.node(id).is_none_or(|n| n.flags & ACTIVE == 0) {
+            return;
+        }
+        if self.trade_mode == 1 || self.trade_mode == 3 {
+            self.refresh_market_list(ui);
+        }
+        // Trade mode 2's list: D1148.
+        let c = self.dealer_controls;
+        hide(ui, c.error_help, true);
+        self.field_4e2 = false;
+        let own = self.selected_index != -1;
+        // The partner's selected item: none in an empty loadout (with a
+        // ship: D1148).
+        let mut partner = false;
+        let mut any = own || partner;
+        if self.field_98c {
+            any = false;
+            partner = false;
+        }
+        let t = self.transfer;
+        hide(ui, c.welcome_text, any);
+        hide(ui, c.welcome_line, any);
+        hide(ui, c.welcome_help, any);
+        hide(ui, c.buy_text, !own);
+        hide(ui, c.buy_arrow, !own);
+        hide(ui, c.sell_text, !partner);
+        hide(ui, c.sell_arrow, !partner);
+        hide(ui, c.buy_sell_trade_button, !any);
+        hide(ui, t.button, !any);
+        hide(ui, t.view, !any);
+        hide(ui, t.mesh, !any);
+        hide(ui, t.name, !any);
+        hide(ui, c.transfer_quantity, !any);
+        hide(ui, t.damage, !partner);
+        hide(ui, t.price, !any);
+        if self.trade_mode != 1 {
+            flags_and(ui, t.good_deal, 0xfc);
+        } else {
+            hide(ui, t.good_deal, !any);
+            if let Some(w) = c
+                .buy_sell_trade_button
+                .and_then(|b| ui.widget_mut::<WireWidget>(b))
+            {
+                w.wire.sound_slot = if own { 0x25 } else { 0 };
+            }
+        }
+        for control in [
+            c.quantity_prompt,
+            c.quantity_slider,
+            c.quantity_text,
+            c.quantity_price,
+            c.quantity_total,
+            c.transfer_price_text,
+            c.quantity_total_text,
+            c.quantity_edit,
+            c.plus_minus,
+        ] {
+            hide(ui, control, !any);
+        }
+        let caption = if self.trade_mode == 2 {
+            0x32d
+        } else if own {
+            0x32e
+        } else {
+            0x32f
+        };
+        prop(ui, c.buy_sell_trade_button, Property::ToolTip(caption));
+        prop(
+            ui,
+            c.plus_minus,
+            Property::Other(0x1e, if own { 0x482 } else { 0x481 }, 0),
+        );
+        let hide_transfer = !any;
+        if self.field_9f4 != hide_transfer {
+            self.field_9f4 = hide_transfer;
+            self.field_988 = 1;
+            prop(ui, c.quantity_slider, Property::ScrollValue(self.field_988));
+            let digits: Vec<u16> = self.field_988.to_string().encode_utf16().collect();
+            prop(ui, c.quantity_edit, Property::SetText(Some(&digits)));
+        }
+        // With a selection: the price, the quantity and its limits, the
+        // reasons nothing can be bought and the total (D1148). The ship
+        // dealer's price lines: trade mode 2 (D1148).
+        let (traded, pending, refit) = self
+            .inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .map_or((false, false, false), |i| {
+                (i.field_3b8, i.field_3c0 || i.field_3b9, i.field_3c1)
+            });
+        if traded {
+            for control in [
+                c.buy_sell_trade_button,
+                c.buy_text,
+                c.buy_arrow,
+                c.sell_text,
+                c.sell_arrow,
+            ] {
+                hide(ui, control, true);
+            }
+        }
+        if pending {
+            prop(ui, c.error_help, Property::Other(0x1e, 0, 0));
+        }
+        if refit {
+            // The pending good's refit: needs a trade (D1148).
+        }
+    }
+
+    // ---- the open -------------------------------------------------------------
+
+    /// Slot 23's 0xEF01 (`NN_Inventory::Slot23`): `WinControl`'s (placed at
+    /// the parent, shown), the dealer shown, both updated.
+    fn open_window(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(parent) = ui.node(id).and_then(|n| n.parent()) {
+            let position = ui.node(parent).map_or(Vector::ZERO, |n| n.position);
+            self.set_position(ui, id, position);
+        }
+        flags_or(ui, Some(id), ACTIVE | VISIBLE);
+        flags_or(ui, self.dealer, ACTIVE | VISIBLE);
+        self.update(ui, id);
+        if let Some(dealer) = self.dealer {
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(dealer), |d, ui, did| d.update(ui, did));
+            });
+            // The ship dealer's own ship view: trade mode 2 (D1148).
+        }
+    }
+
+    /// Property 0x48: the window opens (the result callback, the saved
+    /// loadout and the bar's 0x66 command are D1148's and D1135's).
+    fn open(&mut self, ui: &mut Ui, id: NodeId) {
+        let trade = self.dealer_trade_mode(ui).unwrap_or(0);
+        if let Some(dealer) = self.dealer {
+            self.field_4e4 = true;
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(dealer), |d, ui, did| {
+                    d.trade_mode = trade;
+                    d.open_window(ui, did);
+                });
+            });
+        }
+        self.result_4e5 = true;
+        if trade == 1 {
+            self.set_mode(ui, id, 4, true);
+        } else if trade == 2 || trade == 3 {
+            self.set_mode(ui, id, 0, true);
+        }
+        self.ship_arch_id = self.input.ship_arch_id;
+        if let Some(d) = self.dealer.and_then(|d| ui.widget::<NnInventory>(d)) {
+            self.transfer = d.transfer;
+        }
+        self.refresh_item_list(ui);
+    }
+}
+
+impl Widget for NnInventory {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn win_control(&self) -> Option<&WinControl> {
+        Some(&self.control)
+    }
+    fn win_control_mut(&mut self) -> Option<&mut WinControl> {
+        Some(&mut self.control)
+    }
+    fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        base::hit_test(ui, id, &self.control, ray)
+    }
+    /// `NN_Inventory::SetPosition`: `WinControl`'s, then the dealer's.
+    fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
+        base::set_position(ui, id, &mut self.control, position);
+        if let Some(dealer) = self.dealer {
+            ui.set_position(dealer, position);
+        }
+    }
+    fn set_orientation(&mut self, ui: &mut Ui, id: NodeId, orientation: Matrix) {
+        base::set_orientation(ui, id, &mut self.control, orientation);
+    }
+    /// `NN_Inventory::Create`: registered under the parent, hidden and
+    /// inactive, the controls bound at the next look.
+    fn create(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        parent: Option<NodeId>,
+        _payload: &mut Payload<'_>,
+    ) -> bool {
+        let _ = ui.base_create(id, parent);
+        flags_and(ui, Some(id), 0xf8);
+        self.need_bind = true;
+        true
+    }
+    fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
+        base::destroy(ui, id, &mut self.control);
+    }
+    fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        base::on_delete(ui, id, &mut self.control);
+    }
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.dealer_mode {
+            self.dealer_update(ui, id);
+        } else {
+            self.inventory_update(ui, id);
+        }
+    }
+    /// `NN_Inventory::Draw`: nothing before the bind or without the HUD;
+    /// the rows' draw layers, the two wire columns joined, `WinControl`'s
+    /// draw. (The hold's bar quads: D1148.)
+    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if ui.services.game_option(GAME_OPT_HUD) == 0 || self.need_bind {
+            return;
+        }
+        let page_row = |index: i32| {
+            let row = index - self.first_row;
+            (index >= 0 && (0..ROWS as i32).contains(&row)).then_some(row as usize)
+        };
+        let hover = page_row(self.hover_index);
+        let selected = page_row(self.selected_index);
+        let in_row = |row: &Row, c: NodeId| {
+            [row.button, row.view, row.damage, row.toggle, row.mesh].contains(&Some(c))
+        };
+        for child in ui.children(id) {
+            let mut layer = 0;
+            if let Some(h) = hover
+                && in_row(&self.rows[h], child)
+            {
+                layer = 1;
+            }
+            if let Some(s) = selected
+                && in_row(&self.rows[s], child)
+            {
+                layer = 2;
+            }
+            if let Some(n) = ui.node_mut(child) {
+                n.draw_layer = layer;
+            }
+        }
+        let buttons: Vec<NodeId> = self.rows.iter().filter_map(|r| r.button).collect();
+        let views: Vec<NodeId> = self.rows.iter().filter_map(|r| r.view).collect();
+        if buttons.len() == ROWS {
+            join_column(ui, &buttons);
+        }
+        if views.len() == ROWS {
+            join_column(ui, &views);
+        }
+        ui.draw_children(id, host);
+    }
+    fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
+        base::mouse_event(ui, id, self, event)
+    }
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
+        base::broadcast(ui, id, self, msg)
+    }
+    /// `NN_Inventory::SetProperty` / `NN_Dealer::SetProperty`: no message
+    /// reaches `WinControl`'s; the children's clicks and the filters are
+    /// D1148's.
+    fn property(&mut self, _ui: &mut Ui, _id: NodeId, _property: Property<'_>) -> isize {
+        0
+    }
+}
+
+/// `WINFACTORY<NN_Inventory>` and `WINFACTORY<NN_Dealer>`.
+pub fn register(factory: &mut Factory) {
+    factory.register(INVENTORY_CLASS, || Box::new(NnInventory::new_inventory()));
+    factory.register(DEALER_CLASS, || Box::new(NnInventory::new_dealer()));
+}
+
+fn set_input(ui: &mut Ui, id: NodeId, input: &InventoryInput) {
+    if let Some(w) = ui.widget_mut::<NnInventory>(id) {
+        w.input = input.clone();
+        if w.dealer_mode {
+            w.base_feeling = input.base_feeling;
+        }
+    }
+}
+
+/// `NnInventoryOpenDealer(trade_mode, ..., 0)`: the inventory under the
+/// bar's inventory button `panel_button` (made unless there is one), the
+/// dealer next to it in `trade_mode` (1 commodities, 3 equipment), both
+/// bound and opened. `None` when a dealer is up or a window cannot be made.
+/// The panel's origin ([`DEALER_PANEL_ORIGIN`]) and the info-card layout
+/// are the bar's (D1135). Each window gets `input` as the factory makes it.
+pub fn open_dealer(
+    ui: &mut Ui,
+    panel_button: NodeId,
+    trade_mode: i32,
+    input: &InventoryInput,
+) -> Option<NodeId> {
+    if ui.find_by_name(DEALER).is_some() {
+        return None;
+    }
+    let mut created = false;
+    let inventory = match ui.find_by_name(INVENTORY) {
+        Some(i) if ui.node(i).is_some_and(|n| n.flags & 4 == 0) => i,
+        _ => {
+            let i = ui.create_by_class(
+                Some(INVENTORY),
+                INVENTORY,
+                Some(panel_button),
+                &mut Payload::None,
+            )?;
+            flags_and(ui, Some(i), 0xfc);
+            created = true;
+            i
+        }
+    };
+    set_input(ui, inventory, input);
+    let parent = ui.node(inventory).and_then(|n| n.parent());
+    if let Some(dealer) = ui.create_by_class(Some(DEALER), DEALER, parent, &mut Payload::None) {
+        set_input(ui, dealer, input);
+        flags_and(ui, Some(dealer), 0xfc);
+        if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
+            i.dealer = Some(dealer);
+        }
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.trade_mode = trade_mode;
+            d.field_980 = 1;
+        }
+        let _ = with_window(ui, Some(dealer), |d, ui, id| d.bind_controls(ui, id));
+        if created {
+            let _ = with_window(ui, Some(inventory), |i, ui, id| i.bind_controls(ui, id));
+        }
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.inventory = Some(inventory);
+        }
+        flags_and(ui, Some(dealer), 0xfc);
+    }
+    let _ = with_window(ui, Some(inventory), |i, ui, id| i.open(ui, id));
+    // Property 0x13 (the ship package) is the ship dealer's (D1148).
+    Some(inventory)
+}
+
+/// The bar's open of the inventory panel (`NN_MainButton::OpenPanel`, then
+/// `Update` at the end of its animation; the bar's events and update are
+/// D1135's): the button shown, then placed at the panel's origin, the
+/// window opened (slot 23's 0xEF01) and shown.
+pub fn panel_opened(ui: &mut Ui, panel_button: NodeId, origin: Vector, window: NodeId) {
+    flags_or(ui, Some(panel_button), ACTIVE | VISIBLE);
+    ui.set_position(panel_button, origin);
+    let _ = with_window(ui, Some(window), |w, ui, id| w.open_window(ui, id));
+    flags_or(ui, Some(window), ACTIVE | VISIBLE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_order_folds_ascii_case_only() {
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(wcsicmp(&w("boron"), &w("Boron")), std::cmp::Ordering::Equal);
+        assert_eq!(
+            wcsicmp(&w("Food Rations"), &w("H-Fuel")),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            wcsicmp(&w("Consumer Goods"), &w("Consumer")),
+            std::cmp::Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn a_dealer_starts_in_trade_mode_one_without_a_selection() {
+        let d = NnInventory::new_dealer();
+        assert!(d.dealer_mode);
+        assert_eq!(d.trade_mode, 1);
+        assert_eq!((d.selected_index, d.row_count, d.field_988), (-1, -1, 1));
+        let i = NnInventory::new_inventory();
+        assert!(!i.dealer_mode);
+        assert_eq!(i.hover_index, -1);
+    }
+}
