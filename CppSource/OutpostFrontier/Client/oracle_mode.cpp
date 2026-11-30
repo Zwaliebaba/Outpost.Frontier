@@ -124,6 +124,28 @@ namespace
     unsigned const kMaxTreeNodes = 100000u;
     int const kMaxTreeDepth = 64;
 
+    // Decision O59 (3): a path under the run folder (the working directory, which the
+    // client-oracle job sets to the run) is written relative to it, so the layout records'
+    // paths compare on any machine. A relative path, or one elsewhere, is written as given.
+    char const* RunRelativePath(char const* Path)
+    {
+        if (Path == nullptr)
+            return Path;
+        char Folder[MAX_PATH];
+        DWORD const Length = GetCurrentDirectoryA(MAX_PATH, Folder);
+        if (Length == 0 || Length >= MAX_PATH)
+            return Path;
+        if (_strnicmp(Path, Folder, Length) != 0)
+            return Path;
+        char const* Rest = Path + Length;
+        // the folder's own trailing separator (a drive root), else the path's.
+        if (Folder[Length - 1] == '\\' || Folder[Length - 1] == '/')
+            return Rest;
+        if (*Rest == '\\' || *Rest == '/')
+            return Rest + 1;
+        return Path;
+    }
+
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
         "server.jsonl", "audio.jsonl"};
@@ -898,7 +920,7 @@ namespace
             FPrefOption const& Row = Rows[Index];
             FOracleJson J;
             Head(J, "opt");
-            J.Str("path", Path);
+            J.Str("path", RunRelativePath(Path));
             J.Str("section", Section);
             J.Uint("i", static_cast<unsigned>(Index));
             J.Int("id", Row.Id);
@@ -1134,7 +1156,7 @@ void OracleOnPageDescLoaded(char const* Path, bool bOk, FUiPageData const* Data)
 
     FOracleJson HeadJ;
     Head(HeadJ, "page");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Bool("ok", bOk);
     HeadJ.Float("aspect", Data != nullptr ? Data->Aspect : 0.0f);
     HeadJ.Uint("entries", Count);
@@ -1145,7 +1167,7 @@ void OracleOnPageDescLoaded(char const* Path, bool bOk, FUiPageData const* Data)
         FUiWidgetEntry const* const Entry = Data->Entries[Index];
         FOracleJson J;
         Head(J, "widget");
-        J.Str("path", Path);
+        J.Str("path", RunRelativePath(Path));
         J.Uint("i", Index);
         J.Str("type", Entry->TypeName);
         J.Str("name", Entry->InstanceName);
@@ -1165,7 +1187,7 @@ void OracleOnWinControlIni(char const* Path, Win3D* Control)
 
     FOracleJson HeadJ;
     Head(HeadJ, "winini");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Uint("nodes", static_cast<unsigned>(Nodes.size()));
     Layout(HeadJ);
 
@@ -1173,7 +1195,7 @@ void OracleOnWinControlIni(char const* Path, Win3D* Control)
     {
         FOracleJson J;
         Head(J, "winnode");
-        J.Str("path", Path);
+        J.Str("path", RunRelativePath(Path));
         NodeFields(J, Nodes[Index], static_cast<int>(Index));
         Layout(J);
     }
@@ -1185,7 +1207,7 @@ void OracleOnKeyListLoaded(char const* Path, NnPreferences const* Preferences)
         return;
     FOracleJson HeadJ;
     Head(HeadJ, "keylist");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.BeginArray("group_names");
     for (int Group = 0; Group < 3; ++Group)
         HeadJ.Int(nullptr, Preferences->GroupNameIds[Group]);
@@ -1200,7 +1222,7 @@ void OracleOnKeyListLoaded(char const* Path, NnPreferences const* Preferences)
             FKeyRow const& Row = Rows[Index];
             FOracleJson J;
             Head(J, "keyrow");
-            J.Str("path", Path);
+            J.Str("path", RunRelativePath(Path));
             J.Int("group", Group);
             J.Uint("i", static_cast<unsigned>(Index));
             KeyRowKey(J, "primary", Row.Primary);
@@ -1221,7 +1243,7 @@ void OracleOnOptListLoaded(char const* Path, bool bOpened, NnPreferences const* 
         return;
     FOracleJson HeadJ;
     Head(HeadJ, "optlist");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Bool("opened", bOpened);
     HeadJ.Uint("seed_mode", Preferences->bSeedMode);
     Layout(HeadJ);
@@ -1240,7 +1262,7 @@ void OracleOnHudElementsLoaded(char const* Path, HUDItem* Head_, int StaticBlend
 
     FOracleJson HeadJ;
     Head(HeadJ, "hud");
-    HeadJ.Str("path", Path);
+    HeadJ.Str("path", RunRelativePath(Path));
     HeadJ.Int("static_blend", StaticBlend);
     HeadJ.Uint("items", Count);
     Layout(HeadJ);
@@ -1320,7 +1342,7 @@ void OracleOnAsteroidFieldRead(char const* Path, FCliAsteroid const* Field, int 
         return;
     FOracleJson J;
     Head(J, "asteroidfield");
-    J.Str("path", Path);
+    J.Str("path", RunRelativePath(Path));
     J.Bool("opened", bOpened);
     J.Int("cube_size", Field->CubeSize);
     J.Int("fill_dist", Field->FillDistAt24);
@@ -1430,7 +1452,7 @@ void OracleOnNebulaRead(char const* Path, FNebulaEffect const* Nebula, bool bOpe
     int const* const I = reinterpret_cast<int const*>(B);
     FOracleJson J;
     Head(J, "nebula");
-    J.Str("path", Path);
+    J.Str("path", RunRelativePath(Path));
     J.Bool("opened", bOpened);
     J.BeginObject("exterior");
     J.Float("bit_radius", F[0xa4 / 4]);
@@ -1734,7 +1756,7 @@ void OracleOnRoomLoaded(RoomData const* Room)
         FOracleJson J;
         RoomHead(J, "roomscene", Room, Index);
         J.Int("type", Script->Type);
-        J.Str("path", Script->Path);
+        J.Str("path", RunRelativePath(Script->Path));
         J.Uint("priority", Script->Priority);
         Layout(J);
     }
