@@ -25,7 +25,10 @@ on:
 
 concurrency:
   group: client-oracle-${{ github.ref }}
-  cancel-in-progress: true
+  # A branch's newer push replaces its run. A run on main finishes, queued behind the
+  # one before it (as Rust CI and the data run do): with merges every few minutes and a
+  # run of 45 minutes, cancelling on main left no merge commit judged (O60, 2026-11-30).
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
