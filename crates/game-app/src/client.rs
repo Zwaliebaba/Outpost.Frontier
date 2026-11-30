@@ -37,6 +37,9 @@
 //! [`ClientCore::single_precision`] for frames 1 and 2, which the main
 //! menu's column reads when it is built and when it is updated.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use neuron_client::engine::Engine;
 use neuron_client::render::ff::device::Backend;
 use neuron_client::ui::page::PageDesc;
@@ -51,6 +54,7 @@ use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::LocationController;
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::frame::FrameHost;
+use crate::hud_events::{EventServices, HudEvents};
 use crate::intro::char_select_single::{
     self, PAGE_FILE, Roster, RosterRow, RowDetails, enter_load_game_page,
 };
@@ -136,6 +140,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub oracle: Option<OracleRun>,
     /// `G_KeyMap`.
     pub keymap: KeyMap,
+    /// The HUD command dispatcher's registry, which the screens register
+    /// with through the interface's services ([`EventServices`]).
+    pub events: Rc<RefCell<HudEvents>>,
     /// The location controller's maps and state (`menu_universe_base.cpp`,
     /// P5.9).
     pub location: LocationController,
@@ -212,17 +219,30 @@ pub struct ClientContext<'a, I, C: Clock> {
 }
 
 impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
-    /// The context before `EnterClientState`: no server yet; `start_server`
+    /// The context before `EnterClientState`: no server yet, the
+    /// interface's services wrapped so that the screens' event
+    /// registrations reach [`ClientCore::events`]; `start_server`
     /// starts the in-process server with `request` when the intro connects,
     /// and `now` is the clock the login's waits read, in seconds.
     pub fn new(
-        interface: I,
+        mut interface: I,
         clock: ClientTiming<C>,
         oracle: Option<OracleRun>,
         start_server: StartLocalServer<'a>,
         request: LocalServerRequest,
         now: Box<dyn FnMut() -> f64 + 'a>,
     ) -> Self {
+        let events = Rc::new(RefCell::new(HudEvents::default()));
+        if let Some(ui) = interface.ui() {
+            let inner = std::mem::replace(
+                &mut ui.services,
+                Box::new(neuron_client::ui::services::NoServices),
+            );
+            ui.services = Box::new(EventServices {
+                inner,
+                events: Rc::clone(&events),
+            });
+        }
         Self {
             interface,
             core: ClientCore {
@@ -231,6 +251,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 link: None,
                 oracle,
                 keymap: KeyMap::new(),
+                events,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 loading_screen: LoadingScreen::default(),
@@ -560,6 +581,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         run.script.frame_tick(&mut ClientHost {
             ui: self.interface.ui(),
             pending_state: &mut core.pending_state,
+            keymap: &core.keymap,
+            events: &core.events,
         });
         let frame = run.script.frame();
         if let Some(log) = core.link.as_mut().and_then(|l| l.receiver.log.as_mut()) {
@@ -870,8 +893,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app = Some(app);
         true
     }
-    fn destroy(&mut self, _cx: &mut ClientContext<'_, I, C>) {
+    /// `DestroySpaceState`: the space application dropped, then
+    /// `NnSystemShutdown`.
+    fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         self.app = None;
+        nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// `UpdateSpaceState`: 0 to stay, 6 to leave space.
@@ -902,14 +928,25 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     }
 }
 
+/// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
+/// without an interface).
+fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    if let Some(ui) = cx.interface.ui() {
+        crate::neuronet::system_shutdown(
+            ui,
+            &mut cx.core.nn_main_button,
+            &mut cx.core.nn_arrival_text,
+        );
+    }
+}
+
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
 /// frame enters the player's base (`EnterGameflowBase`), each frame after
 /// it steps the base (`UpdateGameflowBaseFrame`), and `Destroy` leaves it
 /// (`LeaveGameflowBase`). The first frame also starts the NeuroNet bar
-/// (`NnSystemInit(true)`, stream A's `neuronet::main_button`);
-/// `NnSystemShutdown` on `Destroy` has no port yet (D1703; the space state
-/// does not call it either), and the black frame before the base is entered
-/// draws nothing yet.
+/// (`NnSystemInit(true)`, `neuronet::main_button`) and `Destroy` ends it
+/// (`NnSystemShutdown`, [`crate::neuronet::system_shutdown`]); the black
+/// frame before the base is entered draws nothing yet.
 #[derive(Debug, Default)]
 pub struct Gameflow {
     state: crate::base::gameflow::GameflowState,
@@ -1006,11 +1043,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, param: i32) -> bool {
         self.state.init(param)
     }
-    /// `GF::Destroy`: the base left, then no first frame pending.
+    /// `GF::Destroy`: the base left, `NnSystemShutdown`, then no first frame
+    /// pending.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let _ = self.with_location(cx, |_, controller, server, host| {
             crate::base::gameflow::leave_gameflow_base(controller, server, host);
         });
+        nn_system_shutdown(cx);
         self.state.destroy();
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
