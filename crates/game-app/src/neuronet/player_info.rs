@@ -13,13 +13,16 @@
 //! `Create`), `Draw`'s rows (filled from the first row, the rest hidden,
 //! the frame column joined), `SortFactions`, the statistics and the faction
 //! list of `OnPlayerStats` over a [`PlayerStats`] and a [`PlayerInfoInput`]
-//! its owner sets, and `SetProperty`'s scroll and infocard close. Left
-//! (D1151): the visit flags of "he_p_grp" told to the server, the stats
-//! request once a second, the close button, the faction infocard
-//! (`ShowFactionInfocard`), the reputation bars' darkening quads and the
-//! pulsed colour of the player's own faction, and slot 23's 0xEF02.
+//! its owner sets (the constructor's visit flags of "he_p_grp" stored in
+//! its visit map), and `SetProperty`'s scroll and infocard close. Left
+//! (D1151): those visit flags told to the server, the stats request once a
+//! second and the delivery of its answer, the close button, the faction
+//! infocard (`ShowFactionInfocard`), the reputation bars' darkening quads
+//! and the pulsed colour of the player's own faction, and slot 23's 0xEF02.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+use game_sim::data::reputation::{Reputation, group_id};
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_rich_text_win,
@@ -104,8 +107,6 @@ pub struct PlayerInfoInput {
     pub affiliation: u32,
     /// `GetPlayerVisitFlags` over the visit map: the groups with an entry.
     pub visit_flags: BTreeMap<u32, u8>,
-    /// `Reputation::IsStoryFaction`.
-    pub story_factions: BTreeSet<u32>,
     /// `Reputation::get_name`: each group's name ids.
     pub group_names: BTreeMap<u32, u32>,
     /// `Archetype::GetShip(id)->ObjectType` of the ship archetypes.
@@ -198,7 +199,10 @@ impl Default for NnPlayerInfo {
     fn default() -> Self {
         Self {
             control: WinControl::default(),
+            // `GbSinglePlayer` starts true; a multiplayer sheet comes from
+            // the factory `panel_opened` shadows the class with.
             input: PlayerInfoInput {
+                single_player: true,
                 affiliation: u32::MAX,
                 ..PlayerInfoInput::default()
             },
@@ -554,7 +558,7 @@ impl NnPlayerInfo {
             let Some(&flags) = self.input.visit_flags.get(&group) else {
                 continue;
             };
-            if flags & 1 == 0 || self.input.story_factions.contains(&group) {
+            if flags & 1 == 0 || Reputation::is_story_faction(group) {
                 continue;
             }
             self.factions.push(Faction {
@@ -614,7 +618,7 @@ impl NnPlayerInfo {
                 0 => 0x636,
                 _ => 0x635,
             };
-            prop(ui, self.faction_frames[row], Property::Other(3, caption, 0));
+            prop(ui, self.faction_frames[row], Property::ToolTip(caption));
         }
         let frames: Vec<NodeId> = self.faction_frames.iter().flatten().copied().collect();
         if frames.len() == ROWS {
@@ -757,23 +761,58 @@ impl Widget for NnPlayerInfo {
     }
 }
 
-/// `WINFACTORY<NN_PlayerInfo>`.
+/// `WINFACTORY<NN_PlayerInfo>`: the single-player sheet (`Create` reads
+/// `SinglePlayer()`, whose flag starts true); [`panel_opened`] shadows the
+/// class with the multiplayer one around a multiplayer open.
 pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || Box::new(NnPlayerInfo::default()));
 }
 
-/// The bar's open of the panel (`OnScaleFinished`, the bar's update and
-/// animations being D1135's): the window made under the panel's button
-/// with `input`, the button placed at the panel's origin, the window's
-/// slot 23 0xEF01 (`WinControl`'s, which takes nothing) and the window
-/// shown.
+fn multiplayer_sheet() -> Box<dyn Widget> {
+    let mut sheet = NnPlayerInfo::default();
+    sheet.input.single_player = false;
+    Box::new(sheet)
+}
+
+/// The visit flags the constructor gives the "he_p_grp" group.
+pub const HE_P_GRP_VISIT_FLAGS: u8 = 0x41;
+
+/// `SetPlayerVisitFlags(id, flags, ...)` on a visit map: an entry that
+/// already has every bit of `flags` stays; otherwise `flags` is stored (not
+/// or-ed). (Telling the server: D1151.)
+pub fn set_player_visit_flags(map: &mut BTreeMap<u32, u8>, id: u32, flags: u8) {
+    if map.get(&id).is_some_and(|&f| f & flags == flags) {
+        return;
+    }
+    map.insert(id, flags);
+}
+
+/// The bar's open of the panel (`OpenPanel`, then `OnScaleFinished`; the
+/// bar's update and animations are D1135's): the panel's button shown, the
+/// window made under it (its constructor's visit flags of "he_p_grp" stored
+/// in the player's visit map, `input`'s), the button placed at the panel's
+/// origin, the window's slot 23 0xEF01 (`WinControl`'s, which takes nothing)
+/// and the window shown.
 pub fn panel_opened(
     ui: &mut Ui,
     button: NodeId,
     origin: Vector,
-    input: PlayerInfoInput,
+    mut input: PlayerInfoInput,
 ) -> Option<NodeId> {
-    let id = ui.create_by_class(Some(CLASS), CLASS, Some(button), &mut Payload::None)?;
+    flags_or(ui, Some(button), ACTIVE | VISIBLE);
+    set_player_visit_flags(
+        &mut input.visit_flags,
+        group_id(b"he_p_grp"),
+        HE_P_GRP_VISIT_FLAGS,
+    );
+    if !input.single_player {
+        ui.factory.register(CLASS_NAME, multiplayer_sheet);
+    }
+    let id = ui.create_by_class(Some(CLASS), CLASS, Some(button), &mut Payload::None);
+    if !input.single_player {
+        ui.factory.unregister(CLASS_NAME);
+    }
+    let id = id?;
     if let Some(w) = ui.widget_mut::<NnPlayerInfo>(id) {
         w.input = input;
     }

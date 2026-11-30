@@ -6,20 +6,27 @@
 //!
 //! The NeuroNet bar makes the window under its player-information button
 //! and places the button at the panel's origin (`panel_opened`; the bar's
-//! update and animations are D1135's). The test runs the window's updates
-//! and draws, which set the rows, then compares its subtree with the
-//! dump's, the nodes' indices and depths counted from the window. The
+//! update and animations are D1135's). The window then asks the server for
+//! the statistics once a second and takes its answer (D1151 in the port):
+//! the test gives it the last answer the run records before the dump (its
+//! `SendCommonRequestPlayerStats`), over the player's visit map from the
+//! run's `SendCommonSetVisitedState` and the factions' names and the ship
+//! types of the game data. It runs the window's updates and draws, which
+//! set the rows, then compares its subtree with the dump's, the nodes'
+//! indices and depths counted from the window. The
 //! window is built on the engine's UI manager (the recording backend, the
 //! fake font backend), whose mesh loader gives `Create` its mesh's box.
 //! Left out: `rtti` (decision O53 (4)) and the text windows' heights, which
 //! only the Windows font backend gives.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use game_app::neuronet::{self, main_button, player_info};
 use game_app::oracle::tree::dump_nodes;
+use game_sim::data::config::{DataConfig, GameData};
 use neuron_client::engine::{Engine, EngineConfig};
 use neuron_client::render::ff::device::RecordingBackend;
 use neuron_client::text::font::fake::FakeBackend;
@@ -200,6 +207,16 @@ fn engine() -> Option<Engine<RecordingBackend>> {
     Some(Engine::new(config, RecordingBackend::default()).expect("the engine"))
 }
 
+/// The frame of the C++ run's tree dump `dump`.
+fn dump_frame(tree: &str, dump: u32) -> u32 {
+    let marker = format!("\"dump\":{dump},");
+    let line = tree
+        .lines()
+        .find(|l| l.contains("\"rec\":\"dump\"") && l.contains(&marker))
+        .expect("the dump's head");
+    field(line, "frame").parse().unwrap()
+}
+
 /// The dump number of the C++ run's tree dump labelled `label`.
 fn dump_labelled(tree: &str, label: &str) -> Option<u32> {
     let marker = format!("\"label\":\"{label}\"");
@@ -209,9 +226,113 @@ fn dump_labelled(tree: &str, label: &str) -> Option<u32> {
     field(line, "dump").parse().ok()
 }
 
-/// The sheet as the bar opens it on the engine's UI manager, after
-/// `frames` updates and draws; `None` without the data.
-fn sheet(frames: u32) -> Option<(Engine<RecordingBackend>, NodeId)> {
+/// The game data of the master copy.
+fn game_data() -> GameData {
+    let config = DataConfig::read(&Host::new(exe_dir()), b"OutpostFrontier.ini").expect("the ini");
+    let mut data = GameData::new();
+    data.load(&Host::new(data_dir()), &config, None);
+    data
+}
+
+/// What the sheet reads of the game data: the factions' names and the ship
+/// archetypes' types; the player's visit map is `visit_flags`.
+fn input(data: &GameData, visit_flags: BTreeMap<u32, u8>) -> player_info::PlayerInfoInput {
+    player_info::PlayerInfoInput {
+        single_player: true,
+        affiliation: u32::MAX,
+        visit_flags,
+        group_names: data
+            .reputation
+            .groups()
+            .map(|(id, _)| (id, data.reputation.get_name(id)))
+            .collect(),
+        ship_types: data
+            .archetypes
+            .ships
+            .iter()
+            .map(|(&id, ship)| (id, ship.eq_obj.root.object_type))
+            .collect(),
+    }
+}
+
+/// The bytes of a record's `Data` field (hex).
+fn data_bytes(line: &str) -> Vec<u8> {
+    let at = line.find("\"Data\":\"").expect("Data") + 8;
+    let end = at + line[at..].find('"').expect("the end of Data");
+    (at..end)
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&line[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+fn le_u32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// The client's visit map from the run's `SendCommonSetVisitedState` calls
+/// up to `frame` (each a count and that many id and flags entries, stored
+/// as the client stores them).
+fn visit_map(iclient: &str, frame: u32) -> BTreeMap<u32, u8> {
+    let mut map = BTreeMap::new();
+    for line in iclient.lines().filter(|l| {
+        l.contains("\"m\":\"SendCommonSetVisitedState\"")
+            && field(l, "frame").parse::<u32>().unwrap() <= frame
+    }) {
+        let b = data_bytes(line);
+        let count = le_u32(&b, 0) as usize;
+        for n in 0..count {
+            let at = 4 + n * 5;
+            player_info::set_player_visit_flags(&mut map, le_u32(&b, at), b[at + 4]);
+        }
+    }
+    map
+}
+
+/// The last statistics block the server answered with up to `frame` (the
+/// run's `SendCommonRequestPlayerStats`, IClient slot 94).
+fn last_stats(iclient: &str, frame: u32) -> Option<player_info::PlayerStats> {
+    let line = iclient.lines().rev().find(|l| {
+        l.contains("\"m\":\"SendCommonRequestPlayerStats\"")
+            && field(l, "frame").parse::<u32>().unwrap() <= frame
+    })?;
+    let b = data_bytes(line);
+    let i = |at: usize| le_u32(&b, at).cast_signed();
+    let kills = i(0x20) as usize;
+    let reps = i(0x30) as usize;
+    assert_eq!(b.len(), 0x34 + 8 * (kills + reps), "the block's size");
+    let pair = |at: usize| (le_u32(&b, at), le_u32(&b, at + 4));
+    Some(player_info::PlayerStats {
+        total_missions: i(0),
+        total_time_seconds: f32::from_bits(le_u32(&b, 0x10)),
+        systems_visited: i(0x14),
+        bases_visited: i(0x18),
+        jump_holes_found: i(0x1c),
+        level: i(0x24),
+        worth: i(0x28),
+        next_level_requirement: i(0x2c),
+        ship_kills: (0..kills)
+            .map(|n| {
+                let (a, c) = pair(0x34 + 8 * n);
+                (a, c.cast_signed())
+            })
+            .collect(),
+        reputations: (0..reps)
+            .map(|n| {
+                let (g, f) = pair(0x34 + 8 * (kills + n));
+                (g, f32::from_bits(f))
+            })
+            .collect(),
+    })
+}
+
+/// The sheet as the bar opens it on the engine's UI manager with `input`,
+/// given `stats` (the server's answer) when there is one, after `frames`
+/// updates and draws; `None` without the data.
+fn sheet_with(
+    input: player_info::PlayerInfoInput,
+    stats: Option<&player_info::PlayerStats>,
+    frames: u32,
+) -> Option<(Engine<RecordingBackend>, NodeId)> {
     let mut engine = engine()?;
     let ui = engine.ui_mut().expect("the UI manager");
     let mut files = DataFiles(data_dir());
@@ -232,18 +353,29 @@ fn sheet(frames: u32) -> Option<(Engine<RecordingBackend>, NodeId)> {
     let button = ui
         .find_by_name(player_info::PANEL_BUTTON)
         .expect("the bar's player-information button");
-    let input = player_info::PlayerInfoInput {
-        single_player: true,
-        affiliation: u32::MAX,
-        ..player_info::PlayerInfoInput::default()
-    };
     let id = player_info::panel_opened(ui, button, main_button::PANEL_ORIGIN[3], input)
         .expect("NN_PlayerInfo");
+    if let Some(stats) = stats {
+        player_info::on_player_stats(ui, id, stats);
+    }
     for _ in 0..frames {
         ui.update_all(1.0 / 30.0);
         ui.draw_all(&mut QuadHost::default());
     }
     Some((engine, id))
+}
+
+/// The sheet with no statistics and an empty visit map.
+fn sheet(frames: u32) -> Option<(Engine<RecordingBackend>, NodeId)> {
+    sheet_with(
+        player_info::PlayerInfoInput {
+            single_player: true,
+            affiliation: u32::MAX,
+            ..player_info::PlayerInfoInput::default()
+        },
+        None,
+        frames,
+    )
 }
 
 #[test]
@@ -265,12 +397,18 @@ fn the_sheet_equals_the_cpp_clients_dump() {
         println!("notice: OUTPOST_CLIENT_ORACLE_BASE_DIR is not set; nothing was compared");
         return;
     };
-    let Some((mut engine, _)) = sheet(2) else {
+    let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let dump = dump_labelled(&text, "nn-playerinfo").expect("a dump labelled nn-playerinfo");
+    let frame = dump_frame(&text, dump);
+    let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let stats = last_stats(&iclient, frame).expect("the server's statistics before the dump");
+    let data = game_data();
+    let Some((mut engine, _)) =
+        sheet_with(input(&data, visit_map(&iclient, frame)), Some(&stats), 2)
+    else {
         return;
     };
     let ui = engine.ui_mut().unwrap();
-    let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
-    let dump = dump_labelled(&text, "nn-playerinfo").expect("a dump labelled nn-playerinfo");
     let prefix = format!("{{\"dump\":{dump},\"i\":");
     let cpp: Vec<String> = text
         .lines()
@@ -280,13 +418,8 @@ fn the_sheet_equals_the_cpp_clients_dump() {
     let port = dump_nodes(ui, dump).nodes;
     let ours = subtree(&port, "NN_PlayerInfo");
     let theirs = subtree(&cpp, "NN_PlayerInfo");
-    // A comparison of nothing fails: the C++ dump has the window (the
-    // window and its 58 controls with their descendants).
-    assert!(
-        theirs.len() > 58,
-        "NN_PlayerInfo in the C++ dump {dump}: {} nodes",
-        theirs.len()
-    );
+    // The window and its 58 controls; a comparison of nothing fails.
+    assert_eq!(theirs.len(), 59, "NN_PlayerInfo in the C++ dump {dump}");
     for (a, b) in ours.iter().zip(&theirs) {
         assert_eq!(a, b);
     }
