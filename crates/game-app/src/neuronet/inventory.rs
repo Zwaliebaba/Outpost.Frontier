@@ -46,6 +46,7 @@ use super::cargo_bar::{self, CargoBarInit};
 use super::market::{MarketView, StockedGood};
 use super::repair::format_grouped_number;
 use super::ship_view::{self, ShipViewInit};
+use crate::base::market as client_market;
 
 /// The inventory's factory class and window name.
 pub const INVENTORY: &[u8] = b"NN_Inventory";
@@ -1750,7 +1751,7 @@ impl NnInventory {
                     None => (0, 0),
                     Some(market) => {
                         if self.dealer.is_some() {
-                            let p = f64::from(market.price(arch_good.id));
+                            let p = f64::from(client_market::price(&market.market, arch_good.id));
                             if p >= f64::from(arch_good.good_sell_price) {
                                 (0, 0x41a)
                             } else if p > f64::from(arch_good.bad_sell_price) {
@@ -1759,7 +1760,7 @@ impl NnInventory {
                                 (1, 0x41b)
                             }
                         } else {
-                            let p = f64::from(market.price(arch_good.id));
+                            let p = f64::from(client_market::price(&market.market, arch_good.id));
                             if p <= f64::from(arch_good.good_buy_price) {
                                 (3, 0x417)
                             } else if p < f64::from(arch_good.bad_buy_price) {
@@ -1825,9 +1826,9 @@ impl NnInventory {
         let Some(market) = &self.input.market else {
             return false;
         };
-        let rank_required = market.min_level(good_id);
+        let rank_required = client_market::min_level(&market.market, good_id);
         let rank = self.input.rank_level;
-        let feeling_required = market.min_rep(good_id);
+        let feeling_required = client_market::min_rep(&market.market, good_id);
         if f64::from(feeling_required) > f64::from(self.base_feeling) {
             return false;
         }
@@ -1937,7 +1938,7 @@ impl NnInventory {
         let Some(market) = &self.input.market else {
             return 0;
         };
-        let mut price = trunc_to_i32(f64::from(market.price(good_id)));
+        let mut price = trunc_to_i32(f64::from(client_market::price(&market.market, good_id)));
         let Some(good) = market.stocked.iter().find(|g| g.good_id == good_id) else {
             return price;
         };
@@ -2002,10 +2003,10 @@ impl NnInventory {
         let can_buy = self.can_buy_flags(ui, &goods);
         let mut counter = 0;
         for (good, can) in goods.iter().zip(can_buy) {
-            if market.entries.get(&good.good_id).map_or(0, |e| e.stock) <= 0 {
+            let stock = market.market.get(&good.good_id).map_or(0, |e| e.stock);
+            if stock <= 0 {
                 continue;
             }
-            let stock = super::market::STOCKED;
             let filter = if self.trade_mode == 3 {
                 good.filter_mode
             } else if good.arch_price_zero {

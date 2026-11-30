@@ -8,7 +8,9 @@
 //! run's own records: the base is the one the run's `SendServerSetStartRoom`
 //! names (iclient.jsonl; the ship dealer room's `room` record in
 //! layout.jsonl names the same base), found among `universe.ini`'s bases by
-//! its id; its market's ships come through `market_ship_rows`, its name from
+//! its id; its market is filled as the base loads (`base::market::fill`,
+//! the rand state not the C++'s, which no shipped base's variance reads)
+//! and its ships come through `market_ship_rows`, its name from
 //! the universe, the money and rank from `outdir/newplayer.fl`. The player
 //! has no ship archetype there: the reference sets it from two places, the
 //! `SendServerSetShipArch` IClient call, which the oracle's IClient proxy
@@ -27,7 +29,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use game_app::neuronet::{self, ship_trader};
+use game_app::base::market::ClientMarket;
+use game_app::neuronet::{self, market, ship_trader};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::config::{DataConfig, GameData};
 use neuron_client::engine::{Engine, EngineConfig};
@@ -40,6 +43,7 @@ use neuron_client::ui::tree::{NodeId, QuadHost};
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::ini::IniReader;
+use neuron_core::rng::CrtRand;
 use neuron_core::vfs::Host;
 
 fn data_dir() -> PathBuf {
@@ -245,11 +249,30 @@ fn new_player() -> Option<(i32, i32)> {
     money.map(|m| (m, rank))
 }
 
+/// The oracle mode's `srand` seed (`kOracleRandSeed`, the start record's
+/// `seed`).
+const ORACLE_SEED: u32 = 0x4f52_4143;
+
+/// The client's market of the base `base_id`, filled as the base loads
+/// (`base::market::fill` through `neuronet::market::client_market`), each
+/// good drawing a `rand` from a generator on the oracle's seed. The C++
+/// client's draws before the base loads are not reproduced, so its rand
+/// state there is not; no base of the shipped data sets `price_variance`
+/// (the test checks the base's), and at a variance of 0 the scale is
+/// exactly 1 whatever the draw.
+fn base_market(data: &GameData, base_id: u32) -> ClientMarket {
+    if let Some(base) = data.bases.base(base_id) {
+        assert_eq!(base.price_variance, 0.0, "base {base_id}'s price_variance");
+    }
+    let mut rng = CrtRand::with_seed(ORACLE_SEED);
+    market::client_market(data, base_id, &mut || rng.rand())
+}
+
 /// The window's input at the base `base_id`.
 fn input(data: &GameData, base_id: u32) -> ship_trader::ShipTraderInput {
     let (credits, rank_level) = new_player().expect("newplayer.fl's money");
     ship_trader::ShipTraderInput {
-        rows: ship_trader::market_ship_rows(data, base_id),
+        rows: ship_trader::market_ship_rows(data, &base_market(data, base_id)),
         credits,
         current_ship: None,
         has_ship_archetype: false,
@@ -272,7 +295,7 @@ fn a_base_with_ships(data: &GameData) -> u32 {
         .bases
         .keys()
         .copied()
-        .find(|&id| !ship_trader::market_ship_rows(data, id).is_empty())
+        .find(|&id| !ship_trader::market_ship_rows(data, &base_market(data, id)).is_empty())
         .expect("a base that sells ships")
 }
 
@@ -311,7 +334,7 @@ fn every_market_ship_has_its_package_ship_and_icon() {
     let data = game_data();
     let mut rows = 0;
     for &base in data.universe.bases.keys() {
-        for row in ship_trader::market_ship_rows(&data, base) {
+        for row in ship_trader::market_ship_rows(&data, &base_market(&data, base)) {
             assert!(
                 row.package && row.ids_name != 0 && row.icon.is_some(),
                 "{row:#?}"
@@ -330,7 +353,9 @@ fn the_window_lists_the_markets_ships() {
     }
     let data = game_data();
     let base = a_base_with_ships(&data);
-    let rows = ship_trader::market_ship_rows(&data, base).len().min(3);
+    let rows = ship_trader::market_ship_rows(&data, &base_market(&data, base))
+        .len()
+        .min(3);
     let Some((mut engine, id)) = dealer_window(input(&data, base), 1) else {
         return;
     };
@@ -405,7 +430,7 @@ fn the_window_equals_the_cpp_clients_ship_dealer_dump() {
         "base {base} in universe.ini"
     );
     assert!(
-        !ship_trader::market_ship_rows(&data, base).is_empty(),
+        !ship_trader::market_ship_rows(&data, &base_market(&data, base)).is_empty(),
         "base {base} has a ship market"
     );
     // No ship: the recorded IClient call that gives one is not made before

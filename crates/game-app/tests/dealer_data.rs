@@ -11,7 +11,9 @@
 //! inventory (`panel_opened`; the bar's update is D1135's). The input comes
 //! from the game data and the run's own records: the base is the one the
 //! run's `SendServerSetStartRoom` names (iclient.jsonl; the dealer rooms'
-//! `room` records in layout.jsonl name the same base), its market through
+//! `room` records in layout.jsonl name the same base), its market filled as
+//! the base loads (`base::market::fill`; the rand state is not the C++'s,
+//! which no shipped base's variance reads) and viewed through
 //! `MarketView::build`, its name from the universe, the money and rank from
 //! `outdir/newplayer.fl`, the ammo cap from the game's constants. The player
 //! has no ship archetype (the run makes no `SendServerSetShipArch` before
@@ -28,8 +30,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use game_app::base::market::ClientMarket;
 use game_app::neuronet::inventory::{self, InventoryInput};
-use game_app::neuronet::market::MarketView;
+use game_app::neuronet::market::{self, MarketView};
 use game_app::neuronet::{self, main_button};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::config::{DataConfig, GameData};
@@ -43,6 +46,7 @@ use neuron_client::ui::tree::{NodeId, QuadHost};
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::ini::IniReader;
+use neuron_core::rng::CrtRand;
 use neuron_core::vfs::Host;
 
 fn data_dir() -> PathBuf {
@@ -236,11 +240,30 @@ fn dump_labelled(tree: &str, label: &str) -> Option<u32> {
     field(line, "dump").parse().ok()
 }
 
+/// The oracle mode's `srand` seed (`kOracleRandSeed`, the start record's
+/// `seed`).
+const ORACLE_SEED: u32 = 0x4f52_4143;
+
+/// The client's market of the base `base_id`, filled as the base loads
+/// (`base::market::fill` through `neuronet::market::client_market`), each
+/// good drawing a `rand` from a generator on the oracle's seed. The C++
+/// client's draws before the base loads are not reproduced, so its rand
+/// state there is not; no base of the shipped data sets `price_variance`
+/// (the test checks the base's), and at a variance of 0 the scale is
+/// exactly 1 whatever the draw.
+fn base_market(data: &GameData, base_id: u32) -> ClientMarket {
+    if let Some(base) = data.bases.base(base_id) {
+        assert_eq!(base.price_variance, 0.0, "base {base_id}'s price_variance");
+    }
+    let mut rng = CrtRand::with_seed(ORACLE_SEED);
+    market::client_market(data, base_id, &mut || rng.rand())
+}
+
 /// The input at the base `base_id`.
 fn input(data: &GameData, base_id: u32) -> InventoryInput {
     let (credits, rank_level) = new_player().expect("newplayer.fl's money");
     InventoryInput {
-        market: Some(Rc::new(MarketView::build(data, base_id))),
+        market: Some(Rc::new(MarketView::build(data, base_market(data, base_id)))),
         credits,
         ship_arch_id: 0,
         last_mode: 0,
@@ -332,7 +355,7 @@ fn the_base_markets_stock_their_dealers_goods() {
     let mut commodities = 0;
     let mut equipment = 0;
     for &base in data.universe.bases.keys() {
-        let market = MarketView::build(&data, base);
+        let market = MarketView::build(&data, base_market(&data, base));
         for good in market.collect_category(0) {
             assert!(good.arch_good.is_some(), "{good:#?}");
             commodities += 1;
@@ -359,7 +382,12 @@ fn a_commodity_trader_lists_the_bases_commodities() {
         .bases
         .keys()
         .copied()
-        .find(|&b| MarketView::build(&data, b).collect_category(0).count() > 0)
+        .find(|&b| {
+            MarketView::build(&data, base_market(&data, b))
+                .collect_category(0)
+                .count()
+                > 0
+        })
         .expect("a base that sells commodities");
     let input = input(&data, base);
     let stocked = input.market.as_ref().unwrap().collect_category(0).count();

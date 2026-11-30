@@ -1,18 +1,10 @@
-//! The client's market of the base the player is docked at
-//! (`client_base_market.cpp`: `ClientMarketFill`, `ClientMarketCollectCategory`,
-//! `ClientMarketGetPrice`, ...) as the base's dealer windows read it, with
-//! what the windows read of each stocked good's archetype
-//! (`nn_inventory.cpp`'s `NnItemFilterMode`, `nn_dealer.cpp`'s sort keys).
-//!
-//! The client fills one entry for every good of the goods list: the base's
-//! market entry, or the good's own price with no stock and the buy-and-sell
-//! transaction type. [`MarketView::build`] keeps every entry's price, type
-//! and requirements, and for the stocked entries (a minimum and a positive
-//! maximum, stock 0x7F000000) what the windows read of the good.
-//!
-//! `ClientMarketFill` rolls a price scale per good from `rand()` within the
-//! base's `price_variance`; no base of the shipped data sets one, so the scale
-//! is 1 and the roll is left out (D1146).
+//! What the base's dealer windows read on top of the client's market
+//! (`base::market`, `client_base_market.cpp`): for each stocked good, its
+//! archetype's views (`nn_inventory.cpp`'s `NnItemFilterMode`, the class
+//! number of `FillItemRow`'s name, `nn_dealer.cpp`'s sort keys), the good
+//! its rows show and its free ammo. [`client_market`] fills the market of a
+//! base from the game data as the client does when the base loads
+//! (`base::market::fill`, with the caller's `rand`).
 
 use std::collections::BTreeMap;
 
@@ -20,21 +12,27 @@ use game_sim::data::archetype::equipment::{Equipment, EquipmentKind};
 use game_sim::data::config::GameData;
 use neuron_core::num::trunc_to_i32;
 
-/// A stocked entry's stock (`ClientMarketFill`).
-pub const STOCKED: i32 = 0x7F00_0000;
+use crate::base::market::{self, ClientMarket, ListGood};
 
-/// One entry of the client market.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MarketEntry {
-    pub good_id: u32,
-    /// `MarketGoodInfo::Price`.
-    pub price: f32,
-    /// `MarketGoodInfo::Type`.
-    pub transaction: i32,
-    pub min_level: f32,
-    pub min_rep: f32,
-    /// [`STOCKED`] or 0.
-    pub stock: i32,
+/// `ClientMarketFill(market, base->PriceVariance, base)` for the base
+/// `base_id` from the game data (the goods list in its order), each good
+/// drawing one `rand`; an empty market for an unknown base.
+pub fn client_market(data: &GameData, base_id: u32, rand: &mut dyn FnMut() -> i32) -> ClientMarket {
+    let mut out = ClientMarket::new();
+    let Some(base) = data.bases.base(base_id) else {
+        return out;
+    };
+    let goods: Vec<ListGood> = data
+        .goods
+        .goods()
+        .iter()
+        .map(|g| ListGood {
+            id: g.id,
+            price: g.price,
+        })
+        .collect();
+    market::fill(&mut out, base.price_variance, &base.market, &goods, rand);
+    out
 }
 
 /// What the dealer windows read of a stocked good's equipment archetype.
@@ -99,12 +97,14 @@ pub struct StockedGood {
     pub free_ammo: Option<FreeAmmo>,
 }
 
-/// The market of one base as the dealer windows read it.
+/// The market of the base the player is docked at, with what the dealer
+/// windows read of its stocked goods.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarketView {
-    /// Every good's entry, by good id.
-    pub entries: BTreeMap<u32, MarketEntry>,
-    /// The stocked entries whose good the list knows, in key order.
+    /// The client's market.
+    pub market: ClientMarket,
+    /// The entries in stock whose good the list knows, in key order (the
+    /// entries `ClientMarketCollectCategory` takes).
     pub stocked: Vec<StockedGood>,
 }
 
@@ -233,48 +233,16 @@ fn special(equipment: &Equipment, all: &BTreeMap<u32, Equipment>) -> bool {
 }
 
 impl MarketView {
-    /// `ClientMarketFill` for the base `base_id` (scale 1, D1146) and what
-    /// the windows read of each stocked good. Empty for an unknown base.
+    /// The views of `market`'s stocked goods over the game data.
     #[must_use]
-    pub fn build(data: &GameData, base_id: u32) -> MarketView {
-        let mut view = MarketView::default();
-        let Some(base) = data.bases.base(base_id) else {
-            return view;
-        };
-        for good in data.goods.goods() {
-            let entry = match base.market.get(&good.id) {
-                Some(m) => MarketEntry {
-                    good_id: m.good_id,
-                    price: m.price,
-                    transaction: m.transaction.0,
-                    min_level: m.min_level,
-                    min_rep: m.min_rep,
-                    stock: if m.min_inventory != 0 && m.max_inventory > 0 {
-                        STOCKED
-                    } else {
-                        0
-                    },
-                },
-                None => MarketEntry {
-                    good_id: good.id,
-                    price: good.price,
-                    transaction: 0,
-                    min_level: 0.0,
-                    min_rep: 0.0,
-                    stock: 0,
-                },
-            };
-            view.entries.insert(good.id, entry);
-        }
+    pub fn build(data: &GameData, market: ClientMarket) -> MarketView {
         let all = &data.archetypes.equipment;
-        let stocked: Vec<MarketEntry> = view
-            .entries
-            .values()
-            .filter(|e| e.stock > 0)
-            .cloned()
-            .collect();
-        for entry in stocked {
-            let Some(good) = data.goods.find_by_id(entry.good_id) else {
+        let mut stocked = Vec::new();
+        for entry in market.values() {
+            if entry.stock <= 0 {
+                continue;
+            }
+            let Some(good) = data.goods.find_by_id(entry.info.good_id) else {
                 continue;
             };
             let arch_id = good.arch_id;
@@ -291,13 +259,13 @@ impl MarketView {
                 bad_sell_price: g.bad_sell_price,
             });
             let arch_good_id = data.goods.arch_to_good(arch_id);
-            let arch_price_zero = f64::from(view.price(arch_good_id)) == 0.0;
+            let arch_price_zero = f64::from(market::price(&market, arch_good_id)) == 0.0;
             let filter_mode = equipment.map_or(5, |e| {
                 filter_mode(
                     e,
                     all,
                     arch_price_zero,
-                    arch_good_id != 0 && data.goods.find_by_id(arch_good_id).is_some(),
+                    data.goods.find_by_id(arch_good_id).is_some(),
                 )
             });
             let free_ammo = (good.free_ammo_arch_id != 0 && good.free_ammo_count > 0).then(|| {
@@ -306,8 +274,8 @@ impl MarketView {
                 FreeAmmo {
                     arch_id: good.free_ammo_arch_id,
                     count: good.free_ammo_count,
-                    price: trunc_to_i32(f64::from(view.price(ammo_good))),
-                    stock: view.entries.get(&ammo_good).map_or(0, |e| e.stock),
+                    price: trunc_to_i32(f64::from(market::price(&market, ammo_good))),
+                    stock: market.get(&ammo_good).map_or(0, |e| e.stock),
                     volume: if ammo_arch == 0 {
                         0.0
                     } else {
@@ -315,8 +283,8 @@ impl MarketView {
                     },
                 }
             });
-            view.stocked.push(StockedGood {
-                good_id: entry.good_id,
+            stocked.push(StockedGood {
+                good_id: entry.info.good_id,
                 arch_id,
                 category: good.category.value(),
                 equipment: equipment.map(|e| EquipmentView {
@@ -332,45 +300,7 @@ impl MarketView {
                 free_ammo,
             });
         }
-        view
-    }
-
-    /// `ClientMarketGetPrice`: the entry's price (times the scale 1),
-    /// truncated; above 9999999 that, below 0 one; 0 for a good the market
-    /// does not hold.
-    #[must_use]
-    pub fn price(&self, good_id: u32) -> f32 {
-        let Some(entry) = self.entries.get(&good_id) else {
-            return 0.0;
-        };
-        let truncated = trunc_to_i32(f64::from(entry.price) * 1.0);
-        let mut price = truncated as f32;
-        if f64::from(truncated) > 9_999_999.0 {
-            price = 9_999_999.0;
-        }
-        if price < 0.0 {
-            price = 1.0;
-        }
-        price
-    }
-
-    /// `ClientMarketGetTransactionType`: -1 for a good the market does not
-    /// hold.
-    #[must_use]
-    pub fn transaction_type(&self, good_id: u32) -> i32 {
-        self.entries.get(&good_id).map_or(-1, |e| e.transaction)
-    }
-
-    /// `ClientMarketGetMinLevel` (0 without an entry).
-    #[must_use]
-    pub fn min_level(&self, good_id: u32) -> f32 {
-        self.entries.get(&good_id).map_or(0.0, |e| e.min_level)
-    }
-
-    /// `ClientMarketGetMinRep` (-1 without an entry).
-    #[must_use]
-    pub fn min_rep(&self, good_id: u32) -> f32 {
-        self.entries.get(&good_id).map_or(-1.0, |e| e.min_rep)
+        MarketView { market, stocked }
     }
 
     /// `ClientMarketCollectCategory`: the stocked goods of `category`, in

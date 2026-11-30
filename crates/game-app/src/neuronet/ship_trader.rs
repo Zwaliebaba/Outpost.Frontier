@@ -6,9 +6,9 @@
 //!
 //! The navigation bar's dealer tab makes it (`WinFactoryCreate` with no
 //! parent, [`open`]); `Create` needs the market's ships, so the window is
-//! made with its [`ShipTraderInput`] already set. [`market_ship_rows`] is
-//! the client market's part (`ClientMarketFill`, `ClientMarketCollectCategory`,
-//! `ClientMarketGetPrice`) over the game data.
+//! made with its [`ShipTraderInput`] already set. [`market_ship_rows`]
+//! reads the ships of the client's market (`base::market`:
+//! `ClientMarketCollectCategory`, `ClientMarketGetPrice`).
 //!
 //! The port so far: `Create`, `RefreshRows`, `Update`, `Draw`'s state (the
 //! row layers and the two frame columns), `SetProperty`'s row clicks and
@@ -35,6 +35,8 @@ use neuron_core::num::trunc_to_i32;
 
 use game_sim::data::config::GameData;
 use game_sim::data::goods::GoodCategory;
+
+use crate::base::market::{self as client_market, ClientMarket};
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
 use super::repair::format_grouped_number;
@@ -132,49 +134,19 @@ pub struct ShipTraderInput {
     pub base_name_ids: i32,
 }
 
-/// `ClientMarketGetPrice` with the market's scale 1 (no base sets
-/// `price_variance`): the base's entry, else the good's price, truncated;
-/// above 9999999 that, below 0 one; 0 for a good the list does not know.
-fn market_price(data: &GameData, base_id: u32, good_id: u32) -> f32 {
-    let base = data.bases.base(base_id);
-    let price = match base.and_then(|b| b.market.get(&good_id)) {
-        Some(entry) => entry.price,
-        None => match data.goods.find_by_id(good_id) {
-            Some(good) => good.price,
-            None => return 0.0,
-        },
-    };
-    let truncated = trunc_to_i32(f64::from(price) * 1.0);
-    let mut out = truncated as f32;
-    if f64::from(truncated) > 9_999_999.0 {
-        out = 9_999_999.0;
-    }
-    if out < 0.0 {
-        out = 1.0;
-    }
-    out
-}
-
-/// The client market's ships at the base `base_id` (`ClientMarketFill` with
-/// the base's entries, then `ClientMarketCollectCategory(.., 3)`): the
-/// stocked entries (a minimum and a positive maximum) whose good is a ship
-/// package, in the map's key order, with what `Create` reads of each.
-///
-/// `ClientMarketFill` rolls a price scale per good from `rand()` within the
-/// base's `price_variance`; no base of the shipped data sets one, so the
-/// scale is 1 and the roll is left out (D1144).
+/// The client market's ships (`ClientMarketCollectCategory(market, .., 3)`
+/// over the base's `market`, `base::market`): the entries in stock whose
+/// good is a ship package, in key order, with what `Create` reads of each
+/// and its price (`ClientMarketGetPrice`).
 #[must_use]
-pub fn market_ship_rows(data: &GameData, base_id: u32) -> Vec<ShipRow> {
-    let Some(base) = data.bases.base(base_id) else {
-        return Vec::new();
-    };
+pub fn market_ship_rows(data: &GameData, market: &ClientMarket) -> Vec<ShipRow> {
     let archetypes = &data.archetypes;
     let mut rows = Vec::new();
-    for (&good_id, entry) in &base.market {
-        if !(entry.min_inventory != 0 && entry.max_inventory > 0) {
+    for (&good_id, entry) in market {
+        if entry.stock <= 0 {
             continue;
         }
-        let Some(package) = data.goods.find_by_id(entry.good_id) else {
+        let Some(package) = data.goods.find_by_id(entry.info.good_id) else {
             continue;
         };
         if package.category != GoodCategory::Ship {
@@ -183,8 +155,8 @@ pub fn market_ship_rows(data: &GameData, base_id: u32) -> Vec<ShipRow> {
         let mut row = ShipRow {
             good_id,
             package: true,
-            min_level: entry.min_level,
-            min_rep: entry.min_rep,
+            min_level: entry.info.min_level,
+            min_rep: entry.info.min_rep,
             ..ShipRow::default()
         };
         // The hull and its ship (the reference tests neither: D1145).
@@ -198,14 +170,14 @@ pub fn market_ship_rows(data: &GameData, base_id: u32) -> Vec<ShipRow> {
             };
             row.ids_name = ship.eq_obj.root.ids_name;
             row.info_ids = [ship.ids_info1, ship.ids_info2, ship.ids_info3];
-            let mut price = trunc_to_i32(f64::from(market_price(data, base_id, hull.id)));
+            let mut price = trunc_to_i32(f64::from(client_market::price(market, hull.id)));
             for addon in &package.addon_low {
                 let good = data.goods.arch_to_good(addon.arch_id);
                 if good & 0x3fff_ffff == 0 {
                     continue;
                 }
                 let unit = trunc_to_i32(
-                    f64::from(market_price(data, base_id, good)) * f64::from(addon.health),
+                    f64::from(client_market::price(market, good)) * f64::from(addon.health),
                 );
                 price = price.wrapping_add(addon.count.wrapping_mul(unit));
             }
