@@ -907,8 +907,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
 /// it steps the base (`UpdateGameflowBaseFrame`), and `Destroy` leaves it
 /// (`LeaveGameflowBase`). The first frame also starts the NeuroNet bar
 /// (`NnSystemInit(true)`, stream A's `neuronet::main_button`);
-/// `NnSystemShutdown` on `Destroy` has no port yet (the space state does
-/// not call it either), and the black frame before the base is entered
+/// `NnSystemShutdown` on `Destroy` has no port yet (D1703; the space state
+/// does not call it either), and the black frame before the base is entered
 /// draws nothing yet.
 #[derive(Debug, Default)]
 pub struct Gameflow {
