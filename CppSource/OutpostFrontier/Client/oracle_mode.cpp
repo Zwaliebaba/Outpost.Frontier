@@ -83,6 +83,9 @@
 #include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand
 #include "hud_element_list.h"      // HUDItem
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
+#include "hud_target.h"           // HudIsMousePickBlocked (the command note)
+#include "menu_universe_base.h"   // IsClientLocationInTransition (the command note)
+#include "nn_modal.h"             // G_bNnScreenUp (the command note)
 #include "list_box.h"              // ListBox (the row command)
 #include "menu_keymap_config.h"    // FKeyCmd, FKeyMapGroup, the oracle views
 #include "nn_preferences.h"        // NnPreferences, FKeyRow, FPrefOption
@@ -680,9 +683,16 @@ namespace
             Record->Byte18 = 0;
             Up = HudDispatchCommand(Id, 1) != 0 ? 1 : 0;
         }
-        char Text[96];
-        sprintf(Text, "id=%u active=%d vk=%d mods=%u down=%d up=%d", Id, bActive ? 1 : 0,
-                Binding.VirtualKey, Binding.Modifiers, Down, Up);
+        // The gates NN_MainButton::OnEvent and the HUD's handlers test (HudIsMousePickBlocked's
+        // terms) and whether a handler holds the input focus, which filters mode-1 dispatches.
+        char Text[192];
+        sprintf(Text,
+                "id=%u active=%d vk=%d mods=%u down=%d up=%d nnscreen=%d cursor=%d paused=%d "
+                "transition=%d pickblocked=%d focus=%d",
+                Id, bActive ? 1 : 0, Binding.VirtualKey, Binding.Modifiers, Down, Up,
+                G_bNnScreenUp ? 1 : 0, static_cast<int>(GetClientMouseCursorDrawFlag()),
+                IsClientServerTickPaused() ? 1 : 0, IsClientLocationInTransition() ? 1 : 0,
+                HudIsMousePickBlocked() ? 1 : 0, HudGetInputFocus() != nullptr ? 1 : 0);
         *Note = Text;
         return true;
     }

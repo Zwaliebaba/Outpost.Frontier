@@ -16,6 +16,42 @@ waitscreen client 3 900
 wait 300
 dump base
 
+# The NeuroNet bar's panels, first, while the base is fresh, through their key-map commands
+# (NN_MainButton::OnEvent's 0x63 to 0x6b; a click on the bar's icons posts the same events):
+# the navigation map, the inventory, the story star (the mission log), the player's
+# information and the help, each opened, dumped and cancelled. The command notes give the
+# gates OnEvent tests.
+command USER_NAV_MAP
+wait 120
+dump nn-navmap
+command USER_CANCEL
+wait 60
+dump nn-navmap-closed
+command USER_INVENTORY
+wait 120
+dump nn-inventory
+command USER_CANCEL
+wait 60
+dump nn-inventory-closed
+command USER_STORY_STAR
+wait 120
+dump nn-missionlog
+command USER_CANCEL
+wait 60
+dump nn-missionlog-closed
+command USER_PLAYER_STATS
+wait 120
+dump nn-playerinfo
+command USER_CANCEL
+wait 60
+dump nn-playerinfo-closed
+command USER_HELP
+wait 120
+dump nn-help
+command USER_CANCEL
+wait 60
+dump nn-help-closed
+
 # The navigation bar's dealers (their meshes: commod_trader, equipment_dealer, ship_dealer)
 # each lead to a room; its salesman (salesman.3db: RoomControl2 in the commodity trader's
 # room, RoomControl3 in the other two, client-oracle run 45982622014's r1 dumps 6, 9 and 12)
@@ -60,8 +96,7 @@ wait 60
 dump repair-closed
 
 # The bar (ButtonControl2, bar.3db): its room, then each of its first three room buttons (the
-# news and mission vendors among them), each dumped and cancelled. Appended after the screens
-# above, so their dump numbers do not move.
+# news and mission vendors among them), each dumped and cancelled.
 clickat ButtonControl2
 wait 300
 dump bar-room
@@ -83,40 +118,5 @@ dump bar-button3
 command USER_CANCEL
 wait 60
 dump bar-button3-closed
-
-# The NeuroNet bar's panels through their key-map commands (NN_MainButton::OnEvent's 0x63 to
-# 0x6b; a click on the bar's icons posts the same events): the navigation map, the inventory,
-# the story star (the mission log), the player's information and the help, each opened, dumped
-# and cancelled.
-command USER_NAV_MAP
-wait 120
-dump nn-navmap
-command USER_CANCEL
-wait 60
-dump nn-navmap-closed
-command USER_INVENTORY
-wait 120
-dump nn-inventory
-command USER_CANCEL
-wait 60
-dump nn-inventory-closed
-command USER_STORY_STAR
-wait 120
-dump nn-missionlog
-command USER_CANCEL
-wait 60
-dump nn-missionlog-closed
-command USER_PLAYER_STATS
-wait 120
-dump nn-playerinfo
-command USER_CANCEL
-wait 60
-dump nn-playerinfo-closed
-command USER_HELP
-wait 120
-dump nn-help
-command USER_CANCEL
-wait 60
-dump nn-help-closed
 
 quit
