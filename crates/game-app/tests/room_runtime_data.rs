@@ -14,16 +14,37 @@
 //! the run's files; the render surface is the run's `display` record. A
 //! run that made no room runtime fails. Without the
 //! variable it prints a notice.
+//!
+//! The room's animations (`RoomControlStartAnimations`, the `roomanims`
+//! record before each runtime's `roompads`) play on the main prop's
+//! instance in that engine.
+//!
+//! The room's flashlights (`RoomControlLoadFlashlights`, the
+//! `roomflashlights` record after each runtime's) are resolved on the main
+//! prop's instance in that engine.
+//!
+//! Each prop's engine instance (`MiscUtilLoadEngineInstance`, the
+//! `engineinst` record) is made by the runtime in one engine over the
+//! recording backend and `outdir/`'s data, the rooms in the run's order: a PetalDB
+//! prop's load comes just before its `roompropload` record, an archetype's
+//! just after it (a ship's loadout loads after that, and is not judged).
 
 use std::path::PathBuf;
 
 use game_app::base::market::{self, ClientMarket, ListGood};
 use game_app::base::room_data::RoomData;
-use game_app::base::room_runtime::{self, RuntimeInputs};
-use game_app::oracle::room::{room_pads_line, room_runtime_line};
+use game_app::base::room_runtime::{self, RuntimeInputs, RuntimeProp};
+use game_app::oracle::engine::engine_instance_line;
+use game_app::oracle::room::{
+    room_animations_line, room_flashlights_line, room_pads_line, room_prop_load_line,
+    room_runtime_line,
+};
 use game_sim::data::Reports;
 use game_sim::data::config::{DataConfig, GameData};
+use neuron_client::engine::{Engine, EngineConfig};
+use neuron_client::render::ff::device::RecordingBackend;
 use neuron_client::scene_script::ScriptModule;
+use neuron_client::window::DisplayMode;
 use neuron_core::vfs::Host;
 
 fn outdir() -> PathBuf {
@@ -52,6 +73,34 @@ fn saved_ship_archetype(dir: &std::path::Path) -> u32 {
         .filter_map(|l| l.split_once('='))
         .find(|(k, _)| k.trim().eq_ignore_ascii_case("ship_archetype"))
         .map_or(0, |(_, v)| neuron_core::id::create_id(v.trim().as_bytes()))
+}
+
+/// The client's engine over the recording backend and `outdir/`'s data.
+fn engine(root: &std::path::Path, surface: (u32, u32)) -> Engine<RecordingBackend> {
+    let mode = DisplayMode {
+        width: surface.0,
+        height: surface.1,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(root.join("data"), mode);
+    config.engine_ini = std::fs::read(root.join("NeuronComponents.ini")).ok();
+    config.client_ini = std::fs::read(root.join("OutpostFrontier.ini")).ok();
+    config.audio_device = false;
+    Engine::new(config, RecordingBackend::default()).expect("the engine")
+}
+
+/// The `engineinst` record of the prop whose `roompropload` record is
+/// `lines[at]`: the one just before it for a PetalDB prop, just after it
+/// for an archetype.
+fn instance_record<'a>(lines: &[&'a str], at: usize, prop: &RuntimeProp) -> Option<&'a str> {
+    let near = if matches!(prop.category, 0 | 5 | 6) {
+        at.checked_sub(1)
+    } else {
+        Some(at + 1)
+    };
+    near.and_then(|i| lines.get(i))
+        .copied()
+        .filter(|l| l.contains("\"rec\":\"engineinst\""))
 }
 
 #[test]
@@ -88,10 +137,32 @@ fn room_runtime_records_equal_the_cpp_client() {
     );
 
     let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
-    let cpp: Vec<&str> = text
-        .lines()
-        .filter(|l| l.contains("\"rec\":\"roompads\"") || l.contains("\"rec\":\"roomruntime\""))
+    let lines: Vec<&str> = text.lines().collect();
+    let cpp: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| {
+            l.contains("\"rec\":\"roompads\"")
+                || l.contains("\"rec\":\"roomanims\"")
+                || l.contains("\"rec\":\"roomruntime\"")
+                || l.contains("\"rec\":\"roomflashlights\"")
+        })
         .collect();
+    // The `roompropload` records just before each `roompads` record: the
+    // runtime's props (a scene script's spawned props load elsewhere).
+    let mut prop_loads: Vec<Vec<(usize, &str)>> = Vec::new();
+    let mut pending: Vec<(usize, &str)> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if l.contains("\"rec\":\"roompropload\"") {
+            pending.push((i, l));
+        } else if l.contains("\"rec\":\"roompads\"") {
+            prop_loads.push(std::mem::take(&mut pending));
+        }
+    }
+    let mut engine = engine(&root, surface);
+    let mut prop_records = 0;
+    let mut instances = 0;
+    let mut flashlights = 0;
     let mut module = ScriptModule::new();
     let mut reports = Reports::default();
     let mut port = Vec::new();
@@ -121,15 +192,54 @@ fn room_runtime_records_equal_the_cpp_client() {
             &mut || 0,
         );
         let inputs = RuntimeInputs {
-            rtc: &data.rtc_slider,
+            game: &data,
             market: Some(&client_market),
-            goods: &data.goods,
             player_ship_archetype: archetype,
             surface,
         };
-        let runtime = room_runtime::create(id, room.base_id, &room_data, &inputs, &mut reports);
+        let runtime = room_runtime::create(
+            id,
+            room.base_id,
+            &room_data,
+            &inputs,
+            Some(&mut engine),
+            &mut reports,
+        );
+        let loads = prop_loads.get(runtimes).cloned().unwrap_or_default();
+        let tail = &loads[loads.len().saturating_sub(runtime.props.len())..];
+        assert_eq!(
+            tail.len(),
+            runtime.props.len(),
+            "room {id}: the C++ run loaded {} props, the port makes {}",
+            tail.len(),
+            runtime.props.len()
+        );
+        for (&(at, c), prop) in tail.iter().zip(&runtime.props) {
+            let name = String::from_utf8_lossy(&prop.name).into_owned();
+            assert_eq!(
+                room_prop_load_line(frame, prop),
+                c,
+                "room {id}: the prop {name}"
+            );
+            prop_records += 1;
+            let (Some(mesh), Some(loaded)) = (prop.mesh.as_deref(), prop.loaded.as_ref()) else {
+                continue;
+            };
+            let record = instance_record(&lines, at, prop)
+                .unwrap_or_else(|| panic!("room {id}: the prop {name} has no engineinst record"));
+            let cpp_frame = uint_field(record, "frame").expect("a frame");
+            assert_eq!(
+                engine_instance_line(cpp_frame, mesh, loaded, Some(&prop.scripts), true),
+                record,
+                "room {id}: the prop {name}'s engine instance"
+            );
+            instances += 1;
+        }
+        port.push(room_animations_line(frame, &runtime, &room_data));
         port.push(room_pads_line(frame, &runtime));
         port.push(room_runtime_line(frame, &runtime));
+        port.push(room_flashlights_line(frame, &runtime));
+        flashlights += runtime.flashlights.len();
         runtimes += 1;
     }
     if let Some(i) = cpp.iter().zip(&port).position(|(c, p)| *c != p.as_str()) {
@@ -142,8 +252,9 @@ fn room_runtime_records_equal_the_cpp_client() {
     }
     assert_eq!(cpp.len(), port.len(), "the record counts differ");
     assert!(runtimes > 0, "the run made no room runtime");
+    assert!(instances > 0, "no prop made an engine instance");
     println!(
-        "layout.jsonl: {runtimes} room runtimes, {} records equal",
+        "layout.jsonl: {runtimes} room runtimes, {} records equal ({flashlights} flashlights), {prop_records} prop loads and {instances} engine instances equal",
         cpp.len()
     );
 }

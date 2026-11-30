@@ -195,6 +195,13 @@ impl OracleJson {
         self
     }
 
+    /// `Bool(nullptr, value)`.
+    pub fn item_bool(&mut self, value: bool) -> &mut Self {
+        self.sep(None);
+        self.text.push_str(if value { "true" } else { "false" });
+        self
+    }
+
     /// `Uint(nullptr, value)`.
     pub fn item_uint(&mut self, value: u32) -> &mut Self {
         self.sep(None);
@@ -207,6 +214,16 @@ impl OracleJson {
         self.sep(None);
         let _ = write!(self.text, "\"{:08x}\"", value.to_bits());
         self
+    }
+
+    /// `FloatArray(name, values, count)`: an array of the values' bit
+    /// patterns.
+    pub fn float_array(&mut self, name: &str, values: &[f32]) -> &mut Self {
+        self.begin_array(name);
+        for &v in values {
+            self.item_float(v);
+        }
+        self.end_array()
     }
 
     /// `Str(nullptr, value)`: a narrow string element, up to its first NUL.
