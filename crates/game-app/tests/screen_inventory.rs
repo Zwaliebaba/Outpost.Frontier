@@ -170,37 +170,37 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_GroupControl",
         Compared("client_context_data.rs", "NN_GroupControl"),
     ),
-    // The mission windows: no oracle script runs a mission yet.
+    // P5.11 (owner, 2026-11-30): the mission windows, a script's offer box
+    // and the cargo scanner, stream D's.
     (
         Factory,
         "MissionObjectiveWindow",
-        Planned("not in the plan: a mission run"),
+        Planned("P5.11 (stream D)"),
     ),
     (
         Factory,
         "MissionLogMoveToNNWindow",
-        Planned("not in the plan: a mission run"),
+        Planned("P5.11 (stream D)"),
     ),
     (
         Factory,
         "MissionLogMoveFromNNWindow",
-        Planned("not in the plan: a mission run"),
+        Planned("P5.11 (stream D)"),
     ),
     (
         Factory,
         "NeuroNetMissionMessage",
-        Planned("not in the plan: a mission run"),
+        Planned("P5.11 (stream D)"),
     ),
     (
         Factory,
         "NN_OfferDialog",
-        Planned("not in the plan: a script's bar offer"),
+        Planned("P5.11 (stream D)"),
     ),
-    // Space.
     (
         Factory,
         "NN_Scanner",
-        Planned("not in the plan: the cargo scanner (P5.7 or P5.10)"),
+        Planned("P5.11 (stream D)"),
     ),
     // Multiplayer.
     (Factory, "ChatControl", Multiplayer),
