@@ -780,6 +780,33 @@ pub struct BeamEffectArch {
     pub pad_7c: f32,
 }
 
+impl BeamEffectArch {
+    /// The numbers the beam's geometry reads (`FBeamEffectArch` from
+    /// +0x04): `sec_core_width` (+0x70) and +0x7c are read by no builder.
+    #[must_use]
+    pub fn shape(&self) -> neuron_client::render::effects::beam::BeamShape {
+        neuron_client::render::effects::beam::BeamShape {
+            segment_mode: self.segment_mode,
+            head_texture: self.uv_mode_v,
+            trail_texture: self.uv_mode_u,
+            tip_color: self.tip_color,
+            tail_color: self.tail_color,
+            core_color: self.core_color,
+            sec_core_color: self.sec_core_color,
+            outer_color: self.outer_color,
+            sec_outer_color: self.sec_outer_color,
+            head_brightness: self.head_brightness,
+            trail_brightness: self.trail_brightness,
+            tip_length: self.tip_length,
+            tail_length: self.tail_length,
+            core_length: self.core_length,
+            core_width: self.core_width,
+            head_width: self.head_width,
+            flash_size: self.flash_size,
+        }
+    }
+}
+
 impl Default for BeamEffectArch {
     /// `BeamArchInitDefaults`: every float 1.0.
     fn default() -> Self {
@@ -1475,5 +1502,24 @@ mod tests {
         types[3].radius = 10.0;
         assert_eq!(type_lod_blend(&types, &lods, 3, cam, 160.0), Some(0.25));
         assert_eq!(type_lod_blend(&types, &lods, 99, cam, 160.0), Some(1.0));
+    }
+
+    #[test]
+    fn a_beam_archetype_gives_its_shape() {
+        let arch = BeamEffectArch {
+            segment_mode: 1,
+            uv_mode_v: 1,
+            core_length: 12.0,
+            tail_length: 3.0,
+            head_width: 2.0,
+            ..BeamEffectArch::default()
+        };
+        let shape = arch.shape();
+        assert_eq!(shape.segment_mode, 1);
+        assert_eq!(shape.head_texture, 1);
+        assert_eq!(shape.trail_texture, arch.uv_mode_u);
+        assert_eq!((shape.core_length, shape.tail_length), (12.0, 3.0));
+        assert_eq!(shape.head_width, 2.0);
+        assert_eq!(shape.flash_size, arch.flash_size);
     }
 }
