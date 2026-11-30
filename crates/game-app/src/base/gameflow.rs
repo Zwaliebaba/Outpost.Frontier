@@ -1,0 +1,192 @@
+//! The gameflow state's base flow (`gameflow.cpp`, client state 3, work
+//! package P5.9): its flags, entering and leaving the player's base
+//! (`EnterGameflowBase`, `LeaveGameflowBase`), and the base frame's step
+//! and result (`UpdateGameflowBaseFrame`, `TickGameflow`).
+//!
+//! The client state (`client::Gameflow`) owns a [`GameflowState`] and calls
+//! these with the location controller, its server over the client's link
+//! and its host over the client's parts.
+//!
+//! Not yet ported, and so not done here: the loading screen and fade calls,
+//! the flashlight textures, the sound preloads and the audio mode, the
+//! hotspot tracking and cursor, the Gf script manager (whose millisecond
+//! tick is kept, [`GameflowState::ms_remainder`], and its events), the room
+//! objects' updates, the room letterbox, the arrival caption
+//! (`NnArrivalTextShowBase`), the frame cap, and the base frame's drawing.
+//! They come with the room runtime and the base screens.
+
+use super::location_controller::{LocationController, LocationHost, LocationServer};
+
+/// GF's flags (`+0x04..+0x06`) and the gameflow globals its base flow
+/// reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GameflowState {
+    /// `+0x04`: the next update is the first (it enters the base).
+    pub first_frame_pending: bool,
+    /// `+0x05`: the base was entered.
+    pub base_entered: bool,
+    /// `+0x06`: the state came from the intro (the argument's low byte).
+    pub from_intro: bool,
+    /// `G_GameflowHoldUntilFrame`: the base frame's time is 0 until the
+    /// frame count passes it.
+    pub hold_until_frame: u32,
+    /// `G_GameflowMsRemainder`: the script manager's tick's sub-millisecond
+    /// rest.
+    pub ms_remainder: f32,
+    /// `G_GameflowArrivalDelayMs`.
+    pub arrival_delay_ms: u32,
+    /// `G_bGameflowMissionBriefing`: the frame answers 8.
+    pub mission_briefing: bool,
+    /// `G_bGameflowStateFive`: the frame answers 5, once.
+    pub state_five: bool,
+    /// `G_bGameflowQuit`: the frame answers 1.
+    pub quit: bool,
+}
+
+impl GameflowState {
+    /// `GF::Init(Param)`: the first frame pending, the base not entered,
+    /// the intro flag from the argument's low byte; true.
+    pub fn init(&mut self, param: i32) -> bool {
+        self.first_frame_pending = true;
+        self.base_entered = false;
+        self.from_intro = param.to_le_bytes()[0] != 0;
+        true
+    }
+
+    /// `GF::Destroy`'s flag: no first frame pending.
+    pub fn destroy(&mut self) {
+        self.first_frame_pending = false;
+    }
+
+    /// `TickGameflow`'s split of the frame's time into whole milliseconds
+    /// for the script manager: the remainder plus `dt`, floored at the
+    /// millisecond, the rest kept (rounded to `float` as the reference
+    /// stores it).
+    pub fn script_milliseconds(&mut self, dt: f64) -> i32 {
+        let sum = f64::from(self.ms_remainder) + dt;
+        let sum_as_float = sum as f32;
+        let milliseconds = (sum * 1000.0).floor();
+        self.ms_remainder = (f64::from(sum_as_float) - milliseconds * 0.001) as f32;
+        neuron_core::num::trunc_to_i32_via_i64(milliseconds)
+    }
+
+    /// `UpdateGameflowBaseFrame`'s answer: 8 for the mission briefing,
+    /// else 1 to quit or 0; 5 (once) over either.
+    pub fn frame_result(&mut self) -> i32 {
+        let mut result = if self.mission_briefing {
+            8
+        } else {
+            i32::from(self.quit)
+        };
+        if self.state_five {
+            self.state_five = false;
+            result = 5;
+        }
+        result
+    }
+}
+
+/// `EnterGameflowBase(Base, Location, FromIntro)`: the controller reset and
+/// in transition, the player's base and location set, the flags cleared,
+/// the next room's audio kept; then the base entered at its start location
+/// (no location) or at the given one, after its audio. True.
+pub fn enter_gameflow_base(
+    state: &mut GameflowState,
+    controller: &mut LocationController,
+    base: u32,
+    location: u32,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) -> bool {
+    controller.reset();
+    controller.in_transition = true;
+    state.arrival_delay_ms = 0;
+    host.base_changed(base, location);
+    state.ms_remainder = 0.0;
+    state.mission_briefing = false;
+    state.state_five = false;
+    state.quit = false;
+    controller.keep_audio = true;
+    if location == 0 {
+        controller.enter_base(base, server, host);
+    } else {
+        controller.set_base(base, server, host);
+        controller.apply_audio(location, host);
+        controller.change_location(location, server, host);
+    }
+    true
+}
+
+/// `LeaveGameflowBase`: the base left through the controller, then the
+/// player's base and location cleared.
+pub fn leave_gameflow_base(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    controller.leave_base(server, host);
+    host.base_changed(0, 0);
+}
+
+/// `UpdateGameflowBaseFrame`'s step and answer: the frame's time (0 until
+/// the frame count passes the hold), `TickGameflow` unless the local
+/// server's tick is skipped (the script manager's milliseconds, then the
+/// controller's tick), and the answer.
+pub fn base_frame(
+    state: &mut GameflowState,
+    controller: &mut LocationController,
+    frame_count: u32,
+    frame_dt: f64,
+    skip_local_server_tick: bool,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) -> i32 {
+    let dt = if frame_count > state.hold_until_frame {
+        frame_dt
+    } else {
+        0.0
+    };
+    if !skip_local_server_tick {
+        let _ = state.script_milliseconds(dt);
+        controller.tick(dt as f32, server, host);
+    }
+    state.frame_result()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_takes_the_low_byte_and_destroy_clears_the_first_frame() {
+        let mut s = GameflowState::default();
+        assert!(s.init(0x100));
+        assert!(s.first_frame_pending && !s.base_entered && !s.from_intro);
+        s.init(1);
+        assert!(s.from_intro);
+        s.destroy();
+        assert!(!s.first_frame_pending);
+    }
+
+    #[test]
+    fn the_frame_answers_briefing_quit_and_five_once() {
+        let mut s = GameflowState::default();
+        assert_eq!(s.frame_result(), 0);
+        s.quit = true;
+        assert_eq!(s.frame_result(), 1);
+        s.mission_briefing = true;
+        assert_eq!(s.frame_result(), 8);
+        s.state_five = true;
+        assert_eq!(s.frame_result(), 5);
+        assert_eq!(s.frame_result(), 8, "five is answered once");
+    }
+
+    #[test]
+    fn the_script_milliseconds_keep_the_rest() {
+        let mut s = GameflowState::default();
+        let dt = f64::from(1.0f32 / 30.0);
+        let ms: Vec<i32> = (0..3).map(|_| s.script_milliseconds(dt)).collect();
+        assert_eq!(ms, [33, 33, 34]);
+        assert!(s.ms_remainder >= 0.0 && s.ms_remainder < 0.001);
+    }
+}
