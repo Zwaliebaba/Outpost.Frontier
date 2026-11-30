@@ -83,6 +83,9 @@
 #include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand
 #include "hud_element_list.h"      // HUDItem
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
+#include "hud_target.h"           // HudIsMousePickBlocked (the command note)
+#include "menu_universe_base.h"   // IsClientLocationInTransition (the command note)
+#include "nn_modal.h"             // G_bNnScreenUp (the command note)
 #include "list_box.h"              // ListBox (the row command)
 #include "menu_keymap_config.h"    // FKeyCmd, FKeyMapGroup, the oracle views
 #include "nn_preferences.h"        // NnPreferences, FKeyRow, FPrefOption
@@ -683,6 +686,20 @@ namespace
         char Text[96];
         sprintf(Text, "id=%u active=%d vk=%d mods=%u down=%d up=%d", Id, bActive ? 1 : 0,
                 Binding.VirtualKey, Binding.Modifiers, Down, Up);
+        // A record of its own (the client comparisons keep only the screen, dump, waitscreen and
+        // script records): the gates NN_MainButton::OnEvent and the HUD's handlers test
+        // (HudIsMousePickBlocked's terms) and whether a handler holds the input focus, which
+        // filters mode-1 dispatches. It comes before the command's script record.
+        FOracleJson Gates;
+        Head(Gates, "cmdgates");
+        Gates.Uint("id", Id);
+        Gates.Bool("nnscreen", G_bNnScreenUp);
+        Gates.Int("cursor", static_cast<int>(GetClientMouseCursorDrawFlag()));
+        Gates.Bool("paused", IsClientServerTickPaused());
+        Gates.Bool("transition", IsClientLocationInTransition());
+        Gates.Bool("pickblocked", HudIsMousePickBlocked());
+        Gates.Bool("focus", HudGetInputFocus() != nullptr);
+        Session(Gates);
         *Note = Text;
         return true;
     }

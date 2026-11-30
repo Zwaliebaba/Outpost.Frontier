@@ -2,4 +2,5 @@
 //! trade lanes, the jump tunnel and the dust.
 
 pub mod asteroid_field;
+pub mod fields;
 pub mod nebula;

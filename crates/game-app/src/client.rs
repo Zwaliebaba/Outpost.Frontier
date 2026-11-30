@@ -857,6 +857,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         EnvironmentKind::Space
     }
 
+    /// The controller's effects, walked in the engine's draw phase
+    /// (`SpaceEffectsDrawFrame`, P5.6).
+    fn scene_effects(&mut self) -> Option<&mut crate::space_effects::SpaceEffects> {
+        self.app.as_mut().map(|app| &mut app.effects)
+    }
+
     /// `InitSpaceState`: the dialogue with the server, true once the ship
     /// launched (no answer in single player asks the client to quit); then
     /// the controller for the player's system with the "player" camera

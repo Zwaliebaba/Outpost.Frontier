@@ -333,7 +333,7 @@ fn no_answer<T>(link: &mut ClientLink<T>) -> SpaceEntry {
 /// The in-flight controller's state that `UpdateSpaceState` reads and
 /// writes (`SpaceApp`): the cameras, the mouse flight, the active system
 /// and the leave and player-lost latches.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SpaceApp {
     /// The eight cameras (+0x00c .. +0xba4).
     pub cameras: crate::space_camera::SpaceCameras,
@@ -377,9 +377,40 @@ pub struct SpaceApp {
     /// The last frame's camera report (the reference's `FDUMP`), for the
     /// caller to log.
     pub camera_warning: Option<ChaseWarning>,
+    /// The live effects, walked in the frame's draw phase
+    /// (`SpaceEffectsDrawFrame`).
+    pub effects: crate::space_effects::SpaceEffects,
 }
 
 impl SpaceApp {
+    /// The active camera as the effects read it (`FSpaceCamera`'s view,
+    /// near plane and side planes), for the frame's draw phase; none
+    /// without an active camera.
+    pub fn refresh_effect_camera(&mut self) {
+        self.effects.lod = self.cameras.active_camera().map(|c| {
+            #[allow(clippy::cast_possible_truncation)]
+            let x_scale_over_near = c.camera.x_scale_over_near() as f32;
+            crate::space_effects::LodTable {
+                types: crate::effect_arch::EFFECT_TYPES,
+                lods: [crate::effect_arch::EffectLodSizes::default();
+                    crate::effect_arch::EFFECT_LOD_TABLE_ROWS],
+                cam: crate::effect_arch::LodCamera {
+                    x_scale_over_near,
+                    z_near: c.camera.z_near,
+                },
+            }
+        });
+        self.effects.camera = self.cameras.active_camera_mut().map(|c| {
+            let camera = &mut c.camera;
+            neuron_client::render::effects::set::EffectCamera {
+                view: camera.view_transform(),
+                z_near: camera.z_near,
+                plane_x: camera.plane_x,
+                plane_y: camera.plane_y,
+            }
+        });
+    }
+
     /// The controller for a surface, in `system`, with no camera installed.
     #[must_use]
     pub fn new(surface: neuron_client::ui::widescreen::Surface, system: u32) -> Self {
@@ -400,6 +431,7 @@ impl SpaceApp {
             ship_cameras: ShipCameraTable::default(),
             rand: neuron_core::rng::CrtRand::default(),
             camera_warning: None,
+            effects: crate::space_effects::SpaceEffects::default(),
         }
     }
 
@@ -495,6 +527,7 @@ where
     }
     let Some(session) = session else {
         // Multiplayer's own world comes with P5.10.
+        app.refresh_effect_camera();
         return if app.leave_requested { 6 } else { 0 };
     };
     let world = session.world();
@@ -542,5 +575,6 @@ where
             }
         }
     }
+    app.refresh_effect_camera();
     if app.leave_requested { 6 } else { 0 }
 }

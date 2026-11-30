@@ -15,6 +15,7 @@ pub mod material_appearance;
 pub mod material_kinds;
 pub mod material_surface;
 pub mod mesh_render;
+pub mod particle_effect;
 pub mod particles;
 pub mod rich_text;
 pub mod scene_script;

@@ -441,12 +441,14 @@ Demonstrable steps inside the phase: main menu (P5.2), a loaded system
 (P5.3), flight (P5.4, milestone "fly"), combat (P5.7), landing and trading
 (P5.10).
 
-Cross-cutting work item (owner, 2026-11-30): model the C++ client's 24-bit
-x87 precision for the data it loads after Direct3D's `CreateDevice` (the
-client's `LoadClientDataValue` loads, Common.dll's `BaseData` among them,
-which the single-player in-process server shares), as an exception to T11
-like D1400's on the server. It removes D1150, the one-credit market price
-of a product within 2^-24 of an integer (Boron at `he01_01_base`).
+Cross-cutting work item (owner, 2026-11-30): apply the C++ client's 24-bit
+x87 rounding to `BaseData`'s derived values (`ftol(price * multiplier)` of
+the market data, which the C++ client loads after Direct3D's `CreateDevice`
+and its single-player in-process server shares) on both the client and the
+server, so the port matches C++ single player: it shows and charges 156
+where the reference does. An exception to T11 like D1400's on the server.
+It removes D1150, the one-credit market price of a product within 2^-24 of
+an integer (Boron at `he01_01_base`).
 
 **Gate G5 (milestone "campaign").** The single-player campaign is playable
 from a new game to the end on the original data. Saves interchange with the

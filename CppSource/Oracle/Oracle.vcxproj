@@ -451,6 +451,7 @@
          effect_type_info.cpp compiled in (Archetype::ResolveMaterialEntry stood in). -->
     <ClCompile Include="oracle_effect_arch.cpp" />
     <ClCompile Include="oracle_beam.cpp" />
+    <ClCompile Include="oracle_particle_effect.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="oracle_support.h" />
