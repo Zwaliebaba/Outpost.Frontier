@@ -107,18 +107,41 @@ pub fn read(
         d
     };
     // `RebuildSubTargets`: the collision groups and the connected attached
-    // equipment with a name (mask 0x1ee0).
-    let sub_target_count = eq.map_or(0, |e| {
-        let groups = e.arch_groups.len();
-        let parts = e
-            .equipment
-            .traverse(0x1ee0, false)
-            .into_iter()
-            .filter_map(|s| e.equipment.get(s))
-            .filter(|q| q.mount.as_ref().is_some_and(|m| m.connected) && q.arch.ids_name != 0)
-            .count();
-        i32::try_from(groups + parts).unwrap_or(i32::MAX)
+    // equipment with a name (mask 0x1ee0), keyed by their ids in a map.
+    let named_part = |q: &&game_sim::equip::Equip| {
+        q.mount.as_ref().is_some_and(|m| m.connected) && q.arch.ids_name != 0
+    };
+    let sub_targets: Vec<u16> = eq.map_or_else(Vec::new, |e| {
+        let mut keys: std::collections::BTreeSet<u16> =
+            e.arch_groups.iter().map(|g| g.id).collect();
+        keys.extend(
+            e.equipment
+                .traverse(0x1ee0, false)
+                .into_iter()
+                .filter_map(|s| e.equipment.get(s))
+                .filter(named_part)
+                .map(|q| q.id),
+        );
+        keys.into_iter().collect()
     });
+    // `GetSubTargetName`: the flashing sub-target's collision group's type
+    // name, else its connected part's name.
+    let sub_target_name = match eq {
+        Some(e) if sub_target != crate::player_target::SUBOBJ_ID_NONE => {
+            match e.arch_groups.iter().find(|g| g.id == sub_target) {
+                Some(g) => collision_group_type_ids(g.group_type),
+                None => e
+                    .equipment
+                    .traverse(u32::MAX, true)
+                    .into_iter()
+                    .filter_map(|s| e.equipment.get(s))
+                    .find(|q| q.id == sub_target)
+                    .filter(|q| q.mount.as_ref().is_some_and(|m| m.connected))
+                    .map_or(0, |q| q.arch.ids_name.cast_unsigned()),
+            }
+        }
+        _ => 0,
+    };
     let unvisited = o.is(class::SOLAR)
         && solar.is_some_and(|s| (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0);
     // The owner of a type 0x20 object's docking point: the solar whose base
@@ -163,7 +186,8 @@ pub fn read(
         player_ship: o.as_ship().is_some_and(|s| s.is_player),
         loot: o.is(class::LOOT),
         sub_target,
-        sub_target_count,
+        sub_targets,
+        sub_target_name,
         #[allow(clippy::cast_precision_loss)]
         toughness: toughness as f32,
         distance,
@@ -227,4 +251,33 @@ fn tradelane_names(
     } else {
         (first, second)
     })
+}
+
+/// `HudCollisionGroupTypeIds`: the name of a collision group type, 0 for
+/// a type the table does not hold.
+#[must_use]
+pub fn collision_group_type_ids(group_type: u32) -> u32 {
+    if group_type == 0 {
+        return 0x708;
+    }
+    if !group_type.is_power_of_two() || group_type > 0x8_0000 {
+        return 0;
+    }
+    0x708 + group_type.trailing_zeros()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collision_group_type_ids;
+
+    #[test]
+    fn the_collision_group_types_name_one_bit_each() {
+        assert_eq!(collision_group_type_ids(0), 0x708);
+        assert_eq!(collision_group_type_ids(1), 0x708);
+        assert_eq!(collision_group_type_ids(2), 0x709);
+        assert_eq!(collision_group_type_ids(0x80), 0x70f);
+        assert_eq!(collision_group_type_ids(0x8_0000), 0x71b);
+        assert_eq!(collision_group_type_ids(3), 0);
+        assert_eq!(collision_group_type_ids(0x10_0000), 0);
+    }
 }
