@@ -5,14 +5,17 @@
 //! title.
 //!
 //! The port so far: the construction (`HUD_ContactList::HUD_ContactList`
-//! and `Create`) and the window's update (`Update`). The list follows the
-//! target panel's mode in the HUD's render (`Render`) and fills its rows
-//! in the draw (`Draw`, `RebuildContacts`); those, the clicks
-//! (`SetProperty`), the events (`OnEvent`) and the update while hidden
-//! (`UpdateInactive`) need the client's objects and come with them
-//! (divergence D1126). Until they run, the window shows no row, which is
-//! the reference's list before its first draw.
-
+//! and `Create`), the update (`Update` behind `HudIsMousePickBlocked`),
+//! the following of the target panel's mode in the HUD's render
+//! (`Render`), the draw's rebuild over the client's objects
+//! ([`rebuild`], [`source`]; run before the draw by [`prepare`]) and its
+//! layout pass, the filters' and the scroll bar's messages
+//! (`SetProperty`), and the next and previous row's commands (`OnEvent`,
+//! `SelectEntry`), whose selection the client applies
+//! ([`take_selection`]). The labels, the colours, the rows' clicks and
+//! `UpdateInactive` are D1126's; the data the client does not keep yet
+//! (waypoints, the watch list, the formation) D2003's.
+//!
 use neuron_client::ui::children::{
     ButtonInit, TextInit, create_button_control, create_text_control,
 };
@@ -26,6 +29,9 @@ use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
 use super::HudItem;
+
+pub mod rebuild;
+pub mod source;
 
 /// The factory's section and the element's name.
 pub const SECTION: &[u8] = b"ContactList";
@@ -124,6 +130,91 @@ pub struct HudContactList {
     pub last_panel_mode: i32,
     /// `NameRefreshTimer`.
     pub name_refresh_timer: f32,
+    /// `Contacts`: the rows the last rebuild made.
+    pub entries: Vec<rebuild::ContactEntry>,
+    /// The frame's draw lays the rows out again (`bRebuilt`).
+    pub rebuilt: bool,
+    /// The frame's draw runs (its gate, [`prepare`]).
+    pub drawn: bool,
+    /// `G_ContactListLastScroll`: the first row the last layout showed,
+    /// -1 before any.
+    pub last_scroll: i64,
+    /// The player's object id and its ship's target's, as the client last
+    /// handed them ([`prepare`]): what `OnEvent` and `SelectEntry` read.
+    pub player_id: u32,
+    pub target_id: Option<u32>,
+    /// A row selected (`SendSelectTarget`'s object id), for the client to
+    /// apply with the player's ship ([`take_selection`]).
+    pub pending_select: Option<u32>,
+}
+
+impl HudContactList {
+    /// `HUD_ContactList::OnEvent` (`USER_NEXT_TARGET` 0x1d,
+    /// `USER_PREV_TARGET` 0x1e), for a player ship in space (`gates`):
+    /// with rows, the row after (before) the target's, wrapping and
+    /// stepping over the player's own row once; without a listed target
+    /// the first row.
+    pub fn on_event(&mut self, msg: u32, gates: super::EventGates) -> bool {
+        if gates.mouse_pick_blocked || !gates.player_ship {
+            return false;
+        }
+        let count = self.entries.len();
+        if count == 0 {
+            return false;
+        }
+        if let Some(target) = self.target_id
+            && let Some(found) = self
+                .entries
+                .iter()
+                .position(|e| e.object.is_some() && e.id == target)
+        {
+            let step = |row: usize, forward: bool| {
+                if forward {
+                    if row + 1 >= count { 0 } else { row + 1 }
+                } else if row == 0 {
+                    count - 1
+                } else {
+                    row - 1
+                }
+            };
+            let forward = match msg {
+                0x1d => true,
+                0x1e => false,
+                _ => return false,
+            };
+            let mut row = step(found, forward);
+            if self.entries[row].id == self.player_id {
+                row = step(row, forward);
+            }
+            self.select_entry(row);
+            return true;
+        }
+        self.select_entry(0);
+        true
+    }
+
+    /// `SelectEntry(index)`: an object's row targets the object
+    /// (`SendSelectTarget`) unless it is the player; the waypoints' rows
+    /// are D2003's.
+    fn select_entry(&mut self, index: usize) {
+        let Some(entry) = self.entries.get(index) else {
+            return;
+        };
+        if entry.kind == 4 || entry.kind == 3 {
+            return;
+        }
+        if entry.id == self.player_id {
+            return;
+        }
+        self.pending_select = Some(entry.id);
+    }
+}
+
+/// The row a command or a click selected since the last call: the object
+/// id `SendSelectTarget` names (the select-target command 0x1c).
+pub fn take_selection(ui: &mut Ui, window: NodeId) -> Option<u32> {
+    ui.widget_mut::<HudContactList>(window)
+        .and_then(|l| l.pending_select.take())
 }
 
 fn text_init(style: &'static [u8], position: Vector, width: f32, height: f32) -> TextInit<'static> {
@@ -363,17 +454,243 @@ impl Widget for HudContactList {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `HUD_ContactList::Draw`: with the gate [`prepare`] took, the rows
+    /// laid out again after a rebuild or a scroll, then the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if !std::mem::take(&mut self.drawn) {
+            return;
+        }
+        let rebuilt = std::mem::take(&mut self.rebuilt);
+        self.layout(ui, rebuilt);
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
-    /// `HUD_ContactList::SetProperty` takes only the clicks, the double
-    /// clicks and the scroll bar's moves (D1126); nothing reaches
-    /// `WinControl`'s handler.
-    fn property(&mut self, _ui: &mut Ui, _id: NodeId, _property: Property<'_>) -> isize {
-        0
+    /// `HUD_ContactList::SetProperty`: a filter button's click sets the
+    /// filter and marks the list dirty (unless the pick is blocked); the
+    /// scroll bar's move sets the first row. A row's click and double
+    /// click select the row's contact, which needs the player's target
+    /// (D1126). Nothing reaches `WinControl`'s handler.
+    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } => {
+                if mouse_pick_blocked(ui) {
+                    return 0;
+                }
+                // The buttons in the reference's order: important, ships,
+                // solar, all, loot; `filters` holds important, ships,
+                // solar, loot, all.
+                let modes = [(0, 0), (1, 1), (2, 2), (4, 4), (3, 3)];
+                for (slot, mode) in modes {
+                    if self.c.filters[slot] == Some(from) {
+                        self.filter_mode = mode;
+                        self.dirty = true;
+                        return 1;
+                    }
+                }
+                0
+            }
+            Property::ScrollChanged(from, value) => {
+                if !mouse_pick_blocked(ui) && self.c.scroll == Some(from) {
+                    self.scroll_pos = value.cast_unsigned();
+                }
+                0
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// `kContactIconPaths`: the icon of each row kind.
+pub const ICON_PATHS: [&[u8]; 16] = [
+    b"interface\\HUD\\HUD_contactship.3db",
+    b"interface\\HUD\\HUD_contactplanet.3db",
+    b"interface\\HUD\\HUD_contactstation.3db",
+    b"interface\\HUD\\HUD_contactwaypoint.3db",
+    b"interface\\HUD\\HUD_contactwaypoint.3db",
+    b"interface\\HUD\\HUD_contactbattleship.3db",
+    b"interface\\HUD\\HUD_contactjumpgate.3db",
+    b"interface\\HUD\\HUD_contacttradelane.3db",
+    b"interface\\HUD\\HUD_contactfrieghter.3db",
+    b"interface\\HUD\\HUD_contacttransport.3db",
+    b"interface\\HUD\\HUD_contactnomad.3db",
+    b"interface\\HUD\\HUD_contactloot.3db",
+    b"interface\\HUD\\HUD_contactweaponplat.3db",
+    b"interface\\HUD\\HUD_contactlootabledepot.3db",
+    b"interface\\HUD\\HUD_contactotherplayers.3db",
+    b"interface\\HUD\\HUD_contactgroup.3db",
+];
+
+/// `kContactTooltipIds`: the icon's tool tip of each row kind.
+pub const TOOLTIP_IDS: [i32; 16] = [
+    0x44a, 0x44b, 0x44c, 0x44d, 0x44e, 0x46e, 0x46f, 0x4fa, 0x502, 0x503, 0x504, 0x520, 0x56c,
+    0x56d, 0x60e, 0x60f,
+];
+
+/// `kNameRefreshSeconds`.
+const NAME_REFRESH_SECONDS: f32 = 30.0;
+
+/// `kGroupNameDrop`: another group member's name drops a little.
+const GROUP_NAME_DROP: f64 = 0.004;
+
+/// `Draw`'s first part, run where the world is at hand, before the
+/// frame's draw: with the interface and HUD options on, the cursor, the
+/// player and no letterbox, the timers stepped by `frame_time` (the capped
+/// frame time) and, every three seconds or when dirty, the rows rebuilt
+/// from `source` (made only then). `player` is the player's object id and
+/// its ship's target's, which the list's commands read.
+pub fn prepare<S: rebuild::ContactSource>(
+    ui: &mut Ui,
+    window: NodeId,
+    frame_time: f64,
+    single_player: bool,
+    player: (u32, Option<u32>),
+    source: impl FnOnce() -> S,
+) {
+    let gate = ui
+        .services
+        .game_option(super::maneuvers::OPT_INTERFACE_GROUP)
+        != 0
+        && ui.services.game_option(super::maneuvers::OPT_HUD) != 0
+        && ui.cursor_drawn
+        && ui.services.player_ship()
+        && !ui.services.letterbox_visible();
+    let panel_mode = ui
+        .find_by_name(super::target::NAME)
+        .and_then(|t| ui.widget::<super::target::HudTarget>(t))
+        .map_or(3, |t| t.get_mode(false));
+    let Some(list) = ui.widget_mut::<HudContactList>(window) else {
+        return;
+    };
+    (list.player_id, list.target_id) = player;
+    list.drawn = gate;
+    if !gate {
+        return;
+    }
+    list.name_refresh_timer = r(frame_time + f64::from(list.name_refresh_timer));
+    let timer = frame_time + f64::from(list.rebuild_timer);
+    list.rebuild_timer = r(timer);
+    if timer >= f64::from(REBUILD_SECONDS) || list.dirty {
+        let left = timer - f64::from(REBUILD_SECONDS);
+        list.rebuild_timer = if left < 0.0 { 0.0 } else { r(left) };
+        let src = source();
+        if let Some(entries) = rebuild::rebuild(&src, list.filter_mode, panel_mode, single_player) {
+            list.entries = entries;
+        }
+        list.dirty = false;
+        list.rebuilt = true;
+    }
+}
+
+/// `NnTextControl::SetNumberText`.
+fn set_number_text(ui: &mut Ui, node: Option<NodeId>, text: &[u8]) {
+    let Some(id) = node else { return };
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(t) = w.as_any_mut().downcast_mut::<TextControlWidget>() {
+            t.text.set_number_text(ui, id, text);
+        }
+    });
+}
+
+fn set_flags(ui: &mut Ui, node: Option<NodeId>, on: bool) {
+    if let Some(n) = node.and_then(|n| ui.node_mut(n)) {
+        n.flags = if on {
+            n.flags | ACTIVE | VISIBLE
+        } else {
+            n.flags & !(ACTIVE | VISIBLE)
+        };
+    }
+}
+
+impl HudContactList {
+    /// `Draw`'s layout pass, after a rebuild or a scroll: each row from
+    /// the first visible one shown with its range, name offset and icon,
+    /// the rows past the end hidden, the scroll bar's range. Without a
+    /// rebuild or a scroll the reference only refreshes the labels and the
+    /// colours, which the tree does not hold (D2003). The names' labels
+    /// (`ApplyRowLabel`) and the colours are D2003's: a labelled row's
+    /// name text keeps its own text, as the reference's does after the
+    /// draw.
+    fn layout(&mut self, ui: &mut Ui, rebuilt: bool) {
+        let count = self.entries.len();
+        let max_top = count.saturating_sub(ROWS);
+        if self.scroll_pos as usize > max_top {
+            self.scroll_pos = u32::try_from(max_top).unwrap_or(u32::MAX);
+        }
+        if self.last_scroll == i64::from(self.scroll_pos) && !rebuilt {
+            return;
+        }
+        self.last_scroll = i64::from(self.scroll_pos);
+        if self.name_refresh_timer > NAME_REFRESH_SECONDS {
+            self.name_refresh_timer = 0.0;
+        }
+        let c = self.c;
+        let mut row = 0;
+        for entry in self.entries.iter().skip(self.scroll_pos as usize) {
+            set_flags(ui, c.icons[row], true);
+            set_flags(ui, c.range_texts[row], true);
+            set_flags(ui, c.name_texts[row], true);
+            if entry.object.is_none() && entry.kind != 4 && entry.kind != 3 {
+                self.dirty = true;
+                continue;
+            }
+            match rebuild::range_text(entry.distance) {
+                Some(text) => set_number_text(ui, c.range_texts[row], text.as_bytes()),
+                None => {
+                    if let Some(t) = c.range_texts[row] {
+                        ui.property(t, Property::Other(0x1e, 0x3ce, 0));
+                    }
+                }
+            }
+            // The rows the reference's naming skips: an unnamed ship
+            // (every ship listed is named here, D2003) and a nomad with
+            // ship type bits.
+            let skip = entry.object.as_ref().is_some_and(|o| {
+                !o.ship && entry.kind == 0xa && o.type_bits.is_some_and(|b| b & 0x7f_0000 != 0)
+            });
+            if skip {
+                continue;
+            }
+            if let Some(name) = c.name_texts[row] {
+                let home = ui.win_control(name).map_or(Vector::ZERO, |w| w.home_offset);
+                let mut offset = home;
+                if entry.kind == 0xe || entry.kind == 0xf {
+                    offset.y = r(f64::from(offset.y) - GROUP_NAME_DROP);
+                }
+                ui.property(name, Property::Offset(offset));
+            }
+            let kind = usize::try_from(entry.kind).unwrap_or(0).min(15);
+            if let Some(icon) = c.icons[row] {
+                let mut current = Vec::new();
+                ui.property(icon, Property::GetMeshPath(&mut current, 0x100));
+                if current != ICON_PATHS[kind] {
+                    ui.property(icon, Property::Mesh(ICON_PATHS[kind], b""));
+                    let tile = ui.montage_tile(ICON_PATHS[kind]);
+                    if let Some(b) =
+                        ui.widget_mut::<neuron_client::ui::controls::button::ButtonWidget>(icon)
+                    {
+                        b.button.montage_tile = tile;
+                    }
+                }
+                ui.property(icon, Property::ToolTip(TOOLTIP_IDS[kind]));
+            }
+            row += 1;
+            if row >= ROWS {
+                break;
+            }
+        }
+        for hidden in row..ROWS {
+            set_flags(ui, c.range_texts[hidden], false);
+            set_flags(ui, c.name_texts[hidden], false);
+            set_flags(ui, c.icons[hidden], false);
+        }
+        if let Some(scroll) = c.scroll {
+            let last = i32::try_from(count).unwrap_or(i32::MAX) - 1;
+            ui.property(scroll, Property::ScrollRange(0, last));
+        }
     }
 }
 
@@ -470,6 +787,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         list.dirty = false;
         list.last_panel_mode = -1;
         list.name_refresh_timer = 0.0;
+        list.last_scroll = -1;
     }
     Some(Box::new(HudContactListItem { window: id }))
 }
