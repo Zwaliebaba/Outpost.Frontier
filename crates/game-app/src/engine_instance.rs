@@ -8,6 +8,7 @@
 use neuron_client::engine::{Engine, MaterialEntry};
 use neuron_client::render::ff::device::Backend;
 use neuron_core::anim::AnimScript;
+use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::scene::{ArchetypeId, InstanceId};
 
 use game_sim::data::Reports;
@@ -71,6 +72,70 @@ pub struct LoadedInstance {
     /// For a fresh load, whether the file's own material entry and each
     /// extra one resolved (kept by the caller or released).
     pub materials: Option<Vec<bool>>,
+}
+
+/// The engine calls an object that owns a model makes, which the client's
+/// engine answers ([`Engine`]); a caller without an engine passes none.
+pub trait InstanceEngine {
+    /// [`load_engine_instance`].
+    fn load_instance(
+        &mut self,
+        file: &[u8],
+        scripts: Option<&mut ScriptSet>,
+        material_paths: &[Vec<u8>],
+        entries: Option<&mut Vec<Option<MaterialEntry>>>,
+        reports: &mut Reports,
+    ) -> LoadedInstance;
+    /// `SetInstanceMatrix(instance, transform)`, then
+    /// `UpdateInstance(instance, 0, 0)`; nothing for -1.
+    fn place_instance(&mut self, instance: Option<InstanceId>, transform: &Transform);
+    /// `DestroyInstance`.
+    fn destroy_instance(&mut self, instance: InstanceId);
+    /// `ReleaseMaterialEntrySlot` on a non-null entry.
+    fn release_material_entry(&mut self, entry: MaterialEntry);
+}
+
+impl<B: Backend + 'static> InstanceEngine for Engine<B> {
+    fn load_instance(
+        &mut self,
+        file: &[u8],
+        scripts: Option<&mut ScriptSet>,
+        material_paths: &[Vec<u8>],
+        entries: Option<&mut Vec<Option<MaterialEntry>>>,
+        reports: &mut Reports,
+    ) -> LoadedInstance {
+        load_engine_instance(self, file, scripts, material_paths, entries, reports)
+    }
+    fn place_instance(&mut self, instance: Option<InstanceId>, transform: &Transform) {
+        self.set_instance_matrix(instance, transform);
+        self.update_instance(instance, 0);
+    }
+    fn destroy_instance(&mut self, instance: InstanceId) {
+        Engine::destroy_instance(self, instance);
+    }
+    fn release_material_entry(&mut self, entry: MaterialEntry) {
+        Engine::release_material_entry(self, entry);
+    }
+}
+
+/// An instance matrix (`FInstanceMatrix`) from a position and a 3x3
+/// orientation given row by row.
+#[must_use]
+pub fn instance_matrix(pos: [f32; 3], orient: [f32; 9]) -> Transform {
+    Transform {
+        rotation: Matrix {
+            m: [
+                [orient[0], orient[1], orient[2]],
+                [orient[3], orient[4], orient[5]],
+                [orient[6], orient[7], orient[8]],
+            ],
+        },
+        translation: Vector {
+            x: pos[0],
+            y: pos[1],
+            z: pos[2],
+        },
+    }
 }
 
 /// `MiscUtilLoadEngineInstance(file, data, scripts, 0, material_paths,

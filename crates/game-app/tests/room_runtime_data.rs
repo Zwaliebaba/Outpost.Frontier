@@ -16,8 +16,8 @@
 //! variable it prints a notice.
 //!
 //! Each prop's engine instance (`MiscUtilLoadEngineInstance`, the
-//! `engineinst` record) is loaded through one engine over the recording
-//! backend and `outdir/`'s data, the props in the run's order: a PetalDB
+//! `engineinst` record) is made by the runtime in one engine over the
+//! recording backend and `outdir/`'s data, the rooms in the run's order: a PetalDB
 //! prop's load comes just before its `roompropload` record, an archetype's
 //! just after it (a ship's loadout loads after that, and is not judged).
 
@@ -26,7 +26,6 @@ use std::path::PathBuf;
 use game_app::base::market::{self, ClientMarket, ListGood};
 use game_app::base::room_data::RoomData;
 use game_app::base::room_runtime::{self, RuntimeInputs, RuntimeProp};
-use game_app::engine_instance::{ScriptSet, load_engine_instance};
 use game_app::oracle::engine::engine_instance_line;
 use game_app::oracle::room::{room_pads_line, room_prop_load_line, room_runtime_line};
 use game_sim::data::Reports;
@@ -181,7 +180,14 @@ fn room_runtime_records_equal_the_cpp_client() {
             player_ship_archetype: archetype,
             surface,
         };
-        let runtime = room_runtime::create(id, room.base_id, &room_data, &inputs, &mut reports);
+        let runtime = room_runtime::create(
+            id,
+            room.base_id,
+            &room_data,
+            &inputs,
+            Some(&mut engine),
+            &mut reports,
+        );
         let loads = prop_loads.get(runtimes).cloned().unwrap_or_default();
         let tail = &loads[loads.len().saturating_sub(runtime.props.len())..];
         assert_eq!(
@@ -199,24 +205,14 @@ fn room_runtime_records_equal_the_cpp_client() {
                 "room {id}: the prop {name}"
             );
             prop_records += 1;
-            let Some(mesh) = prop.mesh.as_deref().filter(|_| prop.found) else {
+            let (Some(mesh), Some(loaded)) = (prop.mesh.as_deref(), prop.loaded.as_ref()) else {
                 continue;
             };
-            let mut scripts = ScriptSet::default();
-            let mut entries = Vec::new();
-            let loaded = load_engine_instance(
-                &mut engine,
-                mesh,
-                Some(&mut scripts),
-                &prop.materials,
-                Some(&mut entries),
-                &mut reports,
-            );
             let record = instance_record(&lines, at, prop)
                 .unwrap_or_else(|| panic!("room {id}: the prop {name} has no engineinst record"));
             let cpp_frame = uint_field(record, "frame").expect("a frame");
             assert_eq!(
-                engine_instance_line(cpp_frame, mesh, &loaded, Some(&scripts), true),
+                engine_instance_line(cpp_frame, mesh, loaded, Some(&prop.scripts), true),
                 record,
                 "room {id}: the prop {name}'s engine instance"
             );

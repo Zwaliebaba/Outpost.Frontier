@@ -8,7 +8,10 @@
 //! link they change is the controller's server during the step.
 //!
 //! The room runtimes are the data side of `CreateRoomRuntime`
-//! (`room_runtime`). Not yet the host's: the base's solar and visit flags
+//! (`room_runtime`), with their props' engine instances when the host has
+//! an engine ([`ClientLocationHost::engine`]; the client does not hand it
+//! one yet, as its interface lends the UI and the sound without the
+//! engine). Not yet the host's: the base's solar and visit flags
 //! after its load (`StoryStarForgetLastObjective` and the visit tail of
 //! `SetPlayerBaseId`), the rest of the room's runtime and its scenes
 //! (`RoomControlPlayScenes`), and the navigation bar's rooms
@@ -30,6 +33,8 @@ use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use crate::audio::SoundCalls;
+use crate::engine_instance::InstanceEngine;
+use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{room_char_line, room_pads_line, room_prop_load_line, room_runtime_line};
 use crate::oracle::script::OracleScript;
 
@@ -75,6 +80,9 @@ pub struct ClientLocationHost<'a> {
     pub player_ship_archetype: u32,
     /// `GetPlayerConnectionId`: another session's character is an rpc.
     pub player_connection: u32,
+    /// The engine the room props' instances are made in; without it the
+    /// props have none.
+    pub engine: Option<&'a mut dyn InstanceEngine>,
     /// The render surface's width and height (`G_RenderSurfaceWidth`,
     /// `G_RenderSurfaceHeight`), for the rooms' cameras.
     pub surface: (u32, u32),
@@ -130,6 +138,7 @@ impl LocationParts {
             game: None,
             player_ship_archetype: 0,
             player_connection: 0,
+            engine: None,
             surface: (1024, 768),
             runtimes: &mut self.runtimes,
             layout: None,
@@ -183,19 +192,44 @@ impl LocationHost for ClientLocationHost<'_> {
             player_ship_archetype: self.player_ship_archetype,
             surface: self.surface,
         };
-        let runtime = room_runtime::create(room, base, data, &inputs, self.reports);
+        let runtime = room_runtime::create(
+            room,
+            base,
+            data,
+            &inputs,
+            self.engine.as_deref_mut(),
+            self.reports,
+        );
         if let Some((lines, frame)) = self.layout.as_mut() {
+            // A PetalDB prop's instance loads before its record, an
+            // archetype's after it (`FObjectProp::Load`).
             for prop in &runtime.props {
+                let instance = prop.loaded.as_ref().map(|l| {
+                    let mesh = prop.mesh.as_deref().unwrap_or_default();
+                    engine_instance_line(*frame, mesh, l, Some(&prop.scripts), true)
+                });
+                let petal = matches!(prop.category, 0 | 5 | 6);
+                if petal && let Some(l) = &instance {
+                    lines.push(l.clone());
+                }
                 lines.push(room_prop_load_line(*frame, prop));
+                if !petal && let Some(l) = instance {
+                    lines.push(l);
+                }
             }
             lines.push(room_pads_line(*frame, &runtime));
             lines.push(room_runtime_line(*frame, &runtime));
         }
         self.runtimes.insert(room, runtime);
     }
-    /// `DestroyRoomRuntime`.
+    /// `DestroyRoomRuntime`: its props' instances and material entries
+    /// given back to the engine.
     fn destroy_room_runtime(&mut self, room: u32) {
-        self.runtimes.remove(&room);
+        if let Some(mut runtime) = self.runtimes.remove(&room)
+            && let Some(engine) = self.engine.as_deref_mut()
+        {
+            runtime.destroy(engine);
+        }
     }
     /// `RoomControlUpdateCharacter`; in the oracle mode its `roomcharupd`
     /// record.

@@ -35,10 +35,13 @@ use game_sim::protocol::base_props::CharacterProperties;
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::make_location_id;
 
+use neuron_client::engine::MaterialEntry;
 use neuron_client::engine::camera::ViewCamera;
+use neuron_core::scene::InstanceId;
 
 use super::market::{ClientMarket, collect_category};
 use super::room_data::{Frame, RoomCamera, RoomData};
+use crate::engine_instance::{InstanceEngine, LoadedInstance, ScriptSet, instance_matrix};
 use crate::gf_light::GfLightWrapper;
 
 /// `RoomControlHotspot.cpp`, for the unknown-behaviour report.
@@ -46,7 +49,7 @@ const ROOM_CONTROL_HOTSPOT_CPP: &str = "Client\\Gf\\RoomControlHotspot.cpp";
 
 /// A room prop as `RoomControlLoadProps` made it (`FObjectProp` and its
 /// `FRoomObject` flags).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeProp {
     /// `+0x38`: the prop's name.
     pub name: Vec<u8>,
@@ -82,6 +85,21 @@ pub struct RuntimeProp {
     pub layer: u8,
     /// `+0x18`: the record's render type.
     pub render: i32,
+    /// Its engine instance's load (`+0x30`), when the prop was found and
+    /// the runtime had an engine.
+    pub loaded: Option<LoadedInstance>,
+    /// `+0x4c`: the instance's script set.
+    pub scripts: ScriptSet,
+    /// The material entries the load kept (`FRoomObject`'s).
+    pub entries: Vec<Option<MaterialEntry>>,
+}
+
+impl RuntimeProp {
+    /// The engine instance, if one was made.
+    #[must_use]
+    pub fn instance(&self) -> Option<InstanceId> {
+        self.loaded.as_ref().and_then(|l| l.instance)
+    }
 }
 
 /// A room button (`RoomButton`'s location and behaviour).
@@ -502,14 +520,39 @@ fn resolve_prop(
 
 /// `RoomControlLoadProps`'s props, each resolved as `FObjectProp::Load`
 /// resolves it.
-fn props(room: &RoomData, base: u32, game: &GameData, reports: &mut Reports) -> Vec<RuntimeProp> {
-    room.props
-        .iter()
-        .filter(|p| game.rtc_slider.is_enabled_id(p.priority, reports))
-        .map(|p| {
+fn props(
+    room: &RoomData,
+    base: u32,
+    game: &GameData,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
+    reports: &mut Reports,
+) -> Vec<RuntimeProp> {
+    let mut out = Vec::new();
+    for p in &room.props {
+        if !game.rtc_slider.is_enabled_id(p.priority, reports) {
+            continue;
+        }
+        {
             let template = p.template.clone().unwrap_or_default();
             let (id, found, mesh, materials) = resolve_prop(&template, p.category, base, game);
-            RuntimeProp {
+            let mut scripts = ScriptSet::default();
+            let mut entries = Vec::new();
+            let loaded = engine.as_deref_mut().and_then(|engine| {
+                let mesh = mesh.as_deref().filter(|_| found)?;
+                let loaded = engine.load_instance(
+                    mesh,
+                    Some(&mut scripts),
+                    &materials,
+                    Some(&mut entries),
+                    reports,
+                );
+                engine.place_instance(
+                    loaded.instance,
+                    &instance_matrix(p.frame.pos, p.frame.orient),
+                );
+                Some(loaded)
+            });
+            out.push(RuntimeProp {
                 name: p.name.clone().unwrap_or_default(),
                 template,
                 id,
@@ -525,9 +568,13 @@ fn props(room: &RoomData, base: u32, game: &GameData, reports: &mut Reports) -> 
                 light_group: p.light_group,
                 layer: p.layer,
                 render: p.render_type.cast_signed(),
-            }
-        })
-        .collect()
+                loaded,
+                scripts,
+                entries,
+            });
+        }
+    }
+    out
 }
 
 /// `RoomControlBuildButtons`'s buttons.
@@ -589,9 +636,10 @@ pub fn create(
     base_id: u32,
     room: &RoomData,
     inputs: &RuntimeInputs<'_>,
+    engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
 ) -> RoomRuntime {
-    let props = props(room, base_id, inputs.game, reports);
+    let props = props(room, base_id, inputs.game, engine, reports);
     let room_camera_info = setup_camera(room);
     let lights = room
         .lights
@@ -622,6 +670,23 @@ pub fn create(
         camera,
         placements,
         characters: [None; CHARACTER_SLOTS],
+    }
+}
+
+impl RoomRuntime {
+    /// `DestroyRoomRuntime`'s props (`~FObjectProp`, `~FRoomObject`): each
+    /// prop's instance destroyed, then its material entries released.
+    pub fn destroy(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
+        for prop in &mut self.props {
+            if let Some(instance) = prop.instance() {
+                engine.destroy_instance(instance);
+            }
+            prop.loaded = None;
+            prop.scripts = ScriptSet::default();
+            for entry in prop.entries.drain(..).flatten() {
+                engine.release_material_entry(entry);
+            }
+        }
     }
 }
 
@@ -722,7 +787,7 @@ mod tests {
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
-        let r = create(70, 7, &room, &inputs, &mut reports);
+        let r = create(70, 7, &room, &inputs, None, &mut reports);
         assert_eq!(r.props.len(), 1, "the slider disables the second prop");
         assert_eq!(r.props[0].name, b"a");
         assert!(r.props[0].running_lights && r.props[0].fog && !r.props[0].lit);
@@ -757,7 +822,7 @@ mod tests {
             player_ship_archetype: 0,
             ..inputs
         };
-        let r = create(70, 7, &room, &inputs, &mut reports);
+        let r = create(70, 7, &room, &inputs, None, &mut reports);
         assert_eq!(r.pads.player_pad, 1);
         assert!(!r.pads.pads[1].player);
     }
@@ -772,7 +837,7 @@ mod tests {
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
-        let mut r = create(70, 7, &RoomData::default(), &inputs, &mut reports);
+        let mut r = create(70, 7, &RoomData::default(), &inputs, None, &mut reports);
         let place = |name: &str, char_type, posture| RoomPlacement {
             name: Some(name.as_bytes().to_vec()),
             char_type,

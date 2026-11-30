@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use neuron_core::anim::AnimScript;
 use neuron_core::hash::name_crc32;
+use neuron_core::math::Transform;
 use neuron_core::scene::{ArchetypeId, InstanceId};
 use neuron_core::vfs::{FileSystem, UtfFileSystem};
 
@@ -216,6 +217,18 @@ impl<B: Backend + 'static> Engine<B> {
     /// `IEngine::ReleaseHandle`.
     pub fn release_archetype(&mut self, archetype: ArchetypeId) -> u32 {
         self.scene.borrow_mut().release_handle(archetype)
+    }
+
+    /// `IEngine::SetInstanceMatrix` (nothing for -1).
+    pub fn set_instance_matrix(&mut self, instance: Option<InstanceId>, transform: &Transform) {
+        self.scene
+            .borrow_mut()
+            .set_instance_matrix(instance, transform);
+    }
+
+    /// `IEngine::UpdateInstance(instance, flags, 0)` (nothing for -1).
+    pub fn update_instance(&mut self, instance: Option<InstanceId>, flags: u32) {
+        self.scene.borrow_mut().update_instance(instance, flags);
     }
 
     /// `IEngine::DestroyInstance`.
