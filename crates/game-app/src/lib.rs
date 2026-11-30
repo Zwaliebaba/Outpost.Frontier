@@ -400,7 +400,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         let mouse = window
             .as_mut()
             .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
-        cx.interface.frame_scene(input, &mut camera, mouse, scene);
+        let report = cx.interface.frame_scene(input, &mut camera, mouse, scene);
+        // Every space effect goes through the walk: an engine-made effect
+        // in a space frame would be neither stepped nor drawn (D1405).
+        if report.unowned_effects > 0 {
+            return Err(failure(format!(
+                "{} engine-made effect(s) in a space frame",
+                report.unowned_effects
+            )));
+        }
         if let Some(e) = cx.interface.device().backend.errors.first() {
             return Err(failure(format!("renderer: {e}")));
         }
