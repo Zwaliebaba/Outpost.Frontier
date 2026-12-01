@@ -404,6 +404,14 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
             t
         }),
     );
+    // The user folder's `PerfOptions.ini`, as `run` loads it (the tooltip's
+    // and the rollover's switches among them).
+    let mut perf = game_app::perf_options::PerfOptions::default();
+    let _ = perf.load(
+        fs::read(user.join(game_app::perf_options::FILE_NAME)).ok(),
+        None,
+    );
+    cx.set_perf_options(perf);
     // `SetHudIniPath` from the install's `[Data]`, as `run` sets it.
     let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);

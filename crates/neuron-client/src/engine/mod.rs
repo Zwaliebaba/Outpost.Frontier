@@ -56,7 +56,7 @@ pub mod sound;
 mod space_fx;
 pub mod ui_host;
 pub mod ui_meshes;
-pub use instances::{EngineInstances, MaterialEntry};
+pub use instances::{EngineInstances, MaterialEntry, SceneHandle};
 #[cfg(windows)]
 pub mod windows;
 

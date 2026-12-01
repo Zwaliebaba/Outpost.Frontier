@@ -433,6 +433,9 @@ pub struct SpaceApp {
     pub effects: crate::space_effects::SpaceEffects,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
+    /// The equipment items' effects (the equip-FX wrappers but the
+    /// launchers').
+    pub equip_fx: crate::equip_fx::EquipFx,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
@@ -500,6 +503,7 @@ impl SpaceApp {
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
+            equip_fx: crate::equip_fx::EquipFx::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             fields: SpaceFields::default(),
@@ -595,8 +599,10 @@ pub fn update<T, S>(
     flight_frame: &crate::player_behavior::FlightFrame,
     skip_local_server_tick: bool,
     dt: f32,
+    weapons: WeaponsFrame<'_>,
 ) -> i32
 where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
     if app.cameras.active().is_none() {
@@ -607,6 +613,7 @@ where
         app.refresh_effect_camera();
         return if app.leave_requested { 6 } else { 0 };
     };
+    let single_player = session.single_player();
     let world = session.world();
     let player = link.receiver.login.connection_id;
     if !skip_local_server_tick {
@@ -631,13 +638,54 @@ where
                 .active_camera()
                 .is_some_and(|c| !c.has_no_target());
         if hud {
-            let mut player_ship = crate::player_behavior::PlayerShip {
-                world: &mut *world,
-                ship,
-            };
-            crate::hud_camera::update(
+            let fire = crate::hud_camera::update_fire(
                 &mut app.hud_camera.borrow_mut(),
-                &mut player_ship,
+                &mut crate::player_behavior::PlayerShip {
+                    world: &mut *world,
+                    ship,
+                },
+                flight_frame.hud_camera,
+            );
+            let aim = app.hud_camera.borrow().aim_point;
+            if let Some(h) = ship
+                && fire != crate::hud_camera::HudFire::None
+            {
+                let ids = match &fire {
+                    crate::hud_camera::HudFire::Guns(ids) => ids.clone(),
+                    _ => Vec::new(),
+                };
+                let data = app.weapon_data.clone();
+                let player_id = link.receiver.login.connection_id;
+                let mut cx = crate::weapons_fx::FireCx {
+                    world: &mut *world,
+                    objects: &mut link.receiver.objects,
+                    effects: &mut app.effects,
+                    db: &data.effects,
+                    cli: &data.cli,
+                    fx: weapons.fx,
+                    options: weapons.options,
+                    player: Some(h),
+                    player_id,
+                    first_person: app.cameras.active()
+                        == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+                    single_player,
+                };
+                #[allow(clippy::cast_possible_wrap)]
+                let messages =
+                    app.weapons
+                        .fire_weapons(&mut cx, h, &ids, Some(aim), player_id as i32);
+                for m in messages {
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::FireWeapon(m),
+                    ));
+                }
+            }
+            crate::hud_camera::update_steering(
+                &mut app.hud_camera.borrow_mut(),
+                &mut crate::player_behavior::PlayerShip {
+                    world: &mut *world,
+                    ship,
+                },
                 flight_frame,
                 flight_frame.hud_camera,
                 dt,
@@ -762,6 +810,37 @@ pub fn sweep_weapons<T, S>(
         weapons.fx,
         dt,
     );
+    {
+        // The other items' equip-FX wrappers follow the equipment and
+        // update (`FClientEquippedObj::update`'s list walk).
+        let mut cx = crate::equip_fx::EquipFxCx {
+            world: session.world_ref(),
+            objects: &link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+        };
+        app.equip_fx.sync(&mut cx);
+        app.equip_fx.update(&mut cx);
+    }
+    {
+        // `~FClientGameobj`: a gone object's effect list is cleared.
+        let objects = &link.receiver.objects;
+        let world = session.world_ref();
+        let host = crate::space_effects::ObjectEffects {
+            objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        app.effects.prune_object_lists(
+            &|w| objects.iter().any(|(k, _)| k.watch() == w),
+            &host,
+            weapons.fx,
+        );
+    }
     follow_sounds(
         &mut app.effects.sound_frames,
         &link.receiver.objects,
