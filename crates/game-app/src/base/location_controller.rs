@@ -134,6 +134,12 @@ pub trait LocationHost {
     fn take_rtc_done(&mut self) -> Vec<u32> {
         Vec::new()
     }
+    /// The offer boxes' answers since the last take
+    /// (`IServer::MissionResponse(arg, mission, accepted, session)`), in
+    /// order.
+    fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
+        Vec::new()
+    }
 }
 
 /// The controller's server over the client's link: the messages through
