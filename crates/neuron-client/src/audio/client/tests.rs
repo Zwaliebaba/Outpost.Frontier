@@ -11,6 +11,8 @@ struct Device {
     voices: BTreeMap<VoiceId, (i32, i32, bool)>,
     samples: BTreeMap<ArchetypeId, usize>,
     streams: Option<Streams>,
+    /// The manager's device did not start.
+    failed: bool,
 }
 
 impl VoiceBackend for Device {
@@ -50,6 +52,9 @@ impl SoundDevice for Device {
         self.streams
             .as_mut()
             .map(|s| s as &mut dyn streamed::ClientStreamer)
+    }
+    fn started(&self) -> bool {
+        !self.failed
     }
 }
 
@@ -91,6 +96,27 @@ fn env<'a>(mixer: &'a mut Mixer<u32>, device: &'a mut Device, now: u32) -> Sound
         now,
         attachments: &NoAttachments,
     }
+}
+
+/// A manager whose device did not start starts no source: the play
+/// answers false with no handle and nothing joins the playing list
+/// (`Source::Start` after a failed `SoundManager::Init`).
+#[test]
+fn no_source_starts_without_a_started_device() {
+    let mut mixer = Mixer::new();
+    mixer.max_channels = 4;
+    let mut device = Device {
+        failed: true,
+        ..Device::default()
+    };
+    let mut sound = ClientSound::new();
+    sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
+    let click = sound.sound(b"click").unwrap();
+    let (ok, handle) = sound.play(&mut env(&mut mixer, &mut device, 1000), click, None, true);
+    assert!(!ok);
+    assert_eq!(handle, None);
+    assert_eq!(sound.ranked().count(), 0);
+    assert_eq!(sound.alive(), 0, "the source released");
 }
 
 #[test]

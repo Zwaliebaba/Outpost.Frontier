@@ -467,6 +467,11 @@ pub struct PlayerView<'a> {
     pub ship: Option<game_sim::object::ObjHandle>,
     /// The game session flags (`TestGameSessionFlags`).
     pub session_flags: u32,
+    /// The status panel's mouse-flight latches the client keeps (the
+    /// reference's process statics); `None` leaves the panel's own.
+    pub status_latches: Option<status::StatusLatches>,
+    /// `GetPlayerConnectionId`.
+    pub connection_id: u32,
     /// The player's equipment list (`G_PlayerEquipDescList`).
     pub equipment: &'a [game_sim::protocol::records::EquipRecord],
     /// `IsMouseFlightUnlocked`, `IsMouseFlightHoldThresholdReached`.
@@ -492,8 +497,9 @@ pub struct PlayerView<'a> {
 /// What the elements read of the player before an interface update:
 /// the maneuver bar's [`maneuvers::ManeuverFlight`], read only when its
 /// `Update` will lay the bar out (the cursor drawn, the interface and HUD
-/// options on, the ship there and no letterbox), and the status panel's
-/// [`status::StatusInput`] (its latches are the panel's own).
+/// options on, the ship there and no letterbox), the status panel's
+/// [`status::StatusInput`] (with the client's latches, when it hands
+/// them), and the target panel's player target and client state.
 pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
     let window = |name: &[u8]| {
         hud.items
@@ -563,6 +569,11 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             ..input
         };
         status::update_input(ui, window, input);
+        if let Some(latches) = player.status_latches
+            && let Some(w) = ui.widget_mut::<status::HudStatus>(window)
+        {
+            w.input.latches = latches;
+        }
     }
     // The cruise caption's engine (the player ship's first engine).
     if let Some(window) = window(cruise_progress::NAME) {
@@ -596,6 +607,19 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             _ => None,
         };
         target::set_player_target(ui, window, target);
+        // The session flags, the formation (single player's test of the
+        // player's ship) and the connection for the trade button.
+        let formation = player
+            .world
+            .as_deref()
+            .is_some_and(|world| crate::player_behavior::formation_available(world, ship));
+        target::set_client_state(
+            ui,
+            window,
+            player.session_flags,
+            formation,
+            player.connection_id,
+        );
     }
     // The contact list's draw: its timers and, when due, its rebuild from
     // the client's objects.
@@ -1096,6 +1120,39 @@ pub fn oracle_lines(frame: u32, path: &[u8], hud: &HudElements) -> Vec<String> {
         lines.push(j.finish());
     }
     lines
+}
+
+/// What the panels' first updates read of the client, handed right after
+/// the HUD's load: the game session flags (the target panel's; the status
+/// panel's come with its input) and the status panel's mouse-flight
+/// latches, which outlive a HUD in the reference.
+pub fn hand_client_state(
+    ui: &mut Ui,
+    hud: &HudElements,
+    session_flags: u32,
+    latches: status::StatusLatches,
+) {
+    for item in &hud.items {
+        let Some(window) = item.window() else {
+            continue;
+        };
+        if let Some(t) = ui.widget_mut::<target::HudTarget>(window) {
+            t.session_flags = session_flags;
+        }
+        if let Some(s) = ui.widget_mut::<status::HudStatus>(window) {
+            s.input.session_flags = session_flags;
+            s.input.latches = latches;
+        }
+    }
+}
+
+/// The status panel's mouse-flight latches as its last update left them,
+/// for the client to keep; `None` without the panel.
+#[must_use]
+pub fn status_latches(ui: &mut Ui) -> Option<status::StatusLatches> {
+    let window = ui.find_by_name(status::NAME)?;
+    ui.widget::<status::HudStatus>(window)
+        .map(|s| s.input.latches)
 }
 
 #[cfg(test)]
