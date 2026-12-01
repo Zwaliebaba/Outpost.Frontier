@@ -93,7 +93,7 @@ pub struct LookScene {
     /// One look per scan entry, `None` for a gone object.
     pub scans: Vec<Option<ObjectLook>>,
     /// The HUD waypoint's object position (`GetHudWaypoint`), while one is
-    /// active: none yet (stream D's waypoint sets none, D1117).
+    /// live and targeted ([`crate::hud::waypoint::live_position`]).
     pub hud_waypoint: Option<Vector>,
 }
 

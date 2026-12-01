@@ -256,7 +256,7 @@ const FRAME_SIZE: f32 = 0.207;
 /// `kStaticUvStep` (1/256).
 const STATIC_UV_STEP: f64 = 0.003_906_25;
 /// `G_HudChromeColorRgba` read as R, G, B, A.
-const HUD_CHROME: [u8; 4] = [0x87, 0xc3, 0xe0, 0xc0];
+pub(crate) const HUD_CHROME: [u8; 4] = [0x87, 0xc3, 0xe0, 0xc0];
 /// `D3DRS_AMBIENT`, `D3DRS_CULLMODE`.
 const RS_AMBIENT: u32 = 139;
 const RS_CULLMODE: u32 = 22;

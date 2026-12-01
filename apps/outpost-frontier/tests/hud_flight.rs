@@ -188,6 +188,8 @@ fn setup_ui(ui: &mut Ui) {
     ui.services = Box::new(DataFiles(outdir().join("data")));
     game_app::boot_interface::register(&mut ui.factory);
     game_app::neuronet::register(&mut ui.factory);
+    // `WINFACTORY<NavBar>`, as the executable's start-up registers it.
+    game_app::base::nav_bar::register(&mut ui.factory);
     game_app::boot_interface::create(ui);
 }
 
@@ -386,6 +388,135 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
     });
 }
 
+/// The basic play run (bp1, `basic_play.txt`): a new game from the fresh
+/// user folder, the opening, then the landing that enters the first base
+/// (client state 2 to 3, frame 2175).
+const BASIC_PLAY_RUN: &str = "bp1";
+
+/// More frames than the basic play takes (the C++ run quits at frame
+/// 2326).
+const BASIC_PLAY_MAX_FRAMES: u32 = 3000;
+
+/// The C++ base dump's roots the port does not make yet, each with its
+/// open temporary row: walk mode's panel (D1231) and the base's arrival
+/// caption (`NnArrivalTextShowBase` in `EnterGameflowBase`, D1293).
+const BASIC_PLAY_ABSENT_ROOTS: &[(&str, &str)] =
+    &[("D1231", "BaseWalkPanel"), ("D1293", "NN_ArrivalText")];
+
+/// The basic play run's dump labelled `label` in `session` lines.
+fn labelled_dump(session: &[String], label: &str) -> u32 {
+    let label_field = format!("\"label\":\"{label}\"");
+    session
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"dump\"") && l.contains(&label_field))
+        .find_map(|l| dump_of(l))
+        .unwrap_or_else(|| panic!("no dump {label}"))
+}
+
+/// The basic play against the C++ client's run bp1, through the whole
+/// client: at the opening's dump the status panel is open as the C++
+/// one is (the HUD's target, the player's ship, set by the "player"
+/// camera's install in `InitSpaceState` and kept under the script camera,
+/// so the panel's first update with a view object syncs with session flag
+/// 2); at the first base's dump the space state's teardown
+/// (`DestroySpaceState`'s `HudElementListShutdown`) has deleted every
+/// HUD window, and the tree's roots and nodes are the C++ dump's (but the
+/// roots of [`BASIC_PLAY_ABSENT_ROOTS`], counted).
+#[test]
+fn basic_play_opens_the_status_panel_and_tears_the_hud_down_in_the_base() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
+        return;
+    };
+    let run_dir = root.join(BASIC_PLAY_RUN);
+    assert!(
+        run_dir.join("tree.jsonl").exists() && run_dir.join("user-start").exists(),
+        "{} has no run {BASIC_PLAY_RUN} with its user-start: nothing would be compared",
+        root.display()
+    );
+    let (session, tree) = run_client(
+        "basic_play.txt",
+        BASIC_PLAY_RUN,
+        &run_dir.join("user-start"),
+    );
+    let cpp_session = lines(&run_dir, "session.jsonl");
+    let ours = compare::tree_records(&tree, false, &[]).lines;
+    let cpp = compare::tree_records(&lines(&run_dir, "tree.jsonl"), false, &[]).lines;
+
+    // The opening: the status panel, node for node.
+    let (port_dump, cpp_dump) = (
+        labelled_dump(&session, "opening"),
+        labelled_dump(&cpp_session, "opening"),
+    );
+    let mine = judged_windows(&ours, port_dump, &["HUD_Status"]);
+    let theirs = judged_windows(&cpp, cpp_dump, &["HUD_Status"]);
+    assert_eq!(theirs.len(), 1, "the C++ opening has the status panel");
+    let status_equal = mine.len() == 1 && mine[0].1 == theirs[0].1;
+    if !status_equal {
+        println!(
+            "opening, HUD_Status:\n{}",
+            first_differences(
+                mine.first().map(|w| w.1.as_slice()).unwrap_or_default(),
+                &theirs[0].1,
+                20
+            )
+        );
+    }
+    println!(
+        "opening: HUD_Status {} nodes, equal: {status_equal}",
+        theirs[0].1.len()
+    );
+
+    // The first base: the roots and their node counts.
+    let (port_dump, cpp_dump) = (
+        labelled_dump(&session, "first-base"),
+        labelled_dump(&cpp_session, "first-base"),
+    );
+    let all = |lines: &[String], dump| -> Vec<(String, usize)> {
+        windows(lines, dump, &[], |_| true)
+            .into_iter()
+            .map(|(name, nodes)| (name, nodes.len()))
+            .collect()
+    };
+    let mine = all(&ours, port_dump);
+    let mut theirs = all(&cpp, cpp_dump);
+    let mut taken = Vec::new();
+    theirs.retain(|(name, n)| {
+        let absent = BASIC_PLAY_ABSENT_ROOTS
+            .iter()
+            .find(|(_, root)| root == name);
+        if let Some((row, _)) = absent {
+            taken.push(format!("{row}: {name} ({n} nodes)"));
+        }
+        absent.is_none()
+    });
+    let count = |w: &[(String, usize)]| (w.len(), w.iter().map(|(_, n)| n).sum::<usize>());
+    println!(
+        "first-base: port {:?} roots and nodes, C++ {:?} (taken out: {})",
+        count(&mine),
+        count(&theirs),
+        taken.join(", ")
+    );
+    println!("  port roots: {mine:?}");
+    println!("  C++ roots:  {theirs:?}");
+    assert_eq!(
+        taken.len(),
+        BASIC_PLAY_ABSENT_ROOTS.len(),
+        "every absent root's row is still open"
+    );
+    let hud_left: Vec<&String> = mine
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| HUD_WINDOWS[1..].contains(&name.as_str()) || name.is_empty())
+        .collect();
+    assert!(
+        hud_left.is_empty(),
+        "space-state windows left: {hud_left:?}"
+    );
+    assert_eq!(mine, theirs, "the first base's roots and their sizes");
+    assert!(status_equal, "the opening's status panel is the C++ one's");
+}
+
 /// The comm run's judged windows: the receiver's (nameless), and the
 /// waypoint, the damage indicator and the cruise progress, which the C++
 /// client hides in the opening (the script camera's switch leaves the
@@ -445,7 +576,6 @@ const SCANNER_WINDOWS: &[&str] = &[
     "HUD_CruiseProgress",
 ];
 
-#[allow(clippy::too_many_lines)]
 fn run_flight(spec: &FlightRun) {
     let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
         println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
@@ -458,17 +588,23 @@ fn run_flight(spec: &FlightRun) {
         root.display(),
         spec.run
     );
-    let user = std::env::temp_dir().join(format!(
-        "outpost-hud-flight-{}-{}",
-        spec.run,
-        std::process::id()
-    ));
+    let (session, tree) = run_client(spec.script, spec.run, &run_dir.join(spec.user));
+    compare_flight(spec, &run_dir, &session, &tree);
+}
+
+/// The port's whole client through the oracle script `script` from a copy
+/// of the user folder `user_from` (removed afterwards), to the script's
+/// quit: its `session.jsonl` and `tree.jsonl` lines.
+#[allow(clippy::too_many_lines)]
+fn run_client(script_name: &str, run: &str, user_from: &Path) -> (Vec<String>, Vec<String>) {
+    let user =
+        std::env::temp_dir().join(format!("outpost-hud-flight-{run}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&user);
-    copy_dir(&run_dir.join(spec.user), &user);
+    copy_dir(user_from, &user);
 
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../CppSource/OutpostFrontier/oracle")
-        .join(spec.script);
+        .join(script_name);
     let script = fs::read_to_string(&script_path).expect("the oracle script");
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
@@ -482,7 +618,7 @@ fn run_flight(spec: &FlightRun) {
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
-        script: OracleScript::start(&script, spec.script, "out"),
+        script: OracleScript::start(&script, script_name, "out"),
         out: "out".into(),
         keymap: Vec::new(),
         layout: Vec::new(),
@@ -542,7 +678,12 @@ fn run_flight(spec: &FlightRun) {
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
-    while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
+    let max_frames = if run == BASIC_PLAY_RUN {
+        BASIC_PLAY_MAX_FRAMES
+    } else {
+        MAX_FRAMES
+    };
+    while !cx.core.quit_posted && cx.core.frame < max_frames {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         // The engine's frame after the client's: `Win3DDrawAll` inside
         // the render pass, as the client's run draws the interface (its
@@ -563,10 +704,16 @@ fn run_flight(spec: &FlightRun) {
         cx.core.frame,
         run.script.session()
     );
+    (run.script.session().to_vec(), run.script.tree().to_vec())
+}
 
+/// [`run_flight`]'s comparison of the port's `session` and `tree` lines
+/// with the C++ run's in `run_dir`.
+#[allow(clippy::too_many_lines)]
+fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[String]) {
     // session.jsonl.
-    let ours = compare::session_records(run.script.session()).lines;
-    let cpp = compare::session_records(&lines(&run_dir, "session.jsonl")).lines;
+    let ours = compare::session_records(session).lines;
+    let cpp = compare::session_records(&lines(run_dir, "session.jsonl")).lines;
     println!("session.jsonl: {} records", cpp.len());
     let session_equal = ours == cpp;
     if !session_equal {
@@ -577,9 +724,9 @@ fn run_flight(spec: &FlightRun) {
     }
 
     // tree.jsonl: the HUD's windows in every dump from the first in space.
-    let ours = compare::tree_records(run.script.tree(), false, &[]).lines;
-    let cpp = compare::tree_records(&lines(&run_dir, "tree.jsonl"), false, &[]).lines;
-    let labels: std::collections::BTreeMap<u32, String> = lines(&run_dir, "session.jsonl")
+    let ours = compare::tree_records(tree, false, &[]).lines;
+    let cpp = compare::tree_records(&lines(run_dir, "tree.jsonl"), false, &[]).lines;
+    let labels: std::collections::BTreeMap<u32, String> = lines(run_dir, "session.jsonl")
         .iter()
         .filter(|l| l.contains("\"rec\":\"dump\""))
         .filter_map(|l| {

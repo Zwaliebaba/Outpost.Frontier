@@ -184,3 +184,15 @@ fn the_latch_hides_the_cursor_and_brings_the_bars_in_only_when_they_are_out() {
     assert_eq!(apply_latch(CinematicLatch::Clear, true), (true, Some(0.0)));
     assert_eq!(apply_latch(CinematicLatch::Clear, false), (true, None));
 }
+
+#[test]
+fn the_fire_command_is_ignored_while_the_cursor_is_the_arrow() {
+    let mut ui = ui();
+    let mut cam = HudCameraEvents::default();
+    ui.current_cursor = Some(b"ARROW".to_vec());
+    assert!(!on_event(&mut ui, &mut cam, EVENT_FIRE, &record(true)));
+    assert!(!cam.fire_held && !cam.fire_changed, "the arrow ignores it");
+    ui.current_cursor = Some(b"Cross".to_vec());
+    assert!(!on_event(&mut ui, &mut cam, EVENT_FIRE, &record(true)));
+    assert!(cam.fire_held && cam.fire_changed);
+}

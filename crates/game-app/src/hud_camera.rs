@@ -155,9 +155,12 @@ pub enum HudFire {
 /// The state as the dispatcher and the controller share it.
 pub type SharedHudCamera = Rc<RefCell<HudCameraEvents>>;
 
-/// `MouseIsArrowCursor`: the port's client tracks no named cursor (D2010).
-fn mouse_is_arrow_cursor() -> bool {
-    false
+/// `MouseIsArrowCursor`: the cursor in use is the one called "Arrow"
+/// (case-insensitive), as the engine last applied the cursor requests.
+fn mouse_is_arrow_cursor(ui: &Ui) -> bool {
+    ui.current_cursor
+        .as_deref()
+        .is_some_and(|n| n.eq_ignore_ascii_case(b"Arrow"))
 }
 
 /// `HudCameraOnEvent(msg)`: nothing while the mouse pick is blocked. The
@@ -180,7 +183,7 @@ pub fn on_event(ui: &mut Ui, cam: &mut HudCameraEvents, msg: u32, record: &HudRe
         0x2e => cam.steer[4] = half(1.0),
         0x2f => cam.steer[5] = half(-1.0),
         EVENT_FIRE => {
-            if !mouse_is_arrow_cursor() {
+            if !mouse_is_arrow_cursor(ui) {
                 cam.fire_held = record.down;
                 cam.fire_changed = true;
             }
