@@ -326,6 +326,7 @@ pub fn update_scene<T>(
         lighting,
         now,
         draw_range: app.draw_range,
+        fields: app.effects.field_frame.as_ref(),
     };
     app.scene.update(models, &frame);
 }
