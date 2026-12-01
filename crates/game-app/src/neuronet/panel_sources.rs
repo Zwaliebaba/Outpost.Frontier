@@ -159,6 +159,9 @@ impl PanelSources {
         inputs.navmap.player_system_hidden = navmap::HIDDEN_SYSTEMS
             .iter()
             .any(|n| create_id(n) == system);
+        inputs.navmap.player_system_nav_map_scale = data
+            .and_then(|d| d.universe.systems.get(&system))
+            .map(|s| s.nav_map_scale);
 
         inputs.help.docked = docked;
         inputs.help.system_name_ids = system_name;
