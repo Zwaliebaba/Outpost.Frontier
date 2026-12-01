@@ -199,6 +199,8 @@ impl LocationParts {
 /// pool's writes, in their order. The other effects are not the host's yet
 /// (D1705).
 struct RoomCameras<'b> {
+    /// The client's sound calls: the sequences' ducking and the Gf fade.
+    sound: &'b mut dyn SoundCalls,
     runtimes: &'b BTreeMap<u32, RoomRuntime>,
     entering: Option<(u32, &'b RoomRuntime)>,
     pool: SharedPool,
@@ -208,7 +210,59 @@ struct RoomCameras<'b> {
     character_scripts: Vec<u32>,
 }
 
+/// `kSequenceDuckDb`, `kSequenceDuckRate`: a slow duck's level and rate.
+const SEQUENCE_DUCK_DB: f32 = -20.0;
+const SEQUENCE_DUCK_RATE: f32 = 2.5;
+/// `kUseDuckingConfig`: the background fade takes the ducking config.
+const USE_DUCKING_CONFIG: f32 = 1.0e10;
+
 impl SequenceHost for RoomCameras<'_> {
+    fn duck_ambient(&mut self, slow: bool) {
+        if slow {
+            self.sound
+                .fade_background_ambient(SEQUENCE_DUCK_DB, SEQUENCE_DUCK_RATE);
+            self.sound
+                .set_audio_fade_target_rate(SEQUENCE_DUCK_DB, SEQUENCE_DUCK_RATE);
+        } else {
+            self.sound
+                .fade_background_ambient(USE_DUCKING_CONFIG, USE_DUCKING_CONFIG);
+            let (down_by, down_time) = self.sound.ducking();
+            self.sound
+                .set_audio_fade(down_by, if down_time > 0.0 { down_time } else { 0.0 });
+        }
+    }
+    fn duck_music(&mut self, slow: bool) {
+        if slow {
+            self.sound
+                .fade_background_music(SEQUENCE_DUCK_DB, SEQUENCE_DUCK_RATE);
+        } else {
+            self.sound
+                .fade_background_music(USE_DUCKING_CONFIG, USE_DUCKING_CONFIG);
+        }
+    }
+    fn restore_ambient(&mut self, slow: bool) {
+        if slow {
+            self.sound.fade_background_ambient(0.0, SEQUENCE_DUCK_RATE);
+            self.sound
+                .set_audio_fade_target_rate(0.0, SEQUENCE_DUCK_RATE);
+        } else {
+            self.sound.fade_background_ambient(0.0, USE_DUCKING_CONFIG);
+            let (_, down_time) = self.sound.ducking();
+            self.sound
+                .set_audio_fade(0.0, if down_time > 0.0 { down_time } else { 0.0 });
+        }
+    }
+    fn restore_music(&mut self, slow: bool) {
+        let rate = if slow {
+            SEQUENCE_DUCK_RATE
+        } else {
+            USE_DUCKING_CONFIG
+        };
+        self.sound.fade_background_music(0.0, rate);
+    }
+    fn tick_audio_fade(&mut self, seconds: f32) -> bool {
+        self.sound.tick_audio_fade(seconds)
+    }
     fn room_camera(&mut self, room: u32) -> Option<SavedCamera> {
         let runtime = match self.entering {
             Some((r, runtime)) if r == room => runtime,
@@ -343,6 +397,7 @@ impl ClientLocationHost<'_> {
         };
         let snapshot = runtime.clone();
         let mut host = RoomCameras {
+            sound: &mut *self.sound,
             runtimes: self.runtimes,
             entering: Some((room, &snapshot)),
             pool: self.sequences.pool.clone(),
@@ -693,6 +748,7 @@ impl LocationHost for ClientLocationHost<'_> {
             };
             let snapshot = runtime.clone();
             let mut host = RoomCameras {
+                sound: &mut *self.sound,
                 runtimes: self.runtimes,
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
@@ -809,6 +865,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// client is not the host's yet (divergence D1705).
     fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
         let mut host = RoomCameras {
+            sound: &mut *self.sound,
             runtimes: self.runtimes,
             entering: None,
             pool: self.sequences.pool.clone(),
@@ -865,6 +922,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 {
                     let snapshot = runtime.clone();
                     let mut host = RoomCameras {
+                        sound: &mut *self.sound,
                         runtimes: self.runtimes,
                         entering: Some((room, &snapshot)),
                         pool: self.sequences.pool.clone(),

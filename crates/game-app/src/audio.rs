@@ -41,6 +41,18 @@ pub trait SoundCalls {
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         None
     }
+    /// `SetClientAudioFadeTargetRate`.
+    fn set_audio_fade_target_rate(&mut self, _target: f32, _rate: f32) {}
+    /// `TickClientAudioFade`: whether the master fade moved or was snapped
+    /// since the last tick.
+    fn tick_audio_fade(&mut self, _dt: f32) -> bool {
+        false
+    }
+    /// `GetClientDuckingConfig`'s down-by and down-time for the audio
+    /// mode.
+    fn ducking(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -468,6 +480,15 @@ impl SoundCalls for SoundLayer<'_, '_> {
         self.sound
             .background_finished(&mut self.env, Background::Music)
     }
+    fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
+        self.sound.fade.set_target_rate(target, rate);
+    }
+    fn tick_audio_fade(&mut self, dt: f32) -> bool {
+        self.sound.fade.tick(dt)
+    }
+    fn ducking(&self) -> (f32, f32) {
+        self.sound.config.ducking()
+    }
 }
 
 /// The calls of `inner`, each logged as it returns.
@@ -545,6 +566,20 @@ impl SoundCalls for Logged<'_> {
     /// Not a logged call: the C++ hook logs the calls that change the sound.
     fn background_music_finished(&mut self) -> bool {
         self.inner.background_music_finished()
+    }
+    fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
+        self.inner.script_sounds()
+    }
+    fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
+        self.inner.set_audio_fade_target_rate(target, rate);
+        let m = "SetClientAudioFadeTargetRate";
+        self.log.call(self.frame, m, &[], &[target, rate], None);
+    }
+    fn tick_audio_fade(&mut self, dt: f32) -> bool {
+        self.inner.tick_audio_fade(dt)
+    }
+    fn ducking(&self) -> (f32, f32) {
+        self.inner.ducking()
     }
 }
 

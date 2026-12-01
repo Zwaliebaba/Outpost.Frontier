@@ -1866,9 +1866,23 @@ impl ScriptManager {
             }
         }
         let seconds = (f64::from(ms) * 0.001) as f32;
-        // The fade's refresh of each spawned sound has nothing to refresh
-        // yet (D1705).
-        let _ = cx.host.tick_audio_fade(seconds);
+        // The Gf fade moved: each sequence whose sounds use it refreshes
+        // its current script's spawned objects (slot 21, `RefreshSound`).
+        if cx.host.tick_audio_fade(seconds) {
+            for (_, s) in &self.sequences {
+                if !s.sounds_use_fade {
+                    continue;
+                }
+                let Some(script) = s.current_entry().and_then(|e| e.script.as_ref()) else {
+                    continue;
+                };
+                for object in script.spawned.iter().flatten() {
+                    if let ComponentKind::Sound(sound) = &mut object.borrow_mut().kind {
+                        sound.refresh();
+                    }
+                }
+            }
+        }
     }
 
     /// `CanSkipAll`: false while a letterboxed sequence that cannot be

@@ -605,7 +605,7 @@ impl ScriptSound {
     /// `RefreshSound`: with a source, its attenuation (plus the script's
     /// fade unless background or without `+0x84`), pan times 100 and
     /// position.
-    fn refresh(&self) {
+    pub fn refresh(&self) {
         if !self.playing {
             return;
         }
