@@ -1760,6 +1760,23 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 core.cinema.letterbox.set_target(target, speed, opaque);
             }
         }
+        // `HudCameraUpdate`'s cursor and letterbox latch (D2019).
+        if let Some(latch) = app.hud_latch.take() {
+            let (drawn, target) =
+                crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
+            core.cursor_drawn = drawn;
+            if let Some(ui) = interface.ui() {
+                ui.cursor_drawn = drawn;
+            }
+            if let Some(target) = target {
+                let opaque = core.cinema.fade.opaque();
+                core.cinema.letterbox.set_target(
+                    target,
+                    crate::hud_camera::LATCH_LETTERBOX_SPEED,
+                    opaque,
+                );
+            }
+        }
         if let Some(mode) = app.cameras.active() {
             let camera = &mut app.cameras.camera_mut(mode).camera;
             let surface = (camera.surface.width, camera.surface.height);
