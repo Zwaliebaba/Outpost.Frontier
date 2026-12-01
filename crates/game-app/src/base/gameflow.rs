@@ -42,6 +42,8 @@ pub struct GameflowState {
     pub state_five: bool,
     /// `G_bGameflowQuit`: the frame answers 1.
     pub quit: bool,
+    /// `G_HotspotInputLock`: the room's hotspots take no clicks.
+    pub hotspot_lock: bool,
 }
 
 impl GameflowState {
@@ -158,6 +160,7 @@ pub fn base_frame(
         controller.tick(dt as f32, server, host);
         // The room objects' updates (`FRoomRuntime::Update`).
         host.update_rooms(server.db(), &*controller);
+        host.update_cinema(controller.current_room, dt as f32);
     }
     state.frame_result()
 }

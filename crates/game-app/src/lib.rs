@@ -9,6 +9,7 @@ pub mod base;
 pub mod boot_interface;
 pub mod cameras;
 pub mod chat;
+pub mod cinema;
 pub mod cli_arch;
 pub mod client;
 pub mod client_services;

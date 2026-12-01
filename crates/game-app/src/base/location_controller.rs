@@ -117,6 +117,10 @@ pub trait LocationHost {
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
+    /// `TickGameflow`'s tail: `UpdateRoomLetterbox` on the current room's
+    /// camera, `UpdateFade`, and the software cursor drawn again once the
+    /// letterbox and the fade are all clear.
+    fn update_cinema(&mut self, _room: u32, _dt: f32) {}
     /// The RTC ids of the sequences that stopped since the last take
     /// (`IServer::RTCDone` at each stop), in order.
     fn take_rtc_done(&mut self) -> Vec<u32> {

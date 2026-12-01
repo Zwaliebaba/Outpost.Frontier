@@ -44,6 +44,7 @@ use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
 };
 use crate::audio::SoundCalls;
+use crate::cinema::Cinema;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
@@ -73,6 +74,22 @@ pub struct BaseChange {
 
 /// The source file the scripts' voice reports name (`GScriptSoundFile`).
 const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
+
+/// What the sequences asked of the gameflow during a step, for the
+/// client's base flow to apply (`HoldGameflowTime`,
+/// `SetGameflowArrivalDelayMs`, `LockHotspotInput`,
+/// `SetClientMouseCursorDrawFlag`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GameflowEffects {
+    /// The time held for two frames.
+    pub hold: bool,
+    /// The arrival caption's delay.
+    pub arrival_delay_ms: Option<u32>,
+    /// The hotspots locked (true) or unlocked.
+    pub hotspot_lock: Option<bool>,
+    /// The software cursor drawn or not.
+    pub cursor_draw: Option<bool>,
+}
 
 /// The controller's host over the client's parts.
 pub struct ClientLocationHost<'a> {
@@ -130,6 +147,10 @@ pub struct ClientLocationHost<'a> {
     pub base_change: Option<BaseChange>,
     /// The RTC ids of the sequences that stopped during the step.
     pub rtc_done: Vec<u32>,
+    /// The client's fade and letterbox, when the client keeps them.
+    pub cinema: Option<&'a mut Cinema>,
+    /// What the sequences asked of the gameflow.
+    pub effects: GameflowEffects,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -189,6 +210,8 @@ impl LocationParts {
             sync_failed: false,
             base_change: None,
             rtc_done: Vec::new(),
+            cinema: None,
+            effects: GameflowEffects::default(),
         }
     }
 }
@@ -201,6 +224,10 @@ impl LocationParts {
 struct RoomCameras<'b> {
     /// The client's sound calls: the sequences' ducking and the Gf fade.
     sound: &'b mut dyn SoundCalls,
+    /// The client's fade and letterbox.
+    cinema: Option<&'b mut Cinema>,
+    /// What the sequences ask of the gameflow.
+    effects: &'b mut GameflowEffects,
     runtimes: &'b BTreeMap<u32, RoomRuntime>,
     entering: Option<(u32, &'b RoomRuntime)>,
     pool: SharedPool,
@@ -262,6 +289,37 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn tick_audio_fade(&mut self, seconds: f32) -> bool {
         self.sound.tick_audio_fade(seconds)
+    }
+    fn fade_duration(&self) -> f32 {
+        self.cinema.as_deref().map_or(0.0, |c| c.fade.duration)
+    }
+    fn set_fade_target(&mut self, target: f32, speed: f32) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_target(target, speed);
+        }
+    }
+    fn set_fade_immediate(&mut self, level: f32) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_immediate(level);
+        }
+    }
+    fn letterbox(&mut self, target: f32, rate: f32) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            let opaque = c.fade.opaque();
+            c.letterbox.set_target(target, rate, opaque);
+        }
+    }
+    fn hold_time(&mut self) {
+        self.effects.hold = true;
+    }
+    fn set_arrival_delay(&mut self, ms: u32) {
+        self.effects.arrival_delay_ms = Some(ms);
+    }
+    fn lock_hotspots(&mut self, locked: bool) {
+        self.effects.hotspot_lock = Some(locked);
+    }
+    fn cursor_draw(&mut self, on: bool) {
+        self.effects.cursor_draw = Some(on);
     }
     fn room_camera(&mut self, room: u32) -> Option<SavedCamera> {
         let runtime = match self.entering {
@@ -398,6 +456,8 @@ impl ClientLocationHost<'_> {
         let snapshot = runtime.clone();
         let mut host = RoomCameras {
             sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
             runtimes: self.runtimes,
             entering: Some((room, &snapshot)),
             pool: self.sequences.pool.clone(),
@@ -531,6 +591,11 @@ impl ClientLocationHost<'_> {
     /// The scripts' characters' pose writes made on their bodies, in
     /// order, and the characters deleted with their sequences destroyed.
     fn apply_deform_commands(&mut self) {
+        if let Some(on) = self.effects.cursor_draw.take()
+            && let Some(ui) = self.ui.as_deref_mut()
+        {
+            ui.cursor_drawn = on;
+        }
         let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
         let Some(engine) = self.engine.as_deref_mut() else {
@@ -749,6 +814,8 @@ impl LocationHost for ClientLocationHost<'_> {
             let snapshot = runtime.clone();
             let mut host = RoomCameras {
                 sound: &mut *self.sound,
+                cinema: self.cinema.as_deref_mut(),
+                effects: &mut self.effects,
                 runtimes: self.runtimes,
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
@@ -866,6 +933,8 @@ impl LocationHost for ClientLocationHost<'_> {
     fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
         let mut host = RoomCameras {
             sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
             runtimes: self.runtimes,
             entering: None,
             pool: self.sequences.pool.clone(),
@@ -905,6 +974,31 @@ impl LocationHost for ClientLocationHost<'_> {
     /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
     /// scenes count as run either way. The camera move, the flashlights
     /// and the buttons of the same update are not the host's yet.
+    fn update_cinema(&mut self, room: u32, dt: f32) {
+        let Some(cinema) = self.cinema.as_deref_mut() else {
+            return;
+        };
+        let surface = (
+            i32::try_from(self.surface.0).unwrap_or(i32::MAX),
+            i32::try_from(self.surface.1).unwrap_or(i32::MAX),
+        );
+        let camera = self.runtimes.get_mut(&room).map(|r| (room, &mut r.camera));
+        cinema.letterbox.update_room(camera, surface, dt);
+        cinema.fade.update(dt);
+        // The cursor comes back once the letterbox and the fade are clear
+        // in a room (its runtime's `+0x1338` is not the port's, D1714).
+        let clear = cinema.letterbox.target == 0.0
+            && cinema.letterbox.amount == 0.0
+            && cinema.fade.target == 0.0
+            && cinema.fade.level == 0.0;
+        if clear
+            && self.runtimes.contains_key(&room)
+            && let Some(ui) = self.ui.as_deref_mut()
+            && !ui.cursor_drawn
+        {
+            ui.cursor_drawn = true;
+        }
+    }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
         let requested: Vec<u32> = self
             .runtimes
@@ -923,6 +1017,8 @@ impl LocationHost for ClientLocationHost<'_> {
                     let snapshot = runtime.clone();
                     let mut host = RoomCameras {
                         sound: &mut *self.sound,
+                        cinema: self.cinema.as_deref_mut(),
+                        effects: &mut self.effects,
                         runtimes: self.runtimes,
                         entering: Some((room, &snapshot)),
                         pool: self.sequences.pool.clone(),
