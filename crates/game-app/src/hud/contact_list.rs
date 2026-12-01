@@ -424,8 +424,8 @@ impl Widget for HudContactList {
     fn set_orientation(&mut self, ui: &mut Ui, id: NodeId, orientation: Matrix) {
         base::set_orientation(ui, id, &mut self.control, orientation);
     }
-    /// `HUD_ContactList::Create`: the icon meshes preloaded (the model
-    /// cache's, which the port's mesh loader keeps itself), the title, the
+    /// `HUD_ContactList::Create`: the icon meshes preloaded into the mesh
+    /// loader's model cache (`MeshLoader::preload`), the title, the
     /// rows, the filter buttons and the scroll bar, the offset (-0.323,
     /// -0.241, -1), the position again, every child hidden, the two events,
     /// then `Win3D::Create`. The icons' montage tiles are the draw's.
@@ -436,6 +436,13 @@ impl Widget for HudContactList {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
+        // `Win3DModelCachePreload` of each icon: the draw's row icons find
+        // their archetypes without loading.
+        if let Some(loader) = ui.mesh_loader.as_mut() {
+            for path in ICON_PATHS {
+                let _ = loader.preload(path, b"");
+            }
+        }
         let mut made = Controls::default();
         ui.lend(id, self, |ui| made = Controls::create(ui, id));
         self.c = made;
@@ -960,6 +967,7 @@ mod tests {
         let cx = crate::hud::RenderCx {
             dt: 0.0,
             target_panel: Some(panel),
+            targeting: None,
         };
         item.render(&mut ui, &cx);
         assert!(ui.node(id).unwrap().is(ACTIVE | VISIBLE));

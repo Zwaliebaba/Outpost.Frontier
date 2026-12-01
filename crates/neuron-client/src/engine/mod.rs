@@ -842,6 +842,8 @@ impl<B: Backend + 'static> Engine<B> {
             links: Rc::clone(&links),
             loaded: Rc::clone(&loaded),
             made: Rc::clone(&ui_meshes),
+            user_floats: render.borrow().stack.user_floats.clone(),
+            cache: Vec::new(),
         }));
 
         let sound = sound::EngineSound::new(
