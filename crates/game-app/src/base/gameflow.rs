@@ -16,7 +16,7 @@
 //! They come with the room runtime and the base screens.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
-use game_sim::protocol::to_server::{ClientMessage, RtcDone};
+use game_sim::protocol::to_server::{ClientMessage, MissionResponse, RtcDone};
 
 /// GF's flags (`+0x04..+0x06`) and the gameflow globals its base flow
 /// reads.
@@ -154,6 +154,14 @@ pub fn base_frame(
         // `IServer::RTCDone(session, id)` of each sequence that stopped.
         for id in host.take_rtc_done() {
             server.send(ClientMessage::RtcDone(RtcDone { value: id }));
+        }
+        // `IServer::MissionResponse` of each offer box answered.
+        for (arg, mission_id, accepted) in host.take_mission_responses() {
+            server.send(ClientMessage::MissionResponse(MissionResponse {
+                field_00: arg,
+                mission_id,
+                accepted: u8::from(accepted),
+            }));
         }
         controller.tick(dt as f32, server, host);
         // The room objects' updates (`FRoomRuntime::Update`).

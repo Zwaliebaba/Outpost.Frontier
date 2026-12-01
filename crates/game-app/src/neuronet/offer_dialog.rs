@@ -11,10 +11,10 @@
 //! and `OnEvent`'s answers, and [`dialog_args`] (`ShowOfferDialog`'s
 //! choice of type and text). The reference's answer callback is a cdecl
 //! function pointer with a context; the port's box keeps the answer for
-//! its owner to take ([`take_answer`]), which the script sequence reads
-//! (`OnOfferAnswer`, `OnInfoDialogClosed`). Left for later (D2014): the
-//! NeuroNet screen flag the constructor sets and the destructor clears
-//! (`G_bNnScreenUp`), and the sequence's side (D1705).
+//! its owner to take ([`take_answer`]): the script sequence takes it at its
+//! next update and runs `OnOfferAnswer` or `OnInfoDialogClosed`
+//! (`base::script_sequence`). Left for later (D2014): the NeuroNet screen
+//! flag the constructor sets and the destructor clears (`G_bNnScreenUp`).
 
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};

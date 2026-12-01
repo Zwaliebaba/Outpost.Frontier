@@ -15,8 +15,9 @@
 //! the room's audio, the location change and `RTCDone`) goes through the
 //! [`SequenceHost`] the caller hands in. The scripts spawn no objects yet
 //! (`FGfScript::Spawn` and the `SceneScript_*` components, divergence
-//! D1705), so they play no sounds, no offer or info dialog opens, and
-//! no player pose is saved.
+//! D1705), so they play no sounds and no player pose is saved. The offer
+//! and info entries open the offer box (`NN_OfferDialog`) through the host
+//! and read its answer at the sequence's next update (D2014).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -28,6 +29,7 @@ use game_sim::data::{DataSource, Reports};
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::scene_script::playback::{EntityControls, Player};
 use neuron_client::scene_script::{ScriptModule, build, load};
+use neuron_client::ui::tree::NodeId;
 use neuron_core::hash::eq_ignore_case;
 
 use super::room_data::{RoomData, petal_category};
@@ -217,6 +219,26 @@ pub trait SequenceHost {
     fn request_character_scripts(&mut self, _room: u32) {}
     /// `IServer::RTCDone(session, id)`.
     fn rtc_done(&mut self, _id: u32) {}
+    /// `WinFactoryCreate(window, "NN_OfferDialog", 0, 0)` and its `Open(kind,
+    /// text, single, ...)`: the box, when the host has an interface.
+    fn open_offer_dialog(
+        &mut self,
+        _window: &[u8],
+        _kind: i32,
+        _text: &FmtStr,
+        _single: bool,
+    ) -> Option<NodeId> {
+        None
+    }
+    /// The answer the box's callback would have had since the last take
+    /// (0 Accept, 1 Decline or Close).
+    fn take_offer_answer(&mut self, _dialog: NodeId) -> Option<i32> {
+        None
+    }
+    /// The box deleted (its slot 0 with 1).
+    fn close_offer_dialog(&mut self, _dialog: NodeId) {}
+    /// `IServer::MissionResponse(arg, mission, accepted, session)`.
+    fn mission_response(&mut self, _arg: u32, _mission_id: u32, _accepted: bool) {}
     /// The Gf audio fade stepped (`TickClientAudioFade`); whether it
     /// moved.
     fn tick_audio_fade(&mut self, _seconds: f32) -> bool {
@@ -897,6 +919,10 @@ pub struct ScriptSequence {
     pub info_shown: bool,
     /// `+0x10d`.
     pub info_closed: bool,
+    /// `+0x108`: the offer box.
+    pub offer_dialog: Option<NodeId>,
+    /// `+0x110`: the info box.
+    pub info_dialog: Option<NodeId>,
     /// `+0x120`.
     pub name: Option<Vec<u8>>,
     /// Its handle in the manager.
@@ -961,6 +987,8 @@ impl ScriptSequence {
             offer_accepted: false,
             info_shown: false,
             info_closed: false,
+            offer_dialog: None,
+            info_dialog: None,
             name: None,
         }
     }
@@ -1108,10 +1136,12 @@ impl ScriptSequence {
             cx.host.hold_time();
         }
         // The player's pose is saved only by a DEFORMABLE that binds the
-        // player, and the offer (kind 1) and info (kind 4) dialogs open
-        // with their letterbox out; neither is the port's yet (D1705).
+        // player, which is not the port's yet (D1705). The offer (kind 1)
+        // and info (kind 4) boxes open with their letterbox out.
         let kind = self.entries[at].kind;
         if kind == kind::OFFER && !self.offer_shown {
+            let (accept, decline) = self.offer_branches(at);
+            self.show_offer_dialog(accept, decline, cx.host);
             if self.letterbox {
                 cx.host.letterbox(0.0, 3.0);
                 cx.host.cursor_draw(true);
@@ -1121,6 +1151,14 @@ impl ScriptSequence {
             self.offer_accepted = false;
         }
         if kind == kind::INFO && !self.info_shown {
+            // The navigation map's focus on the place the text names
+            // (`KnowledgeMapLookupFmtStr`, `NavMapRequestFocus`) is D2014's.
+            self.info_dialog = cx.host.open_offer_dialog(
+                crate::neuronet::offer_dialog::INFO_WINDOW,
+                4,
+                &self.dialog_text_b,
+                true,
+            );
             if self.letterbox {
                 cx.host.letterbox(0.0, 3.0);
                 cx.host.cursor_draw(true);
@@ -1128,6 +1166,113 @@ impl ScriptSequence {
             self.info_shown = true;
             self.info_closed = false;
         }
+    }
+
+    /// The branches after the offer at `at`: the entries after it are
+    /// scanned while their kinds are 2, 3, 4 or 6 (2 and 4 an Accept
+    /// branch, 3 a Decline branch, 6 neither); none found, or no entry
+    /// after it, counts as both. `(accept, decline)`.
+    fn offer_branches(&self, at: usize) -> (bool, bool) {
+        let (mut accept, mut decline) = (false, false);
+        for entry in self.entries.iter().skip(at + 1) {
+            match entry.kind {
+                kind::ACCEPT | kind::INFO => accept = true,
+                kind::DECLINE => decline = true,
+                kind::OTHER => {}
+                _ => break,
+            }
+        }
+        if !accept && !decline {
+            return (true, true);
+        }
+        (accept, decline)
+    }
+
+    /// `ShowOfferDialog(accept, decline)`: the box "ScriptSequence_
+    /// OfferDialog" with the type and text of the offer type (the reference
+    /// warns of a type it does not know), a single button without a Decline
+    /// branch. `accept` is not read.
+    fn show_offer_dialog(&mut self, _accept: bool, decline: bool, host: &mut dyn SequenceHost) {
+        let (kind, second) = crate::neuronet::offer_dialog::dialog_args(self.offer_type);
+        let text = if second {
+            &self.dialog_text_b
+        } else {
+            &self.dialog_text_a
+        };
+        self.offer_dialog = host.open_offer_dialog(
+            crate::neuronet::offer_dialog::OFFER_WINDOW,
+            kind,
+            text,
+            !decline,
+        );
+    }
+
+    /// The boxes' answers since the last update, as their callbacks take
+    /// them (`OnOfferAnswer`, `OnInfoDialogClosed`).
+    fn poll_dialogs(&mut self, host: &mut dyn SequenceHost) {
+        if let Some(answer) = self.offer_dialog.and_then(|d| host.take_offer_answer(d)) {
+            self.on_offer_answer(answer, host);
+        }
+        if let Some(answer) = self.info_dialog.and_then(|d| host.take_offer_answer(d)) {
+            self.on_info_dialog_closed(answer, host);
+        }
+    }
+
+    /// The end of an offer or info box's run: the box deleted, the
+    /// letterbox back in and the cursor off, the current script run out.
+    fn close_dialog(&mut self, dialog: Option<NodeId>, host: &mut dyn SequenceHost) {
+        if let Some(d) = dialog {
+            host.close_offer_dialog(d);
+        }
+        if self.letterbox {
+            host.letterbox(1.0, 3.0);
+            host.cursor_draw(false);
+        }
+        if let Some(script) = usize::try_from(self.current)
+            .ok()
+            .and_then(|i| self.entries.get_mut(i))
+            .and_then(|e| e.script.as_mut())
+        {
+            script.paused = true;
+        }
+    }
+
+    /// `OnOfferAnswer(answer)`: the first answer sets the flags and tells
+    /// the server (`MissionResponse`; single player's path, where a group
+    /// offer, type 3, answers at once); with the offer up, the box closes.
+    /// An answer other than 0 or 1 does nothing.
+    pub fn on_offer_answer(&mut self, answer: i32, host: &mut dyn SequenceHost) {
+        let accepted = match answer {
+            0 => true,
+            1 => false,
+            _ => return,
+        };
+        if !self.offer_answered {
+            self.offer_answered = true;
+            self.offer_accepted = accepted;
+            host.mission_response(
+                self.offer_arg.cast_unsigned(),
+                self.offer_mission_id.cast_unsigned(),
+                accepted,
+            );
+        }
+        if !self.offer_shown {
+            return;
+        }
+        let dialog = self.offer_dialog.take();
+        self.close_dialog(dialog, host);
+        self.offer_shown = false;
+    }
+
+    /// `OnInfoDialogClosed`: closed; with the box up, it closes.
+    pub fn on_info_dialog_closed(&mut self, _answer: i32, host: &mut dyn SequenceHost) {
+        self.info_closed = true;
+        if !self.info_shown {
+            return;
+        }
+        let dialog = self.info_dialog.take();
+        self.close_dialog(dialog, host);
+        self.info_shown = false;
     }
 
     /// `FindNextOfKinds`: how many entries ahead the next one of `kinds`
@@ -1180,6 +1325,7 @@ impl ScriptSequence {
 
     /// `Update(ms)`: true once the sequence is done.
     pub fn update(&mut self, ms: i32, cx: &mut ScriptCx<'_>) -> bool {
+        self.poll_dialogs(cx.host);
         if !self.playing {
             return false;
         }
@@ -1272,6 +1418,10 @@ impl ScriptSequence {
     /// (`~FGfScriptEntry`), stopped first unless already.
     fn release(&mut self, host: &mut dyn SequenceHost) {
         self.stop_playback(host);
+        // The destructor deletes the offer box (not the info box).
+        if let Some(d) = self.offer_dialog.take() {
+            host.close_offer_dialog(d);
+        }
         for entry in &mut self.entries {
             if let Some(script) = entry.script.as_mut() {
                 script.teardown(entry.engine.as_mut(), &self.pool);
@@ -1509,6 +1659,172 @@ mod tests {
             ["letterbox 1", "hold", "hold", "letterbox 0", "rtc 9"]
         );
         assert_eq!(reports.0.len(), 2);
+    }
+
+    /// A host over a real interface: the offer boxes open in it.
+    struct UiHost {
+        ui: neuron_client::ui::tree::Ui,
+        log: Vec<String>,
+    }
+
+    impl UiHost {
+        fn new() -> UiHost {
+            let mut ui = neuron_client::ui::tree::Ui::new(
+                neuron_client::ui::widescreen::Surface::new(1024, 768),
+            );
+            crate::neuronet::offer_dialog::register(&mut ui.factory);
+            UiHost {
+                ui,
+                log: Vec::new(),
+            }
+        }
+    }
+
+    impl SequenceHost for UiHost {
+        fn letterbox(&mut self, target: f32, _rate: f32) {
+            self.log.push(format!("letterbox {target}"));
+        }
+        fn cursor_draw(&mut self, on: bool) {
+            self.log.push(format!("cursor {on}"));
+        }
+        fn open_offer_dialog(
+            &mut self,
+            window: &[u8],
+            kind: i32,
+            text: &FmtStr,
+            single: bool,
+        ) -> Option<NodeId> {
+            self.log.push(format!(
+                "open {} {kind} {single}",
+                String::from_utf8_lossy(window)
+            ));
+            crate::neuronet::offer_dialog::open(&mut self.ui, window, kind, text, single)
+        }
+        fn take_offer_answer(&mut self, dialog: NodeId) -> Option<i32> {
+            crate::neuronet::offer_dialog::take_answer(&mut self.ui, dialog)
+        }
+        fn close_offer_dialog(&mut self, dialog: NodeId) {
+            self.ui.delete_tree(dialog);
+        }
+        fn mission_response(&mut self, arg: u32, mission_id: u32, accepted: bool) {
+            self.log
+                .push(format!("response {arg} {mission_id} {accepted}"));
+        }
+    }
+
+    fn click(host: &mut UiHost, dialog: NodeId, accept: bool) {
+        let d = host
+            .ui
+            .widget::<crate::neuronet::offer_dialog::NnOfferDialog>(dialog)
+            .expect("the box");
+        let button = if accept {
+            d.accept_button
+        } else {
+            d.decline_button
+        };
+        assert!(crate::neuronet::offer_dialog::click(
+            &mut host.ui,
+            dialog,
+            button.expect("the button")
+        ));
+    }
+
+    #[test]
+    fn the_offer_scans_its_branches() {
+        assert_eq!(sequence(&[kind::OFFER]).offer_branches(0), (true, true));
+        assert_eq!(
+            sequence(&[kind::OFFER, kind::ACCEPT, kind::DECLINE]).offer_branches(0),
+            (true, true)
+        );
+        assert_eq!(
+            sequence(&[kind::OFFER, kind::ACCEPT, kind::PLAIN, kind::DECLINE]).offer_branches(0),
+            (true, false),
+            "a plain entry ends the scan"
+        );
+        assert_eq!(
+            sequence(&[kind::OFFER, kind::OTHER, kind::DECLINE]).offer_branches(0),
+            (false, true)
+        );
+        assert_eq!(
+            sequence(&[kind::OFFER, kind::INFO]).offer_branches(0),
+            (true, false)
+        );
+        assert_eq!(
+            sequence(&[kind::OFFER, kind::PLAIN]).offer_branches(0),
+            (true, true),
+            "no branch counts as both"
+        );
+    }
+
+    /// `ShowOfferDialog` and `OnOfferAnswer`: the box of the offer type, a
+    /// single button without a Decline branch; the first answer tells the
+    /// server and closes the box with the letterbox back in; a later
+    /// answer does nothing. The destructor deletes a box still up.
+    #[test]
+    fn an_offer_opens_the_box_and_its_answer_closes_it() {
+        let mut host = UiHost::new();
+        let mut s = sequence(&[kind::OFFER, kind::ACCEPT, kind::DECLINE]);
+        s.set_dialog(1, 7, 42, &FmtStr::new(0x5cd), &FmtStr::new(0x5ce));
+        let (accept, decline) = s.offer_branches(0);
+        s.show_offer_dialog(accept, decline, &mut host);
+        s.offer_shown = true;
+        let dialog = s.offer_dialog.expect("the box");
+        assert!(host.ui.contains(dialog));
+        s.poll_dialogs(&mut host);
+        assert!(!s.offer_answered, "no answer yet");
+        click(&mut host, dialog, false);
+        s.poll_dialogs(&mut host);
+        assert!(s.offer_answered && !s.offer_accepted && !s.offer_shown);
+        assert!(s.offer_dialog.is_none() && !host.ui.contains(dialog));
+        assert_eq!(s.next_entry_index(), 2, "the Decline branch");
+        s.on_offer_answer(0, &mut host);
+        assert!(!s.offer_accepted, "the first answer stands");
+        assert_eq!(
+            host.log,
+            [
+                "open ScriptSequence_OfferDialog 1 false",
+                "response 7 42 false",
+                "letterbox 1",
+                "cursor false",
+            ]
+        );
+
+        // Type 2 (the second text), no Decline branch: one button.
+        let mut s = sequence(&[kind::OFFER, kind::ACCEPT]);
+        s.set_dialog(2, 0, 0, &FmtStr::new(0x5cd), &FmtStr::new(0x5ce));
+        let (accept, decline) = s.offer_branches(0);
+        host.log.clear();
+        s.show_offer_dialog(accept, decline, &mut host);
+        let dialog = s.offer_dialog.expect("the box");
+        assert!(
+            host.ui
+                .widget::<crate::neuronet::offer_dialog::NnOfferDialog>(dialog)
+                .unwrap()
+                .single_button
+        );
+        assert_eq!(host.log, ["open ScriptSequence_OfferDialog 2 true"]);
+        s.release(&mut host);
+        assert!(!host.ui.contains(dialog), "the destructor deletes the box");
+    }
+
+    /// The kind-4 info box: closed by its button, the box deleted.
+    #[test]
+    fn the_info_box_closes() {
+        let mut host = UiHost::new();
+        let mut s = sequence(&[kind::INFO, kind::ACCEPT]);
+        s.info_dialog = host.open_offer_dialog(
+            crate::neuronet::offer_dialog::INFO_WINDOW,
+            4,
+            &FmtStr::new(0x5cd),
+            true,
+        );
+        s.info_shown = true;
+        let dialog = s.info_dialog.expect("the box");
+        click(&mut host, dialog, true);
+        s.poll_dialogs(&mut host);
+        assert!(s.info_closed && !s.info_shown);
+        assert!(!host.ui.contains(dialog));
+        assert_eq!(s.next_entry_index(), 1);
     }
 
     #[test]
