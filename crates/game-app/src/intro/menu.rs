@@ -7,11 +7,11 @@
 //! page of [`super::char_select_single`]), state 10's entry as a hook of the
 //! host (the Options page of [`super::options`]), state 1's poll of the
 //! column, state 10's and state 18's polls of their pages, the leave of
-//! state 10, state 12's entry and state 20's poll (the chosen character
-//! selected and the game entered), and the first settled frame's
+//! state 10, the new game's state 16 (the restart character chosen, stream
+//! D for P5.7's comm run), state 12's entry and state 20's poll (the chosen
+//! character selected and the game entered), and the first settled frame's
 //! loading-screen step. The other states (the multiplayer server, account
-//! and character pages, the new game's 16, the return from the game) come
-//! with their screens;
+//! and character pages, the return from the game) come with their screens;
 //! until then their entry leaves the state as it is (`default:` of the
 //! switch).
 //!
@@ -68,6 +68,11 @@ pub trait MenuHost {
     fn select_character(&mut self, data: i32) -> bool {
         let _ = data;
         false
+    }
+    /// State 16: `G_LoginMgr.FindRestartCharacter`, as the data word
+    /// [`MenuHost::select_character`] takes; `None` without one.
+    fn restart_character(&mut self) -> Option<i32> {
+        None
     }
     /// State 12 without a chosen character: `FindAutoSaveCharacter`, and
     /// `SelectCharacterById` on it; false without an autosave or when the
@@ -136,6 +141,16 @@ impl MenuNav {
                 self.active_page = Some(page);
             }
             12 => self.enter_game(host),
+            // New Game: the restart character chosen, then state 12; none
+            // (`FDUMP` "New game character file not found") goes back to 1.
+            16 => match host.restart_character() {
+                Some(data) => {
+                    self.character = data;
+                    self.flag_20c = true;
+                    self.current = 0xc;
+                }
+                None => self.current = 1,
+            },
             18 => {
                 self.release_active_page(ui);
                 match host.enter_load_game(ui) {

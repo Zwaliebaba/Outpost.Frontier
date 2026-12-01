@@ -721,6 +721,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             login::select_character_by_id(link, self.session.as_deref_mut(), &id, &mut *self.now)
         })
     }
+    fn restart_character(&mut self) -> Option<i32> {
+        let receiver = &self.link.as_ref()?.receiver;
+        let restart = login::find_restart_character(receiver)?;
+        let records = &receiver.login.characters.as_ref()?.records;
+        let index = records.iter().position(|r| std::ptr::eq(r, restart))?;
+        i32::try_from(index + 1).ok()
+    }
     fn select_auto_save(&mut self) -> bool {
         let Some(link) = self.link.as_mut() else {
             return false;

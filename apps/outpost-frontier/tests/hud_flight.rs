@@ -91,6 +91,10 @@ const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
 struct FlightRun {
     script: &'static str,
     run: &'static str,
+    /// The run's user folder to start from: `user`, as the run left it
+    /// (the save loads, which do not save), or `user-start`, as it began
+    /// (a new game, which does).
+    user: &'static str,
     windows: &'static [&'static str],
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
 }
@@ -348,6 +352,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     run_flight(&FlightRun {
         script: "hud_target.txt",
         run: "t1",
+        user: "user",
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
     });
@@ -361,8 +366,23 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
     run_flight(&FlightRun {
         script: "hud_scanner.txt",
         run: "n1",
+        user: "user",
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
+    });
+}
+
+/// The comm run (c1, P5.7): a new game's opening, from the fresh user
+/// folder the run began with, to the first comm's window opening and
+/// playing.
+#[test]
+fn hud_comm_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_comm.txt",
+        run: "c1",
+        user: "user-start",
+        windows: HUD_WINDOWS,
+        masks: HUD_MASKS,
     });
 }
 
@@ -427,7 +447,7 @@ fn run_flight(spec: &FlightRun) {
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&user);
-    copy_dir(&run_dir.join("user"), &user);
+    copy_dir(&run_dir.join(spec.user), &user);
 
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../CppSource/OutpostFrontier/oracle")
