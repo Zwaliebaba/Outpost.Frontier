@@ -487,6 +487,11 @@ pub struct PlayerView<'a> {
     pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
     /// `GetClientFrameTimeCapped`, for the frame's draw.
     pub frame_time: f64,
+    /// The key names bound to the status panel's cancel commands
+    /// ([`status::CANCEL_COMMANDS`]; `KeyMapFindActiveBinding`,
+    /// `KeyMapFormatBindingName`), each command without an active binding
+    /// left out.
+    pub key_bindings: Vec<(u32, Vec<u16>)>,
 }
 
 /// What the elements read of the player before an interface update:
@@ -556,6 +561,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
             repair_count: count(status::NANOBOT_ARCH),
             battery_count: count(status::SHIELD_BATTERY_ARCH),
+            bindings: player.key_bindings.clone(),
             ..status::StatusInput::default()
         };
         let input = status::StatusInput {

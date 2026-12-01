@@ -165,6 +165,10 @@ pub struct StatusInput {
     pub latches: StatusLatches,
 }
 
+/// The commands whose key the special mode's cancel caption names: the
+/// turret view's (0xbf), mouse flight's unlock (0xf) and its lock (0xc8).
+pub const CANCEL_COMMANDS: [u32; 3] = [0xbf, 0xf, 0xc8];
+
 /// A row of the weapon list (`FHudStatusWeapon`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusWeapon {
@@ -620,8 +624,8 @@ impl Status {
         );
         show_flags(ui, self.special_mode_text, false);
         show_flags(ui, self.special_mode_text_cancel, false);
-        // `RebuildWeaponList` reads the player, which the element does not
-        // have before its owner sets the input (divergence D1120).
+        // `RebuildWeaponList` reads the player: the client runs it right
+        // after the HUD's load ([`rebuild_at_create`]).
         self.loot_button = create_button_control(
             ui,
             id,
@@ -1061,6 +1065,22 @@ impl HudItem for HudStatusItem {
     }
     fn window(&self) -> Option<NodeId> {
         Some(self.window)
+    }
+}
+
+/// The end of `HUD_Status::Create`: `RebuildWeaponList` over the player's
+/// ship as the HUD's load finds it (the hardpoint-row cache filled from
+/// that ship's archetype).
+pub fn rebuild_at_create(ui: &mut Ui, ship: Option<&StatusShip>) {
+    let Some(window) = ui
+        .registered()
+        .find(|&id| ui.widget::<HudStatus>(id).is_some())
+    else {
+        return;
+    };
+    if let Some(w) = ui.widget_mut::<HudStatus>(window) {
+        let state = &mut w.state;
+        state.weapons = rebuild_weapon_list(&mut state.hp_row_cache, ship);
     }
 }
 

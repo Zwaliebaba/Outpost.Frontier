@@ -16,6 +16,7 @@ use game_sim::protocol::{ClientMessage, ToClient, ToServer};
 use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+use crate::environment::gate_tunnel::GateTunnels;
 use crate::login::wait_for_server_response;
 use crate::objects::{ClientObject, ClientObjectKind};
 use crate::receiver::ClientLink;
@@ -43,6 +44,7 @@ pub enum SpaceEntry {
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
+    tunnels: &mut GateTunnels,
     now: &mut dyn FnMut() -> f64,
 ) -> SpaceEntry
 where
@@ -65,6 +67,13 @@ where
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
     }
+
+    // GateTunnelIniLoad of `[Data] gate_tunnels`: the tunnels' curves are
+    // built from the shared rand before the system is entered (D1421).
+    tunnels.load(
+        session.as_deref_mut().and_then(|s| s.world().data_source()),
+        &mut link.receiver.objects.rand,
+    );
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -139,6 +148,8 @@ where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
+    // `new FClientShipGameobj()` first.
+    let _ = link.receiver.objects.construct_ship();
     let id = link.receiver.player.character_id;
     let archetype = link
         .receiver
@@ -159,9 +170,17 @@ where
         handle: handle.as_ref().and_then(|(h, _)| *h),
         remote_physics: true,
     };
+    let ship = object.handle;
     match handle {
-        Some((_, world)) => link.receiver.objects.register(object, world),
-        None => link.receiver.objects.register(object, &()),
+        Some((_, world)) => {
+            link.receiver.objects.register(object, world);
+            if let Some(h) = ship {
+                let _ = link.receiver.objects.activate_ship_lights(world, h);
+            }
+        }
+        None => {
+            link.receiver.objects.register(object, &());
+        }
     };
     link.receiver.player.launch_acknowledged = false;
     link.send(ToServer::Client(ClientMessage::RequestLaunch(

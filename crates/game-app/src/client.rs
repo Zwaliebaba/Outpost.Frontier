@@ -290,6 +290,10 @@ pub struct ClientCore<'a, C: Clock> {
     pub multiplayer: bool,
     /// `G_bNnScreenUp`.
     pub nn_screen_up: bool,
+    /// The sound listener (`GetClientSoundListenerObject`, the active
+    /// space camera) as the last space frame left it: its orientation's
+    /// nine floats, then its position. The comm's voices pan by it.
+    pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
     /// The state's update asked for no frame this time: the intro menu
@@ -299,6 +303,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
+    /// start-up; the space entry loads the tunnels from it.
+    pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
     /// What the bar's panels read as `OnScaleFinished` makes them, kept
@@ -427,9 +434,11 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 mouse_buttons: 0,
                 multiplayer: false,
                 nn_screen_up: false,
+                sound_listener: None,
                 cursor_drawn: false,
                 skip_frame_draw: false,
                 hud_ini: None,
+                gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
@@ -741,6 +750,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             login::select_character_by_id(link, self.session.as_deref_mut(), &id, &mut *self.now)
         })
     }
+    fn restart_character(&mut self) -> Option<i32> {
+        let receiver = &self.link.as_ref()?.receiver;
+        let restart = login::find_restart_character(receiver)?;
+        let records = &receiver.login.characters.as_ref()?.records;
+        let index = records.iter().position(|r| std::ptr::eq(r, restart))?;
+        i32::try_from(index + 1).ok()
+    }
     fn select_auto_save(&mut self) -> bool {
         let Some(link) = self.link.as_mut() else {
             return false;
@@ -835,6 +851,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             return;
         }
         let single_player = !self.core.multiplayer;
+        let listener = self.core.sound_listener;
         let (interface, core) = (&mut self.interface, &mut self.core);
         let Some(link) = core.link.as_mut() else {
             return;
@@ -864,8 +881,17 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             };
             let dt = ui.frame_time as f32;
             let letterbox = ui.services.letterbox_visible();
+            let dynamic_comm_head = ui.services.perf_option(b"USE_DYNAMIC_COMM_HEAD") > 0.0;
             let ui_sounds = {
                 let catalog = |ids: u32| ui.ids_string(ids);
+                let ids_text = |ids: u32| {
+                    let Some(c) = ui.catalogs.as_deref() else {
+                        return Vec::new();
+                    };
+                    let mut buffer = [0u16; 0x100];
+                    let n = c.string_with_card_fallback_into(ids, &mut buffer);
+                    buffer[..n].to_vec()
+                };
                 let mut host = crate::hud::comm::ClientComm {
                     sound: &mut *sound,
                     world,
@@ -874,6 +900,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     letterbox,
                     ui_sounds: Vec::new(),
                     ids: &catalog,
+                    dynamic_comm_head,
+                    listener,
+                    ids_text: &ids_text,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 std::mem::take(&mut host.ui_sounds)
@@ -881,8 +910,24 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             for slot in ui_sounds {
                 ui.services.play_or_rewind_ui_sound_slot(slot);
             }
+            // `FCommChannel::WindowTick`'s layout of channel A's window, over
+            // the interface's camera (`Win3DGetCamera`).
+            let channel = &slots.a.channel;
+            let window = channel
+                .window_layout_due
+                .then_some((channel.window_open, channel.window_fraction));
+            let camera = ui.camera;
+            let caption_ops = std::mem::take(&mut slots.a.channel.caption_ops);
+            slots.b.channel.caption_ops.clear();
+            crate::hud::receiver::apply_caption(ui, node, caption_ops);
             if let Some(r) = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node) {
                 r.slots = slots;
+                if let Some((open, fraction)) = window {
+                    r.window.open = open;
+                    r.window.open_fraction = fraction;
+                    r.window
+                        .layout(&mut |v| camera.project(v).map_or([0.0; 3], |(x, y, z)| [x, y, z]));
+                }
             }
         });
         for c in completed {
@@ -959,6 +1004,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // `rand.jsonl`: the earlier frames' draws, then the new frame's.
+        run.take_draws();
+        neuron_core::rng::set_draw_frame(core.frame);
         // What the main command handler reads when the script's commands
         // reach it: `NnPauseOpen`'s gates and the pause menu's input.
         {
@@ -1133,6 +1181,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         {
             let shared = session.world().rng().share();
             self.core.location_parts.rand.link(&shared);
+            if let Some(link) = self.core.link.as_mut() {
+                link.receiver.objects.rand.link(&shared);
+            }
             self.interface.with_sound(&mut |s| s.link_rand(&shared));
             self.core.rand_linked = Some(self.core.server_count);
         }
@@ -1296,6 +1347,24 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
     if let Some(run) = core.oracle.as_mut() {
         run.layout
             .extend(crate::hud::oracle_lines(core.frame, &path, &hud));
+    }
+    // `HUD_Status::Create`'s `RebuildWeaponList` over the player's ship.
+    let ship = core.link.as_ref().and_then(|link| {
+        link.receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)
+    });
+    let status_ship = match (core.session.as_deref_mut(), ship) {
+        (Some(session), Some(h)) => crate::hud::status::live::ship_from_world(session.world(), h),
+        _ => None,
+    };
+    crate::hud::status::rebuild_at_create(ui, status_ship.as_ref());
+    // `CommDrawStatic` reads `G_HudStaticBlend`.
+    if let Some(r) = crate::hud::receiver::find(ui)
+        .and_then(|n| ui.widget_mut::<crate::hud::receiver::HudReceiver>(n))
+    {
+        r.static_blend = hud.config.static_blend;
     }
     // What the panels' first updates read of the client: its session flags
     // and the status panel's mouse-flight latches.
@@ -1543,7 +1612,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let Some(link) = core.link.as_mut() else {
             return false;
         };
-        let entry = space_state::enter_space(link, core.session.as_deref_mut(), &mut *core.now);
+        let entry = space_state::enter_space(
+            link,
+            core.session.as_deref_mut(),
+            &mut core.gate_tunnels,
+            &mut *core.now,
+        );
         if entry == SpaceEntry::Quit {
             core.quit_requested = true;
         }
@@ -1802,6 +1876,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // elements' `Render` (`HudElementListRender`).
         let watched = app.cameras.active_camera().and_then(|c| c.watched);
         let watching = watched.is_some();
+        core.sound_listener = app.cameras.active_camera().map(|c| {
+            let mut view = [0.0; 12];
+            view[..9].copy_from_slice(&c.camera.world.to_words());
+            view[9..].copy_from_slice(&c.camera.world_pos.to_words());
+            view
+        });
         // `HudElementListSetTarget`: the watched object when it is a
         // client ship.
         let camera_ship = watched.is_some_and(|w| {
@@ -1825,6 +1905,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 objects: Some(&link.receiver.objects),
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,
+                key_bindings: crate::hud::status::CANCEL_COMMANDS
+                    .iter()
+                    .filter_map(|&command| {
+                        let binding = core.keymap.active_binding(command)?;
+                        let name = crate::keymap::names::format_binding_name(
+                            binding.virtual_key,
+                            binding.modifiers,
+                            &core.preferences.key_names,
+                            ui.catalogs.as_deref(),
+                        );
+                        Some((command, name))
+                    })
+                    .collect(),
             };
             crate::hud::update_flight(ui, hud, player);
             if watching && options {

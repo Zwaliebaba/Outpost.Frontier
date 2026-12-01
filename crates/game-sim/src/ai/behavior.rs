@@ -243,6 +243,7 @@ impl<'a, W: AiEnv + ?Sized> Cx<'a, W> {
     }
 
     /// `rand()`.
+    #[track_caller]
     pub fn rand(&mut self) -> i32 {
         self.world.rand()
     }
