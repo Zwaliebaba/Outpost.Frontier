@@ -415,6 +415,75 @@ pub fn room_char_line(
     j.finish()
 }
 
+/// The `charobj` record `FCharacterObject::Load` writes before its own
+/// script starts: the role, the shared body, each part's switch
+/// distances, the root bone's pose (`pose`, none without one), the body's
+/// hardpoints, each accessory (made, and its hardpoint count), the hotspot
+/// and the idle script.
+#[must_use]
+pub fn char_object_line(
+    frame: u32,
+    object: &crate::base::character_object::CharacterObject,
+    pose: Option<&neuron_core::math::Transform>,
+) -> String {
+    let mut j = head(frame, "charobj");
+    j.uint("room", object.room)
+        .uint("key", object.props.key)
+        .int("role", object.role)
+        .bool("shared", object.shared);
+    for part in 0..4 {
+        let count = usize::try_from(object.lod.counts[part])
+            .unwrap_or(0)
+            .min(16);
+        floats(
+            &mut j,
+            &format!("switch{part}"),
+            &object.lod.switch[part][..count],
+        );
+    }
+    j.bool("bone", pose.is_some());
+    if let Some(t) = pose {
+        let m = &t.rotation.m;
+        floats(
+            &mut j,
+            "pos",
+            &[t.translation.x, t.translation.y, t.translation.z],
+        );
+        floats(
+            &mut j,
+            "orient",
+            &[
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ],
+        );
+    }
+    let names: Vec<&[u8]> = object
+        .hardpoints
+        .entries
+        .iter()
+        .map(|h| h.name.as_slice())
+        .collect();
+    j.str_bytes("hardpoints", &names.join(&b';'));
+    let accessories: Vec<String> = object
+        .accessories
+        .iter()
+        .map(|a| {
+            format!(
+                "{}:{}",
+                u8::from(a.instance.is_some()),
+                a.hardpoints.entries.len()
+            )
+        })
+        .collect();
+    j.str("accessories", &accessories.join(";"))
+        .bool("hotspot", object.hotspot_enabled)
+        .str_bytes(
+            "script",
+            neuron_core::hash::c_str(object.props.script.as_deref().unwrap_or_default()),
+        );
+    j.finish()
+}
+
 /// The `roomscenes` record `RoomControlStartScenes` writes: the three
 /// scene lists, each path with its flag.
 #[must_use]
@@ -492,6 +561,23 @@ pub fn script_spawn_lines(
         return Vec::new();
     };
     let mut out = Vec::new();
+    for (object, pose) in &script.made_characters {
+        let pose = pose.map(|f| neuron_core::math::Transform {
+            rotation: neuron_core::math::Matrix {
+                m: [
+                    [f.orient[0], f.orient[1], f.orient[2]],
+                    [f.orient[3], f.orient[4], f.orient[5]],
+                    [f.orient[6], f.orient[7], f.orient[8]],
+                ],
+            },
+            translation: neuron_core::math::Vector {
+                x: f.pos[0],
+                y: f.pos[1],
+                z: f.pos[2],
+            },
+        });
+        out.push(char_object_line(frame, object, pose.as_ref()));
+    }
     for r in &script.spawn_records {
         let mut j = head(frame, "gfspawn");
         j.str_bytes("file", script.script_file.as_deref().unwrap_or_default())
@@ -535,6 +621,9 @@ pub fn script_spawn_lines(
             }
             SpawnDetail::Scene(ambient) => {
                 j.float_array("ambient", ambient);
+            }
+            SpawnDetail::Deformable { key, placement } => {
+                j.uint("key", *key).int("placement", *placement);
             }
             SpawnDetail::None => {}
         }

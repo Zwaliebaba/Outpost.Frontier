@@ -798,6 +798,16 @@ pub fn apply_commands(
         out.extend(targets(
             crate::player_target::set_target_with_guns(world, ship, Some(object), key).packets,
         ));
+        // The panel's next update reads the new sub-target, as the
+        // reference's reads the ship's.
+        if let Some(view) = ui
+            .find_by_name(target::NAME)
+            .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+            .and_then(|t| t.player_target.as_mut())
+            .and_then(Option::as_mut)
+        {
+            target_view::refresh_sub_target(world, ship, view);
+        }
     }
     // The target panel's enemy commands (`HudTarget::OnEvent` 0x24 to
     // 0x26): the picked enemy, when there is one, with the guns.

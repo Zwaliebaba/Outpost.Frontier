@@ -898,6 +898,67 @@ impl ClientSound {
         (ok, handle)
     }
 
+    /// `PlayClientSoundArch(arch, key, &handle, 1)`: as [`Self::play`],
+    /// but the source's slot 23 (`AltStart`) instead of its start: a
+    /// streamed source opens its stream without playing it (a script's
+    /// sound prestarted for its event's `RestartClientStreamedSound`); any
+    /// other starts from 0. The handle is always wanted.
+    pub fn play_alt(
+        &mut self,
+        env: &mut SoundEnv<'_>,
+        arch: ArchRef,
+        key: Option<&PlayKey>,
+    ) -> (bool, Option<SourceKey>) {
+        let streamer = match arch {
+            ArchRef::Sound(id) => self
+                .sounds
+                .get(id)
+                .is_some_and(arch::SoundArch::is_streamer),
+            ArchRef::Voice { .. } => false,
+        };
+        let flags = key.map_or(0, |k| k.flags);
+        let streamed = streamer || flags & key_flags::STREAMED != 0;
+        let mut source = if streamed {
+            ClientSource::new_streamed()
+        } else {
+            ClientSource::new(flags & key_flags::SPATIAL != 0)
+        };
+        if let Some(k) = key {
+            let mut bits = source.flags;
+            bits = (((k.flags >> 2) ^ bits) & 2) ^ bits;
+            bits = ((k.flags ^ bits) & 1) ^ bits;
+            source.flags = bits;
+            source.attenuation_db = k.attenuation;
+            source.set_position(k.position, &|_, w| w);
+        }
+        source.pitch = match arch {
+            ArchRef::Sound(id) => {
+                let Self {
+                    sounds,
+                    slots,
+                    rand,
+                    ..
+                } = self;
+                sounds.random_pitch(id, rand, &mut Wavs { env, slots })
+            }
+            ArchRef::Voice { .. } => 0.0,
+        };
+        let id = SourceKey(self.alloc(source));
+        let ok = if streamed {
+            self.open_stream(env, id.0, arch)
+        } else {
+            self.start(env, id, arch, 0)
+        };
+        let handle = if ok {
+            self.add_ref(id);
+            Some(id)
+        } else {
+            None
+        };
+        self.release(env, id);
+        (ok, handle)
+    }
+
     /// `PlayClientSoundArchIfIdle`: nothing when a playing source plays
     /// `arch`.
     pub fn play_if_idle(
