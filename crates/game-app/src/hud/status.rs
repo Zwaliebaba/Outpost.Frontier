@@ -7,15 +7,16 @@
 //! The port so far: the construction (`HUD_Status::HUD_Status`, `Create`,
 //! with `HUD_Target_Base`'s part), the update (`Update`, with the panel's
 //! open and close through [`ButtonMover`] and [`ButtonScaler`], the
-//! weapon rows, the counts, the captions) and the clicks that only open or
-//! close the panel or scroll the list. What the element reads of the
-//! player and of the client is a [`StatusInput`] its owner sets
-//! ([`set_input`]; the running client each frame through
-//! [`update_input`], from the player ship in the world, [`live`]). Left for the HUD's input and draw: the sub-target
-//! tool tip, the launcher toggling (`ToggleLauncher`), the rest of the
-//! command switch (`OnEvent`: the loot tractor and the fire commands,
-//! D2002), the rows' clicks and `Draw` with `RefreshWeaponRows`' colours
-//! (divergence D1121).
+//! weapon rows, the counts, the captions, and the sub-target tool tip,
+//! [`tool_tip`]), the clicks on the panel's buttons, its rows and its
+//! scroll bar, the mouse (`MouseEvent`), the launcher toggles
+//! (`ToggleLauncher`, applied by the client in `hud::apply_commands`) and
+//! `Draw` with `RefreshWeaponRows`' colours ([`draw`]). What the element
+//! reads of the player and of the client is a [`StatusInput`] its owner
+//! sets ([`set_input`]; the running client each frame through
+//! [`update_input`], from the player ship in the world, [`live`]). Left:
+//! the rest of the command switch (`OnEvent`: the loot tractor and the
+//! fire commands, D2002) and `Draw`'s space-initialisation gate (D1286).
 //!
 //! The tenth row's number text reads ids `0x515 + 9` = 1310 before the
 //! update fills it: the ids `Create` gives the number column count up
@@ -23,7 +24,9 @@
 //! 1310 is a comm line. The update replaces the text of the rows it shows
 //! (`SetNumberText`), so the line is only seen in a hidden row.
 
+pub mod draw;
 pub mod live;
+pub mod tool_tip;
 pub mod update;
 
 use neuron_client::ui::children::{
@@ -184,6 +187,9 @@ pub struct Status {
     pub home_position: Vector,
     pub mover: ButtonMover,
     pub scaler: ButtonScaler,
+    /// `SubTargetId` (`+0x3b4`): the part under the cursor that the open
+    /// panel's update picked ([`tool_tip::update_sub_target_tool_tip`]).
+    pub sub_target_id: u16,
     // HUD_Status.
     /// `+0x500`: the weapon groups' first selection is due.
     pub select_group: bool,
@@ -908,7 +914,8 @@ impl Widget for HudStatus {
     fn win_control_mut(&mut self) -> Option<&mut WinControl> {
         Some(&mut self.control)
     }
-    /// `HUD_Target_Base::HitTest` without its gates (D1121).
+    /// `HUD_Target_Base::HitTest`: its gate, then the open panel's box or
+    /// the control's own test.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
         crate::hud::target_base_hit_gate(ui)
             && (self.state.hit_box(ray) || base::hit_test(ui, id, &self.control, ray))
@@ -945,15 +952,25 @@ impl Widget for HudStatus {
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         self.run(ui, id, |state, ui, input| state.update(ui, id, input));
     }
+    /// `HUD_Status::Draw` with `RefreshWeaponRows` over the input its
+    /// owner set.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        let parts = draw::DrawParts::of(&self.state);
+        draw::draw(parts, ui, id, host, |ui| {
+            self.run(ui, id, |s, ui, input| s.refresh_weapon_rows(ui, input));
+        });
     }
     /// `HUD_Status::MouseEvent`: always consumed; the first button's
-    /// events hide the global tool tip. (The right click on a picked
-    /// sub-target needs the sub-target tool tip's pick, D1121.)
+    /// events (`Field0 == -1`) hide the global tool tip, and its press
+    /// (`Field1 == 2`) on a picked sub-target toggles that launcher
+    /// (applied by the client, `hud::apply_commands`).
     fn mouse_event(&mut self, ui: &mut Ui, _id: NodeId, event: MouseButton) -> bool {
-        if event.index == 0 {
+        if event.field0() == -1 {
             ui.hide_tooltip();
+            let sub_id = self.state.sub_target_id;
+            if sub_id != tool_tip::SUBOBJ_ID_NONE && event.field1() == 2 {
+                self.state.pending.push(ShipCommand::ToggleLauncher(sub_id));
+            }
         }
         true
     }
@@ -1011,6 +1028,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     };
     let s = &mut window.state;
     s.select_group = true;
+    s.sub_target_id = tool_tip::SUBOBJ_ID_NONE;
     s.timer = 1.0;
     s.rows_on = 1;
     s.rows_on_seen = 1;
