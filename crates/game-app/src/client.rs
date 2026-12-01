@@ -1248,7 +1248,26 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.effects.extend(lines);
             }
         }
-        let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
+        // The frame, with the engine's particle system for the HUD camera's
+        // fire step; its 0x3006 broadcasts go to the interface after it.
+        let mut next = 0;
+        interface.with_fx(&mut |fx| {
+            next = space_state::update(
+                app,
+                link,
+                core.session.as_deref_mut(),
+                &frame,
+                skip,
+                dt,
+                space_state::WeaponsFrame { options, fx },
+            );
+        });
+        let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
+        if let Some(ui) = interface.ui() {
+            for _ in 0..broadcasts {
+                ui.broadcast(0x3006, 0, 0);
+            }
+        }
         sync_hud_camera(
             &mut self.hud_camera_active,
             Some(&*app),
@@ -1340,11 +1359,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         world: session.world(),
                         ship,
                         listener,
+                        system: app.system,
+                        objects: &link.receiver.objects,
                     }),
                     _ => None,
                 };
                 #[allow(clippy::cast_possible_truncation)]
                 crate::hud::render(ui, hud, frame.frame_time as f32, scene);
+                // `GetAimPoint`, read at the HUD camera's next update.
+                if let Some(aim) = crate::hud::aim_point(ui, hud) {
+                    app.hud_camera.borrow_mut().aim_point = aim;
+                }
             }
         }
         if let Some(change) = app.music_change.take() {

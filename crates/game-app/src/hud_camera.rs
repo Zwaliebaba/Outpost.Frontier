@@ -1,7 +1,8 @@
 //! The HUD camera's command face and its per-frame input
 //! (`space_camera_game.cpp`): `HudCameraActivate`'s accelerator group and
 //! nine command registrations, `HudCameraDerivedDeactivate`'s removal,
-//! `HudCameraOnEvent`, and `HudCameraUpdate`'s fire latch and key steering.
+//! `HudCameraOnEvent`, and `HudCameraUpdate`'s fire latch, fire step and
+//! key steering.
 //!
 //! The cockpit, chase, turret and rear-view cameras are HUD cameras
 //! ([`is_hud_camera`]). The event face keeps its state where the
@@ -13,10 +14,13 @@
 //! (`G_HudSteerRamp`) live there too, for the client's life, as the C++'s
 //! statics do.
 //!
-//! Not here yet: the update's fire step (the aim point of
-//! `Targetable_Objects`, the guns' target points and `CliShipFireWeapons`,
-//! D1409), its cursor and letterbox latch under control exclusion 4 and
-//! its hazard warning.
+//! The fire step ([`update_fire`]) gives every gun the aim point the
+//! `Targetable_Objects` element left at its last render and says what to
+//! fire; the space state fires it (`CliShipFireWeapons`) before the
+//! steering ([`update_steering`]), as the update does.
+//!
+//! Not here yet: the update's cursor and letterbox latch under control
+//! exclusion 4 and its hazard warning.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -77,6 +81,24 @@ pub struct HudCameraEvents {
     pub prev_steer: Vector,
     /// `LastSent`: the last direction sent.
     pub last_sent: Vector,
+    /// `G_HudTargetableObjects->GetAimPoint()`, as the client copies it
+    /// after the HUD's render.
+    pub aim_point: Vector,
+    /// The `Win3DBroadcast(0x3006, 0, 0)` calls the fire step made, which
+    /// the client sends to the interface after the space frame.
+    pub fire_broadcasts: u32,
+}
+
+/// What the fire step fires (`CliShipFireWeapons`' hardpoint list).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HudFire {
+    /// Nothing.
+    #[default]
+    None,
+    /// The first frame after the key changed: no list at all.
+    NoList,
+    /// The active guns whose munition has no seeker, in traversal order.
+    Guns(Vec<game_sim::equip::SubObjId>),
 }
 
 /// The state as the dispatcher and the controller share it.
@@ -142,15 +164,8 @@ fn r(v: f64) -> f32 {
     v as f32
 }
 
-/// `HudCameraUpdate`'s fire latch and key steering: the latch drops when
-/// the fire command is no longer held, the ship is excluded from control
-/// 4 or a NeuroNet window is up; the steering vector (each axis's two
-/// halves summed) drops the ramp when it moved by more than 0.5 since the
-/// last frame, is clamped to [-1, 1], ramps up over half a second (or,
-/// with Shift and a target, is scaled by how far the nose is off the
-/// target, `1.5 * (1 - dot^2)` in [0.1, 1]), and when it changed since the
-/// last one sent goes to the behaviour manager as `(-y, -x, -z)`
-/// (`SetPlayerBehaviorDirectionGated`).
+/// `HudCameraUpdate`'s fire latch and key steering ([`update_fire`], whose
+/// fire is dropped, then [`update_steering`]).
 pub fn update(
     cam: &mut HudCameraEvents,
     ship: &mut PlayerShip<'_>,
@@ -158,15 +173,87 @@ pub fn update(
     input: HudCameraInput,
     dt: f32,
 ) {
-    let excluded = ship
-        .ship
+    let _ = update_fire(cam, ship, input);
+    update_steering(cam, ship, frame, input, dt);
+}
+
+/// `HudCameraUpdate`'s fire latch and fire step: the latch drops when the
+/// fire command is no longer held, the ship is excluded from control 4 or
+/// a NeuroNet window is up; every gun of the ship (a ship-class object)
+/// gets the aim point (`SetTargetPoint`). With the latch up, the broadcast
+/// 0x3006 is counted and the fire is the first frame's no-list fire after
+/// a change (the change flag dropped), else the active guns whose munition
+/// has no seeker (none when the list is empty or there is no ship).
+pub fn update_fire(
+    cam: &mut HudCameraEvents,
+    ship: &mut PlayerShip<'_>,
+    input: HudCameraInput,
+) -> HudFire {
+    let h = ship.ship.filter(|&h| {
+        ship.world
+            .get(h)
+            .is_some_and(|o| o.is(game_sim::object::class::SHIP))
+    });
+    let excluded = h
         .and_then(|h| ship.world.get(h))
         .and_then(|o| o.as_equipped())
         .is_some_and(|e| e.control_exclusion & 4 != 0);
     if cam.fire_held && (!input.fire_command_held || excluded || input.nn_screen_up) {
         cam.fire_held = false;
     }
+    let guns: Vec<(game_sim::equip::SubObjId, bool)> = h
+        .and_then(|h| ship.world.get(h))
+        .and_then(|o| o.equipped.as_deref())
+        .map(|eq| {
+            eq.equipment
+                .traverse(game_sim::equip::types::GUN, false)
+                .into_iter()
+                .filter_map(|slot| eq.equipment.get(slot))
+                .filter_map(|equip| {
+                    let game_sim::equip::EquipKind::Gun(g) = &equip.kind else {
+                        return None;
+                    };
+                    let unguided = g.launcher.projectile.is_none_or(|p| p.seeker == 0);
+                    Some((equip.id, unguided && equip.active))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(h) = h {
+        for &(id, _) in &guns {
+            ship.world.gun_set_target_point(h, id, cam.aim_point);
+        }
+    }
+    if !cam.fire_held {
+        return HudFire::None;
+    }
+    cam.fire_broadcasts += 1;
+    if cam.fire_changed {
+        cam.fire_changed = false;
+        return HudFire::NoList;
+    }
+    let ids: Vec<_> = guns.iter().filter(|g| g.1).map(|g| g.0).collect();
+    if h.is_none() || ids.is_empty() {
+        HudFire::None
+    } else {
+        HudFire::Guns(ids)
+    }
+}
 
+/// `HudCameraUpdate`'s key steering: the steering vector (each axis's two
+/// halves summed) drops the ramp when it moved by more than 0.5 since the
+/// last frame, is clamped to [-1, 1], ramps up over half a second (or,
+/// with Shift and a target, is scaled by how far the nose is off the
+/// target, `1.5 * (1 - dot^2)` in [0.1, 1]), and when it changed since the
+/// last one sent goes to the behaviour manager as `(-y, -x, -z)`
+/// (`SetPlayerBehaviorDirectionGated`).
+pub fn update_steering(
+    cam: &mut HudCameraEvents,
+    ship: &mut PlayerShip<'_>,
+    frame: &FlightFrame,
+    input: HudCameraInput,
+    dt: f32,
+) {
     let s = cam.steer;
     let sum = |neg: f32, pos: f32| r(f64::from(neg) + f64::from(pos));
     let mut steer = Vector::new(sum(s[1], s[0]), sum(s[3], s[2]), sum(s[5], s[4]));
