@@ -485,6 +485,7 @@ fn run_flight(spec: &FlightRun) {
         layout: Vec::new(),
         audio: Vec::new(),
         effects: Vec::new(),
+        rand: Vec::new(),
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);

@@ -120,6 +120,7 @@ enum EOracleStream
     kOracleServer,
     kOracleAudio,
     kOracleEffects,
+    kOracleRand,
     kOracleStreamCount
 };
 
