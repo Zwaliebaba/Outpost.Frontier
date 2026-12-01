@@ -365,8 +365,10 @@ jobs:
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          # A merge group's temporary branch saves no cache (O58).
-          save-if: ${{ github.event_name != 'merge_group' }}
+          # Only main saves (owner, 2026-12-01): branch and pull-request caches overflowed the
+          # repository's 10 GB and evicted main's, which every branch restores from. A merge
+          # group's temporary branch saves none either (O58).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compare the port with the oracle
         shell: pwsh
         run: |
@@ -980,8 +982,10 @@ jobs:
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          # A merge group's temporary branch saves no cache (O58).
-          save-if: ${{ github.event_name != 'merge_group' }}
+          # Only main saves (owner, 2026-12-01): branch and pull-request caches overflowed the
+          # repository's 10 GB and evicted main's, which every branch restores from. A merge
+          # group's temporary branch saves none either (O58).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Replay the recorded PSIs through the port
         # Decision O20, replay layer: every psi.jsonl the scenarios wrote is replayed one PSI
         # at a time through neuron-core::physics (crates/neuron-core/tests/sim_replay.rs).
