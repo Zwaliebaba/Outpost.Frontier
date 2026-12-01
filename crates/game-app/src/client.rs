@@ -303,6 +303,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
+    /// start-up; the space entry loads the tunnels from it.
+    pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
     /// What the bar's panels read as `OnScaleFinished` makes them, kept
@@ -429,6 +432,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cursor_drawn: false,
                 skip_frame_draw: false,
                 hud_ini: None,
+                gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
@@ -1152,6 +1156,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         {
             let shared = session.world().rng().share();
             self.core.location_parts.rand.link(&shared);
+            if let Some(link) = self.core.link.as_mut() {
+                link.receiver.objects.rand.link(&shared);
+            }
             self.interface.with_sound(&mut |s| s.link_rand(&shared));
             self.core.rand_linked = Some(self.core.server_count);
         }
@@ -1578,7 +1585,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let Some(link) = core.link.as_mut() else {
             return false;
         };
-        let entry = space_state::enter_space(link, core.session.as_deref_mut(), &mut *core.now);
+        let entry = space_state::enter_space(
+            link,
+            core.session.as_deref_mut(),
+            &mut core.gate_tunnels,
+            &mut *core.now,
+        );
         if entry == SpaceEntry::Quit {
             core.quit_requested = true;
         }
