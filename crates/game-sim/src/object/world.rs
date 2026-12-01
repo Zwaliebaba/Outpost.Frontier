@@ -611,6 +611,18 @@ impl World {
         (&mut self.vibes, &self.reputation)
     }
 
+    /// The vibe store and the reputation registry, to read (the single
+    /// player client's reads of Common's shared store).
+    #[must_use]
+    pub fn vibe_store(
+        &self,
+    ) -> (
+        &crate::data::vibe::Vibes,
+        &crate::data::reputation::Reputation,
+    ) {
+        (&self.vibes, &self.reputation)
+    }
+
     /// The run-time reputation registry.
     #[must_use]
     pub fn reputation(&self) -> &crate::data::reputation::Reputation {

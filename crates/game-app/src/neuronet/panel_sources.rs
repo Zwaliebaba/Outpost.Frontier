@@ -20,12 +20,20 @@
 //!   receiver's [`PlayerState`]; the mission log's history
 //!   (`StoryStarLoadHistory`) read again only when the block changes;
 //! - the reputation groups' names and the ship archetypes' types, from the
-//!   game data once per server.
+//!   game data once per server;
+//! - the player's rank level (`G_PlayerRankLevel`), from the receiver's
+//!   [`PlayerState`];
+//! - the base's faction feeling (`NnDealer::GetBaseFactionFeeling`): the
+//!   reputation group of the system object that docks with the player's
+//!   base, read once per system and base, and the player's vibe's feeling
+//!   towards it in the vibe store (in single player the world's, which
+//!   the client shares with the server as Common's globals are).
 //!
 //! What the client cannot source yet stays the inputs' default (D1260): the
-//! waypoints and the best path, the mission briefing, the forced log, the
-//! player's rank and the base's feeling (read by the dealers only), the
-//! inventory's last filter and a multiplayer player's affiliation.
+//! waypoints and the best path, the forced log, the inventory's last
+//! filter and a multiplayer player's affiliation. The mission briefing's
+//! flag (`IsMissionBriefingNavMapUp`) is 0 whenever the bar makes a panel:
+//! the briefing sets it only around its own navigation map's create.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -33,6 +41,8 @@ use std::rc::Rc;
 use game_sim::data::DataSource;
 use game_sim::data::Reports;
 use game_sim::data::config::GameData;
+use game_sim::data::reputation::Reputation;
+use game_sim::data::vibe::Vibes;
 use neuron_core::id::create_id;
 
 use super::PanelInputs;
@@ -68,6 +78,23 @@ pub struct PanelFrame<'a> {
     pub space_system: u32,
     /// `SinglePlayer()`.
     pub single_player: bool,
+    /// The vibe store with the reputation registry its reads use (in
+    /// single player the session world's), `None` without.
+    pub vibes: Option<(&'a Vibes, &'a Reputation)>,
+    /// The player's vibe (`GetPlayerSpawnSystemIdbaseline`: the character
+    /// selection's answer, -1 before it).
+    pub player_vibe: i32,
+}
+
+/// The reputation group name of the system object that docks with the
+/// player's base (`GetBaseFactionFeeling`'s scan), for one system and base.
+#[derive(Clone, Debug, Default)]
+struct FeelingSource {
+    server: u64,
+    system: u32,
+    base_id: u32,
+    /// The object's `reputation`, `None` without a system or such object.
+    reputation: Option<Vec<u8>>,
 }
 
 /// The docked base's sources, read once per load.
@@ -92,6 +119,8 @@ pub struct PanelSources {
     tables_server: Option<u64>,
     /// The mission log's block the history was read from.
     mission_log: Vec<u8>,
+    /// The base's feeling's system object.
+    feeling: Option<FeelingSource>,
 }
 
 impl PanelSources {
@@ -180,6 +209,8 @@ impl PanelSources {
         inventory.base_name_ids = base_name;
         inventory.single_player = single_player;
         inventory.max_player_ammo = data.map_or(0, |d| d.constants.general.max_player_ammo);
+        inventory.rank_level = player.map_or(0, |p| p.rank_level);
+        inventory.base_feeling = self.base_feeling(frame, system);
 
         let log = player.map_or(&[][..], |p| p.mission_log.as_slice());
         if log != self.mission_log.as_slice() {
@@ -215,6 +246,53 @@ impl PanelSources {
             }
             _ => {}
         }
+    }
+
+    /// `NnDealer::GetBaseFactionFeeling` (`nn_dealer.cpp` 2000-2031): in
+    /// the player's system (the base's when docked), the first system
+    /// object that docks with the player's base; the player's vibe's
+    /// feeling towards that object's reputation group
+    /// (`Vibe::GetGroupFeelingsTowards`, its name cut to `TString<16>` by
+    /// `Reputation::get_id`). 1 without the system or such an object, or
+    /// when the store answers an error.
+    fn base_feeling(&mut self, frame: &PanelFrame<'_>, system: u32) -> f32 {
+        if self.feeling.as_ref().is_none_or(|f| {
+            (f.server, f.system, f.base_id) != (frame.server, system, frame.base_id)
+        }) {
+            let reputation = Self::dock_object_reputation(frame, system);
+            self.feeling = Some(FeelingSource {
+                server: frame.server,
+                system,
+                base_id: frame.base_id,
+                reputation,
+            });
+        }
+        let Some(name) = self.feeling.as_ref().and_then(|f| f.reputation.as_ref()) else {
+            return 1.0;
+        };
+        let Some((vibes, reputation)) = frame.vibes else {
+            // No store: no record of the player's vibe (-2).
+            return 1.0;
+        };
+        let group = reputation.get_id(name);
+        match vibes.group_feelings_towards(frame.player_vibe, group, reputation) {
+            (0, feeling) => feeling,
+            _ => 1.0,
+        }
+    }
+
+    /// The `reputation` of the first object of `system` whose `dock_with`
+    /// is the player's base, `None` without the system or such an object.
+    fn dock_object_reputation(frame: &PanelFrame<'_>, system: u32) -> Option<Vec<u8>> {
+        let (data, source) = (frame.data?, frame.source?);
+        let system = data.universe.systems.get(&system)?;
+        let objects =
+            data.universe
+                .system_objects(source, system, &data.strings, &mut Reports::default());
+        objects
+            .into_iter()
+            .find(|o| o.dock_with == frame.base_id)
+            .map(|o| o.reputation)
     }
 
     /// The system object that is the docked base among its system's
