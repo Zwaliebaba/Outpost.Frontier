@@ -350,3 +350,58 @@ impl PlayerFlight {
         }
     }
 }
+
+/// The single-player formation test of `HudTarget::Update`
+/// (`hud_target_panel.cpp`): the player's ship (class 0x503) flies in
+/// formation (its behaviour manager's current behaviour is 10,
+/// `Formation`), or it has formation followers (the follower vector's
+/// `size()`: a cleared slot still counts). False without the ship or for
+/// any other object. Multiplayer's group test is P6.1's.
+#[must_use]
+pub fn formation_available(world: &World, ship: Option<ObjHandle>) -> bool {
+    let Some(o) = ship.and_then(|h| world.get(h)) else {
+        return false;
+    };
+    if !o.is(game_sim::object::class::SHIP) {
+        return false;
+    }
+    let behavior = ship
+        .and_then(|h| world.behavior_manager(h))
+        .is_some_and(|m| m.state.behavior == game_sim::ai::behavior::ids::FORMATION);
+    behavior
+        || o.as_ship()
+            .is_some_and(|s| !s.formation_followers.is_empty())
+}
+
+/// Single player's formation as `HUD_ContactList::RebuildContacts` lists
+/// it (`hud_contact_list.cpp`): the player's ship's formation leader (a
+/// leader heads its own formation, so a leading player is its own) when
+/// it is a live ship, then that leader's followers whose slots hold a live
+/// object, in slot order. Empty without a leader.
+#[must_use]
+pub fn formation_members(world: &World, ship: Option<ObjHandle>) -> Vec<ObjHandle> {
+    let leader = ship
+        .and_then(|h| world.get(h))
+        .and_then(|o| o.as_ship())
+        .and_then(|s| s.formation_leader)
+        .filter(|&l| world.get(l).is_some());
+    let Some(leader) = leader else {
+        return Vec::new();
+    };
+    let Some(slots) = world.get(leader).and_then(|o| o.as_ship()) else {
+        return Vec::new();
+    };
+    let mut out = vec![leader];
+    out.extend(
+        slots
+            .formation_followers
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&f| world.get(f).is_some()),
+    );
+    out
+}
+
+#[cfg(test)]
+pub(crate) mod formation_tests;

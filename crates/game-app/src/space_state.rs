@@ -710,21 +710,26 @@ impl SpaceApp {
     }
 }
 
-/// `UpdateSpaceState(dt)`: the in-space frame; the next client state (0
-/// stays, 6 leaves space).
+/// `UpdateSpaceState(dt)`: the in-space frame; the next client state
+/// (`G_SpaceNextState`, the receiver's [`PlayerState::space_next_state`]:
+/// 0 stays, 3 enters the base, 6 leaves space).
 ///
 /// - No installed camera: 6 at once.
 /// - Unless the local server's tick is held (`ShouldSkipLocalServerTick`):
-///   the simulation half ([`crate::space_frame::simulate`]; single player).
+///   the next state reset to 0, then the simulation half
+///   ([`crate::space_frame::simulate`]; single player).
 /// - In the scene bracket: `UpdateMouseFlightDirection` on the player's
 ///   ship with `flight_frame`.
+/// - The pending landing ([`process_pending_land`]): 3.
 /// - A requested leave: 6.
 ///
 /// The active camera's update is the chase camera's own solve when it is
 /// `third_person`, the cockpit camera's when it is `first_person`; the other cameras' motion, and every camera's draw,
 /// are not here yet (P5.4b), nor the docking and lights passes, the sound
-/// mixer, the fade, the reap, the pending system switch and the player's
-/// last position.
+/// mixer, the fade, the reap, the pending system switch's jump and the
+/// player's last position.
+///
+/// [`PlayerState::space_next_state`]: crate::receiver::PlayerState::space_next_state
 pub fn update<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -741,10 +746,16 @@ where
     if app.cameras.active().is_none() {
         return 6;
     }
+    // `G_SpaceNextState = 0` at the start of the simulation half: a 4 that
+    // `EnterBaseFromDock` wrote in this frame's delivery is dropped here.
+    if !skip_local_server_tick {
+        link.receiver.player.space_next_state = 0;
+    }
     let Some(session) = session else {
         // Multiplayer's own world comes with P5.10.
         app.refresh_effect_camera();
-        return if app.leave_requested { 6 } else { 0 };
+        process_pending_land(link);
+        return next_state(app, link);
     };
     let single_player = session.single_player();
     let world = session.world();
@@ -836,6 +847,9 @@ where
     };
     app.flight
         .update_mouse_flight(&mut player_ship, flight_frame);
+    // `ProcessPendingSystemSwitch`'s landing (the pending system switch
+    // before it is not ported).
+    process_pending_land(link);
     // A finished camera (slot 0x60, no object watched): without a player
     // ship the ship-lost message once (`NnExitPostShipLostMessage`: the
     // caller posts it on `post_ship_lost`); otherwise back to `player`,
@@ -863,7 +877,28 @@ where
         ship.and_then(|h| world.get(h)).map(|o| o.simple.id),
     );
     app.refresh_effect_camera();
-    if app.leave_requested { 6 } else { 0 }
+    next_state(app, link)
+}
+
+/// `ProcessPendingSystemSwitch`'s landing (`space_state.cpp:829-838`): a
+/// base the player's ship asked for (`G_PendingLandBase`) becomes the
+/// player's base, location 0, the next state 3 (the base) and the request
+/// is consumed.
+pub fn process_pending_land<T>(link: &mut ClientLink<T>) {
+    let base = std::mem::take(&mut link.receiver.player.pending_land_base);
+    if base != 0 {
+        link.receiver.set_player_base(base);
+        link.receiver.player.space_next_state = 3;
+    }
+}
+
+/// The end of `UpdateSpaceState`: a requested leave makes the next state
+/// 6; the next state is returned.
+fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
+    if app.leave_requested {
+        link.receiver.player.space_next_state = 6;
+    }
+    link.receiver.player.space_next_state
 }
 
 /// The script camera's requests the receiver queued, each set up in

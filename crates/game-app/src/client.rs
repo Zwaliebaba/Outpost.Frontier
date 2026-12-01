@@ -327,6 +327,12 @@ pub struct ClientCore<'a, C: Clock> {
     /// The HUD's fire commands (`hud::apply_commands`), for the space
     /// state's next update (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
+    /// The status panel's last mouse-flight states
+    /// (`G_StatusLastMouseFlightUnlocked`,
+    /// `G_StatusLastMouseFlightHoldReached`): process statics in the
+    /// reference, so they outlive a HUD. Read back from the panel after
+    /// each interface update and handed to every new one.
+    pub status_latches: crate::hud::status::StatusLatches,
     /// `WarmUpEffectShapes` ran (the first space entry, D1413).
     pub effect_shapes_warm: bool,
     /// `Win3DFindByName("NN_Preferences") != nullptr` as the last interface
@@ -441,6 +447,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 weapon_data: None,
                 oracle_fire: None,
                 hud_fires: Vec::new(),
+                status_latches: crate::hud::status::StatusLatches::default(),
                 effect_shapes_warm: false,
                 preferences_window: false,
                 menu_column: None,
@@ -934,6 +941,24 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// player's shared world, their packets sent (`hud::apply_commands`).
     fn apply_hud_commands(&mut self) {
         let core = &mut self.core;
+        // The panels' `SetGameSessionFlags` calls, in order: the client's
+        // word and each new word sent to the server.
+        let writes = std::mem::take(&mut core.services.borrow_mut().session_writes);
+        if let Some(link) = core.link.as_mut() {
+            let packets = crate::session_flags::apply_writes(
+                &mut link.receiver.player.session_flags,
+                &writes,
+            );
+            for packet in packets {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetInterfaceState(packet),
+                ));
+            }
+        }
+        // The status panel's mouse-flight latches as its update left them.
+        if let Some(latches) = self.interface.ui().and_then(crate::hud::status_latches) {
+            core.status_latches = latches;
+        }
         let (Some(ui), Some(session), Some(link)) = (
             self.interface.ui(),
             core.session.as_deref_mut(),
@@ -1174,6 +1199,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
         });
+        // `SetFadeImmediate` from the delivery (`RequestLand`'s cut).
+        if let Some(level) = link.receiver.player.fade_immediate.take() {
+            core.cinema.fade.set_immediate(level);
+        }
     }
 }
 
@@ -1345,6 +1374,12 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
     {
         r.static_blend = hud.config.static_blend;
     }
+    // What the panels' first updates read of the client: its session flags
+    // and the status panel's mouse-flight latches.
+    let flags = core.link.as_ref().map_or(crate::session_flags::START, |l| {
+        l.receiver.player.session_flags
+    });
+    crate::hud::hand_client_state(ui, &hud, flags, core.status_latches);
     // `HUD_Receiver::Init`: both comm inboxes emptied.
     if hud
         .items
@@ -1869,6 +1904,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 world: core.session.as_deref_mut().map(|s| s.world()),
                 ship,
                 session_flags: link.receiver.player.session_flags,
+                status_latches: Some(core.status_latches),
+                connection_id: link.receiver.login.connection_id,
                 equipment: &link.receiver.player.equipment,
                 mouse_flight_unlocked: app.flight.is_unlocked(&frame),
                 mouse_flight_hold_reached: app.flight.hold_reached(),
