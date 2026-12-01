@@ -37,6 +37,7 @@ pub mod pause;
 pub mod player_info;
 pub mod prompt;
 pub mod repair;
+pub mod scanner;
 pub mod ship_trader;
 pub mod ship_view;
 pub mod story_star;
@@ -69,6 +70,7 @@ pub fn register(factory: &mut Factory) {
     news::register(factory);
     mission_vendor::register(factory);
     commodity_by_base::register(factory);
+    scanner::register(factory);
 }
 
 /// The end of the bar's open of a panel (`NN_MainButton::OpenPanel`, then

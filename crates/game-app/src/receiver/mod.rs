@@ -158,8 +158,12 @@ pub struct PlayerState {
     /// The sound effects asked for, in order (`PlayClientSoundArch`; the
     /// sounds are P5.5's).
     pub sound_effects: Vec<u32>,
-    /// The player's ship archetype (`SendServerSetShipArch`).
+    /// The player's ship archetype (`SendServerSetShipArch`, and the
+    /// selected character's, `ApplyCharacterSelectEquipFields`).
     pub ship_arch: u32,
+    /// The player's credits (`GetPlayerCreditsbaseline`): the selected
+    /// character's money (`SendServerSetCash` is not handled yet, D2013).
+    pub credits: u32,
     /// The player's equipment (`SendServerSetEquipment`).
     pub equipment: Vec<EquipRecord>,
     /// The base and room the player starts in (`SendServerSetStartRoom`).

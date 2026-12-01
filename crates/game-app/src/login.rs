@@ -261,7 +261,11 @@ where
     if !link.receiver.login.char_select_verified {
         return false;
     }
+    // `ApplyCharacterSelectEquipFields`: the record's ship, equipment and
+    // money become the player's.
+    link.receiver.player.ship_arch = record.ship_archetype;
     link.receiver.player.equipment.clone_from(&record.equipment);
+    link.receiver.player.credits = record.money;
     link.receiver.login.selected = Some(record.clone());
     true
 }
