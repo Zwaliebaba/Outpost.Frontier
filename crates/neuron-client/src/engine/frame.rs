@@ -719,6 +719,12 @@ fn draw_cursor<B: Backend + 'static>(
     if !cursors.ready {
         return Err("cursors not ready".into());
     }
+    // `DrawCursor`: nothing, not even the animation, while the client's
+    // cursor draw flag is down (`G_MouseCursorDrawFlag`, which a script
+    // camera's switch and the cinematics lower).
+    if !ui.cursor_drawn {
+        return Err("the cursor draw flag is down".into());
+    }
     if cursors.current().is_none() {
         return Err("no cursor selected".into());
     }
