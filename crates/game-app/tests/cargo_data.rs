@@ -494,14 +494,15 @@ fn compare_window(
     ours.len()
 }
 
-/// The failed save's error box, when the run has its dump: raised over the
-/// load and save window in its save mode at the Save click, compared, then
-/// closed by its OK button.
+/// The failed save's error box: raised over the load and save window in
+/// its save mode at the Save click, compared, then closed by its OK
+/// button. `cargo_screens.txt` always saves into the denied folder, so a
+/// run without the dump fails.
 fn failed_save(engine: &mut Engine<RecordingBackend>, tree: &str, session: &str) -> usize {
-    if !session.contains("\"text\":\"dump error-save-failed\"") {
-        println!("notice: the run has no failed save; NN_Error was not compared");
-        return 0;
-    }
+    assert!(
+        session.contains("\"text\":\"dump error-save-failed\""),
+        "the run has no failed save's dump (error-save-failed)"
+    );
     let click = script_frame(session, "clickat LoadSave_SaveGame");
     let (_, dump_frame) = dump_labelled(tree, "error-save-failed");
     let ui = engine.ui_mut().unwrap();

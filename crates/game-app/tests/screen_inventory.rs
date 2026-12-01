@@ -159,14 +159,7 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_Confirm",
         Compared("nn_panels_data.rs", "NN_Confirm"),
     ),
-    (
-        Factory,
-        "NN_Error",
-        Planned(
-            "P5.10: run k1's failed save (cargo_data.rs compares it once a run has the dump \
-             error-save-failed); nn_error_data.rs checks the C++ source's construction",
-        ),
-    ),
+    (Factory, "NN_Error", Compared("cargo_data.rs", "NN_Error")),
     (
         Factory,
         "NN_Prompt",
