@@ -95,7 +95,7 @@ fn oracle(script: &str) -> OracleRun {
         out: "o".into(),
         keymap: Vec::new(),
         layout: Vec::new(),
-        audio: Vec::new(),
+        audio: crate::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
     }

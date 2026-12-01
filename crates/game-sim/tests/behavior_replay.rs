@@ -1227,6 +1227,19 @@ fn beh_skipped(kind: i32, k: usize) -> bool {
     kind == 8 && k == 6
 }
 
+/// `beh7`, `beh8` and `beh9`'s `Flags28` (int 2): the reference's
+/// constructor clears only its two low bits (`ConstructBase`'s `& 0xfc`)
+/// of a block `operator new` did not zero, and only those two bits are
+/// ever set or read; the other six hold what the heap held, which differs
+/// from one oracle run to the next (D178). Only the two are judged.
+const FLAGS28: usize = 2;
+const FLAGS28_JUDGED: i32 = 0x03;
+
+/// An int of a behaviour record as it is judged.
+fn beh_int(k: usize, value: Option<&i32>) -> Option<i32> {
+    value.map(|&v| if k == FLAGS28 { v & FLAGS28_JUDGED } else { v })
+}
+
 /// The floats of `beh7` that only `RefreshApproachState` writes, from
 /// `get_dock_hardpoints`' outputs (`design/sim-records.md`: the eight
 /// scalars, the six vectors, then `Orient3a8`, `OrientMatrix3d8` and
@@ -1281,7 +1294,7 @@ fn beh_diff(
         .filter(|&k| {
             !beh_skipped(theirs.kind, k)
                 && !untouched.0.contains(&k)
-                && theirs.ints.get(k) != ours.ints.get(k)
+                && beh_int(k, theirs.ints.get(k)) != beh_int(k, ours.ints.get(k))
         })
         .collect();
     let floats: Vec<usize> = (0..theirs.floats.len().max(ours.floats.len()))
@@ -2463,4 +2476,22 @@ fn behavior_ticks_against_the_oracle() {
     assert_eq!(totals.unanswered, 0, "{summary}");
     assert_eq!(totals.beh_mismatched, 0, "{summary}");
     assert_eq!(totals.zone_mismatched, 0, "{summary}");
+}
+
+#[test]
+fn flags28_is_judged_on_the_two_bits_the_reference_writes() {
+    // populated_he01 run_02 (2026-12-01), seq 2804 tick 271 ship 9: the
+    // reference's heap left 0x38 in Flags28's upper bits (D178).
+    let theirs = BehRecord {
+        kind: 7,
+        ints: vec![1, 1, 0x3a, 0, 1, 128, -1],
+        floats: Vec::new(),
+    };
+    let mut ours = theirs.clone();
+    ours.ints[FLAGS28] = 0x02;
+    let untouched = (Vec::new(), Vec::new());
+    assert_eq!(beh_diff(&theirs, Some(&ours), None, &untouched), None);
+    // A difference in the two judged bits still counts.
+    ours.ints[FLAGS28] = 0x01;
+    assert!(beh_diff(&theirs, Some(&ours), None, &untouched).is_some());
 }

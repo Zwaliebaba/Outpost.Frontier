@@ -11,9 +11,9 @@
 //! per `room_switch` hotspot, a tab per other hotspot, the launch tab,
 //! the unused controls hidden), the current button, and `Refresh` (the
 //! room buttons' highlight, the tabs' state, `LayoutRoomButtons` and
-//! `LayoutTabs`, whose slide `NavBar::Update` runs). The clicks, the
-//! services, the fades and the bar's per-frame hiding follow (divergence
-//! D1710).
+//! `LayoutTabs`, whose slide `NavBar::Update` runs), and the bar's
+//! per-frame hiding while the cursor is not drawn. The clicks, the
+//! services and the fades follow (divergence D1710).
 
 use std::collections::BTreeMap;
 
@@ -710,12 +710,32 @@ impl Widget for NavBar {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
-    /// `NavBar::Update`'s children and animations: with the cursor drawn
-    /// (no fade runs and no NeuroNet screen is up in the port yet), the
-    /// layout delay counts down, then the mover runs. The bar's hiding,
-    /// the return to the desk and the queued services are D1710.
+    /// `NavBar::Update`: the children; the bar hidden unless the cursor is
+    /// drawn (no fade runs and no NeuroNet screen is up in the port yet),
+    /// the tab mesh also hidden without an enabled service tab, disabled
+    /// buttons greyed again; then, with the cursor drawn, the layout delay
+    /// counts down and the mover runs. The return to the desk and the
+    /// queued services are D1710.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
+        let show = ui.cursor_drawn;
+        if let Some(frame) = self.maneuver_frame {
+            ui.property(frame, Property::Hidden(!show));
+        }
+        let tabs = self
+            .buttons
+            .iter()
+            .filter(|b| !b.room_switch && !b.disabled)
+            .count();
+        if let Some(tab) = self.maneuver_tab {
+            ui.property(tab, Property::Hidden(!(show && tabs != 0)));
+        }
+        for b in &self.buttons {
+            ui.property(b.control, Property::Hidden(!show));
+            if b.disabled {
+                ui.property(b.control, Property::Inactive(true));
+            }
+        }
         if ui.cursor_drawn {
             if self.layout_delay > 0.0 {
                 self.layout_delay = (f64::from(self.layout_delay) - ui.frame_time) as f32;

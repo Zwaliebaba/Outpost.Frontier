@@ -364,6 +364,80 @@ fn the_loot_and_fire_commands_wait_for_the_client() {
     assert!(!on_event(&mut ui, 0xb7, gates));
 }
 
+#[test]
+fn the_open_and_the_weapon_list_reach_the_clients_session_flags() {
+    #[derive(Clone, Default)]
+    struct Calls(std::rc::Rc<std::cell::RefCell<Vec<(u32, bool)>>>);
+    impl neuron_client::ui::services::UiServices for Calls {
+        fn set_game_session_flags(&mut self, mask: u32, set: bool) {
+            self.0.borrow_mut().push((mask, set));
+        }
+    }
+    let calls = Calls::default();
+    let (mut ui, id) = panel();
+    ui.services = Box::new(calls.clone());
+    ui.frame_time = 1.0 / 30.0;
+    set_input(
+        &mut ui,
+        id,
+        StatusInput {
+            ship: Some(fighter()),
+            view_object: true,
+            target: true,
+            session_flags: 3,
+            ..StatusInput::default()
+        },
+    );
+    for _ in 0..30 {
+        ui.update_node(id);
+    }
+    assert_eq!(*calls.0.borrow(), vec![(2, true)]);
+    let gates = crate::hud::EventGates {
+        mouse_pick_blocked: false,
+        player_ship: true,
+        key_down: true,
+    };
+    for msg in [0x57, 0x56] {
+        assert!(ui.with_widget(id, false, |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<HudStatus>()
+                .is_some_and(|s| s.on_event(ui, id, msg, gates))
+        }));
+    }
+    assert_eq!(*calls.0.borrow(), vec![(2, true), (4, true), (4, false)]);
+}
+
+#[test]
+fn the_clients_latches_replace_the_panels() {
+    let (mut ui, id) = panel();
+    let latches = StatusLatches {
+        mouse_flight_unlocked: true,
+        mouse_flight_hold_reached: false,
+    };
+    // `update_input` keeps the panel's latches.
+    ui.widget_mut::<HudStatus>(id).unwrap().input.latches = latches;
+    update_input(&mut ui, id, StatusInput::default());
+    assert_eq!(ui.widget::<HudStatus>(id).unwrap().input.latches, latches);
+    // The panel's update writes them; the client reads them back.
+    set_input(
+        &mut ui,
+        id,
+        StatusInput {
+            mouse_flight_hold_reached: true,
+            ..StatusInput::default()
+        },
+    );
+    ui.update_node(id);
+    let read = ui.widget::<HudStatus>(id).unwrap().input.latches;
+    assert_eq!(
+        read,
+        StatusLatches {
+            mouse_flight_unlocked: false,
+            mouse_flight_hold_reached: true,
+        }
+    );
+}
+
 /// The panel opened over the fighter, its first-group command taken.
 fn open_panel() -> (Ui, NodeId) {
     let (mut ui, id) = panel();
