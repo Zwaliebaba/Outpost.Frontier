@@ -735,3 +735,21 @@ jobs:
           path: ${{ runner.temp }}/oracle-out
           retention-days: 7
           if-no-files-found: warn
+      - name: Upload the client's symbols
+        # rand.jsonl's callers (D1421) are module and RVA; the four modules that draw and
+        # their PDBs let them be named off the runner.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-oracle-symbols
+          path: |
+            bin/OutpostFrontier.exe
+            bin/OutpostFrontier.pdb
+            bin/Common.dll
+            bin/Common.pdb
+            bin/Content.dll
+            bin/Content.pdb
+            bin/Server.dll
+            bin/Server.pdb
+          retention-days: 7
+          if-no-files-found: warn
