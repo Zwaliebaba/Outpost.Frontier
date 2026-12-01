@@ -389,6 +389,10 @@ jobs:
           }
           $result += RunOracle 'k1' 'cargo_screens.txt' 'none'
           if ($acct) { icacls "$acct" /remove:d "${env:USERNAME}" | Write-Host }
+          # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
+          # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
+          # saves change; the port's run starts from its user-start.
+          $result += RunOracle 'c1' 'hud_comm.txt' 'none'
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
@@ -526,7 +530,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The HUD in flight through the whole client (P5.7): hud_target.txt run by the
           # client's context over the in-process server from t1's user folder, against run t1;
-          # and the cargo scanner (P5.11): hud_scanner.txt from n1's user folder against run n1.
+          # the cargo scanner (P5.11): hud_scanner.txt from n1's user folder against run n1;
+          # and the comm receiver (P5.7): hud_comm.txt's new game from c1's user-start.
           cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
