@@ -38,7 +38,7 @@ pub const SPATIAL_UPDATE_RADIUS: f32 = 10000.0;
 const ID_MASK: u32 = 0x3fff_ffff;
 
 /// The type bit that keeps a big solar out of the large-solar list.
-pub(crate) const TYPE_NOT_LARGE: u32 = 0x80;
+const TYPE_NOT_LARGE: u32 = 0x80;
 
 /// The type bits that put a solar in the spatial partition.
 const TYPE_SPATIAL: u32 = 0xfdff;
