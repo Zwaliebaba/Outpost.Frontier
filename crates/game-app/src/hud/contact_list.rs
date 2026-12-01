@@ -968,6 +968,7 @@ mod tests {
             dt: 0.0,
             target_panel: Some(panel),
             targeting: None,
+            steer: Default::default(),
         };
         item.render(&mut ui, &cx);
         assert!(ui.node(id).unwrap().is(ACTIVE | VISIBLE));

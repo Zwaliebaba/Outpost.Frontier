@@ -564,6 +564,29 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// A shared engine instance that an element without a window draws.
+pub type SharedMesh = std::rc::Rc<std::cell::RefCell<Box<dyn ControlMesh>>>;
+
+/// A mesh draw recorded outside the draw pass (a HUD element's `Render`,
+/// which the reference runs inside the HUD camera's draw), replayed at the
+/// start of the next [`Ui::draw_all`] through the Win3D camera: the
+/// instance's matrix set (`SetInstanceMatrix`, `UpdateInstance`), then
+/// submitted.
+pub struct QueuedMesh {
+    pub mesh: SharedMesh,
+    pub transform: Transform,
+    pub pass: MeshPass,
+}
+
+impl std::fmt::Debug for QueuedMesh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedMesh")
+            .field("transform", &self.transform)
+            .field("pass", &self.pass)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The manager: the arena, the registry, the focus, the capture stack, the
 /// hover object, the mouse ray and the Win3D camera.
 pub struct Ui {
@@ -594,6 +617,8 @@ pub struct Ui {
     /// Loads a control's mesh (`ClientMeshLoadFromPath`); none until the
     /// engine has meshes.
     pub mesh_loader: Option<Box<dyn super::control::MeshLoader>>,
+    /// The mesh draws recorded since the last draw pass, in order.
+    pub queued_meshes: Vec<QueuedMesh>,
     /// The control factories.
     pub factory: Factory,
     /// The client's hook on every `WinControl::LoadIni` that found
@@ -665,6 +690,7 @@ impl Ui {
             update_node_count: 0,
             tooltip_requests: Vec::new(),
             mesh_loader: None,
+            queued_meshes: Vec::new(),
             factory: Factory::with_toolkit(),
             ini_loaded: None,
             fonts: None,
@@ -1759,6 +1785,12 @@ impl Ui {
     /// and drawn in eight sub-layer passes.
     pub fn draw_all(&mut self, host: &mut dyn DrawHost) {
         host.begin_draw(&self.camera);
+        // The draws recorded since the last pass, before the windows.
+        for q in std::mem::take(&mut self.queued_meshes) {
+            let mut mesh = q.mesh.borrow_mut();
+            mesh.set_transform(q.transform);
+            host.submit_mesh(&**mesh, q.pass);
+        }
         let mut sorted = Vec::new();
         let mut i = 0;
         while let Some(entry) = self.registry_at(i) {

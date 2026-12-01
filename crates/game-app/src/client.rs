@@ -1766,6 +1766,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             };
             crate::hud::update_flight(ui, hud, player);
             if watching && options {
+                // What the steering arrow reads: the ship's behaviour
+                // manager's +0x168 byte and its trade lane, the mouse
+                // flight's lock and hold, the skipped tick.
+                let world = core.session.as_deref_mut().map(|s| &*s.world());
+                let ship_shows = match (world, ship) {
+                    (Some(w), Some(h)) => {
+                        let by_manager = w.behavior_manager(h).is_none_or(|m| m.state.field_168);
+                        let in_lane = w
+                            .get(h)
+                            .and_then(|o| o.as_ship())
+                            .is_some_and(|s| s.using_tradelane);
+                        by_manager && !in_lane
+                    }
+                    _ => true,
+                };
+                let steer = crate::hud::steer::SteerFrame {
+                    ship_shows,
+                    locked: app.flight.is_locked(&frame),
+                    hold_reached: app.flight.hold_reached(),
+                    skip_tick: core.clock.skip_local_server_tick(!core.multiplayer),
+                    ..Default::default()
+                };
                 // The scene: the shared world, the player's ship and the
                 // listener camera (the active space camera).
                 let scene = match (
@@ -1782,7 +1804,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     _ => None,
                 };
                 #[allow(clippy::cast_possible_truncation)]
-                crate::hud::render(ui, hud, frame.frame_time as f32, scene);
+                crate::hud::render(ui, hud, frame.frame_time as f32, scene, steer);
                 // `GetAimPoint`, read at the HUD camera's next update.
                 if let Some(aim) = crate::hud::aim_point(ui, hud) {
                     app.hud_camera.borrow_mut().aim_point = aim;

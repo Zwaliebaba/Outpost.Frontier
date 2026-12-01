@@ -77,6 +77,8 @@ pub struct RenderCx {
     pub target_panel: Option<NodeId>,
     /// What the targeting reads of the space scene, with a scene.
     pub targeting: Option<targetable_objects::targeting::TargetingInput>,
+    /// What the steering arrow reads of the frame.
+    pub steer: steer::SteerFrame,
 }
 
 /// The space scene the HUD's render reads: the shared world, the player's
@@ -97,7 +99,21 @@ pub struct RenderScene<'a> {
 /// list's order. The elements' draws (the steering arrow, the waypoint's
 /// spin and the targetable objects' brackets) are D1117's; the contact
 /// list follows the target panel's mode here.
-pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderScene<'_>>) {
+pub fn render(
+    ui: &mut Ui,
+    hud: &mut HudElements,
+    dt: f32,
+    scene: Option<RenderScene<'_>>,
+    mut steer: steer::SteerFrame,
+) {
+    // `HudStatusIsTurretView`, `HudStatusIsRearView`.
+    if let Some(s) = ui
+        .registered()
+        .find_map(|id| ui.widget::<status::HudStatus>(id))
+    {
+        steer.turret_view = s.state.turret_view;
+        steer.rear_view = s.state.rear_view;
+    }
     let target_panel = hud
         .items
         .iter()
@@ -125,6 +141,7 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
         dt,
         target_panel,
         targeting,
+        steer,
     };
     for item in &mut hud.items {
         item.render(ui, &cx);
