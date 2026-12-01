@@ -269,6 +269,13 @@ pub struct ClientCore<'a, C: Clock> {
     /// What the preferences window reads of the client (its key map is the
     /// client's, copied when the window opens).
     pub preferences: PreferencesContext,
+    /// The per-user folder (`GetUserDataPath`), where the preferences
+    /// window's `UserKeyMap.ini` and `PerfOptions.ini` are; `None` writes
+    /// nothing.
+    pub user_dir: Option<std::path::PathBuf>,
+    /// The `[Display]` block `SavePerfOptions` writes: the mode the device
+    /// took at start-up.
+    pub perf_display: Option<crate::perf_options::PerfDisplay>,
     /// `GIntroModeRequest`.
     pub intro_mode_request: i32,
     /// `GIntroModeLatch`.
@@ -425,6 +432,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cinema: crate::cinema::Cinema::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
+                user_dir: None,
+                perf_display: None,
                 intro_mode_request: 0,
                 intro_mode_latch: 0,
                 quit_requested: false,
@@ -812,8 +821,43 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let mut context = self.preferences.clone();
         context.keymap = self.keymap.clone();
         context.single_player = !self.multiplayer;
+        context.user_keymap = self
+            .user_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
         options::enter_options_page(ui, page, context);
         page
+    }
+    /// The window's edits reach the client: its options and key bindings,
+    /// the files it writes, the difficulty scale it asks of the server.
+    /// The video modes it sets are not set on the renderer (D1106).
+    fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
+        let changes = std::mem::take(&mut state.changes);
+        if changes.client {
+            self.keymap.commands.clone_from(&state.ctx.keymap.commands);
+            self.preferences.perf = state.ctx.perf.clone();
+            self.services.borrow_mut().perf = Some(state.ctx.perf.clone());
+        }
+        if let Some(bytes) = changes.user_keymap {
+            self.preferences.user_keymap = Some(bytes.clone());
+            if let Some(dir) = self.user_dir.as_ref() {
+                let _ = std::fs::write(dir.join(crate::keymap::USER_KEY_MAP_FILE), bytes);
+            }
+        }
+        if let Some(value) = changes.difficulty_scale
+            && let Some(link) = self.link.as_mut()
+            && link.receiver.login.connection_id != 0
+        {
+            link.send(ToServer::Client(
+                game_sim::protocol::to_server::ReqDifficultyScale { value }.into(),
+            ));
+        }
+        if std::mem::take(&mut state.save_perf_options_requested)
+            && let (Some(dir), Some(display)) = (self.user_dir.as_ref(), self.perf_display)
+        {
+            let text = self.preferences.perf.save(&display);
+            let _ = std::fs::write(dir.join(crate::perf_options::FILE_NAME), text);
+        }
     }
     /// The intro base is not entered (D1107), so there is none to leave.
     fn leave_intro_base(&mut self) {}
@@ -1391,6 +1435,11 @@ pub struct SpaceEnvironment {
     /// A HUD camera is active: its accelerator group and command faces are
     /// registered (`HudCameraActivate`).
     pub hud_camera_active: bool,
+    /// The HUD's target (`HudElementListSetTarget`'s, each element's
+    /// `HUDItem::Target` and view object watchers): set by a HUD camera's
+    /// attach (`HudCameraAttach`) and kept while another camera, such as
+    /// the script camera, is active.
+    pub hud_target: Option<game_sim::object::ObjHandle>,
 }
 
 /// `HudCameraActivate`'s and `HudCameraDerivedDeactivate`'s registrations,
@@ -1764,6 +1813,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             crate::neuronet::arrival_text::show_system_now(ui, &mut cx.core.nn_arrival_text, strid);
         }
         app.hud_camera = Rc::clone(&cx.core.events.borrow().camera);
+        // After the cockpit's load, `InitSpaceState`'s
+        // `SwitchSpaceCameraMode("player")` installs a HUD camera, whose
+        // install attaches it to the player's object (`InstallSpaceCamera`,
+        // `Attach(GetPlayerObjRW())`, `HudCameraAttach`): the HUD's target
+        // is the player's ship, which the script camera installed after it
+        // leaves as it is.
+        self.hud_target = cx.core.link.as_ref().and_then(|link| {
+            link.receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .filter(|(_, o)| o.kind == crate::objects::ClientObjectKind::Ship)
+                .and_then(|(_, o)| o.handle)
+        });
         self.app = Some(app);
         sync_hud_camera(
             &mut self.hud_camera_active,
@@ -1773,8 +1835,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         );
         true
     }
-    /// `DestroySpaceState`: the `IDR_SPACE` group dropped, the space
-    /// application dropped, then `NnSystemShutdown`.
+    /// `DestroySpaceState` (`space_state.cpp:1210`): the `IDR_SPACE` group
+    /// dropped, the space application dropped (`InstallSpaceCamera(nullptr)`
+    /// among it), the HUD's elements deleted (`HudElementListShutdown`,
+    /// line 1240, after the camera's release), then `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let _ = cx
             .core
@@ -1795,6 +1859,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut cx.core.keymap,
             &cx.core.events,
         );
+        // `HudElementListShutdown`: every element and its windows deleted.
+        if let Some(mut hud) = self.hud.take()
+            && let Some(ui) = cx.interface.ui()
+        {
+            crate::hud::shutdown(ui, &mut hud, &cx.core.events);
+        }
+        self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
     }
@@ -1981,17 +2052,32 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             view[9..].copy_from_slice(&c.camera.world_pos.to_words());
             view
         });
-        // `HudElementListSetTarget`: the watched object when it is a
-        // client ship.
-        let camera_ship = watched.is_some_and(|w| {
+        // `HudElementListSetTarget`: a HUD camera's attach targets the HUD
+        // at the watched object when it is a client ship; another camera
+        // (the script camera) leaves the target as it was. The watchers
+        // let a target that died go.
+        let is_ship = |h: game_sim::object::ObjHandle| {
             link.receiver.objects.iter().any(|(_, o)| {
-                o.handle == Some(w) && o.kind == crate::objects::ClientObjectKind::Ship
+                o.handle == Some(h) && o.kind == crate::objects::ClientObjectKind::Ship
             })
-        });
+        };
+        if app
+            .cameras
+            .active()
+            .is_some_and(crate::hud_camera::is_hud_camera)
+        {
+            self.hud_target = watched.filter(|&w| is_ship(w));
+        }
+        let camera_ship = self.hud_target.is_some_and(is_ship);
         let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0
             && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
+                nav: Some(crate::best_path::NavView {
+                    waypoints: &link.receiver.player.waypoints,
+                    best_paths: &link.receiver.player.best_paths,
+                    resolver: &mut link.receiver.player.base_resolver,
+                }),
                 world: core.session.as_deref_mut().map(|s| s.world()),
                 ship,
                 session_flags: link.receiver.player.session_flags,
@@ -2020,6 +2106,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             };
             crate::hud::update_flight(ui, hud, player);
             if watching && options {
+                // What the steering arrow reads: the ship's behaviour
+                // manager's +0x168 byte and its trade lane, the mouse
+                // flight's lock and hold, the skipped tick.
+                let world = core.session.as_deref_mut().map(|s| &*s.world());
+                let ship_shows = match (world, ship) {
+                    (Some(w), Some(h)) => {
+                        let by_manager = w.behavior_manager(h).is_none_or(|m| m.state.field_168);
+                        let in_lane = w
+                            .get(h)
+                            .and_then(|o| o.as_ship())
+                            .is_some_and(|s| s.using_tradelane);
+                        by_manager && !in_lane
+                    }
+                    _ => true,
+                };
+                let steer = crate::hud::steer::SteerFrame {
+                    ship_shows,
+                    locked: app.flight.is_locked(&frame),
+                    hold_reached: app.flight.hold_reached(),
+                    skip_tick: core.clock.skip_local_server_tick(!core.multiplayer),
+                    ..Default::default()
+                };
                 // The scene: the shared world, the player's ship and the
                 // listener camera (the active space camera).
                 let scene = match (
@@ -2031,12 +2139,34 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         ship,
                         listener,
                         system: app.system,
-                        objects: &link.receiver.objects,
+                        objects: &mut link.receiver.objects,
                     }),
                     _ => None,
                 };
+                // The waypoint's route state (decision O66).
+                let player = &mut link.receiver.player;
+                let waypoint_frame = crate::hud::WaypointFrame {
+                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    route: crate::hud::waypoint::WaypointRoute {
+                        waypoints: &mut player.waypoints,
+                        best_paths: &player.best_paths,
+                        resolver: &mut player.base_resolver,
+                    },
+                    system: app.system,
+                    paused: core.clock.skip_local_server_tick(!core.multiplayer),
+                };
                 #[allow(clippy::cast_possible_truncation)]
-                crate::hud::render(ui, hud, frame.frame_time as f32, scene);
+                let out = crate::hud::render(
+                    ui,
+                    hud,
+                    frame.frame_time as f32,
+                    scene,
+                    steer,
+                    Some(waypoint_frame),
+                );
+                for message in out.packets {
+                    link.send(message);
+                }
                 // `GetAimPoint`, read at the HUD camera's next update.
                 if let Some(aim) = crate::hud::aim_point(ui, hud) {
                     app.hud_camera.borrow_mut().aim_point = aim;

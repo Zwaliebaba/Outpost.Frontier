@@ -74,3 +74,50 @@ fn the_data_sections_hud_key_gives_the_file_under_the_data_path() {
     );
     assert_eq!(hud_ini(b"[Data]\nfonts = f.ini\n", b".\\data"), None);
 }
+
+/// `HudElementListShutdown` over the master copy's `hud.ini`: every
+/// element's window and its children deleted (the receiver's low-detail
+/// comm button too), none left registered, the list emptied and the
+/// windows' event registrations and input focus gone; the tree is as it
+/// was before the HUD's load.
+#[test]
+fn the_shutdown_deletes_every_elements_windows() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../outdir/data/INTERFACE/hud.ini"
+    );
+    let text = std::fs::read_to_string(path).expect("the master copy's hud.ini");
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let before = (ui.live_count(), ui.registered().count());
+    let (mut ui, mut hud) = {
+        let mut warnings = Vec::new();
+        let hud = load_hud_elements(
+            &mut ui,
+            b".\\data\\interface\\hud.ini",
+            Some(text.into_bytes()),
+            FACTORIES,
+            &mut |w| warnings.push(w),
+        );
+        (ui, hud)
+    };
+    let windows: Vec<NodeId> = hud.items.iter().filter_map(|i| i.window()).collect();
+    assert_eq!(windows.len(), 10, "the ten elements with a window");
+    assert!(ui.live_count() > windows.len());
+    let receiver = receiver::find(&ui).expect("the receiver");
+    let button = ui
+        .widget::<receiver::HudReceiver>(receiver)
+        .and_then(|r| r.low_end_comm_button)
+        .expect("the low-detail comm button");
+    let events = std::cell::RefCell::new(crate::hud_events::HudEvents::default());
+    for &w in &windows {
+        events.borrow_mut().register(w, 0x55);
+    }
+    events.borrow_mut().push_input_focus(windows[2]);
+    shutdown(&mut ui, &mut hud, &events);
+    assert!(hud.items.is_empty());
+    assert!(windows.iter().all(|&w| !ui.contains(w)));
+    assert!(!ui.contains(button));
+    assert_eq!((ui.live_count(), ui.registered().count()), before);
+    assert!(events.borrow().handlers(0x55, 0).is_empty());
+    assert_eq!(events.borrow().input_focus(), None);
+}
