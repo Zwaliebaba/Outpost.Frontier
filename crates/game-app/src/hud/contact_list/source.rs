@@ -8,7 +8,8 @@ use game_sim::ai::world::AiWorld;
 use game_sim::equip::types;
 use game_sim::object::{KindData, ObjHandle, World, class};
 
-use super::rebuild::{ContactObject, ContactPlayer, ContactSource};
+use super::rebuild::{ContactObject, ContactPlayer, ContactSource, NavPoint, NavWaypoint};
+use crate::best_path::{NavView, WorldPlaces, resolve_object, resolve_position};
 use crate::objects::{ClientObjectKind, ClientObjects, GameobjKey};
 use neuron_core::math::Vector;
 
@@ -25,6 +26,9 @@ pub struct WorldContacts {
     large: Vec<ContactObject>,
     spatial: Vec<(ContactObject, f32)>,
     all: BTreeMap<u32, ContactObject>,
+    system: u32,
+    waypoints: Vec<NavWaypoint>,
+    best_path: Option<NavPoint>,
 }
 
 /// `GetAttitudeClass(player, object)`: the object's attitude toward the
@@ -199,6 +203,49 @@ impl WorldContacts {
     }
 }
 
+impl WorldContacts {
+    /// The route state the rebuild reads: the player's system (the ship's),
+    /// the player's waypoints with their objects, and the best path's first
+    /// point resolved (`BestPathWaypointResolveObject`,
+    /// `BestPathWaypointResolvePosition`).
+    #[must_use]
+    pub fn with_nav(
+        mut self,
+        world: &World,
+        objects: &ClientObjects,
+        ship: Option<ObjHandle>,
+        nav: NavView<'_>,
+    ) -> Self {
+        self.system = ship
+            .and_then(|h| world.get(h))
+            .map_or(0, |o| o.physical.system);
+        self.waypoints = (0..nav.waypoints.count())
+            .filter_map(|i| nav.waypoints.get(i32::try_from(i).ok()?))
+            .map(|r| NavWaypoint {
+                pos: r.pos,
+                system: r.system_id,
+                object_id: r.object_id,
+                object: (r.object_id != 0)
+                    .then(|| self.all.get(&r.object_id).cloned())
+                    .flatten(),
+            })
+            .collect();
+        let places = WorldPlaces {
+            world,
+            objects,
+            system: self.system,
+        };
+        self.best_path = nav.best_paths.waypoint(0).map(|wp| {
+            let object = resolve_object(wp, nav.resolver, &places);
+            NavPoint {
+                object: object.and_then(|id| self.all.get(&id).cloned()),
+                position: resolve_position(wp, nav.resolver, &places),
+            }
+        });
+        self
+    }
+}
+
 impl ContactSource for WorldContacts {
     fn paused(&self) -> bool {
         self.paused
@@ -232,5 +279,14 @@ impl ContactSource for WorldContacts {
     }
     fn find(&self, id: u32) -> Option<ContactObject> {
         self.all.get(&id).cloned()
+    }
+    fn player_system(&self) -> u32 {
+        self.system
+    }
+    fn player_waypoints(&self) -> Vec<NavWaypoint> {
+        self.waypoints.clone()
+    }
+    fn best_path_first(&self) -> Option<NavPoint> {
+        self.best_path.clone()
     }
 }

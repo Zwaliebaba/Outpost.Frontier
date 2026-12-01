@@ -130,3 +130,93 @@ fn a_cleared_title_with_waypoints_and_field_seven_stops_after_emptying() {
     assert_eq!(waypoints.count(), 1, "kept");
     assert!(!paths.nav_map_route_changed);
 }
+
+/// A client with solars docking at bases and a vibe's ship.
+#[derive(Default)]
+struct World {
+    player_system: u32,
+    bases: Vec<(u32, u32)>,
+    solars: Vec<(u32, u32, Vector)>,
+    vibes: Vec<(u32, u32)>,
+}
+
+impl PlaceWorld for World {
+    fn player_system(&self) -> u32 {
+        self.player_system
+    }
+    fn base_system(&self, base: u32) -> Option<u32> {
+        self.bases.iter().find(|b| b.0 == base).map(|b| b.1)
+    }
+    fn solar_docking_at(&self, base: u32) -> Option<u32> {
+        self.solars.iter().find(|s| s.1 == base).map(|s| s.0)
+    }
+    fn eq_obj_by_vibe(&self, vibe: u32) -> Option<u32> {
+        self.vibes.iter().find(|v| v.0 == vibe).map(|v| v.1)
+    }
+    fn object_exists(&self, id: u32) -> bool {
+        self.solars.iter().any(|s| s.0 == id) || self.vibes.iter().any(|v| v.1 == id)
+    }
+    fn object_position(&self, id: u32) -> Option<Vector> {
+        self.solars.iter().find(|s| s.0 == id).map(|s| s.2)
+    }
+}
+
+fn record(fmt: FmtStr) -> BestPathWaypoint {
+    BestPathWaypoint {
+        marker: fmt,
+        state: 0,
+    }
+}
+
+#[test]
+fn a_base_resolves_to_its_solar_in_the_players_system_and_a_miss_is_kept() {
+    let mut w = World {
+        player_system: 5,
+        bases: vec![(0x100, 5), (0x200, 6)],
+        ..World::default()
+    };
+    let mut fmt = FmtStr::new(1);
+    fmt.append_base(0x100);
+    let wp = record(fmt);
+    let mut r = BaseResolver::default();
+    // Searched before the solar exists: none, and not searched again.
+    assert_eq!(resolve_object(&wp, &mut r, &w), None);
+    w.solars.push((77, 0x100, Vector::new(1.0, 2.0, 3.0)));
+    assert_eq!(resolve_object(&wp, &mut r, &w), None, "the miss is kept");
+    // Another base, then back: searched afresh.
+    let mut other = FmtStr::new(1);
+    other.append_base(0x200);
+    assert_eq!(
+        resolve_object(&record(other), &mut r, &w),
+        None,
+        "another system"
+    );
+    assert_eq!(resolve_object(&wp, &mut r, &w), Some(77));
+    assert_eq!(
+        resolve_position(&wp, &mut r, &w),
+        Some((Vector::new(1.0, 2.0, 3.0), 5))
+    );
+    // The solar goes: the watch lets go.
+    w.solars.clear();
+    assert_eq!(resolve_object(&wp, &mut r, &w), None);
+}
+
+#[test]
+fn a_reputation_token_finds_its_ship_and_a_marker_gives_its_place() {
+    let w = World {
+        player_system: 5,
+        vibes: vec![(42, 9)],
+        ..World::default()
+    };
+    let mut r = BaseResolver::default();
+    let mut rep = FmtStr::new(1);
+    rep.append_rep_instance(42);
+    assert_eq!(resolve_object(&record(rep), &mut r, &w), Some(9));
+    let mut nav = FmtStr::new(1);
+    nav.append_nav_marker([8, 0, 4.0f32.to_bits(), 0, 0]);
+    assert_eq!(
+        resolve_position(&record(nav), &mut r, &w),
+        Some((Vector::new(4.0, 0.0, 0.0), 8))
+    );
+    assert_eq!(resolve_position(&record(FmtStr::new(1)), &mut r, &w), None);
+}

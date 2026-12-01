@@ -341,5 +341,161 @@ impl BestPaths {
     }
 }
 
+/// What resolving a record's place reads of the client.
+pub trait PlaceWorld {
+    /// `GetPlayerStarSystemIdbaseline`.
+    fn player_system(&self) -> u32;
+    /// `Universe::get_base(base)`'s system, `None` without the base.
+    fn base_system(&self, base: u32) -> Option<u32>;
+    /// The first solar of the client's solar bucket whose docking base is
+    /// `base` (`CEqObj` +0x160): its object id.
+    fn solar_docking_at(&self, base: u32) -> Option<u32>;
+    /// `ClientObjDb_FindEqObjByVibeId(vibe, 0)`: its object id.
+    fn eq_obj_by_vibe(&self, vibe: u32) -> Option<u32>;
+    /// The object is still there (the watcher has not let go of it).
+    fn object_exists(&self, id: u32) -> bool;
+    /// The object's position (`get_position`).
+    fn object_position(&self, id: u32) -> Option<Vector>;
+}
+
+/// `G_BestPathBaseWatcher`, `G_BestPathBaseSystem`, `G_BestPathBaseId` and
+/// `G_bBestPathBaseSearched`: the solar of the last base a record named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BaseResolver {
+    base_id: u32,
+    system: u32,
+    watched: Option<u32>,
+    searched: bool,
+}
+
+impl BaseResolver {
+    /// `SearchBaseSolar`: searched; the first solar docking at the base
+    /// watched.
+    fn search(&mut self, w: &dyn PlaceWorld) {
+        self.searched = true;
+        if let Some(id) = w.solar_docking_at(self.base_id) {
+            self.watched = Some(id);
+        }
+    }
+
+    /// The watched object while it is there.
+    fn live(&self, w: &dyn PlaceWorld) -> Option<u32> {
+        self.watched.filter(|&id| w.object_exists(id))
+    }
+
+    /// `ResolveBaseObject`: a new base resets the watch and, with the base
+    /// in the player's system, searches; the same base is searched once
+    /// when it is in the player's system and was not yet. A search that
+    /// found nothing is not repeated until the base changes.
+    pub fn resolve(&mut self, base: u32, w: &dyn PlaceWorld) -> Option<u32> {
+        if self.base_id != base {
+            self.base_id = base;
+            self.system = 0;
+            self.watched = None;
+            self.searched = false;
+            if let Some(system) = w.base_system(base) {
+                self.system = system;
+                if system != w.player_system() {
+                    return self.live(w);
+                }
+                self.search(w);
+            }
+        }
+        if self.system == w.player_system() && !self.searched {
+            self.search(w);
+        }
+        self.live(w)
+    }
+}
+
+/// `BestPathWaypointResolveObject`: the object the record's first base or
+/// reputation token names.
+pub fn resolve_object(
+    waypoint: &BestPathWaypoint,
+    resolver: &mut BaseResolver,
+    w: &dyn PlaceWorld,
+) -> Option<u32> {
+    match BestPaths::places(waypoint).0? {
+        WaypointPlace::Base(base) => resolver.resolve(base, w),
+        WaypointPlace::Rep(vibe) => w.eq_obj_by_vibe(vibe),
+        WaypointPlace::Marker { .. } => None,
+    }
+}
+
+/// `BestPathWaypointResolvePosition`: the resolved object's position in the
+/// player's system, else the first navigation marker's system and
+/// position; `None` with neither.
+pub fn resolve_position(
+    waypoint: &BestPathWaypoint,
+    resolver: &mut BaseResolver,
+    w: &dyn PlaceWorld,
+) -> Option<(Vector, u32)> {
+    if let Some(pos) = resolve_object(waypoint, resolver, w).and_then(|id| w.object_position(id)) {
+        return Some((pos, w.player_system()));
+    }
+    match BestPaths::places(waypoint).1? {
+        WaypointPlace::Marker { system, pos } => Some((pos, system)),
+        _ => None,
+    }
+}
+
+/// The client's [`PlaceWorld`]: the shared world's objects behind the
+/// client's (`ClientObjects`) and the universe's bases.
+pub struct WorldPlaces<'a> {
+    pub world: &'a game_sim::object::World,
+    pub objects: &'a crate::objects::ClientObjects,
+    pub system: u32,
+}
+
+impl PlaceWorld for WorldPlaces<'_> {
+    fn player_system(&self) -> u32 {
+        self.system
+    }
+    fn base_system(&self, base: u32) -> Option<u32> {
+        self.world
+            .data()
+            .universe
+            .bases
+            .get(&base)
+            .map(|b| b.system)
+    }
+    fn solar_docking_at(&self, base: u32) -> Option<u32> {
+        self.objects
+            .iter()
+            .filter(|(_, o)| o.kind == crate::objects::ClientObjectKind::Solar)
+            .filter_map(|(_, o)| self.world.get(o.handle?))
+            .find(|w| w.as_equipped().is_some_and(|e| e.docking_base == base))
+            .map(|w| w.simple.id)
+    }
+    fn eq_obj_by_vibe(&self, vibe: u32) -> Option<u32> {
+        self.objects
+            .iter()
+            .filter_map(|(_, o)| self.world.get(o.handle?))
+            .find(|w| {
+                w.as_equipped()
+                    .is_some_and(|e| e.vibe.cast_unsigned() == vibe)
+            })
+            .map(|w| w.simple.id)
+    }
+    fn object_exists(&self, id: u32) -> bool {
+        self.objects
+            .find(id, 0)
+            .and_then(|(_, o)| self.world.get(o.handle?))
+            .is_some()
+    }
+    fn object_position(&self, id: u32) -> Option<Vector> {
+        let (_, o) = self.objects.find(id, 0)?;
+        Some(self.world.get(o.handle?)?.engine.position)
+    }
+}
+
+/// What the HUD reads of the route state each frame.
+#[derive(Debug)]
+pub struct NavView<'a> {
+    pub waypoints: &'a PlayerWaypoints,
+    pub best_paths: &'a BestPaths,
+    pub resolver: &'a mut BaseResolver,
+}
+
 #[cfg(test)]
 mod tests;

@@ -1770,6 +1770,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
+                nav: Some(crate::best_path::NavView {
+                    waypoints: &link.receiver.player.waypoints,
+                    best_paths: &link.receiver.player.best_paths,
+                    resolver: &mut link.receiver.player.base_resolver,
+                }),
                 world: core.session.as_deref_mut().map(|s| s.world()),
                 ship,
                 session_flags: link.receiver.player.session_flags,

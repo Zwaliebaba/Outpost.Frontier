@@ -474,6 +474,9 @@ pub fn on_event(
 /// (`GetPlayerObjRW` and the client's player state).
 #[derive(Debug, Default)]
 pub struct PlayerView<'a> {
+    /// The route state (the player's waypoints, the best path and its base
+    /// watch), `None` without the client's.
+    pub nav: Option<crate::best_path::NavView<'a>>,
     /// The single-player world (`None` in multiplayer, whose own world is
     /// P5.10's).
     pub world: Option<&'a mut game_sim::object::World>,
@@ -603,6 +606,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             }
             _ => (0, None),
         };
+        let nav = player.nav.take();
         let world = player.world.as_deref_mut();
         contact_list::prepare(
             ui,
@@ -612,7 +616,13 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             ids,
             || match world {
                 Some(world) => {
-                    contact_list::source::WorldContacts::read(world, objects, visited, ship, paused)
+                    let contacts = contact_list::source::WorldContacts::read(
+                        world, objects, visited, ship, paused,
+                    );
+                    match nav {
+                        Some(nav) => contacts.with_nav(world, objects, ship, nav),
+                        None => contacts,
+                    }
                 }
                 None => contact_list::source::WorldContacts::default(),
             },

@@ -184,6 +184,8 @@ pub struct PlayerState {
     pub best_paths: crate::best_path::BestPaths,
     /// `G_bNavMapNoBestPath`, the best-path answer's byte.
     pub nav_map_no_best_path: u8,
+    /// The best path's base watch (`ResolveBaseObject`'s state).
+    pub base_resolver: crate::best_path::BaseResolver,
     /// The base's gameflow messages (characters, script behaviours,
     /// ambient scripts, mission computers, the mission vendor, news), in
     /// order, for the bases (P5.9) to take.
