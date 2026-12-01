@@ -433,6 +433,18 @@ impl EngineLight {
     }
 }
 
+/// The lights a model is drawn with (what `StarSysApplyObjectLighting`
+/// leaves on the pipeline for one object): the `AMBIENT` render state and
+/// the registered list's lights in link order, each its pipeline key and
+/// light.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelLighting {
+    /// The packed `AMBIENT`.
+    pub ambient: u32,
+    /// The lights linked into the registered list.
+    pub lights: Vec<(u64, LightData)>,
+}
+
 /// `StoreType`: 1, 2, 3 and -2 kept, anything else -1.
 fn store_kind(kind: i32) -> i32 {
     match kind {

@@ -255,12 +255,14 @@ pub struct ArchiveLoad {
     pub meshes: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Model {
     root: InstanceId,
     archetype: ArchetypeId,
     /// Left out of the frame's draw ([`Engine::set_model_visible`]).
     hidden: bool,
+    /// The lights it is drawn with ([`Engine::set_model_lighting`]).
+    lighting: Option<light::ModelLighting>,
 }
 
 struct LiveEffect {
@@ -1176,6 +1178,7 @@ impl<B: Backend + 'static> Engine<B> {
             root,
             archetype,
             hidden: false,
+            lighting: None,
         }));
         Ok(ModelId(self.models.len() - 1))
     }
@@ -1192,7 +1195,10 @@ impl<B: Backend + 'static> Engine<B> {
     /// The scene instance at a model's root.
     #[must_use]
     pub fn model_root(&self, model: ModelId) -> Option<InstanceId> {
-        self.models.get(model.0).copied().flatten().map(|m| m.root)
+        self.models
+            .get(model.0)
+            .and_then(Option::as_ref)
+            .map(|m| m.root)
     }
 
     /// Draws `model` as the backdrop (`DrawBackdrop`) or the star sphere
@@ -1218,6 +1224,17 @@ impl<B: Backend + 'static> Engine<B> {
     /// restored after them; `None` draws them with the state as it is.
     pub fn set_model_ambient(&mut self, ambient: Option<u32>) {
         self.model_ambient = ambient;
+    }
+
+    /// The lights the frame draws `model` with: before its draw the
+    /// registered list is cleared, the `AMBIENT` state set and each light
+    /// set on the pipeline and linked (`StarSysApplyObjectLighting`'s
+    /// `EngineLightSetAmbientRgbBytes` and `EngineLightApplyList`); `None`
+    /// draws it with the state the models before it left.
+    pub fn set_model_lighting(&mut self, model: ModelId, lighting: Option<light::ModelLighting>) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.lighting = lighting;
+        }
     }
 
     /// Whether the frame draws `model` (a hidden model keeps its instance
