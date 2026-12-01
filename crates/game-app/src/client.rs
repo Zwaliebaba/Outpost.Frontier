@@ -161,11 +161,15 @@ struct EngineOracleDevice<'a> {
         Vec<u8>,
         neuron_client::render::ff::screenshot::ScreenshotError,
     >,
+    draws: &'a mut dyn FnMut() -> Option<String>,
 }
 
 impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
     fn screenshot(&mut self, name: &str) -> Option<Vec<u8>> {
         (self.screenshot)(name).ok()
+    }
+    fn draw_log(&mut self) -> Option<String> {
+        (self.draws)()
     }
     #[cfg(windows)]
     fn post_key(&mut self, vk: u32) -> bool {
@@ -222,8 +226,17 @@ impl<B: Backend + 'static> Interface for Engine<B> {
         &mut self,
         f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn crate::oracle::OracleDevice),
     ) {
+        // An oracle run keeps the draw log, for the shots' draw lists.
+        self.set_draw_log(true);
+        let mut draws = self.draw_log_reader();
         self.with_ui_and_screenshot(|ui, screenshot| {
-            f(ui, &mut EngineOracleDevice { screenshot });
+            f(
+                ui,
+                &mut EngineOracleDevice {
+                    screenshot,
+                    draws: &mut draws,
+                },
+            );
         });
     }
 }

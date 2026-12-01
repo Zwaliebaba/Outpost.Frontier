@@ -1050,6 +1050,25 @@ impl<B: Backend + 'static> Engine<B> {
         f(self.ui.as_mut(), &mut shot)
     }
 
+    /// Turns the render device's draw log on or off
+    /// ([`crate::render::ff::device::Device::set_draw_log`]): the oracle's
+    /// record of the last presented frame's draws.
+    pub fn set_draw_log(&mut self, on: bool) {
+        self.render
+            .borrow_mut()
+            .stack
+            .shading
+            .device
+            .set_draw_log(on);
+    }
+
+    /// A reader of the draw log's last presented frame
+    /// ([`crate::render::ff::device::Device::last_frame_draws`]).
+    pub fn draw_log_reader(&self) -> impl FnMut() -> Option<String> + 'static {
+        let render = Rc::clone(&self.render);
+        move || render.borrow().stack.shading.device.last_frame_draws()
+    }
+
     /// The UI manager.
     #[must_use]
     pub fn ui(&self) -> Option<&Ui> {

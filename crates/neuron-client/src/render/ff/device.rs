@@ -289,7 +289,87 @@ pub struct Device<B: Backend> {
     pub ex: crate::render::pass::ExModel,
     /// The draws handed to the backend so far.
     pub draw_count: u64,
+    /// The oracle's draw log ([`Device::set_draw_log`]); off by default.
+    draw_log: Option<DrawLog>,
     pub backend: B,
+}
+
+/// One line per draw of the frame being drawn and of the last presented
+/// one: the oracle writes the last beside its screenshot, to compare a
+/// frame's draws on the real backend with the recording one's.
+#[derive(Debug, Default)]
+struct DrawLog {
+    frame: Vec<String>,
+    last: Vec<String>,
+}
+
+/// A draw's line in the draw log: what it drew and the states that decide
+/// whether and how it shows.
+fn draw_summary(textures: &Textures, packet: &DrawPacket) -> String {
+    use std::fmt::Write as _;
+    let c = &packet.constants;
+    let w = &c.world;
+    let p = &c.projection;
+    let mut line = format!(
+        "prim={:?} count={} fvf={:#x} verts={} pre={} world_t=({:.1},{:.1},{:.1}) proj=({:.3},{:.3},{:.6},{:.3}) vp=({},{},{},{}) blend={:?} depth={:?} cull={:?} cw={:#x} atest={:?} tfactor={:?}",
+        packet.primitive,
+        packet.primitive_count,
+        packet.fvf.0,
+        packet.vertex_count,
+        c.pretransformed,
+        w[12],
+        w[13],
+        w[14],
+        p[0],
+        p[5],
+        p[10],
+        p[14],
+        packet.viewport.x,
+        packet.viewport.y,
+        packet.viewport.width,
+        packet.viewport.height,
+        packet.key.blend,
+        packet.key.depth,
+        packet.key.cull,
+        packet.key.color_write,
+        c.alpha_test,
+        c.texture_factor,
+    );
+    for (i, t) in packet.textures.iter().enumerate() {
+        match t.map(|h| textures.get(h)) {
+            Some(Ok(t)) => {
+                let _ = write!(line, " tex{i}={}x{}:{:?}", t.width, t.height, t.format);
+            }
+            Some(Err(_)) => {
+                let _ = write!(line, " tex{i}=missing");
+            }
+            None => {}
+        }
+    }
+    let s0 = &c.stages[0];
+    let _ = write!(
+        line,
+        " s0=({:?} {:?}/{:?}, {:?} {:?}/{:?})",
+        s0.color_op,
+        s0.color_args[1].source,
+        s0.color_args[2].source,
+        s0.alpha_op,
+        s0.alpha_args[1].source,
+        s0.alpha_args[2].source
+    );
+    if let Some(l) = &c.lighting {
+        let _ = write!(
+            line,
+            " light=(ambient={:?} material={:?} lights={})",
+            l.ambient,
+            l.material,
+            l.lights.len()
+        );
+    }
+    if let Some(f) = &c.fog {
+        let _ = write!(line, " fog={f:?}");
+    }
+    line
 }
 
 impl<B: Backend> Device<B> {
@@ -320,6 +400,7 @@ impl<B: Backend> Device<B> {
             gamma: Gamma::default(),
             ex: crate::render::pass::ExModel::new(width, height),
             draw_count: 0,
+            draw_log: None,
             backend,
         }
     }
@@ -476,6 +557,31 @@ impl<B: Backend> Device<B> {
     pub fn present(&mut self) {
         self.sync_resources();
         self.backend.present();
+        if let Some(log) = self.draw_log.as_mut() {
+            log.last = std::mem::take(&mut log.frame);
+        }
+    }
+
+    /// Turns the oracle's draw log on or off (off drops what it held).
+    pub fn set_draw_log(&mut self, on: bool) {
+        match (on, self.draw_log.is_some()) {
+            (true, false) => self.draw_log = Some(DrawLog::default()),
+            (false, true) => self.draw_log = None,
+            _ => {}
+        }
+    }
+
+    /// The draw log's lines for the last presented frame, one per draw;
+    /// `None` while the log is off.
+    #[must_use]
+    pub fn last_frame_draws(&self) -> Option<String> {
+        self.draw_log.as_ref().map(|log| {
+            log.last
+                .iter()
+                .enumerate()
+                .map(|(i, l)| format!("{i} {l}\n"))
+                .collect()
+        })
     }
 
     /// `FlushDrawState` and the packet.
@@ -545,6 +651,12 @@ impl<B: Backend> Device<B> {
             textures: [self.stage_texture(0), self.stage_texture(1)],
             viewport: self.viewport,
         };
+        if self.draw_log.is_some() {
+            let line = draw_summary(&self.textures, &packet);
+            if let Some(log) = self.draw_log.as_mut() {
+                log.frame.push(line);
+            }
+        }
         self.sync_resources();
         self.backend.draw(packet);
     }

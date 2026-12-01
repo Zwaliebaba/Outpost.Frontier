@@ -168,6 +168,11 @@ pub trait OracleDevice {
     /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
     /// ...)`: false when either post failed (or there is no window).
     fn post_key(&mut self, vk: u32) -> bool;
+    /// The renderer's draws of the frame the screenshot shows, one line
+    /// each (port diagnostics, not in the C++); none without a draw log.
+    fn draw_log(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// The device of a client without an engine or a window: no scene to
@@ -302,9 +307,15 @@ impl script::OracleHost for ClientHost<'_> {
     /// `TakeShot`: `PrintScreen` into `<out>\\<name>`; false when the
     /// renderer made no file or it could not be written.
     fn take_shot(&mut self, name: &str) -> bool {
-        self.device
+        let written = self
+            .device
             .screenshot(name)
-            .is_some_and(|bytes| std::fs::write(self.out.join(name), bytes).is_ok())
+            .is_some_and(|bytes| std::fs::write(self.out.join(name), bytes).is_ok());
+        // The port's frame draws beside the shot (`<name>.draws.txt`).
+        if written && let Some(text) = self.device.draw_log() {
+            let _ = std::fs::write(self.out.join(format!("{name}.draws.txt")), text);
+        }
+        written
     }
     fn tree(&mut self, dump: u32) -> tree::TreeDump {
         self.ui
