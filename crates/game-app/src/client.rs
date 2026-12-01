@@ -1860,6 +1860,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 objects: Some(&link.receiver.objects),
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,
+                key_bindings: crate::hud::status::CANCEL_COMMANDS
+                    .iter()
+                    .filter_map(|&command| {
+                        let binding = core.keymap.active_binding(command)?;
+                        let name = crate::keymap::names::format_binding_name(
+                            binding.virtual_key,
+                            binding.modifiers,
+                            &core.preferences.key_names,
+                            ui.catalogs.as_deref(),
+                        );
+                        Some((command, name))
+                    })
+                    .collect(),
             };
             crate::hud::update_flight(ui, hud, player);
             if watching && options {
