@@ -13,11 +13,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use game_app::intro::char_select_single::{
-    PageCharacterSelectSingle, Roster, enter_load_game_page, make_page,
+    CMD_DELETE, MSG_CLICK, PageCharacterSelectSingle, PageLogin, Roster, RosterRow,
+    enter_load_game_page, make_page,
 };
+use game_app::loading_screen::{LoadingProgressBar, LoadingScreen};
+use game_app::neuronet::{confirm, error};
 use game_app::oracle::json::OracleJson;
 use game_app::oracle::tree::{FlatNode, flatten_from, node_fields};
+use neuron_client::ui::controls::list_box::UiListBox;
+use neuron_client::ui::controls::ui_rich_text::UiTextMsgButton;
 use neuron_client::ui::services::UiServices;
+use neuron_client::ui::tree::ACTIVE;
 use neuron_client::ui::tree::{NodeId, Ui, VISIBLE};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
@@ -197,6 +203,271 @@ fn the_page_slides_in_and_main_menu_leaves_with_result_one() {
     assert!(!p.leaving);
     // 0 down to below -0.5 at 1.5 per second.
     assert_eq!(frames, 11);
+}
+
+/// Two saves: "Alpha" (data 1) and "Beta" (data 2).
+fn two_saves() -> Vec<RosterRow> {
+    ["Alpha", "Beta"]
+        .into_iter()
+        .zip(1..)
+        .map(|(name, data)| RosterRow {
+            name: name.encode_utf16().collect(),
+            data,
+            character_id: format!("{name}.fl").into_bytes(),
+            ..RosterRow::default()
+        })
+        .collect()
+}
+
+/// The page entered with the two saves, slid in, and the first row picked.
+fn page_with_saves(ui: &mut Ui) -> NodeId {
+    let page = make_page(ui);
+    let roster = Roster {
+        status: 1,
+        rows: two_saves(),
+    };
+    assert!(enter_load_game_page(ui, page, roster), "the page loads");
+    for _ in 0..60 {
+        ui.update_all(1.0 / 30.0);
+    }
+    slot23(ui, page, 0xf001, 0, 0);
+    page
+}
+
+fn slot23(ui: &mut Ui, page: NodeId, msg: u32, a: u32, b: u32) -> bool {
+    ui.with_widget(page, false, |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<PageCharacterSelectSingle>()
+            .unwrap()
+            .slot23(ui, page, msg, a, b)
+    })
+}
+
+fn the_page(ui: &Ui, page: NodeId) -> &PageCharacterSelectSingle {
+    ui.widget::<PageCharacterSelectSingle>(page).unwrap()
+}
+
+fn rows(ui: &Ui, list: Option<NodeId>) -> (i32, i32) {
+    let l = &ui.widget::<UiListBox>(list.unwrap()).unwrap().list;
+    (l.item_count, l.selected_index)
+}
+
+/// Delete Game's six controls (the bar and the lists, then the buttons)
+/// active, and the three buttons interactive.
+fn live(ui: &Ui, page: NodeId) -> bool {
+    let p = the_page(ui, page);
+    let active = [
+        p.char_scroll,
+        p.char_sel_desc,
+        p.char_sel_time,
+        p.main_menu,
+        p.load_character,
+        p.delete_character,
+    ]
+    .iter()
+    .all(|w| ui.node(w.unwrap()).is_some_and(|n| n.is(ACTIVE)));
+    let interactive = [p.main_menu, p.load_character, p.delete_character]
+        .iter()
+        .all(|b| {
+            ui.widget::<UiTextMsgButton>(b.unwrap())
+                .unwrap()
+                .interactive
+        });
+    active && interactive
+}
+
+/// A login manager that answers as it is told and records its calls.
+#[derive(Default)]
+struct Login {
+    destroyed: i32,
+    relisted: i32,
+    left: Vec<RosterRow>,
+    calls: Vec<String>,
+}
+
+impl PageLogin for Login {
+    fn destroy_character(&mut self, id: &[u8]) -> i32 {
+        self.calls
+            .push(format!("destroy {}", String::from_utf8_lossy(id)));
+        self.destroyed
+    }
+    fn reload_factions(&mut self) {
+        self.calls.push("reload factions".into());
+    }
+    fn request_character_info(&mut self) -> i32 {
+        self.calls.push("character info".into());
+        self.relisted
+    }
+    fn characters(&mut self, _ui: &Ui) -> Vec<RosterRow> {
+        self.calls.push("characters".into());
+        self.left.clone()
+    }
+}
+
+fn finish(ui: &mut Ui, page: NodeId, login: &mut Login) {
+    ui.with_widget(page, (), |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<PageCharacterSelectSingle>()
+            .unwrap()
+            .finish_delete(ui, login);
+    });
+}
+
+/// The first press opens the confirm box over the page with the save's
+/// name, everything inactive; its "no" makes everything live again.
+#[test]
+fn delete_game_asks_first_and_no_makes_everything_live_again() {
+    let Some(mut ui) = ui() else { return };
+    let page = page_with_saves(&mut ui);
+    assert!(slot23(&mut ui, page, MSG_CLICK, CMD_DELETE, 0));
+    let dialog = confirm::find(&ui).expect("the confirm box");
+    assert_eq!(ui.parent(dialog), Some(page));
+    let c = ui.widget::<confirm::NnConfirm>(dialog).unwrap();
+    assert_eq!(
+        String::from_utf16_lossy(&c.question),
+        "ARE YOU SURE YOU WANT TO DELETE Alpha?"
+    );
+    assert_eq!(c.style, b"ConfirmPlayerText");
+    assert!(the_page(&ui, page).delete_pending);
+    assert!(!live(&ui, page));
+
+    assert_eq!(confirm::click(&mut ui, dialog, false), Some(0));
+    assert!(confirm::find(&ui).is_none());
+    let p = the_page(&ui, page);
+    assert!(!p.delete_pending);
+    assert!(p.delete_victim.is_none());
+    assert!(live(&ui, page));
+    assert_eq!(rows(&ui, p.char_sel_desc), (2, 0));
+}
+
+/// Without a selected row the first press opens no box (everything stays
+/// inactive until the next press, as in the reference).
+#[test]
+fn delete_game_without_a_row_opens_no_box() {
+    let Some(mut ui) = ui() else { return };
+    let page = page_with_saves(&mut ui);
+    slot23(&mut ui, page, 0xf001, 0, u32::MAX);
+    slot23(&mut ui, page, MSG_CLICK, CMD_DELETE, 0);
+    assert!(confirm::find(&ui).is_none());
+    assert!(the_page(&ui, page).delete_pending);
+}
+
+/// "Yes" empties the lists and sends the record's id; a delete that answers
+/// 1 refills the lists from the answer's list without a selection.
+#[test]
+fn yes_deletes_the_save_and_refills_the_lists() {
+    let Some(mut ui) = ui() else { return };
+    let page = page_with_saves(&mut ui);
+    slot23(&mut ui, page, MSG_CLICK, CMD_DELETE, 0);
+    let dialog = confirm::find(&ui).unwrap();
+    assert_eq!(confirm::click(&mut ui, dialog, true), Some(1));
+    let p = the_page(&ui, page);
+    assert_eq!(p.delete_victim.as_deref(), Some(&b"Alpha.fl"[..]));
+    assert!(p.entries.is_empty());
+    assert_eq!(rows(&ui, p.char_sel_desc).0, 0);
+    assert_eq!(rows(&ui, p.char_sel_time).0, 0);
+    assert!(live(&ui, page));
+
+    let mut login = Login {
+        destroyed: 1,
+        left: two_saves()[1..].to_vec(),
+        ..Login::default()
+    };
+    finish(&mut ui, page, &mut login);
+    assert_eq!(login.calls, ["destroy Alpha.fl", "characters"]);
+    let p = the_page(&ui, page);
+    assert!(p.delete_victim.is_none());
+    assert_eq!(rows(&ui, p.char_sel_desc), (1, -1));
+    assert_eq!(rows(&ui, p.char_sel_time), (1, -1));
+    assert_eq!(p.entries.len(), 1);
+    assert_eq!(p.result, 0);
+    assert!(error::find(&ui).is_none());
+    // `ShowDetails(nullptr)`: Load and Delete off.
+    let delete = p.delete_character.unwrap();
+    assert!(!ui.node(delete).unwrap().is(ACTIVE));
+}
+
+/// A failed delete opens the error box 0x73b and asks for the list again;
+/// a list that comes refills the lists.
+#[test]
+fn a_failed_delete_shows_the_error_and_lists_again() {
+    let Some(mut ui) = ui() else { return };
+    let page = page_with_saves(&mut ui);
+    slot23(&mut ui, page, MSG_CLICK, CMD_DELETE, 0);
+    let dialog = confirm::find(&ui).unwrap();
+    confirm::click(&mut ui, dialog, true);
+    let mut login = Login {
+        destroyed: 0,
+        relisted: 1,
+        left: two_saves(),
+        ..Login::default()
+    };
+    finish(&mut ui, page, &mut login);
+    assert_eq!(
+        login.calls,
+        [
+            "destroy Alpha.fl",
+            "characters",
+            "reload factions",
+            "character info",
+            "characters"
+        ]
+    );
+    assert!(error::find(&ui).is_some(), "NnErrorRunModal(0x73b)");
+    let p = the_page(&ui, page);
+    assert_eq!(p.slide_t, -2.0);
+    assert_eq!(p.result, 0);
+    assert_eq!(rows(&ui, p.char_sel_desc).0, 2);
+}
+
+/// A failed delete whose list does not come either ends in state 5; with a
+/// 2 from the delete there is no box at all.
+#[test]
+fn a_failed_delete_without_a_list_returns_to_state_five() {
+    let Some(mut ui) = ui() else { return };
+    for (destroyed, boxes) in [(0, true), (2, false)] {
+        let page = page_with_saves(&mut ui);
+        slot23(&mut ui, page, MSG_CLICK, CMD_DELETE, 0);
+        let dialog = confirm::find(&ui).unwrap();
+        confirm::click(&mut ui, dialog, true);
+        let mut login = Login {
+            destroyed,
+            relisted: 0,
+            ..Login::default()
+        };
+        finish(&mut ui, page, &mut login);
+        let calls = if boxes { 5 } else { 2 };
+        assert_eq!(login.calls.len(), calls, "{:?}", login.calls);
+        // 0x73b's box, which the port's caller does not run modally
+        // (D1220), is still up, so 0x73c's opens none.
+        assert_eq!(error::find(&ui).is_some(), boxes);
+        assert_eq!(the_page(&ui, page).result, 5);
+        if let Some(e) = error::find(&ui) {
+            ui.delete_tree(e);
+        }
+        ui.destroy(page);
+    }
+}
+
+/// The load's loading screen starts in the page's own `Update`, within the
+/// interface update: the bar has `G_LoadingScreenStarted` at once, and the
+/// page holds the flag for the client, before the menu's poll.
+#[test]
+fn the_load_starts_the_loading_screen_in_the_pages_update() {
+    let Some(mut ui) = ui() else { return };
+    let mut screen = LoadingScreen::default();
+    screen.create_progress_bar(&mut ui);
+    let bar = screen.progress_bar.unwrap();
+    let page = page_with_saves(&mut ui);
+    ui.widget_mut::<PageCharacterSelectSingle>(page)
+        .unwrap()
+        .intro_base_left = true;
+    assert!(!ui.widget::<LoadingProgressBar>(bar).unwrap().started);
+    ui.update_all(1.0 / 30.0);
+    assert!(ui.widget::<LoadingProgressBar>(bar).unwrap().started);
+    let p = the_page(&ui, page);
+    assert!(p.loading_screen_started);
+    assert_eq!((p.result, p.selected_character), (0xc, 1));
 }
 
 #[test]

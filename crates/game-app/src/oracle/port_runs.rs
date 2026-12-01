@@ -2,12 +2,55 @@
 //! `tests/fixtures/port_runs.txt` and `tests/fixtures/port_run_masks.txt`,
 //! read by every test that judges a port run against its C++ run.
 //!
-//! `port_runs.txt`, one run per line: `name script cpp until trees`
-//! (`trees` comma-separated, or `-`). `port_run_masks.txt`, one mask per
-//! line: `run dump node key row`, where `dump` is a dump label or `*` for
-//! every dump; the node's `key` is replaced by `"*"` on both sides, and
-//! the mask is counted under its divergence row (decision O53 (4): masks
-//! only for open temporary rows, exact fields, counted).
+//! `port_runs.txt`, one run per line: `name script cpp until trees
+//! [streams]` (`trees` comma-separated, or `-`; `streams` an optional
+//! comma list of `iclient` and `audio`, or `-`, whose files are compared
+//! up to the frame of the `until` dump, inclusive). `port_run_masks.txt`,
+//! one mask per line: `run dump node key row`. For a tree mask `dump` is a
+//! dump label or `*` for every dump and `node` the node's name; for a
+//! stream mask `dump` is the stream's file (`iclient.jsonl`,
+//! `audio.jsonl`) and `node` the record's method (its `m`, exact). The
+//! record's `key` (its first occurrence, nested arguments included) is
+//! replaced by `"*"` on both sides, and the mask is counted under its
+//! divergence row (decision O53 (4): masks only for open temporary rows,
+//! exact fields, counted).
+
+/// A file of a run besides the session and the trees, compared record by
+/// record up to the `until` dump's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// `iclient.jsonl`: the calls into the client's event interface.
+    IClient,
+    /// `audio.jsonl`: the game's calls into the client's sounds.
+    Audio,
+}
+
+impl Stream {
+    /// The name in `port_runs.txt`'s `streams` field.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Stream> {
+        match name {
+            "iclient" => Some(Stream::IClient),
+            "audio" => Some(Stream::Audio),
+            _ => None,
+        }
+    }
+
+    /// The file under a run's folder, also a stream mask's `dump` field.
+    #[must_use]
+    pub fn file(self) -> &'static str {
+        match self {
+            Stream::IClient => "iclient.jsonl",
+            Stream::Audio => "audio.jsonl",
+        }
+    }
+
+    fn from_file(file: &str) -> Option<Stream> {
+        [Stream::IClient, Stream::Audio]
+            .into_iter()
+            .find(|s| s.file() == file)
+    }
+}
 
 /// A line of `port_runs.txt`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +65,8 @@ pub struct PortRun {
     pub until: String,
     /// The dump labels whose trees are compared.
     pub trees: Vec<String>,
+    /// The streams compared up to the `until` dump's frame.
+    pub streams: Vec<Stream>,
 }
 
 /// A line of `port_run_masks.txt`.
@@ -29,9 +74,11 @@ pub struct PortRun {
 pub struct PortRunMask {
     /// The port run it applies to.
     pub run: String,
-    /// The dump label, or `None` for every dump.
+    /// The dump label, or `None` for every dump (a tree mask).
     pub dump: Option<String>,
-    /// The node's name.
+    /// The stream, for a stream mask; it never applies to a tree.
+    pub stream: Option<Stream>,
+    /// The node's name, or a stream record's method.
     pub node: String,
     /// The node record's key whose value is masked.
     pub key: String,
@@ -46,26 +93,45 @@ fn fields(text: &str) -> impl Iterator<Item = Vec<&str>> {
         .map(|l| l.split_whitespace().collect())
 }
 
+/// A comma list, or `-` for none.
+fn list(field: &str) -> Vec<&str> {
+    if field == "-" {
+        Vec::new()
+    } else {
+        field.split(',').collect()
+    }
+}
+
 /// `port_runs.txt`'s runs.
 ///
 /// # Panics
 ///
-/// On a line without its five fields.
+/// On a line without its five fields (or six, with `streams`), or with an
+/// unknown stream.
 #[must_use]
 pub fn parse_runs(text: &str) -> Vec<PortRun> {
     fields(text)
         .map(|f| {
-            assert_eq!(f.len(), 5, "port_runs.txt: five fields expected: {f:?}");
+            assert!(
+                f.len() == 5 || f.len() == 6,
+                "port_runs.txt: five or six fields expected: {f:?}"
+            );
             PortRun {
                 name: f[0].to_string(),
                 script: f[1].to_string(),
                 cpp: f[2].to_string(),
                 until: f[3].to_string(),
-                trees: if f[4] == "-" {
-                    Vec::new()
-                } else {
-                    f[4].split(',').map(String::from).collect()
-                },
+                trees: list(f[4]).into_iter().map(String::from).collect(),
+                streams: f.get(5).map_or_else(Vec::new, |s| {
+                    list(s)
+                        .into_iter()
+                        .map(|n| {
+                            Stream::from_name(n).unwrap_or_else(|| {
+                                panic!("port_runs.txt: unknown stream {n:?}: {f:?}")
+                            })
+                        })
+                        .collect()
+                }),
             }
         })
         .collect()
@@ -75,7 +141,8 @@ pub fn parse_runs(text: &str) -> Vec<PortRun> {
 ///
 /// # Panics
 ///
-/// On a line without its five fields.
+/// On a line without its five fields, or a stream mask whose method is
+/// `*`.
 #[must_use]
 pub fn parse_masks(text: &str) -> Vec<PortRunMask> {
     fields(text)
@@ -85,9 +152,15 @@ pub fn parse_masks(text: &str) -> Vec<PortRunMask> {
                 5,
                 "port_run_masks.txt: five fields expected: {f:?}"
             );
+            let stream = Stream::from_file(f[1]);
+            assert!(
+                stream.is_none() || f[2] != "*",
+                "port_run_masks.txt: a stream mask names its method: {f:?}"
+            );
             PortRunMask {
                 run: f[0].to_string(),
-                dump: (f[1] != "*").then(|| f[1].to_string()),
+                dump: (stream.is_none() && f[1] != "*").then(|| f[1].to_string()),
+                stream,
                 node: f[2].to_string(),
                 key: f[3].to_string(),
                 row: f[4].to_string(),
@@ -158,27 +231,21 @@ pub fn mask_key(line: &str, key: &str) -> Option<String> {
     Some(format!("{}\"*\"{}", &line[..at], &line[end..]))
 }
 
-/// The tree records of one dump (`label`) of port run `run` with the
-/// list's masks applied; the masks applied, per row, are added to
-/// `counts`.
-#[must_use]
-pub fn apply_masks(
+/// `lines` with the `active` masks applied, each to the records that
+/// contain the text `selector` gives for it; the masks applied, per row,
+/// are added to `counts`.
+fn masked(
     lines: &[String],
-    masks: &[PortRunMask],
-    run: &str,
-    label: &str,
+    active: &[&PortRunMask],
+    selector: impl Fn(&PortRunMask) -> String,
     counts: &mut Vec<(String, usize)>,
 ) -> Vec<String> {
-    let active: Vec<&PortRunMask> = masks
-        .iter()
-        .filter(|m| m.run == run && m.dump.as_deref().is_none_or(|d| d == label))
-        .collect();
     lines
         .iter()
         .map(|line| {
             let mut line = line.clone();
-            for m in &active {
-                if !line.contains(&format!("\"name\":\"{}\"", m.node)) {
+            for m in active {
+                if !line.contains(&selector(m)) {
                     continue;
                 }
                 if let Some(masked) = mask_key(&line, &m.key) {
@@ -194,6 +261,99 @@ pub fn apply_masks(
         .collect()
 }
 
+/// The tree records of one dump (`label`) of port run `run` with the
+/// list's tree masks applied; the masks applied, per row, are added to
+/// `counts`.
+#[must_use]
+pub fn apply_masks(
+    lines: &[String],
+    masks: &[PortRunMask],
+    run: &str,
+    label: &str,
+    counts: &mut Vec<(String, usize)>,
+) -> Vec<String> {
+    let active: Vec<&PortRunMask> = masks
+        .iter()
+        .filter(|m| {
+            m.run == run && m.stream.is_none() && m.dump.as_deref().is_none_or(|d| d == label)
+        })
+        .collect();
+    masked(
+        lines,
+        &active,
+        |m| format!("\"name\":\"{}\"", m.node),
+        counts,
+    )
+}
+
+/// The number after a record's leading `{"frame":`.
+#[must_use]
+pub fn record_frame(line: &str) -> Option<u32> {
+    let rest = line.strip_prefix("{\"frame\":")?;
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+    rest[..end].parse().ok()
+}
+
+/// The records of `stream` of port run `run` up to frame `until`
+/// (inclusive), with the list's masks for that stream applied; the masks
+/// applied, per row, are added to `counts`. A record without a frame
+/// ends the records kept, as does the first one past `until`.
+#[must_use]
+pub fn stream_records(
+    lines: &[String],
+    until: u32,
+    masks: &[PortRunMask],
+    run: &str,
+    stream: Stream,
+    counts: &mut Vec<(String, usize)>,
+) -> Vec<String> {
+    let upto: Vec<String> = lines
+        .iter()
+        .take_while(|l| record_frame(l).is_some_and(|f| f <= until))
+        .cloned()
+        .collect();
+    let active: Vec<&PortRunMask> = masks
+        .iter()
+        .filter(|m| m.run == run && m.stream == Some(stream))
+        .collect();
+    masked(&upto, &active, |m| format!("\"m\":\"{}\"", m.node), counts)
+}
+
+/// A comparison of the port's records with the C++ run's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every record equal, and as many: the count.
+    Equal(usize),
+    /// The records equal at the same place, of the C++ run's.
+    Differ { equal: usize, cpp: usize },
+    /// The C++ run has no record: nothing was judged, which fails.
+    NothingJudged,
+}
+
+impl Verdict {
+    /// Whether the comparison passes.
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        matches!(self, Verdict::Equal(_))
+    }
+}
+
+/// The port's records against the C++ run's.
+#[must_use]
+pub fn judge(port: &[String], cpp: &[String]) -> Verdict {
+    if cpp.is_empty() {
+        return Verdict::NothingJudged;
+    }
+    if port == cpp {
+        return Verdict::Equal(cpp.len());
+    }
+    let equal = port.iter().zip(cpp).filter(|(a, b)| a == b).count();
+    Verdict::Differ {
+        equal,
+        cpp: cpp.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +367,106 @@ mod tests {
         let masks = parse_masks("port-t1 * A text D1\nport-t1 d B pos D2\n");
         assert_eq!(masks[0].dump, None);
         assert_eq!(masks[1].dump.as_deref(), Some("d"));
+        assert!(runs.iter().all(|r| r.streams.is_empty()));
+    }
+
+    #[test]
+    fn the_streams_field_is_optional() {
+        let runs = parse_runs("a s c u t\nb s c u - iclient,audio\nc s c u t -\nd s c u t audio\n");
+        assert!(runs[0].streams.is_empty());
+        assert_eq!(runs[1].streams, [Stream::IClient, Stream::Audio]);
+        assert!(runs[1].trees.is_empty());
+        assert!(runs[2].streams.is_empty());
+        assert_eq!(runs[3].streams, [Stream::Audio]);
+        let masks = parse_masks("r iclient.jsonl SendX a D1421\nr audio.jsonl Snd r D1\n");
+        assert_eq!(masks[0].stream, Some(Stream::IClient));
+        assert_eq!(masks[0].dump, None);
+        assert_eq!(masks[1].stream, Some(Stream::Audio));
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown stream")]
+    fn an_unknown_stream_is_refused() {
+        let _ = parse_runs("a s c u t server\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "five or six fields")]
+    fn a_seventh_field_is_refused() {
+        let _ = parse_runs("a s c u t iclient x\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "names its method")]
+    fn a_stream_mask_names_its_method() {
+        let _ = parse_masks("r iclient.jsonl * a D1421\n");
+    }
+
+    #[test]
+    fn a_stream_is_compared_up_to_the_until_frame_with_its_masks() {
+        let cpp: Vec<String> = [
+            r#"{"frame":0,"seq":1,"slot":10,"m":"Startup","a":{"MaxPlayers":1}}"#,
+            r#"{"frame":291,"seq":2,"slot":30,"m":"SendTarget","a":{"Ship":13,"Target":12}}"#,
+            r#"{"frame":291,"seq":3,"slot":31,"m":"Other","a":{"Ship":13,"Target":12}}"#,
+            r#"{"frame":300,"seq":4,"slot":15,"m":"Shutdown","a":{}}"#,
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut port = cpp.clone();
+        port[1] = port[1].replace("\"Target\":12", "\"Target\":14");
+        port[3] = r#"{"frame":300,"seq":4,"slot":15,"m":"Late","a":{}}"#.to_string();
+        // Without masks the frame 291 record differs; the frame 300 one is past `until`.
+        let mut counts = Vec::new();
+        let c = stream_records(&cpp, 291, &[], "r", Stream::IClient, &mut counts);
+        let p = stream_records(&port, 291, &[], "r", Stream::IClient, &mut counts);
+        assert_eq!(c.len(), 3);
+        assert_eq!(judge(&p, &c), Verdict::Differ { equal: 2, cpp: 3 });
+        assert!(counts.is_empty());
+        // A mask takes the method's field only, in its stream and run only.
+        let masks = parse_masks(
+            "r iclient.jsonl SendTarget Target D1421\n\
+             r audio.jsonl SendTarget Ship D1\n\
+             other iclient.jsonl SendTarget Ship D2\n\
+             r * SendTarget Ship D3\n",
+        );
+        let c = stream_records(&cpp, 291, &masks, "r", Stream::IClient, &mut counts);
+        let mut port_counts = Vec::new();
+        let p = stream_records(&port, 291, &masks, "r", Stream::IClient, &mut port_counts);
+        assert_eq!(
+            c[1],
+            r#"{"frame":291,"seq":2,"slot":30,"m":"SendTarget","a":{"Ship":13,"Target":"*"}}"#
+        );
+        assert_eq!(c[2], cpp[2]);
+        assert_eq!(judge(&p, &c), Verdict::Equal(3));
+        assert!(judge(&p, &c).passes());
+        assert_eq!(counts, [("D1421".to_string(), 1)]);
+        assert_eq!(port_counts, counts);
+        // A tree takes its own masks (D3) and no stream mask (D1421).
+        let mut tree_counts = Vec::new();
+        let line = r#"{"i":1,"name":"SendTarget","Target":1,"Ship":2}"#.to_string();
+        let out = apply_masks(&[line], &masks, "r", "d", &mut tree_counts);
+        assert_eq!(
+            out[0],
+            r#"{"i":1,"name":"SendTarget","Target":1,"Ship":"*"}"#
+        );
+        assert_eq!(tree_counts, [("D3".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_comparison_without_cpp_records_fails() {
+        let none: Vec<String> = Vec::new();
+        let one = vec![r#"{"frame":0,"m":"A"}"#.to_string()];
+        assert_eq!(judge(&none, &none), Verdict::NothingJudged);
+        assert!(!judge(&one, &none).passes());
+        assert_eq!(judge(&none, &one), Verdict::Differ { equal: 0, cpp: 1 });
+        // Every record past `until`: nothing is kept, and nothing judged.
+        let kept = stream_records(&one, 0, &[], "r", Stream::Audio, &mut Vec::new());
+        assert_eq!(kept.len(), 1);
+        let late = vec![r#"{"frame":5,"m":"A"}"#.to_string()];
+        let kept = stream_records(&late, 4, &[], "r", Stream::Audio, &mut Vec::new());
+        assert_eq!(judge(&kept, &kept), Verdict::NothingJudged);
+        assert_eq!(record_frame(r#"{"frame":291,"seq":2}"#), Some(291));
+        assert_eq!(record_frame(r#"{"seq":2}"#), None);
     }
 
     #[test]

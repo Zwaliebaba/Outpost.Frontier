@@ -1,0 +1,25 @@
+# Oracle script (P5.7): the HUD's comm receiver in a new game's opening. The opening's first
+# comm (SendServerSendComm, frame 270 in single_player.txt's run) opens HUD_Receiver's window;
+# its tree is dumped while the window opens and while the line plays.
+# Starts from a fresh user folder, as single_player.txt does
+# (.github/workflows/client-oracle.yml, step "Run the oracle scripts").
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\hud_comm.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+# New Game: menu states 16, 12 and 20 and client state 2 in one frame (118), as in
+# single_player.txt; space-start is its dump at frame 268.
+click text:NEW GAME
+waitscreen client 2 600
+wait 150
+dump space-start
+# Frame 280: the first comm's window opening; frame 300: the line playing.
+wait 12
+dump comm-open
+wait 20
+dump comm-later
+
+quit

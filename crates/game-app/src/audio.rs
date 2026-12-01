@@ -58,6 +58,12 @@ pub trait SoundCalls {
     }
     /// The source's `SetAttenuation` (dB).
     fn set_source_attenuation(&mut self, _key: SourceKey, _db: f32) {}
+    /// The source's `SetPan`.
+    fn set_source_pan(&mut self, _key: SourceKey, _pan: f32) {}
+    /// The sound configuration (`[Ducking]`, the dialogue's pan).
+    fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
+        neuron_client::audio::client::config::SoundConfig::default()
+    }
     /// The source's `Stop` and `Release`.
     fn release_source(&mut self, _key: SourceKey) {}
     /// The calls a scene script's sounds make, when the client has sounds.
@@ -79,6 +85,9 @@ pub trait SoundCalls {
     fn ducking(&self) -> (f32, f32) {
         (0.0, 0.0)
     }
+    /// The oracle mode's `locaudio` record (`OracleOnLocationAudio`);
+    /// nothing outside it.
+    fn oracle_location_audio(&mut self, _location: u32, _keep_audio: bool) {}
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -594,6 +603,14 @@ impl SoundCalls for SoundLayer<'_, '_> {
             s.set_attenuation(db);
         }
     }
+    fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
+        if let Some(s) = self.sound.source_mut(key) {
+            s.set_pan(pan);
+        }
+    }
+    fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
+        self.sound.config
+    }
     fn release_source(&mut self, key: SourceKey) {
         if self.sound.source(key).is_some() {
             self.sound.stop(&mut self.env, key);
@@ -720,6 +737,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn ducking(&self) -> (f32, f32) {
         self.inner.ducking()
+    }
+    fn oracle_location_audio(&mut self, location: u32, keep_audio: bool) {
+        self.log.location(self.frame, location, keep_audio);
     }
 }
 
