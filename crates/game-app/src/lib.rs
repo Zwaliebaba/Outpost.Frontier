@@ -574,7 +574,10 @@ fn finish<C: neuron_core::time::Clock>(
     core.shutdown_server_connection();
     if let Some(run) = core.oracle.as_mut() {
         run.take_draws();
-        run.write(&core.iclient_lines())?;
+    }
+    let iclient = core.iclient_lines();
+    if let Some(run) = core.oracle.as_ref() {
+        run.write(&iclient)?;
         writeln!(out, "oracle: {} written", run.out.display())?;
     }
     Ok(())
