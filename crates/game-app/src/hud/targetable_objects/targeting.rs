@@ -8,7 +8,7 @@
 //!
 //! Not drawn yet (D2007): the contacts' brackets and arrows, the
 //! waypoints and their labels, the other contacts' name labels, the
-//! reticle's tiles and bars, the lead markers, the aim point, the alerts'
+//! reticle's tiles and bars, the lead markers' crosses, the alerts'
 //! updates and the cursor.
 
 use game_sim::object::ObjHandle;

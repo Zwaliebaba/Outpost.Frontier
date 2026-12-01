@@ -121,6 +121,11 @@ pub trait Interface {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
     }
+    /// `f` on the engine's models of the space scene (P5.4c: the star
+    /// sphere and the objects' models); nothing without an engine.
+    fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
+        let _ = f;
+    }
     /// `WarmUpEffectShapes`: the `[Data] effect_shapes` files loaded into
     /// the effects' shape database; the files that do not open. Nothing
     /// without an engine.
@@ -131,6 +136,40 @@ pub trait Interface {
     /// `G_EffectShapeDB.Find(name)`); none without an engine.
     fn effect_shape_handle(&mut self, _name: &[u8], _frame: i32) -> Option<u32> {
         None
+    }
+    /// `f` on the UI manager beside the oracle mode's device (the
+    /// renderer's screenshot, the window's posted keys); without an engine
+    /// a device that has neither.
+    fn with_oracle_device(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn crate::oracle::OracleDevice),
+    ) {
+        f(self.ui(), &mut crate::oracle::NoDevice);
+    }
+}
+
+/// The engine's [`crate::oracle::OracleDevice`]: its render device's
+/// `PrintScreen` and, on Windows, the game window's posted keys.
+struct EngineOracleDevice<'a> {
+    screenshot: &'a mut dyn FnMut(
+        &str,
+    ) -> Result<
+        Vec<u8>,
+        neuron_client::render::ff::screenshot::ScreenshotError,
+    >,
+}
+
+impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
+    fn screenshot(&mut self, name: &str) -> Option<Vec<u8>> {
+        (self.screenshot)(name).ok()
+    }
+    #[cfg(windows)]
+    fn post_key(&mut self, vk: u32) -> bool {
+        neuron_client::platform::window::post_key(vk)
+    }
+    #[cfg(not(windows))]
+    fn post_key(&mut self, _: u32) -> bool {
+        false
     }
 }
 
@@ -166,11 +205,22 @@ impl<B: Backend + 'static> Interface for Engine<B> {
         let mut fx = crate::fx_host::EngineHosts(self.effects_host());
         f(&mut fx);
     }
+    fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
+        f(self);
+    }
     fn warm_up_effect_shapes(&mut self, files: &[Vec<u8>]) -> Vec<String> {
         Engine::warm_up_effect_shapes(self, files)
     }
     fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
         Engine::effect_shape_handle(self, name, frame)
+    }
+    fn with_oracle_device(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn crate::oracle::OracleDevice),
+    ) {
+        self.with_ui_and_screenshot(|ui, screenshot| {
+            f(ui, &mut EngineOracleDevice { screenshot });
+        });
     }
 }
 
@@ -287,6 +337,14 @@ pub struct ClientContext<'a, I, C: Clock> {
 }
 
 impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
+    /// The performance options the start-up loaded (`PerfOptions.ini`):
+    /// the preferences' copy, and the one the interface's services answer
+    /// `FindPerfOption` from (the tooltip's and the rollover's switches).
+    pub fn set_perf_options(&mut self, perf: crate::perf_options::PerfOptions) {
+        self.core.services.borrow_mut().perf = Some(perf.clone());
+        self.core.preferences.perf = perf;
+    }
+
     /// The context before `EnterClientState`: no server yet, the
     /// interface's services wrapped so that the screens' event
     /// registrations reach [`ClientCore::events`]; `start_server`
@@ -808,15 +866,27 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 ..crate::neuronet::pause::PauseInput::default()
             };
         }
-        run.script.frame_tick(&mut ClientHost {
-            ui: self.interface.ui(),
-            pending_state: &mut core.pending_state,
-            keymap: &core.keymap,
-            events: &core.events,
-            fire: &mut core.oracle_fire,
-            nn_screen_up: core.nn_screen_up,
-            in_transition: core.location.in_transition,
-            gates: None,
+        let (pending_state, keymap, events, fire) = (
+            &mut core.pending_state,
+            &core.keymap,
+            &core.events,
+            &mut core.oracle_fire,
+        );
+        let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
+        let out = run.out.clone();
+        self.interface.with_oracle_device(&mut |ui, device| {
+            run.script.frame_tick(&mut ClientHost {
+                device,
+                out: &out,
+                ui,
+                pending_state: &mut *pending_state,
+                keymap,
+                events,
+                fire: &mut *fire,
+                nn_screen_up,
+                in_transition,
+                gates: None,
+            });
         });
         let frame = run.script.frame();
         // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
@@ -884,6 +954,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// intro's column first.
     fn update_interface(&mut self, dt: f64) {
         let single = self.core.single_precision();
+        // The services answer the options as the preferences left them.
+        {
+            let mut state = self.core.services.borrow_mut();
+            if let Some(perf) = state.perf.as_mut()
+                && *perf != self.core.preferences.perf
+            {
+                perf.clone_from(&self.core.preferences.perf);
+            }
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };
@@ -1203,6 +1282,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app.as_mut().map(|app| &mut app.effects)
     }
 
+    /// The active space camera, which the frame's scene draws through.
+    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+        self.app
+            .as_ref()
+            .and_then(|app| app.cameras.active_camera())
+            .map(|c| c.camera)
+    }
+
     /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
     /// NeuroNet bar, the dialogue with the server, true once the ship
     /// launched (no answer in single player asks the client to quit); then
@@ -1247,6 +1334,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.weapon_data = cx.core.weapon_data();
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
+        if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
+            && value >= 0.0
+        {
+            app.scene.apply_detail(value);
+        }
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
         if let Some(ui) = cx.interface.ui() {
@@ -1273,6 +1365,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .core
             .keymap
             .unregister_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
+        // The scene's models go with the space state.
+        if let Some(app) = self.app.as_mut() {
+            cx.interface
+                .with_scene(&mut |models| app.scene.release(models));
+        }
         // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
         self.app = None;
         sync_hud_camera(
@@ -1351,7 +1448,26 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
-        let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
+        // The frame, with the engine's particle system for the HUD camera's
+        // fire step; its 0x3006 broadcasts go to the interface after it.
+        let mut next = 0;
+        interface.with_fx(&mut |fx| {
+            next = space_state::update(
+                app,
+                link,
+                core.session.as_deref_mut(),
+                &frame,
+                skip,
+                dt,
+                space_state::WeaponsFrame { options, fx },
+            );
+        });
+        let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
+        if let Some(ui) = interface.ui() {
+            for _ in 0..broadcasts {
+                ui.broadcast(0x3006, 0, 0);
+            }
+        }
         sync_hud_camera(
             &mut self.hud_camera_active,
             Some(&*app),
@@ -1443,12 +1559,27 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         world: session.world(),
                         ship,
                         listener,
+                        system: app.system,
+                        objects: &link.receiver.objects,
                     }),
                     _ => None,
                 };
                 #[allow(clippy::cast_possible_truncation)]
                 crate::hud::render(ui, hud, frame.frame_time as f32, scene);
+                // `GetAimPoint`, read at the HUD camera's next update.
+                if let Some(aim) = crate::hud::aim_point(ui, hud) {
+                    app.hud_camera.borrow_mut().aim_point = aim;
+                }
             }
+        }
+        // The space camera's scene (P5.4c): the star sphere and the
+        // objects' models, posed after the frame's simulation.
+        if let Some(session) = core.session.as_deref_mut() {
+            let options = crate::space_scene::SceneOptions::read(|i| interface.game_option(i));
+            let world = session.world();
+            interface.with_scene(&mut |models| {
+                space_state::update_scene(app, link, world, models, options);
+            });
         }
         if let Some(change) = app.music_change.take() {
             interface.with_sound(&mut |s| {

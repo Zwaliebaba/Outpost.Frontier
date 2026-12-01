@@ -629,15 +629,17 @@ fn panel_by_command(
     let closed = format!("{label}-closed");
     let (dump, cpp) = cpp_nodes(text, &closed);
     run_to(engine, at, dump_frame(text, dump));
-    let shown = |lines: &[String]| {
-        subtree(lines, name)
-            .first()
-            .is_some_and(|l| l.contains("\"vis\":true"))
-    };
-    assert!(!shown(&cpp), "the C++ {name} is closed in {closed}");
+    // Slot 23's 0xEF02 deletes the window.
+    assert!(
+        subtree(&cpp, name).is_empty(),
+        "the C++ {name} is deleted in {closed}"
+    );
     let ui = engine.ui_mut().unwrap();
     let port = dump_nodes(ui, dump).nodes;
-    assert!(!shown(&port), "{name} is closed in {closed}");
+    assert!(
+        subtree(&port, name).is_empty(),
+        "{name} is deleted in {closed}"
+    );
     let bar = ui.find_by_name(main_button::CLASS);
     assert!(!main_button::has_active_panel(ui, bar));
     println!("{closed}: {name} closed by the cancel stack");

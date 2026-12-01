@@ -7,9 +7,9 @@
 //! O53 (6), `game_app::oracle::compare`): the screen changes, the dumps,
 //! the waits and the script lines' results, `command USER_CANCEL`'s note
 //! included, and every node of the nine dumps. Left out as the comparison
-//! of the port's real run leaves them out: the screenshots' names (D1114),
-//! the intro base's `room` (D1107) and `rtti`; and what this test's
-//! interface cannot give: the text windows' heights (no fonts) and two
+//! of the port's real run leaves them out: the intro base's `room` (D1107) and `rtti`; and what this test's
+//! interface cannot give: the screenshots' names (no renderer), the text
+//! windows' heights (no fonts) and two
 //! mesh-dependent fields of the group-request window (no mesh loader).
 
 use std::cell::RefCell;

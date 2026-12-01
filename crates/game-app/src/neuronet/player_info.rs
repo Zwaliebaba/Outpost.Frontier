@@ -14,11 +14,12 @@
 //! the frame column joined), `SortFactions`, the statistics and the faction
 //! list of `OnPlayerStats` over a [`PlayerStats`] and a [`PlayerInfoInput`]
 //! its owner sets (the constructor's visit flags of "he_p_grp" stored in
-//! its visit map), and `SetProperty`'s scroll and infocard close. Left
+//! its visit map), `SetProperty`'s scroll and infocard close, and slot 23's
+//! 0xEF02 (the close). Left
 //! (D1151): those visit flags told to the server, the stats request once a
 //! second and the delivery of its answer, the close button, the faction
 //! infocard (`ShowFactionInfocard`), the reputation bars' darkening quads
-//! and the pulsed colour of the player's own faction, and slot 23's 0xEF02.
+//! and the pulsed colour of the player's own faction.
 
 use std::collections::BTreeMap;
 
@@ -738,7 +739,18 @@ impl Widget for NnPlayerInfo {
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
+    /// `NN_PlayerInfo::Slot23` (the body `NN_Help`'s is folded with): 0xEF02
+    /// unlinks and deletes the window with its subtree; anything else is
+    /// `WinControl`'s.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
+        if msg == 0xef02 {
+            // The window's own destructor runs: it is back in its node.
+            ui.lend(id, self, |ui| {
+                ui.reparent(id, None);
+                ui.delete_tree(id);
+            });
+            return true;
+        }
         base::broadcast(ui, id, self, msg)
     }
     /// `NN_PlayerInfo::SetProperty`: the scroll's value, the infocard's

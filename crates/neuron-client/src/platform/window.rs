@@ -93,6 +93,32 @@ impl<T> At<T> for windows::core::Result<T> {
     }
 }
 
+/// `DoKey`'s posts (`oracle_mode.cpp`): `WM_KEYDOWN`, then `WM_KEYUP`, for
+/// virtual key `vk` to the window, each `lParam` with a repeat count of 1
+/// and the key's scan code (`MapVirtualKeyA(vk, MAPVK_VK_TO_VSC) & 0xff`)
+/// in bits 16 to 23, the key up's also with its previous-state and
+/// transition bits (as the 32-bit reference's `LPARAM`, sign extended).
+/// Both are posted either way; false when there is no window or either
+/// post failed.
+pub fn post_key(vk: u32) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyA};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageA, WM_KEYDOWN, WM_KEYUP};
+    let Some(hwnd) = with_state(|s| s.window) else {
+        return false;
+    };
+    // SAFETY: a plain query.
+    let scan = unsafe { MapVirtualKeyA(vk, MAPVK_VK_TO_VSC) } & 0xff;
+    let down = LPARAM((1 | (scan << 16)).cast_signed() as isize);
+    let up = LPARAM((1 | (scan << 16) | 0xc000_0000).cast_signed() as isize);
+    let wparam = WPARAM(vk as usize);
+    // SAFETY: posting to the window this thread made; the message carries
+    // no pointers.
+    let posted_down = unsafe { PostMessageA(Some(hwnd), WM_KEYDOWN, wparam, down) }.is_ok();
+    // SAFETY: as above.
+    let posted_up = unsafe { PostMessageA(Some(hwnd), WM_KEYUP, wparam, up) }.is_ok();
+    posted_down && posted_up
+}
+
 /// What the window procedure needs to know about the window.
 pub(crate) struct State {
     pub window: HWND,

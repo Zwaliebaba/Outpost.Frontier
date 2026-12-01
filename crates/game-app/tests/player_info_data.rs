@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use game_app::hud_events::{EventServices, HudEvents, dispatch};
+use game_app::hud_events::{EVENT_CANCEL, EventServices, HudEvents, dispatch};
 use game_app::neuronet::main_button::BarGates;
 use game_app::neuronet::{self, PanelInputs, SharedPanelMaker, main_button, player_info};
 use game_app::oracle::tree::dump_nodes;
@@ -329,6 +329,13 @@ fn last_stats(iclient: &str, frame: u32) -> Option<player_info::PlayerStats> {
     })
 }
 
+/// The opened sheet: the engine, the HUD command registry and the window.
+struct Sheet {
+    engine: Engine<RecordingBackend>,
+    events: Rc<RefCell<HudEvents>>,
+    id: NodeId,
+}
+
 /// The bar's player-information command (`USER_PLAYER_STATS`).
 const USER_PLAYER_STATS: u32 = 0x65;
 
@@ -342,7 +349,7 @@ fn sheet_with(
     input: player_info::PlayerInfoInput,
     stats: Option<&player_info::PlayerStats>,
     frames: u32,
-) -> Option<(Engine<RecordingBackend>, NodeId)> {
+) -> Option<Sheet> {
     let mut engine = engine()?;
     let ui = engine.ui_mut().expect("the UI manager");
     let mut files = DataFiles(data_dir());
@@ -409,11 +416,11 @@ fn sheet_with(
         ui.update_all(1.0 / 30.0);
         ui.draw_all(&mut QuadHost::default());
     }
-    Some((engine, id))
+    Some(Sheet { engine, events, id })
 }
 
 /// The sheet with no statistics and an empty visit map.
-fn sheet(frames: u32) -> Option<(Engine<RecordingBackend>, NodeId)> {
+fn sheet(frames: u32) -> Option<Sheet> {
     sheet_with(
         player_info::PlayerInfoInput {
             single_player: true,
@@ -427,7 +434,7 @@ fn sheet(frames: u32) -> Option<(Engine<RecordingBackend>, NodeId)> {
 
 #[test]
 fn the_sheet_builds_its_controls() {
-    let Some((mut engine, id)) = sheet(1) else {
+    let Some(Sheet { mut engine, id, .. }) = sheet(1) else {
         return;
     };
     let ui = engine.ui_mut().unwrap();
@@ -450,8 +457,9 @@ fn the_sheet_equals_the_cpp_clients_dump() {
     let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
     let stats = last_stats(&iclient, frame).expect("the server's statistics before the dump");
     let data = game_data();
-    let Some((mut engine, _)) =
-        sheet_with(input(&data, visit_map(&iclient, frame)), Some(&stats), 2)
+    let Some(Sheet {
+        mut engine, events, ..
+    }) = sheet_with(input(&data, visit_map(&iclient, frame)), Some(&stats), 2)
     else {
         return;
     };
@@ -487,6 +495,41 @@ fn the_sheet_equals_the_cpp_clients_dump() {
     assert_eq!(ours.len(), theirs.len(), "NN_MainButton's nodes");
     println!(
         "tree.jsonl dump {dump}: {} nodes under NN_MainButton are equal",
+        ours.len() - 1
+    );
+    // `command USER_CANCEL`: the cancel stack's pop closes the panel, whose
+    // slot 23 0xEF02 deletes the window; the bar after the close.
+    let closed = dump_labelled(&text, "nn-playerinfo-closed").expect("nn-playerinfo-closed");
+    events.borrow_mut().record.down = true;
+    assert!(
+        dispatch(ui, &events, EVENT_CANCEL, 1),
+        "the cancel stack closes NN_PlayerInfo"
+    );
+    for _ in 0..dump_frame(&text, closed) - frame {
+        ui.update_all(1.0 / 30.0);
+        ui.draw_all(&mut QuadHost::default());
+    }
+    assert!(
+        ui.find_by_name(player_info::CLASS).is_none(),
+        "NN_PlayerInfo is deleted"
+    );
+    let prefix = format!("{{\"dump\":{closed},\"i\":");
+    let cpp: Vec<String> = text
+        .lines()
+        .filter(|l| l.starts_with(&prefix))
+        .map(String::from)
+        .collect();
+    assert!(subtree(&cpp, "NN_PlayerInfo").is_empty());
+    let port = dump_nodes(ui, closed).nodes;
+    let ours = subtree(&port, "NN_MainButton");
+    let theirs = subtree(&cpp, "NN_MainButton");
+    assert!(theirs.len() > 1, "NN_MainButton in the C++ dump {closed}");
+    for (a, b) in ours.iter().zip(&theirs).skip(1) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(ours.len(), theirs.len(), "NN_MainButton's nodes");
+    println!(
+        "tree.jsonl dump {closed}: {} nodes under NN_MainButton are equal",
         ours.len() - 1
     );
 }

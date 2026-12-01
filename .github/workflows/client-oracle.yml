@@ -613,7 +613,7 @@ jobs:
         # Run port against run w (both on a fresh user folder), in game-app's
         # tests/client_run_data.rs: session.jsonl's screen, dump and waitscreen records and the
         # script lines' results, and every tree.jsonl dump without rtti; the screenshots' names
-        # are masked (the port takes none yet, D1114). The intro base's room screen line is
+        # are compared (the port's PrintScreen). The intro base's room screen line is
         # removed from both session.jsonl files before they are compared, and the dump heads'
         # room is masked: the port does not enter the intro base yet (D1107). The Options page's
         # key names, gamma row and video mode text are masked (D1111, compare::PORT_RUN). Each

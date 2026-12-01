@@ -118,12 +118,40 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
     assert!(!app.ship_cameras.is_empty(), "the ships' camera blocks");
     let flight = FlightFrame::default();
     assert_eq!(
-        space_update(&mut app, &mut link, Some(&mut session), &flight, true, 0.0),
+        space_update(
+            &mut app,
+            &mut link,
+            Some(&mut session),
+            &flight,
+            true,
+            0.0,
+            game_app::space_state::WeaponsFrame {
+                options: game_app::effect_spawn::SpawnOptions {
+                    effects: false,
+                    particles: false,
+                },
+                fx: &mut game_app::fx_host::no_fx(),
+            },
+        ),
         6
     );
     app.cameras.switch_mode(b"player");
     assert_eq!(
-        space_update(&mut app, &mut link, Some(&mut session), &flight, true, 0.0),
+        space_update(
+            &mut app,
+            &mut link,
+            Some(&mut session),
+            &flight,
+            true,
+            0.0,
+            game_app::space_state::WeaponsFrame {
+                options: game_app::effect_spawn::SpawnOptions {
+                    effects: false,
+                    particles: false,
+                },
+                fx: &mut game_app::fx_host::no_fx(),
+            },
+        ),
         0
     );
     // The camera had no target, so the frame put `player` back on the ship.

@@ -74,6 +74,8 @@ use super::ui_host::UiHost;
 use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 
 /// `D3DRS_DITHERENABLE`.
+/// `D3DRS_AMBIENT`.
+const RS_AMBIENT: u32 = 0x8B;
 const RS_DITHERENABLE: u32 = 26;
 /// `D3DTSS_MIPFILTER`.
 const TSS_MIPFILTER: u32 = 18;
@@ -334,8 +336,13 @@ impl<B: Backend + 'static> Engine<B> {
         {
             let RenderSide { stack, manager } = &mut *side;
             let mut services = StackAppearance { stack, manager };
-            for (slot, starsphere) in [(self.backdrop, false), (self.starsphere, true)] {
-                let Some(root) = slot.and_then(|m| self.model_root(m)) else {
+            let slots = self
+                .backdrop
+                .map(|m| (m, false))
+                .into_iter()
+                .chain(self.starspheres.iter().map(|&m| (m, true)));
+            for (slot, starsphere) in slots {
+                let Some(root) = self.model_root(slot) else {
                     continue;
                 };
                 let instance = root.index() as usize;
@@ -348,14 +355,22 @@ impl<B: Backend + 'static> Engine<B> {
                     report.models += 1;
                 }
             }
+            let saved_ambient = self.model_ambient.map(|ambient| {
+                let saved = services.render_state(RS_AMBIENT);
+                services.set_render_state(RS_AMBIENT, ambient);
+                saved
+            });
             for (index, model) in self.models.iter().enumerate() {
                 let Some(model) = model else { continue };
                 let id = super::ModelId(index);
-                if self.backdrop == Some(id) || self.starsphere == Some(id) {
+                if model.hidden || self.backdrop == Some(id) || self.starspheres.contains(&id) {
                     continue;
                 }
                 services.render_instance(camera, model.root.index() as usize, 1.0, 0, None);
                 report.models += 1;
+            }
+            if let Some(saved) = saved_ambient {
+                services.set_render_state(RS_AMBIENT, saved);
             }
         }
         for instance in self.deformables.borrow_mut().iter_mut().flatten() {
