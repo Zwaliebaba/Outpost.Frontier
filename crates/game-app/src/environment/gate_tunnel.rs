@@ -271,6 +271,16 @@ pub struct GateTunnel {
     pub min_rgb: [f32; 3],
     /// `max_rgb` over 255 (0).
     pub max_rgb: [f32; 3],
+    /// The path's curves, X, Y and Z (`+0x38`, `+0x68`, `+0x98`).
+    pub path: [Curve; 3],
+    /// The radius curve.
+    pub radius: Curve,
+    /// The rotation curve.
+    pub rotation: Curve,
+    /// The colour offsets' curves, red, green and blue.
+    pub color_offset: [Curve; 3],
+    /// The brightness curve.
+    pub brightness: Curve,
 }
 
 impl Default for GateTunnel {
@@ -293,7 +303,112 @@ impl Default for GateTunnel {
             max_rotation: std::f32::consts::PI,
             min_rgb: [0.0; 3],
             max_rgb: [0.0; 3],
+            path: Default::default(),
+            radius: Curve::default(),
+            rotation: Curve::default(),
+            color_offset: Default::default(),
+            brightness: Curve::default(),
         }
+    }
+}
+
+/// `kScrollHead + kScrollPad + kScrollTail + 1`, the shift `Update` and
+/// `RebuildColorOffsets` scroll by.
+pub const SCROLL_SHIFT: usize = 8;
+
+impl GateTunnel {
+    /// The control-point count as the curves take it (none when not
+    /// positive).
+    fn count(&self) -> usize {
+        usize::try_from(self.num_spline_control_points).unwrap_or(0)
+    }
+
+    /// `RebuildPath(shift)`: with a shift, X and Y scroll by it and Z
+    /// stays. Otherwise X is drawn from `[-x_range/2, x_range/2]` with its
+    /// first three values zeroed, Y from `[-y_range/2, y_range/2]` with its
+    /// first three zeroed, and Z falls away linearly,
+    /// `-(i * z_range / count) - 5`.
+    #[track_caller]
+    pub fn rebuild_path(&mut self, rand: &mut CrtRand, shift: usize) {
+        if shift > 0 {
+            let _ = self.path[0].scroll(rand, shift);
+            let _ = self.path[1].scroll(rand, shift);
+            return;
+        }
+        let count = self.count();
+        let [x_range, y_range, z_range] = self.range;
+        let x = &mut self.path[0];
+        x.minimum = r(e(x_range) * -0.5);
+        x.maximum = r(e(x_range) * 0.5);
+        let (minimum, maximum) = (x.minimum, x.maximum);
+        let mut values: Vec<f32> = (0..count)
+            .map(|_| random_in_range(rand, minimum, maximum))
+            .collect();
+        for v in values.iter_mut().take(3) {
+            *v = 0.0;
+        }
+        x.set_from_samples(count, &values, 1);
+        self.path[1].randomize(rand, count, r(e(y_range) * -0.5), r(e(y_range) * 0.5), 3, 0);
+        let n = f64::from(self.num_spline_control_points);
+        let z: Vec<f32> = (0..self.num_spline_control_points)
+            .map(|i| r(-(f64::from(i) * e(z_range) / n) - 5.0))
+            .collect();
+        self.path[2].set_from_samples(count, &z, 1);
+    }
+
+    /// `RebuildColorOffsets(shift)`: with a shift, the three curves scroll
+    /// by [`SCROLL_SHIFT`] (the reference's constant, not the argument);
+    /// otherwise each is drawn from its channel of `min_rgb`..`max_rgb`.
+    #[track_caller]
+    pub fn rebuild_color_offsets(&mut self, rand: &mut CrtRand, shift: usize) {
+        if shift > 0 {
+            for curve in &mut self.color_offset {
+                let _ = curve.scroll(rand, SCROLL_SHIFT);
+            }
+            return;
+        }
+        let count = self.count();
+        for (i, curve) in self.color_offset.iter_mut().enumerate() {
+            curve.randomize(rand, count, self.min_rgb[i], self.max_rgb[i], 0, 0);
+        }
+    }
+
+    /// The build `GateTunnelIniLoad` (and the state-1 entry) makes of every
+    /// curve: the path, the radius, the rotation (its first three zeroed),
+    /// the colour offsets and the brightness in `[0.5, 1]`.
+    #[track_caller]
+    pub fn build_curves(&mut self, rand: &mut CrtRand) {
+        let count = self.count();
+        self.rebuild_path(rand, 0);
+        self.radius
+            .randomize(rand, count, self.min_radius, self.max_radius, 0, 0);
+        self.rotation
+            .randomize(rand, count, self.min_rotation, self.max_rotation, 3, 0);
+        self.rebuild_color_offsets(rand, 0);
+        self.brightness.randomize(rand, count, 0.5, 1.0, 0, 0);
+    }
+}
+
+/// The client's tunnels (`G_GateTunnels`) and the file they come from
+/// (`g_display.gate_tunnels`, `[Data] gate_tunnels`).
+#[derive(Clone, Debug, Default)]
+pub struct GateTunnels {
+    /// The data-relative path; empty reads nothing.
+    pub path: Vec<u8>,
+    /// The loaded tunnels.
+    pub tunnels: Vec<GateTunnel>,
+}
+
+impl GateTunnels {
+    /// The space entry's `GateTunnelIniLoad(GetFileSysPath(path))`: the
+    /// tunnels replaced by the file's (none when it does not open, as after
+    /// `GateTunnelsClear`), each with its curves built from `rand`.
+    #[track_caller]
+    pub fn load(&mut self, source: Option<&dyn DataSource>, rand: &mut CrtRand) {
+        self.tunnels = source
+            .filter(|_| !self.path.is_empty())
+            .and_then(|s| load_gate_tunnels(s, &self.path, rand))
+            .unwrap_or_default();
     }
 }
 
@@ -310,9 +425,16 @@ fn rgb(reader: &mut IniReader) -> [f32; 3] {
 /// `GateTunnelIniLoad(path)`: every `[gate_tunnel]` in order with the
 /// `[layer]` sections after it; a third layer is reported and skipped. A
 /// `[layer]` before any tunnel is skipped (the reference writes through a
-/// null tunnel there). None when the file does not open.
+/// null tunnel there). A tunnel with control points has its curves built
+/// from `rand` when its section's values are read. None when the file does
+/// not open.
 #[must_use]
-pub fn load_gate_tunnels(source: &dyn DataSource, path: &[u8]) -> Option<Vec<GateTunnel>> {
+#[track_caller]
+pub fn load_gate_tunnels(
+    source: &dyn DataSource,
+    path: &[u8],
+    rand: &mut CrtRand,
+) -> Option<Vec<GateTunnel>> {
     let mut reader = open_ini(source, path)?;
     let mut out: Vec<GateTunnel> = Vec::new();
     while reader.read_header() {
@@ -358,6 +480,9 @@ pub fn load_gate_tunnels(source: &dyn DataSource, path: &[u8]) -> Option<Vec<Gat
                 } else if reader.is_value(b"max_rgb") {
                     t.max_rgb = rgb(&mut reader);
                 }
+            }
+            if t.num_spline_control_points > 0 {
+                t.build_curves(rand);
             }
             out.push(t);
         } else if reader.is_header(b"layer") {
@@ -452,8 +577,20 @@ mod tests {
         }
         let src = One(b"[layer]\n[gate_tunnel]\nnickname = jump\nmax_rgb = 255, 0, 51\n\
             num_spline_control_points = 7.9\n[layer]\ncolor = 0, 255, 0\ndu = 1\n[layer]\n[layer]\n");
-        let t = load_gate_tunnels(&src, b"t.ini").expect("opened");
+        let mut rand = CrtRand::default();
+        let t = load_gate_tunnels(&src, b"t.ini", &mut rand).expect("opened");
         assert_eq!(t.len(), 1);
+        // Seven control points: X, Y, radius, rotation, three colour
+        // offsets and brightness draw seven each; Z is drawn from nothing.
+        let mut fresh = CrtRand::default();
+        for _ in 0..7 * 8 {
+            let _ = fresh.rand();
+        }
+        assert_eq!(rand.rand(), fresh.rand(), "56 draws");
+        assert_eq!(&t[0].path[0].samples[..3], &[0.0; 3]);
+        assert_eq!(&t[0].rotation.samples[..3], &[0.0; 3]);
+        assert_eq!(t[0].path[2].samples[1], r(-(0.0 / 7.0) - 5.0));
+        assert_eq!(t[0].max_rgb[2], t[0].color_offset[2].maximum);
         assert_eq!(t[0].id, create_id(b"jump"));
         // 1/255 is a float, so 51/255 rounds past 0.2.
         assert_eq!(t[0].max_rgb, [1.0, 0.0, 0.200_000_02]);
