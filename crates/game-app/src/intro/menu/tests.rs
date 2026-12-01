@@ -16,6 +16,7 @@ struct Host {
     selected: Vec<i32>,
     base: u32,
     latch: i32,
+    restart: Option<i32>,
 }
 
 impl MenuHost for Host {
@@ -57,6 +58,9 @@ impl MenuHost for Host {
     fn select_auto_save(&mut self) -> bool {
         self.selected.push(-1);
         self.selects
+    }
+    fn restart_character(&mut self) -> Option<i32> {
+        self.restart
     }
     fn player_base_id(&self) -> u32 {
         self.base
@@ -202,6 +206,26 @@ fn state_twelve_selects_the_chosen_character_and_enters_space_in_the_same_frame(
     // A base's character enters the base's state.
     host.base = 0x4000_0000 | 7;
     assert_eq!(nav.driver_update(&mut ui, &mut host), 3);
+}
+
+#[test]
+fn new_game_chooses_the_restart_character_and_enters_space_in_the_same_frame() {
+    let (mut ui, mut nav, mut host) = start();
+    nav.driver_update(&mut ui, &mut host);
+    host.selects = true;
+    host.restart = Some(3);
+    nav.current = 16;
+    // 16, 12 and 20 in one frame (`single_player.txt`'s frame 118).
+    assert_eq!(nav.driver_update(&mut ui, &mut host), 2);
+    assert_eq!(host.screens, [1, 16, 12, 20]);
+    assert_eq!(host.selected, [3]);
+    // Without the restart character, back to the main menu.
+    let (mut ui, mut nav, mut host) = start();
+    nav.driver_update(&mut ui, &mut host);
+    nav.current = 16;
+    assert_eq!(nav.driver_update(&mut ui, &mut host), 0);
+    assert_eq!(host.screens, [1, 16, 1]);
+    assert!(host.selected.is_empty());
 }
 
 #[test]

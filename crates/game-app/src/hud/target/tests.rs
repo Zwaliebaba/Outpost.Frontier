@@ -204,8 +204,34 @@ fn the_mode_commands_set_the_mode_and_open_the_panel() {
     assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 2);
     // USER_FIRE_WEAPONS goes on to the other handlers.
     assert!(!on_event(&mut ui, id, 0xcc, IN_FLIGHT));
-    // The tractor command is not taken yet (D2002).
-    assert!(!on_event(&mut ui, id, 0x8b, IN_FLIGHT));
+}
+
+#[test]
+fn the_tractor_and_forward_fire_wait_for_the_client() {
+    let (mut ui, id) = panel();
+    // Without a player ship neither is taken.
+    assert!(!on_event(
+        &mut ui,
+        id,
+        0x8b,
+        crate::hud::EventGates::default()
+    ));
+    assert!(!on_event(
+        &mut ui,
+        id,
+        0xbb,
+        crate::hud::EventGates::default()
+    ));
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(!t.pending_tractor && !t.pending_fire_forward);
+    assert!(on_event(&mut ui, id, 0x8b, IN_FLIGHT));
+    assert!(on_event(&mut ui, id, 0xbb, IN_FLIGHT));
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(t.pending_tractor && t.pending_fire_forward);
+    assert_eq!(t.mode, 0);
+    // The group invite and the trade request are multiplayer's (D2002).
+    assert!(!on_event(&mut ui, id, 0xc9, IN_FLIGHT));
+    assert!(!on_event(&mut ui, id, 0xca, IN_FLIGHT));
 }
 
 #[test]
@@ -389,4 +415,186 @@ fn slot15_names_a_solar_by_its_caption() {
     // Mode 0 the name; mode 1 the sector line, here only the sector's
     // format (the table has none).
     assert_eq!(slot15_texts(&view, SUBOBJ_ID_NONE).0, "Defender");
+}
+
+/// Services that keep the panels' `SetGameSessionFlags` calls.
+#[derive(Clone, Default)]
+struct SessionCalls(std::rc::Rc<std::cell::RefCell<Vec<(u32, bool)>>>);
+
+impl neuron_client::ui::services::UiServices for SessionCalls {
+    fn player_ship(&mut self) -> bool {
+        true
+    }
+    fn set_game_session_flags(&mut self, mask: u32, set: bool) {
+        self.0.borrow_mut().push((mask, set));
+    }
+}
+
+/// The panel open after its first updates, over `calls`.
+fn open_panel(calls: &SessionCalls) -> (Ui, NodeId) {
+    let (mut ui, id) = panel();
+    ui.services = Box::new(calls.clone());
+    for _ in 0..30 {
+        ui.update_all(FRAME);
+    }
+    assert!(ui.widget::<HudTarget>(id).unwrap().expanded);
+    (ui, id)
+}
+
+#[test]
+fn the_first_update_reads_the_clients_bit_0() {
+    let (mut ui, id) = panel();
+    // A save whose flags clear bit 0 leaves the panel collapsed.
+    set_client_state(&mut ui, id, 2, false, 1);
+    for _ in 0..30 {
+        ui.update_all(FRAME);
+    }
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(!t.expanded && !t.mover.is_active());
+}
+
+#[test]
+fn the_open_and_the_close_set_the_clients_session_flag_1() {
+    let calls = SessionCalls::default();
+    let (mut ui, id) = open_panel(&calls);
+    assert_eq!(*calls.0.borrow(), vec![(1, true)]);
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().session_flags, 3);
+    // The close button: the close's two stages, then the flag cleared.
+    let close = ui.widget::<HudTarget>(id).unwrap().c.close_button.unwrap();
+    ui.property(
+        id,
+        Property::FromChild {
+            msg: 0x26,
+            from: close,
+            value: 0,
+        },
+    );
+    for _ in 0..30 {
+        ui.update_all(FRAME);
+    }
+    assert!(!ui.widget::<HudTarget>(id).unwrap().expanded);
+    assert_eq!(*calls.0.borrow(), vec![(1, true), (1, false)]);
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().session_flags, 2);
+}
+
+#[test]
+fn the_formation_button_follows_the_players_formation() {
+    let calls = SessionCalls::default();
+    let (mut ui, id) = open_panel(&calls);
+    let button = ui.widget::<HudTarget>(id).unwrap().c.formation_button;
+    // No followers, no formation behaviour: hidden, and the formation
+    // list falls back to the contact list.
+    assert!(on_event(&mut ui, id, 0x59, IN_FLIGHT));
+    ui.update_all(FRAME);
+    assert!(!shown(&ui, button));
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 0);
+    // In formation (behaviour 10, or with followers): shown, and the
+    // formation list stays.
+    set_client_state(&mut ui, id, 3, true, 1);
+    assert!(on_event(&mut ui, id, 0x59, IN_FLIGHT));
+    ui.update_all(FRAME);
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(t.formation_available && t.mode == 2);
+    assert!(shown(&ui, button));
+    // The formation broken up: hidden again, back to the contact list.
+    set_client_state(&mut ui, id, 3, false, 1);
+    ui.update_all(FRAME);
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(!t.formation_available && t.mode == 0);
+    assert!(!shown(&ui, button));
+}
+
+#[test]
+fn the_trade_button_wants_another_players_ship_in_range() {
+    let (mut ui, id) = panel();
+    let ship = |owner: u32, distance: f32| TargetView {
+        id: 9,
+        ship: true,
+        distance,
+        caption: crate::hud::caption::CaptionObject {
+            owner_player: owner,
+            ..Default::default()
+        },
+        ..TargetView::default()
+    };
+    let button = ui.widget::<HudTarget>(id).unwrap().c.trade_button;
+    let trade_shown = |ui: &mut Ui, view: Option<TargetView>| {
+        set_player_target(ui, id, Some(view));
+        set_client_state(ui, id, 3, false, 1);
+        ui.with_widget(id, (), |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<HudTarget>()
+                .unwrap()
+                .update_trade_button(ui);
+        });
+        shown(ui, button)
+    };
+    assert!(trade_shown(&mut ui, Some(ship(2, 1500.0))));
+    assert!(!trade_shown(&mut ui, Some(ship(2, 1500.5))), "out of range");
+    assert!(
+        !trade_shown(&mut ui, Some(ship(1, 10.0))),
+        "the player's own"
+    );
+    assert!(!trade_shown(&mut ui, Some(ship(0, 10.0))), "no player's");
+    assert!(!trade_shown(&mut ui, None));
+}
+
+#[test]
+fn the_tool_tip_names_the_picked_part() {
+    use tool_tip::{SubTargetPick, sub_target_hover, update_sub_target_tool_tip};
+    let (mut ui, id) = panel();
+    let pick = SubTargetPick {
+        sub_id: 0x22,
+        ids: 0x1234,
+        count: 1,
+    };
+    assert_eq!(
+        update_sub_target_tool_tip(&mut ui, true, Some(pick)),
+        SUBOBJ_ID_NONE
+    );
+    assert_eq!(
+        update_sub_target_tool_tip(&mut ui, false, None),
+        SUBOBJ_ID_NONE
+    );
+    let unnamed = SubTargetPick { ids: 0, ..pick };
+    assert_eq!(
+        update_sub_target_tool_tip(&mut ui, false, Some(unnamed)),
+        SUBOBJ_ID_NONE
+    );
+    assert_eq!(update_sub_target_tool_tip(&mut ui, false, Some(pick)), 0x22);
+    // One part: keyed by its id, shown by its name's id.
+    let hover = sub_target_hover(&ui, pick);
+    assert_eq!(hover.key, neuron_client::ui::services::HoverKey::Ids(0x22));
+    assert_eq!((hover.ids_alt, hover.caption.is_some()), (0x1234, false));
+    // A launcher's ammo: "(count) name".
+    let hover = sub_target_hover(&ui, SubTargetPick { count: 12, ..pick });
+    let caption = String::from_utf16_lossy(&hover.caption.unwrap());
+    assert!(caption.starts_with("(12) "), "{caption}");
+    assert_eq!(hover.ids_alt, 0);
+    // The open panel's update: without the view camera the pick answers
+    // nothing, so no part is under the cursor.
+    let t = ui.widget_mut::<HudTarget>(id).unwrap();
+    assert_eq!(t.pick_sub_target(), None);
+    t.sub_target_pick_enabled = true;
+    assert_eq!(t.pick_sub_target(), None);
+}
+
+#[test]
+fn a_press_on_a_picked_part_picks_it_for_the_client() {
+    let (mut ui, id) = panel();
+    let press = |ui: &mut Ui| {
+        ui.with_widget(id, false, |w, ui| {
+            w.mouse_event(ui, id, MouseButton::LEFT_DOWN)
+        })
+    };
+    assert!(press(&mut ui));
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().pending_sub_target, None);
+    let t = ui.widget_mut::<HudTarget>(id).unwrap();
+    t.sub_target_id = 5;
+    t.view_id = Some(77);
+    assert!(press(&mut ui));
+    assert_eq!(
+        ui.widget::<HudTarget>(id).unwrap().pending_sub_target,
+        Some((77, 5))
+    );
 }

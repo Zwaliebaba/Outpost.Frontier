@@ -270,6 +270,7 @@ fn menu_walk_runs_through_the_context() {
             layout: Vec::new(),
             audio: game_app::oracle::audio::AudioLog::new(),
             effects: Vec::new(),
+            rand: Vec::new(),
         }),
         &mut start,
         LocalServerRequest {

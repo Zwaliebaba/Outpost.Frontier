@@ -145,6 +145,9 @@ jobs:
         #   m1     menu_flash.txt: the menu screens' creation frames shot, for the port run
         #          port-m1 (P5.1)
         #   s1, s2 single_player.txt twice, with the in-process server on the oracle clock
+        #   bp1    basic_play.txt: the basic play (new game, the opening, the first base), for
+        #          the port run port-bp1 (Phase 5's gate check of basic play); the user folder
+        #          s2 left is put back afterwards, so l1 and the runs after it start from it
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   nb1    navbar_rooms.txt: the same save, then the navigation bar's commodity room
         #          button clicked (P5.9, D1710)
@@ -299,6 +302,10 @@ jobs:
           $result += RunOracle 'm1' 'menu_flash.txt' 'none'
           $result += RunOracle 's1' 'single_player.txt' 'none'
           $result += RunOracle 's2' 'single_player.txt' 'none'
+          $result += RunOracle 'bp1' 'basic_play.txt' 'none'
+          # load_game.txt loads the newest save, the first base s2 left: bp1's saves go.
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\oracle-out\s2\user" $user -Recurse -Force
           $result += RunOracle 'l1' 'load_game.txt' 'none'
           $result += RunOracle 'l2' 'load_game.txt' 'none'
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
@@ -431,6 +438,10 @@ jobs:
             MissionSave $m[1] $m[2]
             $result += RunOracle $m[0] 'mission_start.txt' 'none'
           }
+          # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
+          # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
+          # saves change; the port's run starts from its user-start.
+          $result += RunOracle 'c1' 'hud_comm.txt' 'none'
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
@@ -568,7 +579,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The HUD in flight through the whole client (P5.7): hud_target.txt run by the
           # client's context over the in-process server from t1's user folder, against run t1;
-          # and the cargo scanner (P5.11): hud_scanner.txt from n1's user folder against run n1.
+          # the cargo scanner (P5.11): hud_scanner.txt from n1's user folder against run n1;
+          # and the comm receiver (P5.7): hud_comm.txt's new game from c1's user-start.
           cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -775,5 +787,23 @@ jobs:
         with:
           name: client-oracle-trial
           path: ${{ runner.temp }}/oracle-out
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload the client's symbols
+        # rand.jsonl's callers (D1421) are module and RVA; the four modules that draw and
+        # their PDBs let them be named off the runner.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-oracle-symbols
+          path: |
+            bin/OutpostFrontier.exe
+            bin/OutpostFrontier.pdb
+            bin/Common.dll
+            bin/Common.pdb
+            bin/Content.dll
+            bin/Content.pdb
+            bin/Server.dll
+            bin/Server.pdb
           retention-days: 7
           if-no-files-found: warn

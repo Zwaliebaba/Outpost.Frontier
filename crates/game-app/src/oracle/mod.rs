@@ -33,7 +33,7 @@ pub const DISPLAY: (u32, u32, i32) = (0x400, 0x300, 0x20);
 
 /// The files of one run (`kStreamFiles`), in stream order, without the
 /// C++'s `server.jsonl`.
-pub const FILES: [&str; 7] = [
+pub const FILES: [&str; 8] = [
     "session.jsonl",
     "tree.jsonl",
     "keymap.jsonl",
@@ -41,6 +41,7 @@ pub const FILES: [&str; 7] = [
     "iclient.jsonl",
     "audio.jsonl",
     "effects.jsonl",
+    "rand.jsonl",
 ];
 
 /// One oracle run of the port's client: the script, the output folder and
@@ -60,6 +61,8 @@ pub struct OracleRun {
     pub audio: audio::AudioLog,
     /// `effects.jsonl` (`oracle::effects`' lines).
     pub effects: Vec<String>,
+    /// `rand.jsonl`: the thread's `rand` draws ([`Self::take_draws`]).
+    pub rand: Vec<String>,
 }
 
 impl OracleRun {
@@ -91,6 +94,7 @@ impl OracleRun {
             layout: Vec::new(),
             audio: audio::AudioLog::new(),
             effects: Vec::new(),
+            rand: Vec::new(),
         })
     }
 
@@ -109,13 +113,31 @@ impl OracleRun {
         );
     }
 
-    /// The seven files written, each line ended by `\n`.
+    /// The thread's `rand` draws since the last call, as `rand.jsonl`'s
+    /// `rand` records (frame, rec, i, v, at: the call site, linked: the
+    /// generator draws from the shared state). The C++'s records carry
+    /// the caller's module, RVA and function instead of `at` and `linked`.
+    pub fn take_draws(&mut self) {
+        for d in neuron_core::rng::take_draws() {
+            let mut j = json::OracleJson::new();
+            let i = u32::try_from(self.rand.len() + 1).unwrap_or(u32::MAX);
+            j.uint("frame", d.frame)
+                .str("rec", "rand")
+                .uint("i", i)
+                .int("v", d.value)
+                .str("at", &format!("{}:{}", d.at.file(), d.at.line()))
+                .bool("linked", d.linked);
+            self.rand.push(j.finish());
+        }
+    }
+
+    /// The eight files written, each line ended by `\n`.
     ///
     /// # Errors
     ///
     /// When a file cannot be written.
     pub fn write(&self, iclient: &[String]) -> std::io::Result<()> {
-        let streams: [&[String]; 7] = [
+        let streams: [&[String]; 8] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
@@ -123,6 +145,7 @@ impl OracleRun {
             iclient,
             &self.audio.lines,
             &self.effects,
+            &self.rand,
         ];
         for (name, lines) in FILES.iter().zip(streams) {
             let mut file = std::fs::File::create(self.out.join(name))?;

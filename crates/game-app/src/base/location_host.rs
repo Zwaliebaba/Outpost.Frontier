@@ -804,6 +804,7 @@ impl LocationHost for ClientLocationHost<'_> {
     fn sound(&mut self) -> &mut dyn SoundCalls {
         &mut *self.sound
     }
+    #[track_caller]
     fn rand(&mut self) -> i32 {
         self.rand.rand()
     }

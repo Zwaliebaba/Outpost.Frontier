@@ -109,6 +109,34 @@ pub fn ship_from_world(world: &mut World, ship: ObjHandle) -> Option<StatusShip>
     })
 }
 
+/// `Update`'s docking-hold caption: the ship's target, when it has type
+/// bit 7, through `HudBuildObjectCaption(target, mode 1, no short name)`
+/// over the player's system; `None` without a target, without the bit or
+/// when the caption is not built.
+pub fn docking_target_caption(
+    world: &mut World,
+    ship: ObjHandle,
+    names: &mut crate::hud::target_view::SolarNames,
+    ui: &neuron_client::ui::tree::Ui,
+) -> Option<Vec<u16>> {
+    let target = world.inspect(ship)?.ship?.target?;
+    let o = world.get(target)?;
+    if !o.is(game_sim::object::class::SIMPLE) || o.simple.type_bits & 0x80 == 0 {
+        return None;
+    }
+    let me = world.get(ship)?.engine.position;
+    let system = world.get(ship)?.simple.system.unwrap_or(0);
+    let object = crate::hud::target_view::caption_object(world, target, me, system, names)?;
+    let place = crate::hud::target_view::caption_system(world, system);
+    crate::hud::caption::build(
+        &object,
+        1,
+        false,
+        place,
+        &mut crate::hud::caption::UiText(ui),
+    )
+}
+
 /// `FindPlayerNonMissionEquipbaseline(arch)->Count`: the first entry of
 /// the player's equipment list with the archetype that is not a mission
 /// item, `None` without one. The list the server sends

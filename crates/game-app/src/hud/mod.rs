@@ -27,6 +27,7 @@ pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
 pub mod damage_indicator;
+pub mod fire;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
@@ -466,6 +467,11 @@ pub struct PlayerView<'a> {
     pub ship: Option<game_sim::object::ObjHandle>,
     /// The game session flags (`TestGameSessionFlags`).
     pub session_flags: u32,
+    /// The status panel's mouse-flight latches the client keeps (the
+    /// reference's process statics); `None` leaves the panel's own.
+    pub status_latches: Option<status::StatusLatches>,
+    /// `GetPlayerConnectionId`.
+    pub connection_id: u32,
     /// The player's equipment list (`G_PlayerEquipDescList`).
     pub equipment: &'a [game_sim::protocol::records::EquipRecord],
     /// `IsMouseFlightUnlocked`, `IsMouseFlightHoldThresholdReached`.
@@ -481,13 +487,19 @@ pub struct PlayerView<'a> {
     pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
     /// `GetClientFrameTimeCapped`, for the frame's draw.
     pub frame_time: f64,
+    /// The key names bound to the status panel's cancel commands
+    /// ([`status::CANCEL_COMMANDS`]; `KeyMapFindActiveBinding`,
+    /// `KeyMapFormatBindingName`), each command without an active binding
+    /// left out.
+    pub key_bindings: Vec<(u32, Vec<u16>)>,
 }
 
 /// What the elements read of the player before an interface update:
 /// the maneuver bar's [`maneuvers::ManeuverFlight`], read only when its
 /// `Update` will lay the bar out (the cursor drawn, the interface and HUD
-/// options on, the ship there and no letterbox), and the status panel's
-/// [`status::StatusInput`] (its latches are the panel's own).
+/// options on, the ship there and no letterbox), the status panel's
+/// [`status::StatusInput`] (with the client's latches, when it hands
+/// them), and the target panel's player target and client state.
 pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
     let window = |name: &[u8]| {
         hud.items
@@ -514,10 +526,28 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         maneuvers::set_flight(ui, window, flight);
     }
     if let Some(window) = window(status::ITEM_NAME) {
-        let ship = match (player.world.as_deref_mut(), ship) {
+        let mut ship = match (player.world.as_deref_mut(), ship) {
             (Some(world), Some(h)) => status::live::ship_from_world(world, h),
             _ => None,
         };
+        // The docking hold's caption of the ship's target and the loot in
+        // reach (`HudBuildObjectCaption`, `IsLootInReach`).
+        let mut loot_in_reach = false;
+        if let (Some(world), Some(h)) = (player.world.as_deref_mut(), player.ship) {
+            if let Some(behavior) = ship.as_mut().and_then(|s| {
+                let tradelane = s.tradelane;
+                s.behavior
+                    .as_mut()
+                    .filter(|b| b.opaque_168 == 0 && !tradelane && b.docking_port_status != 0)
+            }) {
+                let mut names = hud.solar_names.borrow_mut();
+                behavior.target_caption =
+                    status::live::docking_target_caption(world, h, &mut names, ui);
+            }
+            if let Some(objects) = player.objects {
+                loot_in_reach = crate::player_tractor::loot_in_reach(world, h, objects);
+            }
+        }
         let count = |arch: &[u8]| {
             status::live::non_mission_count(player.equipment, neuron_core::id::create_id(arch))
         };
@@ -531,9 +561,19 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
             repair_count: count(status::NANOBOT_ARCH),
             battery_count: count(status::SHIELD_BATTERY_ARCH),
+            bindings: player.key_bindings.clone(),
             ..status::StatusInput::default()
         };
+        let input = status::StatusInput {
+            loot_in_reach,
+            ..input
+        };
         status::update_input(ui, window, input);
+        if let Some(latches) = player.status_latches
+            && let Some(w) = ui.widget_mut::<status::HudStatus>(window)
+        {
+            w.input.latches = latches;
+        }
     }
     // The cruise caption's engine (the player ship's first engine).
     if let Some(window) = window(cruise_progress::NAME) {
@@ -567,6 +607,19 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             _ => None,
         };
         target::set_player_target(ui, window, target);
+        // The session flags, the formation (single player's test of the
+        // player's ship) and the connection for the trade button.
+        let formation = player
+            .world
+            .as_deref()
+            .is_some_and(|world| crate::player_behavior::formation_available(world, ship));
+        target::set_client_state(
+            ui,
+            window,
+            player.session_flags,
+            formation,
+            player.connection_id,
+        );
     }
     // The contact list's draw: its timers and, when due, its rebuild from
     // the client's objects.
@@ -660,8 +713,15 @@ pub fn apply_commands(
         ship_arch,
         single_player,
         credits,
+        objects,
+        fires,
     } = client;
     let mut out = Vec::new();
+    // `GetAimPoint` of the targetable objects, where the fire commands aim.
+    let aim = ui
+        .find_by_name(targetable_objects::SECTION)
+        .and_then(|w| ui.widget::<targetable_objects::HudTargetableObjects>(w))
+        .map(|t| t.aim_point);
     let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
         packets
             .into_iter()
@@ -778,6 +838,26 @@ pub fn apply_commands(
                     }
                     weapon_groups::aim_toggled_gun(world, ship, equip);
                     toggles.text = Some(groups.store_active(world, Some(ship), groups.current));
+                }
+            }
+            // `TractorInAllLoot`: the loot near the ship to its tractor.
+            status::ShipCommand::TractorAllLoot => {
+                if let (Some(ship), Some(objects)) = (ship, objects)
+                    && let Some(p) =
+                        crate::player_tractor::tractor_in_all_loot(world, ship, objects)
+                {
+                    common(&mut out, CommonMessage::TractorObjects(p));
+                }
+            }
+            // The fire commands, fired by the space state (D1287).
+            status::ShipCommand::FireLauncher(_)
+            | status::ShipCommand::FireGroup { .. }
+            | status::ShipCommand::FireSeekers(_)
+            | status::ShipCommand::FireDroppers(_) => {
+                if let Some(ship) = ship
+                    && let Some(fire) = fire::status_fire(command, world, ship, groups, aim)
+                {
+                    fires.push(fire);
                 }
             }
         }
@@ -901,6 +981,30 @@ pub fn apply_commands(
             }
         }
     }
+    // The target panel's `USER_TRACTOR_BEAM` (`RequestTractor` of the
+    // ship's target).
+    let tractor = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_tractor));
+    if tractor && let Some(ship) = ship {
+        let target = world
+            .inspect(ship)
+            .and_then(|i| i.ship)
+            .and_then(|s| s.target);
+        for message in crate::player_tractor::request_tractor(world, ship, target) {
+            common(&mut out, message);
+        }
+    }
+    // The target panel's `USER_FIRE_FORWARD`: every active launcher along
+    // its barrels, fired by the space state (D1287).
+    let forward = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_fire_forward));
+    if forward && ship.is_some() {
+        fires.push(fire::FireRequest::default());
+    }
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));
@@ -947,6 +1051,11 @@ pub struct PlayerCommandState<'a> {
     pub single_player: bool,
     /// `GetPlayerCreditsbaseline`.
     pub credits: u32,
+    /// The client's objects (`TractorInAllLoot`'s loot bucket).
+    pub objects: Option<&'a crate::objects::ClientObjects>,
+    /// The fire commands taken, for the space state to fire
+    /// (`CliShipFireWeapons`, D1287).
+    pub fires: &'a mut Vec<fire::FireRequest>,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with
@@ -1011,6 +1120,39 @@ pub fn oracle_lines(frame: u32, path: &[u8], hud: &HudElements) -> Vec<String> {
         lines.push(j.finish());
     }
     lines
+}
+
+/// What the panels' first updates read of the client, handed right after
+/// the HUD's load: the game session flags (the target panel's; the status
+/// panel's come with its input) and the status panel's mouse-flight
+/// latches, which outlive a HUD in the reference.
+pub fn hand_client_state(
+    ui: &mut Ui,
+    hud: &HudElements,
+    session_flags: u32,
+    latches: status::StatusLatches,
+) {
+    for item in &hud.items {
+        let Some(window) = item.window() else {
+            continue;
+        };
+        if let Some(t) = ui.widget_mut::<target::HudTarget>(window) {
+            t.session_flags = session_flags;
+        }
+        if let Some(s) = ui.widget_mut::<status::HudStatus>(window) {
+            s.input.session_flags = session_flags;
+            s.input.latches = latches;
+        }
+    }
+}
+
+/// The status panel's mouse-flight latches as its last update left them,
+/// for the client to keep; `None` without the panel.
+#[must_use]
+pub fn status_latches(ui: &mut Ui) -> Option<status::StatusLatches> {
+    let window = ui.find_by_name(status::NAME)?;
+    ui.widget::<status::HudStatus>(window)
+        .map(|s| s.input.latches)
 }
 
 #[cfg(test)]

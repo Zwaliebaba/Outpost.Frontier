@@ -910,12 +910,19 @@ impl<B: Backend + 'static> Engine<B> {
             cache: Vec::new(),
         }));
 
-        let sound = sound::EngineSound::new(
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut sound = sound::EngineSound::new(
             &audio.reverb,
             audio.force_frequency_to_software,
             client.sounds.clone(),
             client.voices.clone(),
         );
+        // A device asked for that did not start makes no voice, as the
+        // reference's manager without DirectSound.
+        #[cfg(windows)]
+        {
+            sound.device_failed = want_audio && audio_device.is_none();
+        }
         let mut engine = Engine {
             lifecycle,
             ini,

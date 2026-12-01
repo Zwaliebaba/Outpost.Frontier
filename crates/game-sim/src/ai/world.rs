@@ -34,6 +34,7 @@ use neuron_core::rng::CrtRand;
 /// The C runtime's `rand()` as the AI consumes it.
 pub trait AiRand {
     /// The next value, 0..=0x7fff.
+    #[track_caller]
     fn rand(&mut self) -> i32;
 
     /// Whether the process-wide obstacle-avoidance index table
@@ -49,6 +50,7 @@ pub trait AiRand {
 }
 
 impl<R: AiRand + ?Sized> AiRand for &mut R {
+    #[track_caller]
     fn rand(&mut self) -> i32 {
         (**self).rand()
     }
@@ -63,6 +65,7 @@ impl<R: AiRand + ?Sized> AiRand for &mut R {
 }
 
 impl AiRand for CrtRand {
+    #[track_caller]
     fn rand(&mut self) -> i32 {
         CrtRand::rand(self)
     }
