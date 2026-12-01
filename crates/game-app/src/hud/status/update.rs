@@ -95,7 +95,7 @@ pub fn rebuild_weapon_list(
 impl Status {
     /// The list rebuilt and the top row clamped (unsigned) to the last
     /// full page.
-    fn rebuild_and_clamp(&mut self, input: &StatusInput) {
+    pub(super) fn rebuild_and_clamp(&mut self, input: &StatusInput) {
         self.weapons = rebuild_weapon_list(&mut self.hp_row_cache, input.ship.as_ref());
         let count = i32::try_from(self.weapons.len()).unwrap_or(i32::MAX);
         let max_top = if count > 10 { count - 10 } else { 0 };
@@ -275,11 +275,16 @@ impl Status {
         self.update_special_mode(ui, input);
 
         // HUD_Target_Base::Update: the children, the slide, then (open)
-        // the sub-target tool tip (D1121).
+        // the sub-target tool tip, whose pick answers nothing without the
+        // view camera the status panel never sets up.
         ui.base_update(id);
         let frame_time = ui.frame_time;
         if self.mover.update(ui, frame_time) {
             self.on_move_finished(ui, id);
+        }
+        if self.expanded {
+            let blocked = crate::hud::contact_list::mouse_pick_blocked(ui);
+            self.sub_target_id = super::tool_tip::update_sub_target_tool_tip(ui, blocked, None);
         }
         if self.scaler.update(ui, frame_time) {
             self.on_scale_finished(ui, id);
@@ -383,8 +388,8 @@ impl Status {
         }
     }
 
-    /// `HUD_Target_Base::HitTest` once its gates pass (D1121): the open
-    /// panel's box around the hit centre.
+    /// `HUD_Target_Base::HitTest` once its gates pass: the open panel's
+    /// box around the hit centre.
     pub(super) fn hit_box(&self, ray: Vector) -> bool {
         crate::hud::target_base_hit_box(
             self.expanded,

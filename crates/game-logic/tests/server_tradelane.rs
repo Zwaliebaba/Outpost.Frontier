@@ -233,7 +233,7 @@ fn exclusion(world: &World, h: ObjHandle) -> u32 {
 
 fn frame(cx: &mut Cx<'_>) {
     world::physics_update(cx, FRAME);
-    cx.world.update_global_time(FRAME);
+    cx.world.update_global_time(f64::from(FRAME));
 }
 
 fn lane_packets(sent: &[(u32, ToClient)]) -> Vec<String> {

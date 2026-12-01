@@ -125,7 +125,7 @@ fn lit(cx: &Cx<'_>, h: ObjHandle) -> Vec<u32> {
 /// One server frame of the system and the global time after it.
 fn frame(cx: &mut Cx<'_>, system: u32, dt: f32) {
     world::step_system(cx, system, dt);
-    cx.world.update_global_time(dt);
+    cx.world.update_global_time(f64::from(dt));
 }
 
 #[test]
