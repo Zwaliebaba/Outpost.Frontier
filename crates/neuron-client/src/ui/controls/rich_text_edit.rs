@@ -834,7 +834,15 @@ impl Widget for RichTextEditWin {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         self.win.destroy(ui, id);
     }
+    /// The destructors: `Event::Handler`'s (`HudDestroyEventHandler`: the
+    /// input focus popped, the box's events erased, its cancel entries
+    /// removed), then the window's.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.services.pop_input_focus(id);
+        for msg in [EVENT_KEY, EVENT_CHAR, EVENT_CANCEL] {
+            ui.services.unregister_event(id, msg);
+        }
+        ui.services.remove_cancel_handler(id, 0);
         self.win.on_delete(ui, id);
     }
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
