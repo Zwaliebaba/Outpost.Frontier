@@ -1,15 +1,9 @@
-//! `HudTargetableObjects::Render`'s targeting so far: what the frame reads
-//! of the space scene ([`TargetingInput::read`]: the player's scanner, its
-//! ship's target and the target projected through the listener camera,
-//! `ProjectContact`), and `DrawTargetReticle`'s target path with
-//! `DrawOnScreenTarget`'s labels (the range read-out, `DrawRangeLabel`, and
-//! the caption's place, `DrawReticleLabel`): the range text control shown
-//! for the draw, moved and given the range, then hidden again.
-//!
-//! Not drawn yet (D2007): the contacts' brackets and arrows, the
-//! waypoints and their labels, the other contacts' name labels, the
-//! reticle's tiles and bars, the lead markers' crosses, the alerts'
-//! updates and the cursor.
+//! `HudTargetableObjects::Render`'s targeting: what the frame reads of the
+//! space scene ([`TargetingInput::read`]: the player's scanner, its ship's
+//! target and the target projected through the listener camera,
+//! `ProjectContact`), the label point of a screen point
+//! (`ReticleLabelPoint`) and the range read-out (`DrawRangeLabel`). The
+//! reticle itself is [`super::reticle`]'s.
 
 use game_sim::object::ObjHandle;
 use game_sim::object::World;
@@ -27,18 +21,6 @@ const PROJECT_NUMER_NEAR_MUL: f64 = 10.0;
 const PROJECT_NUMER_NEAR_ADD: f64 = 2000.0;
 const PROJECT_RADIUS_MIN: f32 = 10.0;
 const PROJECT_RADIUS_MAX: f32 = 100.0;
-
-/// The select pulse's length (`DrawOnScreenTarget`).
-const SELECT_PULSE_SECONDS: f32 = 0.3;
-
-/// The lock sound the select pulse plays on its first frame.
-const LOCK_SOUND: u32 = 0x24;
-
-/// The type flags of a waypoint (`get_type`).
-const TYPE_WAYPOINT: u32 = 0x200;
-
-/// The ship type flags (a record of these needs an affiliated ship).
-const TYPE_SHIPS: u32 = 0x7f_0000;
 
 /// `f32` of an `f64` (a store to a `float`, T11).
 #[allow(clippy::cast_possible_truncation)]
@@ -247,7 +229,7 @@ pub struct Targeting {
 
 /// `ReticleLabelPoint(x, y)`: the screen point on the Win3D camera's near
 /// plane, scaled to depth 1.
-fn reticle_label_point(cam: &Camera, sx: f64, sy: f64) -> Vector {
+pub(super) fn reticle_label_point(cam: &Camera, sx: f64, sy: f64) -> Vector {
     let x = r(
         (sx - f64::from(cam.screen_center_x)) * (f64::from(cam.z_near) / f64::from(cam.x_scale))
     );
@@ -275,7 +257,13 @@ fn set_number_text(ui: &mut Ui, id: NodeId, text: &[u8]) {
 /// `DrawRangeLabel(radius, distance, point)`: the range to the surface
 /// ("%d M" up to 2000, else "%d.%d K") as the control's number text, the
 /// control placed at the point (its draw is the interface's).
-fn draw_range_label(ui: &mut Ui, label: NodeId, radius: f32, distance: i32, point: Vector) {
+pub(super) fn draw_range_label(
+    ui: &mut Ui,
+    label: NodeId,
+    radius: f32,
+    distance: i32,
+    point: Vector,
+) {
     let mut range = distance;
     if radius > 0.0 {
         range = neuron_core::num::trunc_to_i32(f64::from(distance) - f64::from(radius));
@@ -292,107 +280,8 @@ fn draw_range_label(ui: &mut Ui, label: NodeId, radius: f32, distance: i32, poin
     ui.property(label, Property::Position(point));
 }
 
-/// `DrawTargetReticle`'s target path: the range text shown; without a
-/// scanner or a player hidden again; without a player ship nothing more;
-/// the target's change restarts the select pulse; an on-screen target gets
-/// `DrawOnScreenTarget`'s labels; the text hidden at the end.
-pub fn draw_target_reticle(
-    ui: &mut Ui,
-    label: NodeId,
-    state: &mut Targeting,
-    input: &TargetingInput,
-    frame_time: f64,
-) {
-    ui.property(label, Property::Hidden(false));
-    if !input.scanner || !input.player {
-        ui.property(label, Property::Hidden(true));
-        return;
-    }
-    if !input.player_ship {
-        return;
-    }
-    match input.target {
-        Some(t) => {
-            if state.last_target_id != t.id {
-                state.select_pulse = 0.0;
-                state.last_target_id = t.id;
-            }
-        }
-        None => state.last_target_id = 0,
-    }
-    if let Some(record) = input.target
-        && record.screen.is_some()
-    {
-        draw_on_screen_target(ui, label, state, &record, frame_time);
-    }
-    ui.property(label, Property::Hidden(true));
-}
-
-/// `DrawOnScreenTarget`'s parts the tree keeps: a ship record without an
-/// affiliated ship draws nothing; the select pulse (its lock sound on the
-/// first frame) scales the reticle; a waypoint record gets the range at
-/// 0.4 and its caption at 0.8 of the reticle's height, any other the range
-/// below the centre (to the surface), for a `CSimple` its caption above
-/// it and for a ship its toughness at the lower left. Not here yet: the
-/// HUD waypoint's object (its caption 0.03 higher) and the best-path
-/// object's second caption (D2007).
-fn draw_on_screen_target(
-    ui: &mut Ui,
-    label: NodeId,
-    state: &mut Targeting,
-    record: &TargetRecord,
-    frame_time: f64,
-) {
-    let Some((screen, screen_radius)) = record.screen else {
-        return;
-    };
-    if record.type_flags & TYPE_SHIPS != 0 && !(record.ship_class && record.affiliated) {
-        return;
-    }
-    let mut scale = r(1.0 - (1.0 - f64::from(screen_radius) / f64::from(100.0_f32)) * 0.25);
-    if state.select_pulse < SELECT_PULSE_SECONDS {
-        if state.select_pulse == 0.0 {
-            ui.services.play_or_rewind_ui_sound_slot(LOCK_SOUND);
-        }
-        let pulse = frame_time + f64::from(state.select_pulse);
-        state.select_pulse = r(pulse);
-        let fraction = pulse / f64::from(SELECT_PULSE_SECONDS);
-        if fraction < 1.0 && scale > 0.25 {
-            scale = r((f64::from(scale) - f64::from(0.25_f32)) * fraction + f64::from(0.25_f32));
-        }
-    }
-    let p = reticle_label_point(&ui.camera, f64::from(screen.x), f64::from(screen.y));
-    let height = f64::from(state.reticle_height);
-    let at_y = |y: f64| Vector::new(p.x, r(y), p.z);
-    let distance = neuron_core::num::trunc_to_i32(f64::from(record.distance));
-    if record.type_flags & TYPE_WAYPOINT != 0 {
-        let range = at_y(height * f64::from(0.4_f32) * f64::from(scale) + f64::from(p.y));
-        draw_range_label(ui, label, 0.0, distance, range);
-        let caption = at_y(height * f64::from(0.8_f32) * f64::from(scale) + f64::from(p.y));
-        ui.property(label, Property::Position(caption));
-        return;
-    }
-    let range =
-        at_y((height * f64::from(0.5_f32) - height * 0.1) * f64::from(scale) + f64::from(p.y));
-    draw_range_label(ui, label, record.radius, distance, range);
-    if record.simple {
-        let caption =
-            at_y((height * 0.05 + height * f64::from(0.5_f32)) * f64::from(scale) + f64::from(p.y));
-        ui.property(label, Property::Position(caption));
-    }
-    // A ship's toughness at the reticle's lower left.
-    if record.ship_class {
-        let width = f64::from(state.reticle_width);
-        let y =
-            r((height * f64::from(0.5_f32) - height * 0.16) * f64::from(scale) + f64::from(p.y));
-        let x = r((width * f64::from(0.5_f32) - width * 0.13) * f64::from(scale) + f64::from(p.x));
-        ui.property(label, Property::Position(Vector::new(x, y, p.z)));
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use neuron_client::ui::tree::{ACTIVE, VISIBLE};
 
     use super::*;
 
@@ -447,71 +336,5 @@ mod tests {
             Vector::ZERO,
         );
         assert_eq!(screen, None);
-    }
-
-    fn label_ui() -> (Ui, NodeId) {
-        let mut ui = Ui::new(Surface::new(1024, 768));
-        let label = ui
-            .create(
-                Box::new(TextControlWidget::default()),
-                Some("TextControl"),
-                None,
-                &mut neuron_client::ui::tree::Payload::None,
-            )
-            .expect("the label");
-        ui.node_mut(label).unwrap().flags |= ACTIVE | VISIBLE;
-        (ui, label)
-    }
-
-    #[test]
-    fn without_a_scanner_the_label_is_hidden_and_without_a_player_ship_left_shown() {
-        let (mut ui, label) = label_ui();
-        let mut state = Targeting::default();
-        let input = TargetingInput {
-            player: true,
-            ..TargetingInput::default()
-        };
-        draw_target_reticle(&mut ui, label, &mut state, &input, 0.1);
-        assert_eq!(ui.node(label).unwrap().flags & VISIBLE, 0);
-        let input = TargetingInput {
-            player: true,
-            scanner: true,
-            ..TargetingInput::default()
-        };
-        draw_target_reticle(&mut ui, label, &mut state, &input, 0.1);
-        assert_ne!(ui.node(label).unwrap().flags & VISIBLE, 0);
-    }
-
-    #[test]
-    fn a_target_change_restarts_the_select_pulse() {
-        let (mut ui, label) = label_ui();
-        let mut state = Targeting {
-            last_target_id: 7,
-            select_pulse: 0.3,
-            ..Targeting::default()
-        };
-        let record = TargetRecord {
-            id: 9,
-            type_flags: 0,
-            screen: None,
-            distance: 100.0,
-            radius: 10.0,
-            ship_class: false,
-            affiliated: false,
-            simple: true,
-        };
-        let input = TargetingInput {
-            player: true,
-            player_ship: true,
-            scanner: true,
-            target: Some(record),
-        };
-        draw_target_reticle(&mut ui, label, &mut state, &input, 0.1);
-        assert_eq!((state.last_target_id, state.select_pulse), (9, 0.0));
-        assert_eq!(
-            ui.node(label).unwrap().flags & VISIBLE,
-            0,
-            "hidden at the end"
-        );
     }
 }

@@ -66,6 +66,9 @@ pub trait SoundCalls {
     }
     /// `SetClientAudioFadeTargetRate`.
     fn set_audio_fade_target_rate(&mut self, _target: f32, _rate: f32) {}
+    /// The sounds' `rand` draws from `shared` from now on (the
+    /// single-player process's one CRT state).
+    fn link_rand(&mut self, _shared: &neuron_core::rng::SharedCrtState) {}
     /// `TickClientAudioFade`: whether the master fade moved or was snapped
     /// since the last tick.
     fn tick_audio_fade(&mut self, _dt: f32) -> bool {
@@ -517,6 +520,9 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
 impl SoundCalls for SoundLayer<'_, '_> {
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         Some(self)
+    }
+    fn link_rand(&mut self, shared: &neuron_core::rng::SharedCrtState) {
+        self.sound.rand.link(shared);
     }
     fn set_background_music(&mut self, nickname_id: u32, flags: u32, fade: f32) -> bool {
         self.sound

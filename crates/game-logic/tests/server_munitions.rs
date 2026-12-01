@@ -115,7 +115,7 @@ fn mine_state(cx: &Cx<'_>, h: ObjHandle) -> MineState {
 /// One server frame of he01 and the global time after it.
 fn frame(cx: &mut Cx<'_>, dt: f32) {
     world::step_system(cx, he01(), dt);
-    cx.world.update_global_time(dt);
+    cx.world.update_global_time(f64::from(dt));
 }
 
 fn destroyed(events: &[WorldEvent], who: u32) -> Option<u32> {

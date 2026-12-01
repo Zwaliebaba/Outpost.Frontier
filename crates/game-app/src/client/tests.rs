@@ -225,6 +225,29 @@ fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
     );
 }
 
+/// The interface's update hands the engine's game options to the services
+/// the windows ask (`GetGameOption`, D1116 removed): a plain interface
+/// answers the startup defaults.
+#[test]
+fn the_interface_update_hands_the_game_options_to_the_services() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            assert!(cx.core.services.borrow().game_options.is_none());
+            frames(states, cx, 1);
+            assert_eq!(
+                cx.core.services.borrow().game_options,
+                Some(neuron_client::engine::options::GameOptions::default())
+            );
+        },
+    );
+}
+
 #[test]
 fn the_menu_reaches_state_one_builds_the_column_and_the_oracle_sees_it() {
     let calls = Calls::default();
