@@ -1467,9 +1467,10 @@ fn beam_texture<I: Interface, C: Clock>(
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
-/// option). The HUD's turret and rear views (P5.7), the letterbox (P5.4)
-/// and the NeuroNet main button's panel (P5.10) stay false until those
-/// packages (D1112).
+/// option), and the client's letterbox (`IsLetterboxVisible`, which the
+/// script camera raises). The HUD's turret and rear views (P5.7) and the
+/// NeuroNet main button's panel (P5.10) stay false until those packages
+/// (D1112).
 fn flight_frame<C: Clock>(
     ui: Option<&mut Ui>,
     core: &ClientCore<'_, C>,
@@ -1481,6 +1482,7 @@ fn flight_frame<C: Clock>(
         } else {
             core.frame_dt
         },
+        letterbox: core.cinema.letterbox.visible(),
         ..crate::player_behavior::FlightFrame::default()
     };
     if let Some(ui) = ui {
@@ -1551,6 +1553,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
         let mut app = launched_app(surface, system);
+        // A script request of the entry's frame (the opening's camera)
+        // finds the cameras ready, as in `InitSpaceState`'s last wait.
+        if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            space_state::take_script_requests(&mut app, link, session.world());
+        }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
@@ -1690,6 +1698,24 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::WeaponsFrame { options, fx },
             );
         });
+        // The script camera's letterbox targets (`SetLetterboxTarget`),
+        // then the bars on the active camera (`UpdateLetterbox`).
+        for effect in std::mem::take(&mut app.script_effects) {
+            if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
+                let opaque = core.cinema.fade.opaque();
+                core.cinema.letterbox.set_target(target, speed, opaque);
+            }
+        }
+        if let Some(mode) = app.cameras.active() {
+            let camera = &mut app.cameras.camera_mut(mode).camera;
+            let surface = (camera.surface.width, camera.surface.height);
+            core.cinema.letterbox.update_space(
+                Some((crate::cinema::space_camera_key(mode), camera)),
+                surface,
+                dt,
+            );
+        }
+        core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
             for _ in 0..broadcasts {
