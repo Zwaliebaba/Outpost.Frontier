@@ -203,8 +203,8 @@ impl NodeTolerance {
 
 /// The port's own client's tolerances on `menu_walk.txt`: none. D290's
 /// one pixel on the main menu column's six heights went when the port drew
-/// `Agency FB` in Arial, the face GDI substitutes on the runner, instead of
-/// Bahnschrift SemiCondensed (decision O29, as amended for decision O59):
+/// a missing `Agency FB` in Arial, the face GDI substitutes on the runner,
+/// instead of Bahnschrift SemiCondensed (decision O29 as amended):
 /// the "Normal" style autoscales to GDI's 26 pixels.
 pub const PORT_RUN_TOLERANCES: &[NodeTolerance] = &[];
 

@@ -8,20 +8,27 @@
 //! the data and, where neither the game's own `DATA/FONTS` nor the system
 //! has a face, asks for the face this table gives; Arial for any other.
 //!
-//! The reference is CI's Windows runner (decision O59 (1)), which has none
-//! of the Office faces. There GDI's mapper answers the client's `LOGFONTA`
+//! Owner, 2026-12-01 (decision O29 as amended): a face is drawn like GDI
+//! draws it, the installed face first, else GDI's substitute. [`resolve`]
+//! asks for the face asked for in the game's `DATA/FONTS`, then in the
+//! system's fonts, and consults [`TABLE`] only when neither has it. On a
+//! machine with `Agency FB` the menu draws in `Agency FB`.
+//!
+//! On CI's Windows runner, the reference of decision O59 (1), the Office
+//! faces are missing. There GDI's mapper answers the client's `LOGFONTA`
 //! (`DEFAULT_CHARSET`, `OUT_TT_PRECIS`, `lfPitchAndFamily` 0) for a face it
 //! lacks with Arial: `GetTextFaceA` reports `Arial` for `Agency FB` and
 //! `Arial Unicode MS` at every height `Oracle.exe gdi-fonts` asked for
-//! (`tests/vectors/gdi_fonts.jsonl`), and the main menu's captions draw in
-//! Arial. So the outline faces take Arial too. `FixedSys` is still on
-//! Windows, as a raster face GDI draws and DirectWrite cannot; Consolas, a
+//! (`tests/vectors/gdi_fonts.jsonl`). So the missing outline faces take
+//! Arial; Bahnschrift SemiCondensed is no longer used. `FixedSys` is on
+//! Windows as a raster face GDI draws and DirectWrite cannot; Consolas, a
 //! fixed-pitch outline face, stands in for it (divergence D290).
 
 /// The face of last resort, GDI's own choice for a face it lacks.
 pub const LAST_RESORT: &[u8] = b"Arial";
 
-/// The fixed substitutes, by face name (compared ignoring ASCII case).
+/// The fixed substitutes for missing faces, by face name (compared
+/// ignoring ASCII case).
 pub const TABLE: [(&[u8], &[u8]); 4] = [
     (b"Agency FB", b"Arial"),
     (b"Arial Unicode MS", b"Arial"),
@@ -36,6 +43,36 @@ pub fn substitute(face: &[u8]) -> &'static [u8] {
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(face))
         .map_or(LAST_RESORT, |&(_, sub)| sub)
+}
+
+/// Where a face came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceSource {
+    /// The requested face, from the game's `DATA/FONTS`.
+    Private,
+    /// The requested face, from the system's installed fonts.
+    System,
+    /// A stand-in from the system's fonts, for a face neither has.
+    Substitute,
+}
+
+/// The face for `requested`: from `private` (the game's `DATA/FONTS`),
+/// then `system` (the installed fonts); only when both lack it, its
+/// [`substitute`] from `system`, else [`LAST_RESORT`]. Each lookup answers
+/// a face name with the font it found, or `None`.
+pub fn resolve<T>(
+    requested: &[u8],
+    mut private: impl FnMut(&[u8]) -> Option<T>,
+    mut system: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<(T, FaceSource)> {
+    if let Some(font) = private(requested) {
+        return Some((font, FaceSource::Private));
+    }
+    if let Some(font) = system(requested) {
+        return Some((font, FaceSource::System));
+    }
+    let font = system(substitute(requested)).or_else(|| system(LAST_RESORT))?;
+    Some((font, FaceSource::Substitute))
 }
 
 #[cfg(test)]
@@ -90,5 +127,84 @@ mod tests {
             .find(|l| field(l, "face") == Some("FixedSys"))
             .and_then(|l| field(l, "text_face"));
         assert_eq!(fixedsys, Some("Fixedsys"));
+    }
+
+    /// A mocked font set: the names it has, answered with the name found.
+    fn has<'a>(faces: &'a [&'a str]) -> impl FnMut(&[u8]) -> Option<String> + 'a {
+        move |face| {
+            faces
+                .iter()
+                .find(|f| f.as_bytes().eq_ignore_ascii_case(face))
+                .map(|f| (*f).to_owned())
+        }
+    }
+
+    /// An installed face is used, not its substitute.
+    #[test]
+    fn an_installed_face_is_used() {
+        let system = ["Agency FB", "Arial", "Consolas"];
+        assert_eq!(
+            resolve(b"Agency FB", has(&[]), has(&system)),
+            Some(("Agency FB".to_owned(), FaceSource::System))
+        );
+        // The game's own font files come first.
+        assert_eq!(
+            resolve(b"agency fb", has(&["Agency FB"]), has(&["Arial"])),
+            Some(("Agency FB".to_owned(), FaceSource::Private))
+        );
+        assert_eq!(
+            resolve(b"FixedSys", has(&[]), has(&["FixedSys", "Consolas"])),
+            Some(("FixedSys".to_owned(), FaceSource::System))
+        );
+    }
+
+    /// A missing face takes its substitute, then the last resort.
+    #[test]
+    fn a_missing_face_takes_its_substitute() {
+        let system = ["Arial", "Consolas", "Bahnschrift"];
+        assert_eq!(
+            resolve(b"Agency FB", has(&[]), has(&system)),
+            Some(("Arial".to_owned(), FaceSource::Substitute))
+        );
+        assert_eq!(
+            resolve(b"Arial Unicode MS", has(&["Consolas"]), has(&system)),
+            Some(("Arial".to_owned(), FaceSource::Substitute))
+        );
+        assert_eq!(
+            resolve(b"FixedSys", has(&[]), has(&system)),
+            Some(("Consolas".to_owned(), FaceSource::Substitute))
+        );
+        // The substitute missing too: the last resort.
+        assert_eq!(
+            resolve(b"FixedSys", has(&[]), has(&["Arial"])),
+            Some(("Arial".to_owned(), FaceSource::Substitute))
+        );
+        assert_eq!(resolve(b"Agency FB", has(&[]), has(&[])), None);
+    }
+
+    /// The private fonts are asked only for the face asked for, never for a
+    /// substitute, and the system for the substitute only after the face.
+    #[test]
+    fn the_lookups_run_in_order() {
+        let mut asked = Vec::new();
+        let log = std::cell::RefCell::new(&mut asked);
+        let found = resolve(
+            b"Agency FB",
+            |face| {
+                log.borrow_mut()
+                    .push(format!("private {}", String::from_utf8_lossy(face)));
+                None::<()>
+            },
+            |face| {
+                log.borrow_mut()
+                    .push(format!("system {}", String::from_utf8_lossy(face)));
+                (face == b"Arial").then_some(())
+            },
+        );
+        assert_eq!(found, Some(((), FaceSource::Substitute)));
+        assert_eq!(
+            asked,
+            ["private Agency FB", "system Agency FB", "system Arial"]
+        );
     }
 }
