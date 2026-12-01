@@ -741,7 +741,7 @@ pub fn update<T, S>(
     flight_frame: &crate::player_behavior::FlightFrame,
     skip_local_server_tick: bool,
     dt: f32,
-    weapons: WeaponsFrame<'_>,
+    mut weapons: WeaponsFrame<'_>,
 ) -> i32
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -765,6 +765,10 @@ where
     let world = session.world();
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
+    if !skip_local_server_tick {
+        // The shots this frame's delivery queued (`slot_34`).
+        remote_fire(app, link, world, &mut weapons, single_player);
+    }
     if !skip_local_server_tick {
         let reports =
             crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
@@ -1015,6 +1019,66 @@ where
         ));
     }
     lines
+}
+
+/// The shots of other sources the delivery queued
+/// (`IClientImpl::SendCommonFireWeapon`, [`ClientReceiver::remote_fires`]):
+/// each object's `slot_34` (`CliShipFireWeapons` with source 0, not the
+/// player's connection) with its hardpoints and its target, the launchers
+/// firing directly with their effects and fire sounds; a shot of an
+/// object the client no longer has is dropped. Nothing goes to the server.
+///
+/// [`ClientReceiver::remote_fires`]: crate::receiver::ClientReceiver::remote_fires
+pub fn remote_fire<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+) {
+    let fires = std::mem::take(&mut link.receiver.remote_fires);
+    if fires.is_empty() {
+        return;
+    }
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let data = app.weapon_data.clone();
+    let player_id = link.receiver.login.connection_id;
+    for fire in fires {
+        let Some(h) = link
+            .receiver
+            .objects
+            .find(fire.object_id, 0)
+            .and_then(|(_, o)| o.handle)
+        else {
+            continue;
+        };
+        let target = neuron_core::math::Vector::new(
+            fire.target[0].value(),
+            fire.target[1].value(),
+            fire.target[2].value(),
+        );
+        let mut cx = crate::weapons_fx::FireCx {
+            world: &mut *world,
+            objects: &mut link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            fx: &mut *weapons.fx,
+            options: weapons.options,
+            player: ship,
+            player_id,
+            first_person: app.cameras.active()
+                == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+            single_player,
+        };
+        let _ = app
+            .weapons
+            .fire_weapons(&mut cx, h, &fire.hardpoints, Some(target), 0);
+    }
 }
 
 /// The HUD's fire commands at the start of the space update, before the
