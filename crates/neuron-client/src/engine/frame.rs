@@ -32,7 +32,8 @@
 //! 5. The clear (`ClearWin3DBuffers(0x4100)` after a black clear colour),
 //!    the frame's camera (`Win3DApplyCamera`), then the scene: the backdrop and the star sphere through
 //!    `FLAppearance`, the models' instance trees through the render manager
-//!    (`RenderInstance`), the deformable models (`IDeformable::Draw`), the
+//!    (`RenderInstance`, each drawn model's batched faces flushed right
+//!    after it, as `DrawSpaceObject` does for rank 3 and up), the deformable models (`IDeformable::Draw`), the
 //!    particle effects between `BeginDraw` and `EndDraw` (the particle part
 //!    of `SpaceEffectsDrawFrame`: `LESSEQUAL` and no dithering around it,
 //!    the `BATCH_PARTICLES` option handed to `SetUseMaterialBatcher`; the
@@ -337,6 +338,11 @@ impl<B: Backend + 'static> Engine<B> {
                 device: &mut shading.device,
                 handles: &shading.handles,
             };
+            // `GameCameraBeginFrame`'s `Win3DSetViewport(camera)`: the
+            // scene draws in the camera's rectangle (between the letterbox's
+            // bars), after the whole surface's clear.
+            let viewport = camera.viewport();
+            self.win3d.set_viewport(&mut pipe, Some(viewport));
             apply_camera(&mut self.win3d, &mut pipe, camera);
         }
         {
@@ -421,13 +427,25 @@ impl<B: Backend + 'static> Engine<B> {
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
                     }
-                    services.render_instance(
-                        &mut clipped,
+                    // `DrawSpaceObject` (`space_scene_obj_draw.cpp`): the
+                    // render manager's rank 3 and up flushes the batcher, so
+                    // an object's translucent faces draw right after it,
+                    // under its lights and the pass's depth states.
+                    let request = crate::render::mesh::manager::DrawRequest {
+                        flags: 0,
+                        matrix: None,
+                        extra: None,
+                    };
+                    let rank = services.manager.render_instance(
+                        &mut *services.stack,
+                        &mut MeshView(&mut clipped),
                         model.root.index() as usize,
                         1.0,
-                        0,
-                        None,
+                        &request,
                     );
+                    if rank >= 3 {
+                        services.stack.flush_all(1);
+                    }
                     report.models += 1;
                 }
             }

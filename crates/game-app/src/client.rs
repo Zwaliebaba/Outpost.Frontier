@@ -307,6 +307,8 @@ pub struct ClientCore<'a, C: Clock> {
     pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The server whose game data the services' name table came from.
+    pub fmt_names_server: Option<u64>,
     /// The open scan notice's scanner and good (`G_NnMissionMessageScanner`,
     /// `G_NnMissionMessageGood`); `None` without a scan notice.
     pub scan_notice: Option<u32>,
@@ -460,6 +462,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_screen_up: false,
                 sound_listener: None,
                 cursor_drawn: false,
+                fmt_names_server: None,
                 scan_notice: None,
                 scan_notice_good: 0,
                 skip_frame_draw: false,
@@ -1568,6 +1571,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .and_then(|l| l.receiver.login.selected.as_ref())
                 .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
+        // The names a format string's values stand for, once per server.
+        if self.core.fmt_names_server != Some(self.core.server_count) {
+            let table = self.core.session.as_deref_mut().map(|s| {
+                std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
+                    s.world().data(),
+                ))
+            });
+            if table.is_some() {
+                self.core.fmt_names_server = Some(self.core.server_count);
+            }
+            self.core.services.borrow_mut().fmt_names = table;
+        }
         // And the game options as the engine holds them (`GetGameOption`).
         {
             let options = neuron_client::engine::options::GameOptions {
@@ -2370,11 +2385,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 ));
             }
         }
-        // The HUD camera's draw (`HudCameraDraw`): with the camera
-        // watching an object and the interface and HUD options on, the
-        // elements' `Render` (`HudElementListRender`).
+        // The HUD camera's draw (`HudCameraDraw`), which only the HUD
+        // cameras' `DrawScene` runs (the script, death, static and docking
+        // cameras draw the scene alone, `FGameCamera::DrawScene`): with the
+        // camera watching an object and the interface and HUD options on,
+        // the elements' `Render` (`HudElementListRender`).
         let watched = app.cameras.active_camera().and_then(|c| c.watched);
-        let watching = watched.is_some();
+        let hud_camera = app
+            .cameras
+            .active()
+            .is_some_and(crate::space_camera::SpaceCameraMode::is_hud_camera);
+        let watching = watched.is_some() && hud_camera;
         core.sound_listener = app.cameras.active_camera().map(|c| {
             let mut view = [0.0; 12];
             view[..9].copy_from_slice(&c.camera.world.to_words());
