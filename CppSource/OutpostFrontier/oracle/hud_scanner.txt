@@ -1,0 +1,42 @@
+# Oracle script (P5.11): the cargo scanner (NN_Scanner) in flight. Load the space save the
+# client-oracle job's ScanSave makes (SpaceSave's AutoSave.fl edit with the player about 1 km
+# from he01's parked ships, inside the new player's ge_s_scanner_01 cargo_scan_range of 2000),
+# then filter the contact list to ships, target the first row, scan its cargo
+# (USER_SCAN_CARGO, 0x8a, HudTarget::OnEvent -> OpenScanner -> OpenNnScanner) and close the
+# scanner with the same command.
+# Run after hud_target.txt (.github/workflows/client-oracle.yml, step "Run the oracle
+# scripts"). No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\hud_scanner.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump space
+
+# The contact list's ship filter (HUD_ContactList::SetProperty 0x26 on ShipsFilterButton),
+# then its first row's click (SelectEntry): the nearest ship becomes the target.
+clickat ShipsFilterButton
+wait 40
+dump ships
+clickat ContactListIcon0
+wait 40
+dump target
+
+# USER_SCAN_CARGO (0x8a): the scanner opens over the target's cargo (the scan's voice, the
+# window's sound 0xd), then the same command closes it (slot 23's 0xef02, sound 0xe).
+command USER_SCAN_CARGO
+wait 60
+dump scanner
+command USER_SCAN_CARGO
+wait 40
+dump scanner-closed
+
+quit
