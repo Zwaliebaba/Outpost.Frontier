@@ -327,6 +327,9 @@ pub struct ClientCore<'a, C: Clock> {
     loading_requested: bool,
     /// The server's identity: a new number for every server started.
     server_count: u64,
+    /// The server whose CRT state the client's generators share
+    /// ([`Self::server_count`] when linked).
+    rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
     start_server: StartLocalServer<'a>,
@@ -423,6 +426,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 options_page: None,
                 loading_requested: false,
                 server_count: 0,
+                rand_linked: None,
                 iclient_log: None,
                 start_server,
                 request,
@@ -998,6 +1002,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.apply_hud_commands();
     }
     fn tick_local_server(&mut self, dt: f32) {
+        // One CRT state per thread in the reference: in single player the
+        // client's generators draw from the in-process server's (D1421).
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+            && self.core.rand_linked != Some(self.core.server_count)
+        {
+            let shared = session.world().rng().share();
+            self.core.location_parts.rand.link(&shared);
+            self.interface.with_sound(&mut |s| s.link_rand(&shared));
+            self.core.rand_linked = Some(self.core.server_count);
+        }
         let skip = self.skip_local_server_tick();
         let core = &mut self.core;
         let Some(link) = core.link.as_mut() else {
@@ -1395,6 +1410,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
         let mut app = launched_app(surface, system);
+        if let Some(session) = cx.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            app.rand.link(&session.world().rng().share());
+        }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);

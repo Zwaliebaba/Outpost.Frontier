@@ -127,6 +127,13 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
     // UpdateSpaceState: 6 without a camera; with the player's camera the
     // frame stays in space (0).
     let mut app = SpaceApp::new(Default::default(), 0);
+    // The client's generators draw from the in-process server's CRT state,
+    // as the single-player client's frame links them (D1421).
+    app.rand.link(
+        &game_app::session::Session::world(&mut session)
+            .rng()
+            .share(),
+    );
     let root = outdir();
     if let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") {
         app.ship_cameras = ShipCameraTable::from_config(&Host::new(root.join("data")), &config);
