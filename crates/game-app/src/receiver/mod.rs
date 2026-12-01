@@ -25,7 +25,22 @@
 //! costumes, the story star, the best path, the space-script camera, the
 //! game objects' equipment) logs the call, does what is ported and counts
 //! the rest in [`ClientReceiver::unported_effects`]; the other messages are
-//! counted in [`ClientReceiver::unported`] until their packages port them.
+//! counted in [`ClientReceiver::unported`] until their packages port them,
+//! and each kind is named on stderr the first time it arrives.
+//!
+//! The C++ client's IClient slots this receiver does not take yet
+//! (`oracle_iclient_proxy.cpp`; the transport's own methods 9, 16 to 20 and
+//! 125 left out), by owner as the conductor settled them (2026-12-01):
+//!
+//! | Owner | Slots |
+//! |---|---|
+//! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
+//! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
+//! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*` |
+//!
+//! A port that takes one of them removes it here.
 
 pub mod args;
 pub mod location;
@@ -347,7 +362,7 @@ impl ClientReceiver {
                 | ServerMessage::GfDestroyNewsBroadcast(_)
                 | ServerMessage::GfUpdateNewsBroadcast(_)
                 | ServerMessage::GfCompleteNewsBroadcastList(_)) => self.gameflow(c, m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                m => self.unported_message(m.name()),
             },
             ToClient::Common(m) => match m {
                 CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
@@ -358,7 +373,7 @@ impl ClientReceiver {
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                m => self.unported_message(m.name()),
             },
         }
     }
@@ -368,6 +383,17 @@ impl ClientReceiver {
         if let Some(log) = self.log.as_mut() {
             log.call(slot, method, args);
         }
+    }
+
+    /// A message no handler takes yet: counted in [`Self::unported`], and
+    /// named once on stderr the first time it arrives, so that a run shows
+    /// every kind it met.
+    fn unported_message(&mut self, name: &'static str) {
+        let count = self.unported.entry(name).or_default();
+        if *count == 0 {
+            eprintln!("IClient: {name} arrived and is not handled yet");
+        }
+        *count += 1;
     }
 
     /// A slot's effect on a sub-system not ported yet.
@@ -1472,6 +1498,28 @@ mod tests {
         app.leave_requested = true;
         land(&mut link.receiver, 11, 0, 0xabd2_2f43);
         assert_eq!(frame(&mut link, &mut app, false), 6);
+    }
+
+    #[test]
+    fn an_unhandled_message_is_counted_and_writes_no_line() {
+        let mut r = ClientReceiver::new(true);
+        for _ in 0..2 {
+            let cash = game_sim::protocol::to_client::SetCash { value: 500 };
+            r.deliver(None, 1, ToClient::Server(cash.into()));
+        }
+        assert_eq!(
+            r.unported.get("FLPACKET_SERVER_SETCASH"),
+            Some(&2),
+            "{:?}",
+            r.unported
+        );
+        assert!(
+            r.log
+                .as_ref()
+                .map(IClientLog::lines)
+                .unwrap_or_default()
+                .is_empty()
+        );
     }
 
     #[test]
