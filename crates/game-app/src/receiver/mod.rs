@@ -29,6 +29,7 @@
 
 pub mod args;
 pub mod location;
+pub mod player_equipment;
 
 use std::collections::BTreeMap;
 
@@ -178,8 +179,12 @@ pub struct PlayerState {
     /// The player's credits (`GetPlayerCreditsbaseline`): the selected
     /// character's money (`SendServerSetCash` is not handled yet, D2013).
     pub credits: u32,
-    /// The player's equipment (`SendServerSetEquipment`).
+    /// The player's equipment (`G_PlayerEquipDescList`: `SendServerSetEquipment`,
+    /// and the list routines of [`player_equipment`]).
     pub equipment: Vec<EquipRecord>,
+    /// `G_EquipListGeneration`: bumped by each change of `equipment`
+    /// (`GetPlayerEquipRevisionbaseline`).
+    pub equip_generation: u32,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
     /// `G_SpaceNextState` (`space_state.cpp`): the client state the space
@@ -832,7 +837,7 @@ impl ClientReceiver {
             a.uint("ClientId", client_id);
             args::equip_desc_vector(a, "Equipment", &records);
         });
-        self.player.equipment = records;
+        self.player.sync_equipment(records);
     }
 
     /// `IClientImpl::SendServerSetStartRoom` (slot 28).

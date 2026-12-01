@@ -264,7 +264,9 @@ where
     // `ApplyCharacterSelectEquipFields`: the record's ship, equipment and
     // money become the player's.
     link.receiver.player.ship_arch = record.ship_archetype;
-    link.receiver.player.equipment.clone_from(&record.equipment);
+    link.receiver
+        .player
+        .sync_equipment(record.equipment.clone());
     link.receiver.player.credits = record.money;
     link.receiver.login.selected = Some(record.clone());
     true
