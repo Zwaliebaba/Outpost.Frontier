@@ -165,16 +165,29 @@ fn the_items_effects_follow_the_equipment() {
     let companion = companion.expect("the contrail started");
     assert_eq!(host, keys[0].watch());
     assert!(companion.particle.is_some());
+    // Each contrail's and the thruster's effect is in the fighter's list.
     let attached = equip
         .wrappers
         .iter()
-        .filter(|((h, _), w)| *h == fighter && matches!(w, EquipFxWrapper::AttachedFx { .. }))
+        .filter(|((h, _), w)| {
+            *h == fighter
+                && matches!(
+                    w,
+                    EquipFxWrapper::AttachedFx {
+                        companion: Some(_),
+                        ..
+                    } | EquipFxWrapper::Thruster {
+                        companion: Some(_),
+                        ..
+                    }
+                )
+        })
         .count();
     assert!(attached >= 1);
     assert_eq!(
         effects.object_lists.get(&host).map(|l| l.nodes.len()),
         Some(attached),
-        "the fighter's list holds each contrail"
+        "the fighter's list holds each effect"
     );
     // The particle-system effect is made at the effect's first walk
     // (`ParticleEffectCreateParticleFxNodes`), so the first update's
@@ -225,4 +238,100 @@ fn the_items_effects_follow_the_equipment() {
     };
     effects.prune_object_lists(&|_| false, &host_view, &mut fx);
     assert!(effects.object_lists.is_empty());
+}
+
+/// The mission fighter's thruster (`ge_s_thruster_01`) starts its exhaust
+/// (`gf_ge_s_thruster_01`) on `hpthrust`, found under the thruster's root
+/// (`FindHardpoint_PS`). Activating the thruster sets the exhaust's
+/// intensity to 1, deactivating it to 0 (the frame's edges, D1417).
+#[test]
+fn the_thrusters_exhaust_follows_its_activation() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(&mut world, b"ge_fighter", b"msn_playerloadout", 0.0);
+    let mut objects = ClientObjects::default();
+    let id = world.get(fighter).expect("ship").simple.id;
+    objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"ge_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let mut run =
+        |world: &World, effects: &mut SpaceEffects, fx: &mut Hosts<Particles, RecordingSounds>| {
+            let mut cx = EquipFxCx {
+                world,
+                objects: &objects,
+                effects,
+                db: &db,
+                cli: &cli,
+                options,
+                fx,
+            };
+            equip.sync(&mut cx);
+            equip.update(&mut cx);
+            equip.wrappers.iter().find_map(|(&(_, item), w)| match w {
+                EquipFxWrapper::Thruster { companion, .. } => Some((item, *companion)),
+                _ => None,
+            })
+        };
+    let (item, companion) = run(&world, &mut effects, &mut fx).expect("the thruster's wrapper");
+    let particle = companion
+        .and_then(|c| c.particle)
+        .expect("the exhaust started on hpthrust");
+    // As if the effect's first walk made its particle-system effect.
+    effects.particles.get_mut(particle).expect("live").fx = Some(FxHandle(7));
+    let set_active = |world: &mut World, on: bool| {
+        if let Some(e) = world
+            .get_mut(fighter)
+            .and_then(|o| o.equipped.as_deref_mut())
+            .and_then(|eq| eq.equipment.by_id_mut(item))
+        {
+            e.active = on;
+        }
+    };
+    let was = world
+        .get(fighter)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| eq.equipment.by_id(item))
+        .is_some_and(|e| e.active);
+    set_active(&mut world, !was);
+    run(&world, &mut effects, &mut fx);
+    let expect = if was { 0.0 } else { 1.0 };
+    assert_eq!(fx.particles.intensities.last(), Some(&expect));
+    set_active(&mut world, was);
+    run(&world, &mut effects, &mut fx);
+    assert_eq!(fx.particles.intensities.last(), Some(&(1.0 - expect)));
+    // No edge, no call.
+    let calls = fx.particles.intensities.len();
+    run(&world, &mut effects, &mut fx);
+    assert_eq!(fx.particles.intensities.len(), calls);
 }
