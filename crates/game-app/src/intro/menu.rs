@@ -84,6 +84,14 @@ pub trait MenuHost {
     fn player_base_id(&self) -> u32 {
         0
     }
+    /// State 10's poll: what the preferences window did to the client's
+    /// globals in the reference (its options, its key map, the files it
+    /// writes, the video mode it sets), taken from the window
+    /// ([`crate::nn_preferences::PreferencesState::changes`] and its save
+    /// request).
+    fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
+        let _ = state;
+    }
 }
 
 /// `FMenuNavState`: the parts the ported states use.
@@ -240,7 +248,7 @@ impl MenuNav {
                     }
                 }
             }
-            10 => self.poll_options(ui),
+            10 => self.poll_options(ui, host),
             18 => self.poll_load_game(ui, host),
             // Poll index 9: into the game, its base's state or space's.
             0x14 => {
@@ -266,7 +274,7 @@ impl MenuNav {
     /// Poll index 4 (state 10): without a preferences window, state 1; a
     /// closed one is deleted and state 1 follows; else the page's result
     /// becomes the state, cleared once taken.
-    fn poll_options(&mut self, ui: &mut Ui) {
+    fn poll_options(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) {
         let Some(page) = self.options_page else {
             self.current = 1;
             return;
@@ -284,8 +292,11 @@ impl MenuNav {
             return;
         };
         let closed = ui
-            .widget::<crate::nn_preferences::NnPreferences>(window)
-            .is_some_and(|w| w.state.closed);
+            .widget_mut::<crate::nn_preferences::NnPreferences>(window)
+            .is_some_and(|w| {
+                host.preferences_changed(&mut w.state);
+                w.state.closed
+            });
         let Some(p) = ui.widget_mut::<PageOptions>(page) else {
             return;
         };
