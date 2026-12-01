@@ -775,8 +775,8 @@ impl Widget for HudManeuvers {
     /// `HUD_Maneuvers::Update`: with the cursor, the interface and HUD
     /// options and the player and without the letterbox, the bar laid out
     /// (`UpdateButtons`), else hidden with its children; then
-    /// `Win3D::Update`. The throttle ramp waits for the commands that set
-    /// its rate (D1131).
+    /// `Win3D::Update`. The throttle ramp runs with the bar's commands
+    /// (`hud::apply_commands`).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         let shown = ui.services.game_option(OPT_INTERFACE_GROUP) != 0
             && ui.services.game_option(OPT_HUD) != 0

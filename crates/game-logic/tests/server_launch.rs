@@ -267,7 +267,7 @@ fn an_npc_launches_from_a_docking_ring() {
     loop {
         frame += 1;
         world::physics_update(&mut cx, FRAME);
-        cx.world.update_global_time(FRAME);
+        cx.world.update_global_time(f64::from(FRAME));
         let lines = heard();
         if frame <= done_after {
             assert!(lines.is_empty(), "frame {frame}: {lines:?}");
@@ -430,7 +430,7 @@ fn an_npc_launches_from_a_station() {
             .completed
             .len();
         world::physics_update(&mut cx, dt);
-        cx.world.update_global_time(dt);
+        cx.world.update_global_time(f64::from(dt));
         let lines = heard();
         let m = cx.world.behavior_manager(npc).unwrap();
         let ended = m.state.completed.len() > results;

@@ -129,6 +129,11 @@ impl SceneProgram {
         &self.player
     }
 
+    /// The engine's playback, mutably.
+    pub fn player_mut(&mut self) -> &mut Player {
+        &mut self.player
+    }
+
     /// `Slot17GetDuration`.
     #[must_use]
     pub fn duration(&self) -> i32 {
