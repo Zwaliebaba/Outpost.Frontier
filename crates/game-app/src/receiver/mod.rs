@@ -20,8 +20,10 @@
 //! and `SendServerPlaySoundEffect` (124), the story's `SendServerMissionSaveA`
 //! (74, which asks the server for the save, `MissionSaveB`) and
 //! `SendServerSetStoryCue` (90, a stub in the reference), the tractor and
-//! item slots ([`tractor`]: 5, 64, 65), `SendServerRequestReturned` (83),
-//! `SendServerFormationUpdate` (121), and the location controller's
+//! item slots ([`tractor`]: 5, 64, 65), the trade lanes'
+//! `SendCommonGoTradeLane` (6), `SendCommonStopTradeLane` (7) and
+//! `SendServerActivateObject` (56) over [`crate::tradelane`],
+//! `SendServerRequestReturned` (83), `SendServerFormationUpdate` (121), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
 //! [`location::LocationDb`].
 //! A slot whose effect belongs to a
@@ -40,7 +42,6 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
-//! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
 //! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*` |
 //!
@@ -53,6 +54,7 @@ pub mod tractor;
 
 use std::collections::BTreeMap;
 
+use game_sim::ai::behavior::LaneEvent;
 use game_sim::object::World;
 use game_sim::protocol::common::{
     ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, SetInterfaceState, SetMissionLog,
@@ -266,6 +268,8 @@ pub struct ClientReceiver {
     pub player: PlayerState,
     /// The client's game objects.
     pub objects: ClientObjects,
+    /// The client's trade-lane ring runtime (slots 6, 7 and 56).
+    pub lanes: crate::tradelane::TradeLanes,
     /// `SinglePlayer()`.
     pub single_player: bool,
     /// The oracle mode's IClient log, when the mode is on.
@@ -297,6 +301,7 @@ impl ClientReceiver {
             login: LoginState::default(),
             player: PlayerState::default(),
             objects: ClientObjects::default(),
+            lanes: crate::tradelane::TradeLanes::default(),
             single_player: true,
             log: oracle.then(IClientLog::new),
             unported: BTreeMap::new(),
@@ -379,7 +384,7 @@ impl ClientReceiver {
                 ServerMessage::SetAddItem(m) => self.set_add_item(world.as_deref(), c, &m),
                 ServerMessage::SetRemoveItem(m) => self.set_remove_item(c, &m),
                 ServerMessage::SetCash(m) => self.set_cash(c, m.value),
-                ServerMessage::ActivateObject(m) => self.activate_object(c, &m),
+                ServerMessage::ActivateObject(m) => self.activate_object(world.as_deref(), c, &m),
                 ServerMessage::CancelMusic(_) => self.cancel_music(c),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
@@ -416,8 +421,8 @@ impl ClientReceiver {
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
                 CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
-                CommonMessage::GoTradeLane(m) => self.go_trade_lane(c, &m),
-                CommonMessage::StopTradeLane(m) => self.stop_trade_lane(c, &m),
+                CommonMessage::GoTradeLane(m) => self.go_trade_lane(world, c, &m),
+                CommonMessage::StopTradeLane(m) => self.stop_trade_lane(world, c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
@@ -1211,39 +1216,165 @@ impl ClientReceiver {
         self.player.music_override = None;
     }
 
-    /// `IClientImpl::SendCommonGoTradeLane` (slot 6):
-    /// `TradeLaneIClientGoTradelane`, the player behaviour's lane event and
-    /// the ship's lane start, not ported yet (D1718).
-    fn go_trade_lane(&mut self, client_id: u32, info: &GoTradeLane) {
+    /// `IClientImpl::SendCommonGoTradeLane` (slot 6),
+    /// `TradeLaneIClientGoTradelane` (`tradelane_fx.cpp:1469-1495`): the
+    /// player's behaviour manager hears the ship enter the lane (the type-4
+    /// event: entering, the fast exit, no speed, the ship and both rings),
+    /// the ship uses the lane (`CShip::use_tradelane(true)`) and, with the
+    /// ship and both rings found, the lane's start command
+    /// ([`crate::tradelane::TradeLanes::start_command`]). Without a world
+    /// (multiplayer, P5.10) the effect is counted as unported.
+    fn go_trade_lane(&mut self, world: Option<&mut World>, client_id: u32, info: &GoTradeLane) {
         let bytes = args::go_trade_lane(info);
         self.call(6, "SendCommonGoTradeLane", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        self.unported_effect("SendCommonGoTradeLane");
+        let Some(world) = world else {
+            self.unported_effect("SendCommonGoTradeLane");
+            return;
+        };
+        let event = LaneEvent {
+            entering: true,
+            exit_requested: false,
+            fast_exit: info.field_0c != 0,
+            speed: 0.0,
+            ship: info.object_id,
+            entrance: info.tradelane_ring1,
+            exit: info.tradelane_ring2,
+        };
+        self.notify_player_behavior(world, &event);
+        let ship = self
+            .objects
+            .find(info.object_id, 1)
+            .map(|(k, o)| (k, o.handle));
+        if let Some((_, Some(h))) = ship {
+            world.use_tradelane(h, true);
+        }
+        let ring1 = self.objects.find(info.tradelane_ring1, 2).map(|(k, _)| k);
+        let ring2 = self.objects.find(info.tradelane_ring2, 2).map(|(k, _)| k);
+        if let (Some((ship, _)), Some(ring1), Some(ring2)) = (ship, ring1, ring2) {
+            let view = crate::tradelane::LaneView {
+                world: &*world,
+                objects: &self.objects,
+                player: self.player_ship_key(),
+            };
+            let _ = self
+                .lanes
+                .start_command(&view, ring1, ring2, ship, info.field_0c != 0);
+        }
     }
 
-    /// `IClientImpl::SendCommonStopTradeLane` (slot 7):
-    /// `TradeLaneIClientStopTradelane(ship, entrance)`, not ported yet
-    /// (D1718).
-    fn stop_trade_lane(&mut self, client_id: u32, info: &StopTradeLane) {
+    /// `IClientImpl::SendCommonStopTradeLane` (slot 7),
+    /// `TradeLaneIClientStopTradelane(ship, entrance)`
+    /// (`tradelane_fx.cpp:1497-1519`): the player's behaviour manager hears
+    /// the ship leave the lane (the type-4 event with the ship and the
+    /// entrance ring); then, with the ship found, it stops using the lane
+    /// (`use_tradelane(false)`) and leaves its ring
+    /// ([`crate::tradelane::TradeLanes::ship_stop`]). Without a world the
+    /// effect is counted as unported.
+    fn stop_trade_lane(&mut self, world: Option<&mut World>, client_id: u32, info: &StopTradeLane) {
         self.call(7, "SendCommonStopTradeLane", |a| {
             a.uint("ClientId", client_id)
                 .uint("ShipId", info.ship_id)
                 .uint("TradelaneRing1", info.tradelane_ring1)
                 .uint("TradelaneRing2", info.tradelane_ring2);
         });
-        self.unported_effect("SendCommonStopTradeLane");
+        let Some(world) = world else {
+            self.unported_effect("SendCommonStopTradeLane");
+            return;
+        };
+        let event = LaneEvent {
+            ship: info.ship_id,
+            entrance: info.tradelane_ring1,
+            ..LaneEvent::default()
+        };
+        self.notify_player_behavior(world, &event);
+        let Some((ship, handle)) = self
+            .objects
+            .find(info.ship_id, 1)
+            .map(|(k, o)| (k, o.handle))
+        else {
+            return;
+        };
+        if let Some(h) = handle {
+            world.use_tradelane(h, false);
+        }
+        let view = crate::tradelane::LaneView {
+            world: &*world,
+            objects: &self.objects,
+            player: self.player_ship_key(),
+        };
+        self.lanes.ship_stop(&view, ship);
     }
 
-    /// `IClientImpl::SendServerActivateObject` (slot 56):
-    /// `TradeLaneSPObjActivate(object, activate, +0x08)`, a solar's
-    /// activation, not ported yet (D1718).
-    fn activate_object(&mut self, client_id: u32, info: &ActivateObject) {
+    /// `TlNotifyPlayerBehavior`: the type-4 event to the behaviour manager
+    /// of the player's ship, nothing without the ship or a manager.
+    fn notify_player_behavior(&self, world: &mut World, event: &LaneEvent) {
+        let player = self
+            .player_ship_key()
+            .and_then(|k| self.objects.get(k))
+            .and_then(|o| o.handle);
+        if let Some(h) = player {
+            world.lane_event(h, event);
+        }
+    }
+
+    /// `IClientImpl::SendServerActivateObject` (slot 56),
+    /// `TradeLaneSPObjActivate(object, activate, ship)`
+    /// (`tradelane_fx.cpp:1447-1467`): an object not found is reported; a
+    /// solar runs `TradeLaneClientSolarActivate` (a lane ring's side
+    /// command, [`crate::tradelane::TradeLanes::ring_side_command`], then
+    /// outside single player `CSolar::activate`, which the client's own
+    /// objects do not have yet, D1718); a ship is reported as the combat
+    /// mode no longer supported.
+    fn activate_object(&mut self, world: Option<&World>, client_id: u32, info: &ActivateObject) {
         let bytes = args::activate_object(info);
         self.call(56, "SendServerActivateObject", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        self.unported_effect("SendServerActivateObject");
+        let found = self
+            .objects
+            .find(info.object_id, 0)
+            .map(|(k, o)| (k, o.kind, o.handle));
+        let Some((key, kind, handle)) = found else {
+            diag::dump(
+                DumpFlags::WARNING,
+                &format!(
+                    "{ICLIENT_S_CPP}(1520) : *** WARNING: SPObjActivate failed... probably \
+                     jump-gate in old system closing?\n"
+                ),
+            );
+            return;
+        };
+        match kind {
+            ClientObjectKind::Solar => {
+                let activate = info.activate != 0;
+                let Some(world) = world else {
+                    self.unported_effect("SendServerActivateObject");
+                    return;
+                };
+                if handle.is_some_and(|h| world.is_lane_ring(h)) {
+                    let view = crate::tradelane::LaneView {
+                        world,
+                        objects: &self.objects,
+                        player: self.player_ship_key(),
+                    };
+                    self.lanes
+                        .ring_side_command(&view, key, info.field_08, activate);
+                }
+                if !self.single_player {
+                    self.unported_effect("CSolar::activate");
+                }
+            }
+            ClientObjectKind::Ship => diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "{ICLIENT_S_CPP}(1512) : *** ERROR: Combat mode no longer supported! \
+                     (Ignorable)"
+                ),
+            ),
+            _ => {}
+        }
     }
 
     /// `IClientImpl::SendServerPlaySoundEffect` (slot 124): the sound
@@ -1685,6 +1816,130 @@ mod tests {
             lines[4],
             r#"{"frame":0,"seq":5,"slot":77,"m":"SendServerSetCash","a":{"ClientId":1,"Cash":900}}"#
         );
+    }
+
+    /// A game object and its world object.
+    type LaneObject = (crate::objects::GameobjKey, game_sim::object::ObjHandle);
+
+    /// A receiver whose player flies ship 11, over a world of three lane
+    /// rings with the ship before the first.
+    fn lane_receiver() -> (ClientReceiver, World, [LaneObject; 3], LaneObject) {
+        use crate::tradelane::tests as lanes;
+        let mut r = ClientReceiver::new(true);
+        r.player.character_id = 11;
+        let mut world = lanes::world();
+        let rings = lanes::rings(&mut world, &mut r.objects);
+        let ship = lanes::ship(&mut world, &mut r.objects, 11, 100.0);
+        (r, world, rings, ship)
+    }
+
+    #[test]
+    fn a_go_trade_lane_uses_the_lane_and_starts_the_ships_run() {
+        let (mut r, mut world, [(a, _), (b, _), _], (ship, h)) = lane_receiver();
+        let ids = crate::tradelane::tests::RINGS;
+        let go = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[1],
+            field_0c: 0,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(go.into()));
+        assert!(world.is_using_tradelane(h));
+        let lane = r.lanes.ship(ship);
+        assert!(lane.riding() && lane.on_ring());
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[11][..]));
+        assert_eq!(r.lanes.ring_ships(b, 1), None);
+        assert!(r.unported_effects.is_empty());
+        // Rings that are not neighbours: the lane is used, no run starts.
+        let (mut r, mut world, _, (ship, h)) = lane_receiver();
+        let skip = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[2],
+            field_0c: 1,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(skip.into()));
+        assert!(world.is_using_tradelane(h));
+        assert!(!r.lanes.ship(ship).on_ring());
+        assert_eq!(r.lanes.live_count(), 0);
+    }
+
+    #[test]
+    fn a_stop_trade_lane_stops_the_lane_use_and_leaves_the_ring() {
+        let (mut r, mut world, [(a, _), ..], (ship, h)) = lane_receiver();
+        let ids = crate::tradelane::tests::RINGS;
+        let go = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[1],
+            field_0c: 0,
+        };
+        let stop = StopTradeLane {
+            ship_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[1],
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(go.into()));
+        r.deliver(Some(&mut world), 1, ToClient::Common(stop.into()));
+        assert!(!world.is_using_tradelane(h));
+        assert_eq!(r.lanes.ship(ship), crate::tradelane::ShipLane::default());
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[][..]));
+        // An unknown ship: logged, nothing else.
+        let stop = StopTradeLane {
+            ship_id: 99,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: 0,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(stop.into()));
+        assert!(r.unported_effects.is_empty());
+        let lines = log_lines(&r);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[2],
+            r#"{"frame":0,"seq":3,"slot":7,"m":"SendCommonStopTradeLane","a":{"ClientId":1,"ShipId":99,"TradelaneRing1":257,"TradelaneRing2":0}}"#
+        );
+    }
+
+    #[test]
+    fn an_activate_object_on_a_lane_ring_activates_it_for_the_ship() {
+        let (mut r, mut world, [(a, _), ..], (ship, h)) = lane_receiver();
+        let ids = crate::tradelane::tests::RINGS;
+        let on = ActivateObject {
+            object_id: ids[0],
+            activate: 1,
+            field_08: 11,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(on.clone().into()));
+        // In front of the ring: its side 1, the ship on the node, not
+        // riding and not using the lane.
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[11][..]));
+        assert!(r.lanes.ship(ship).on_ring() && !r.lanes.ship(ship).riding());
+        assert!(!world.is_using_tradelane(h));
+        let off = ActivateObject {
+            activate: 0,
+            ..on.clone()
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(off.into()));
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[][..]));
+        assert!(!r.lanes.ship(ship).on_ring());
+        // An object not found, and a ship: reported, nothing else.
+        for object_id in [0x777, 11] {
+            let m = ActivateObject {
+                object_id,
+                ..on.clone()
+            };
+            r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        }
+        assert!(!r.lanes.ship(ship).on_ring());
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(
+            log_lines(&r)[0],
+            r#"{"frame":0,"seq":1,"slot":56,"m":"SendServerActivateObject","a":{"ClientId":1,"Info":"01010000010000000b000000"}}"#
+        );
+        // Outside single player the solar's own activation is not ported.
+        r.single_player = false;
+        r.deliver(Some(&mut world), 1, ToClient::Server(on.into()));
+        assert_eq!(r.unported_effects.get("CSolar::activate"), Some(&1));
     }
 
     #[test]

@@ -717,7 +717,8 @@ impl SpaceApp {
 /// - No installed camera: 6 at once.
 /// - Unless the local server's tick is held (`ShouldSkipLocalServerTick`):
 ///   the next state reset to 0, then the simulation half
-///   ([`crate::space_frame::simulate`]; single player).
+///   ([`crate::space_frame::simulate`]; single player), then the trade
+///   lanes' tick ([`crate::tradelane::TradeLanes::detach_tick`]).
 /// - In the scene bracket: `UpdateMouseFlightDirection` on the player's
 ///   ship with `flight_frame`.
 /// - The pending landing ([`process_pending_land`]): 3.
@@ -767,6 +768,17 @@ where
         for m in reports {
             link.send(ToServer::Client(m));
         }
+        // `TradeLaneDetachTick(dt)` after the collision pass.
+        let receiver = &mut link.receiver;
+        let view = crate::tradelane::LaneView {
+            world: &*world,
+            objects: &receiver.objects,
+            player: receiver
+                .objects
+                .find(receiver.player.character_id, 1)
+                .map(|(k, _)| k),
+        };
+        receiver.lanes.detach_tick(&view, dt);
     }
     let ship = link
         .receiver

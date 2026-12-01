@@ -67,6 +67,7 @@ pub mod star_system;
 pub mod startup_config;
 pub mod table_layouts;
 pub mod timing;
+pub mod tradelane;
 pub mod weapons_fx;
 
 /// Start the client application: off Windows, only the banner.
