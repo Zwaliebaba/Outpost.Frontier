@@ -299,6 +299,7 @@ pub fn world_config(s: &Scenario) -> WorldConfig {
         },
         server_physics: true,
         seed: s.seed,
+        client_hand_over: false,
     }
 }
 
