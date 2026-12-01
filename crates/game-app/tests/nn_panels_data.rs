@@ -742,8 +742,8 @@ fn run_roster(dir: &Path, catalogs: &TextCatalogs) -> Roster {
 /// `USER_PAUSE`, then `clickat PauseButtonBox<row>`): the menu compared with
 /// the dump labelled `pause_label` when there is one, then the load and
 /// save window the row opens, compared with `label`'s dump, and cancelled.
-/// The main command handler is not in the port's registry (D1113), so the
-/// test calls `NnPauseOpen`'s make itself; docked in single player, with no
+/// The test calls `NnPauseOpen`'s make itself (`confirm_quit` opens the
+/// menu through the main command handler's `USER_PAUSE`); docked in single player, with no
 /// letterboxed sequence running (the scripts can be skipped).
 #[allow(clippy::too_many_arguments)]
 fn pause_and_load_save(
