@@ -114,6 +114,9 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// `FRoomRuntime::Update` on the room runtimes, after the controller's
+    /// tick, over the rooms' server state and data.
+    fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
     /// The RTC ids of the sequences that stopped since the last take
     /// (`IServer::RTCDone` at each stop), in order.
     fn take_rtc_done(&mut self) -> Vec<u32> {
