@@ -4,8 +4,8 @@
 //! HUD camera's next update gives every gun and fires at
 //! ([`crate::hud_camera::update_fire`]).
 //!
-//! Not here (D2007): the lead markers' crosses (`DrawLeadMarkers`) and the
-//! fire attitude the cursor's colour follows.
+//! The lead markers' crosses are [`super::draw::draw_lead_cross`]'s. Not
+//! here (D2007): the fire attitude the cursor's colour follows.
 
 use game_sim::object::{ObjHandle, World};
 use neuron_client::ui::camera::Camera;
