@@ -104,6 +104,8 @@ pub trait LocationHost {
     fn nav_bar_destroy(&mut self);
     /// `NnArrivalTextDestroy`.
     fn arrival_text_destroy(&mut self);
+    /// `StopAllClientSounds`: every client sound stopped.
+    fn stop_all_sounds(&mut self) {}
     /// `NotifyInventoryLocationLeft`.
     fn inventory_location_left(&mut self);
     /// A base change's player state: `SetPlayerBaseId`,
@@ -898,6 +900,9 @@ mod tests {
             self.events.push(format!("room scene {room}"));
         }
         fn arrival_text_destroy(&mut self) {}
+        fn stop_all_sounds(&mut self) {
+            self.events.push("stop all sounds".to_owned());
+        }
         fn inventory_location_left(&mut self) {}
         fn base_changed(&mut self, base: u32, location: u32) {
             self.events.push(format!("base changed {base} {location}"));
@@ -1010,13 +1015,18 @@ mod tests {
         assert_eq!(c.ref_counts(10, 12), (0, 0));
         assert!(c.room(11).is_none(), "the old base's rooms unloaded");
 
-        // Leaving the base: no room of it is drawn from the next frame.
+        // Leaving the base (`LeaveGameflowBase`): no room of it is drawn
+        // from the next frame; every sound stopped, then no base.
         server.sent.clear();
         host.events.clear();
-        c.leave_base(&mut server, &mut host);
+        crate::base::gameflow::leave_gameflow_base(&mut c, &mut server, &mut host);
         assert_eq!(
             host.events.first().map(String::as_str),
             Some("room scene 0")
+        );
+        assert_eq!(
+            host.events[host.events.len().saturating_sub(2)..],
+            ["stop all sounds", "base changed 0 0"]
         );
         assert_eq!(
             server.sent,

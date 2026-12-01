@@ -122,14 +122,16 @@ pub fn enter_gameflow_base(
     true
 }
 
-/// `LeaveGameflowBase`: the base left through the controller, then the
-/// player's base and location cleared.
+/// `LeaveGameflowBase`: the base left through the controller, every
+/// client sound stopped (`StopAllClientSounds`), then the player's base and
+/// location cleared.
 pub fn leave_gameflow_base(
     controller: &mut LocationController,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
     controller.leave_base(server, host);
+    host.stop_all_sounds();
     host.base_changed(0, 0);
 }
 
