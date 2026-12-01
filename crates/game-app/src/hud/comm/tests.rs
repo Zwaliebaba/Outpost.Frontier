@@ -273,7 +273,10 @@ fn the_pan_follows_the_bearing_and_skips_steep_or_near_speakers() {
     let left = pan(-100.0, 100.0, 0.0, &sound);
     let a = 45f64.to_radians() * 0.5;
     let expected = 20.0 * (-a.sin()) * 100.0 / a.cos();
-    assert!((f64::from(left) - expected).abs() < 1e-3, "{left} against {expected}");
+    assert!(
+        (f64::from(left) - expected).abs() < 1e-3,
+        "{left} against {expected}"
+    );
     assert_eq!(right, -left);
     // Behind counts as in front (|y|).
     assert_eq!(pan(100.0, -100.0, 0.0, &sound), right);
@@ -319,7 +322,8 @@ fn a_positional_line_pans_by_its_speaker_in_the_listeners_frame() {
     view[4] = 1.0;
     view[8] = 1.0;
     host.listener = Some(view);
-    host.objects.insert(60, (Vector::new(-200.0, 0.0, 0.0), 10.0));
+    host.objects
+        .insert(60, (Vector::new(-200.0, 0.0, 0.0), 10.0));
     let mut inboxes = CommInboxes::default();
     let mut slots = CommSlots::default();
     // Chatter between two others: channel B, positional.
@@ -333,5 +337,68 @@ fn a_positional_line_pans_by_its_speaker_in_the_listeners_frame() {
         host.pans.iter().any(|&(_, p)| p == expected && p != 0.0),
         "{:?} against {expected}",
         host.pans
+    );
+}
+
+#[test]
+fn the_caption_names_the_speaker_then_the_message() {
+    let mut ids = |i: u32| format!("<{i}>").encode_utf16().collect::<Vec<u16>>();
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    // A ship with a group: the group's name, then the message's.
+    let ship = SpeakerNames {
+        pilot: None,
+        group_ids: Some(7),
+        object_ids: 9,
+    };
+    assert_eq!(caption_text(Some(&ship), 5, &mut ids), Some(w("<7>\n<5>")));
+    // A pilot and a group fill both lines; the message's name is left out.
+    let piloted = SpeakerNames {
+        pilot: Some(w("Juni")),
+        ..ship.clone()
+    };
+    assert_eq!(
+        caption_text(Some(&piloted), 5, &mut ids),
+        Some(w("Juni\n<7>"))
+    );
+    // Without a pilot or a group: the object's name.
+    let plain = SpeakerNames {
+        pilot: Some(Vec::new()),
+        group_ids: Some(0),
+        object_ids: 9,
+    };
+    assert_eq!(caption_text(Some(&plain), 0, &mut ids), Some(w("<9>")));
+    // No speaker: the message's name alone; nothing at all: no text.
+    assert_eq!(caption_text(None, 5, &mut ids), Some(w("<5>")));
+    assert_eq!(caption_text(None, 0, &mut ids), None);
+}
+
+#[test]
+fn a_talking_head_makes_its_caption_and_hides_it_when_the_window_closes() {
+    let mut host = Host::new();
+    let mut inboxes = CommInboxes::default();
+    let mut slots = CommSlots::default();
+    assert!(inboxes.send(Some(1), msg(50, 1, &[10])));
+    slots.update(&mut host, &mut inboxes, 1.0 / 30.0, true);
+    // The host has no names: no text.
+    assert_eq!(slots.a.channel.caption_ops, [CaptionOp::Create(None)]);
+    slots.a.channel.caption_ops.clear();
+    // The speaker goes: the window closes and the caption hides.
+    host.objects.remove(&50);
+    slots.update(&mut host, &mut inboxes, 1.0 / 30.0, true);
+    assert_eq!(slots.a.channel.caption_ops, [CaptionOp::Hide]);
+    slots.a.channel.caption_ops.clear();
+    // The next talking head deletes it first.
+    host.objects
+        .insert(50, (Vector::new(1000.0, 0.0, 0.0), 100.0));
+    for _ in 0..200 {
+        host.advance();
+        slots.update(&mut host, &mut inboxes, 1.0 / 30.0, true);
+    }
+    slots.a.channel.caption_ops.clear();
+    assert!(inboxes.send(Some(1), msg(50, 1, &[10])));
+    slots.update(&mut host, &mut inboxes, 1.0 / 30.0, true);
+    assert_eq!(
+        slots.a.channel.caption_ops,
+        [CaptionOp::Delete, CaptionOp::Create(None)]
     );
 }

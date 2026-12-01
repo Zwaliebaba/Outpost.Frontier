@@ -14,10 +14,13 @@
 //! divergence D1115's.
 
 use game_sim::data::zone::euler_matrix;
-use neuron_client::ui::children::{ButtonInit, create_button_control};
+use neuron_client::ui::children::{
+    ButtonInit, TextInit, create_button_control, create_text_control,
+};
 use neuron_client::ui::control::ControlMesh;
+use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::tree::{
-    ACTIVE, DrawHost, MeshPass, NodeId, UNREGISTERED, Ui, VISIBLE, Widget,
+    ACTIVE, DrawHost, MeshPass, NodeId, Property, UNREGISTERED, Ui, VISIBLE, Widget,
 };
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Transform, Vector};
@@ -229,6 +232,8 @@ pub struct HudReceiver {
     /// The C runtime's `rand` for the static's offset (the caller's
     /// generator, D513).
     pub rand: neuron_core::rng::CrtRand,
+    /// Channel A's caption control (`CommText`), a child of the receiver.
+    pub caption: Option<NodeId>,
 }
 
 /// A loaded corner mesh.
@@ -274,6 +279,7 @@ impl Default for HudReceiver {
             corner_mesh: None,
             static_blend: 2,
             rand: neuron_core::rng::CrtRand::default(),
+            caption: None,
         }
     }
 }
@@ -501,6 +507,66 @@ impl Widget for HudReceiver {
 pub fn find(ui: &Ui) -> Option<NodeId> {
     ui.registered()
         .find(|&id| ui.widget::<HudReceiver>(id).is_some())
+}
+
+/// The caption's text control: "Normal" at (-0.51, 0.229, -1), 0.129 x
+/// 0.06, no ids, centred, anchored at its corner (`Arg6` 1.0 is not read).
+const CAPTION_INIT: TextInit<'static> = TextInit {
+    style: Some(b"Normal"),
+    position: Vector::new(-0.51, 0.229, -1.0),
+    hardpoint: None,
+    width: 0.129,
+    height: 0.06,
+    ids: 0,
+    justification: 1,
+    tooltip: 0,
+    corner_anchor: true,
+};
+
+/// Channel A's caption changes (`FCommChannel`'s `CommText`) applied under
+/// the receiver `node`, in order.
+pub fn apply_caption(ui: &mut Ui, node: NodeId, ops: Vec<super::comm::CaptionOp>) {
+    use super::comm::CaptionOp;
+    for op in ops {
+        let caption = ui.widget::<HudReceiver>(node).and_then(|r| r.caption);
+        match op {
+            CaptionOp::Delete => {
+                if let Some(c) = caption {
+                    ui.delete_tree(c);
+                }
+                if let Some(r) = ui.widget_mut::<HudReceiver>(node) {
+                    r.caption = None;
+                }
+            }
+            CaptionOp::Hide => {
+                if let Some(n) = caption.and_then(|c| ui.node_mut(c)) {
+                    n.flags &= !(ACTIVE | VISIBLE);
+                }
+            }
+            CaptionOp::Create(text) => {
+                let Some(c) = create_text_control(ui, node, b"CommText", &CAPTION_INIT) else {
+                    continue;
+                };
+                if let Some(n) = ui.node_mut(c) {
+                    n.flags |= ACTIVE | VISIBLE;
+                }
+                if let Some(t) = ui.widget_mut::<TextControlWidget>(c) {
+                    t.text.text.set_multi_line(true);
+                }
+                ui.property(c, Property::Colour(HUD_CHROME, true));
+                if let Some(text) = text {
+                    ui.with_widget(c, (), |w, ui| {
+                        if let Some(t) = w.as_any_mut().downcast_mut::<TextControlWidget>() {
+                            t.text.set_text(ui, c, Some(&text));
+                        }
+                    });
+                }
+                if let Some(r) = ui.widget_mut::<HudReceiver>(node) {
+                    r.caption = Some(c);
+                }
+            }
+        }
+    }
 }
 
 /// The element (`HUD_Receiver`'s `HUDItem` face).

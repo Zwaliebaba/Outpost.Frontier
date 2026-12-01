@@ -587,9 +587,16 @@ fn run_flight(spec: &FlightRun) {
             judged_windows(&ours, dump, spec.windows),
             judged_windows(&cpp, dump, spec.windows),
         );
+        // Every dump has the judged HUD windows (a screen's, such as the
+        // scanner's, only while it is open).
+        let hud_judged = spec
+            .windows
+            .iter()
+            .filter(|w| HUD_WINDOWS.contains(w))
+            .count();
         assert!(
-            b.len() >= spec.windows.len(),
-            "the C++ dump {dump} has the judged windows"
+            b.len() >= hud_judged,
+            "the C++ dump {dump} has the judged HUD windows"
         );
         // A judged window only the port has differs too.
         for (name, _) in &a {

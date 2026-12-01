@@ -860,6 +860,14 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             let dynamic_comm_head = ui.services.perf_option(b"USE_DYNAMIC_COMM_HEAD") > 0.0;
             let ui_sounds = {
                 let catalog = |ids: u32| ui.ids_string(ids);
+                let ids_text = |ids: u32| {
+                    let Some(c) = ui.catalogs.as_deref() else {
+                        return Vec::new();
+                    };
+                    let mut buffer = [0u16; 0x100];
+                    let n = c.string_with_card_fallback_into(ids, &mut buffer);
+                    buffer[..n].to_vec()
+                };
                 let mut host = crate::hud::comm::ClientComm {
                     sound: &mut *sound,
                     world,
@@ -870,6 +878,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     ids: &catalog,
                     dynamic_comm_head,
                     listener,
+                    ids_text: &ids_text,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 std::mem::take(&mut host.ui_sounds)
@@ -884,6 +893,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 .window_layout_due
                 .then_some((channel.window_open, channel.window_fraction));
             let camera = ui.camera;
+            let caption_ops = std::mem::take(&mut slots.a.channel.caption_ops);
+            slots.b.channel.caption_ops.clear();
+            crate::hud::receiver::apply_caption(ui, node, caption_ops);
             if let Some(r) = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node) {
                 r.slots = slots;
                 if let Some((open, fraction)) = window {

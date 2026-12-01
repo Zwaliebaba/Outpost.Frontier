@@ -313,6 +313,14 @@ pub trait CommHost {
     fn sound(&self) -> CommSound {
         CommSound::default()
     }
+    /// The caption's names of the speaker, `None` without them.
+    fn speaker_names(&self, _id: u32) -> Option<SpeakerNames> {
+        None
+    }
+    /// `GetIdsStringWWithRawFallback` (0x100 units).
+    fn ids_text(&self, _ids: u32) -> Vec<u16> {
+        Vec::new()
+    }
     /// `Stop` and `Release`.
     fn stop(&mut self, source: SourceId);
     /// `PushClientSoundDucking`, `PopClientSoundDucking`.
@@ -391,6 +399,75 @@ pub struct CommChannel {
     /// The last tick ran past its open test, so the window's `Layout` (and
     /// the camera's viewport) is due with [`Self::window_fraction`].
     pub window_layout_due: bool,
+    /// The caption control (`CommText`) exists.
+    caption: bool,
+    /// What the receiver does to the caption control, in order.
+    pub caption_ops: Vec<CaptionOp>,
+}
+
+/// A change to the comm's caption control (`CommText`, a "TextControl"
+/// under the receiver), which the receiver's window applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptionOp {
+    /// `Win3DDeleteTree(CommText)`.
+    Delete,
+    /// `WinFactoryCreate("CommText", "TextControl", receiver)`, shown and
+    /// set up (`Init`, multi-line, the HUD's chrome colour), with its text
+    /// when there is one (`SetText`).
+    Create(Option<Vec<u16>>),
+    /// `CloseWindow`: hidden (flags without 3).
+    Hide,
+}
+
+/// What the caption reads of the speaker (`Appearance`'s name lines).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpeakerNames {
+    /// `GetShipPilotName` (a ship's `get_pilot_name`), `None` or empty
+    /// without one.
+    pub pilot: Option<Vec<u16>>,
+    /// A ship's `get_group_name`, `None` for another object.
+    pub group_ids: Option<u32>,
+    /// `GetObjectIdsName`.
+    pub object_ids: u32,
+}
+
+/// `Appearance`'s caption text: the speaker's pilot name, its group's name
+/// (a ship), else the object's name; then the message's name ids while
+/// fewer than two lines; `None` with no line.
+#[must_use]
+pub fn caption_text(
+    speaker: Option<&SpeakerNames>,
+    name_ids: u32,
+    ids: &mut dyn FnMut(u32) -> Vec<u16>,
+) -> Option<Vec<u16>> {
+    let newline = u16::from(b'\n');
+    let mut text = Vec::new();
+    let mut lines = 0;
+    if let Some(s) = speaker {
+        if let Some(pilot) = s.pilot.as_ref().filter(|p| !p.is_empty()) {
+            text.extend_from_slice(pilot);
+            lines = 1;
+        }
+        if let Some(group) = s.group_ids.filter(|&g| g != 0) {
+            if lines > 0 {
+                text.push(newline);
+            }
+            text.extend(ids(group));
+            lines += 1;
+        }
+        if lines == 0 && s.object_ids != 0 {
+            text.extend(ids(s.object_ids));
+            lines = 1;
+        }
+    }
+    if name_ids != 0 && lines < 2 {
+        if lines > 0 {
+            text.push(newline);
+        }
+        text.extend(ids(name_ids));
+        lines += 1;
+    }
+    (lines > 0).then_some(text)
 }
 
 /// `IServer::CommComplete`'s arguments: the sender, the receiver, the
@@ -442,6 +519,7 @@ impl CommChannel {
     /// `FCommChannel::Reset` (and `PlayNoPortrait`'s head): the voice
     /// stopped, the portrait flag cleared.
     pub fn reset(&mut self, host: &mut dyn CommHost) {
+        self.delete_caption();
         self.stop_voice(host);
         self.was_busy = false;
         self.complete = (0, 0, 0);
@@ -613,12 +691,26 @@ impl CommChannel {
     fn close_window(&mut self) {
         self.window_open_request = false;
         self.window_close_request = true;
+        if self.caption {
+            self.caption_ops.push(CaptionOp::Hide);
+        }
     }
 
-    /// `Appearance`'s window half: the voice stopped, the speaker watched,
-    /// the window opening; without the portrait detail the channel has no
-    /// portrait (`bNoPortrait`; the body with it is D1115's).
-    fn appearance(&mut self, host: &mut dyn CommHost, speaker: u32) {
+    /// `Win3DDeleteTree(CommText)` when there is one.
+    fn delete_caption(&mut self) {
+        if self.caption {
+            self.caption_ops.push(CaptionOp::Delete);
+            self.caption = false;
+        }
+    }
+
+    /// `Appearance` without the body: the caption deleted, the voice
+    /// stopped, the speaker watched, the window opening; without the
+    /// portrait detail the channel has no portrait (`bNoPortrait`; the
+    /// body with it is D1115's); the caption made with the speaker's and
+    /// the message's names.
+    fn appearance(&mut self, host: &mut dyn CommHost, speaker: u32, name_ids: u32) {
+        self.delete_caption();
         self.stop_voice(host);
         self.was_busy = false;
         self.complete = (0, 0, 0);
@@ -627,6 +719,12 @@ impl CommChannel {
         self.window_close_request = false;
         self.window_open = true;
         self.no_portrait = !host.dynamic_comm_head();
+        // The caption: the speaker's names while it is there, then the
+        // message's.
+        let names = host.object(speaker).and(host.speaker_names(speaker));
+        let text = caption_text(names.as_ref(), name_ids, &mut |ids| host.ids_text(ids));
+        self.caption_ops.push(CaptionOp::Create(text));
+        self.caption = true;
     }
 
     /// `FCommChannel::WindowTick` without the body: an open window takes
@@ -753,6 +851,12 @@ impl CommHost for DuckHost<'_> {
     }
     fn sound(&self) -> CommSound {
         self.inner.sound()
+    }
+    fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
+        self.inner.speaker_names(id)
+    }
+    fn ids_text(&self, ids: u32) -> Vec<u16> {
+        self.inner.ids_text(ids)
     }
     fn stop(&mut self, source: SourceId) {
         self.inner.stop(source);
@@ -998,7 +1102,7 @@ fn dispatch(
         channel.reset(host);
         host.play_ui_sound(TALKING_HEAD_SOUND);
         // `Appearance`: the window (its portrait is D1115's).
-        channel.appearance(host, msg.sender);
+        channel.appearance(host, msg.sender, msg.caption_ids);
         channel.play(host, &msg, true, false);
         channel.linger = msg.linger;
         return;
@@ -1027,6 +1131,8 @@ pub struct ClientComm<'a> {
     /// The sound listener (the active space camera): its orientation and
     /// position.
     pub listener: Option<[f32; 12]>,
+    /// `GetIdsStringWWithRawFallback(ids, buffer, 0x100)`.
+    pub ids_text: &'a dyn Fn(u32) -> Vec<u16>,
 }
 
 impl CommHost for ClientComm<'_> {
@@ -1061,6 +1167,29 @@ impl CommHost for ClientComm<'_> {
     }
     fn sound(&self) -> CommSound {
         CommSound::from(&self.sound.sound_config())
+    }
+    /// A ship's group name and its archetype's `ids_name`; the port's ships
+    /// have no pilot name, and another object's own name is not read
+    /// (D1115).
+    fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
+        let world = self.world?;
+        let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
+        let o = world.get(h)?;
+        let ship = o.as_ship()?;
+        let object_ids = world
+            .data()
+            .archetypes
+            .ships
+            .get(&o.archetype)
+            .map_or(0, |a| a.eq_obj.root.ids_name.cast_unsigned());
+        Some(SpeakerNames {
+            pilot: None,
+            group_ids: Some(ship.group_name_id),
+            object_ids,
+        })
+    }
+    fn ids_text(&self, ids: u32) -> Vec<u16> {
+        (self.ids_text)(ids)
     }
     fn stop(&mut self, source: SourceId) {
         self.sound
