@@ -132,6 +132,40 @@ pub trait Interface {
     fn effect_shape_handle(&mut self, _name: &[u8], _frame: i32) -> Option<u32> {
         None
     }
+    /// `f` on the UI manager beside the oracle mode's device (the
+    /// renderer's screenshot, the window's posted keys); without an engine
+    /// a device that has neither.
+    fn with_oracle_device(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn crate::oracle::OracleDevice),
+    ) {
+        f(self.ui(), &mut crate::oracle::NoDevice);
+    }
+}
+
+/// The engine's [`crate::oracle::OracleDevice`]: its render device's
+/// `PrintScreen` and, on Windows, the game window's posted keys.
+struct EngineOracleDevice<'a> {
+    screenshot: &'a mut dyn FnMut(
+        &str,
+    ) -> Result<
+        Vec<u8>,
+        neuron_client::render::ff::screenshot::ScreenshotError,
+    >,
+}
+
+impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
+    fn screenshot(&mut self, name: &str) -> Option<Vec<u8>> {
+        (self.screenshot)(name).ok()
+    }
+    #[cfg(windows)]
+    fn post_key(&mut self, vk: u32) -> bool {
+        neuron_client::platform::window::post_key(vk)
+    }
+    #[cfg(not(windows))]
+    fn post_key(&mut self, _: u32) -> bool {
+        false
+    }
 }
 
 impl Interface for Ui {
@@ -171,6 +205,14 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     }
     fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
         Engine::effect_shape_handle(self, name, frame)
+    }
+    fn with_oracle_device(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn crate::oracle::OracleDevice),
+    ) {
+        self.with_ui_and_screenshot(|ui, screenshot| {
+            f(ui, &mut EngineOracleDevice { screenshot });
+        });
     }
 }
 
@@ -717,15 +759,27 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
-        run.script.frame_tick(&mut ClientHost {
-            ui: self.interface.ui(),
-            pending_state: &mut core.pending_state,
-            keymap: &core.keymap,
-            events: &core.events,
-            fire: &mut core.oracle_fire,
-            nn_screen_up: core.nn_screen_up,
-            in_transition: core.location.in_transition,
-            gates: None,
+        let (pending_state, keymap, events, fire) = (
+            &mut core.pending_state,
+            &core.keymap,
+            &core.events,
+            &mut core.oracle_fire,
+        );
+        let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
+        let out = run.out.clone();
+        self.interface.with_oracle_device(&mut |ui, device| {
+            run.script.frame_tick(&mut ClientHost {
+                device,
+                out: &out,
+                ui,
+                pending_state: &mut *pending_state,
+                keymap,
+                events,
+                fire: &mut *fire,
+                nn_screen_up,
+                in_transition,
+                gates: None,
+            });
         });
         let frame = run.script.frame();
         // The HUD's commands the script's lines gave, where the

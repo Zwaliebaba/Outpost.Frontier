@@ -15,6 +15,7 @@ use neuron_client::engine::{
 use neuron_client::render::appearance::Camera;
 use neuron_client::render::deformable::AimDesc;
 use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::render::ff::screenshot::ScreenshotError;
 use neuron_client::render::particles::PoolKind;
 use neuron_client::render::stack::StackEngine;
 use neuron_client::text::font::fake::FakeBackend;
@@ -121,6 +122,15 @@ fn the_engine_draws_frames_of_the_original_data() {
     let mut engine: Engine<RecordingBackend> =
         Engine::new(config, RecordingBackend::default()).expect("the engine");
     let lifecycle = engine.lifecycle();
+
+    // `PrintScreen` beside the interface (the oracle's dump): the name's
+    // format checked first, then the scene, which a recording backend
+    // cannot read.
+    engine.with_ui_and_screenshot(|ui, shot| {
+        assert!(ui.is_some(), "the interface beside the screenshot");
+        assert_eq!(shot("shot_0001_menu-1.bmp"), Err(ScreenshotError::NoScene));
+        assert_eq!(shot("shot_0001_menu-1"), Err(ScreenshotError::NoExtension));
+    });
 
     // What construction loaded from the data.
     let fonts = engine.fonts().map_or(0, |f| f.fonts.len());
