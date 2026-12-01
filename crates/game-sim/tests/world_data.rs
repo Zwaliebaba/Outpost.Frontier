@@ -1363,3 +1363,31 @@ fn the_near_solar_pass_caps_and_deduplicates_the_scan_list() {
     // always-updated entry.
     assert_eq!(frame(&mut world, Some(Vec::new())), (0, 1, 0));
 }
+
+#[test]
+fn an_object_reads_its_radius_from_its_root_instance() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to spawn");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let solars = world.load_system_solars(system);
+    let ship = fighter(&mut world, system, Vector::new(0.0, 0.0, 5000.0));
+    let radius = |h| world.centered_radius(h).expect("an object").0;
+    // The fighter's root instance has its mesh's sphere.
+    assert!(radius(ship) > 1.0, "the fighter's radius: {}", radius(ship));
+    // The sun at the origin is large.
+    let sun = solars
+        .iter()
+        .copied()
+        .find(|&h| {
+            world
+                .get(h)
+                .is_some_and(|o| o.engine.position == Vector::ZERO)
+        })
+        .expect("he01's sun");
+    assert!(radius(sun) > 200.0, "the sun's radius: {}", radius(sun));
+    let sized = solars.iter().filter(|&&h| radius(h) > 0.0).count();
+    println!("{sized} of {} solars have a radius", solars.len());
+}

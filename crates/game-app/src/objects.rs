@@ -207,7 +207,7 @@ impl ObjectView for World {
         Some(ObjectPose {
             position: o.engine.position,
             orientation: o.engine.orientation,
-            radius: o.engine.radius,
+            radius: self.centered_radius(object.handle?)?.0,
             type_bits: simple.then_some(o.simple.type_bits),
             vibe: o.equipped.as_ref().map(|e| e.vibe),
         })

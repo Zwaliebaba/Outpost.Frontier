@@ -682,6 +682,24 @@ impl World {
         &self.scene
     }
 
+    /// `EngineObject::get_centered_radius`: the object's radius and its
+    /// centre (+0x38, +0x3c). The reference's object is its root instance's
+    /// transform, so the engine's `SetInstanceExtent(root, 1, ..)` (a mesh
+    /// part's sphere when the instance is set up, the physics' write-back,
+    /// a shield's sphere) lands in it through `set_centered_radius`; here
+    /// the root instance keeps that extent and the object reads it. An
+    /// object without an instance keeps its own fields.
+    #[must_use]
+    pub fn centered_radius(&self, h: ObjHandle) -> Option<(f32, Vector)> {
+        let o = self.get(h)?;
+        Some(
+            o.engine
+                .instance
+                .and_then(|root| self.scene.instance_own_extent(Some(root)))
+                .unwrap_or((o.engine.radius, o.engine.radius_center)),
+        )
+    }
+
     /// An object.
     #[must_use]
     pub fn get(&self, h: ObjHandle) -> Option<&Object> {

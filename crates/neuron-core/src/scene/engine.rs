@@ -1336,6 +1336,14 @@ impl Engine {
         }
     }
 
+    /// `GetInstanceExtent(instance, 1)` without the borrow: the instance's
+    /// own extent (its transform's), `None` for a missing instance.
+    #[must_use]
+    pub fn instance_own_extent(&self, id: Option<InstanceId>) -> Option<(f32, Vector)> {
+        let instance = self.instance(id?)?;
+        Some((instance.transform.extra, instance.transform.extra_vec))
+    }
+
     /// `GetInstanceExtent(instance, flags)`: with flag 1 the instance's
     /// own extent, else the sphere around its subtree (computed and cached
     /// when stale). A missing instance gives -1 and a zero centre.
