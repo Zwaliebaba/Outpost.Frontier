@@ -20,7 +20,9 @@ The finished Rust build:
   (section 4).
 
 Out of scope: network compatibility with the C++ binaries, bit-exact
-simulation, an internet server list, game controller support, new gameplay.
+simulation, an internet server list, game controller support, new gameplay,
+and distribution to players: an installer, code signing and shipping the
+original data (decision O65 (5)).
 
 ### How "library per library" works here
 
@@ -469,31 +471,81 @@ G5.6 is the gate report on one data run and client-oracle run on main (the
 conductor). The owner plays the campaign in the port from a new game to the
 end, and its findings are fixed before the owner signs the gate off.
 
+**Phase 5 is closed** (decision O65 (1)), as Phase 3 was (decision O52),
+when Gate G5 is signed off, every Phase 5 package meets the definition of
+done, the [README](README.md)'s progress table and the
+[ledger](library-ledger.md) say done, and no temporary row of the
+[divergence register](divergences.md) names a Phase 5 package as its
+remover. G5.5 gives each temporary row of D1100 to D2299 one of three
+outcomes before the gate report: removed by a merged pull request; moved to
+a named Phase 6 package, its row rewritten to name it; or made permanent
+with the owner's sign-off. A row accepted under O48 (3)(b) names the
+package that removes the work it waits for. On 2026-12-01 the register had
+65 temporary rows in that range.
+
 ### Phase 6 — multiplayer and extras
 
-| ID | Work | Size |
-| --- | --- | --- |
-| P6.1 | Multiplayer client flow: address book and direct connect, login, character pages, chat, player trade, groups | L |
-| P6.2 | Dedicated server under load: 128 slots, governor tuning against QUIC backlog, soak test | M |
-| P6.3 | Walk mode in base rooms | M |
-| P6.4 | Volumetric nebula on the programmable-pass API. The C++ loads `nebula_volume.hlsl`, `nebula_composite.hlsl`, `common.hlsli` and `debug_depth.hlsl` from `DATA_EXTRA\SHADERS` and its settings from `DATA_EXTRA\VOLUMETRIC\volumetric.ini`; none of these exist (fact F12). Decided 2026-11-17: new shaders are written from the register layout, loop bounds and settings that `nebula_volume.cpp` documents, kept in `neuron-client/shaders/` with compiled blobs in `neuron-client/compiled_shaders/` (decision T1), and the settings get defaults in code. Accepted by eye (Tier C without reference images) | M |
-| P6.5 | Tick-profile overlay on the tracing spans | S |
+Decision O65 plans the phase. Streams A, B and C start Phase 6 packages
+as their Phase 5 work and G5 items are done; stream D finishes Phase 5's
+carry-over (the rows G5.5 moves, the owner's play-test findings) before
+P6.6 and P6.7. Each stream keeps its divergence range.
+
+| ID | Work | Size | Stream |
+| --- | --- | --- | --- |
+| P6.0 | Multiplayer oracle spike, first: can the C++ client and the C++ server (`OutpostServer` with `RemoteServer` over DirectPlay on loopback, which the runner already enables for the login manager) play a scripted multiplayer session on the Windows runner, with each client's tree dumps and IClient log recorded? The answer decides G6.2's comparison | S | A |
+| P6.1 | Multiplayer client flow: address book and direct connect, login, character pages, chat, player trade, groups | L | A |
+| P6.2 | Dedicated server under load: 128 slots, governor tuning against QUIC backlog, soak test. Fixes G6.3's server thresholds from a measured baseline, for the owner's approval | M | B |
+| P6.3 | Walk mode in base rooms | M | C |
+| P6.4 | Volumetric nebula on the programmable-pass API. The C++ loads `nebula_volume.hlsl`, `nebula_composite.hlsl`, `common.hlsli` and `debug_depth.hlsl` from `DATA_EXTRA\SHADERS` and its settings from `DATA_EXTRA\VOLUMETRIC\volumetric.ini`; none of these exist (fact F12). Decided 2026-11-17: new shaders are written from the register layout, loop bounds and settings that `nebula_volume.cpp` documents, kept in `neuron-client/shaders/` with compiled blobs in `neuron-client/compiled_shaders/` (decision T1), and the settings get defaults in code. Accepted by eye (Tier C without reference images) | M | C |
+| P6.5 | Tick-profile overlay on the tracing spans | S | B |
+| P6.6 | Client performance and stability (decision O65 (4)): a frame-time budget for G5.4's scenes on the owner's machine, measured with P6.5's spans; a two-hour single-player soak through an oracle script and a one-hour multiplayer soak against `OutpostServer`, each with bounded memory growth and no error in the log | M | D |
+| P6.7 | The legacy scan of P7.2 as a CI job on the built executables now, so that Gate G7 only confirms it | S | D |
 
 **Gate G6 (milestone "multiplayer").** Several clients play on one
 dedicated server across a session with launches, docking, combat, trade and
-chat. The three extras work and can each be switched off.
+chat. The extras work and can each be switched off. Decision O65 (2) makes
+the gate checkable with seven items:
+
+- **G6.1** (stream A), the scripted session: Gate G3's two-client test
+  (`apps/outpost-server/tests/g3_client.rs`) grows to four clients on one
+  `OutpostServer`. Each logs in and launches; two dock and trade with the
+  base and with each other (player trade); two fight until one is
+  destroyed and respawns; local and group chat; a group forms and breaks;
+  one client drops and reconnects. Server saves and each client's event
+  log are checked at fixed points. Deterministic, in CI.
+- **G6.2** (stream A), real clients: two `OutpostFrontier.exe` and one
+  `OutpostServer.exe` on the Windows runner, driven by oracle scripts
+  through login, launch, seeing each other, chat and a dock. Each client's
+  tree dumps and IClient log equal the C++ multiplayer session's where
+  P6.0 finds one can run; otherwise the scripts assert the outcomes, and
+  the gate report says that G6.2 had no C++ comparison.
+- **G6.3** (streams B and D), load and soak: P6.2's 128-client soak for an
+  hour within the thresholds the owner approved, and P6.6's client budgets
+  and soaks.
+- **G6.4** (streams C and D), the extras: CI builds and tests the
+  workspace with each port-only feature off and with all on; the owner
+  accepts walk mode and the volumetric nebula by eye.
+- **G6.5** (each stream): no temporary divergence row names a Phase 6
+  package as its remover, by the same three outcomes as G5.5.
+- **G6.6** (the conductor): the gate report on one data run and one
+  client-oracle run on main.
+- **G6.7** (the owner): a play session on a dedicated server with at least
+  one other client on another machine, its findings fixed before the
+  sign-off.
 
 ### Phase 7 — sign-off and removal
 
 | ID | Work |
 | --- | --- |
+| P7.0 | Coverage statement (decision O65 (3)): for every oracle comparison, whether committed vectors pin it or only a live oracle run on the data checks it (the data run's jobs, the client-oracle runs, the real-exe runs). It is the input to P7.4 |
 | P7.1 | Parity audit: every ledger row accepted; divergence register reviewed and signed off by the owner |
-| P7.2 | Legacy scan: the executables import none of `d3d8`, `d3d9`, `ddraw`, `dsound`, `dinput8`, `msacm32`, `quartz`, `msvfw32`, `mfc*`; the source enables no DirectPlay, DirectShow, DirectSound or DirectInput API; no `asm!` |
+| P7.2 | Legacy scan: the executables import none of `d3d8`, `d3d9`, `ddraw`, `dsound`, `dinput8`, `msacm32`, `quartz`, `msvfw32`, `mfc*`; the source enables no DirectPlay, DirectShow, DirectSound or DirectInput API; no `asm!`. In CI from P6.7 |
 | P7.3 | Tag the last commit that contains the C++ as `cpp-reference-final`. Archive the oracle vectors. Delete `CppSource/` in one commit. Turn the port map into an architecture note; update `README.md`, `AGENTS.md` and `CONTRIBUTING.md` |
-| P7.4 | Keep the committed vectors as regression tests; drop tests that need a live oracle |
+| P7.4 | Keep the committed vectors as regression tests. The comparisons P7.0 lists as live-only move to a CI job that builds the oracle from the `cpp-reference-final` tag (cached) and runs them against `outdir/` as before (decision O65 (3)); none is dropped |
 
 **Gate G7 (milestone "C++ gone").** `CppSource/` is absent from the main
-branch, CI is green, and the legacy scan is part of CI.
+branch, CI is green, the legacy scan is part of CI, and the tag oracle job
+runs P7.0's live-only comparisons.
 
 ## 7. Working rules during the migration
 
