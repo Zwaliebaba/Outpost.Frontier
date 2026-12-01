@@ -666,6 +666,9 @@ pub struct Ui {
     /// `MouseSetCursor(name, set_default)` calls not yet applied to the
     /// engine's cursors, oldest first; the engine drains them each frame.
     pub cursor_requests: Vec<(Vec<u8>, bool)>,
+    /// The name of the cursor in use (`G_CurrentCursor`'s), as the engine
+    /// left it when it last applied the requests; `None` without one.
+    pub current_cursor: Option<Vec<u8>>,
 }
 
 impl Ui {
@@ -684,6 +687,7 @@ impl Ui {
             cursor: (0, 0),
             cursor_drawn: true,
             cursor_requests: Vec::new(),
+            current_cursor: None,
             modal_capture_count: 0,
             camera: Camera::win3d(surface),
             shift: Shift::default(),

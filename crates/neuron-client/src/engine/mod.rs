@@ -2052,7 +2052,7 @@ fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
     let Some(ui) = ui else {
         return;
     };
-    for (name, set_default) in ui.cursor_requests.drain(..) {
+    for (name, set_default) in std::mem::take(&mut ui.cursor_requests) {
         cursors.set_cursor(Some(&name), set_default);
         if crate::input::mouse::trace_enabled() {
             println!(
@@ -2062,4 +2062,5 @@ fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
             );
         }
     }
+    ui.current_cursor = cursors.current().map(|c| c.name.clone());
 }
