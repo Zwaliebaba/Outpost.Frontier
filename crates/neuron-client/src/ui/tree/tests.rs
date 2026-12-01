@@ -610,3 +610,78 @@ fn cursor_requests_keep_the_last_default_and_the_selection_after_it() {
     ui.set_mouse_cursor(b"Cross", true);
     assert_eq!(ui.cursor_requests, [(b"Cross".to_vec(), true)]);
 }
+
+/// A mesh that keeps its transform.
+struct KeptMesh(Transform);
+
+impl ControlMesh for KeptMesh {
+    fn transform(&self) -> Transform {
+        self.0
+    }
+    fn set_position(&mut self, position: Vector) {
+        self.0.translation = position;
+    }
+    fn set_orientation(&mut self, orientation: Matrix) {
+        self.0.rotation = orientation;
+    }
+    fn set_transform(&mut self, transform: Transform) {
+        self.0 = transform;
+    }
+    fn hardpoint(&self, _name: &[u8]) -> Option<Transform> {
+        None
+    }
+}
+
+/// A host that logs each submitted mesh's position and pass.
+struct MeshLog {
+    quads: QuadBatcher,
+    log: Vec<(Vector, MeshPass)>,
+}
+
+impl DrawHost for MeshLog {
+    fn quads(&mut self) -> &mut QuadBatcher {
+        &mut self.quads
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn submit_mesh(&mut self, mesh: &dyn ControlMesh, pass: MeshPass) {
+        self.log.push((mesh.position(), pass));
+    }
+}
+
+#[test]
+fn queued_meshes_are_drawn_once_at_the_next_pass_with_their_matrices() {
+    let mut ui = Ui::new(Surface::new(800, 600));
+    let mesh: SharedMesh = Rc::new(RefCell::new(Box::new(KeptMesh(Transform::IDENTITY))));
+    let pass = MeshPass::Holder {
+        tint: [1, 2, 3, 4],
+        flags: 0,
+    };
+    for x in [1.0, 2.0] {
+        ui.queued_meshes.push(QueuedMesh {
+            mesh: Rc::clone(&mesh),
+            transform: Transform {
+                translation: Vector::new(x, 0.0, -1.0),
+                ..Transform::IDENTITY
+            },
+            pass,
+        });
+    }
+    let mut host = MeshLog {
+        quads: QuadBatcher::default(),
+        log: Vec::new(),
+    };
+    ui.draw_all(&mut host);
+    assert_eq!(
+        host.log,
+        [
+            (Vector::new(1.0, 0.0, -1.0), pass),
+            (Vector::new(2.0, 0.0, -1.0), pass)
+        ]
+    );
+    assert!(ui.queued_meshes.is_empty());
+    host.log.clear();
+    ui.draw_all(&mut host);
+    assert!(host.log.is_empty(), "drawn once");
+}
