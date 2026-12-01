@@ -1053,7 +1053,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app.as_mut().map(|app| &mut app.effects)
     }
 
-    /// `InitSpaceState`: the dialogue with the server, true once the ship
+    /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
+    /// NeuroNet bar, the dialogue with the server, true once the ship
     /// launched (no answer in single player asks the client to quit); then
     /// the controller for the player's system with the "player" camera
     /// installed, as `InitSpaceState` installs it when none is.
@@ -1068,6 +1069,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 single_player,
             );
         }
+        // `RegisterAcceleratorGroup("IDR_SPACE")` (the map was loaded at
+        // start-up: no file is read).
+        let _ = cx
+            .core
+            .keymap
+            .register_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
         let core = &mut cx.core;
         let Some(link) = core.link.as_mut() else {
             return false;
@@ -1101,9 +1108,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app = Some(app);
         true
     }
-    /// `DestroySpaceState`: the space application dropped, then
-    /// `NnSystemShutdown`.
+    /// `DestroySpaceState`: the `IDR_SPACE` group dropped, the space
+    /// application dropped, then `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let _ = cx
+            .core
+            .keymap
+            .unregister_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
         self.app = None;
         cx.core.services.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
@@ -1238,6 +1249,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
         }
         next
+    }
+}
+
+/// The key map's files once start-up loaded the map (`run` registers
+/// `IDR_ALWAYS_PRESENT` first): the space state's groups read none.
+struct LoadedKeyMap;
+
+impl crate::keymap::KeyMapFiles for LoadedKeyMap {
+    fn base(&mut self) -> (Option<Vec<u8>>, String) {
+        (None, crate::keymap::KEY_MAP_PATH.to_string())
+    }
+    fn user(&mut self) -> Option<Vec<u8>> {
+        None
     }
 }
 
