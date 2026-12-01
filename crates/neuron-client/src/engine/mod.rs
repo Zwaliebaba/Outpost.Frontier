@@ -113,7 +113,7 @@ pub use frame::{FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
-pub use scene_fx::{SceneDraw, SceneEffects};
+pub use scene_fx::{SceneDraw, SceneEffects, SceneImmediate};
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
     SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,

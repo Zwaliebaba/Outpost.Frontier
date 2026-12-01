@@ -630,10 +630,17 @@ impl GateTunnel {
     /// from 0.1 behind to 0.01 ahead of the ship, the step count negated
     /// (the strips run backwards along the path).
     pub fn draw(&mut self) -> Option<TunnelDraw> {
+        self.draw_begin();
+        self.geometry()
+    }
+
+    /// The geometry of [`GateTunnel::draw`] without its light switch
+    /// (`None` in state 0).
+    #[must_use]
+    pub fn geometry(&self) -> Option<TunnelDraw> {
         if self.run.state == 0 {
             return None;
         }
-        self.draw_begin();
         let mut strips = Vec::new();
         let steps = -self.num_t_steps;
         for index in 0..self.layers.len() {

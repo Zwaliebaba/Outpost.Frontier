@@ -1272,3 +1272,79 @@ fn the_effect_shapes_give_the_beam_texture() {
     assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
     assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
 }
+
+#[test]
+fn a_scene_owner_draws_immediate_strips() {
+    use neuron_client::engine::{SceneDraw, SceneEffects};
+    use neuron_client::render::ff::geometry::Primitive;
+    use neuron_client::ui::immediate::{capability, primitive};
+
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(base.join("data"), mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+
+    /// One four-vertex strip in the scene, as the gate tunnel's draw makes
+    /// them, when `on`.
+    struct Strip {
+        on: bool,
+    }
+    impl SceneEffects<RecordingBackend> for Strip {
+        fn draw_phase(&mut self, scene: &mut SceneDraw<'_, RecordingBackend>) {
+            if !self.on {
+                return;
+            }
+            scene.immediate(|im| {
+                im.disable(capability::CULL_FACE);
+                im.set_depth_write(false);
+                im.enable(capability::BLEND);
+                im.set_blend_func(5, 6);
+                im.bind_texture(0);
+                im.begin(primitive::TRIANGLE_STRIP);
+                for (x, y) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)] {
+                    im.tex_coord(x, y);
+                    im.color4f(1.0, 0.5, 0.25, 0.5);
+                    im.vertex(x, y, -10.0);
+                }
+                im.end();
+                im.enable(capability::CULL_FACE);
+                im.set_depth_write(true);
+                im.disable(capability::BLEND);
+            });
+        }
+    }
+    let draws = |on: bool, engine: &mut Engine<RecordingBackend>| {
+        let before = engine.device().backend.draws.len();
+        engine.frame_scene(
+            FrameInput::idle(1.0 / 30.0),
+            &mut Viewer,
+            None,
+            Some(&mut Strip { on }),
+        );
+        engine.device().backend.draws[before..].to_vec()
+    };
+    let _ = draws(false, &mut engine);
+    let without = draws(false, &mut engine);
+    let with = draws(true, &mut engine);
+    assert_eq!(with.len(), without.len() + 1, "one more draw");
+    assert!(
+        with.iter()
+            .any(|d| d.vertex_count == 4 && d.primitive == Primitive::TriangleStrip),
+        "the strip's four vertices"
+    );
+}
