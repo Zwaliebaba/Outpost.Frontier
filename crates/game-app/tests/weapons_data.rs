@@ -29,7 +29,6 @@ use game_sim::data::config::{DataConfig, GameData};
 use game_sim::equip::EquipKind;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
-use neuron_client::render::effects::host::NoParticles;
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -124,7 +123,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         beam_texture: Some(0),
         ..SpaceEffects::default()
     };
-    let mut fx = NoParticles;
+    let mut fx = game_app::fx_host::no_fx();
     let options = SpawnOptions {
         effects: true,
         particles: true,

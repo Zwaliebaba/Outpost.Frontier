@@ -26,7 +26,6 @@ use game_sim::data::archetype::misc::Explosion;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
-use neuron_client::render::effects::host::NoParticles;
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::rng::CrtRand;
@@ -81,7 +80,7 @@ fn a_fighter_explodes_and_finishes() {
     let ship = fighter(&mut world, Vector::new(15000.0, 3000.0, -25000.0));
     let mut objects = ClientObjects::default();
     let mut effects = SpaceEffects::default();
-    let mut fx = NoParticles;
+    let mut fx = game_app::fx_host::no_fx();
     let mut rng = CrtRand::default();
     let mut cx = ExplodeCx {
         world: &mut world,
@@ -185,7 +184,7 @@ fn a_blast_pushes_the_players_ship_in_reach() {
     arch.impulse = 50000.0;
     let mut objects = ClientObjects::default();
     let mut effects = SpaceEffects::default();
-    let mut fx = NoParticles;
+    let mut fx = game_app::fx_host::no_fx();
     let mut rng = CrtRand::default();
     for (player, pushed) in [(near, true), (far, false), (exploding, false)] {
         let before = world.velocity(player);
@@ -231,7 +230,7 @@ fn a_debris_piece_with_a_record_explodes_at_its_end() {
         .expect("debris_small_ship");
     let mut objects = ClientObjects::default();
     let mut effects = SpaceEffects::default();
-    let mut fx = NoParticles;
+    let mut fx = game_app::fx_host::no_fx();
     let mut rng = CrtRand::default();
     let mut cx = DebrisCx {
         world: &mut world,
