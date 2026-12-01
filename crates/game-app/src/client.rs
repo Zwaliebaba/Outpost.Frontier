@@ -2073,6 +2073,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
+                nav: Some(crate::best_path::NavView {
+                    waypoints: &link.receiver.player.waypoints,
+                    best_paths: &link.receiver.player.best_paths,
+                    resolver: &mut link.receiver.player.base_resolver,
+                }),
                 world: core.session.as_deref_mut().map(|s| s.world()),
                 ship,
                 session_flags: link.receiver.player.session_flags,
@@ -2101,6 +2106,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             };
             crate::hud::update_flight(ui, hud, player);
             if watching && options {
+                // What the steering arrow reads: the ship's behaviour
+                // manager's +0x168 byte and its trade lane, the mouse
+                // flight's lock and hold, the skipped tick.
+                let world = core.session.as_deref_mut().map(|s| &*s.world());
+                let ship_shows = match (world, ship) {
+                    (Some(w), Some(h)) => {
+                        let by_manager = w.behavior_manager(h).is_none_or(|m| m.state.field_168);
+                        let in_lane = w
+                            .get(h)
+                            .and_then(|o| o.as_ship())
+                            .is_some_and(|s| s.using_tradelane);
+                        by_manager && !in_lane
+                    }
+                    _ => true,
+                };
+                let steer = crate::hud::steer::SteerFrame {
+                    ship_shows,
+                    locked: app.flight.is_locked(&frame),
+                    hold_reached: app.flight.hold_reached(),
+                    skip_tick: core.clock.skip_local_server_tick(!core.multiplayer),
+                    ..Default::default()
+                };
                 // The scene: the shared world, the player's ship and the
                 // listener camera (the active space camera).
                 let scene = match (
@@ -2112,12 +2139,34 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         ship,
                         listener,
                         system: app.system,
-                        objects: &link.receiver.objects,
+                        objects: &mut link.receiver.objects,
                     }),
                     _ => None,
                 };
+                // The waypoint's route state (decision O66).
+                let player = &mut link.receiver.player;
+                let waypoint_frame = crate::hud::WaypointFrame {
+                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    route: crate::hud::waypoint::WaypointRoute {
+                        waypoints: &mut player.waypoints,
+                        best_paths: &player.best_paths,
+                        resolver: &mut player.base_resolver,
+                    },
+                    system: app.system,
+                    paused: core.clock.skip_local_server_tick(!core.multiplayer),
+                };
                 #[allow(clippy::cast_possible_truncation)]
-                crate::hud::render(ui, hud, frame.frame_time as f32, scene);
+                let out = crate::hud::render(
+                    ui,
+                    hud,
+                    frame.frame_time as f32,
+                    scene,
+                    steer,
+                    Some(waypoint_frame),
+                );
+                for message in out.packets {
+                    link.send(message);
+                }
                 // `GetAimPoint`, read at the HUD camera's next update.
                 if let Some(aim) = crate::hud::aim_point(ui, hud) {
                     app.hud_camera.borrow_mut().aim_point = aim;
