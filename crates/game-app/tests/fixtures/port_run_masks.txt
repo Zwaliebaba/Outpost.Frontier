@@ -7,4 +7,3 @@
 port-t1    maneuver-dock  ReticleRangeText    pos   D2007
 port-t1    maneuver-dock  ReticleRangeText    text  D2007
 port-t1    maneuver-dock  CruiseProgressText  text  D2008
-port-t1    subtarget-next SubtargetName       text  D1233
