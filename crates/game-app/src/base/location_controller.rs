@@ -121,6 +121,10 @@ pub trait LocationHost {
     /// camera, `UpdateFade`, and the software cursor drawn again once the
     /// letterbox and the fade are all clear.
     fn update_cinema(&mut self, _room: u32, _dt: f32) {}
+    /// The location a sequence that stopped during the step moves to.
+    fn take_location_change(&mut self) -> Option<u32> {
+        None
+    }
     /// The RTC ids of the sequences that stopped since the last take
     /// (`IServer::RTCDone` at each stop), in order.
     fn take_rtc_done(&mut self) -> Vec<u32> {

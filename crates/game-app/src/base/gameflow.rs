@@ -157,6 +157,19 @@ pub fn base_frame(
         for id in host.take_rtc_done() {
             server.send(ClientMessage::RtcDone(RtcDone { value: id }));
         }
+        // The stopped sequence's location change: the mission briefing
+        // for the spaceflight location, else the room's change queued
+        // (with its audio when the room is not loaded).
+        if let Some(location) = host.take_location_change() {
+            if location == neuron_core::id::create_id(b"Spaceflight") {
+                state.mission_briefing = true;
+            } else if controller.room(location).is_some() {
+                controller.apply_audio(location, host);
+                controller.queue_change(location, 0.0, false);
+            } else {
+                controller.queue_change(location, 0.0, true);
+            }
+        }
         controller.tick(dt as f32, server, host);
         // The room objects' updates (`FRoomRuntime::Update`).
         host.update_rooms(server.db(), &*controller);

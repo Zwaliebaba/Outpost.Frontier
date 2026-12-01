@@ -89,6 +89,8 @@ pub struct GameflowEffects {
     pub hotspot_lock: Option<bool>,
     /// The software cursor drawn or not.
     pub cursor_draw: Option<bool>,
+    /// A stopped sequence's location to move to.
+    pub location_change: Option<u32>,
 }
 
 /// The controller's host over the client's parts.
@@ -320,6 +322,9 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn cursor_draw(&mut self, on: bool) {
         self.effects.cursor_draw = Some(on);
+    }
+    fn move_to_location(&mut self, location: u32) {
+        self.effects.location_change = Some(location);
     }
     fn room_camera(&mut self, room: u32) -> Option<SavedCamera> {
         let runtime = match self.entering {
@@ -974,6 +979,9 @@ impl LocationHost for ClientLocationHost<'_> {
     /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
     /// scenes count as run either way. The camera move, the flashlights
     /// and the buttons of the same update are not the host's yet.
+    fn take_location_change(&mut self) -> Option<u32> {
+        self.effects.location_change.take()
+    }
     fn update_cinema(&mut self, room: u32, dt: f32) {
         let Some(cinema) = self.cinema.as_deref_mut() else {
             return;
