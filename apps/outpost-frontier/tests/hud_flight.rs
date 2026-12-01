@@ -386,11 +386,18 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
     });
 }
 
-/// The comm run's judged window: the receiver's (nameless). The opening
-/// plays a space script from frame 118 (`SendServerRequestSpaceScript`),
-/// whose camera (`SetupSpaceScriptCamera`, not ported: the space state's
-/// cameras) the C++ HUD hides its other windows under; those are reported,
-/// not judged.
+/// The comm run's judged window: the receiver's (nameless). In the opening
+/// the C++ client hides the waypoint, the maneuvers, the damage indicator
+/// and the contact list's filter buttons and shows the cruise caption,
+/// where the port shows them all (not yet traced; the opening plays a space
+/// script from frame 118, `SendServerRequestSpaceScript`, whose camera the
+/// port does not set up); those windows are reported, not judged.
+///
+/// What the receiver's equality shows is limited: the C++ client plays the
+/// first comm without a portrait, its letterbox being up under the space
+/// script (no `CommText`); the port loads no voice profiles
+/// (`Engine::load_sound_tables` is not called at the client's start), so
+/// its comm is not dispatched at all.
 const COMM_WINDOWS: &[&str] = &[""];
 
 /// The scanner run's masks. The C++ scanner's bind lists the player's own
