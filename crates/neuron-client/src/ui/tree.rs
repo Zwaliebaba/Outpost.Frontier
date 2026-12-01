@@ -155,6 +155,24 @@ pub trait DrawHost {
     ) -> bool {
         false
     }
+    /// `NnMontageDrawTileAt(tile, where, rgba, size, mode, angle)`: the
+    /// tile mirrored by `mode` (0 plain, 1 horizontal, 2 vertical, 3
+    /// both) and turned by `angle` radians; whether the icon was drawn.
+    /// A host without the turned draw draws only the plain, unturned one.
+    fn draw_montage_tile_at(
+        &mut self,
+        tile: Option<super::services::MontageTile>,
+        at: Vector,
+        rgba: [u8; 4],
+        size: f32,
+        mode: i32,
+        angle: f32,
+    ) -> bool {
+        if mode == 0 && angle == 0.0 {
+            return self.draw_montage_tile(tile, at, rgba, size);
+        }
+        false
+    }
     /// For widgets that need more of their host.
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }

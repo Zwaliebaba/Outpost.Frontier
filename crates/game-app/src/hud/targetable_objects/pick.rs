@@ -27,7 +27,7 @@ const TYPE_HOSTILE_SHIP: u32 = 0x1_0000;
 /// The type bits a ray object is picked by at any distance.
 const TYPE_ANY_DISTANCE: u32 = 7;
 
-/// The waypoint the Render tree's draw found under the cursor
+/// The waypoint the `Render` draw found under the cursor
 /// (`G_HudHoverRecord`): one of the two records, or a contact's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HoverRecord {
@@ -37,8 +37,9 @@ pub enum HoverRecord {
 }
 
 /// What the draw leaves the pick: an object id it forces
-/// (`G_HudPickOverrideId`, 0 for none) and the hovered waypoint record.
-/// Nothing yet: the draw that writes them is not ported (D2007).
+/// (`G_HudPickOverrideId`, 0 for none: an off-screen arrow under the
+/// cursor) and the hovered waypoint record (a waypoint arrow under it),
+/// written by [`super::reticle`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PickHover {
     pub override_id: u32,
