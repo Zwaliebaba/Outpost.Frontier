@@ -273,6 +273,12 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     if ui.widget::<NnError>(node).is_some() {
         return crate::neuronet::error::on_event(ui, node, msg);
     }
+    if ui
+        .widget::<crate::neuronet::offer_dialog::NnOfferDialog>(node)
+        .is_some()
+    {
+        return crate::neuronet::offer_dialog::on_event(ui, node, msg);
+    }
     if ui.widget::<NnPrompt>(node).is_some() {
         return crate::neuronet::prompt::on_event(ui, node, msg).is_some();
     }
