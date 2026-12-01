@@ -196,6 +196,12 @@ pub trait ObjectView {
         None
     }
 
+    /// The extra material files its model loads with (the archetype
+    /// companion's `material_library` lines, in order); none by default.
+    fn material_files(&self, _object: &ClientObject) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
     /// `CEqObj` +0x140, the cloak percentage; `None` for an object that is
     /// no `CEqObj` (class `& 0x103` is not 0x103).
     fn cloak_percent(&self, _object: &ClientObject) -> Option<f32> {
@@ -244,6 +250,28 @@ impl ObjectView for World {
             _ => a.equipment.get(&o.archetype).map(|e| &e.root),
         }?;
         Some(self.strings().get(root.da_archetype).to_vec())
+    }
+
+    fn material_files(&self, object: &ClientObject) -> Vec<Vec<u8>> {
+        let Some(o) = object.handle.and_then(|h| self.get(h)) else {
+            return Vec::new();
+        };
+        let a = &self.data().archetypes;
+        let root = match o.kind {
+            ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
+            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+            _ => a.equipment.get(&o.archetype).map(|e| &e.root),
+        };
+        root.map(|r| {
+            r.material_paths
+                .iter()
+                .map(|(path, _)| self.strings().get(*path).to_vec())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {
