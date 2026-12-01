@@ -547,6 +547,7 @@ impl<B: Backend + 'static> Engine<B> {
             registry: &self.registry,
             data: self.data.as_ref(),
             material_cache: &mut self.material_cache,
+            room_scene: &self.room_scene,
         };
         f(ui, client, env, instances)
     }

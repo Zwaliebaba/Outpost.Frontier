@@ -308,6 +308,8 @@ pub struct ClientCore<'a, C: Clock> {
     pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The server whose game data the services' name table came from.
+    pub fmt_names_server: Option<u64>,
     /// The open scan notice's scanner and good (`G_NnMissionMessageScanner`,
     /// `G_NnMissionMessageGood`); `None` without a scan notice.
     pub scan_notice: Option<u32>,
@@ -468,6 +470,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_screen_up: false,
                 sound_listener: None,
                 cursor_drawn: false,
+                fmt_names_server: None,
                 scan_notice: None,
                 scan_notice_good: 0,
                 skip_frame_draw: false,
@@ -559,6 +562,16 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+    }
+
+    /// The current room's camera (`FRoomRuntime::Camera`), when a room's
+    /// runtime is loaded.
+    #[must_use]
+    pub fn room_camera(&self) -> Option<neuron_client::engine::camera::ViewCamera> {
+        self.location_parts
+            .runtimes
+            .get(&self.location.current_room)
+            .map(|r| r.camera)
     }
 
     /// The frame's x87 precision is 24 bits: the client's frames 1 and 2
@@ -1585,6 +1598,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .and_then(|l| l.receiver.login.selected.as_ref())
                 .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
+        // The names a format string's values stand for, once per server.
+        if self.core.fmt_names_server != Some(self.core.server_count) {
+            let table = self.core.session.as_deref_mut().map(|s| {
+                std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
+                    s.world().data(),
+                ))
+            });
+            if table.is_some() {
+                self.core.fmt_names_server = Some(self.core.server_count);
+            }
+            self.core.services.borrow_mut().fmt_names = table;
+        }
         // And the game options as the engine holds them (`GetGameOption`).
         {
             let options = neuron_client::engine::options::GameOptions {
@@ -2097,11 +2122,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     }
 
     /// The active space camera, which the frame's scene draws through.
-    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
         self.app
             .as_ref()
             .and_then(|app| app.cameras.active_camera())
-            .map(|c| c.camera)
+            .map(|c| crate::client_state::SceneCamera::Space(c.camera))
     }
 
     /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
@@ -2665,6 +2690,9 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
 #[derive(Debug, Default)]
 pub struct Gameflow {
     state: crate::base::gameflow::GameflowState,
+    /// The current room's camera after the frame's update, which the
+    /// frame's scene is drawn through (`RoomControlDraw`'s camera).
+    room_camera: Option<neuron_client::engine::camera::ViewCamera>,
 }
 
 /// `gameflow.cpp`, for the state's reports.
@@ -2822,8 +2850,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         });
         nn_system_shutdown(cx);
         self.state.destroy();
+        self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The current room's camera, which `RoomControlDraw` draws the room
+    /// through.
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
+        self.room_camera.map(crate::client_state::SceneCamera::Room)
+    }
     /// `GF::Update`: the first frame enters the player's base (a location
     /// other than 0 in multiplayer is reported and dropped); then, unless
     /// the client is quitting, the base frame's answer; otherwise 0.
@@ -2875,6 +2909,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     )
                 })
                 .unwrap_or(0);
+            self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             cx.core.loading_screen.reset(cx.interface.ui());
             return next;
