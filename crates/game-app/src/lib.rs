@@ -289,7 +289,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.hud_ini = hud_ini;
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
-    cx.core.preferences.perf = perf.clone();
+    cx.set_perf_options(perf.clone());
     cx.core.preferences.display = nn_preferences::DisplayMode {
         width: taken.width.cast_signed(),
         height: taken.height.cast_signed(),
