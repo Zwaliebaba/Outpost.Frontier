@@ -17,6 +17,7 @@ use crate::render::particles::EffectError;
 
 use crate::render::appearance::Camera;
 
+use super::shapes::StackShapes;
 use super::{EffectServices, Engine, FxCall, FxOwner, LiveEffect, RenderSide, cleanup_effect};
 
 /// The engine's particle system for the space effects' calls. Dropping it
@@ -31,6 +32,37 @@ pub struct EngineFx<'e, B: Backend + 'static> {
 }
 
 impl<B: Backend + 'static> Engine<B> {
+    /// `WarmUpEffectShapes`' loads: each `[Data] effect_shapes` file, in
+    /// order, into the effects' shape database (`G_EffectShapeDB.Load`).
+    /// The answer names each file that does not open.
+    pub fn warm_up_effect_shapes(&mut self, files: &[Vec<u8>]) -> Vec<String> {
+        let mut notices = Vec::new();
+        let Some(data) = self.data.as_ref() else {
+            return notices;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        for path in files {
+            match data.read_file(path) {
+                Ok(file) => {
+                    self.effect_shape_db.load(&file.data, &mut lib);
+                }
+                Err(_) => notices.push(format!("{}: not loaded", String::from_utf8_lossy(path))),
+            }
+        }
+        notices
+    }
+
+    /// `TexShapeGetGpuHandle(G_EffectShapeDB.Find(name), frame)`: the
+    /// effect shape's texture frame handle; `None` without the shape.
+    pub fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
+        let shape = *self.effect_shape_db.find(name)?;
+        let data = self.data.as_ref()?;
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        Some(shape.gpu_handle(&mut lib, frame))
+    }
+
     /// The particle system for the space effects' calls.
     pub fn effects_host(&mut self) -> EngineFx<'_, B> {
         EngineFx {
