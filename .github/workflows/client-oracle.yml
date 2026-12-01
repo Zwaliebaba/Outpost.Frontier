@@ -21,6 +21,9 @@ on:
       - "CppSource/OutpostFrontier/oracle/**"
       - "CppSource/OutpostFrontier/Client/oracle_*"
       - "crates/game-app/**"
+      # The engine, cursor, input and formats the real exe runs on (owner, 2026-12-01).
+      - "crates/neuron-client/**"
+      - "crates/neuron-core/**"
       - "apps/outpost-frontier/**"
 
 concurrency:
