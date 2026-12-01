@@ -1559,7 +1559,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
         }
         if let Some(change) = app.music_change.take() {
+            let frame = core.frame;
+            let oracle = &mut core.oracle;
             interface.with_sound(&mut |s| {
+                // In the oracle mode the call is logged (`audio.jsonl`).
+                let mut logged;
+                let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                    Some(r) => {
+                        logged = crate::audio::Logged {
+                            inner: s,
+                            log: &mut r.audio,
+                            frame,
+                        };
+                        &mut logged
+                    }
+                    None => s,
+                };
                 let _ =
                     s.set_background_music(change.track, u32::from(change.no_fade), change.fade);
             });
