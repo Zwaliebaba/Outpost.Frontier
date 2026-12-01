@@ -177,9 +177,10 @@ impl std::fmt::Debug for Captions {
 /// The recorded calls made on `host`: the immediate calls on its layer,
 /// the tiles through its montage, each label by drawing the range text
 /// control `label` at its point with the label's string swapped in (the
-/// control's own for the range). The control's position is put back to
-/// what `Render` left (the C++ leaves it at the last place the frame gave
-/// it, which `Render` already set).
+/// control's own for the range). The control keeps the last label's place,
+/// as the C++'s `DrawReticleLabel` and `DrawRangeLabel` leave it (property
+/// 5, then the draw, with nothing put back); a frame without labels leaves
+/// it where it was.
 pub fn replay(
     ui: &mut Ui,
     host: &mut dyn DrawHost,
@@ -187,7 +188,6 @@ pub fn replay(
     label: Option<NodeId>,
     captions: &mut Captions,
 ) {
-    let saved = label.and_then(|l| ui.node(l)).map(|n| n.position);
     for item in items {
         match *item {
             DrawItem::Imm(call) => {
@@ -228,9 +228,6 @@ pub fn replay(
                 }
             }
         }
-    }
-    if let (Some(label), Some(position)) = (label, saved) {
-        ui.property(label, Property::Position(position));
     }
 }
 
