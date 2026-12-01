@@ -1009,6 +1009,53 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     /// `NnArrivalTextDestroy` on the client's arrival text window.
+    fn pending_arrival_delay(&self) -> Option<u32> {
+        self.effects.arrival_delay_ms
+    }
+    fn show_base_arrival(&mut self, room: u32, base: u32, delay_ms: u32, rooms: &dyn RoomSource) {
+        let mut delay_ms = delay_ms;
+        if let Some(runtime) = self.runtimes.get(&room) {
+            // `RoomControlGetField517`.
+            if runtime.scene_flags[3] {
+                return;
+            }
+            // `RoomControlHasLandingScript`: the player's pad's placement
+            // has a landing script.
+            let landing = usize::try_from(runtime.pads.player_pad)
+                .ok()
+                .and_then(|pad| rooms.room_data(room)?.ships.get(pad).cloned())
+                .is_some_and(|ship| ship.landing_script.is_some());
+            if !landing {
+                delay_ms = 0;
+                self.effects.arrival_delay_ms = Some(0);
+            }
+        }
+        // `FILD qword`, `FMUL 0.001f`, `FSTP float`.
+        let seconds = (f64::from(delay_ms) * f64::from(0.001f32)) as f32;
+        let (base_strid, system_strid) = self.game.map_or((0, 0), |g| {
+            g.universe.bases.get(&base).map_or((0, 0), |b| {
+                let system = g
+                    .universe
+                    .systems
+                    .get(&b.system)
+                    .map_or(0, |s| s.strid_name);
+                (b.strid_name, system)
+            })
+        });
+        // `IsPlayerDockedbaseline`: the player's base, masked.
+        let docked = base & 0x3fff_ffff != 0;
+        if let (Some(ui), Some(window)) = (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
+        {
+            crate::neuronet::arrival_text::show_base(
+                ui,
+                window,
+                docked,
+                base_strid,
+                system_strid,
+                seconds,
+            );
+        }
+    }
     fn arrival_text_destroy(&mut self) {
         if let (Some(ui), Some(window)) = (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
         {

@@ -11,8 +11,8 @@
 //! the flashlight textures, the sound preloads and the audio mode, the
 //! hotspot tracking and cursor, the Gf script manager (whose millisecond
 //! tick is kept, [`GameflowState::ms_remainder`], and its events), the room
-//! objects' updates, the room letterbox, the arrival caption
-//! (`NnArrivalTextShowBase`), the frame cap, and the base frame's drawing.
+//! objects' updates, the room letterbox, the frame cap, and the base
+//! frame's drawing.
 //! They come with the room runtime and the base screens.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
@@ -119,6 +119,15 @@ pub fn enter_gameflow_base(
         controller.change_location(location, server, host);
     }
     send_obj_selects(server, host);
+    // The arrival caption, unless the base was entered from the intro.
+    if !state.from_intro {
+        let delay = host
+            .pending_arrival_delay()
+            .unwrap_or(state.arrival_delay_ms);
+        let room = controller.current_room;
+        let base = controller.current_base;
+        host.show_base_arrival(room, base, delay, &*controller);
+    }
     true
 }
 

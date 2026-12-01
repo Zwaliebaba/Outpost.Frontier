@@ -414,6 +414,70 @@ pub fn show_system_arrival(ui: &mut Ui, id: NodeId, system_strid: i32, reset_del
     }
 }
 
+/// `kArrivalSecondsPerChar`: the caption types a character each 0.06 s.
+const SECONDS_PER_CHAR: f32 = 0.06;
+
+/// `NnArrivalText::ShowBaseArrival(arrival_time)` (`nn_modal.cpp:215-253`)
+/// on the window `id`: only `docked`; it does not wait for the letterbox;
+/// with both names, "%s, %s System." with the base and the system, upper case,
+/// the caption's text. A positive `arrival_time` sets the delay so the
+/// typing and the hold end with it (not below 0).
+pub fn show_base_arrival(
+    ui: &mut Ui,
+    id: NodeId,
+    docked: bool,
+    base_strid: i32,
+    system_strid: i32,
+    arrival_time: f32,
+) {
+    if !docked {
+        return;
+    }
+    let Some(w) = ui.widget_mut::<NnArrivalText>(id) else {
+        return;
+    };
+    w.wait_for_letterbox = false;
+    let caption = w.caption;
+    if base_strid == 0 || system_strid == 0 {
+        return;
+    }
+    let catalogs = ui.catalogs.clone();
+    let catalogs = catalogs.as_deref();
+    let half = SCRATCH_CHARS / 2;
+    let format = ids_text(catalogs, IDS_NAMED_FORMAT, FORMAT_CHARS);
+    let base = ids_text(catalogs, base_strid.cast_unsigned(), half);
+    let system = ids_text(catalogs, system_strid.cast_unsigned(), half);
+    let text = char_upper(&format_strings(&format, &[&base, &system]));
+    if let Some(c) = caption {
+        ui.property(c, Property::SetText(Some(&text)));
+    }
+    // `wcslen`, the text up to its terminator.
+    let length = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    if arrival_time.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return;
+    }
+    if let Some(w) = ui.widget_mut::<NnArrivalText>(id) {
+        #[allow(clippy::cast_precision_loss)]
+        let typed = f64::from(length as f32) * f64::from(SECONDS_PER_CHAR) + f64::from(w.hold_time);
+        let delay = (f64::from(arrival_time) - typed) as f32;
+        w.delay = if delay < 0.0 { 0.0 } else { delay };
+    }
+}
+
+/// `NnArrivalTextShowBase`: [`ensure`], then `ShowBaseArrival`.
+pub fn show_base(
+    ui: &mut Ui,
+    window: &mut Option<NodeId>,
+    docked: bool,
+    base_strid: i32,
+    system_strid: i32,
+    arrival_time: f32,
+) {
+    if let Some(id) = ensure(ui, window) {
+        show_base_arrival(ui, id, docked, base_strid, system_strid, arrival_time);
+    }
+}
+
 /// `NnArrivalTextShowSystemNow`: [`ensure`], then
 /// `ShowSystemArrival(true)` with the player's system's `strid_name`.
 pub fn show_system_now(ui: &mut Ui, window: &mut Option<NodeId>, system_strid: i32) {
@@ -456,6 +520,41 @@ mod tests {
         assert_eq!(region_ids(0x30019), 0);
         assert_eq!(region_ids(0x30031), 0);
         assert_eq!(region_ids(0), 0);
+    }
+
+    #[test]
+    fn the_base_arrival_types_in_by_its_delay_only_when_docked() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        show_base(&mut ui, &mut window, false, 7, 9, 5.0);
+        let id = window.expect("the window is made even when not docked");
+        let w = ui.widget::<NnArrivalText>(id).expect("the widget");
+        let (delay, hold) = (w.delay, w.hold_time);
+        show_base(&mut ui, &mut window, true, 0, 9, 5.0);
+        assert_eq!(
+            ui.widget::<NnArrivalText>(id).unwrap().delay,
+            delay,
+            "no base name"
+        );
+        assert!(!ui.widget::<NnArrivalText>(id).unwrap().wait_for_letterbox);
+        show_base(&mut ui, &mut window, true, 7, 9, 0.0);
+        assert_eq!(
+            ui.widget::<NnArrivalText>(id).unwrap().delay,
+            delay,
+            "no time, no delay"
+        );
+        show_base(&mut ui, &mut window, true, 7, 9, 100.0);
+        let d = ui.widget::<NnArrivalText>(id).unwrap().delay;
+        // 100 s less the typing (0.06 s a character; no catalogs here, so
+        // no characters) and the hold.
+        assert_eq!(d, 100.0 - hold);
+        show_base(&mut ui, &mut window, true, 7, 9, 0.01);
+        assert_eq!(
+            ui.widget::<NnArrivalText>(id).unwrap().delay,
+            0.0,
+            "clamped at 0"
+        );
     }
 
     #[test]

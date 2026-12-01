@@ -117,6 +117,23 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// `EnterGameflowBase`'s arrival caption (`gameflow.cpp:740-754`) in
+    /// `base`, entered at `room`, after `delay_ms` (`G_GameflowArrivalDelayMs`):
+    /// none when the room runtime's `+0x517` is set; a runtime without a
+    /// landing script zeroes the delay first; then `NnArrivalTextShowBase`.
+    fn show_base_arrival(
+        &mut self,
+        _room: u32,
+        _base: u32,
+        _delay_ms: u32,
+        _rooms: &dyn RoomSource,
+    ) {
+    }
+    /// The arrival delay a sequence asked for in this step
+    /// (`SetGameflowArrivalDelayMs`), not yet applied to the state.
+    fn pending_arrival_delay(&self) -> Option<u32> {
+        None
+    }
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
