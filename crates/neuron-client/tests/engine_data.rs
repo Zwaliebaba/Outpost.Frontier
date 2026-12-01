@@ -158,6 +158,18 @@ fn the_engine_draws_frames_of_the_original_data() {
     assert_eq!(mouse.updates, [77]);
     assert_eq!(routed.cursor, plain.cursor);
     assert_eq!(routed.ui_draws, plain.ui_draws);
+    // No cursor is selected until a screen calls `MouseSetCursor("Arrow",
+    // true)` (the intro state's init); the frame applies the Ui's request
+    // and draws the arrow from then on.
+    assert!(!routed.cursor, "no cursor drawn before one is selected");
+    engine
+        .ui_mut()
+        .expect("the interface")
+        .set_mouse_cursor(b"Arrow", true);
+    let selected = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
+    assert!(engine.cursors().is_arrow(), "the arrow selected");
+    assert!(selected.cursor, "the arrow drawn");
+    assert!(engine.ui().is_some_and(|u| u.cursor_requests.is_empty()));
 
     // A ship through the scene engine (its materials and textures from
     // the class's library), a character, an engine effect, a scene script.
@@ -262,8 +274,8 @@ fn the_engine_draws_frames_of_the_original_data() {
         String::from_utf8_lossy(&played),
         events.len()
     );
-    // The two frames of the mouse check and the five of the scene.
-    assert_eq!(presents, 7);
+    // The three frames of the mouse check and the five of the scene.
+    assert_eq!(presents, 8);
     assert!(ship_packets > 0, "the ship draws");
     assert!(character_packets > 0, "the character draws");
     for report in &reports {

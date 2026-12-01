@@ -651,11 +651,11 @@ impl UiFastTable {
             if self.drag_column {
                 let x = (f64::from(local.x) + f64::from(self.drag_offset)) as f32;
                 self.set_column_edge(self.drag_edge, x);
-                ui.services.mouse_set_cursor(b"Stretch");
+                ui.set_mouse_cursor(b"Stretch", false);
             } else {
                 let y = (f64::from(local.y) + f64::from(self.drag_offset)) as f32;
                 self.set_row_edge(self.drag_edge, y);
-                ui.services.mouse_set_cursor(b"Arrow");
+                ui.set_mouse_cursor(b"Arrow", false);
             }
             return;
         }
@@ -726,7 +726,7 @@ impl UiFastTable {
             if column > 0
                 && f64::from(local.x) - f64::from(col_prev) < f64::from(self.grab_distance)
             {
-                ui.services.mouse_set_cursor(b"Stretch");
+                ui.set_mouse_cursor(b"Stretch", false);
                 self.drag_offset = (f64::from(col_prev) - f64::from(local.x)) as f32;
                 self.drag_armed = true;
                 self.drag_edge = column;
@@ -736,7 +736,7 @@ impl UiFastTable {
             if !self.drag_armed && column < (col_count as u32).wrapping_sub(2) {
                 let distance = f64::from(col_next) - f64::from(local.x);
                 if distance < f64::from(self.grab_distance) {
-                    ui.services.mouse_set_cursor(b"Stretch");
+                    ui.set_mouse_cursor(b"Stretch", false);
                     self.drag_armed = true;
                     self.drag_edge = column.wrapping_add(1);
                     self.drag_offset = distance as f32;
@@ -752,7 +752,7 @@ impl UiFastTable {
             if row > 0 {
                 let distance = f64::from(row_prev) - f64::from(local.y);
                 if distance < f64::from(self.grab_distance) {
-                    ui.services.mouse_set_cursor(b"Stretch");
+                    ui.set_mouse_cursor(b"Stretch", false);
                     self.drag_column = false;
                     self.drag_armed = true;
                     self.drag_edge = row;
@@ -765,7 +765,7 @@ impl UiFastTable {
                 // other three, as in the reference.
                 let distance = f64::from(local.y) - f64::from(row_next);
                 if distance < f64::from(self.grab_distance) {
-                    ui.services.mouse_set_cursor(b"Stretch");
+                    ui.set_mouse_cursor(b"Stretch", false);
                     self.drag_column = false;
                     self.drag_armed = true;
                     self.drag_edge = row.wrapping_add(1);
@@ -780,7 +780,7 @@ impl UiFastTable {
             self.hovered_row = row;
             self.hovered = true;
         }
-        ui.services.mouse_set_cursor(b"Arrow");
+        ui.set_mouse_cursor(b"Arrow", false);
     }
 
     fn draw_row_quad(&self, host: &mut dyn DrawHost, rgba: [u8; 4], row: u32) {
@@ -1276,7 +1276,7 @@ impl Widget for UiFastTable {
     }
     /// Slot 16: the arrow cursor.
     fn mouse_leave(&mut self, ui: &mut Ui, _id: NodeId, _ray: Vector) {
-        ui.services.mouse_set_cursor(b"Arrow");
+        ui.set_mouse_cursor(b"Arrow", false);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         UiFastTable::mouse_event(self, ui, id, event)

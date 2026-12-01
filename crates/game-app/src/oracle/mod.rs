@@ -246,16 +246,20 @@ impl ClientHost<'_> {
 impl ClientHost<'_> {
     /// `DoCommand`'s gates after its dispatches. The pause reads
     /// `ShouldSkipLocalServerTick`, which is `IsClientServerTickPaused` in
-    /// single player, and the pick blocking is the port's
-    /// `HudIsMousePickBlocked` (D1230). Without an interface: no cursor,
-    /// no pause, blocked, no focus.
+    /// single player (D1230), and the pick blocking is
+    /// `HudIsMousePickBlocked` over the NeuroNet bar's gates, which the
+    /// client sets before the script (blocked without a bar). Without an
+    /// interface: no cursor, no pause, blocked, no focus.
     fn cmd_gates(&mut self, id: u32) -> script::CmdGates {
         let focus = self.events.borrow().input_focus().is_some();
         let (cursor, paused, pick_blocked) = match self.ui.as_deref_mut() {
             Some(ui) => (
                 i32::from(ui.cursor_drawn),
                 ui.services.skip_local_server_tick(),
-                crate::hud::contact_list::mouse_pick_blocked(ui),
+                {
+                    let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+                    crate::neuronet::main_button::mouse_pick_blocked(ui, bar)
+                },
             ),
             None => (0, false, true),
         };

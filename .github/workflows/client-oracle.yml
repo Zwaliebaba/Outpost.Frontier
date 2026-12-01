@@ -21,6 +21,9 @@ on:
       - "CppSource/OutpostFrontier/oracle/**"
       - "CppSource/OutpostFrontier/Client/oracle_*"
       - "crates/game-app/**"
+      # The engine, cursor, input and formats the real exe runs on (owner, 2026-12-01).
+      - "crates/neuron-client/**"
+      - "crates/neuron-core/**"
       - "apps/outpost-frontier/**"
 
 concurrency:
@@ -139,10 +142,14 @@ jobs:
         #   a, b   menu_walk.txt again, twice: the runs compared with each other
         #   c      menu_walk.txt after removing the registry key only
         #   d      menu_walk.txt after removing the user folder only
+        #   m1     menu_flash.txt: the menu screens' creation frames shot, for the port run
+        #          port-m1 (P5.1)
         #   s1, s2 single_player.txt twice, with the in-process server on the oracle clock
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
+        #   b1     nn_bar.txt: the same save, then the NeuroNet bar's five panels opened through
+        #          their commands, dumped and cancelled, for the port run port-b1 (P5.10)
         #   v1     bar_screens.txt: the same save, then the bar's news and mission vendors
         #          opened and dumped (P5.10)
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
@@ -287,11 +294,13 @@ jobs:
           $result += RunOracle 'b' 'menu_walk.txt' 'none'
           $result += RunOracle 'c' 'menu_walk.txt' 'registry'
           $result += RunOracle 'd' 'menu_walk.txt' 'files'
+          $result += RunOracle 'm1' 'menu_flash.txt' 'none'
           $result += RunOracle 's1' 'single_player.txt' 'none'
           $result += RunOracle 's2' 'single_player.txt' 'none'
           $result += RunOracle 'l1' 'load_game.txt' 'none'
           $result += RunOracle 'l2' 'load_game.txt' 'none'
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
+          $result += RunOracle 'b1' 'nn_bar.txt' 'none'
           $result += RunOracle 'v1' 'bar_screens.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
@@ -583,6 +592,8 @@ jobs:
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $user | Out-Null
           "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
+          # The mouse chain's diagnostics on stdout (activation, the device, the cursor drawn).
+          $env:OUTPOST_MOUSE_TRACE = '1'
           $start = Get-Date
           $p = Start-Process -FilePath "$run\OutpostFrontierPort.exe" -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\port-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\port-stderr.txt"
           if (-not $p.WaitForExit(900000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }

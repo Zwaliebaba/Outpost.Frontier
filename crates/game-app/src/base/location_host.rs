@@ -164,6 +164,9 @@ pub struct ClientLocationHost<'a> {
     /// The characters whose start behaviour ran (`RoomControlRunStartScript`'s
     /// `GFObjSelect`), for the server.
     pub obj_selects: Vec<u32>,
+    /// The offer boxes' answers for the server (`IServer::MissionResponse`:
+    /// the argument, the mission, accepted), in order.
+    pub mission_responses: Vec<(u32, u32, bool)>,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -226,6 +229,7 @@ impl LocationParts {
             cinema: None,
             effects: GameflowEffects::default(),
             obj_selects: Vec::new(),
+            mission_responses: Vec::new(),
         }
     }
 }
@@ -248,6 +252,9 @@ struct RoomCameras<'b> {
     entering: Option<(u32, &'b RoomRuntime)>,
     pool: SharedPool,
     rtc_done: &'b mut Vec<u32>,
+    /// The interface the offer boxes open in.
+    ui: Option<&'b mut Ui>,
+    mission_responses: &'b mut Vec<(u32, u32, bool)>,
     /// The rooms whose characters' start script a stopped sequence asked
     /// for (`RoomControlRequestCharacterScripts`).
     character_scripts: Vec<u32>,
@@ -372,6 +379,30 @@ impl SequenceHost for RoomCameras<'_> {
     fn rtc_done(&mut self, id: u32) {
         self.rtc_done.push(id);
     }
+    fn open_offer_dialog(
+        &mut self,
+        window: &[u8],
+        kind: i32,
+        text: &game_sim::protocol::fmtstr::FmtStr,
+        single: bool,
+    ) -> Option<NodeId> {
+        let ui = self.ui.as_deref_mut()?;
+        crate::neuronet::offer_dialog::open(ui, window, kind, text, single)
+    }
+    fn take_offer_answer(&mut self, dialog: NodeId) -> Option<i32> {
+        let ui = self.ui.as_deref_mut()?;
+        crate::neuronet::offer_dialog::take_answer(ui, dialog)
+    }
+    fn close_offer_dialog(&mut self, dialog: NodeId) {
+        if let Some(ui) = self.ui.as_deref_mut()
+            && ui.contains(dialog)
+        {
+            ui.delete_tree(dialog);
+        }
+    }
+    fn mission_response(&mut self, arg: u32, mission_id: u32, accepted: bool) {
+        self.mission_responses.push((arg, mission_id, accepted));
+    }
     fn request_character_scripts(&mut self, room: u32) {
         self.character_scripts.push(room);
     }
@@ -495,6 +526,8 @@ impl ClientLocationHost<'_> {
             entering: Some((room, &snapshot)),
             pool: self.sequences.pool.clone(),
             rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
             character_scripts: Vec::new(),
         };
         let host_rooms = HostRooms {
@@ -891,6 +924,8 @@ impl LocationHost for ClientLocationHost<'_> {
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
                 rtc_done: &mut self.rtc_done,
+                ui: self.ui.as_deref_mut(),
+                mission_responses: &mut self.mission_responses,
                 character_scripts: Vec::new(),
             };
             let rooms = EnteringRoom {
@@ -999,6 +1034,9 @@ impl LocationHost for ClientLocationHost<'_> {
     fn take_rtc_done(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.rtc_done)
     }
+    fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
+        std::mem::take(&mut self.mission_responses)
+    }
     fn set_landing_pending(&mut self, pending: bool) {
         *self.landing_pending = pending;
     }
@@ -1014,6 +1052,8 @@ impl LocationHost for ClientLocationHost<'_> {
             entering: None,
             pool: self.sequences.pool.clone(),
             rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
             character_scripts: Vec::new(),
         };
         let mut cx = ScriptCx {
@@ -1105,6 +1145,8 @@ impl LocationHost for ClientLocationHost<'_> {
                         entering: Some((room, &snapshot)),
                         pool: self.sequences.pool.clone(),
                         rtc_done: &mut self.rtc_done,
+                        ui: self.ui.as_deref_mut(),
+                        mission_responses: &mut self.mission_responses,
                         character_scripts: Vec::new(),
                     };
                     let entering = EnteringRoom {
@@ -1163,6 +1205,8 @@ impl LocationHost for ClientLocationHost<'_> {
                 entering: None,
                 pool: self.sequences.pool.clone(),
                 rtc_done: &mut self.rtc_done,
+                ui: self.ui.as_deref_mut(),
+                mission_responses: &mut self.mission_responses,
                 character_scripts: Vec::new(),
             };
             let mut cx = ScriptCx {

@@ -1363,3 +1363,124 @@ fn the_near_solar_pass_caps_and_deduplicates_the_scan_list() {
     // always-updated entry.
     assert_eq!(frame(&mut world, Some(Vec::new())), (0, 1, 0));
 }
+
+/// Single player's hand-over of a destroyed object to the client (decision
+/// O64). A fighter the server announced (`hold_for_client`) and destroyed
+/// is not freed by the reap: it leaves the server (its old handle and its
+/// id read as gone) but goes on under a new handle that `held_handle`
+/// answers, with its body and instance tree, through later reaps, until
+/// the client releases it, which frees it. The shatter still cuts the held
+/// object's tree. Without the hand-over, outside single player, or without
+/// an announcement, the reap frees the object as before.
+#[test]
+fn a_destroyed_object_is_held_for_the_single_player_client() {
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing to hand over");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let id = world.get(ship).expect("the fighter").simple.id;
+    let instance = world
+        .get(ship)
+        .and_then(|o| o.engine.instance)
+        .expect("its instance");
+
+    world.hold_for_client(ship);
+    world.destroy(ship, 0);
+    world.reap();
+    assert!(
+        world.get(ship).is_none(),
+        "the server's handle reads as gone"
+    );
+    assert_eq!(world.find(id), None, "and so does its id");
+    let held = world.held_handle(id).expect("held for the client");
+    assert_ne!(held, ship, "under a new handle");
+    let o = world.get(held).expect("the held object");
+    assert!(o.dead);
+    assert_eq!(o.engine.instance, Some(instance), "its instance tree stays");
+    assert_eq!(world.object_of_instance(instance), Some(held));
+    assert!(world.body(held).is_some(), "its body stays");
+    world.reap();
+    assert!(world.get(held).is_some(), "later reaps leave it");
+
+    // The client's explosion can still shatter it.
+    let pieces = world.collect_shatter_pieces(held, 20);
+    assert!(!pieces.is_empty(), "the held tree is cut into pieces");
+
+    assert!(world.release_held(held));
+    assert!(world.get(held).is_none(), "released: freed");
+    assert_eq!(world.held_handle(id), None);
+    assert!(
+        world.scene().instance_archetype(instance).is_none(),
+        "its instance with it"
+    );
+    assert!(!world.release_held(held));
+
+    // Without an announcement the reap frees the object.
+    let other = fighter(&mut world, system, Vector::new(16000.0, 3000.0, -25000.0));
+    let other_id = world.get(other).expect("a fighter").simple.id;
+    world.destroy(other, 0);
+    world.reap();
+    assert!(world.get(other).is_none());
+    assert_eq!(world.held_handle(other_id), None);
+
+    // Outside single player, or without the hand-over, nothing is held.
+    for config in [
+        WorldConfig {
+            client_hand_over: true,
+            ..WorldConfig::default()
+        },
+        WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        },
+    ] {
+        let Some(mut world) = support::world::world(config) else {
+            return;
+        };
+        world.load_system(system);
+        let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+        let id = world.get(ship).expect("a fighter").simple.id;
+        world.hold_for_client(ship);
+        world.destroy(ship, 0);
+        world.reap();
+        assert!(world.get(ship).is_none());
+        assert_eq!(world.held_handle(id), None, "{config:?}");
+    }
+}
+
+#[test]
+fn an_object_reads_its_radius_from_its_root_instance() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to spawn");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let solars = world.load_system_solars(system);
+    let ship = fighter(&mut world, system, Vector::new(0.0, 0.0, 5000.0));
+    let radius = |h| world.centered_radius(h).expect("an object").0;
+    // The server's render manager has no VMesh plugin: a ship's root
+    // instance gets no sphere.
+    assert_eq!(radius(ship), 0.0);
+    // The sun at the origin is a Sphere mesh, and large.
+    let sun = solars
+        .iter()
+        .copied()
+        .find(|&h| {
+            world
+                .get(h)
+                .is_some_and(|o| o.engine.position == Vector::ZERO)
+        })
+        .expect("he01's sun");
+    assert!(radius(sun) > 200.0, "the sun's radius: {}", radius(sun));
+    let sized = solars.iter().filter(|&&h| radius(h) > 0.0).count();
+    println!("{sized} of {} solars have a radius", solars.len());
+}
