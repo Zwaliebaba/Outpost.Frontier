@@ -137,7 +137,7 @@ pub fn modifiers() -> Modifiers {
 }
 
 /// Whether a key is down in the thread's key state (`GetKeyState < 0`).
-pub(crate) fn key_down(key: u32) -> bool {
+pub fn key_down(key: u32) -> bool {
     // SAFETY: a plain query.
     unsafe { GetKeyState(key as i32) < 0 }
 }

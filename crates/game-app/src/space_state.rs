@@ -444,6 +444,9 @@ pub struct SpaceApp {
     /// The system's draw range (`G_SpaceDrawRange`: its `space_farclip`
     /// less 1000, at least 0; 20000 without one).
     pub draw_range: f32,
+    /// The HUD camera's event state, shared with the client's command
+    /// dispatcher ([`crate::hud_camera`]).
+    pub hud_camera: crate::hud_camera::SharedHudCamera,
 }
 
 impl SpaceApp {
@@ -505,6 +508,7 @@ impl SpaceApp {
                 nebula: true,
             },
             draw_range: 20_000.0,
+            hud_camera: crate::hud_camera::SharedHudCamera::default(),
         }
     }
 
@@ -614,8 +618,31 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
-        // The active camera's update (slot 0x6c).
+        // The active camera's update (slot 0x6c), and for a HUD camera
+        // watching an object its fire latch and key steering
+        // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
         app.update_camera(world, dt);
+        let hud = app
+            .cameras
+            .active()
+            .is_some_and(crate::hud_camera::is_hud_camera)
+            && app
+                .cameras
+                .active_camera()
+                .is_some_and(|c| !c.has_no_target());
+        if hud {
+            let mut player_ship = crate::player_behavior::PlayerShip {
+                world: &mut *world,
+                ship,
+            };
+            crate::hud_camera::update(
+                &mut app.hud_camera.borrow_mut(),
+                &mut player_ship,
+                flight_frame,
+                flight_frame.hud_camera,
+                dt,
+            );
+        }
         // StarSysUpdate's music part (its dust, nebulae, panels and
         // asteroids are the environment's, P5.8).
         star_sys_music(app, world, ship, dt);
@@ -659,7 +686,7 @@ pub struct WeaponsFrame<'a> {
     /// The `[EFFECTS]` and `PARTICLES` options.
     pub options: crate::effect_spawn::SpawnOptions,
     /// The engine's particle system.
-    pub fx: &'a mut dyn neuron_client::render::effects::host::ParticleHost,
+    pub fx: &'a mut dyn crate::fx_host::FxHost,
 }
 
 /// The oracle's `fire` command at the start of the space update, before
@@ -711,7 +738,8 @@ where
 }
 
 /// After the frame's simulation: the bolts' pending effects and the bolts
-/// the world ended ([`crate::weapons_fx::WeaponsFx::sweep`]).
+/// the world ended ([`crate::weapons_fx::WeaponsFx::sweep`]), then the
+/// frames the effects' attached sounds follow ([`follow_sounds`]).
 pub fn sweep_weapons<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -732,4 +760,38 @@ pub fn sweep_weapons<T, S>(
         weapons.fx,
         dt,
     );
+    follow_sounds(
+        &mut app.effects.sound_frames,
+        &link.receiver.objects,
+        session.world_ref(),
+        weapons.fx,
+    );
+}
+
+/// The frames of the instances the effects' sounds are attached to, for
+/// the client's sounds (`SoundFrames::update`): an instance's world
+/// transform and its object's velocity, while its owner is a client object
+/// the world still has.
+pub fn follow_sounds(
+    frames: &mut crate::space_effects::SoundFrames,
+    objects: &crate::objects::ClientObjects,
+    view: &dyn crate::objects::ObjectView,
+    sounds: &mut dyn crate::audio::SoundSources,
+) {
+    use neuron_core::scene::InstanceId;
+    frames.update(sounds, &|instance, owner| {
+        if let Some(watch) = owner
+            && !objects
+                .iter()
+                .any(|(k, o)| k.watch() == watch && view.pose(o).is_some())
+        {
+            return None;
+        }
+        let id = InstanceId::from_index(instance);
+        let transform = view.instance_transform(id)?;
+        let velocity = view
+            .instance_object_velocity(id)
+            .unwrap_or(neuron_core::math::Vector::ZERO);
+        Some((transform.to_words(), velocity.to_words()))
+    });
 }

@@ -97,7 +97,7 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NN_CommodityByBase",
-        Planned("P5.10: the inventory's commodity-by-base view"),
+        Compared("cargo_data.rs", "NN_CommodityByBase"),
     ),
     // The base screens.
     (Factory, "NavBar", Compared("navbar_data.rs", "NavBar")),
@@ -159,11 +159,7 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_Confirm",
         Compared("nn_panels_data.rs", "NN_Confirm"),
     ),
-    (
-        Factory,
-        "NN_Error",
-        Planned("P5.1: the connection and login errors (D1109)"),
-    ),
+    (Factory, "NN_Error", Compared("cargo_data.rs", "NN_Error")),
     (
         Factory,
         "NN_Prompt",

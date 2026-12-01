@@ -25,7 +25,6 @@
 
 use game_sim::data::archetype::misc::Explosion;
 use game_sim::object::{ObjHandle, World};
-use neuron_client::render::effects::host::ParticleHost;
 use neuron_core::math::{Transform, Vector};
 use neuron_core::rng::CrtRand;
 
@@ -95,7 +94,7 @@ pub struct ExplodeCx<'a> {
     /// The effect archetypes.
     pub db: &'a EffectArchDb,
     /// The engine's particle system.
-    pub fx: &'a mut dyn ParticleHost,
+    pub fx: &'a mut dyn crate::fx_host::FxHost,
     /// The `[EFFECTS]` and `PARTICLES` options.
     pub options: SpawnOptions,
     /// The player's ship (`GetPlayerObjRW`).

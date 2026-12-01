@@ -1210,3 +1210,43 @@ fn the_space_effects_drive_an_engine_effect() {
     assert_eq!(engine.fx_double_calls(), doubled, "one owner per effect");
     assert_eq!(engine.fx_mesh_count(), (0, 0), "its meshes were released");
 }
+
+/// `WarmUpEffectShapes` over the shipped `[Data] effect_shapes` file:
+/// the beams' `code_beam` shape is found with a texture handle, a name the
+/// file does not hold is not, and a file that does not open is named.
+#[test]
+fn the_effect_shapes_give_the_beam_texture() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    assert_eq!(
+        engine.effect_shape_handle(b"code_beam", 0),
+        None,
+        "not warmed up"
+    );
+    let notices = engine.warm_up_effect_shapes(&[
+        b"fx\\effect_shapes.ini".to_vec(),
+        b"fx\\no_such_shapes.ini".to_vec(),
+    ]);
+    assert_eq!(notices, ["fx\\no_such_shapes.ini: not loaded"]);
+    let handle = engine.effect_shape_handle(b"code_beam", 0);
+    assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
+    assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
+}
