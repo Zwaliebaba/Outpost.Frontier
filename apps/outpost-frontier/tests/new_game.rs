@@ -79,6 +79,13 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
     let (mut session, client) =
         start_local_server(info, RealClock::Fixed).expect("the server starts on outdir");
     let mut link = ClientLink::new(client, ClientReceiver::new(true));
+    // The client's object database draws from the in-process server's CRT
+    // state, as the client's first local server tick links it (D1421).
+    link.receiver.objects.rand.link(
+        &game_app::session::Session::world(&mut session)
+            .rng()
+            .share(),
+    );
     assert!(link.receiver.startup(1, 0x36d9));
     let mut t = 0.0;
     let mut now = || {
@@ -126,9 +133,18 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
         &restart,
         &mut now
     ));
-    // Client state 2: InitSpaceState.
+    // Client state 2: InitSpaceState, with `[Data] gate_tunnels` of the
+    // master copy's OutpostFrontier.ini.
+    let config = game_app::startup_config::StartupConfig::load(
+        std::fs::read(outdir().join("OutpostFrontier.ini")).ok(),
+        &[],
+    );
+    let mut tunnels = game_app::environment::gate_tunnel::GateTunnels {
+        path: config.gate_tunnels,
+        ..Default::default()
+    };
     assert_eq!(
-        enter_space(&mut link, Some(&mut session), &mut now),
+        enter_space(&mut link, Some(&mut session), &mut tunnels, &mut now),
         SpaceEntry::Entered
     );
     assert!(link.receiver.objects.find(11, 1).is_some());
@@ -526,12 +542,12 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
 }
 
 /// The C++ client's targets of the launch (`single_player.txt`): four
-/// `SendCommonSetTarget` in each of frames 291, 295 and 298, the three
-/// fighters (ids 16 to 18) on the escorts 0xd and 0xe. The port's draws
-/// from the shared CRT `rand` start elsewhere (D1421), so it picks other
-/// escorts at other frames; this stays ignored until that is traced.
+/// `SendCommonSetTarget` in each of frames 291, 295 and 298, fighter 0x12
+/// on the escort 0xd, then 0x11 and 0x10 on 0xe. The AI picks them with
+/// the shared CRT `rand`, so this holds only when every client draw before
+/// them is the C++ client's too: the gate tunnels' curves, the ships'
+/// constructors and their running lights (D1421).
 #[test]
-#[ignore = "D1421: the AI's draws differ from the C++ client's"]
 fn the_launched_fighters_pick_the_cpp_clients_targets() {
     let user = std::env::temp_dir().join(format!("outpost-new-game-t-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&user);
@@ -552,14 +568,11 @@ fn the_launched_fighters_pick_the_cpp_clients_targets() {
             (field(l, "frame").parse().expect("frame"), word(0), word(16))
         })
         .collect();
-    let frames: Vec<u32> = targets.iter().map(|t| t.0).collect();
-    assert_eq!(frames, [[291; 4], [295; 4], [298; 4]].concat());
-    assert!(
-        targets
-            .iter()
-            .all(|&(_, ship, target)| (16..=18).contains(&ship) && (target == 0xd || target == 0xe)),
-        "{targets:?}"
-    );
+    let expected: Vec<(u32, u32, u32)> = [(291, 0x12, 0xd), (295, 0x11, 0xe), (298, 0x10, 0xe)]
+        .iter()
+        .flat_map(|&t| [t; 4])
+        .collect();
+    assert_eq!(targets, expected);
 }
 
 /// The frame the opening lands the player's ship in Manhattan's base
