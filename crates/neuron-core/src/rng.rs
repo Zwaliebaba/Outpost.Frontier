@@ -6,8 +6,60 @@
 //! client and its in-process server do, share it through a link
 //! ([`CrtRand::share`], [`CrtRand::link`]).
 
+use std::cell::RefCell;
+use std::panic::Location;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+
+/// One draw the oracle's `rand.jsonl` lists: the frame the log was at,
+/// the value, whether the generator shares a state, and the call site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Draw {
+    pub frame: u32,
+    pub value: i32,
+    pub linked: bool,
+    pub at: &'static Location<'static>,
+}
+
+/// The thread's draw log: off (`None`) unless the oracle asks for it.
+struct DrawLog {
+    frame: u32,
+    draws: Vec<Draw>,
+}
+
+thread_local! {
+    static DRAW_LOG: RefCell<Option<DrawLog>> = const { RefCell::new(None) };
+}
+
+/// Starts (or stops, dropping what it held) this thread's draw log.
+pub fn log_draws(on: bool) {
+    DRAW_LOG.with(|l| {
+        *l.borrow_mut() = on.then(|| DrawLog {
+            frame: 0,
+            draws: Vec::new(),
+        });
+    });
+}
+
+/// The frame the next draws are logged with.
+pub fn set_draw_frame(frame: u32) {
+    DRAW_LOG.with(|l| {
+        if let Some(log) = l.borrow_mut().as_mut() {
+            log.frame = frame;
+        }
+    });
+}
+
+/// The draws logged so far, taken; empty when the log is off.
+#[must_use]
+pub fn take_draws() -> Vec<Draw> {
+    DRAW_LOG.with(|l| {
+        l.borrow_mut()
+            .as_mut()
+            .map(|log| std::mem::take(&mut log.draws))
+            .unwrap_or_default()
+    })
+}
 
 /// The largest value [`CrtRand::rand`] returns (`RAND_MAX`).
 pub const RAND_MAX: i32 = 0x7FFF;
@@ -68,7 +120,9 @@ impl CrtRand {
         }
     }
 
-    /// `rand()`: 0..=`RAND_MAX`.
+    /// `rand()`: 0..=`RAND_MAX`. With the thread's draw log on, the draw is
+    /// logged with its call site.
+    #[track_caller]
     pub fn rand(&mut self) -> i32 {
         let step = |state: u32| state.wrapping_mul(214_013).wrapping_add(2_531_011);
         let state = match &self.shared {
@@ -82,7 +136,20 @@ impl CrtRand {
                 self.state
             }
         };
-        i32::from(((state >> 16) & 0x7FFF) as u16)
+        let value = i32::from(((state >> 16) & 0x7FFF) as u16);
+        let at = Location::caller();
+        let linked = self.shared.is_some();
+        DRAW_LOG.with(|l| {
+            if let Some(log) = l.borrow_mut().as_mut() {
+                log.draws.push(Draw {
+                    frame: log.frame,
+                    value,
+                    linked,
+                    at,
+                });
+            }
+        });
+        value
     }
 
     /// The state this generator draws from, made shareable: a generator
@@ -133,6 +200,24 @@ mod tests {
         assert_eq!(drawn, want);
         assert!(client.is_linked() && server.is_linked());
         assert_eq!(client, server);
+    }
+
+    #[test]
+    fn the_draw_log_lists_each_draw_with_its_frame_and_site() {
+        log_draws(true);
+        set_draw_frame(7);
+        let mut rand = CrtRand::default();
+        let line = line!() + 1;
+        let v = rand.rand();
+        let draws = take_draws();
+        log_draws(false);
+        assert_eq!(draws.len(), 1);
+        assert_eq!(
+            (draws[0].frame, draws[0].value, draws[0].linked),
+            (7, v, false)
+        );
+        assert_eq!(draws[0].at.line(), line);
+        assert!(take_draws().is_empty(), "the log is off");
     }
 
     #[test]

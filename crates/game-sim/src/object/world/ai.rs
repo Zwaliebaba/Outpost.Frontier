@@ -1543,6 +1543,7 @@ impl SpatialQueries for World {
 }
 
 impl AiRand for World {
+    #[track_caller]
     fn rand(&mut self) -> i32 {
         self.rng.rand()
     }

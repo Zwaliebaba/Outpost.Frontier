@@ -928,6 +928,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // `rand.jsonl`: the earlier frames' draws, then the new frame's.
+        run.take_draws();
+        neuron_core::rng::set_draw_frame(core.frame);
         // What the main command handler reads when the script's commands
         // reach it: `NnPauseOpen`'s gates and the pause menu's input.
         {

@@ -278,6 +278,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     // OracleSeedRandom: the client's seed and the server's clock (O53 (3)).
     if let Some(run) = oracle.as_mut() {
         run.script.note_seed(oracle::script::RAND_SEED, 1000.0);
+        // `rand.jsonl`: the thread's draws from here on (D1421).
+        neuron_core::rng::log_draws(true);
     }
 
     // The client's state (record 0009 point 1). The single-player server
@@ -570,7 +572,8 @@ fn finish<C: neuron_core::time::Clock>(
     out: &mut impl Write,
 ) -> io::Result<()> {
     core.shutdown_server_connection();
-    if let Some(run) = core.oracle.as_ref() {
+    if let Some(run) = core.oracle.as_mut() {
+        run.take_draws();
         run.write(&core.iclient_lines())?;
         writeln!(out, "oracle: {} written", run.out.display())?;
     }

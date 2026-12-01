@@ -1508,6 +1508,7 @@ fn len_sq(v: Vector) -> f64 {
 struct RandOf<'a, W: AiEnv + ?Sized>(&'a mut W);
 
 impl<W: AiEnv + ?Sized> AiRand for RandOf<'_, W> {
+    #[track_caller]
     fn rand(&mut self) -> i32 {
         self.0.rand()
     }
