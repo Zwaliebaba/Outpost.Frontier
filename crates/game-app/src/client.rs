@@ -2108,13 +2108,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     _ => None,
                 };
                 // The waypoint's route state (decision O66).
-                let player = &mut link.receiver.player;
+                // The player's fields are borrowed one by one: the scene
+                // holds its visit flags.
                 let waypoint_frame = crate::hud::WaypointFrame {
-                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    cleared: std::mem::take(&mut link.receiver.player.waypoints.cleared),
                     route: crate::hud::waypoint::WaypointRoute {
-                        waypoints: &mut player.waypoints,
-                        best_paths: &player.best_paths,
-                        resolver: &mut player.base_resolver,
+                        waypoints: &mut link.receiver.player.waypoints,
+                        best_paths: &link.receiver.player.best_paths,
+                        resolver: &mut link.receiver.player.base_resolver,
                     },
                     system: app.system,
                     paused: core.clock.skip_local_server_tick(!core.multiplayer),
