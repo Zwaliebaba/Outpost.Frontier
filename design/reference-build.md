@@ -605,6 +605,13 @@ later (`Server.dll` and its kin) bind to it. The forwarder calls the CRT's
 nothing itself and reorders nothing, so the sequence the game sees is
 unchanged. DbgHelp is loaded at run time for the callers' names.
 
+`oracle_iclient_args.cpp`'s `Costume` recorder (P5.7, D2020) writes a
+costume's accessory slots past `AccessoryCount` as zeros. The sender fills
+only the counted slots; the others are stack bytes, which differed from run
+to run and from one comm to the next (`SendServerSendComm` of client-oracle
+runs 46641839183, 46663115927 and 46659932808). The game's own value is not
+changed; only the record leaves the undefined bytes out.
+
 ## 9. Renderer traces (`RenderTrace`)
 
 The `RenderTrace` project in the solution's `Tools` folder builds
