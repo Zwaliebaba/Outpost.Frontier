@@ -312,6 +312,7 @@ fn the_engine_draws_frames_of_the_original_data() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root: ship_root,
             layer: 0,
+            render: 0,
             fog: false,
             lighting: None,
         }],

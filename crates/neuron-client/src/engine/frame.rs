@@ -158,6 +158,8 @@ pub struct FrameReport {
     pub models: usize,
     /// Room objects drawn ([`Engine::set_room_scene`]).
     pub room_objects: usize,
+    /// Room objects drawn as a star sphere or a backdrop (render mode 1 or 2).
+    pub room_backdrops: usize,
     /// Room objects drawn with at least one light linked.
     pub room_lit_objects: usize,
     /// Deformable models drawn.
@@ -516,13 +518,35 @@ impl<B: Backend + 'static> Engine<B> {
                             report.room_lit_objects += 1;
                         }
                     }
-                    services.render_instance(
-                        &mut *camera,
-                        object.root.index() as usize,
-                        1.0,
-                        DRAW_PICK_SWITCH,
-                        None,
-                    );
+                    // `RoomControlDrawObject`'s render mode: the instance,
+                    // a star sphere or a backdrop; any other is reported
+                    // and not drawn.
+                    let instance = object.root.index() as usize;
+                    match object.render {
+                        0 => services.render_instance(
+                            &mut *camera,
+                            instance,
+                            1.0,
+                            DRAW_PICK_SWITCH,
+                            None,
+                        ),
+                        1 | 2 => {
+                            report.room_backdrops += 1;
+                            if let Some(appearance) = self.appearance.as_mut() {
+                                if object.render == 1 {
+                                    appearance.draw_starsphere(&mut services, camera, instance);
+                                } else {
+                                    appearance.draw_backdrop(&mut services, camera, instance);
+                                }
+                            }
+                        }
+                        mode => neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::WARNING,
+                            &format!(
+                                "RoomControl.cpp(1745) : *** WARNING: Invalid render type {mode}\n"
+                            ),
+                        ),
+                    }
                     report.room_objects += 1;
                 }
                 {

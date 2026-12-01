@@ -290,6 +290,9 @@ struct Model {
 pub struct RoomObjectDraw {
     pub root: InstanceId,
     pub layer: i8,
+    /// `FRoomObject::RenderMode`: 0 the instance's own draw, 1 a star
+    /// sphere (`DrawStarsphere`), 2 a backdrop (`DrawBackdrop`).
+    pub render: i32,
     pub fog: bool,
     pub lighting: Option<light::ModelLighting>,
 }

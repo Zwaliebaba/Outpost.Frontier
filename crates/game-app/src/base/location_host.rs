@@ -1144,6 +1144,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 scene.objects.push(neuron_client::engine::RoomObjectDraw {
                     root,
                     layer: prop.layer as i8,
+                    render: prop.render,
                     fog: lit.fog,
                     lighting: Some(lit.lighting),
                 });

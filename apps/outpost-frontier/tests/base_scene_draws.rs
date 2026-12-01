@@ -307,6 +307,7 @@ fn the_first_base_draws_its_room() {
                 scene_camera.is_some(),
                 report.room_objects,
                 report.room_lit_objects,
+                report.room_backdrops,
                 packets.len() - report.ui_draws,
                 lit_draws,
                 fogged_draws,
@@ -314,12 +315,15 @@ fn the_first_base_draws_its_room() {
         }
     }
     let _ = fs::remove_dir_all(&user);
-    let (camera, rooms, lit_rooms, scene_draws, lit_draws, fogged_draws) =
+    let (camera, rooms, lit_rooms, backdrops, scene_draws, lit_draws, fogged_draws) =
         judged.expect("the run reached the judged frame");
     println!(
-        "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights), \
-         {scene_draws} scene draws ({lit_draws} lit, {fogged_draws} fogged)"
+        "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights, \
+         {backdrops} backdrops), {scene_draws} scene draws ({lit_draws} lit, \
+         {fogged_draws} fogged)"
     );
+    // The skyline and the mountains are render mode 2 (`DrawBackdrop`): six.
+    assert_eq!(backdrops, 6, "the room's backdrops draw as backdrops");
     assert!(camera, "the gameflow state's room camera draws the frame");
     assert!(rooms > 0, "the room's props are in the scene: {rooms}");
     assert!(
