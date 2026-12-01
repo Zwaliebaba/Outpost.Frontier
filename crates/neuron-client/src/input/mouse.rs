@@ -992,6 +992,82 @@ mod tests {
         assert_eq!(mouse.cursor(), (10, 20, 0));
     }
 
+    /// The oracle runs' start (design/reference-build.md section 8): the
+    /// system pointer parked in the screen's top-left corner, above and to
+    /// the left of a window placed by `CW_USEDEFAULT`, so its client
+    /// position is negative on both axes. The software cursor starts at the
+    /// surface's top-left pixel, where the C++ client draws its arrow, and
+    /// stays there through frames without motion.
+    #[test]
+    fn a_pointer_parked_in_the_screen_corner_starts_the_cursor_at_the_origin() {
+        // `ScreenToClient` of screen (0, 0) for a client area at (150, 80),
+        // at 100 % and at 150 % scale (a 1536 by 1152 client area).
+        let at_100 = crate::window::ClientMapping {
+            client: (1024, 768),
+            surface: (1024, 768),
+        };
+        let at_150 = crate::window::ClientMapping {
+            client: (1536, 1152),
+            surface: (1024, 768),
+        };
+        for pointer in [at_100.to_surface(-150, -80), at_150.to_surface(-225, -120)] {
+            assert!(pointer.0 < 0 && pointer.1 < 0, "{pointer:?}");
+            let mut p = Fake {
+                pointer: Some(pointer),
+                showing: true,
+                foreground: true,
+                ..Fake::default()
+            };
+            let mut mouse = Mouse::new(500, windowed(1024, 768));
+            assert_eq!(mouse.cursor(), (0, 0, 0), "before any activation");
+            mouse.on_message(MouseMessage::ActivateApp(true), &mut p);
+            p.focus = true;
+            mouse.on_message(MouseMessage::FocusGained, &mut p);
+            mouse.on_message(MouseMessage::ActivateApp(true), &mut p);
+            assert!(mouse.is_active() && !mouse.is_acquired());
+            assert_eq!(mouse.cursor(), (0, 0, 0));
+            for frame in 0..3 {
+                mouse.frame_update(&mut p, 33 * frame);
+            }
+            assert!(mouse.is_acquired());
+            assert_eq!(mouse.cursor(), (0, 0, 0));
+            assert!(mouse.drain_events().is_empty(), "no motion, no move");
+        }
+        // A pointer left over the window (as a previous run can leave it)
+        // is where the cursor starts instead: the start follows the
+        // pointer, so the runs park it first.
+        let mut p = focused();
+        p.pointer = Some((744, 301));
+        let mut mouse = Mouse::new(500, windowed(1024, 768));
+        mouse.on_focus_gained(&mut p);
+        assert_eq!(mouse.cursor(), (744, 301, 0));
+    }
+
+    /// `SetClientSoftwareCursor` (the oracle's `clickat`): the cursor the
+    /// frame draws moves at once, no move event is queued, frames without
+    /// motion keep it there, motion continues from it, and the system
+    /// pointer is not touched until the mouse is released.
+    #[test]
+    fn setting_the_software_cursor_moves_the_drawn_cursor_only() {
+        let mut p = focused();
+        p.pointer = Some((-10, -10));
+        let mut mouse = acquired(windowed(1024, 768), &mut p);
+        assert_eq!(mouse.cursor(), (0, 0, 0));
+        mouse.set_cursor(512, 300);
+        assert_eq!(mouse.cursor(), (512, 300, 0));
+        mouse.frame_update(&mut p, 33);
+        assert_eq!(mouse.cursor(), (512, 300, 0));
+        assert!(mouse.drain_events().is_empty());
+        assert!(p.moves.is_empty());
+        mouse.feed(&input(1, 0, 0, 0, 40));
+        mouse.frame_update(&mut p, 66);
+        let (x, y, _) = mouse.cursor();
+        assert!(x > 512 && y == 300, "moved to ({x}, {y})");
+        p.showing = false;
+        mouse.on_focus_lost(&mut p);
+        assert_eq!(p.moves, [(x, 300)]);
+    }
+
     #[test]
     fn mouse_moves_reactivate_only_while_input_is_active() {
         let mut p = focused();
