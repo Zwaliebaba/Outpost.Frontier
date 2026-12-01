@@ -7,7 +7,7 @@
 //! these with the location controller, its server over the client's link
 //! and its host over the client's parts.
 //!
-//! Not yet ported, and so not done here: the loading screen and fade calls,
+//! Not yet ported, and so not done here: the loading screen,
 //! the flashlight textures, the sound preloads and the audio mode, the
 //! hotspot tracking and cursor, the Gf script manager (whose millisecond
 //! tick is kept, [`GameflowState::ms_remainder`], and its events), the room
@@ -90,9 +90,10 @@ impl GameflowState {
 }
 
 /// `EnterGameflowBase(Base, Location, FromIntro)`: the controller reset and
-/// in transition, the player's base and location set, the flags cleared,
-/// the next room's audio kept; then the base entered at its start location
-/// (no location) or at the given one, after its audio. True.
+/// in transition, the player's base and location set, the screen faded in,
+/// the flags cleared, the next room's audio kept; then the base entered at
+/// its start location (no location) or at the given one, after its audio.
+/// True.
 pub fn enter_gameflow_base(
     state: &mut GameflowState,
     controller: &mut LocationController,
@@ -105,6 +106,7 @@ pub fn enter_gameflow_base(
     controller.in_transition = true;
     state.arrival_delay_ms = 0;
     host.base_changed(base, location);
+    host.fade_in_base();
     state.ms_remainder = 0.0;
     state.mission_briefing = false;
     state.state_five = false;

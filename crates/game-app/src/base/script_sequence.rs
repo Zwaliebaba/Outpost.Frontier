@@ -42,8 +42,8 @@ use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
     Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
-    ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents, SharedSounds,
-    SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
+    ScriptLight, ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents,
+    SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -314,6 +314,9 @@ fn resolve_character(
 
 /// The source file the scripts' sounds' reports name (`GScriptSoundFile`).
 const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
+
+/// `ScriptLight.cpp`, for the light reference's report.
+const SCRIPT_LIGHT_FILE: &str = "Client\\GF\\ScriptLight.cpp";
 
 /// The room camera a sequence saves at its setup and restores at its stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -933,7 +936,7 @@ impl GfScript {
 
     /// `Spawn`: one object per entity the script's kinds make, attached
     /// to its entity, then the initial writes. The props, characters,
-    /// sounds, lights and particle effects, the scene's arrival text, and
+    /// sounds and particle effects, the scene's arrival text, and
     /// the `special/` and `camera/` remaps of a generic script are not the
     /// port's yet (D1705).
     fn spawn(&mut self, engine: &mut SceneProgram, sc: SpawnCx<'_, '_>) {
@@ -1212,6 +1215,32 @@ impl GfScript {
                     } else {
                         make(ComponentKind::Reference { target: None })
                     }
+                }
+                entity::LIGHT if reference => {
+                    // `SceneScript_LightReference`: the created light of the
+                    // name in the running scripts.
+                    let target = find_created(sc.created, entity::LIGHT, name.as_deref());
+                    if target.is_none() {
+                        sc.cx.reports.push(
+                            SCRIPT_LIGHT_FILE,
+                            0x177,
+                            format!(
+                                "*** WARNING: invalid light reference to name {}",
+                                String::from_utf8_lossy(name.as_deref().unwrap_or_default())
+                            ),
+                        );
+                    }
+                    make(ComponentKind::Reference { target })
+                }
+                entity::LIGHT => {
+                    let light = ScriptLight::new(
+                        snap.pos,
+                        snap.orient,
+                        snap.light,
+                        snap.lt_grp,
+                        &mut sc.pool.borrow_mut().lights,
+                    );
+                    make(ComponentKind::Light(Box::new(light)))
                 }
                 _ => None,
             };

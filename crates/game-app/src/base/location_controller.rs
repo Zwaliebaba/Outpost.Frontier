@@ -112,6 +112,10 @@ pub trait LocationHost {
     fn base_changed(&mut self, base: u32, location: u32);
     /// `OracleNoteScreen("room", location)` at the start of a change.
     fn screen_room(&mut self, location: u32);
+    /// `EnterGameflowBase`'s `SetFadeImmediate(1)` and
+    /// `SetFadeTarget(0, 1 / GetFadeDuration())`: the screen covered, then
+    /// opened at the fade's current duration.
+    fn fade_in_base(&mut self) {}
     /// `RoomControlSetLandingPending`.
     fn set_landing_pending(&mut self, _pending: bool) {}
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
