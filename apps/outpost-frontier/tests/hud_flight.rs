@@ -51,6 +51,10 @@ use outpost_frontier::local_server::{RealClock, start_local_server};
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
+/// Each client run's user folder is its own: two runs of one oracle run
+/// (the basic play's two tests) go in parallel in one process.
+static RUN_FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// More frames than the script takes (the C++ run quits at frame 912).
 const MAX_FRAMES: u32 = 1200;
 
@@ -617,8 +621,11 @@ fn run_flight(spec: &FlightRun) {
 /// quit: its `session.jsonl` and `tree.jsonl` lines.
 #[allow(clippy::too_many_lines)]
 fn run_client(script_name: &str, run: &str, user_from: &Path) -> (Vec<String>, Vec<String>) {
-    let user =
-        std::env::temp_dir().join(format!("outpost-hud-flight-{run}-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!(
+        "outpost-hud-flight-{run}-{}-{}",
+        std::process::id(),
+        RUN_FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = fs::remove_dir_all(&user);
     copy_dir(user_from, &user);
 
