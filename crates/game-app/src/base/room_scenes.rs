@@ -25,6 +25,7 @@ use game_sim::data::config::GameData;
 use game_sim::data::room::SetpointProps;
 use neuron_core::hash::{c_str, eq_ignore_case};
 
+use super::room_camera::CameraDone;
 use super::room_data::{Frame, RoomData};
 use super::room_runtime::{CharacterFind, RoomRuntime};
 use super::script_sequence::{ScriptCx, ScriptManager, SequenceId, kind};
@@ -321,14 +322,15 @@ impl RoomRuntime {
     /// scripts (each with its kind), letterboxed, named after the
     /// character's placement, with the behaviour's dialog, location, skip
     /// rule and RTC id, the ambience and music ducked; `+0x16` for a
-    /// dealer's role. None when the room lists no such behaviour. The
-    /// characters the sequence binds (`Mirror.Add`) and the stop callback
-    /// are not the port's yet (D1706).
+    /// dealer's role; `callback` called at its stop (a clicked character's
+    /// `OnBehaviorScriptStopped`; none for `RoomControlRunStartScript`).
+    /// None when the room lists no such behaviour.
     pub fn start_behavior_script(
         &self,
         character_key: u32,
         behavior_key: u32,
         mirror: Option<&RoomMirror>,
+        callback: Option<CameraDone>,
         manager: &mut ScriptManager,
         cx: &mut ScriptCx<'_>,
     ) -> Option<SequenceId> {
@@ -381,6 +383,7 @@ impl RoomRuntime {
         s.apply_spatial = behavior.flag_08;
         s.set_name(placement_name);
         s.priority = 0;
+        s.callback = callback;
         s.duck_ambient = true;
         s.duck_music = true;
         s.location = behavior.field_0c;
@@ -413,6 +416,7 @@ impl RoomRuntime {
                 character,
                 behavior.cast_unsigned(),
                 inputs.mirror,
+                None,
                 manager,
                 cx,
             ) {
@@ -600,11 +604,12 @@ mod tests {
         };
         let mut manager = ScriptManager::default();
         assert!(
-            r.start_behavior_script(4, 13, Some(&mirror), &mut manager, &mut cx)
+            r.start_behavior_script(4, 13, Some(&mirror), None, &mut manager, &mut cx)
                 .is_none()
         );
+        let stopped = CameraDone::CharacterBehaviorStopped { role: 2 };
         let id = r
-            .start_behavior_script(4, 12, Some(&mirror), &mut manager, &mut cx)
+            .start_behavior_script(4, 12, Some(&mirror), Some(stopped), &mut manager, &mut cx)
             .expect("the behaviour plays");
         let s = manager.sequence(id).expect("listed");
         let kinds: Vec<i32> = s.entries.iter().map(|e| e.kind).collect();
@@ -612,5 +617,6 @@ mod tests {
         assert_eq!((s.bind_mode, s.location, s.rtc_id), (2, 99, 5));
         assert!(s.letterbox && s.duck_ambient && s.duck_music && s.field_16);
         assert_eq!(s.name.as_deref(), Some(&b"zs/npc/trader/1/stand"[..]));
+        assert_eq!(s.callback, Some(stopped), "the click's stop callback");
     }
 }

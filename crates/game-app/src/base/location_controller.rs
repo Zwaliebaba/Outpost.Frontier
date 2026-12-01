@@ -123,14 +123,17 @@ pub trait LocationHost {
     }
     /// `f` on the "NavBar" window, the interface and the bar's calls on
     /// the room runtime of `room` ([`super::nav_bar::NavBarCalls`]), with
-    /// the rooms' data for the bar's cameras and scripts; a script the bar
-    /// starts plays once `f` is done. The values of the room notifications
-    /// `f` asked for (`RoomControlNotifyControllers`), in order, for the
-    /// caller to run. Nothing without a bar.
+    /// the rooms' data for the bar's cameras and scripts and the rooms'
+    /// mirrors for the characters' behaviours; a script or a character's
+    /// behaviour script the bar starts plays once `f` is done (the
+    /// behaviour's character then selected on the server). The values of
+    /// the room notifications `f` asked for (`RoomControlNotifyControllers`),
+    /// in order, for the caller to run. Nothing without a bar.
     fn with_nav_bar(
         &mut self,
         _room: u32,
         _rooms: &dyn RoomSource,
+        _db: &LocationDb,
         _f: &mut dyn FnMut(
             &mut super::nav_bar::NavBar,
             &mut neuron_client::ui::tree::Ui,
@@ -139,10 +142,11 @@ pub trait LocationHost {
     ) -> Vec<i32> {
         Vec::new()
     }
-    /// The stops of the bar's scripts since the last take: each calls
-    /// `NavBar::ScriptDone` (the sequence's callback).
-    fn take_nav_script_done(&mut self) -> u32 {
-        0
+    /// The stop callbacks of the sequences that stopped since the last
+    /// take, in order: the bar's scripts' `NavBar::ScriptDone` and the
+    /// clicked characters' `OnBehaviorScriptStopped`.
+    fn take_sequence_callbacks(&mut self) -> Vec<super::room_camera::CameraDone> {
+        Vec::new()
     }
     /// The rooms whose runtimes are loaded.
     fn loaded_rooms(&self) -> Vec<u32> {

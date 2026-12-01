@@ -77,6 +77,22 @@ impl ButtonMover {
         self.active
     }
 
+    /// `Finish`: an active move ended at once, each control at its end
+    /// offset (through its property 6); true when it was active (the
+    /// caller's `OnMoveFinished`).
+    pub fn finish(&mut self, ui: &mut Ui) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.active = false;
+        for entry in self.entries.clone() {
+            if let Some(control) = entry.control {
+                ui.property(control, Property::Offset(entry.end));
+            }
+        }
+        true
+    }
+
     /// `Update`: the time advanced by the frame, each control moved to
     /// `start + (end - start) * t` through its property 6; true when the
     /// move completed this frame (the caller's `OnMoveFinished`).

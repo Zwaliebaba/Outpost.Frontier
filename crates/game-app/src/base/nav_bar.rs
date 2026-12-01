@@ -17,8 +17,14 @@
 //! hotspot's transition (`ActivateButton`, the room camera's move or a
 //! script, then `ScriptDone`), the dealer and desk tabs' swap
 //! (`ToggleDealerTabs`) and `OnButtonClicked`'s room switch and dealers.
-//! The services, the virtual rooms and the fades follow (divergences D1710
-//! and D1720).
+//! A dealer tab whose dealer character is in the room clicks that
+//! character (`FCharacterObject::Slot12`), which the bar may hold until
+//! the room is entered (`CharacterClicked`, then `Update`'s pending
+//! click); the behaviour script's stop opens the dealer's tab
+//! (`NavBarOpenButton`). `Update`'s return to the desk tab and its pending
+//! click are run by the base frame ([`NavBar::run_update_actions`]).
+//! The services, the virtual rooms and the fades follow (divergences D1710,
+//! D1720 and D1721).
 
 use std::collections::BTreeMap;
 
@@ -32,6 +38,7 @@ use neuron_core::id::make_location_id;
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
+use super::character_object::{self, CharacterClickHost, SharedCharacter};
 use super::room_data::Hotspot;
 
 /// The bar's layout file (`GetFileSysPath`'s argument).
@@ -199,6 +206,17 @@ pub struct NavBar {
     pub clicked: Option<usize>,
     /// `bScriptRunning`: a script of [`NavBar::start_script`] plays.
     pub script_running: bool,
+    /// `bCharacterPending`: a character's click held until the bar is up
+    /// again ([`NavBar::character_clicked`]).
+    pub character_pending: bool,
+    /// `PendingCharacter`.
+    pub pending_character: Option<SharedCharacter>,
+    /// The desk tab `Update`'s return to the desk activates, for the base
+    /// frame to run ([`NavBar::run_update_actions`]; D1721).
+    pub desk_due: Option<usize>,
+    /// `Update` found the pending click due: the base frame clicks
+    /// [`Self::pending_character`] ([`NavBar::run_update_actions`]; D1721).
+    pub character_due: bool,
 }
 
 /// A NavBar click the base frame runs (`NavBar::SetProperty(0x26)`'s
@@ -737,12 +755,18 @@ impl Widget for NavBar {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
-    /// `NavBar::Update`: the children; the bar hidden unless the cursor is
-    /// drawn (no fade runs and no NeuroNet screen is up in the port yet),
-    /// the tab mesh also hidden without an enabled service tab, disabled
-    /// buttons greyed again; then, with the cursor drawn, the layout delay
-    /// counts down and the mover runs. The return to the desk and the
-    /// queued services are D1710.
+    /// `NavBar::Update` (`nav_bar.cpp:647-841`): the children; the bar
+    /// hidden unless the cursor is drawn (no fade runs and no NeuroNet
+    /// screen is up in the port yet), the tab mesh also hidden without an
+    /// enabled service tab, disabled buttons greyed again; then, with the
+    /// cursor drawn, the return to the desk tab (`bReturnToDesk`, once no
+    /// dealer window is up and the bar is idle or the repair tab open),
+    /// the layout delay's count down or the mover; and with the cursor
+    /// drawn the pending character click (the mover finished). The desk
+    /// tab's `ActivateButton` and the character's click are left for the
+    /// base frame ([`NavBar::run_update_actions`], D1721). The fades, the
+    /// virtual rooms, the repair redirect and the queued services are
+    /// D1710.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let show = ui.cursor_drawn;
@@ -764,12 +788,14 @@ impl Widget for NavBar {
             }
         }
         if ui.cursor_drawn {
+            self.update_return_to_desk(ui);
             if self.layout_delay > 0.0 {
                 self.layout_delay = (f64::from(self.layout_delay) - ui.frame_time) as f32;
             } else {
                 let _ = self.mover.update(ui, ui.frame_time);
             }
         }
+        self.update_character_pending(ui);
     }
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
@@ -810,6 +836,49 @@ impl Widget for NavBar {
 }
 
 impl NavBar {
+    /// `Update`'s return to the desk tab, with the bar up: once the repair
+    /// tab is open or the bar idle (`IsAnimating`, the mover: the scaler
+    /// is not ported), and no dealer window (`NN_Dealer`, `NN_ShipTrader`)
+    /// exists, no more return and the first desk tab (type 6) activated
+    /// from `Current`, by the base frame ([`NavBar::run_update_actions`]).
+    pub fn update_return_to_desk(&mut self, ui: &Ui) {
+        if !self.return_to_desk {
+            return;
+        }
+        let repair_open = self
+            .buttons
+            .iter()
+            .any(|b| !b.room_switch && b.open && b.kind == 0xc);
+        if (repair_open || !self.mover.is_active())
+            && ui.find_by_name(b"NN_Dealer").is_none()
+            && ui.find_by_name(b"NN_ShipTrader").is_none()
+        {
+            self.return_to_desk = false;
+            if let Some(desk) = self
+                .buttons
+                .iter()
+                .position(|b| !b.room_switch && b.kind == 6)
+            {
+                self.desk_due = Some(desk);
+            }
+        }
+    }
+
+    /// `Update`'s pending character click, with the cursor drawn: the
+    /// slide finished (`ButtonMover::Finish`) and the character clicked
+    /// by the base frame ([`NavBar::run_update_actions`]), the click still
+    /// pending while it runs. Without a character the click stays
+    /// pending.
+    pub fn update_character_pending(&mut self, ui: &mut Ui) {
+        if !(self.character_pending && ui.cursor_drawn) {
+            return;
+        }
+        let _ = self.mover.finish(ui);
+        if self.pending_character.is_some() {
+            self.character_due = true;
+        }
+    }
+
     /// The click the bar took this frame, if any (cleared).
     pub fn take_click(&mut self) -> Option<NavBarClick> {
         let index = self.clicked.take()?;
@@ -819,9 +888,10 @@ impl NavBar {
 }
 
 /// The client calls the bar's clicks make outside the bar, on the current
-/// room (`ActivateButton`, `OnButtonClicked`, `StartScript` and the click
-/// of `SetProperty(0x26)`). Each does nothing by default; the calls the
-/// port has no part for stay so (D1720).
+/// room (`ActivateButton`, `OnButtonClicked`, `StartScript`, the click of
+/// `SetProperty(0x26)` and the character clicks it makes,
+/// `FCharacterObject::Slot12`). Each does nothing by default; the calls
+/// the port has no part for stay so (D1720, D1721).
 pub trait NavBarCalls {
     /// `NnToolTipHideGlobal` (D1720).
     fn tool_tip_hide_global(&mut self) {}
@@ -859,10 +929,20 @@ pub trait NavBarCalls {
     fn play_script(&mut self, _name: &[u8], _fade: bool, _letterbox: bool) {}
     /// `RoomControlNotifyControllers(room, -1, 3, value)`.
     fn notify_room_buttons(&mut self, _value: i32) {}
-    /// `RoomControlFindCharacterByRole(room, role) != 0`.
-    fn has_character_with_role(&self, _role: i32) -> bool {
-        false
+    /// `RoomControlFindCharacterByRole(room, role)`: the first character
+    /// of the room's slots with the role.
+    fn find_character_by_role(&self, _role: i32) -> Option<SharedCharacter> {
+        None
     }
+    /// The faction marked met in the player's visit flags
+    /// (`FCharacterObject::Slot12`'s `GetPlayerVisitFlagsbaseline` and
+    /// `SetPlayerVisitFlagsbaseline`; D1721).
+    fn mark_faction_met(&mut self, _faction: u32) {}
+    /// `StartCharacterBehaviorScript(character, Owner, Placement,
+    /// behavior, &OnBehaviorScriptStopped, character)`.
+    fn start_character_behavior(&mut self, _character: &SharedCharacter, _behavior: u32) {}
+    /// `IServer::GFObjSelect(key, GetPlayerConnectionId())`.
+    fn select_object(&mut self, _key: u32) {}
     /// The base's solar marked in the player's visit flags with `flag`
     /// (`GetClientLocationBaseSolarId`, `GetPlayerVisitFlagsbaseline`,
     /// `SetPlayerVisitFlagsbaseline`; D1720).
@@ -897,9 +977,9 @@ impl NavBar {
     }
 
     /// `SetProperty(0x26)`'s action on the clicked button `index`, once the
-    /// bar took the click: swallowed while the room camera moves; a dealer
-    /// tab whose dealer character is in the room clicks that character
-    /// (`FCharacterObject::Slot12`, not ported: D1710); a stateful hotspot
+    /// bar took the click (`nav_bar.cpp:843-905`): swallowed while the room
+    /// camera moves; a dealer tab whose dealer character is in the room
+    /// clicks that character ([`character_object::slot12`]); a stateful hotspot
     /// runs its transition (`ActivateButton` from `Current`, the button
     /// itself when none), anything else its action (`OnButtonClicked`).
     pub fn click(
@@ -922,7 +1002,10 @@ impl NavBar {
                 8 => 4,
                 _ => 0,
             };
-            if role != 0 && calls.has_character_with_role(role) {
+            if role != 0
+                && let Some(character) = calls.find_character_by_role(role)
+            {
+                self.character_slot12(ui, &character, room, calls);
                 return;
             }
         }
@@ -1176,6 +1259,189 @@ impl NavBar {
     }
 }
 
+impl NavBar {
+    /// `Character->Slot12(0, {0, 0})` from the bar: the character's click
+    /// ([`character_object::slot12`]) with the bar as its NavBar.
+    pub fn character_slot12(
+        &mut self,
+        ui: &mut Ui,
+        character: &SharedCharacter,
+        room: &NavRoom<'_>,
+        calls: &mut dyn NavBarCalls,
+    ) {
+        character_object::slot12(
+            character,
+            &mut BarCharacterHost {
+                bar: self,
+                ui,
+                room,
+                calls,
+            },
+        );
+    }
+
+    /// `OpenRoleDealer(role)` with the bar as its NavBar
+    /// ([`character_object::open_role_dealer`]): the stop of a clicked
+    /// character's behaviour script (`OnBehaviorScriptStopped`).
+    pub fn open_role_dealer(
+        &mut self,
+        ui: &mut Ui,
+        role: i32,
+        room: &NavRoom<'_>,
+        calls: &mut dyn NavBarCalls,
+    ) {
+        character_object::open_role_dealer(
+            role,
+            &mut BarCharacterHost {
+                bar: self,
+                ui,
+                room,
+                calls,
+            },
+        );
+    }
+
+    /// `CharacterClicked(character, role)` (`nav_bar.cpp:1855-1904`): not
+    /// while a click is pending (false); a shown `NN_Dealer` takes it
+    /// (true). The role's dealer room ("Trader" for 2, "ShipDealer" for 3,
+    /// "Equipment" for 4; any other role false), unless the bar's virtual
+    /// room is that room (false), and the room button whose hotspot
+    /// switches to it (none: false): the click held until the bar is up
+    /// again (`Update`), and that button's transition (`ActivateButton`)
+    /// or action (`OnButtonClicked`) run; true.
+    pub fn character_clicked(
+        &mut self,
+        ui: &mut Ui,
+        character: &SharedCharacter,
+        role: i32,
+        room: &NavRoom<'_>,
+        calls: &mut dyn NavBarCalls,
+    ) -> bool {
+        if self.character_pending {
+            return false;
+        }
+        if is_shown_window(ui, b"NN_Dealer") {
+            return true;
+        }
+        let room_name: &[u8] = match role {
+            4 => b"Equipment",
+            2 => b"Trader",
+            3 => b"ShipDealer",
+            _ => return false,
+        };
+        if eq_ignore_case(&self.virtual_room, room_name) {
+            return false;
+        }
+        let found = (0..self.buttons.len()).find(|&i| {
+            self.buttons[i].room_switch
+                && self
+                    .hotspot(i, room)
+                    .and_then(|h| h.room_switch.as_deref())
+                    .is_some_and(|switch| c_string(switch) == room_name)
+        });
+        let Some(found) = found else {
+            return false;
+        };
+        self.character_pending = true;
+        self.pending_character = Some(character.clone());
+        if self.hotspot(found, room).is_some_and(|h| h.state_read != 0) {
+            let from = *self.current.get_or_insert(found);
+            self.activate_button(ui, from, found, room, calls);
+            return true;
+        }
+        self.on_button_clicked(ui, found, room, calls);
+        true
+    }
+
+    /// `NavBarOpenButton(type)` (`nav_bar.cpp:2022-2049`): a running slide
+    /// finished first; the first button of the type (of either kind) runs
+    /// its transition (`ActivateButton` from `Current`, the button itself
+    /// when none) or its action (`OnButtonClicked`). The repair redirect
+    /// that stops it is not ported (D1710), so it is never set.
+    pub fn open_button(
+        &mut self,
+        ui: &mut Ui,
+        kind: u32,
+        room: &NavRoom<'_>,
+        calls: &mut dyn NavBarCalls,
+    ) {
+        if self.mover.is_active() {
+            let _ = self.mover.finish(ui);
+        }
+        let Some(index) = self.buttons.iter().position(|b| b.kind == kind) else {
+            return;
+        };
+        if self.hotspot(index, room).is_some_and(|h| h.state_read != 0) {
+            let from = *self.current.get_or_insert(index);
+            self.activate_button(ui, from, index, room, calls);
+            return;
+        }
+        self.on_button_clicked(ui, index, room, calls);
+    }
+
+    /// What `Update` left for the base frame, in its order (D1721): the
+    /// return to the desk's `ActivateButton(Current, desk)`, then the
+    /// pending character's click (`Slot12`, which finds the click still
+    /// pending), after which nothing is pending.
+    pub fn run_update_actions(
+        &mut self,
+        ui: &mut Ui,
+        room: &NavRoom<'_>,
+        calls: &mut dyn NavBarCalls,
+    ) {
+        if let Some(desk) = self.desk_due.take()
+            && let Some(from) = self.current
+        {
+            self.activate_button(ui, from, desk, room, calls);
+        }
+        if std::mem::take(&mut self.character_due)
+            && let Some(character) = self.pending_character.clone()
+        {
+            self.character_slot12(ui, &character, room, calls);
+            self.pending_character = None;
+            self.character_pending = false;
+        }
+    }
+}
+
+/// A character's click as the bar makes it: the bar is its NavBar
+/// (`NavBarCharacterClicked`, `NavBarOpenButton`), the bar's calls the
+/// rest.
+struct BarCharacterHost<'a, 'r> {
+    bar: &'a mut NavBar,
+    ui: &'a mut Ui,
+    room: &'a NavRoom<'r>,
+    calls: &'a mut dyn NavBarCalls,
+}
+
+impl CharacterClickHost for BarCharacterHost<'_, '_> {
+    fn any_captured(&self) -> bool {
+        self.ui.any_captured()
+    }
+    fn set_mouse_cursor(&mut self, name: &[u8]) {
+        self.ui.set_mouse_cursor(name, false);
+    }
+    fn tool_tip_hide_global(&mut self) {
+        self.calls.tool_tip_hide_global();
+    }
+    fn mark_faction_met(&mut self, faction: u32) {
+        self.calls.mark_faction_met(faction);
+    }
+    fn nav_bar_character_clicked(&mut self, character: &SharedCharacter, role: i32) -> bool {
+        self.bar
+            .character_clicked(self.ui, character, role, self.room, self.calls)
+    }
+    fn nav_bar_open_button(&mut self, kind: u32) {
+        self.bar.open_button(self.ui, kind, self.room, self.calls);
+    }
+    fn start_behavior_script(&mut self, character: &SharedCharacter, behavior: u32) {
+        self.calls.start_character_behavior(character, behavior);
+    }
+    fn select_object(&mut self, key: u32) {
+        self.calls.select_object(key);
+    }
+}
+
 /// The bytes before the first NUL (the C string the reference reads).
 fn c_string(bytes: &[u8]) -> &[u8] {
     bytes.split(|&b| b == 0).next().unwrap_or(bytes)
@@ -1241,6 +1507,14 @@ mod tests {
         scripts: Vec<Vec<u8>>,
         visits: Vec<u8>,
         dealers: Vec<i32>,
+        /// The room's characters (`RoomControlFindCharacterByRole`).
+        characters: Vec<SharedCharacter>,
+        factions: Vec<u32>,
+        /// The behaviour scripts started: the character's key and the
+        /// behaviour.
+        behaviors: Vec<(u32, u32)>,
+        selects: Vec<u32>,
+        notified: Vec<i32>,
     }
 
     impl Calls {
@@ -1265,7 +1539,23 @@ mod tests {
                 scripts: Vec::new(),
                 visits: Vec::new(),
                 dealers: Vec::new(),
+                characters: Vec::new(),
+                factions: Vec::new(),
+                behaviors: Vec::new(),
+                selects: Vec::new(),
+                notified: Vec::new(),
             }
+        }
+
+        /// The camera move run to its end: its callback.
+        fn finish_move(&mut self) -> Option<CameraDone> {
+            for _ in 0..100 {
+                let done = self.camera_move.update(&mut self.camera, 0.1, false);
+                if done.is_some() {
+                    return done;
+                }
+            }
+            None
         }
     }
 
@@ -1298,6 +1588,25 @@ mod tests {
         }
         fn open_dealer(&mut self, _ui: &mut Ui, trade_mode: i32) {
             self.dealers.push(trade_mode);
+        }
+        fn notify_room_buttons(&mut self, value: i32) {
+            self.notified.push(value);
+        }
+        fn find_character_by_role(&self, role: i32) -> Option<SharedCharacter> {
+            self.characters
+                .iter()
+                .find(|c| c.borrow().role == role)
+                .cloned()
+        }
+        fn mark_faction_met(&mut self, faction: u32) {
+            self.factions.push(faction);
+        }
+        fn start_character_behavior(&mut self, character: &SharedCharacter, behavior: u32) {
+            self.behaviors
+                .push((character.borrow().props.key, behavior));
+        }
+        fn select_object(&mut self, key: u32) {
+            self.selects.push(key);
         }
     }
 
@@ -1426,5 +1735,179 @@ mod tests {
         bar.buttons.remove(1);
         bar.toggle_dealer_tabs(&mut ui, true);
         assert!(!bar.buttons[0].disabled);
+    }
+
+    /// The trader (role 2, key 9, behaviour 77, faction 5) of the room.
+    fn trader() -> SharedCharacter {
+        character_object::test_character(0x1234, 9, 2, 77, 5)
+    }
+
+    /// A dealer tab with its dealer character in the room clicks the
+    /// character (`Slot12`): no room button leads to "Trader", so the bar
+    /// leaves the click and the behaviour script plays, the character
+    /// selected on the server. The script's stop (`OpenRoleDealer(2)`)
+    /// opens the commodity tab (`NavBarOpenButton(5)`): its camera move,
+    /// then `ScriptDone`, the dealer.
+    #[test]
+    fn a_dealer_tab_clicks_its_character_whose_script_opens_the_dealer() {
+        let mut ui = ui();
+        let mut bar = dealer_bar(&mut ui);
+        let hotspots = [hotspot(6, 1, None), hotspot(5, 2, None)];
+        let room = NavRoom {
+            hotspots: &hotspots,
+            location: 0x1234,
+        };
+        let mut calls = Calls::new();
+        calls.characters.push(trader());
+        ui.cursor_drawn = true;
+        bar.click(&mut ui, 0, &room, &mut calls);
+        assert_eq!(calls.factions, [5], "the faction met");
+        assert_eq!(calls.behaviors, [(9, 77)], "the behaviour script");
+        assert_eq!(calls.selects, [9], "GFObjSelect");
+        assert!(!bar.character_pending && bar.pending_character.is_none());
+        assert_eq!(bar.current, Some(1), "the tab not activated");
+        assert!(!calls.camera_move.moving && calls.dealers.is_empty());
+
+        // `OnBehaviorScriptStopped`.
+        bar.open_role_dealer(&mut ui, 2, &room, &mut calls);
+        assert_eq!(bar.current, Some(0));
+        assert!(calls.camera_move.moving, "the wide camera");
+        assert!(!ui.cursor_drawn);
+        assert_eq!(calls.finish_move(), Some(CameraDone::NavBarScriptDone));
+        bar.script_done(&mut ui, &room, &mut calls);
+        assert!(ui.cursor_drawn);
+        assert_eq!(calls.visits, [4]);
+        assert_eq!(calls.dealers, [1], "the commodity dealer");
+    }
+
+    /// A character without a behaviour opens its role's tab at once.
+    #[test]
+    fn a_character_without_a_behaviour_opens_its_tab() {
+        let mut ui = ui();
+        let mut bar = dealer_bar(&mut ui);
+        let hotspots = [hotspot(6, 1, None), hotspot(5, 2, None)];
+        let room = NavRoom {
+            hotspots: &hotspots,
+            location: 0x1234,
+        };
+        let mut calls = Calls::new();
+        calls
+            .characters
+            .push(character_object::test_character(0x1234, 9, 2, u32::MAX, 5));
+        ui.cursor_drawn = true;
+        bar.click(&mut ui, 0, &room, &mut calls);
+        assert!(calls.behaviors.is_empty() && calls.selects.is_empty());
+        assert_eq!(bar.current, Some(0));
+        assert_eq!(calls.finish_move(), Some(CameraDone::NavBarScriptDone));
+        bar.script_done(&mut ui, &room, &mut calls);
+        assert_eq!(calls.dealers, [1]);
+    }
+
+    /// With the room button leading to "Trader" the bar holds the click
+    /// (`CharacterClicked`): that button's action runs (here the current
+    /// location's own button, which does nothing), and once the bar is up
+    /// `Update`'s pending click clicks the character again, which the bar
+    /// leaves while it is pending: the behaviour script plays. A shown
+    /// `NN_Dealer` takes a click.
+    #[test]
+    fn the_bar_holds_a_character_click_until_its_room_is_entered() {
+        let mut ui = ui();
+        let mut bar = dealer_bar(&mut ui);
+        let mut trader_room = tab(&mut ui, b"ButtonControl1", 0x1234, Some(2));
+        trader_room.room_switch = true;
+        bar.buttons.push(trader_room);
+        let mut switch = hotspot(-1, 0, None);
+        switch.room_switch = Some(b"Trader\0".to_vec());
+        let hotspots = [hotspot(6, 1, None), hotspot(5, 2, None), switch];
+        let room = NavRoom {
+            hotspots: &hotspots,
+            location: 0x1234,
+        };
+        let mut calls = Calls::new();
+        calls.characters.push(trader());
+        ui.cursor_drawn = false;
+        bar.click(&mut ui, 0, &room, &mut calls);
+        assert!(bar.character_pending && bar.pending_character.is_some());
+        assert!(calls.behaviors.is_empty(), "held");
+        assert!(calls.notified.is_empty(), "already in the room");
+        // A second click while one is pending: the bar leaves it.
+        let second = trader();
+        assert!(!bar.character_clicked(&mut ui, &second, 2, &room, &mut calls));
+
+        // Not before the bar is up.
+        bar.update_character_pending(&mut ui);
+        bar.run_update_actions(&mut ui, &room, &mut calls);
+        assert!(calls.behaviors.is_empty() && bar.character_pending);
+        ui.cursor_drawn = true;
+        bar.update_character_pending(&mut ui);
+        assert!(bar.character_due);
+        bar.run_update_actions(&mut ui, &room, &mut calls);
+        assert_eq!(calls.behaviors, [(9, 77)]);
+        assert_eq!(calls.selects, [9]);
+        assert!(!bar.character_pending && bar.pending_character.is_none());
+        assert!(!bar.character_due);
+
+        // A shown dealer window takes the click.
+        let parent = ui
+            .create_by_class(Some(b"Panel"), b"ButtonControl", None, &mut Payload::None)
+            .expect("the parent");
+        ui.create_by_class(
+            Some(b"NN_Dealer"),
+            b"ButtonControl",
+            Some(parent),
+            &mut Payload::None,
+        )
+        .expect("the window");
+        assert!(is_shown_window(&ui, b"NN_Dealer"));
+        assert!(bar.character_clicked(&mut ui, &second, 2, &room, &mut calls));
+        assert!(!bar.character_pending);
+    }
+
+    /// `Update`'s return to the desk: once no dealer window is up and the
+    /// bar is idle, the desk tab is activated from the dealer tab (its
+    /// desk camera, the tabs swapped back).
+    #[test]
+    fn the_bar_returns_to_the_desk_once_the_dealer_closes() {
+        let mut ui = ui();
+        let mut bar = dealer_bar(&mut ui);
+        let hotspots = [hotspot(6, 1, None), hotspot(5, 2, None)];
+        let room = NavRoom {
+            hotspots: &hotspots,
+            location: 0x1234,
+        };
+        let mut calls = Calls::new();
+        let mut desk = calls.cameras[0].clone();
+        desk.name = Some(b"Camera_0".to_vec());
+        desk.frame.pos = [0.0; 3];
+        calls.cameras.push(desk);
+        ui.cursor_drawn = true;
+        bar.click(&mut ui, 0, &room, &mut calls);
+        assert_eq!(calls.finish_move(), Some(CameraDone::NavBarScriptDone));
+        bar.script_done(&mut ui, &room, &mut calls);
+        assert!(bar.return_to_desk);
+
+        // The dealer's window up: no return.
+        let window = ui
+            .create_by_class(
+                Some(b"NN_Dealer"),
+                b"ButtonControl",
+                None,
+                &mut Payload::None,
+            )
+            .expect("the window");
+        bar.update_return_to_desk(&ui);
+        assert!(bar.return_to_desk && bar.desk_due.is_none());
+        ui.delete_tree(window);
+
+        bar.update_return_to_desk(&ui);
+        assert!(!bar.return_to_desk);
+        assert_eq!(bar.desk_due, Some(1));
+        bar.run_update_actions(&mut ui, &room, &mut calls);
+        assert_eq!(bar.desk_due, None);
+        assert_eq!(bar.current, Some(1));
+        assert!(calls.camera_move.moving, "the desk camera");
+        assert!(!bar.buttons[0].disabled && bar.buttons[1].disabled);
+        assert_eq!(calls.finish_move(), Some(CameraDone::NavBarScriptDone));
+        assert_eq!(calls.camera.position[0], 0.0);
     }
 }

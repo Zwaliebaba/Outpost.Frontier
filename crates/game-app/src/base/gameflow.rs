@@ -208,6 +208,7 @@ fn notify_room_buttons(
 /// keeps the reference's order).
 fn with_nav_bar(
     controller: &mut LocationController,
+    server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
     f: &mut dyn FnMut(&mut NavBar, &mut Ui, &NavRoom<'_>, &mut dyn NavBarCalls),
 ) {
@@ -218,7 +219,7 @@ fn with_nav_bar(
             hotspots,
             location: room,
         };
-        host.with_nav_bar(room, &*controller, &mut |nav, ui, calls| {
+        host.with_nav_bar(room, &*controller, server.db(), &mut |nav, ui, calls| {
             f(nav, ui, &nav_room, calls);
         })
     };
@@ -228,25 +229,42 @@ fn with_nav_bar(
 }
 
 /// `NavBar::SetProperty(0x26)`'s action on the click the bar took
-/// ([`NavBar::click`]): `ActivateButton` for a stateful hotspot, else
-/// `OnButtonClicked`, whose room switch tells the current room's buttons
-/// (the door fades out and queues the change). A dealer tab's character,
-/// the virtual rooms, `SelectRoomButton` and the service tabs are D1710.
+/// ([`NavBar::click`]): a dealer tab's character clicked, else
+/// `ActivateButton` for a stateful hotspot, else `OnButtonClicked`, whose
+/// room switch tells the current room's buttons (the door fades out and
+/// queues the change). The virtual rooms, `SelectRoomButton` and the
+/// service tabs are D1710.
 fn nav_button_clicked(
     click: &NavBarClick,
     controller: &mut LocationController,
+    server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
-    with_nav_bar(controller, host, &mut |nav, ui, room, calls| {
+    with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
         nav.click(ui, click.index, room, calls);
     });
 }
 
-/// `NavBar::ScriptDone`, the callback of a bar's camera move or script.
-fn nav_script_done(controller: &mut LocationController, host: &mut dyn LocationHost) {
-    with_nav_bar(controller, host, &mut |nav, ui, room, calls| {
-        nav.script_done(ui, room, calls);
-    });
+/// A finished camera move's or a stopped sequence's callback:
+/// `NavBar::ScriptDone`, or `OnBehaviorScriptStopped`'s `OpenRoleDealer`
+/// (nothing without a bar, as `NavBarOpenButton`).
+fn run_callback(
+    done: CameraDone,
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    with_nav_bar(
+        controller,
+        server,
+        host,
+        &mut |nav, ui, room, calls| match done {
+            CameraDone::NavBarScriptDone => nav.script_done(ui, room, calls),
+            CameraDone::CharacterBehaviorStopped { role } => {
+                nav.open_role_dealer(ui, role, room, calls);
+            }
+        },
+    );
 }
 
 /// `RoomControlRunStartScript`'s `IServer::GFObjSelect(key, session)` of
@@ -275,20 +293,25 @@ pub fn base_frame(
     } else {
         0.0
     };
-    // The NavBar's click of the interface update before this frame.
+    // The NavBar's click of the interface update before this frame, then
+    // what that update's `NavBar::Update` left (D1721).
     if let Some(click) = host.take_nav_click() {
-        nav_button_clicked(&click, controller, host);
+        nav_button_clicked(&click, controller, server, host);
     }
+    with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+        nav.run_update_actions(ui, room, calls);
+    });
     if !skip_local_server_tick {
         let ms = state.script_milliseconds(dt);
         host.update_scripts(ms, &*controller);
         // `IServer::RTCDone(session, id)` of each sequence that stopped,
-        // then the bar's scripts' callbacks (`NavBar::ScriptDone`).
+        // then the sequences' stop callbacks (`NavBar::ScriptDone`,
+        // `OnBehaviorScriptStopped`).
         for id in host.take_rtc_done() {
             server.send(ClientMessage::RtcDone(RtcDone { value: id }));
         }
-        for _ in 0..host.take_nav_script_done() {
-            nav_script_done(controller, host);
+        for done in host.take_sequence_callbacks() {
+            run_callback(done, controller, server, host);
         }
         // `IServer::MissionResponse` of each offer box answered.
         for (arg, mission_id, accepted) in host.take_mission_responses() {
@@ -315,9 +338,7 @@ pub fn base_frame(
         // The room objects' updates (`FRoomRuntime::Update`).
         // The callbacks of the moves that ended: `NavBar::ScriptDone`.
         for (_, done) in host.update_camera_moves(dt as f32) {
-            match done {
-                CameraDone::NavBarScriptDone => nav_script_done(controller, host),
-            }
+            run_callback(done, controller, server, host);
         }
         host.update_rooms(server.db(), &*controller);
         update_room_buttons(dt as f32, controller, host);

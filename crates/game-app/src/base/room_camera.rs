@@ -31,6 +31,11 @@ const QUAT_EPS: f32 = 1e-5;
 pub enum CameraDone {
     /// `NavBar::ScriptDone` on the bar.
     NavBarScriptDone,
+    /// `OnBehaviorScriptStopped` (`gf_character_object.cpp`), the stop of
+    /// a clicked character's behaviour script: `OpenRoleDealer` with the
+    /// character's role, which `Load` fixed, so the role stands in for the
+    /// character the reference keeps (`CallbackA`).
+    CharacterBehaviorStopped { role: i32 },
 }
 
 /// The move's state on the runtime (`+0x1338` to `+0x13a4`).
