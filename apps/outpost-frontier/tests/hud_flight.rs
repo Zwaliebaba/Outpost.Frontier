@@ -51,7 +51,8 @@ use outpost_frontier::local_server::{RealClock, start_local_server};
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
-/// More frames than the script takes (the C++ run quits at frame 912).
+/// More frames than the flight scripts take (the C++ runs quit by frame
+/// 912), for the runs that give no other bound.
 const MAX_FRAMES: u32 = 1200;
 
 /// The HUD's windows (`G_HudItemHead`'s with one; `HUD_Steer` has none):
@@ -97,6 +98,10 @@ struct FlightRun {
     user: &'static str,
     windows: &'static [&'static str],
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
+    /// The dumps judged, by label; empty judges every dump in space.
+    judged: &'static [&'static str],
+    /// More frames than the script takes.
+    max_frames: u32,
 }
 
 fn outdir() -> PathBuf {
@@ -355,6 +360,8 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         user: "user",
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
+        judged: &[],
+        max_frames: MAX_FRAMES,
     });
 }
 
@@ -369,6 +376,8 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         user: "user",
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
+        judged: &[],
+        max_frames: MAX_FRAMES,
     });
 }
 
@@ -383,6 +392,28 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
         user: "user-start",
         windows: COMM_WINDOWS,
         masks: &[],
+        judged: &[],
+        max_frames: MAX_FRAMES,
+    });
+}
+
+/// The basic play run's comm segment (bp1, stream D's part of
+/// basic_play.txt): a new game's opening, from the fresh user folder the
+/// run began with, to the second and third comms' windows opening and
+/// playing (frames 403, 423, 615 and 635). Only those four dumps are
+/// judged; the run goes on to the first base, which is the other streams'.
+#[test]
+fn basic_play_comms_run_through_the_whole_client() {
+    run_flight(&FlightRun {
+        script: "basic_play.txt",
+        run: "bp1",
+        user: "user-start",
+        windows: COMM_WINDOWS,
+        masks: &[],
+        judged: &["comm-2-open", "comm-2-later", "comm-3-open", "comm-3-later"],
+        // The run docks at the first base (about frame 2206) and quits
+        // after it; without the base its wait times out at about 3800.
+        max_frames: 4000,
     });
 }
 
@@ -539,7 +570,7 @@ fn run_flight(spec: &FlightRun) {
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
-    while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
+    while !cx.core.quit_posted && cx.core.frame < spec.max_frames {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         // The engine's frame after the client's: `Win3DDrawAll` inside
         // the render pass, as the client's run draws the interface (its
@@ -589,7 +620,11 @@ fn run_flight(spec: &FlightRun) {
     let mut compared = 0;
     let mut differing = Vec::new();
     let mut dumps = 0;
+    let judged = |label: &str| spec.judged.is_empty() || spec.judged.contains(&label);
     for (&dump, label) in labels.range(FIRST_SPACE_DUMP..) {
+        if !judged(label) {
+            continue;
+        }
         dumps += 1;
         let (mut a, mut b) = (
             judged_windows(&ours, dump, spec.windows),
@@ -652,7 +687,10 @@ fn run_flight(spec: &FlightRun) {
     // the other packages' (the NeuroNet bar, the loading screen, P5.10).
     let mut other_equal = 0;
     let mut other_differing = std::collections::BTreeSet::new();
-    for &dump in labels.range(FIRST_SPACE_DUMP..).map(|(d, _)| d) {
+    for (&dump, _) in labels
+        .range(FIRST_SPACE_DUMP..)
+        .filter(|(_, label)| judged(label))
+    {
         let mine = windows(&ours, dump, spec.windows, |_| true);
         for (name, theirs) in windows(&cpp, dump, spec.windows, |_| true) {
             if spec.windows.contains(&name.as_str()) {
