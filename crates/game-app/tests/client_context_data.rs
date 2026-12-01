@@ -270,6 +270,7 @@ fn menu_walk_runs_through_the_context() {
             layout: Vec::new(),
             audio: Vec::new(),
             effects: Vec::new(),
+            rand: Vec::new(),
         }),
         &mut start,
         LocalServerRequest {

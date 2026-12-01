@@ -145,6 +145,9 @@ jobs:
         #   m1     menu_flash.txt: the menu screens' creation frames shot, for the port run
         #          port-m1 (P5.1)
         #   s1, s2 single_player.txt twice, with the in-process server on the oracle clock
+        #   bp1    basic_play.txt: the basic play (new game, the opening, the first base), for
+        #          the port run port-bp1 (Phase 5's gate check of basic play); the user folder
+        #          s2 left is put back afterwards, so l1 and the runs after it start from it
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
@@ -297,6 +300,10 @@ jobs:
           $result += RunOracle 'm1' 'menu_flash.txt' 'none'
           $result += RunOracle 's1' 'single_player.txt' 'none'
           $result += RunOracle 's2' 'single_player.txt' 'none'
+          $result += RunOracle 'bp1' 'basic_play.txt' 'none'
+          # load_game.txt loads the newest save, the first base s2 left: bp1's saves go.
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\oracle-out\s2\user" $user -Recurse -Force
           $result += RunOracle 'l1' 'load_game.txt' 'none'
           $result += RunOracle 'l2' 'load_game.txt' 'none'
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
