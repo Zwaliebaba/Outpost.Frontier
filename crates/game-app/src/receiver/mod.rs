@@ -166,6 +166,9 @@ pub struct PlayerState {
     /// The sound effects asked for, in order (`PlayClientSoundArch`; the
     /// sounds are P5.5's).
     pub sound_effects: Vec<u32>,
+    /// The script camera's requests (`SetupSpaceScriptCamera`), in order,
+    /// for the in-flight controller to take.
+    pub space_scripts: Vec<crate::space_camera_script::ScriptRequest>,
     /// The player's ship archetype (`SendServerSetShipArch`, and the
     /// selected character's, `ApplyCharacterSelectEquipFields`).
     pub ship_arch: u32,
@@ -491,7 +494,9 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerRequestSpaceScript` (slot 62): nothing
-    /// without the object; the space-script camera of mode 1 or 2 is P5.4's.
+    /// without the object; mode 1 or 2 queues the script camera's setup
+    /// (`SetupSpaceScriptCamera`) for the in-flight controller
+    /// ([`PlayerState::space_scripts`]), which applies it when it exists.
     fn request_space_script(&mut self, client_id: u32, info: &RequestSpaceScript) {
         let bytes = args::request_space_script(info);
         self.call(
@@ -501,9 +506,27 @@ impl ClientReceiver {
                 a.uint("ClientId", client_id).bytes("Info", &bytes);
             },
         );
-        if self.objects.find(info.field_00, 0).is_some() {
-            self.unported_effect("SendServerRequestSpaceScript");
-        }
+        // No object, nothing; mode 1 keeps the camera's transform, mode 2
+        // gives an identity orientation at the position.
+        let Some((_, object)) = self.objects.find(info.field_00, 0) else {
+            return;
+        };
+        let transform = match info.priority() {
+            1 => None,
+            2 => {
+                let [x, y, z] = info.position.map(f32::from_bits);
+                Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, y, z])
+            }
+            _ => return,
+        };
+        let name = &info.name[..info.name.len().min(args::SPACE_SCRIPT_NAME_SIZE)];
+        self.player
+            .space_scripts
+            .push(crate::space_camera_script::ScriptRequest {
+                object: object.handle,
+                name: neuron_core::hash::c_str(name).to_vec(),
+                transform,
+            });
     }
 
     /// `IClientImpl::SendServerSetReputation` (slot 66): the vibe's
