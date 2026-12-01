@@ -7,7 +7,7 @@
 //! (`rpc_iclient_args.h`, `common_server_types.h`); bytes the sender never
 //! sets are written as zeros where rpclocal zeroes them.
 
-use game_sim::protocol::common::ActivateEquip;
+use game_sim::protocol::common::{ActivateEquip, SetTarget};
 use game_sim::protocol::records::EquipRecord;
 use game_sim::protocol::to_client::{
     CharSelectVerified, Launch, RequestSpaceScript, SetMissionObjectives, SetReputation,
@@ -53,6 +53,21 @@ pub fn activate_equip(info: &ActivateEquip) -> Vec<u8> {
     out.extend_from_slice(&info.equip_id.to_le_bytes());
     out.push(info.active);
     out.push(0);
+    out
+}
+
+/// `XSetTarget` (0x10 bytes): the object, its sub-object and a padding
+/// word, the target and its sub-object and a padding word; rpclocal's
+/// receiver zeroes both paddings.
+#[must_use]
+pub fn set_target(info: &SetTarget) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x10);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.extend_from_slice(&info.sub_obj_id.to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out.extend_from_slice(&info.target_id.to_le_bytes());
+    out.extend_from_slice(&info.target_sub_obj_id.to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
     out
 }
 
