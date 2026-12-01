@@ -1,6 +1,7 @@
 //! The contact list's [`ContactSource`] over the running client: the
 //! client's objects (`ClientObjects`) and, in single player, the shared
-//! world's objects behind them, read once per rebuild.
+//! world's objects behind them, read once per rebuild; and the rows'
+//! looks ([`read_looks`]), read every frame the list draws.
 
 use std::collections::BTreeMap;
 
@@ -8,6 +9,7 @@ use game_sim::ai::world::AiWorld;
 use game_sim::equip::types;
 use game_sim::object::{KindData, ObjHandle, World, class};
 
+use super::label::{NameSource, RowLook, ShipName, SimpleName};
 use super::rebuild::{ContactObject, ContactPlayer, ContactSource};
 use crate::objects::{ClientObjectKind, ClientObjects, GameobjKey};
 use neuron_core::math::Vector;
@@ -31,7 +33,7 @@ pub struct WorldContacts {
 /// player, -1 at or below -0.6, 1 at or above 0.6, else (or failed) 0.
 /// The client object's eight-frame cache (`GetCachedAttitude`) is not
 /// kept (D2003).
-fn attitude_class(world: &World, object: ObjHandle, player: Option<ObjHandle>) -> i32 {
+pub(crate) fn attitude_class(world: &World, object: ObjHandle, player: Option<ObjHandle>) -> i32 {
     let Some(player) = player else {
         return 0;
     };
@@ -233,4 +235,87 @@ impl ContactSource for WorldContacts {
     fn find(&self, id: u32) -> Option<ContactObject> {
         self.all.get(&id).cloned()
     }
+}
+
+/// What the draw reads of the rows' objects (by id, [`ContactEntry`]'s
+/// `id`) this frame, each from the world: the reputation colour towards
+/// the player's ship `ship`, whether it is a ship no player flies without
+/// a faction, and what names it. A gone object has no look.
+///
+/// [`ContactEntry`]: super::rebuild::ContactEntry
+pub fn read_looks(
+    world: &mut World,
+    ship: Option<ObjHandle>,
+    ids: &[u32],
+    visited: &BTreeMap<u32, u8>,
+    system: u32,
+    names: &mut crate::hud::target_view::SolarNames,
+) -> BTreeMap<u32, RowLook> {
+    use crate::hud::target_view;
+    let mut looks = BTreeMap::new();
+    let me = ship
+        .and_then(|h| world.get(h))
+        .map_or(Vector::ZERO, |o| o.engine.position);
+    for &id in ids {
+        if looks.contains_key(&id) {
+            continue;
+        }
+        let Some(h) = world.find(id).filter(|&h| world.get(h).is_some()) else {
+            continue;
+        };
+        let colour = crate::hud::reputation::hud_reputation_colour(world, ship, Some(h));
+        let o = world.get(h).expect("found");
+        let vibe = o.as_equipped().map(|e| e.vibe);
+        let is_ship = o.is(class::SHIP);
+        let simple = o.is(class::SIMPLE);
+        let is_player = o.as_ship().is_some_and(|s| s.is_player);
+        let type_bits = o.simple.type_bits;
+        let unvisited = o.is(class::SOLAR)
+            && match &o.data {
+                KindData::Solar(s) => {
+                    (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0
+                }
+                _ => false,
+            };
+        let affiliation = vibe.map(|v| world.vibes().0.affiliation(v, false));
+        let unaffiliated_npc = is_ship
+            && !is_player
+            && affiliation.is_none_or(|(result, group)| result != 0 || group == NO_AFFILIATION);
+        let name = if is_ship {
+            let short_name = match affiliation {
+                Some((0, group)) => world.reputation().get_short_name(group),
+                _ => 0,
+            };
+            NameSource::Ship(ShipName {
+                is_player,
+                short_name,
+                names: vibe.and_then(|v| target_view::vibe_names(world, v)),
+                ids_name: target_view::object_ids_name(world, h, system, names).unwrap_or(0),
+                type_bits,
+            })
+        } else if simple {
+            let caption = if type_bits & 0x80 != 0 {
+                target_view::caption_object(world, h, me, system, names)
+            } else {
+                None
+            };
+            NameSource::Simple(SimpleName {
+                type_bits,
+                unvisited,
+                ids_name: target_view::object_ids_name(world, h, system, names).unwrap_or(0),
+                caption,
+            })
+        } else {
+            NameSource::Other
+        };
+        looks.insert(
+            id,
+            RowLook {
+                colour,
+                unaffiliated_npc,
+                name,
+            },
+        );
+    }
+    looks
 }

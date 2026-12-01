@@ -17,7 +17,8 @@
 
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::tree::{NodeId, Ui};
-use neuron_core::math::Vector;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 pub mod arrival_text;
 pub mod cargo_bar;
@@ -34,6 +35,7 @@ pub mod mission_vendor;
 pub mod navmap;
 pub mod news;
 pub mod offer_dialog;
+pub mod panel_sources;
 pub mod pause;
 pub mod player_info;
 pub mod prompt;
@@ -75,27 +77,36 @@ pub fn register(factory: &mut Factory) {
     scanner::register(factory);
 }
 
-/// The end of the bar's open of a panel (`NN_MainButton::OpenPanel`, then
-/// `OnScaleFinished` once the slide and the scale ran; the bar's update and
-/// animations are D1135's): the panel's button shown, placed at the slot's
-/// origin, the panel's window `window` (made under it) sent slot 23's
-/// 0xEF01 and shown.
-pub fn panel_window_opened(ui: &mut Ui, button: NodeId, origin: Vector, window: NodeId) {
-    if let Some(n) = ui.node_mut(button) {
-        n.flags |= 3;
-    }
-    ui.set_position(button, origin);
-    let _ = ui.send_broadcast(window, 0xef01, 0, 0);
-    if let Some(n) = ui.node_mut(window) {
-        n.flags |= 3;
-    }
+/// What the panels' windows read when the bar makes them (the client's
+/// globals each window's `Create` reads in the reference).
+#[derive(Clone, Debug, Default)]
+pub struct PanelInputs {
+    pub navmap: navmap::NavMapInput,
+    pub navmap_statics: navmap::NavMapStatics,
+    pub inventory: inventory::InventoryInput,
+    pub story_star: story_star::StoryStarInput,
+    pub player_info: player_info::PlayerInfoInput,
+    pub help: help::HelpInput,
 }
 
-/// The bar's close of a panel (`NN_MainButton::ClosePanel`): the panel's
-/// window sent slot 23's 0xEF02 (the slide home and the background are
-/// D1135's).
-pub fn panel_window_closed(ui: &mut Ui, window: NodeId) {
-    let _ = ui.send_broadcast(window, 0xef02, 0, 0);
+/// The bar's [`main_button::PanelMaker`] over shared [`PanelInputs`], which
+/// the owner keeps current: the navigation map, the own inventory, the
+/// mission log, the player information and the help window; no chat or
+/// group window (multiplayer, P6).
+pub struct SharedPanelMaker(pub Rc<RefCell<PanelInputs>>);
+
+impl main_button::PanelMaker for SharedPanelMaker {
+    fn make(&mut self, ui: &mut Ui, panel_id: i32, button: NodeId) -> Option<NodeId> {
+        let inputs = self.0.borrow().clone();
+        match panel_id {
+            0x63 => navmap::make(ui, button, inputs.navmap, inputs.navmap_statics),
+            0x66 => inventory::open_own(ui, button, &inputs.inventory),
+            0x67 => story_star::make(ui, button, inputs.story_star),
+            0x65 => player_info::make(ui, button, inputs.player_info),
+            0x6a => help::make(ui, button, inputs.help),
+            _ => None,
+        }
+    }
 }
 
 /// `NnSystemShutdown` (`nn_modal.cpp`), which `GF::Destroy`, the space

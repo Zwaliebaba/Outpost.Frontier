@@ -225,6 +225,29 @@ fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
     );
 }
 
+/// The interface's update hands the engine's game options to the services
+/// the windows ask (`GetGameOption`, D1116 removed): a plain interface
+/// answers the startup defaults.
+#[test]
+fn the_interface_update_hands_the_game_options_to_the_services() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            assert!(cx.core.services.borrow().game_options.is_none());
+            frames(states, cx, 1);
+            assert_eq!(
+                cx.core.services.borrow().game_options,
+                Some(neuron_client::engine::options::GameOptions::default())
+            );
+        },
+    );
+}
+
 #[test]
 fn the_menu_reaches_state_one_builds_the_column_and_the_oracle_sees_it() {
     let calls = Calls::default();
@@ -240,11 +263,16 @@ fn the_menu_reaches_state_one_builds_the_column_and_the_oracle_sees_it() {
         );
         let column = cx.core.menu_column.expect("the column");
         assert_eq!(cx.interface.children(column).len(), 11);
-        assert!(cx.core.loading_screen.progress_bar.is_some());
+        // The entering frame ends before the first settled frame's step
+        // (`MenuStateDriverUpdate`'s early return) and draws nothing.
+        assert!(cx.core.loading_screen.progress_bar.is_none());
+        assert!(cx.core.skip_frame_draw);
         // Frame 2: the wait matches and the tree is dumped through
-        // `oracle::ClientHost`, with the column in it.
+        // `oracle::ClientHost`, with the column in it; the frame settles.
         frames(states, cx, 1);
         assert!(cx.core.single_precision());
+        assert!(cx.core.loading_screen.progress_bar.is_some());
+        assert!(!cx.core.skip_frame_draw);
         let tree = cx.core.oracle.as_ref().unwrap().script.tree().to_vec();
         assert!(tree[0].starts_with(
             r#"{"frame":2,"rec":"dump","dump":1,"label":"main","client":6,"menu":1,"#

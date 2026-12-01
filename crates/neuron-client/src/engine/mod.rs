@@ -275,6 +275,28 @@ struct Model {
     hidden: bool,
     /// The lights it is drawn with ([`Engine::set_model_lighting`]).
     lighting: Option<light::ModelLighting>,
+    /// Its pass and sort key ([`Engine::set_model_pass`]).
+    pass: Option<(ModelPass, f32)>,
+}
+
+/// A model's pass in the scene (`DrawScene`'s buckets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelPass {
+    /// Bucket 2: the far solars, drawn first without depth through the far
+    /// pass's plane (`DrainBucket2Special`).
+    Far,
+    /// The near buckets, drawn after with depth through the near pass's
+    /// plane (`DrainMeshAndAsteroids`).
+    Near,
+}
+
+/// The far planes of the scene's two passes (`CameraSetNearFar`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScenePlanes {
+    /// The far pass's (`kDefaultZFar`, 250000).
+    pub far_pass: f32,
+    /// The near pass's (the system's draw far, `G_DrawCtxZFar`).
+    pub near_pass: f32,
 }
 
 struct LiveEffect {
@@ -473,6 +495,8 @@ pub struct Engine<B: Backend + 'static> {
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
     starspheres: Vec<ModelId>,
+    /// The scene passes' far planes ([`Engine::set_scene_planes`]).
+    scene_planes: Option<ScenePlanes>,
     loaded: Rc<RefCell<Loaded>>,
     material_cache: instances::MaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
@@ -805,6 +829,13 @@ impl<B: Backend + 'static> Engine<B> {
                 Ok(file) => cursors.init(&file.data, &mut lib),
                 Err(_) => notices.push("mouse.ini: not loaded".to_owned()),
             }
+            if crate::input::mouse::trace_enabled() {
+                println!(
+                    "mouse-trace: cursors ready={} selected={}",
+                    cursors.ready,
+                    cursors.current().is_some()
+                );
+            }
             match data.read_file(b"Interface\\UI\\UITextures.ini") {
                 Ok(file) => {
                     ui_shape_db.load(&file.data, &mut lib);
@@ -926,6 +957,7 @@ impl<B: Backend + 'static> Engine<B> {
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
+            scene_planes: None,
             loaded,
             material_cache: instances::MaterialCache::default(),
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
@@ -1035,6 +1067,12 @@ impl<B: Backend + 'static> Engine<B> {
     /// (`MouseSetCursor`).
     pub fn cursors_mut(&mut self) -> &mut Cursors {
         &mut self.cursors
+    }
+
+    /// Applies the Ui's queued `MouseSetCursor` calls to the cursors, in
+    /// the order the controls and screens made them.
+    pub fn apply_cursor_requests(&mut self) {
+        apply_cursor_requests(self.ui.as_mut(), &mut self.cursors);
     }
 
     /// The `mouse.ini` cursors.
@@ -1203,6 +1241,7 @@ impl<B: Backend + 'static> Engine<B> {
             archetype,
             hidden: false,
             lighting: None,
+            pass: None,
         }));
         Ok(ModelId(self.models.len() - 1))
     }
@@ -1244,6 +1283,21 @@ impl<B: Backend + 'static> Engine<B> {
         self.starspheres = models.to_vec();
     }
 
+    /// The pass the frame draws `model` in and its sort key (its squared
+    /// distance; each pass is drawn far to near); `None` draws it after the
+    /// passes, in model order.
+    pub fn set_model_pass(&mut self, model: ModelId, pass: Option<(ModelPass, f32)>) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.pass = pass;
+        }
+    }
+
+    /// The passes' far planes; `None` draws them through the frame's
+    /// camera as it is.
+    pub fn set_scene_planes(&mut self, planes: Option<ScenePlanes>) {
+        self.scene_planes = planes;
+    }
+
     /// The lights the frame draws `model` with: before its draw the
     /// registered list is cleared, the `AMBIENT` state set and each light
     /// set on the pipeline and linked (`StarSysApplyObjectLighting`'s
@@ -1253,6 +1307,56 @@ impl<B: Backend + 'static> Engine<B> {
         if let Some(Some(m)) = self.models.get_mut(model.0) {
             m.lighting = lighting;
         }
+    }
+
+    /// The mesh parts `ComputeLodPick` walks for a model: each part's name
+    /// (`FindArchetypeChild`; "Root" for a model of one part), its render
+    /// archetype handle and its level count (`GetArchetypeLodCount`, 0
+    /// without levels). A compound's children in part order
+    /// (`EnumerateArchetypeChildren`).
+    #[must_use]
+    pub fn model_lod_parts(&self, model: ModelId) -> Vec<(Vec<u8>, i32, i32)> {
+        let Some(Some(m)) = self.models.get(model.0) else {
+            return Vec::new();
+        };
+        let scene = self.scene.borrow();
+        let Some(arch) = scene.archetype(m.archetype) else {
+            return Vec::new();
+        };
+        let parts: Vec<(Vec<u8>, neuron_core::scene::ArchetypeId)> = if arch.is_compound() {
+            arch.children
+                .iter()
+                .map(|c| (c.name.clone(), c.archetype))
+                .collect()
+        } else {
+            vec![(b"Root".to_vec(), m.archetype)]
+        };
+        drop(scene);
+        let side = self.render.borrow();
+        parts
+            .into_iter()
+            .map(|(name, id)| {
+                let handle = i32::try_from(id.index()).unwrap_or(-1);
+                let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
+                (name, handle, count)
+            })
+            .collect()
+    }
+
+    /// `SetArchetypeLodRange(mesh, level, near, far)` and
+    /// `SetArchetypeRootLodSelection(mesh, -1, flags)` on a render archetype.
+    pub fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        let mut side = self.render.borrow_mut();
+        side.manager
+            .set_archetype_lod_range(handle, level, near, far);
+        side.manager.set_archetype_root_selection(handle, flags);
     }
 
     /// Whether the frame draws `model` (a hidden model keeps its instance
@@ -1939,5 +2043,23 @@ impl<B: Backend + 'static> fmt::Debug for Engine<B> {
             .field("frames", &self.frames)
             .field("notices", &self.notices)
             .finish_non_exhaustive()
+    }
+}
+
+/// The Ui's queued `MouseSetCursor` calls applied to the cursors, oldest
+/// first.
+fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
+    let Some(ui) = ui else {
+        return;
+    };
+    for (name, set_default) in ui.cursor_requests.drain(..) {
+        cursors.set_cursor(Some(&name), set_default);
+        if crate::input::mouse::trace_enabled() {
+            println!(
+                "mouse-trace: cursor {} default={set_default} selected={}",
+                String::from_utf8_lossy(&name),
+                cursors.current().is_some()
+            );
+        }
     }
 }

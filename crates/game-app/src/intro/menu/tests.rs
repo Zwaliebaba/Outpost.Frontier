@@ -88,6 +88,34 @@ fn the_main_menu_is_entered_once_and_the_first_frame_settles_once() {
     );
 }
 
+/// `MenuStateDriverUpdate` returns after the poll on a call that entered a
+/// state (`TEST BL,BL / JNZ`): that frame has no draw (the client skips it)
+/// and no first settled frame, which waits for the next call. This is the
+/// creation frame of `menu_flash.txt`'s shots, black in run m1.
+#[test]
+fn a_call_that_enters_a_state_ends_before_the_draw_and_the_settled_frame() {
+    let (mut ui, mut nav, mut host) = start();
+    nav.driver_update(&mut ui, &mut host);
+    assert!(nav.entered, "state 1 entered");
+    assert_eq!(
+        host.settled, 0,
+        "no first settled frame on the entering call"
+    );
+    nav.driver_update(&mut ui, &mut host);
+    assert!(!nav.entered);
+    assert_eq!(host.settled, 1);
+    let column = nav.column.unwrap();
+    ui.widget_mut::<TypeSelect>(column).unwrap().next_state = 3;
+    nav.driver_update(&mut ui, &mut host);
+    assert!(!nav.entered, "the poll only moves the state");
+    host.page = true;
+    nav.driver_update(&mut ui, &mut host);
+    assert!(nav.entered, "3, 2 and 18 entered in one call");
+    nav.driver_update(&mut ui, &mut host);
+    assert!(!nav.entered);
+    assert_eq!(host.settled, 1, "the first settled frame runs once");
+}
+
 #[test]
 fn load_game_goes_through_three_and_two_to_eighteen() {
     let (mut ui, mut nav, mut host) = start();
@@ -186,4 +214,102 @@ fn state_twelve_without_a_chosen_character_takes_the_autosave_or_goes_to_five() 
     assert_eq!(host.selected, [-1]);
     assert_eq!(host.left_base, 0, "latch 4 keeps the intro base");
     assert_eq!(nav.current, 5, "nothing was selected");
+}
+
+/// The interface at the main menu as the input router's target.
+struct MenuTarget(Ui);
+
+impl crate::input_router::InputTarget for MenuTarget {
+    fn ui(&mut self) -> Option<&mut Ui> {
+        Some(&mut self.0)
+    }
+    fn modifiers(&self) -> u32 {
+        0
+    }
+    fn ime_char(&mut self, _: u16, _: &mut dyn neuron_client::text_input::ime::ImeContext) -> bool {
+        false
+    }
+    fn window_focus(&mut self, _: bool, _: &mut dyn neuron_client::text_input::ime::ImeContext) {}
+}
+
+/// Escape pressed and released through the router, as the window's pump
+/// hands `WM_KEYDOWN` and `WM_KEYUP` of `VK_ESCAPE` to it; whether the key
+/// down was taken.
+fn press_escape(
+    target: &mut MenuTarget,
+    events: &std::cell::RefCell<crate::hud_events::HudEvents>,
+    keymap: &crate::keymap::KeyMap,
+    held: &mut Vec<(u32, u32)>,
+) -> bool {
+    use neuron_client::input::keyboard::{KeyEvent, Modifiers, WM_KEYDOWN, WM_KEYUP};
+    let mut ime = neuron_client::text_input::ime::NoIme;
+    let route = crate::input_router::KeyRoute {
+        events,
+        keymap,
+        held,
+    };
+    let mut router = crate::input_router::GameRouter::new(target, &mut ime, route, (0, 0), 0);
+    let down = KeyEvent::from_message(WM_KEYDOWN, 0x1b, 0x0001_0001, Modifiers::NONE).unwrap();
+    let taken = router.key_event(&down);
+    let up = KeyEvent::from_message(WM_KEYUP, 0x1b, 0xc001_0001, Modifiers::NONE).unwrap();
+    let _ = router.key_event(&up);
+    taken
+}
+
+/// Escape at the main menu: the router finds no widget for the raw key,
+/// then `keymap.ini`'s `USER_CANCEL` (Escape, key down, in
+/// `IDR_ALWAYS_PRESENT`, which the client registers at start) goes to the
+/// column `EnterCase1` registered for it, whose `OnEvent` raises `NN_Exit`
+/// (`RequestClientQuitDialog`). A second Escape reaches the dialog alone
+/// (its input focus), which goes back and deletes itself.
+#[test]
+fn escape_at_the_main_menu_raises_the_exit_dialog_and_again_closes_it() {
+    use crate::hud_events::{EventServices, HudEvents};
+    use crate::neuronet::exit;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (mut ui, mut nav, mut host) = start();
+    let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
+    let inner = std::mem::replace(
+        &mut ui.services,
+        Box::new(neuron_client::ui::services::NoServices),
+    );
+    ui.services = Box::new(EventServices {
+        inner,
+        events: Rc::clone(&events),
+    });
+    nav.driver_update(&mut ui, &mut host);
+    let column = nav.column.expect("the column");
+    assert!(
+        events
+            .borrow()
+            .handlers(crate::hud_events::EVENT_CANCEL, 1)
+            .contains(&crate::hud_events::Handler::Node(column))
+    );
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../outdir/data/INTERFACE/keymap.ini"
+    );
+    let text = std::fs::read(path).expect("keymap.ini");
+    let mut keymap = crate::keymap::KeyMap::new();
+    assert!(keymap.load_base(Some(&text), "KeyMap.ini") > 0);
+    let group = keymap
+        .find_group(b"IDR_ALWAYS_PRESENT")
+        .expect("IDR_ALWAYS_PRESENT");
+    keymap.active.insert(0, group);
+
+    let mut held = Vec::new();
+    let mut target = MenuTarget(ui);
+    assert!(exit::find(&target.0).is_none());
+    assert!(press_escape(&mut target, &events, &keymap, &mut held));
+    let dialog = exit::find(&target.0).expect("NN_Exit raised by Escape");
+    assert_eq!(events.borrow().input_focus(), Some(dialog));
+    assert!(held.is_empty());
+
+    assert!(press_escape(&mut target, &events, &keymap, &mut held));
+    assert!(!target.0.contains(dialog));
+    assert!(exit::find(&target.0).is_none());
+    assert_eq!(events.borrow().input_focus(), None);
 }

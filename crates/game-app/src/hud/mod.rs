@@ -22,6 +22,7 @@
 
 pub mod button_mover;
 pub mod caption;
+pub mod comm;
 pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
@@ -29,6 +30,8 @@ pub mod damage_indicator;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
+pub mod reputation;
+pub mod shield;
 pub mod status;
 pub mod steer;
 pub mod target;
@@ -418,6 +421,12 @@ pub fn on_event(
     msg: u32,
     record: &neuron_client::ui::services::HudRecord,
 ) -> Option<bool> {
+    if ui
+        .widget::<targetable_objects::HudTargetableObjects>(node)
+        .is_some()
+    {
+        return Some(targetable_objects::on_event(ui, node, msg, record));
+    }
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
     let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
@@ -598,6 +607,31 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 }
                 None => contact_list::source::WorldContacts::default(),
             },
+        );
+        // What the draw reads of the rows' objects this frame.
+        if let (Some(rows), Some(world)) = (
+            contact_list::drawn_ids(ui, window),
+            player.world.as_deref_mut(),
+        ) {
+            let system = ship
+                .and_then(|h| world.get(h))
+                .and_then(|o| o.simple.system)
+                .unwrap_or(0);
+            let mut names = hud.solar_names.borrow_mut();
+            let looks =
+                contact_list::source::read_looks(world, ship, &rows, visited, system, &mut names);
+            let system = target_view::caption_system(world, system);
+            contact_list::set_looks(ui, window, looks, system);
+            contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
+        }
+    }
+    // The targetable objects' pick gate (`OnEvent` 6).
+    if let Some(window) = window(targetable_objects::SECTION) {
+        targetable_objects::set_mouse_flight(
+            ui,
+            window,
+            player.mouse_flight_unlocked,
+            player.mouse_flight_hold_reached,
         );
     }
 }
@@ -888,6 +922,19 @@ pub fn apply_commands(
                 crate::player_target::SUBOBJ_ID_NONE,
             )
             .packets,
+        ));
+    }
+    // A click's pick (`HudTargetableObjects::OnEvent` 6): the select-target
+    // command 0x1c with the picked object and its sub-object.
+    let picked = ui
+        .find_by_name(targetable_objects::SECTION)
+        .and_then(|w| targetable_objects::take_pending_select(ui, w));
+    if let (Some((id, sub)), Some(ship)) = (picked, ship)
+        && !paused
+        && let Some(target) = world.find(id)
+    {
+        out.extend(targets(
+            crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
         ));
     }
     out

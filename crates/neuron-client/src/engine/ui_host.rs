@@ -537,6 +537,29 @@ impl<B: Backend + 'static> Immediate for UiHost<'_, B> {
         let (layer, mut pipe) = self.parts();
         layer.set_depth_write(&mut pipe, u32::from(on));
     }
+    fn immed_draw_line(&mut self, from: Vector, to: Vector, argb: u32, rgb: u32, width: f32) {
+        let shading = &mut self.textures.0.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        let view = Win3dView::of(&mut self.camera);
+        self.batchers.add_line(
+            Batch::B,
+            self.layer,
+            &mut pipe,
+            &view,
+            [from.x, from.y, from.z],
+            [to.x, to.y, to.z],
+            argb,
+            rgb,
+            width,
+        );
+    }
+    fn set_blend_func(&mut self, src: u32, dest: u32) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_blend_func(&mut pipe, src, dest);
+    }
 }
 
 impl<B: Backend + 'static> ShapeTextures for UiHost<'_, B> {
@@ -794,6 +817,20 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
         rgba: [u8; 4],
         size: f32,
     ) -> bool {
+        self.draw_montage_tile_at(tile, at, rgba, size, 0, 0.0)
+    }
+
+    /// `NnMontageDrawTileAt(tile, where, rgba, size, mode, angle)` through
+    /// the Win3D camera.
+    fn draw_montage_tile_at(
+        &mut self,
+        tile: Option<MontageTile>,
+        at: Vector,
+        rgba: [u8; 4],
+        size: f32,
+        mode: i32,
+        angle: f32,
+    ) -> bool {
         self.drain_tiles();
         let camera = IconCamera::of(&mut self.camera);
         let mut lib = StackShapes::new(self.textures.0, self.data);
@@ -805,8 +842,8 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
             [at.x, at.y, at.z],
             rgba,
             size,
-            0,
-            0.0,
+            mode,
+            angle,
         );
         if drawn {
             self.montage_icons += 1;

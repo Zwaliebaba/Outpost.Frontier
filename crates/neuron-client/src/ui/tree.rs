@@ -155,6 +155,24 @@ pub trait DrawHost {
     ) -> bool {
         false
     }
+    /// `NnMontageDrawTileAt(tile, where, rgba, size, mode, angle)`: the
+    /// tile mirrored by `mode` (0 plain, 1 horizontal, 2 vertical, 3
+    /// both) and turned by `angle` radians; whether the icon was drawn.
+    /// A host without the turned draw draws only the plain, unturned one.
+    fn draw_montage_tile_at(
+        &mut self,
+        tile: Option<super::services::MontageTile>,
+        at: Vector,
+        rgba: [u8; 4],
+        size: f32,
+        mode: i32,
+        angle: f32,
+    ) -> bool {
+        if mode == 0 && angle == 0.0 {
+            return self.draw_montage_tile(tile, at, rgba, size);
+        }
+        false
+    }
     /// For widgets that need more of their host.
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -633,6 +651,9 @@ pub struct Ui {
     /// The button montage the engine loaded (its tiles take the place of
     /// the services' tile search once loaded).
     pub montage: super::montage::ButtonMontage,
+    /// `MouseSetCursor(name, set_default)` calls not yet applied to the
+    /// engine's cursors, oldest first; the engine drains them each frame.
+    pub cursor_requests: Vec<(Vec<u8>, bool)>,
 }
 
 impl Ui {
@@ -650,6 +671,7 @@ impl Ui {
             mouse_ray: Vector::new(0.0, 0.0, -1.0),
             cursor: (0, 0),
             cursor_drawn: true,
+            cursor_requests: Vec::new(),
             modal_capture_count: 0,
             camera: Camera::win3d(surface),
             shift: Shift::default(),
@@ -673,6 +695,20 @@ impl Ui {
             pending_child_messages: Vec::new(),
             montage: super::montage::ButtonMontage::default(),
         }
+    }
+
+    /// `MouseSetCursor(name, set_default)`: queues the change for the
+    /// engine's cursors and tells the services (which record it in tests).
+    /// Only the last default and the selection after it matter by the
+    /// time the engine applies them, so the queue keeps those two at most.
+    pub fn set_mouse_cursor(&mut self, name: &[u8], set_default: bool) {
+        if set_default {
+            self.cursor_requests.clear();
+        } else {
+            self.cursor_requests.retain(|&(_, default)| default);
+        }
+        self.cursor_requests.push((name.to_vec(), set_default));
+        self.services.mouse_set_cursor(name);
     }
 
     /// The button montage tile of a mesh path: the loaded montage's

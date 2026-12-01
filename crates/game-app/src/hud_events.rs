@@ -291,6 +291,12 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     if ui.widget::<TypeSelect>(node).is_some() {
         return TypeSelect::on_event(ui, msg);
     }
+    if ui
+        .widget::<crate::neuronet::main_button::NnMainButton>(node)
+        .is_some()
+    {
+        return crate::neuronet::main_button::on_event(ui, node, msg);
+    }
     if ui.widget::<NnConfirm>(node).is_some() {
         return crate::neuronet::confirm::on_event(ui, node, msg);
     }
@@ -298,7 +304,8 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         return crate::neuronet::pause::on_event(ui, node, msg);
     }
     if ui.widget::<NnExit>(node).is_some() {
-        // A quit's `DestroyWindow` is the owner's (D1191).
+        // Either answer closes it; a quit asks the client to destroy
+        // the game window.
         return crate::neuronet::exit::on_event(ui, node, msg).is_some();
     }
     if ui.widget::<NnError>(node).is_some() {
@@ -504,6 +511,15 @@ impl UiServices for EventServices {
     fn player_ship(&mut self) -> bool {
         self.inner.player_ship()
     }
+    fn nn_screen_up(&mut self) -> bool {
+        self.inner.nn_screen_up()
+    }
+    fn location_in_transition(&mut self) -> bool {
+        self.inner.location_in_transition()
+    }
+    fn docked(&mut self) -> bool {
+        self.inner.docked()
+    }
     fn game_option(&mut self, index: u32) -> i32 {
         self.inner.game_option(index)
     }
@@ -545,6 +561,9 @@ impl UiServices for EventServices {
     }
     fn clear_ime_focus(&mut self) {
         self.inner.clear_ime_focus();
+    }
+    fn destroy_window(&mut self) {
+        self.inner.destroy_window();
     }
 }
 
@@ -591,6 +610,15 @@ mod tests {
             fn game_option(&mut self, index: u32) -> i32 {
                 0x100 + index as i32
             }
+            fn nn_screen_up(&mut self) -> bool {
+                true
+            }
+            fn location_in_transition(&mut self) -> bool {
+                true
+            }
+            fn docked(&mut self) -> bool {
+                true
+            }
         }
         let mut services = EventServices {
             inner: Box::new(Inner),
@@ -598,6 +626,7 @@ mod tests {
         };
         assert!(services.player_ship());
         assert_eq!(services.game_option(7), 0x107);
+        assert!(services.nn_screen_up() && services.location_in_transition() && services.docked());
         let mut defaults = neuron_client::ui::services::NoServices;
         assert!(!defaults.player_ship());
         assert_ne!(defaults.game_option(7), 0x107);

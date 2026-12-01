@@ -292,11 +292,21 @@ pub struct ClientCore<'a, C: Clock> {
     pub nn_screen_up: bool,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The state's update asked for no frame this time: the intro menu
+    /// entered a state (`MenuStateDriverUpdate`'s early return before
+    /// `BeginClientRenderFrame`), so nothing is drawn or presented.
+    pub skip_frame_draw: bool,
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
+    /// What the bar's panels read as `OnScaleFinished` makes them, kept
+    /// current each frame (D1260: the parts the client cannot fill yet).
+    pub panel_inputs: Rc<RefCell<crate::neuronet::PanelInputs>>,
+    /// The client's copies the panels' inputs are filled from (the
+    /// infocard map, the docked base's market view and system object).
+    pub panel_sources: crate::neuronet::panel_sources::PanelSources,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
@@ -324,6 +334,9 @@ pub struct ClientCore<'a, C: Clock> {
     loading_requested: bool,
     /// The server's identity: a new number for every server started.
     server_count: u64,
+    /// The server whose CRT state the client's generators share
+    /// ([`Self::server_count`] when linked).
+    rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
     start_server: StartLocalServer<'a>,
@@ -406,8 +419,11 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 multiplayer: false,
                 nn_screen_up: false,
                 cursor_drawn: false,
+                skip_frame_draw: false,
                 hud_ini: None,
                 nn_main_button: None,
+                panel_inputs: Rc::default(),
+                panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
                 nn_arrival_text: None,
                 ship_cameras: None,
                 weapon_data: None,
@@ -419,6 +435,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 options_page: None,
                 loading_requested: false,
                 server_count: 0,
+                rand_linked: None,
                 iclient_log: None,
                 start_server,
                 request,
@@ -429,6 +446,61 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// The bar's panel maker over [`Self::panel_inputs`], once
+    /// `NnSystemInit` made the bar, and `NnSystemInit`'s
+    /// `InfocardMapCreate` (the infocard map read through the session's
+    /// data).
+    fn install_panel_maker(&mut self, ui: &mut Ui) {
+        crate::neuronet::main_button::set_panel_maker(
+            ui,
+            self.nn_main_button,
+            Box::new(crate::neuronet::SharedPanelMaker(Rc::clone(
+                &self.panel_inputs,
+            ))),
+        );
+        let source = self
+            .session
+            .as_deref()
+            .and_then(|s| s.world_ref().data_source());
+        self.panel_sources.load_infocard_map(source);
+    }
+
+    /// Before the bar's frame and the commands that reach it: the gates its
+    /// `OnEvent` and `Draw` read (`G_bNnScreenUp`, the location's
+    /// transition, docked), and the panels' inputs from the client's state
+    /// ([`crate::neuronet::panel_sources`]): the player's system (the
+    /// base's when docked), the base with its market and system object, the
+    /// player's money, ship, visit map and mission log, the game data's
+    /// tables, and single player. The rest is D1260's.
+    fn sync_bar(&mut self, ui: &mut Ui) {
+        let docked = self.location.current_base != 0;
+        crate::neuronet::main_button::set_gates(
+            ui,
+            self.nn_main_button,
+            crate::neuronet::main_button::BarGates {
+                nn_screen_up: self.nn_screen_up,
+                in_transition: self.location.in_transition,
+                docked,
+            },
+        );
+        let base_id = self.location.current_base;
+        let space_system = self.link.as_ref().map_or(0, space_state::player_system);
+        let world = self.session.as_deref().map(|s| s.world_ref());
+        let frame = crate::neuronet::panel_sources::PanelFrame {
+            data: world.map(|w| w.data()),
+            source: world.and_then(|w| w.data_source()),
+            server: self.server_count,
+            player: self.link.as_ref().map(|l| &l.receiver.player),
+            base_id,
+            base_loads: self.location.base_loads(),
+            market: self.location.market(base_id),
+            space_system,
+            single_player: !self.multiplayer,
+        };
+        self.panel_sources
+            .fill(&frame, &mut self.panel_inputs.borrow_mut());
+    }
+
     /// The frame's x87 precision is 24 bits: the client's frames 1 and 2
     /// (D1400).
     #[must_use]
@@ -744,6 +816,71 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `HUD_Receiver::Update`'s comm step (not while the local server's
+    /// tick is skipped): the receiver's slots over the inboxes, the client's
+    /// sound layer and the shared world; the `CommComplete`s sent.
+    fn update_comm(&mut self) {
+        if self.skip_local_server_tick() {
+            return;
+        }
+        let single_player = !self.core.multiplayer;
+        let (interface, core) = (&mut self.interface, &mut self.core);
+        let Some(link) = core.link.as_mut() else {
+            return;
+        };
+        let world = core.session.as_deref_mut().map(|s| &*s.world());
+        let receiver = &mut link.receiver;
+        let character = receiver.player.character_id;
+        let player = receiver
+            .objects
+            .find(character, 1)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.and_then(|w| w.get(h)))
+            .map(|o| (character, o.engine.position));
+        let mut completed = Vec::new();
+        interface.with_ui_and_sound(&mut |ui, sound| {
+            let Some(ui) = ui else {
+                return;
+            };
+            let Some(node) = crate::hud::receiver::find(ui) else {
+                return;
+            };
+            let Some(mut slots) = ui
+                .widget_mut::<crate::hud::receiver::HudReceiver>(node)
+                .map(|r| std::mem::take(&mut r.slots))
+            else {
+                return;
+            };
+            let dt = ui.frame_time as f32;
+            let letterbox = ui.services.letterbox_visible();
+            let ui_sounds = {
+                let catalog = |ids: u32| ui.ids_string(ids);
+                let mut host = crate::hud::comm::ClientComm {
+                    sound: &mut *sound,
+                    world,
+                    objects: &receiver.objects,
+                    player,
+                    letterbox,
+                    ui_sounds: Vec::new(),
+                    ids: &catalog,
+                };
+                completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
+                std::mem::take(&mut host.ui_sounds)
+            };
+            for slot in ui_sounds {
+                ui.services.play_or_rewind_ui_sound_slot(slot);
+            }
+            if let Some(r) = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node) {
+                r.slots = slots;
+            }
+        });
+        for c in completed {
+            link.send(ToServer::Client(
+                game_sim::protocol::ClientMessage::CommComplete(c.packet()),
+            ));
+        }
+    }
+
     /// The HUD's commands that reach the player's ship applied in single
     /// player's shared world, their packets sent (`hud::apply_commands`).
     fn apply_hud_commands(&mut self) {
@@ -783,6 +920,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
     fn oracle_frame_tick(&mut self) {
+        if let Some(ui) = self.interface.ui() {
+            self.core.sync_bar(ui);
+        }
         let core = &mut self.core;
         core.frame += 1;
         let Some(run) = core.oracle.as_mut() else {
@@ -861,6 +1001,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     fn update_global_time(&mut self, dt: f64) {
         self.core.frame_dt = dt;
         self.core.clock.update_global_time(dt);
+        // One process-wide clock in the reference: in single player the
+        // server's objects (the shared world) read the same global time.
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            session.world().update_global_time(dt);
+        }
     }
     fn single_player(&self) -> bool {
         !self.core.multiplayer
@@ -907,6 +1054,26 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             {
                 perf.clone_from(&self.core.preferences.perf);
             }
+            state.nn_screen_up = self.core.nn_screen_up;
+            state.location_in_transition = self.core.location.in_transition;
+            // `GetPlayerBaseId() & 0x3fffffff`: the selected character's
+            // base (`G_PlayerBaseId`, written at the character select only).
+            state.docked = self
+                .core
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.selected.as_ref())
+                .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
+        }
+        // And the game options as the engine holds them (`GetGameOption`).
+        {
+            let options = neuron_client::engine::options::GameOptions {
+                values: std::array::from_fn(|i| self.interface.game_option(i as u32)),
+            };
+            let mut state = self.core.services.borrow_mut();
+            if state.game_options.as_ref() != Some(&options) {
+                state.game_options = Some(options);
+            }
         }
         let Some(ui) = self.interface.ui() else {
             return;
@@ -918,12 +1085,26 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         {
             column.single_precision = single;
         }
+        self.core.sync_bar(ui);
         ui.update_all(dt);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
+        // `HUD_Receiver::Update`'s comm slots.
+        self.update_comm();
     }
     fn tick_local_server(&mut self, dt: f32) {
+        // One CRT state per thread in the reference: in single player the
+        // client's generators draw from the in-process server's (D1421).
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+            && self.core.rand_linked != Some(self.core.server_count)
+        {
+            let shared = session.world().rng().share();
+            self.core.location_parts.rand.link(&shared);
+            self.interface.with_sound(&mut |s| s.link_rand(&shared));
+            self.core.rand_linked = Some(self.core.server_count);
+        }
         let skip = self.skip_local_server_tick();
         let core = &mut self.core;
         let Some(link) = core.link.as_mut() else {
@@ -973,7 +1154,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             }
         }
         self.nav.active_page = None;
-        core.cursor_drawn = true;
+        // MouseSetCursor("Arrow", true); SetClientMouseCursorDrawFlag(1).
+        if let Some(ui) = cx.interface.ui() {
+            ui.set_mouse_cursor(b"Arrow", true);
+            ui.cursor_drawn = true;
+        }
+        cx.core.cursor_drawn = true;
         true
     }
 
@@ -998,13 +1184,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
 
     /// `MenuStateDriverUpdate`; the menu's draw is the engine's frame after
-    /// it.
+    /// it, which a call that entered a state skips.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
         let ClientContext { interface, core } = cx;
         let Some(ui) = interface.ui() else {
             return 0;
         };
         let code = self.nav.driver_update(ui, core);
+        core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
         core.sync_loading_screen(ui);
         code
@@ -1078,6 +1265,15 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
     if let Some(run) = core.oracle.as_mut() {
         run.layout
             .extend(crate::hud::oracle_lines(core.frame, &path, &hud));
+    }
+    // `HUD_Receiver::Init`: both comm inboxes emptied.
+    if hud
+        .items
+        .iter()
+        .any(|i| i.name() == crate::hud::receiver::SECTION)
+        && let Some(link) = core.link.as_mut()
+    {
+        link.receiver.player.comm.clear();
     }
     hud
 }
@@ -1188,6 +1384,22 @@ fn graph_library<C: Clock>(core: &mut ClientCore<'_, C>) -> neuron_core::graph::
     library
 }
 
+/// The solar, asteroid and ship archetypes' LOD companions of the client
+/// INI's `[Data]` files, read through the shared world's data; empty
+/// without a world.
+fn arch_lods<C: Clock>(core: &mut ClientCore<'_, C>) -> crate::arch_lod::ArchLodDb {
+    let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
+    let config = game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini");
+    match (config, core.session.as_deref_mut()) {
+        (Some(config), Some(session)) => session
+            .world()
+            .data_source()
+            .map(|source| crate::arch_lod::ArchLodDb::from_config(source, &config))
+            .unwrap_or_default(),
+        _ => crate::arch_lod::ArchLodDb::default(),
+    }
+}
+
 /// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
 /// frame 0): the effect shapes warmed up the first time (`WarmUpEffectShapes`
 /// over `OutpostFrontier.ini`'s `[Data] effect_shapes` files, in the
@@ -1221,9 +1433,10 @@ fn beam_texture<I: Interface, C: Clock>(
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
-/// option). The HUD's turret and rear views (P5.7), the letterbox (P5.4)
-/// and the NeuroNet main button's panel (P5.10) stay false until those
-/// packages (D1112).
+/// option), and the client's letterbox (`IsLetterboxVisible`, which the
+/// script camera raises). The HUD's turret and rear views (P5.7) and the
+/// NeuroNet main button's panel (P5.10) stay false until those packages
+/// (D1112).
 fn flight_frame<C: Clock>(
     ui: Option<&mut Ui>,
     core: &ClientCore<'_, C>,
@@ -1235,6 +1448,7 @@ fn flight_frame<C: Clock>(
         } else {
             core.frame_dt
         },
+        letterbox: core.cinema.letterbox.visible(),
         ..crate::player_behavior::FlightFrame::default()
     };
     if let Some(ui) = ui {
@@ -1280,6 +1494,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 true,
                 single_player,
             );
+            cx.core.install_panel_maker(ui);
         }
         // `RegisterAcceleratorGroup("IDR_SPACE")` (the map was loaded at
         // start-up: no file is read).
@@ -1304,11 +1519,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
         let mut app = launched_app(surface, system);
+        if let Some(session) = cx.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            app.rand.link(&session.world().rng().share());
+        }
+        // A script request of the entry's frame (the opening's camera)
+        // finds the cameras ready, as in `InitSpaceState`'s last wait.
+        if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            space_state::take_script_requests(&mut app, link, session.world());
+        }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
         app.scene.graphs = graph_library(&mut cx.core);
+        app.scene.lods = arch_lods(&mut cx.core);
+        if let Some(value) = cx.core.preferences.perf.applied(b"level_of_detail")
+            && value >= 0.0
+        {
+            app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
+        }
         if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
             && value >= 0.0
         {
@@ -1437,6 +1669,24 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::WeaponsFrame { options, fx },
             );
         });
+        // The script camera's letterbox targets (`SetLetterboxTarget`),
+        // then the bars on the active camera (`UpdateLetterbox`).
+        for effect in std::mem::take(&mut app.script_effects) {
+            if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
+                let opaque = core.cinema.fade.opaque();
+                core.cinema.letterbox.set_target(target, speed, opaque);
+            }
+        }
+        if let Some(mode) = app.cameras.active() {
+            let camera = &mut app.cameras.camera_mut(mode).camera;
+            let surface = (camera.surface.width, camera.surface.height);
+            core.cinema.letterbox.update_space(
+                Some((crate::cinema::space_camera_key(mode), camera)),
+                surface,
+                dt,
+            );
+        }
+        core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
             for _ in 0..broadcasts {
@@ -1612,6 +1862,8 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
             &mut cx.core.nn_arrival_text,
         );
     }
+    // `InfocardMapDestroy`.
+    cx.core.panel_sources.free_infocard_map();
 }
 
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
@@ -1767,6 +2019,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     true,
                     single_player,
                 );
+                cx.core.install_panel_maker(ui);
             }
             let (base, mut location) = cx
                 .core

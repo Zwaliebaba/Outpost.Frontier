@@ -18,12 +18,29 @@ pub struct ClientServiceState {
     /// space state sets it at the end of its update, from the client's
     /// objects, and clears it when it ends; the interface's update, the
     /// HUD's commands and the HUD's render read it after that and before
-    /// the next change of the objects (D1116).
+    /// the next change of the objects, so no reader sees it stale.
     pub player_ship: bool,
+    /// `G_bNnScreenUp`, the location's transition and the player's base
+    /// (`GetPlayerBaseId`), brought in line with the client before each
+    /// interface update.
+    pub nn_screen_up: bool,
+    pub location_in_transition: bool,
+    pub docked: bool,
     /// The client's performance options (`FindPerfOption`'s registry) once
     /// the start-up loaded them; `None` leaves the question to the given
     /// services.
     pub perf: Option<crate::perf_options::PerfOptions>,
+    /// The engine's game options (`GetGameOption`), brought in line with
+    /// the client's interface before each interface update; `None` leaves
+    /// the question to the given services.
+    pub game_options: Option<neuron_client::engine::options::GameOptions>,
+    /// `DestroyWindow(g_client.window)` was asked for (`NN_Exit`'s quit):
+    /// the main loop destroys the window after the frame's tick, as it does
+    /// for a close request.
+    pub destroy_window: bool,
+    /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
+    /// state sets it from the client's letterbox after each update.
+    pub letterbox: bool,
 }
 
 /// The given services, but the client's state.
@@ -86,17 +103,34 @@ impl UiServices for ClientServices {
         self.inner.mouse_buttons()
     }
     fn letterbox_visible(&mut self) -> bool {
-        self.inner.letterbox_visible()
+        self.state.borrow().letterbox || self.inner.letterbox_visible()
     }
     fn intro_environment(&mut self) -> bool {
         self.inner.intro_environment()
     }
-    /// The client's answer (D1116's player part removed).
+    /// The client's answer.
     fn player_ship(&mut self) -> bool {
         self.state.borrow().player_ship
     }
+    fn nn_screen_up(&mut self) -> bool {
+        self.state.borrow().nn_screen_up
+    }
+    fn location_in_transition(&mut self) -> bool {
+        self.state.borrow().location_in_transition
+    }
+    fn docked(&mut self) -> bool {
+        self.state.borrow().docked
+    }
+    /// `GetGameOption(index)`: the engine's options once the client has
+    /// handed them over, else the given services' answer.
     fn game_option(&mut self, index: u32) -> i32 {
-        self.inner.game_option(index)
+        let option = self
+            .state
+            .borrow()
+            .game_options
+            .as_ref()
+            .map(|options| options.get(index));
+        option.unwrap_or_else(|| self.inner.game_option(index))
     }
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.inner.knowledge_map_reveal(ids);
@@ -131,6 +165,10 @@ impl UiServices for ClientServices {
     fn clear_ime_focus(&mut self) {
         self.inner.clear_ime_focus();
     }
+    /// The request kept for the main loop.
+    fn destroy_window(&mut self) {
+        self.state.borrow_mut().destroy_window = true;
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +196,40 @@ mod tests {
         services.state.borrow_mut().player_ship = true;
         assert!(services.player_ship());
         assert_eq!(services.game_option(7), 0x107);
+    }
+
+    #[test]
+    fn the_engines_options_answer_get_game_option() {
+        use neuron_client::engine::options::GameOptions;
+        struct Inner;
+        impl UiServices for Inner {
+            fn game_option(&mut self, index: u32) -> i32 {
+                0x100 + index as i32
+            }
+        }
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = ClientServices {
+            inner: Box::new(Inner),
+            state: Rc::clone(&state),
+        };
+        assert_eq!(services.game_option(10), 0x10a, "nothing handed over");
+        let mut options = GameOptions::default();
+        options.set(10, 0);
+        state.borrow_mut().game_options = Some(options);
+        assert_eq!(services.game_option(10), 0, "the HUD turned off");
+        assert_eq!(services.game_option(0x200), 0, "past the table");
+    }
+
+    #[test]
+    fn a_destroy_request_sets_the_clients_flag() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = ClientServices {
+            inner: Box::new(Given),
+            state: Rc::clone(&state),
+        };
+        assert!(!state.borrow().destroy_window);
+        services.destroy_window();
+        assert!(state.borrow().destroy_window);
     }
 
     /// Given services that answer every option with 1, as the default does.

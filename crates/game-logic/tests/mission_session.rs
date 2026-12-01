@@ -493,7 +493,7 @@ fn run_session(
             let _ = cx.dispatch(id, &mut message);
         }
         // `IServerImpl::Update` (no client), the global time, `ElapseTime`.
-        cx.world.update_global_time(dt);
+        cx.world.update_global_time(f64::from(dt));
         neuron_server::tick::elapse_time(&mut cx, dt, s.frame);
         objects_after_frame(&cx, id, tick, &mut objects);
         probe(&mut cx, id, tick);
