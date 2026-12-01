@@ -227,6 +227,13 @@ pub struct HudTarget {
     /// `USER_SCAN_CARGO` asked the player's target scanned
     /// (`OpenScanner`), for the client to apply (`hud::apply_commands`).
     pub pending_scan: bool,
+    /// `USER_TRACTOR_BEAM` asked the ship's tractor on the ship's target
+    /// (`RequestTractor`), for the client to apply (`hud::apply_commands`).
+    pub pending_tractor: bool,
+    /// `USER_FIRE_FORWARD` asked every active launcher fired along its
+    /// barrels (`IObjAffect` slot 13 without a list or a point), for the
+    /// client to fire (`hud::apply_commands`, D1287).
+    pub pending_fire_forward: bool,
     /// `bFirstUpdate`.
     pub first_update: bool,
     /// The game session flags (`GSessionFlags`, `TestGameSessionFlags`):
@@ -634,6 +641,18 @@ impl HudTarget {
                     }
                     None => self.pending_scan = true,
                 }
+                true
+            }
+            // USER_TRACTOR_BEAM: the ship's tractor on its target
+            // (applied by the client, `RequestTractor`).
+            0x8b => {
+                self.pending_tractor = true;
+                true
+            }
+            // USER_FIRE_FORWARD: every active launcher fired along its
+            // barrels (fired by the client).
+            0xbb => {
+                self.pending_fire_forward = true;
                 true
             }
             // USER_FIRE_WEAPONS: the labels refreshed, the open target
