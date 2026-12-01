@@ -204,6 +204,17 @@ impl LoadingScreen {
         self.progress_bar = Some(id);
     }
 
+    /// `LoadingScreenReset`, which the space and base frames call at their
+    /// end: the screen no longer started, so the bar hides. The reset's
+    /// timer, clear flag and show-bar flag have no port state (the screen's
+    /// `Refresh` is not ported).
+    pub fn reset(&mut self, ui: Option<&mut Ui>) {
+        match ui {
+            Some(ui) => self.set_started(ui, false),
+            None => self.started = false,
+        }
+    }
+
     /// `G_LoadingScreenStarted` set (by the screen's start and stop), and
     /// handed to the bar, which reads it each frame.
     pub fn set_started(&mut self, ui: &mut Ui, started: bool) {

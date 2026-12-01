@@ -36,10 +36,13 @@ use game_app::oracle::script::{FRAME_SECONDS, OracleScript, RAND_SEED};
 use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
 use game_app::timing::ClientTiming;
 use game_logic::startup::LocalStartupInfo;
+use neuron_client::engine::{Engine, EngineConfig, FrameInput};
+use neuron_client::render::appearance::Camera;
+use neuron_client::render::ff::device::RecordingBackend;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::services::UiServices;
-use neuron_client::ui::tree::{Property, QuadHost, Ui};
-use neuron_client::ui::widescreen::Surface;
+use neuron_client::ui::tree::{Property, Ui};
+use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
@@ -73,12 +76,12 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// key's value left out of both sides wherever the node is (each counted
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
-/// The dock maneuver turns the ship towards the ring: the reticle follows
-/// the target on screen (`Targetable_Objects`' `Render`, D2007); its cruise
-/// engine starts charging one frame before the reference's (D2008).
+/// The dock maneuver turns the ship towards the ring and runs ahead of the
+/// reference's: the reticle's labels follow the target on screen a little
+/// ahead (D2007) and the cruise engine starts charging one frame early
+/// (D2008).
 const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
     ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
-    ("maneuver-dock", "ReticleRangeText", "text", "D2007"),
     ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
 ];
 
@@ -145,20 +148,79 @@ fn catalog(text: &str) -> TextCatalog {
 /// The start-up's interface as `run` makes it: the client's catalogs, the
 /// data files, the boot windows' and the NeuroNet windows' factories, and
 /// the boot windows.
-fn ui() -> Ui {
+fn engine() -> Engine<RecordingBackend> {
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(outdir().join("data"), mode);
+    config.engine_ini = fs::read(outdir().join("NeuronComponents.ini")).ok();
+    config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+    setup_ui(engine.ui_mut().expect("the engine's interface"));
+    engine
+}
+
+fn setup_ui(ui: &mut Ui) {
     let dir = outdir().join("data/text");
     let mut catalogs = TextCatalogs::new();
     for module in CLIENT_MODULES {
         let text = fs::read_to_string(dir.join(format!("{module}.toml"))).ok();
         catalogs.register(text.as_deref().map(catalog));
     }
-    let mut ui = Ui::new(Surface::new(1024, 768));
     ui.catalogs = Some(Rc::new(catalogs));
     ui.services = Box::new(DataFiles(outdir().join("data")));
     game_app::boot_interface::register(&mut ui.factory);
     game_app::neuronet::register(&mut ui.factory);
-    game_app::boot_interface::create(&mut ui);
-    ui
+    game_app::boot_interface::create(ui);
+}
+
+/// The camera the engine's frame draws its empty scene with; the interface
+/// is drawn over it.
+struct Viewer;
+
+impl Camera for Viewer {
+    fn position(&mut self) -> [f32; 3] {
+        [0.0; 3]
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        [0, 0, 1023, 767]
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        35.0
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        50.0
+    }
+    fn z_near(&mut self) -> f32 {
+        1.0
+    }
+    fn z_far(&mut self) -> f32 {
+        10_000.0
+    }
+    fn aspect(&mut self) -> f32 {
+        4.0 / 3.0
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn project(&mut self, _: [f32; 3], _: &mut [f32; 3]) -> i32 {
+        0
+    }
+    fn unproject(&mut self, _: &mut [f32; 3], _: f32, _: f32) {}
+    fn classify_sphere(&mut self, _: [f32; 3], _: f32) -> i32 {
+        4
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    }
 }
 
 /// The key map's two files: the base map from the data, no player's map.
@@ -327,7 +389,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
     let mut cx = ClientContext::new(
-        ui(),
+        engine(),
         ClientTiming::new(ManualClock::new(Some(1000))),
         Some(oracle),
         &mut start,
@@ -357,19 +419,31 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     states.enter(&mut cx, ClientStateId::Intro.raw());
     let group = cx.core.keymap.register_group(
         b"IDR_ALWAYS_PRESENT",
-        &mut KeyMapData(cx.interface.services.as_mut()),
+        &mut KeyMapData(
+            cx.interface
+                .ui_mut()
+                .expect("the interface")
+                .services
+                .as_mut(),
+        ),
         &mut |_, _, _| {},
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
     let mut typewriters = 0;
-    let mut host = QuadHost::default();
     while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
-        // The engine's draw of the interface at the frame's end
-        // (`Win3DDrawAll`), which a plain interface does not make.
-        cx.interface.draw_all(&mut host);
-        typewriters += whole_typewriter_text(&mut cx.interface);
+        // The engine's frame after the client's: `Win3DDrawAll` inside
+        // the render pass, as the client's run draws the interface (its
+        // update was the client frame's).
+        let _ = cx.interface.frame(
+            FrameInput {
+                ui_updated: true,
+                ..FrameInput::idle(FRAME_SECONDS)
+            },
+            &mut Viewer,
+        );
+        typewriters += whole_typewriter_text(cx.interface.ui_mut().expect("the interface"));
     }
     let _ = fs::remove_dir_all(&user);
     let run = cx.core.oracle.as_ref().expect("the run");
