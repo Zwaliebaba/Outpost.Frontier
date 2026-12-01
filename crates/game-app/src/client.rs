@@ -997,6 +997,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     fn update_global_time(&mut self, dt: f64) {
         self.core.frame_dt = dt;
         self.core.clock.update_global_time(dt);
+        // One process-wide clock in the reference: in single player the
+        // server's objects (the shared world) read the same global time.
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            session.world().update_global_time(dt);
+        }
     }
     fn single_player(&self) -> bool {
         !self.core.multiplayer

@@ -178,7 +178,7 @@ fn put_on_port(cx: &mut Cx<'_>, ship: ObjHandle, host: ObjHandle, port: i32) {
 
 fn frame(cx: &mut Cx<'_>, system: u32, dt: f32) {
     world::step_system(cx, system, dt);
-    cx.world.update_global_time(dt);
+    cx.world.update_global_time(f64::from(dt));
 }
 
 #[test]

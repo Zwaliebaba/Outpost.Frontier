@@ -753,7 +753,7 @@ pub fn run_with(
         }
         world.step_with(system, s.frame as f32, server.hooks());
         server.after_step(&mut world, system, tick, s.frame as f32);
-        world.update_global_time(s.frame as f32);
+        world.update_global_time(f64::from(s.frame as f32));
         for h in world.take_beam_starts_inside(system) {
             let name = world
                 .get(h)
