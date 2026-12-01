@@ -1268,6 +1268,56 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// The mesh parts `ComputeLodPick` walks for a model: each part's name
+    /// (`FindArchetypeChild`; "Root" for a model of one part), its render
+    /// archetype handle and its level count (`GetArchetypeLodCount`, 0
+    /// without levels). A compound's children in part order
+    /// (`EnumerateArchetypeChildren`).
+    #[must_use]
+    pub fn model_lod_parts(&self, model: ModelId) -> Vec<(Vec<u8>, i32, i32)> {
+        let Some(Some(m)) = self.models.get(model.0) else {
+            return Vec::new();
+        };
+        let scene = self.scene.borrow();
+        let Some(arch) = scene.archetype(m.archetype) else {
+            return Vec::new();
+        };
+        let parts: Vec<(Vec<u8>, neuron_core::scene::ArchetypeId)> = if arch.is_compound() {
+            arch.children
+                .iter()
+                .map(|c| (c.name.clone(), c.archetype))
+                .collect()
+        } else {
+            vec![(b"Root".to_vec(), m.archetype)]
+        };
+        drop(scene);
+        let side = self.render.borrow();
+        parts
+            .into_iter()
+            .map(|(name, id)| {
+                let handle = i32::try_from(id.index()).unwrap_or(-1);
+                let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
+                (name, handle, count)
+            })
+            .collect()
+    }
+
+    /// `SetArchetypeLodRange(mesh, level, near, far)` and
+    /// `SetArchetypeRootLodSelection(mesh, -1, flags)` on a render archetype.
+    pub fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        let mut side = self.render.borrow_mut();
+        side.manager
+            .set_archetype_lod_range(handle, level, near, far);
+        side.manager.set_archetype_root_selection(handle, flags);
+    }
+
     /// Whether the frame draws `model` (a hidden model keeps its instance
     /// tree and its place).
     pub fn set_model_visible(&mut self, model: ModelId, visible: bool) {

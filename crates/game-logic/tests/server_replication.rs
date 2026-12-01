@@ -916,3 +916,47 @@ fn a_multiplayer_arrival_gets_the_solars_damage_states_and_reputations() {
     world::add_player(&mut cx, he01(), 1);
     assert!(sink.take().is_empty());
 }
+
+/// Single player's hand-over (decision O64) through the server: with the
+/// world's `client_hand_over`, an NPC the client was told of is destroyed
+/// through the server's hooks; the destroy packet goes out and the reap
+/// hands the object to the client under a new handle instead of freeing it.
+#[test]
+fn single_player_hands_an_announced_destroyed_object_to_the_client() {
+    let sink = Shared::default();
+    let Some(data) = data("single player's hand-over") else {
+        return;
+    };
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(data, config).with_assets(Assets::new(outdir().join("data")));
+    let mut logic = Logic::new(Box::new(sink.clone()), 4, false);
+    logic.deliver_hook = Some(|_, _, _, _| {});
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    content(&mut cx);
+    join(&mut cx, 1, he02());
+    cx.world.load_system(he02());
+    cx.world.load_system_solars(he02());
+    let npc = fighter(&mut cx, he02(), 0, Vector::new(0.0, 3000.0, 90000.0));
+    let own = fighter(&mut cx, he02(), 1, Vector::new(0.0, 3000.0, -25000.0));
+    set_ship(&mut cx, 1, own);
+    world::add_player(&mut cx, he02(), 1);
+    sink.take();
+
+    let npc_id = id(&cx, npc);
+    world::destroy_object(&mut cx, npc, 1, 0);
+    assert_eq!(destroyed(&sink.take()), [(1, npc_id, 1)]);
+    cx.world.reap();
+    assert!(cx.world.get(npc).is_none(), "gone for the server");
+    assert_eq!(cx.world.find(npc_id), None);
+    let held = cx.world.held_handle(npc_id).expect("held for the client");
+    assert!(cx.world.get(held).is_some_and(|o| o.dead));
+    assert!(cx.world.release_held(held));
+    assert!(cx.world.get(held).is_none());
+}

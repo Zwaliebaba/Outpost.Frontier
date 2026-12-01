@@ -1260,6 +1260,7 @@ fn rust_load_draws(s: &Scenario) -> Option<Vec<(String, usize)>> {
         },
         server_physics: true,
         seed: s.seed,
+        client_hand_over: false,
     })?;
     let system = create_id(s.system.as_bytes());
     let mut out = Vec::new();

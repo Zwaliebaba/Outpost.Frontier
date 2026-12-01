@@ -143,6 +143,8 @@ jobs:
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
+        #   b1     nn_bar.txt: the same save, then the NeuroNet bar's five panels opened through
+        #          their commands, dumped and cancelled, for the port run port-b1 (P5.10)
         #   v1     bar_screens.txt: the same save, then the bar's news and mission vendors
         #          opened and dumped (P5.10)
         #   e1, e2 environment_visit.txt twice, after SpaceSave has rewritten the newest save
@@ -292,6 +294,7 @@ jobs:
           $result += RunOracle 'l1' 'load_game.txt' 'none'
           $result += RunOracle 'l2' 'load_game.txt' 'none'
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
+          $result += RunOracle 'b1' 'nn_bar.txt' 'none'
           $result += RunOracle 'v1' 'bar_screens.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
