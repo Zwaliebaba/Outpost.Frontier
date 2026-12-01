@@ -277,6 +277,9 @@ struct Model {
     lighting: Option<light::ModelLighting>,
     /// Its pass and sort key ([`Engine::set_model_pass`]).
     pass: Option<(ModelPass, f32)>,
+    /// The extra material files resolved for it
+    /// ([`Engine::create_model_with_materials`]), released with it.
+    materials: Vec<MaterialEntry>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).
@@ -1249,16 +1252,57 @@ impl<B: Backend + 'static> Engine<B> {
             hidden: false,
             lighting: None,
             pass: None,
+            materials: Vec::new(),
         }));
         Ok(ModelId(self.models.len() - 1))
     }
 
-    /// Places a model's root instance.
+    /// [`Engine::create_model`] after the archetype's extra material files
+    /// (its `material_library` lines, at most five, as
+    /// `MiscUtilLoadEngineInstance` takes them) are resolved into the
+    /// material cache (`ResolveMaterialEntry` with the textures applied),
+    /// so the model's face groups find their materials when its meshes
+    /// load. The entries are kept with the model and released with it; on
+    /// a failed load they are released at once.
+    pub fn create_model_with_materials(
+        &mut self,
+        path: &[u8],
+        materials: &[Vec<u8>],
+    ) -> Result<ModelId, EngineError> {
+        const MAX_EXTRA_MATERIALS: usize = 5;
+        let entries: Vec<MaterialEntry> = {
+            let mut instances = self.instances();
+            materials
+                .iter()
+                .take(MAX_EXTRA_MATERIALS)
+                .filter_map(|m| instances.resolve_material_entry(m, true))
+                .collect()
+        };
+        match self.create_model(path) {
+            Ok(id) => {
+                if let Some(Some(m)) = self.models.get_mut(id.0) {
+                    m.materials = entries;
+                }
+                Ok(id)
+            }
+            Err(e) => {
+                let mut instances = self.instances();
+                for entry in entries {
+                    instances.release_material_entry(entry);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Places a model's root instance: `SetInstanceMatrix`, then
+    /// `UpdateInstance`, so its parts' world transforms follow the root
+    /// (without the update they keep the pose they were made with).
     pub fn set_model_transform(&mut self, model: ModelId, transform: &Transform) {
         if let Some(Some(m)) = self.models.get(model.0) {
-            self.scene
-                .borrow_mut()
-                .set_instance_matrix(Some(m.root), transform);
+            let mut scene = self.scene.borrow_mut();
+            scene.set_instance_matrix(Some(m.root), transform);
+            scene.update_instance(Some(m.root), 0);
         }
     }
 
@@ -1391,9 +1435,15 @@ impl<B: Backend + 'static> Engine<B> {
             self.backdrop = None;
         }
         self.starspheres.retain(|&m| m != model);
-        let mut scene = self.scene.borrow_mut();
-        scene.destroy_instance(m.root);
-        scene.release_handle(m.archetype);
+        {
+            let mut scene = self.scene.borrow_mut();
+            scene.destroy_instance(m.root);
+            scene.release_handle(m.archetype);
+        }
+        let mut instances = self.instances();
+        for entry in m.materials {
+            instances.release_material_entry(entry);
+        }
     }
 
     /// The node and effect libraries of a `.ale` file of the data, into

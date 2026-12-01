@@ -31,6 +31,7 @@ pub mod inventory;
 pub mod load_save;
 pub mod main_button;
 pub mod market;
+pub mod mission_message;
 pub mod mission_objective;
 pub mod mission_vendor;
 pub mod navmap;
@@ -71,6 +72,7 @@ pub fn register(factory: &mut Factory) {
     prompt::register(factory);
     error::register(factory);
     offer_dialog::register(factory);
+    mission_message::register(factory);
     player_info::register(factory);
     news::register(factory);
     mission_vendor::register(factory);
@@ -119,8 +121,9 @@ impl main_button::PanelMaker for SharedPanelMaker {
 ///
 /// Left out (D1149, the subsystems that come with P5.10's NeuroNet
 /// panels): the trade window's `SetProperty(0xef02, 0, 0)`, the
-/// KnowledgeMap and InfocardMap frees, `StoryStarReset` and
-/// `NnMissionMessageDestroy`. None of them has a window here yet.
+/// KnowledgeMap and InfocardMap frees and `StoryStarReset`. The
+/// client makes `NnMissionMessageDestroy` after this, since the window's
+/// pause is the client's (`neuronet::mission_message`).
 pub fn system_shutdown(
     ui: &mut Ui,
     main_button: &mut Option<NodeId>,
