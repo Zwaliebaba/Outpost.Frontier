@@ -12,9 +12,10 @@
 //! The draw records its calls into a [`DrawList`] (D1284) and leaves the
 //! pick the hovered record and the forced id ([`PickHover`]).
 //!
-//! Not drawn yet (D2007): the target's caption and toughness strings and
-//! the other players' name labels (their places are kept), and the
-//! HUD_Comm speaker's amber (the comm keeps no watched objects).
+//! The target's caption and toughness strings are [`super::labels`]'.
+//! Not drawn yet: the other players' name labels (their places are kept;
+//! P6.1) and the HUD_Comm speaker's amber (the comm keeps no watched
+//! objects, D2007).
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
@@ -28,13 +29,15 @@ use neuron_core::math::{Matrix, Transform, Vector, inverse_transform, mul_transf
 use super::aim::LeadMarker;
 use super::contacts::{ContactRecord, ContactState, NavInputs};
 use super::draw::{
-    BarPlane, DrawList, LabelText, MeshRect, arrow_orientation, arrow_roll, blend_state,
+    BarPlane, Captions, DrawList, LabelText, MeshRect, arrow_orientation, arrow_roll, blend_state,
     cursor_over, draw_bars, draw_contact_bracket, draw_waypoint_marker, e, edge_point, flat_state,
     r,
 };
+use super::labels::{CaptionString, LabelObject, TargetLabels};
 use super::looks::{LookScene, ObjectLook};
 use super::pick::{HoverRecord, PickHover};
 use super::targeting::{Targeting, draw_range_label, reticle_label_point};
+use crate::hud::caption::CaptionSystem;
 
 /// The select pulse's length (`DrawOnScreenTarget`).
 const SELECT_PULSE_SECONDS: f32 = 0.3;
@@ -121,6 +124,10 @@ pub struct MarkFrame<'a> {
     pub cursor: (i32, i32),
     /// `GetClientFrameTimeCapped`.
     pub frame_time: f64,
+    /// What the caption and the toughness read of the ship's target.
+    pub target_label: Option<&'a LabelObject>,
+    /// The system the caption's location line names.
+    pub system: Option<CaptionSystem>,
 }
 
 /// What the marks write.
@@ -131,6 +138,9 @@ pub struct MarkOut<'a> {
     pub leads: &'a mut Vec<LeadMarker>,
     pub tiles: &'a Tiles,
     pub boxes: &'a Boxes,
+    /// The strings the labels draw and the caption's cache.
+    pub captions: &'a mut Captions,
+    pub labels: &'a mut TargetLabels,
 }
 
 /// The FCOMP triple: all three components equal (ordered).
@@ -414,7 +424,8 @@ pub fn draw_target_reticle(
         if !look.ship {
             continue;
         }
-        // The name label's string is not built yet (D2007); its place is.
+        // The name label's string (`NameLabels`, the faction's short name
+        // and the pilot's name) is P6.1's; its place is kept.
         ui.property(label, Property::Position(point));
     }
     if target_seen && !target_waypoint {
@@ -463,8 +474,9 @@ pub fn draw_target_reticle(
 /// centre; a watch-listed or best-path non-waypoint the hat. The health
 /// and shield bars under the reticle's transform (a waypoint's 0.003 right
 /// and 0.04 down); a waypoint record's range and caption, else the range
-/// below the centre, the caption's place above it (the best path's caption
-/// higher still) and a ship's toughness place; a record of no type bits in
+/// below the centre, the caption above it ([`TargetLabels::update_caption`];
+/// the best path's caption higher still) and a ship's toughness
+/// ([`TargetLabels::update_toughness`]); a record of no type bits in
 /// 0xfdff the ship's lead marker on it.
 #[allow(clippy::too_many_lines)]
 fn draw_on_screen_target(
@@ -601,13 +613,24 @@ fn draw_on_screen_target(
     let range = at_y((height * e(0.5_f32) - height * 0.1) * e(scale) + e(p.y));
     draw_range_label(ui, label, look.radius, distance, range);
     out.list.label(LabelText::Range, range);
+    let target_label = frame.target_label.filter(|o| o.id == look.id);
     if look.simple {
-        // The caption's string is not built yet (D2007); its place is.
+        let mut caption = LabelText::TargetName;
+        if let Some(o) = target_label {
+            let which =
+                out.labels
+                    .update_caption(ui, out.captions, o, frame.system, frame.frame_time);
+            if which == CaptionString::Info {
+                caption = LabelText::TargetInfo;
+            }
+        }
         let mut y = r((height * 0.05 + height * e(0.5_f32)) * e(scale) + e(p.y));
         if waypoint_object {
             y = r(e(y) + e(0.03_f32));
         }
-        ui.property(label, Property::Position(Vector::new(p.x, y, p.z)));
+        let point = Vector::new(p.x, y, p.z);
+        ui.property(label, Property::Position(point));
+        out.list.label(caption, point);
         if record.is_best_path {
             let y = if waypoint_object {
                 r(height * e(scale) + e(p.y))
@@ -620,10 +643,14 @@ fn draw_on_screen_target(
         }
     }
     if look.ship {
-        // The toughness string is not built yet (D2007); its place is.
+        if let Some(o) = target_label {
+            out.labels.update_toughness(ui, out.captions, o.toughness);
+        }
         let y = r((height * e(0.5_f32) - height * 0.16) * e(scale) + e(p.y));
         let x = r((width * e(0.5_f32) - width * 0.13) * e(scale) + e(p.x));
-        ui.property(label, Property::Position(Vector::new(x, y, p.z)));
+        let point = Vector::new(x, y, p.z);
+        ui.property(label, Property::Position(point));
+        out.list.label(LabelText::Toughness, point);
     }
     if record.type_flags & 0xfdff == 0
         && let Some((lead_world, lead_screen)) = look.lead

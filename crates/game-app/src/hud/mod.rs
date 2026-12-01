@@ -90,6 +90,8 @@ pub struct RenderScene<'a> {
     pub system: u32,
     /// The client's object database (the lead markers' bucket).
     pub objects: &'a crate::objects::ClientObjects,
+    /// The player's visit flags (the targetable objects' captions).
+    pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
 }
 
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's

@@ -1691,6 +1691,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         listener,
                         system: app.system,
                         objects: &link.receiver.objects,
+                        visited: Some(&link.receiver.player.visited),
                     }),
                     _ => None,
                 };
