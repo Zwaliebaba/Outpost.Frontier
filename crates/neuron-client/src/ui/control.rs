@@ -87,6 +87,14 @@ pub type UserFloats = std::rc::Rc<std::cell::Cell<[f32; 5]>>;
 /// gives no instance.
 pub trait MeshLoader {
     fn load(&mut self, path: &[u8], material_path: &[u8]) -> Option<Box<dyn ControlMesh>>;
+    /// `Win3DModelCachePreload(path, aux)`: the archetype loaded (or
+    /// found) and its handle kept in the loader's model cache, so that a
+    /// later [`MeshLoader::load`] of the path finds it without loading;
+    /// false when the file gives no archetype. Nothing without a cache.
+    fn preload(&mut self, path: &[u8], aux_path: &[u8]) -> bool {
+        let _ = (path, aux_path);
+        false
+    }
 }
 
 /// `SlabHitStrict`: the crossing of plane `a = 0` along the ray, strictly
