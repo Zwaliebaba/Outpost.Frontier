@@ -123,6 +123,11 @@ pub type SourceId = u32;
 
 /// What the comm reads of the client and plays.
 pub trait CommHost {
+    /// `GetPerfOptionSlot(5) > 0.0` (`USE_DYNAMIC_COMM_HEAD`): the talking
+    /// head draws its portrait.
+    fn dynamic_comm_head(&self) -> bool {
+        false
+    }
     /// `LookupClientVoice(voice)` found a profile.
     fn has_voice(&self, voice: u32) -> bool;
     /// The profile's message `msg` (`FindMessage`) and its priority
@@ -200,6 +205,8 @@ pub struct CommChannel {
     was_busy: bool,
     /// What `CommComplete` reports.
     complete: (u32, u32, u32),
+    /// `bNoPortrait`: `Appearance` found the portrait detail off.
+    pub no_portrait: bool,
     /// The talking head's window (`FCommWindow`'s `bOpen`,
     /// `bOpenRequest`, `bCloseRequest`; its layout and draw are D1115's).
     pub window_open: bool,
@@ -259,11 +266,13 @@ impl CommChannel {
         self.positional = true;
     }
 
-    /// `FCommChannel::Reset`.
+    /// `FCommChannel::Reset` (and `PlayNoPortrait`'s head): the voice
+    /// stopped, the portrait flag cleared.
     pub fn reset(&mut self, host: &mut dyn CommHost) {
         self.stop_voice(host);
         self.was_busy = false;
         self.complete = (0, 0, 0);
+        self.no_portrait = false;
     }
 
     /// `FCommVoice::Play`: the lines in the play order (the permutation
@@ -425,7 +434,8 @@ impl CommChannel {
     }
 
     /// `Appearance`'s window half: the voice stopped, the speaker watched,
-    /// the window opening.
+    /// the window opening; without the portrait detail the channel has no
+    /// portrait (`bNoPortrait`; the body with it is D1115's).
     fn appearance(&mut self, host: &mut dyn CommHost, speaker: u32) {
         self.stop_voice(host);
         self.was_busy = false;
@@ -434,6 +444,7 @@ impl CommChannel {
         self.window_open_request = true;
         self.window_close_request = false;
         self.window_open = true;
+        self.no_portrait = !host.dynamic_comm_head();
     }
 
     /// `FCommChannel::WindowTick` without the body: an open window takes
@@ -737,9 +748,14 @@ pub struct ClientComm<'a> {
     pub letterbox: bool,
     pub ui_sounds: Vec<u32>,
     pub ids: &'a dyn Fn(u32) -> Vec<u16>,
+    /// `GetPerfOptionSlot(5) > 0.0`.
+    pub dynamic_comm_head: bool,
 }
 
 impl CommHost for ClientComm<'_> {
+    fn dynamic_comm_head(&self) -> bool {
+        self.dynamic_comm_head
+    }
     fn has_voice(&self, voice: u32) -> bool {
         self.sound.has_voice(voice)
     }

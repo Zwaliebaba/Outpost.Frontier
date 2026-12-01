@@ -544,6 +544,13 @@ mod controls {
                         );
                     }
                 }
+                MeshPass::Holder { tint, flags } => ev(
+                    log,
+                    &format!(
+                        "\"ev\":\"holder\",\"tint\":\"{}\",\"flags\":{flags}",
+                        rgba(tint)
+                    ),
+                ),
                 MeshPass::Tinted { tint, lighting } => ev(
                     log,
                     &format!(

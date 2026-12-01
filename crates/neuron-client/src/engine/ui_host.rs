@@ -537,6 +537,10 @@ impl<B: Backend + 'static> Immediate for UiHost<'_, B> {
         let (layer, mut pipe) = self.parts();
         layer.set_depth_write(&mut pipe, u32::from(on));
     }
+    fn set_blend_func(&mut self, src: u32, dest: u32) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_blend_func(&mut pipe, src, dest);
+    }
 }
 
 impl<B: Backend + 'static> ShapeTextures for UiHost<'_, B> {
@@ -701,6 +705,10 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
                 self.set_holder_tint(instance, tint);
                 self.depth_pair(front_cull);
                 self.render(instance, 0, scale, None);
+            }
+            MeshPass::Holder { tint, flags } => {
+                self.set_holder_tint(instance, tint);
+                self.render(instance, flags, 1.0, None);
             }
             MeshPass::Tinted { tint, lighting } => {
                 self.submit_tinted(instance, 0x8200, tint, lighting, 1.0);

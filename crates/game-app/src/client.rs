@@ -781,6 +781,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             };
             let dt = ui.frame_time as f32;
             let letterbox = ui.services.letterbox_visible();
+            let dynamic_comm_head = ui.services.perf_option(b"USE_DYNAMIC_COMM_HEAD") > 0.0;
             let ui_sounds = {
                 let catalog = |ids: u32| ui.ids_string(ids);
                 let mut host = crate::hud::comm::ClientComm {
@@ -791,6 +792,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     letterbox,
                     ui_sounds: Vec::new(),
                     ids: &catalog,
+                    dynamic_comm_head,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 std::mem::take(&mut host.ui_sounds)
@@ -1158,6 +1160,12 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
     if let Some(run) = core.oracle.as_mut() {
         run.layout
             .extend(crate::hud::oracle_lines(core.frame, &path, &hud));
+    }
+    // `CommDrawStatic` reads `G_HudStaticBlend`.
+    if let Some(r) = crate::hud::receiver::find(ui)
+        .and_then(|n| ui.widget_mut::<crate::hud::receiver::HudReceiver>(n))
+    {
+        r.static_blend = hud.config.static_blend;
     }
     // `HUD_Receiver::Init`: both comm inboxes emptied.
     if hud

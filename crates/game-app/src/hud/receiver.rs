@@ -15,7 +15,10 @@
 
 use game_sim::data::zone::euler_matrix;
 use neuron_client::ui::children::{ButtonInit, create_button_control};
-use neuron_client::ui::tree::{ACTIVE, NodeId, UNREGISTERED, Ui, VISIBLE, Widget};
+use neuron_client::ui::control::ControlMesh;
+use neuron_client::ui::tree::{
+    ACTIVE, DrawHost, MeshPass, NodeId, UNREGISTERED, Ui, VISIBLE, Widget,
+};
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Transform, Vector};
 
@@ -217,7 +220,41 @@ pub struct HudReceiver {
     pub backdrop: Option<Vec<u8>>,
     /// `+0x5b4`.
     pub low_end_comm_button: Option<NodeId>,
+    /// The window's corner mesh (`FCommWindow::Corner`, loaded from the
+    /// "corner" key) in its palette colour.
+    pub corner_mesh: Option<CornerMesh>,
+    /// `G_HudStaticBlend` (`[HUD]` `static_blend`, 2 until the file sets it),
+    /// which the client hands the receiver at the HUD's load.
+    pub static_blend: i32,
+    /// The C runtime's `rand` for the static's offset (the caller's
+    /// generator, D513).
+    pub rand: neuron_core::rng::CrtRand,
 }
+
+/// A loaded corner mesh.
+pub struct CornerMesh(pub Box<dyn ControlMesh>);
+
+impl std::fmt::Debug for CornerMesh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CornerMesh")
+    }
+}
+
+/// `G_NnPaletteArgb_679bb0` (0xFFE0C387) as the bytes R, G, B, A
+/// (`ClientMeshHolderSetColor`'s colour of the corners).
+const CORNER_COLOUR: [u8; 4] = [0x87, 0xc3, 0xe0, 0xff];
+/// `ClientMeshHolderRender`'s flags for the corners.
+const CORNER_FLAGS: u32 = 0x100;
+/// `kFrameInset`, `kFrameSize`: the frame's square around the window spot.
+const FRAME_INSET: f32 = 0.105;
+const FRAME_SIZE: f32 = 0.207;
+/// `kStaticUvStep` (1/256).
+const STATIC_UV_STEP: f64 = 0.003_906_25;
+/// `G_HudChromeColorRgba` read as R, G, B, A.
+const HUD_CHROME: [u8; 4] = [0x87, 0xc3, 0xe0, 0xc0];
+/// `D3DRS_AMBIENT`, `D3DRS_CULLMODE`.
+const RS_AMBIENT: u32 = 139;
+const RS_CULLMODE: u32 = 22;
 
 impl Default for HudReceiver {
     fn default() -> Self {
@@ -234,6 +271,9 @@ impl Default for HudReceiver {
             },
             backdrop: None,
             low_end_comm_button: None,
+            corner_mesh: None,
+            static_blend: 2,
+            rand: neuron_core::rng::CrtRand::default(),
         }
     }
 }
@@ -281,6 +321,122 @@ impl HudReceiver {
     }
 }
 
+impl HudReceiver {
+    /// `FCommChannel::DrawFrame`: a chrome-coloured square (lines) around
+    /// the window spot, additive, without texture, culling or depth, the
+    /// engine lights cleared, the ambient white.
+    fn draw_frame(&self, host: &mut dyn DrawHost) {
+        use neuron_client::ui::immediate::{capability as cap, primitive as prim};
+        host.clear_engine_lights();
+        let Some(imm) = host.immediate() else {
+            return;
+        };
+        for c in [cap::TEXTURE_2D, cap::CULL_FACE, cap::DEPTH_TEST, cap::FOG] {
+            imm.disable(c);
+        }
+        imm.set_render_state(RS_AMBIENT, 0xffff_ffff);
+        imm.set_render_state(RS_CULLMODE, 1);
+        let (x, y, z) = (
+            self.window.win_pos.x,
+            self.window.win_pos.y,
+            self.window.win_pos.z,
+        );
+        imm.bind_modelview(&Transform::IDENTITY);
+        for c in [cap::DEPTH_TEST, cap::CULL_FACE, cap::TEXTURE_2D] {
+            imm.disable(c);
+        }
+        imm.enable(cap::BLEND);
+        imm.set_blend_func(2, 1);
+        imm.begin(prim::LINES);
+        imm.color4ubv(HUD_CHROME);
+        let left = r(f64::from(x) - f64::from(FRAME_INSET));
+        let top = r(f64::from(y) + f64::from(FRAME_INSET));
+        let right = r(f64::from(left) + f64::from(FRAME_SIZE));
+        let bottom = r(f64::from(top) - f64::from(FRAME_SIZE));
+        for (a, b) in [
+            ((left, top), (right, top)),
+            ((right, top), (right, bottom)),
+            ((right, bottom), (left, bottom)),
+            ((left, bottom), (left, top)),
+        ] {
+            imm.vertex(a.0, a.1, z);
+            imm.vertex(b.0, b.1, z);
+        }
+        imm.end();
+    }
+
+    /// `FCommWindow::DrawCorners`: the engine lights cleared, then the
+    /// corner mesh at each corner's transform in its palette colour.
+    fn draw_corners(&mut self, host: &mut dyn DrawHost) {
+        host.clear_engine_lights();
+        let Some(CornerMesh(mesh)) = self.corner_mesh.as_mut() else {
+            return;
+        };
+        for corner in self.window.corners {
+            mesh.set_transform(corner);
+            host.submit_mesh(
+                &**mesh,
+                MeshPass::Holder {
+                    tint: CORNER_COLOUR,
+                    flags: CORNER_FLAGS,
+                },
+            );
+        }
+    }
+
+    /// `CommDrawStatic(rect)`: the "static" texture over the window's
+    /// screen rect in the 2D projection, blended by `static_blend` (1 to 7;
+    /// any other draws nothing), offset by one `rand()` each draw.
+    fn draw_static(&mut self, host: &mut dyn DrawHost) {
+        use neuron_client::ui::immediate::{capability as cap, primitive as prim};
+        let texture = host
+            .shape_textures()
+            .and_then(|t| t.find(b"static").map(|record| t.frame_handle(record, 0)))
+            .unwrap_or(0);
+        let Some(imm) = host.immediate() else {
+            return;
+        };
+        imm.set_ortho_2d();
+        imm.bind_texture(texture);
+        imm.disable(cap::DEPTH_TEST);
+        imm.disable(cap::CULL_FACE);
+        imm.enable(cap::BLEND);
+        imm.color3ub(0xff, 0xff, 0xff);
+        match self.static_blend {
+            1 => imm.set_blend_func(5, 6),
+            2 => imm.set_blend_func(5, 2),
+            3 => imm.set_blend_func(3, 6),
+            4 => imm.set_blend_func(3, 2),
+            5 => imm.set_blend_func(2, 6),
+            6 => {
+                imm.color3ub(0x80, 0x80, 0x80);
+                imm.set_blend_func(2, 2);
+            }
+            7 => {
+                imm.disable(cap::BLEND);
+                imm.set_blend_func(3, 4);
+            }
+            _ => return,
+        }
+        let random = self.rand.rand();
+        let u = r(f64::from(random & 0xff) * STATIC_UV_STEP);
+        let v = r(f64::from((random >> 4) & 0xfc) * STATIC_UV_STEP);
+        let [left, top, right, bottom] = self.window.rect.map(|c| c as f32);
+        let u1 = r(f64::from(u) + 1.0);
+        let v1 = r(f64::from(v) + 1.0);
+        imm.begin(prim::QUADS);
+        imm.tex_coord(u, v);
+        imm.vertex(left, top, 0.0);
+        imm.tex_coord(u1, v);
+        imm.vertex(right, top, 0.0);
+        imm.tex_coord(u1, v1);
+        imm.vertex(right, bottom, 0.0);
+        imm.tex_coord(u, v1);
+        imm.vertex(left, bottom, 0.0);
+        imm.end();
+    }
+}
+
 impl Widget for HudReceiver {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -288,17 +444,18 @@ impl Widget for HudReceiver {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
-    /// `HUD_Receiver::Update`, the button's half: shown only while channel
-    /// A's window is open (and the portrait is off or not drawn), hidden
-    /// otherwise; then, unless the local server's tick is skipped, the child
-    /// walk. The channels' tick follows with the comm.
+    /// `HUD_Receiver::Update`, the button's half: shown while channel A's
+    /// window is open and the portrait is off (`USE_DYNAMIC_COMM_HEAD` not
+    /// above 0, or `bNoPortrait`), hidden otherwise; then, unless the local
+    /// server's tick is skipped, the child walk. The slots and the window's
+    /// tick follow with the client's comm step.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        let head = ui.services.perf_option(b"USE_DYNAMIC_COMM_HEAD") > 0.0;
+        let low_end = self.window.open && (!head || self.slots.a.channel.no_portrait);
         if let Some(button) = self.low_end_comm_button
             && let Some(n) = ui.node_mut(button)
         {
-            // The window never opens before the channels are ported, so the
-            // portrait's performance slot is not read.
-            if self.window.open {
+            if low_end {
                 n.flags |= ACTIVE | VISIBLE;
             } else {
                 n.flags &= !(ACTIVE | VISIBLE);
@@ -312,6 +469,29 @@ impl Widget for HudReceiver {
     /// Slot 12 is `Update`.
     fn update_inactive(&mut self, ui: &mut Ui, id: NodeId) {
         self.update(ui, id);
+    }
+    /// `HUD_Receiver::Draw`: nothing of the window under the letterbox,
+    /// the NeuroNet navigation map or the trade window; with channel A's
+    /// window open, its frame, and with the portrait detail on, the corners
+    /// and (with "static") the static; the portrait itself is D1115's. Then
+    /// the children.
+    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        let blocked = ui.services.letterbox_visible()
+            || ui.find_by_name(b"NeuroNetNavMap").is_some()
+            || ui.find_by_name(b"NN_Trade").is_some();
+        if blocked {
+            return;
+        }
+        if self.window.open {
+            self.draw_frame(host);
+            if ui.services.perf_option(b"USE_DYNAMIC_COMM_HEAD") > 0.0 {
+                self.draw_corners(host);
+                if self.window.static_noise {
+                    self.draw_static(host);
+                }
+            }
+        }
+        ui.draw_children(id, host);
     }
 }
 
@@ -387,6 +567,14 @@ pub fn create_with(
         n.flags &= !(ACTIVE | VISIBLE);
     }
     read.low_end_comm_button = button;
+    // `FCommWindow::ReadIni`'s "corner": `ClientMeshLoadFromPath(path, 0)`.
+    if let Some(path) = read.window.corner.clone() {
+        read.corner_mesh = ui
+            .mesh_loader
+            .as_mut()
+            .and_then(|l| l.load(&path, b""))
+            .map(CornerMesh);
+    }
     if let Some(w) = ui.widget_mut::<HudReceiver>(id) {
         *w = read;
     }
@@ -411,6 +599,76 @@ mod tests {
         assert!(reader.open(b"hud.ini", text.as_bytes().to_vec()));
         assert!(reader.read_header());
         reader
+    }
+
+    /// A draw host that records the immediate calls.
+    struct Host {
+        quads: neuron_client::ui::quad_batch::QuadBatcher,
+        log: neuron_client::ui::immediate::ImmediateLog,
+    }
+
+    impl DrawHost for Host {
+        fn quads(&mut self) -> &mut neuron_client::ui::quad_batch::QuadBatcher {
+            &mut self.quads
+        }
+        fn immediate(&mut self) -> Option<&mut dyn neuron_client::ui::immediate::Immediate> {
+            Some(&mut self.log)
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// `HUD_Receiver::Draw`: nothing with the window shut; open, the
+    /// frame's square (four lines, additive) around the window spot, then,
+    /// with the portrait detail on (the given services answer 1), the
+    /// static over the screen rect in `static_blend` 2's blend.
+    #[test]
+    fn the_open_window_draws_its_frame_and_static() {
+        use neuron_client::ui::immediate::{Call, primitive};
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let item = create(&mut reader("[Receiver]\n"), &mut ui).expect("an element");
+        let id = item.window().unwrap();
+        let mut host = Host {
+            quads: neuron_client::ui::quad_batch::QuadBatcher::new(),
+            log: neuron_client::ui::immediate::ImmediateLog::default(),
+        };
+        ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+        assert!(host.log.calls.is_empty(), "shut");
+        {
+            let r = ui.widget_mut::<HudReceiver>(id).unwrap();
+            r.window.open = true;
+            r.window.rect = [10, 20, 110, 120];
+        }
+        ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+        let calls = &host.log.calls;
+        let lines = calls
+            .iter()
+            .position(|c| *c == Call::Begin(primitive::LINES))
+            .unwrap();
+        assert!(calls[..lines].contains(&Call::SetBlendFunc(2, 1)));
+        let verts: Vec<_> = calls[lines..]
+            .iter()
+            .take_while(|c| **c != Call::End)
+            .filter(|c| matches!(c, Call::Vertex(..)))
+            .collect();
+        assert_eq!(verts.len(), 8, "four lines");
+        let quads = calls
+            .iter()
+            .position(|c| *c == Call::Begin(primitive::QUADS))
+            .unwrap();
+        assert!(calls[lines..quads].contains(&Call::SetBlendFunc(5, 2)));
+        let corners: Vec<_> = calls[quads..]
+            .iter()
+            .filter_map(|c| match c {
+                Call::Vertex(x, y, _) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            corners,
+            [(10.0, 20.0), (110.0, 20.0), (110.0, 120.0), (10.0, 120.0)]
+        );
     }
 
     /// `FCommWindow::Layout`: open, the corners frame the window's spot;

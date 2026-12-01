@@ -94,6 +94,10 @@ pub trait Immediate {
     fn set_depth_write(&mut self, on: bool) {
         let _ = on;
     }
+    /// `Win3DSetBlendFunc(src, dest)`, with the blend enable re-applied.
+    fn set_blend_func(&mut self, src: u32, dest: u32) {
+        let _ = (src, dest);
+    }
 }
 
 /// One recorded call.
@@ -116,6 +120,7 @@ pub enum Call {
     BatchLine(Vector, Vector, u32, u32, f32),
     FlushBatches,
     SetDepthWrite(bool),
+    SetBlendFunc(u32, u32),
 }
 
 /// An [`Immediate`] that records every call.
@@ -175,5 +180,8 @@ impl Immediate for ImmediateLog {
     }
     fn set_depth_write(&mut self, on: bool) {
         self.calls.push(Call::SetDepthWrite(on));
+    }
+    fn set_blend_func(&mut self, src: u32, dest: u32) {
+        self.calls.push(Call::SetBlendFunc(src, dest));
     }
 }
