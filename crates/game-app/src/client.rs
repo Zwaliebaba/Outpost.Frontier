@@ -1188,6 +1188,22 @@ fn graph_library<C: Clock>(core: &mut ClientCore<'_, C>) -> neuron_core::graph::
     library
 }
 
+/// The solar, asteroid and ship archetypes' LOD companions of the client
+/// INI's `[Data]` files, read through the shared world's data; empty
+/// without a world.
+fn arch_lods<C: Clock>(core: &mut ClientCore<'_, C>) -> crate::arch_lod::ArchLodDb {
+    let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
+    let config = game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini");
+    match (config, core.session.as_deref_mut()) {
+        (Some(config), Some(session)) => session
+            .world()
+            .data_source()
+            .map(|source| crate::arch_lod::ArchLodDb::from_config(source, &config))
+            .unwrap_or_default(),
+        _ => crate::arch_lod::ArchLodDb::default(),
+    }
+}
+
 /// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
 /// frame 0): the effect shapes warmed up the first time (`WarmUpEffectShapes`
 /// over `OutpostFrontier.ini`'s `[Data] effect_shapes` files, in the
@@ -1309,6 +1325,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
         app.scene.graphs = graph_library(&mut cx.core);
+        app.scene.lods = arch_lods(&mut cx.core);
+        if let Some(value) = cx.core.preferences.perf.applied(b"level_of_detail")
+            && value >= 0.0
+        {
+            app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
+        }
         if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
             && value >= 0.0
         {

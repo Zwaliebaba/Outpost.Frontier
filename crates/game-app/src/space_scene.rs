@@ -57,6 +57,22 @@ pub trait SceneModels {
     fn destroy_model(&mut self, model: usize);
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
+    /// The model's mesh parts: name, render archetype and level count.
+    fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
+        let _ = model;
+        Vec::new()
+    }
+    /// `SetArchetypeLodRange` and `SetArchetypeRootLodSelection` on a part.
+    fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        let _ = (handle, level, near, far, flags);
+    }
     /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
     /// result for its object).
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
@@ -98,6 +114,24 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             .map(|&m| neuron_client::engine::ModelId::from_index(m))
             .collect();
         neuron_client::engine::Engine::set_starspheres(self, &ids);
+    }
+    fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
+        neuron_client::engine::Engine::model_lod_parts(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+        )
+    }
+    fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        neuron_client::engine::Engine::set_archetype_lod_range(
+            self, handle, level, near, far, flags,
+        );
     }
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
         neuron_client::engine::Engine::set_model_lighting(
@@ -158,6 +192,9 @@ pub struct SceneFrame<'a> {
     pub lighting: LightingOptions,
     /// The client's elapsed time (the lights' colour curves).
     pub now: f32,
+    /// `G_SpaceDrawRange`: the system's draw range; past it only solars are
+    /// enqueued.
+    pub draw_range: f32,
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -177,6 +214,9 @@ struct ObjectModel {
     model: Option<usize>,
     /// The model's extent radius (`GetInstanceExtent(root, 0)`).
     extent: f32,
+    /// The companion's `LodPick`: beyond it the object is not drawn (-1
+    /// for none).
+    lod_pick: f32,
     /// Drawn this frame.
     visible: bool,
 }
@@ -198,6 +238,10 @@ pub struct SpaceScene {
     base_ambient: [u8; 3],
     /// The graph library the lights' curves come from.
     pub graphs: GraphLibrary,
+    /// The archetypes' LOD companions.
+    pub lods: crate::arch_lod::ArchLodDb,
+    /// `SetArchLodGlobals`: the low setting and the distance scale.
+    pub lod_globals: (bool, f32),
     /// The star sphere layers last handed to the engine.
     starspheres: Vec<usize>,
     /// Each object's model.
@@ -216,6 +260,8 @@ impl Default for SpaceScene {
             lights: SceneLights::default(),
             base_ambient: [0; 3],
             graphs: GraphLibrary::default(),
+            lods: crate::arch_lod::ArchLodDb::default(),
+            lod_globals: (false, 1.0),
             starspheres: Vec::new(),
             objects: BTreeMap::new(),
             missing: Vec::new(),
@@ -391,9 +437,26 @@ impl SpaceScene {
                         made
                     });
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
+                // `RecomputeLodPick`: the archetype's ranges onto the model's
+                // parts, the largest the object's cull distance.
+                let mut lod_pick = -1.0;
+                if let (Some(m), Some(lod)) = (model, self.lods.archetypes.get(&object.archetype))
+                    && !lod.nodes.is_empty()
+                {
+                    let context = lod.context(self.lod_globals);
+                    for (part, handle, count) in models.model_lod_parts(m) {
+                        if let Some(applied) = lod.apply_part(&part, count, context, &mut lod_pick)
+                        {
+                            for (level, near, far) in applied.ranges {
+                                models.set_archetype_lod_range(handle, level, near, far, 1);
+                            }
+                        }
+                    }
+                }
                 ObjectModel {
                     model,
                     extent,
+                    lod_pick,
                     visible: true,
                 }
             });
@@ -417,6 +480,23 @@ impl SpaceScene {
                             && distance(camera, pose.position) <= SPATIAL_UPDATE_RADIUS + radius
                     }
             });
+            // `EnqueueObject`: at or past the draw range only a solar is
+            // enqueued (in the far bucket).
+            let drawn = drawn
+                && (!ship
+                    || frame.camera.is_none_or(|camera| {
+                        let d = distance_sq(camera, pose.position);
+                        d < f64::from(frame.draw_range) * f64::from(frame.draw_range)
+                    }));
+            // `GameobjPickLod`: beyond the companion's `LodPick` the high
+            // word is 2 and the object is not enqueued.
+            let drawn = drawn
+                && (entry.lod_pick <= 0.0
+                    || frame.camera.is_none_or(|camera| {
+                        let d = distance(camera, pose.position);
+                        f64::from(d) * f64::from(d)
+                            <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
+                    }));
             if drawn {
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
                 // `GameobjUpdateDrawLighting`: the object's lights at its
@@ -481,6 +561,19 @@ impl SpaceScene {
     }
 }
 
+/// `EnqueueObject`'s squared distance: each difference rounded to a float,
+/// the sum `y*y + z*z + x*x` kept unrounded for the range test.
+fn distance_sq(camera: Vector, at: Vector) -> f64 {
+    let d = |o: f32, c: f32| f64::from(narrow_f32(f64::from(o) - f64::from(c)));
+    let (dz, dy, dx) = (d(at.z, camera.z), d(at.y, camera.y), d(at.x, camera.x));
+    dy * dy + dz * dz + dx * dx
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn narrow_f32(v: f64) -> f32 {
+    v as f32
+}
+
 fn distance(a: Vector, b: Vector) -> f32 {
     let (x, y, z) = (
         f64::from(a.x) - f64::from(b.x),
@@ -507,6 +600,7 @@ mod tests {
         starspheres: Vec<usize>,
         destroyed: Vec<usize>,
         lighting: BTreeMap<usize, Option<ModelLighting>>,
+        lod_ranges: Vec<(i32, i32, f32, f32)>,
     }
 
     impl SceneModels for Models {
@@ -542,6 +636,21 @@ mod tests {
         }
         fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
             self.lighting.insert(model, lighting);
+        }
+        fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
+            #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+            let handle = model as i32 + 100;
+            vec![(b"Root".to_vec(), handle, 2)]
+        }
+        fn set_archetype_lod_range(
+            &mut self,
+            handle: i32,
+            level: i32,
+            near: f32,
+            far: f32,
+            _: u32,
+        ) {
+            self.lod_ranges.push((handle, level, near, far));
         }
     }
 
@@ -609,6 +718,7 @@ mod tests {
                 ambient: 0,
             },
             now: 0.0,
+            draw_range: 20_000.0,
         }
     }
 
@@ -695,6 +805,54 @@ mod tests {
         let mut big = Big(Models::default());
         SpaceScene::default().update(&mut big, &frame(&objects, &view, ALL));
         assert!(big.0.hidden.is_empty());
+    }
+
+    #[test]
+    fn an_object_beyond_its_lod_ranges_is_not_drawn() {
+        let view = View(vec![
+            (1, pose(1000.0, 20.0, 0), b"ships/near.cmp"),
+            (2, pose(5000.0, 20.0, 0), b"ships/far.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let near = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let far = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        // Both archetypes (the fake's ids are the object ids) end at 3000.
+        let mut reader = neuron_core::ini::IniReader::new();
+        let text = b"[Ship]\nnickname = a\nLODranges = 0, 1500, 3000\n".to_vec();
+        assert!(reader.open(b"shiparch.ini", text));
+        let mut db = crate::arch_lod::ArchLodDb::default();
+        db.read(&mut reader);
+        let lod = db.archetypes.values().next().cloned().expect("lod");
+        scene.lods.archetypes.insert(1, lod.clone());
+        scene.lods.archetypes.insert(2, lod);
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(scene.object_drawn(near));
+        assert!(!scene.object_drawn(far), "5000 is past the last range");
+        // Each model's two levels got their scaled switch distances.
+        assert_eq!(models.lod_ranges.len(), 4);
+        assert_eq!(models.lod_ranges[0].1, 0);
+        assert!((models.lod_ranges[1].3 - 2100.62).abs() < 0.01);
+    }
+
+    #[test]
+    fn past_the_draw_range_only_solars_are_drawn() {
+        let view = View(vec![
+            (1, pose(25_000.0, 20.0, 0), b"ships/far.cmp"),
+            (2, pose(25_000.0, 300.0, 4), b"solar/planet.sph"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let planet = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(
+            !scene.object_drawn(ship),
+            "25000 is past the 20000 draw range"
+        );
+        assert!(scene.object_drawn(planet), "a large solar is still drawn");
     }
 
     #[test]
