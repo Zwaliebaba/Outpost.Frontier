@@ -121,6 +121,29 @@ pub trait LocationHost {
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         None
     }
+    /// `f` on the "NavBar" window, the interface and the bar's calls on
+    /// the room runtime of `room` ([`super::nav_bar::NavBarCalls`]), with
+    /// the rooms' data for the bar's cameras and scripts; a script the bar
+    /// starts plays once `f` is done. The values of the room notifications
+    /// `f` asked for (`RoomControlNotifyControllers`), in order, for the
+    /// caller to run. Nothing without a bar.
+    fn with_nav_bar(
+        &mut self,
+        _room: u32,
+        _rooms: &dyn RoomSource,
+        _f: &mut dyn FnMut(
+            &mut super::nav_bar::NavBar,
+            &mut neuron_client::ui::tree::Ui,
+            &mut dyn super::nav_bar::NavBarCalls,
+        ),
+    ) -> Vec<i32> {
+        Vec::new()
+    }
+    /// The stops of the bar's scripts since the last take: each calls
+    /// `NavBar::ScriptDone` (the sequence's callback).
+    fn take_nav_script_done(&mut self) -> u32 {
+        0
+    }
     /// The rooms whose runtimes are loaded.
     fn loaded_rooms(&self) -> Vec<u32> {
         Vec::new()

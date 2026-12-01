@@ -25,7 +25,8 @@ const FOV_EPS: f32 = 1e-4;
 const QUAT_EPS: f32 = 1e-5;
 
 /// The callback a finished move calls (`+0x1398`, with `+0x139c` and
-/// `+0x13a0`).
+/// `+0x13a0`); also the one a script sequence keeps for its stop
+/// (`FGfScriptSequence::Callback`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CameraDone {
     /// `NavBar::ScriptDone` on the bar.

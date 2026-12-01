@@ -16,8 +16,11 @@
 //! They come with the room runtime and the base screens.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
+use super::nav_bar::{NavBar, NavBarCalls, NavBarClick, NavRoom};
+use super::room_camera::CameraDone;
 use super::room_runtime::RoomButtonHost;
 use game_sim::protocol::to_server::{ClientMessage, GfSelectObject, MissionResponse, RtcDone};
+use neuron_client::ui::tree::Ui;
 
 /// GF's flags (`+0x04..+0x06`) and the gameflow globals its base flow
 /// reads.
@@ -185,49 +188,65 @@ fn update_room_buttons(dt: f32, controller: &mut LocationController, host: &mut 
 /// buttons whose location or behaviour is `value` activated.
 fn notify_room_buttons(
     room: u32,
-    value: u32,
+    value: i32,
     controller: &mut LocationController,
     host: &mut dyn LocationHost,
 ) {
     let mut buttons = host.room_buttons(room);
     let mut cx = ButtonCx { controller, host };
     for b in &mut buttons {
-        if b.location == value || u32::try_from(b.behavior).ok() == Some(value) {
+        if b.location.cast_signed() == value || b.behavior == value {
             b.activate(&mut cx);
         }
     }
     cx.host.set_room_buttons(room, buttons);
 }
 
-/// `NavBar::SetProperty(0x26)`'s action and `NavBar::OnButtonClicked`, for
-/// a room button outside a virtual room: one that switches to another
-/// room tells the current room's buttons of it, whose door fades out and
-/// queues the change. A stateful hotspot's transition (`ActivateButton`),
-/// a dealer tab's character, the virtual rooms, `SelectRoomButton` and the
-/// service tabs are D1710.
+/// `f` on the NavBar with the current room's hotspots and location and
+/// the bar's calls on its runtime; then the room notifications `f` asked
+/// for, in order (the bar's calls end with them, so running them after
+/// keeps the reference's order).
+fn with_nav_bar(
+    controller: &mut LocationController,
+    host: &mut dyn LocationHost,
+    f: &mut dyn FnMut(&mut NavBar, &mut Ui, &NavRoom<'_>, &mut dyn NavBarCalls),
+) {
+    let room = controller.current_room;
+    let notify = {
+        let hotspots = controller.room(room).map_or(&[][..], |r| &r.hotspots[..]);
+        let nav_room = NavRoom {
+            hotspots,
+            location: room,
+        };
+        host.with_nav_bar(room, &*controller, &mut |nav, ui, calls| {
+            f(nav, ui, &nav_room, calls);
+        })
+    };
+    for value in notify {
+        notify_room_buttons(room, value, controller, host);
+    }
+}
+
+/// `NavBar::SetProperty(0x26)`'s action on the click the bar took
+/// ([`NavBar::click`]): `ActivateButton` for a stateful hotspot, else
+/// `OnButtonClicked`, whose room switch tells the current room's buttons
+/// (the door fades out and queues the change). A dealer tab's character,
+/// the virtual rooms, `SelectRoomButton` and the service tabs are D1710.
 fn nav_button_clicked(
-    click: &super::nav_bar::NavBarClick,
+    click: &NavBarClick,
     controller: &mut LocationController,
     host: &mut dyn LocationHost,
 ) {
-    let room = controller.current_room;
-    let button = &click.button;
-    let hotspot = button
-        .hotspot
-        .and_then(|h| controller.room(room).and_then(|r| r.hotspots.get(h)))
-        .map(|h| (h.behavior, h.state_read));
-    if hotspot.is_some_and(|(_, state_read)| state_read != 0) {
-        return;
-    }
-    if hotspot.is_some_and(|(behavior, _)| behavior == 0xb) {
-        return;
-    }
-    if button.kind != 0 && button.kind == room {
-        return;
-    }
-    if button.room_switch && button.kind != 0 && hotspot.is_some() {
-        notify_room_buttons(room, button.kind, controller, host);
-    }
+    with_nav_bar(controller, host, &mut |nav, ui, room, calls| {
+        nav.click(ui, click.index, room, calls);
+    });
+}
+
+/// `NavBar::ScriptDone`, the callback of a bar's camera move or script.
+fn nav_script_done(controller: &mut LocationController, host: &mut dyn LocationHost) {
+    with_nav_bar(controller, host, &mut |nav, ui, room, calls| {
+        nav.script_done(ui, room, calls);
+    });
 }
 
 /// `RoomControlRunStartScript`'s `IServer::GFObjSelect(key, session)` of
@@ -263,9 +282,13 @@ pub fn base_frame(
     if !skip_local_server_tick {
         let ms = state.script_milliseconds(dt);
         host.update_scripts(ms, &*controller);
-        // `IServer::RTCDone(session, id)` of each sequence that stopped.
+        // `IServer::RTCDone(session, id)` of each sequence that stopped,
+        // then the bar's scripts' callbacks (`NavBar::ScriptDone`).
         for id in host.take_rtc_done() {
             server.send(ClientMessage::RtcDone(RtcDone { value: id }));
+        }
+        for _ in 0..host.take_nav_script_done() {
+            nav_script_done(controller, host);
         }
         // `IServer::MissionResponse` of each offer box answered.
         for (arg, mission_id, accepted) in host.take_mission_responses() {
@@ -290,9 +313,12 @@ pub fn base_frame(
         }
         controller.tick(dt as f32, server, host);
         // The room objects' updates (`FRoomRuntime::Update`).
-        // The callbacks are `NavBar::ScriptDone`, whose caller, the bar's
-        // stateful tab (`ActivateButton`), is not ported yet (D1710).
-        let _ = host.update_camera_moves(dt as f32);
+        // The callbacks of the moves that ended: `NavBar::ScriptDone`.
+        for (_, done) in host.update_camera_moves(dt as f32) {
+            match done {
+                CameraDone::NavBarScriptDone => nav_script_done(controller, host),
+            }
+        }
         host.update_rooms(server.db(), &*controller);
         update_room_buttons(dt as f32, controller, host);
         host.update_cinema(controller.current_room, dt as f32);

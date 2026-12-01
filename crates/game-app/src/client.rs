@@ -2121,6 +2121,7 @@ impl Gameflow {
             host.layout = layout;
             host.cinema = Some(&mut core.cinema);
             host.skip_latch = core.preferences.perf.skip_transition_latch();
+            host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
             out = Some(f(
                 &mut self.state,
                 &mut core.location,

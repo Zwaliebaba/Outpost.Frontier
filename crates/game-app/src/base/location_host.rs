@@ -35,7 +35,9 @@ use super::character_object::{
 };
 use super::location_controller::LocationHost;
 use super::market::ClientMarket;
-use super::nav_bar;
+use super::nav_bar::{self, NavBar, NavBarCalls};
+use super::room_camera::{CameraDone, CameraMove};
+use super::room_data::RoomCamera;
 use super::room_data::{Frame, RoomData};
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
@@ -46,6 +48,7 @@ use super::script_sequence::{
 use crate::audio::SoundCalls;
 use crate::cinema::Cinema;
 use crate::engine_instance::InstanceEngine;
+use crate::neuronet::inventory::{self, InventoryInput};
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
     char_object_line, room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
@@ -91,6 +94,9 @@ pub struct GameflowEffects {
     pub cursor_draw: Option<bool>,
     /// A stopped sequence's location to move to.
     pub location_change: Option<u32>,
+    /// The bar's scripts that stopped (`NavBar::ScriptDone`, the
+    /// sequence's callback).
+    pub nav_script_done: u32,
 }
 
 impl GameflowEffects {
@@ -170,6 +176,9 @@ pub struct ClientLocationHost<'a> {
     /// The offer boxes' answers for the server (`IServer::MissionResponse`:
     /// the argument, the mission, accepted), in order.
     pub mission_responses: Vec<(u32, u32, bool)>,
+    /// What the dealer windows the bar opens read
+    /// (`NnInventoryOpenDealer`), when the client keeps it.
+    pub dealer_input: Option<InventoryInput>,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -234,6 +243,7 @@ impl LocationParts {
             effects: GameflowEffects::default(),
             obj_selects: Vec::new(),
             mission_responses: Vec::new(),
+            dealer_input: None,
         }
     }
 }
@@ -387,6 +397,11 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn rtc_done(&mut self, id: u32) {
         self.rtc_done.push(id);
+    }
+    fn sequence_done(&mut self, callback: CameraDone) {
+        match callback {
+            CameraDone::NavBarScriptDone => self.effects.nav_script_done += 1,
+        }
     }
     fn open_offer_dialog(
         &mut self,
@@ -1124,6 +1139,42 @@ impl LocationHost for ClientLocationHost<'_> {
         let id = ui.find_by_name(super::nav_bar::NAME)?;
         ui.widget_mut::<super::nav_bar::NavBar>(id)?.take_click()
     }
+    fn with_nav_bar(
+        &mut self,
+        room: u32,
+        rooms: &dyn RoomSource,
+        f: &mut dyn FnMut(&mut NavBar, &mut Ui, &mut dyn NavBarCalls),
+    ) -> Vec<i32> {
+        let Some(ui) = self.ui.as_deref_mut() else {
+            return Vec::new();
+        };
+        let Some(bar) = ui.find_by_name(nav_bar::NAME) else {
+            return Vec::new();
+        };
+        let cameras = rooms.room_data(room).map_or(&[][..], |d| &d.cameras[..]);
+        let mut calls = NavCalls {
+            runtime: self.runtimes.get_mut(&room),
+            cameras,
+            dealer_input: self.dealer_input.as_ref(),
+            notify: Vec::new(),
+            scripts: Vec::new(),
+        };
+        ui.with_widget(bar, (), |w, ui| {
+            if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+                f(nav, ui, &mut calls);
+            }
+        });
+        let NavCalls {
+            notify, scripts, ..
+        } = calls;
+        for (name, fade, letterbox) in scripts {
+            self.play_nav_script(room, &name, fade, letterbox, rooms);
+        }
+        notify
+    }
+    fn take_nav_script_done(&mut self) -> u32 {
+        std::mem::take(&mut self.effects.nav_script_done)
+    }
     fn loaded_rooms(&self) -> Vec<u32> {
         self.runtimes.keys().copied().collect()
     }
@@ -1316,6 +1367,157 @@ impl LocationHost for ClientLocationHost<'_> {
                 if let Some(runtime) = self.runtimes.get_mut(&r) {
                     runtime.scene_flags[2] = true;
                 }
+            }
+        }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+}
+
+/// The bar's calls on the current room's runtime and data
+/// ([`NavBarCalls`]): the camera moves on the runtime, the room
+/// notifications and the scripts kept for after the bar's step, the dealer
+/// opened in the interface the bar is lent with.
+struct NavCalls<'b> {
+    runtime: Option<&'b mut RoomRuntime>,
+    /// The room's cameras (`RoomData::cameras`).
+    cameras: &'b [RoomCamera],
+    dealer_input: Option<&'b InventoryInput>,
+    /// `RoomControlNotifyControllers`' values, in order.
+    notify: Vec<i32>,
+    /// `StartScript`'s scripts: the name, fade and letterbox.
+    scripts: Vec<(Vec<u8>, bool, bool)>,
+}
+
+impl NavBarCalls for NavCalls<'_> {
+    fn camera_moving(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|r| r.camera_move.moving)
+    }
+    fn set_camera_skippable(&mut self, on: bool) {
+        if let Some(r) = self.runtime.as_deref_mut() {
+            r.camera_move.skippable = on;
+        }
+    }
+    fn stop_camera_move(&mut self) {
+        if let Some(r) = self.runtime.as_deref_mut() {
+            r.camera_move.stop();
+        }
+    }
+    fn track_camera(&mut self, name: &[u8]) -> bool {
+        let Some(r) = self.runtime.as_deref_mut() else {
+            return false;
+        };
+        let move_: &mut CameraMove = &mut r.camera_move;
+        move_.track(
+            &r.camera,
+            self.cameras,
+            name,
+            Some(CameraDone::NavBarScriptDone),
+        )
+    }
+    fn track_script_camera(&mut self) -> bool {
+        let Some(r) = self.runtime.as_deref_mut() else {
+            return false;
+        };
+        r.camera_move.track_script(
+            &r.camera,
+            self.cameras,
+            false,
+            Some(CameraDone::NavBarScriptDone),
+            true,
+        )
+    }
+    fn play_script(&mut self, name: &[u8], fade: bool, letterbox: bool) {
+        self.scripts.push((name.to_vec(), fade, letterbox));
+    }
+    /// A value of -1 tells no button (`C == -1` returns).
+    fn notify_room_buttons(&mut self, value: i32) {
+        if value != -1 {
+            self.notify.push(value);
+        }
+    }
+    fn has_character_with_role(&self, role: i32) -> bool {
+        self.runtime.as_ref().is_some_and(|r| {
+            r.character_objects
+                .iter()
+                .flatten()
+                .any(|c| c.borrow().role == role)
+        })
+    }
+    /// `NnInventoryOpenDealer` under the NeuroNet bar's inventory button
+    /// (`NnMainButtonGetPanelButton(0x66)`), then the bar's re-open of the
+    /// panel (D1135) stood in by [`inventory::panel_opened`] at once.
+    fn open_dealer(&mut self, ui: &mut Ui, trade_mode: i32) {
+        let Some(button) = ui.find_by_name(b"NNInventoryButton") else {
+            return;
+        };
+        let input = self.dealer_input.cloned().unwrap_or_default();
+        if let Some(window) = inventory::open_dealer(ui, button, trade_mode, &input) {
+            inventory::panel_opened(ui, button, inventory::DEALER_PANEL_ORIGIN, window);
+        }
+    }
+}
+
+impl ClientLocationHost<'_> {
+    /// `NavBar::StartScript`'s sequence on `room`: the script `name` at
+    /// the identity frame, bind mode 0, the letterbox and fade flags,
+    /// spatial on, no camera restore, priority 1 and `NavBar::ScriptDone`
+    /// at its stop; then played. What the start did to the room camera,
+    /// the sounds and the deformables applied after it, as after a step.
+    fn play_nav_script(
+        &mut self,
+        room: u32,
+        name: &[u8],
+        fade: bool,
+        letterbox: bool,
+        rooms: &dyn RoomSource,
+    ) {
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        let mut cx = ScriptCx {
+            source: self.source,
+            module: self.scripts,
+            reports: self.reports,
+            host: &mut host,
+            game: self.game,
+            rooms: &HostRooms {
+                rooms,
+                runtimes: self.runtimes,
+            },
+            engine: self
+                .engine
+                .as_deref_mut()
+                .map(|e| -> &mut dyn InstanceEngine { e }),
+            rand: Some(self.rand),
+        };
+        let id = self.sequences.create_sequence(Some(room), false);
+        if let Some(s) = self.sequences.sequence_mut(id) {
+            s.add_script(name, 0, Frame::IDENTITY, None, &mut cx);
+            s.bind_mode = 0;
+            s.letterbox = letterbox;
+            s.fade = fade;
+            s.apply_spatial = true;
+            s.restore_camera = false;
+            s.priority = 1;
+            s.callback = Some(CameraDone::NavBarScriptDone);
+            s.play(&mut cx);
+        }
+        for r in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&r) {
+                runtime.scene_flags[2] = true;
             }
         }
         self.apply_camera_writes();

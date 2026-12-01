@@ -119,6 +119,7 @@ fn button(ui: &Ui, bar: NodeId, name: &[u8], room_switch: bool, disabled: bool) 
         control,
         hotspot: None,
         disabled,
+        open: false,
         position: [0.0; 3],
     }
 }
