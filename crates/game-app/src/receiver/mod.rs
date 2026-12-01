@@ -29,7 +29,22 @@
 //! costumes, the story star, the best path, the space-script camera, the
 //! game objects' equipment) logs the call, does what is ported and counts
 //! the rest in [`ClientReceiver::unported_effects`]; the other messages are
-//! counted in [`ClientReceiver::unported`] until their packages port them.
+//! counted in [`ClientReceiver::unported`] until their packages port them,
+//! and each kind is named on stderr the first time it arrives.
+//!
+//! The C++ client's IClient slots this receiver does not take yet
+//! (`oracle_iclient_proxy.cpp`; the transport's own methods 9, 16 to 20 and
+//! 125 left out), by owner as the conductor settled them (2026-12-01):
+//!
+//! | Owner | Slots |
+//! |---|---|
+//! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
+//! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
+//! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*` |
+//!
+//! A port that takes one of them removes it here.
 
 pub mod args;
 pub mod location;
@@ -39,13 +54,16 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateEquip, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
+    ActivateCruise, ActivateEquip, FireWeapon, SetInterfaceState, SetMissionLog, SetTarget,
+    SetVisitedState, SetWeaponGroup,
 };
+use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    CharSelectVerified, CharacterInfo, CharacterRecord, FormationUpdate, Land, Launch, LoadHint,
-    MiscObjUpdate, RequestCreateShipResp, RequestReturned, RequestSpaceScript, SetMissionMessage,
-    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
+    BurnFuse, CharSelectVerified, CharacterInfo, CharacterRecord, DestroyObject, FormationUpdate,
+    Land, Launch, LoadHint, MiscObjUpdate, RequestCreateShipResp, RequestReturned,
+    RequestSpaceScript, SetMissionMessage, SetMissionObjectiveState, SetMissionObjectives,
+    SetMusic, SetReputation,
 };
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
@@ -56,8 +74,18 @@ use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::json::OracleJson;
 
+/// `IClient` slot 0.
+pub const SLOT_FIRE_WEAPON: i32 = 0;
 /// `IClient` slot 1.
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
+/// `IClient` slot 2.
+pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 55.
+pub const SLOT_DESTROY_OBJECT: i32 = 55;
+/// `IClient` slot 63.
+pub const SLOT_DAMAGE_OBJECT: i32 = 63;
+/// `IClient` slot 87.
+pub const SLOT_BURN_FUSE: i32 = 87;
 /// `IClient` slot 4.
 pub const SLOT_SET_TARGET: i32 = 4;
 /// `IClient` slot 10.
@@ -340,6 +368,9 @@ impl ClientReceiver {
                 ServerMessage::UseItem(m) => self.use_item(c, &m),
                 ServerMessage::RequestReturned(m) => self.request_returned(c, &m),
                 ServerMessage::FormationUpdate(m) => self.formation_update(world, c, &m),
+                ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
+                ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
+                ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -357,17 +388,19 @@ impl ClientReceiver {
                 | ServerMessage::GfDestroyNewsBroadcast(_)
                 | ServerMessage::GfUpdateNewsBroadcast(_)
                 | ServerMessage::GfCompleteNewsBroadcastList(_)) => self.gameflow(c, m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                m => self.unported_message(m.name()),
             },
             ToClient::Common(m) => match m {
+                CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
+                CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
                 CommonMessage::TractorObjects(m) => self.tractor_objects(c, &m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                m => self.unported_message(m.name()),
             },
         }
     }
@@ -377,6 +410,17 @@ impl ClientReceiver {
         if let Some(log) = self.log.as_mut() {
             log.call(slot, method, args);
         }
+    }
+
+    /// A message no handler takes yet: counted in [`Self::unported`], and
+    /// named once on stderr the first time it arrives, so that a run shows
+    /// every kind it met.
+    fn unported_message(&mut self, name: &'static str) {
+        let count = self.unported.entry(name).or_default();
+        if *count == 0 {
+            eprintln!("IClient: {name} arrived and is not handled yet");
+        }
+        *count += 1;
     }
 
     /// A slot's effect on a sub-system not ported yet.
@@ -1096,6 +1140,90 @@ impl ClientReceiver {
         }
     }
 
+    /// `IClientImpl::SendCommonFireWeapon` (slot 0): the object's
+    /// `IObjAffect` slot 13 (`slot_34`) with the hardpoints and the target,
+    /// nothing without the object. The client's side of the shot (its
+    /// guns' effects and sounds) is not ported yet.
+    fn fire_weapon(&mut self, client_id: u32, info: &FireWeapon) {
+        self.call(SLOT_FIRE_WEAPON, "SendCommonFireWeapon", |a| {
+            a.uint("ClientId", client_id);
+            args::fire_weapon(a, "Info", info);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendCommonFireWeapon");
+        }
+    }
+
+    /// `IClientImpl::SendCommonActivateCruise` (slot 2): the ship's
+    /// `IObjAffect` slot 20 (`slot_50`) with the two bytes, nothing without
+    /// the ship. In single player the ship is the shared world's, whose
+    /// engine the server set before it sent this; the client's engine
+    /// effects are not ported yet.
+    fn activate_cruise(&mut self, client_id: u32, info: &ActivateCruise) {
+        let bytes = args::activate_cruise(info);
+        self.call(SLOT_ACTIVATE_CRUISE, "SendCommonActivateCruise", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 1).is_some() {
+            self.unported_effect("SendCommonActivateCruise");
+        }
+    }
+
+    /// `IClientImpl::SendServerDestroyObject` (slot 55): nothing without
+    /// the object. The player's ship asks for a zero hull on type 1 and
+    /// arms the death camera; any other object is taken over by the client
+    /// (`connect(GetClientObjDb())`): in single player its record follows
+    /// the world's hold (decision O64). Then its death (`Slot19c`), which is
+    /// not ported yet, and outside single player for type 0 the record
+    /// goes.
+    fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
+        let bytes = args::destroy_object(info);
+        self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some((key, _)) = self.objects.find(info.object_id, 0) else {
+            return;
+        };
+        if info.object_id == self.player.character_id {
+            self.unported_effect("SendServerDestroyObject(player)");
+        } else if self.single_player
+            && let Some(held) = world.and_then(|w| w.held_handle(info.object_id))
+            && let Some(o) = self.objects.get_mut(key)
+        {
+            o.handle = Some(held);
+        }
+        self.unported_effect("SendServerDestroyObject");
+        if !self.single_player && info.field_04 == 0 {
+            let _ = self.objects.unregister(key);
+        }
+    }
+
+    /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
+    /// the object. Its damage (`Slot198`) and, for the player's ship, the
+    /// HUD's equipment, collision groups and hull are not ported yet.
+    fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
+        self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
+            a.uint("ClientId", client_id).uint("ObjectId", object_id);
+            args::damage_list(a, "Damage", damage);
+        });
+        if self.objects.find(object_id, 0).is_some() {
+            self.unported_effect("SendServerDamageObject");
+        }
+    }
+
+    /// `IClientImpl::SendServerBurnFuse` (slot 87): nothing without the
+    /// object. A lit fuse starts (`Slot1c0`), any other burns at its time
+    /// (`Slot1c4`); the client's fuses are not ported yet.
+    fn burn_fuse(&mut self, client_id: u32, info: &BurnFuse) {
+        let bytes = args::burn_fuse(info);
+        self.call(SLOT_BURN_FUSE, "SendServerBurnFuse", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendServerBurnFuse");
+        }
+    }
+
     /// `IClientImpl::SendCommonActivateEquip` (slot 1): the object's
     /// equipment switch (`IObjAffect` slot 19, P5.4 and P5.6), nothing
     /// without the object.
@@ -1730,6 +1858,28 @@ mod tests {
         update(&mut r, &mut world, 12);
         let s = world.get(me).and_then(|o| o.as_ship()).unwrap();
         assert_eq!(s.formation_leader, None);
+    }
+
+    #[test]
+    fn an_unhandled_message_is_counted_and_writes_no_line() {
+        let mut r = ClientReceiver::new(true);
+        for _ in 0..2 {
+            let cash = game_sim::protocol::to_client::SetCash { value: 500 };
+            r.deliver(None, 1, ToClient::Server(cash.into()));
+        }
+        assert_eq!(
+            r.unported.get("FLPACKET_SERVER_SETCASH"),
+            Some(&2),
+            "{:?}",
+            r.unported
+        );
+        assert!(
+            r.log
+                .as_ref()
+                .map(IClientLog::lines)
+                .unwrap_or_default()
+                .is_empty()
+        );
     }
 
     #[test]
