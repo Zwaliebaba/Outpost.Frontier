@@ -146,7 +146,14 @@ fn a_destroyed_dome_shatters_into_debris() {
     let mut most_debris = 0;
     let mut reports = Vec::new();
     for _ in 0..30 * 6 {
-        reports.extend(simulate(&mut world, &objects, system, 1, 1.0 / 30.0));
+        reports.extend(simulate(
+            &mut world,
+            &objects,
+            system,
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        ));
         destruction.update(1.0 / 30.0, &mut cx!());
         world.reap();
         most_debris = most_debris.max(destruction.debris.len());

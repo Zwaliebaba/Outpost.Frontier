@@ -29,6 +29,7 @@ pub mod flash_light;
 pub mod frame;
 pub mod fx_host;
 pub mod gf_light;
+pub mod hit_effects;
 pub mod hud;
 pub mod hud_camera;
 pub mod hud_events;
@@ -69,6 +70,22 @@ pub mod startup_config;
 pub mod table_layouts;
 pub mod timing;
 pub mod weapons_fx;
+
+/// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
+/// log id up to severity 7, installed as the process's `tracing`
+/// subscriber, so the client's dumps ([`neuron_core::diag::dump`]: the
+/// receiver's errors, the space scene's missing models) reach the file the
+/// C++ client writes them to. Nothing when the file cannot be made.
+pub fn open_spew_log(user_root: &std::path::Path) {
+    use neuron_core::diag::channels::{LogChannels, file_opener};
+    use neuron_core::diag::subscriber::ChannelSubscriber;
+    let path = user_root.join("FLSpew.txt");
+    let mut channels = LogChannels::new(file_opener());
+    if !channels.new_log(path.to_string_lossy().as_bytes(), -1, 7, false, false) {
+        return;
+    }
+    let _ = ChannelSubscriber::new(channels).install_global();
+}
 
 /// Start the client application: off Windows, only the banner.
 #[cfg(not(windows))]
@@ -131,6 +148,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let documents = known_folder::documents()
         .ok_or_else(|| failure("the Documents folder could not be found".into()))?;
     let paths = UserPaths::from_documents(&documents);
+    open_spew_log(paths.root());
     let (profile, origin) = profile::Profile::load_or_import(
         &paths,
         || registry::read_current_user(LEGACY_REGISTRY_KEY),
@@ -596,8 +614,15 @@ fn finish<C: neuron_core::time::Clock>(
         run.take_draws();
     }
     let iclient = core.iclient_lines();
+    let unported = core.unported_lines();
     if let Some(run) = core.oracle.as_ref() {
         run.write(&iclient)?;
+        // Port only: the receiver's unported messages and effects.
+        let mut text = unported.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        std::fs::write(run.out.join("unported.jsonl"), text)?;
         writeln!(out, "oracle: {} written", run.out.display())?;
     }
     Ok(())
