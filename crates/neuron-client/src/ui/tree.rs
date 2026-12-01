@@ -105,6 +105,11 @@ pub trait DrawHost {
     fn begin_draw(&mut self, _camera: &Camera) {}
     /// The batch flushes after the roots drew.
     fn end_draw(&mut self) {}
+    /// `Win3DFlushBeforeOverlayDraw`: the line batchers flushed and
+    /// rewound, the button montage flushed and the overlay pipeline
+    /// prepared, so that what a window draws next goes over what was
+    /// queued before it.
+    fn flush_before_overlay(&mut self) {}
     /// A widescreen shift scope changed the camera while drawing: the
     /// batches queued under the old camera go out and the new camera is
     /// handed to the pipeline (`FWidescreenHudShiftScope` with `bDraw`).
@@ -582,6 +587,29 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// A shared engine instance that an element without a window draws.
+pub type SharedMesh = std::rc::Rc<std::cell::RefCell<Box<dyn ControlMesh>>>;
+
+/// A mesh draw recorded outside the draw pass (a HUD element's `Render`,
+/// which the reference runs inside the HUD camera's draw), replayed at the
+/// start of the next [`Ui::draw_all`] through the Win3D camera: the
+/// instance's matrix set (`SetInstanceMatrix`, `UpdateInstance`), then
+/// submitted.
+pub struct QueuedMesh {
+    pub mesh: SharedMesh,
+    pub transform: Transform,
+    pub pass: MeshPass,
+}
+
+impl std::fmt::Debug for QueuedMesh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedMesh")
+            .field("transform", &self.transform)
+            .field("pass", &self.pass)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The manager: the arena, the registry, the focus, the capture stack, the
 /// hover object, the mouse ray and the Win3D camera.
 pub struct Ui {
@@ -612,6 +640,8 @@ pub struct Ui {
     /// Loads a control's mesh (`ClientMeshLoadFromPath`); none until the
     /// engine has meshes.
     pub mesh_loader: Option<Box<dyn super::control::MeshLoader>>,
+    /// The mesh draws recorded since the last draw pass, in order.
+    pub queued_meshes: Vec<QueuedMesh>,
     /// The control factories.
     pub factory: Factory,
     /// The client's hook on every `WinControl::LoadIni` that found
@@ -659,6 +689,9 @@ pub struct Ui {
     /// `MouseSetCursor(name, set_default)` calls not yet applied to the
     /// engine's cursors, oldest first; the engine drains them each frame.
     pub cursor_requests: Vec<(Vec<u8>, bool)>,
+    /// The name of the cursor in use (`G_CurrentCursor`'s), as the engine
+    /// left it when it last applied the requests; `None` without one.
+    pub current_cursor: Option<Vec<u8>>,
 }
 
 impl Ui {
@@ -677,12 +710,14 @@ impl Ui {
             cursor: (0, 0),
             cursor_drawn: true,
             cursor_requests: Vec::new(),
+            current_cursor: None,
             modal_capture_count: 0,
             camera: Camera::win3d(surface),
             shift: Shift::default(),
             update_node_count: 0,
             tooltip_requests: Vec::new(),
             mesh_loader: None,
+            queued_meshes: Vec::new(),
             factory: Factory::with_toolkit(),
             ini_loaded: None,
             fonts: None,
@@ -1777,6 +1812,12 @@ impl Ui {
     /// and drawn in eight sub-layer passes.
     pub fn draw_all(&mut self, host: &mut dyn DrawHost) {
         host.begin_draw(&self.camera);
+        // The draws recorded since the last pass, before the windows.
+        for q in std::mem::take(&mut self.queued_meshes) {
+            let mut mesh = q.mesh.borrow_mut();
+            mesh.set_transform(q.transform);
+            host.submit_mesh(&**mesh, q.pass);
+        }
         let mut sorted = Vec::new();
         let mut i = 0;
         while let Some(entry) = self.registry_at(i) {

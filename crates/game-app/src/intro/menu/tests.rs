@@ -170,9 +170,11 @@ fn the_load_game_pages_result_and_load_request_are_polled() {
     assert_eq!(nav.current, 18);
     p.result = 0xc;
     p.selected_character = 7;
-    p.loading_screen_requested = true;
+    p.loading_screen_started = true;
     nav.driver_update(&mut ui, &mut host);
-    assert_eq!(host.loading_screens, 1);
+    // The load's loading screen is the page's own (its `Update`'s), not
+    // the poll's.
+    assert_eq!(host.loading_screens, 0);
     assert_eq!((nav.character, nav.flag_20c), (7, true));
     assert_eq!(nav.current, 0xc);
 }

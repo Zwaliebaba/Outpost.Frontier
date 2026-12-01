@@ -732,6 +732,7 @@ fn run_roster(dir: &Path, catalogs: &TextCatalogs) -> Roster {
                     ship_name: None,
                     location_name: None,
                 },
+                character_id: Vec::new(),
             })
         })
         .collect();

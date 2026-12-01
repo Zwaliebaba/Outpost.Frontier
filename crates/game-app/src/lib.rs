@@ -7,6 +7,7 @@ pub mod account_keys;
 pub mod arch_lod;
 pub mod audio;
 pub mod base;
+pub mod best_path;
 pub mod boot_interface;
 pub mod cameras;
 pub mod chat;
@@ -319,6 +320,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());
+    cx.core.user_dir = Some(paths.root().to_path_buf());
+    cx.core.perf_display = Some(render_mode::perf_display(&taken));
     cx.core.preferences.display = nn_preferences::DisplayMode {
         width: taken.width.cast_signed(),
         height: taken.height.cast_signed(),

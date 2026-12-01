@@ -17,7 +17,11 @@
 //! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
 //! `SendCommonSetTarget` (4),
 //! the seven `MISCOBJUPDATE` slots (113 to 120), `SendServerSetMusic` (122)
-//! and `SendServerPlaySoundEffect` (124), and the location controller's
+//! and `SendServerPlaySoundEffect` (124), the story's `SendServerMissionSaveA`
+//! (74, which asks the server for the save, `MissionSaveB`) and
+//! `SendServerSetStoryCue` (90, a stub in the reference), the tractor and
+//! item slots ([`tractor`]: 5, 64, 65), `SendServerRequestReturned` (83),
+//! `SendServerFormationUpdate` (121), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
 //! [`location::LocationDb`].
 //! A slot whose effect belongs to a
@@ -25,26 +29,45 @@
 //! costumes, the story star, the best path, the space-script camera, the
 //! game objects' equipment) logs the call, does what is ported and counts
 //! the rest in [`ClientReceiver::unported_effects`]; the other messages are
-//! counted in [`ClientReceiver::unported`] until their packages port them.
+//! counted in [`ClientReceiver::unported`] until their packages port them,
+//! and each kind is named on stderr the first time it arrives.
+//!
+//! The C++ client's IClient slots this receiver does not take yet
+//! (`oracle_iclient_proxy.cpp`; the transport's own methods 9, 16 to 20 and
+//! 125 left out), by owner as the conductor settled them (2026-12-01):
+//!
+//! | Owner | Slots |
+//! |---|---|
+//! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
+//! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
+//! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*` |
+//!
+//! A port that takes one of them removes it here.
 
 pub mod args;
 pub mod location;
 pub mod player_equipment;
+pub mod tractor;
 
 use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateEquip, GoTradeLane, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState,
-    SetWeaponGroup, StopTradeLane,
+    ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, SetInterfaceState, SetMissionLog,
+    SetTarget, SetVisitedState, SetWeaponGroup, StopTradeLane,
 };
+use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    ActivateObject, CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint,
-    MiscObjUpdate, RequestCreateShipResp, RequestSpaceScript, SetAddItem, SetMissionMessage,
-    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation,
+    ActivateObject, BurnFuse, CharSelectVerified, CharacterInfo, CharacterRecord, DestroyObject,
+    FormationUpdate, Land, Launch, LoadHint, MiscObjUpdate, RequestCreateShipResp, RequestReturned,
+    RequestSpaceScript, SetAddItem, SetMissionMessage, SetMissionObjectiveState,
+    SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation,
 };
-use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
+use game_sim::protocol::to_server::MissionSaveB;
+use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::net::transport::{ConnectionId, Transport, TransportEvent};
 
@@ -52,8 +75,18 @@ use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::json::OracleJson;
 
+/// `IClient` slot 0.
+pub const SLOT_FIRE_WEAPON: i32 = 0;
 /// `IClient` slot 1.
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
+/// `IClient` slot 2.
+pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 55.
+pub const SLOT_DESTROY_OBJECT: i32 = 55;
+/// `IClient` slot 63.
+pub const SLOT_DAMAGE_OBJECT: i32 = 63;
+/// `IClient` slot 87.
+pub const SLOT_BURN_FUSE: i32 = 87;
 /// `IClient` slot 4.
 pub const SLOT_SET_TARGET: i32 = 4;
 /// `IClient` slot 10.
@@ -84,8 +117,16 @@ pub const SLOT_SET_REPUTATION: i32 = 66;
 pub const SLOT_SET_MISSION_OBJECTIVES: i32 = 72;
 /// `IClient` slot 73.
 pub const SLOT_SET_MISSION_OBJECTIVE_STATE: i32 = 73;
+/// `IClient` slot 74.
+pub const SLOT_MISSION_SAVE_A: i32 = 74;
 /// `IClient` slot 81.
 pub const SLOT_LOAD_HINT: i32 = 81;
+/// `IClient` slot 83.
+pub const SLOT_REQUEST_RETURNED: i32 = 83;
+/// `IClient` slot 90.
+pub const SLOT_SET_STORY_CUE: i32 = 90;
+/// `IClient` slot 121.
+pub const SLOT_FORMATION_UPDATE: i32 = 121;
 /// `IClient` slot 91.
 pub const SLOT_SET_WEAPON_GROUP: i32 = 91;
 /// `SendServerSendComm`'s slot.
@@ -94,6 +135,8 @@ pub const SLOT_SEND_COMM: i32 = 68;
 pub const SLOT_SET_VISITED_STATE: i32 = 92;
 /// `IClient` slot 97.
 pub const SLOT_SET_MISSION_LOG: i32 = 97;
+/// `SendCommonRequestBestPath`.
+pub const SLOT_REQUEST_BEST_PATH: i32 = 93;
 /// `IClient` slot 98.
 pub const SLOT_SET_INTERFACE_STATE: i32 = 98;
 /// `IClient` slot 122.
@@ -188,6 +231,14 @@ pub struct PlayerState {
     pub equip_generation: u32,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
+    /// The player's waypoints (`G_PlayerWaypoints`).
+    pub waypoints: crate::best_path::PlayerWaypoints,
+    /// The missions' objectives (`G_BestPaths`).
+    pub best_paths: crate::best_path::BestPaths,
+    /// `G_bNavMapNoBestPath`, the best-path answer's byte.
+    pub nav_map_no_best_path: u8,
+    /// The best path's base watch (`ResolveBaseObject`'s state).
+    pub base_resolver: crate::best_path::BaseResolver,
     /// `G_SpaceNextState` (`space_state.cpp`): the client state the space
     /// state's update returns (0 stays). The update resets it at the start
     /// of its simulation half and returns it at its end;
@@ -226,6 +277,10 @@ pub struct ClientReceiver {
     pub unported_effects: BTreeMap<&'static str, u32>,
     /// The location controller's mirrors the `GF` slots write.
     pub location: location::LocationDb,
+    /// What the slots ask of the server (`LocalServer()`'s calls, which
+    /// rpclocal queues for the server as the client's packets), in order,
+    /// for the link to send when the slot returns.
+    pub outbox: Vec<ToServer>,
 }
 
 impl Default for ClientReceiver {
@@ -247,6 +302,7 @@ impl ClientReceiver {
             unported: BTreeMap::new(),
             unported_effects: BTreeMap::new(),
             location: location::LocationDb::default(),
+            outbox: Vec::new(),
         }
     }
 
@@ -327,6 +383,15 @@ impl ClientReceiver {
                 ServerMessage::CancelMusic(_) => self.cancel_music(c),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
+                ServerMessage::MissionSaveA(m) => self.mission_save_a(c, m.value),
+                ServerMessage::SetStoryCue(m) => self.set_story_cue(c, m.value),
+                ServerMessage::ItemTractored(m) => self.item_tractored(world, c, &m),
+                ServerMessage::UseItem(m) => self.use_item(c, &m),
+                ServerMessage::RequestReturned(m) => self.request_returned(c, &m),
+                ServerMessage::FormationUpdate(m) => self.formation_update(world, c, &m),
+                ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
+                ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
+                ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -344,18 +409,22 @@ impl ClientReceiver {
                 | ServerMessage::GfDestroyNewsBroadcast(_)
                 | ServerMessage::GfUpdateNewsBroadcast(_)
                 | ServerMessage::GfCompleteNewsBroadcastList(_)) => self.gameflow(c, m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                m => self.unported_message(m.name()),
             },
             ToClient::Common(m) => match m {
+                CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
+                CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
                 CommonMessage::GoTradeLane(m) => self.go_trade_lane(c, &m),
                 CommonMessage::StopTradeLane(m) => self.stop_trade_lane(c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
+                CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                CommonMessage::TractorObjects(m) => self.tractor_objects(c, &m),
+                m => self.unported_message(m.name()),
             },
         }
     }
@@ -365,6 +434,17 @@ impl ClientReceiver {
         if let Some(log) = self.log.as_mut() {
             log.call(slot, method, args);
         }
+    }
+
+    /// A message no handler takes yet: counted in [`Self::unported`], and
+    /// named once on stderr the first time it arrives, so that a run shows
+    /// every kind it met.
+    fn unported_message(&mut self, name: &'static str) {
+        let count = self.unported.entry(name).or_default();
+        if *count == 0 {
+            eprintln!("IClient: {name} arrived and is not handled yet");
+        }
+        *count += 1;
     }
 
     /// A slot's effect on a sub-system not ported yet.
@@ -604,7 +684,7 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerSetMissionObjectives` (slot 72):
-    /// `BestPathSetObjectives`, P5.7's.
+    /// `BestPathSetObjectives`.
     fn set_mission_objectives(&mut self, client_id: u32, info: &SetMissionObjectives) {
         self.call(
             SLOT_SET_MISSION_OBJECTIVES,
@@ -614,7 +694,8 @@ impl ClientReceiver {
                 args::set_mission_objectives(a, "Info", info);
             },
         );
-        self.unported_effect("SendServerSetMissionObjectives");
+        let p = &mut self.player;
+        p.best_paths.set_objectives(info, &mut p.waypoints);
     }
 
     /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
@@ -827,6 +908,84 @@ impl ClientReceiver {
                 .end_object();
         });
         self.unported_effect("SendServerSetMissionMessage");
+    }
+
+    /// `IClientImpl::SendServerMissionSaveA` (slot 74): a tail call into
+    /// the local server's `MissionSaveB` with the slot's own arguments,
+    /// which rpclocal queues as the client's `MISSIONSAVEB` (ch3 0x45,
+    /// the mission id only); the server makes the story save. The client
+    /// keeps nothing.
+    fn mission_save_a(&mut self, client_id: u32, mission_id: u32) {
+        self.call(SLOT_MISSION_SAVE_A, "SendServerMissionSaveA", |a| {
+            a.uint("ClientId", client_id).uint("MissionId", mission_id);
+        });
+        self.outbox
+            .push(ToServer::Client(ClientMessage::MissionSaveB(
+                MissionSaveB { value: mission_id },
+            )));
+    }
+
+    /// `IClientImpl::SendServerSetStoryCue` (slot 90): `RET 8`, the cue
+    /// not read (the reference's shared stub).
+    fn set_story_cue(&mut self, client_id: u32, cue_id: u32) {
+        self.call(SLOT_SET_STORY_CUE, "SendServerSetStoryCue", |a| {
+            a.uint("ClientId", client_id).uint("CueId", cue_id);
+        });
+    }
+
+    /// `IClientImpl::SendServerRequestReturned` (slot 83; rpclocal widens
+    /// the type byte unsigned, the response and the extra byte signed):
+    /// nothing without the ship (any bucket); otherwise its
+    /// `RequestReturned(type, response, extra)`: the pending request's
+    /// callback (`+0xec`, set by the ship's `slot_5c`) hears the answer, a
+    /// stale one is reported, and the player's ship says the docking voice
+    /// line. The client ships' requests and the NeuroNet voice are not
+    /// ported (D1292).
+    fn request_returned(&mut self, client_id: u32, m: &RequestReturned) {
+        let request_type = i32::from(m.request_type);
+        let response = i32::from(i8::from_ne_bytes([m.response]));
+        let extra = i32::from(i8::from_ne_bytes([m.field_26]));
+        self.call(SLOT_REQUEST_RETURNED, "SendServerRequestReturned", |a| {
+            a.uint("ClientId", client_id)
+                .uint("ShipId", m.object_id)
+                .int("RequestType", request_type)
+                .int("Response", response)
+                .int("Extra", extra);
+        });
+        if self.objects.find(m.object_id, 0).is_some() {
+            self.unported_effect("SendServerRequestReturned");
+        }
+    }
+
+    /// `IClientImpl::SendServerFormationUpdate` (slot 121): with the
+    /// player's ship (`GetPlayerObjRW`), its `set_formation_leader` with
+    /// the leader's object (any bucket; none for an id not found) and its
+    /// `set_formation_offset`: the ship's `CShip` (narrowed with no test)
+    /// watches the leader (`+0x1b8`) and takes the offset (`+0x1c0`). In
+    /// single player the ship is the shared world's, which
+    /// [`crate::player_behavior::formation_members`] reads.
+    fn formation_update(&mut self, world: Option<&mut World>, client_id: u32, m: &FormationUpdate) {
+        self.call(SLOT_FORMATION_UPDATE, "SendServerFormationUpdate", |a| {
+            a.uint("ClientId", client_id)
+                .uint("LeaderId", m.leader_id)
+                .float_array("Offset", &m.offset);
+        });
+        let Some(player) = self.player_ship_key() else {
+            return;
+        };
+        let ship = self.objects.get(player).and_then(|o| o.handle);
+        let leader = self
+            .objects
+            .find(m.leader_id, 0)
+            .and_then(|(_, o)| o.handle);
+        let [x, y, z] = m.offset;
+        if let Some(s) = ship
+            .and_then(|h| world?.get_mut(h))
+            .and_then(|o| o.as_ship_mut())
+        {
+            s.formation_leader = leader;
+            s.formation_offset = neuron_core::math::Vector::new(x, y, z);
+        }
     }
 
     /// `IClientImpl::SendServerSetShipArch` (slot 21): the player's ship
@@ -1112,6 +1271,90 @@ impl ClientReceiver {
         }
     }
 
+    /// `IClientImpl::SendCommonFireWeapon` (slot 0): the object's
+    /// `IObjAffect` slot 13 (`slot_34`) with the hardpoints and the target,
+    /// nothing without the object. The client's side of the shot (its
+    /// guns' effects and sounds) is not ported yet.
+    fn fire_weapon(&mut self, client_id: u32, info: &FireWeapon) {
+        self.call(SLOT_FIRE_WEAPON, "SendCommonFireWeapon", |a| {
+            a.uint("ClientId", client_id);
+            args::fire_weapon(a, "Info", info);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendCommonFireWeapon");
+        }
+    }
+
+    /// `IClientImpl::SendCommonActivateCruise` (slot 2): the ship's
+    /// `IObjAffect` slot 20 (`slot_50`) with the two bytes, nothing without
+    /// the ship. In single player the ship is the shared world's, whose
+    /// engine the server set before it sent this; the client's engine
+    /// effects are not ported yet.
+    fn activate_cruise(&mut self, client_id: u32, info: &ActivateCruise) {
+        let bytes = args::activate_cruise(info);
+        self.call(SLOT_ACTIVATE_CRUISE, "SendCommonActivateCruise", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 1).is_some() {
+            self.unported_effect("SendCommonActivateCruise");
+        }
+    }
+
+    /// `IClientImpl::SendServerDestroyObject` (slot 55): nothing without
+    /// the object. The player's ship asks for a zero hull on type 1 and
+    /// arms the death camera; any other object is taken over by the client
+    /// (`connect(GetClientObjDb())`): in single player its record follows
+    /// the world's hold (decision O64). Then its death (`Slot19c`), which is
+    /// not ported yet, and outside single player for type 0 the record
+    /// goes.
+    fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
+        let bytes = args::destroy_object(info);
+        self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some((key, _)) = self.objects.find(info.object_id, 0) else {
+            return;
+        };
+        if info.object_id == self.player.character_id {
+            self.unported_effect("SendServerDestroyObject(player)");
+        } else if self.single_player
+            && let Some(held) = world.and_then(|w| w.held_handle(info.object_id))
+            && let Some(o) = self.objects.get_mut(key)
+        {
+            o.handle = Some(held);
+        }
+        self.unported_effect("SendServerDestroyObject");
+        if !self.single_player && info.field_04 == 0 {
+            let _ = self.objects.unregister(key);
+        }
+    }
+
+    /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
+    /// the object. Its damage (`Slot198`) and, for the player's ship, the
+    /// HUD's equipment, collision groups and hull are not ported yet.
+    fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
+        self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
+            a.uint("ClientId", client_id).uint("ObjectId", object_id);
+            args::damage_list(a, "Damage", damage);
+        });
+        if self.objects.find(object_id, 0).is_some() {
+            self.unported_effect("SendServerDamageObject");
+        }
+    }
+
+    /// `IClientImpl::SendServerBurnFuse` (slot 87): nothing without the
+    /// object. A lit fuse starts (`Slot1c0`), any other burns at its time
+    /// (`Slot1c4`); the client's fuses are not ported yet.
+    fn burn_fuse(&mut self, client_id: u32, info: &BurnFuse) {
+        let bytes = args::burn_fuse(info);
+        self.call(SLOT_BURN_FUSE, "SendServerBurnFuse", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendServerBurnFuse");
+        }
+    }
+
     /// `IClientImpl::SendCommonActivateEquip` (slot 1): the object's
     /// equipment switch (`IObjAffect` slot 19, P5.4 and P5.6), nothing
     /// without the object.
@@ -1228,6 +1471,19 @@ impl ClientReceiver {
         self.player.mission_log = m.data;
     }
 
+    /// `IClientImpl::SendCommonRequestBestPath` (slot 93): the no-path byte
+    /// (`G_bNavMapNoBestPath`), then the route's records as the player's
+    /// waypoints (`ResetPlayerWaypointsbaseline`, `AddPlayerWaypointbaseline`).
+    fn request_best_path(&mut self, client_id: u32, data: &[u8]) {
+        self.call(SLOT_REQUEST_BEST_PATH, "SendCommonRequestBestPath", |a| {
+            a.uint("ClientId", client_id)
+                .bytes("Data", data)
+                .uint("Size", block_size(data));
+        });
+        let (no_path, _cleared) = self.player.waypoints.apply_best_path_block(data);
+        self.player.nav_map_no_best_path = no_path;
+    }
+
     /// `IClientImpl::SendCommonSetInterfaceState` (slot 98):
     /// `AssignGameSessionFlags` with the block's first dword.
     fn set_interface_state(&mut self, client_id: u32, m: &SetInterfaceState) {
@@ -1300,9 +1556,15 @@ where
                 TransportEvent::Message {
                     connection,
                     message,
-                } => self
-                    .receiver
-                    .deliver(world.as_deref_mut(), connection.get(), message),
+                } => {
+                    self.receiver
+                        .deliver(world.as_deref_mut(), connection.get(), message);
+                    // The slot's calls of the local server, queued as it
+                    // made them.
+                    for message in std::mem::take(&mut self.receiver.outbox) {
+                        let _ = self.send(message);
+                    }
+                }
             }
         }
     }
@@ -1579,6 +1841,277 @@ mod tests {
         app.leave_requested = true;
         land(&mut link.receiver, 11, 0, 0xabd2_2f43);
         assert_eq!(frame(&mut link, &mut app, false), 6);
+    }
+
+    fn log_lines(r: &ClientReceiver) -> &[String] {
+        r.log.as_ref().map(IClientLog::lines).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_mission_save_asks_the_server_for_the_save() {
+        use game_sim::protocol::to_client::MissionSaveA;
+        let mut r = ClientReceiver::new(true);
+        let m = MissionSaveA { value: 0x0001_86a1 };
+        r.deliver(None, 1, ToClient::Server(m.into()));
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            log_lines(&r),
+            [
+                r#"{"frame":0,"seq":1,"slot":74,"m":"SendServerMissionSaveA","a":{"ClientId":1,"MissionId":100001}}"#,
+            ]
+        );
+        assert_eq!(
+            r.outbox,
+            [ToServer::Client(ClientMessage::MissionSaveB(
+                MissionSaveB { value: 100_001 }
+            ))]
+        );
+    }
+
+    #[test]
+    fn the_link_sends_the_mission_save_on_to_the_server() {
+        use game_sim::protocol::to_client::MissionSaveA;
+        use neuron_core::net::transport::LOOPBACK_CONNECTION;
+        let (client, mut server) = neuron_core::net::transport::loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(false));
+        let m = ToClient::Server(MissionSaveA { value: 7 }.into());
+        server.send(LOOPBACK_CONNECTION, m).unwrap();
+        link.deliver_all(None);
+        assert!(link.receiver.outbox.is_empty());
+        let mut got = Vec::new();
+        while let Some(event) = server.poll() {
+            if let TransportEvent::Message { message, .. } = event {
+                got.push(message);
+            }
+        }
+        assert_eq!(
+            got,
+            [ToServer::Client(ClientMessage::MissionSaveB(
+                MissionSaveB { value: 7 }
+            ))]
+        );
+    }
+
+    #[test]
+    fn a_story_cue_is_logged_and_changes_nothing() {
+        use game_sim::protocol::to_client::SetStoryCue;
+        let mut r = ClientReceiver::new(true);
+        r.deliver(None, 1, ToClient::Server(SetStoryCue { value: 3 }.into()));
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert!(r.outbox.is_empty());
+        assert_eq!(
+            log_lines(&r),
+            [
+                r#"{"frame":0,"seq":1,"slot":90,"m":"SendServerSetStoryCue","a":{"ClientId":1,"CueId":3}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tractor_slots_read_as_the_cpp_log() {
+        use game_sim::protocol::common::TractorObjects;
+        use game_sim::protocol::to_client::{ItemTractored, UseItem};
+        let mut r = landing_receiver(11);
+        r.log = Some(IClientLog::new());
+        let tractor = TractorObjects {
+            object_id: 11,
+            tractor_equip_id: 0x22,
+            target_ids: vec![0x4c, 0x4d],
+        };
+        r.deliver(None, 1, ToClient::Common(tractor.into()));
+        let tractored = ItemTractored {
+            loot_id: 0x4c,
+            ship_id: 11,
+            tractor_id: 0x22,
+            units: 3,
+        };
+        r.deliver(None, 1, ToClient::Server(tractored.into()));
+        let used = UseItem {
+            object_id: 11,
+            equip_id: 0x13,
+            count: 1,
+        };
+        r.deliver(None, 1, ToClient::Server(used.into()));
+        assert!(r.unported.is_empty());
+        // Single player refuses the remote tractor request.
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(
+            log_lines(&r),
+            [
+                r#"{"frame":0,"seq":1,"slot":5,"m":"SendCommonTractorObjects","a":{"ClientId":1,"Info":{"ObjectId":11,"TractorEquipId":34,"TargetIds":[76,77]}}}"#,
+                r#"{"frame":0,"seq":2,"slot":64,"m":"SendServerItemTractored","a":{"ClientId":1,"Info":"4c0000000b00000022000300"}}"#,
+                r#"{"frame":0,"seq":3,"slot":65,"m":"SendServerUseItem","a":{"ClientId":1,"Info":"0b00000013000100"}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_used_item_leaves_the_players_list() {
+        use game_sim::protocol::to_client::UseItem;
+        let mut r = landing_receiver(11);
+        let item = |id: u16, count: i32| EquipRecord {
+            id,
+            count,
+            health: 0.5,
+            ..EquipRecord::default()
+        };
+        r.player.equipment = vec![item(0x13, 3), item(0x14, 1)];
+        let use_item = |r: &mut ClientReceiver, object_id: u32, equip_id: u16, count: u16| {
+            let m = UseItem {
+                object_id,
+                equip_id,
+                count,
+            };
+            r.deliver(None, 1, ToClient::Server(m.into()));
+        };
+        // Another ship's use, and an item the player has not: nothing.
+        use_item(&mut r, 12, 0x13, 1);
+        use_item(&mut r, 11, 0x15, 1);
+        assert_eq!(r.player.equipment, [item(0x13, 3), item(0x14, 1)]);
+        // Part of a stack: the rest counts as undamaged.
+        use_item(&mut r, 11, 0x13, 2);
+        let mut rest = item(0x13, 1);
+        rest.health = 1.0;
+        assert_eq!(r.player.equipment, [rest, item(0x14, 1)]);
+        // The last one: the item goes.
+        use_item(&mut r, 11, 0x14, 1);
+        assert_eq!(r.player.equipment.len(), 1);
+        assert_eq!(r.player.equipment[0].id, 0x13);
+        assert!(r.unported_effects.is_empty());
+        // Outside single player the object's cargo is not ported (D1292).
+        r.single_player = false;
+        use_item(&mut r, 11, 0x13, 1);
+        assert!(r.player.equipment.is_empty());
+        assert_eq!(r.unported_effects.get("SendServerUseItem"), Some(&1));
+    }
+
+    #[test]
+    fn a_remote_tractor_request_counts_outside_single_player() {
+        use game_sim::protocol::common::TractorObjects;
+        let mut r = landing_receiver(11);
+        let tractor = |targets: Vec<u32>| {
+            ToClient::Common(
+                TractorObjects {
+                    object_id: 11,
+                    tractor_equip_id: 0x22,
+                    target_ids: targets,
+                }
+                .into(),
+            )
+        };
+        r.single_player = false;
+        // No target found: no call of the ship.
+        r.deliver(None, 1, tractor(vec![0x4c]));
+        assert!(r.unported_effects.is_empty());
+        r.deliver(None, 1, tractor(vec![0x4c, 11]));
+        assert_eq!(r.unported_effects.get("SendCommonTractorObjects"), Some(&1));
+    }
+
+    #[test]
+    fn a_request_answer_is_logged_with_its_bytes_widened() {
+        let mut r = landing_receiver(11);
+        r.log = Some(IClientLog::new());
+        for object_id in [12, 11] {
+            let m = RequestReturned {
+                object_id,
+                request_type: 0xfe,
+                response: 4,
+                field_26: 0xff,
+            };
+            r.deliver(None, 1, ToClient::Server(m.into()));
+        }
+        assert!(r.unported.is_empty());
+        // Only the found ship's answer reaches the unported callback.
+        assert_eq!(
+            r.unported_effects.get("SendServerRequestReturned"),
+            Some(&1)
+        );
+        assert_eq!(
+            log_lines(&r),
+            [
+                r#"{"frame":0,"seq":1,"slot":83,"m":"SendServerRequestReturned","a":{"ClientId":1,"ShipId":12,"RequestType":254,"Response":4,"Extra":-1}}"#,
+                r#"{"frame":0,"seq":2,"slot":83,"m":"SendServerRequestReturned","a":{"ClientId":1,"ShipId":11,"RequestType":254,"Response":4,"Extra":-1}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_formation_update_sets_the_players_leader_and_offset() {
+        use crate::player_behavior::formation_tests::{ship, world};
+        let mut world = world();
+        let me = ship(&mut world, 11);
+        let lead = ship(&mut world, 12);
+        let mut r = ClientReceiver::new(true);
+        r.player.character_id = 11;
+        for (id, h, kind) in [
+            (11, me, ClientObjectKind::Ship),
+            (12, lead, ClientObjectKind::Ship),
+        ] {
+            r.objects.register(
+                ClientObject {
+                    id,
+                    kind,
+                    archetype: 0,
+                    handle: Some(h),
+                    remote_physics: false,
+                },
+                &world,
+            );
+        }
+        let update = |r: &mut ClientReceiver, world: &mut World, leader_id: u32| {
+            let m = FormationUpdate {
+                leader_id,
+                offset: [1.5, -2.0, 30.0],
+            };
+            r.deliver(Some(world), 1, ToClient::Server(m.into()));
+        };
+        update(&mut r, &mut world, 12);
+        let s = world.get(me).and_then(|o| o.as_ship()).unwrap();
+        assert_eq!(s.formation_leader, Some(lead));
+        assert_eq!(
+            s.formation_offset,
+            neuron_core::math::Vector::new(1.5, -2.0, 30.0)
+        );
+        assert_eq!(
+            crate::player_behavior::formation_members(&world, Some(me)),
+            [lead]
+        );
+        // No such leader: none watched.
+        update(&mut r, &mut world, 0);
+        let s = world.get(me).and_then(|o| o.as_ship()).unwrap();
+        assert_eq!(s.formation_leader, None);
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            log_lines(&r)[0],
+            r#"{"frame":0,"seq":1,"slot":121,"m":"SendServerFormationUpdate","a":{"ClientId":1,"LeaderId":12,"Offset":["3fc00000","c0000000","41f00000"]}}"#
+        );
+        // Without the player's ship: nothing.
+        r.player.character_id = 13;
+        update(&mut r, &mut world, 12);
+        let s = world.get(me).and_then(|o| o.as_ship()).unwrap();
+        assert_eq!(s.formation_leader, None);
+    }
+
+    #[test]
+    fn an_unhandled_message_is_counted_and_writes_no_line() {
+        let mut r = ClientReceiver::new(true);
+        for _ in 0..2 {
+            let kills = game_sim::protocol::to_client::SetNumKills { value: 500 };
+            r.deliver(None, 1, ToClient::Server(kills.into()));
+        }
+        assert_eq!(
+            r.unported.get("FLPACKET_SERVER_SETNUMKILLS"),
+            Some(&2),
+            "{:?}",
+            r.unported
+        );
+        assert!(
+            r.log
+                .as_ref()
+                .map(IClientLog::lines)
+                .unwrap_or_default()
+                .is_empty()
+        );
     }
 
     #[test]
