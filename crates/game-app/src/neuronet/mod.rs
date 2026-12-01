@@ -34,6 +34,7 @@ pub mod market;
 pub mod mission_vendor;
 pub mod navmap;
 pub mod news;
+pub mod offer_dialog;
 pub mod pause;
 pub mod player_info;
 pub mod prompt;
@@ -67,6 +68,7 @@ pub fn register(factory: &mut Factory) {
     exit::register(factory);
     prompt::register(factory);
     error::register(factory);
+    offer_dialog::register(factory);
     player_info::register(factory);
     news::register(factory);
     mission_vendor::register(factory);

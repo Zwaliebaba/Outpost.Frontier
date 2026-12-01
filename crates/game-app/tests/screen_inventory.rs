@@ -193,6 +193,9 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NeuroNetMissionMessage",
         Planned("P5.11 (stream D)"),
     ),
+    // Ported and checked against the C++ source's construction
+    // (`nn_offer_dialog_data.rs`); no oracle run reaches an offer before a
+    // story mission's start save (M01A) exists.
     (Factory, "NN_OfferDialog", Planned("P5.11 (stream D)")),
     // The whole client's scanner run (n1) against the C++ client's.
     (
