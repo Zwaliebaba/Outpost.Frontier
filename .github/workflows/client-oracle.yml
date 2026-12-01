@@ -456,13 +456,16 @@ jobs:
       - name: Cache the Rust build
         if: ${{ always() }}
         uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see build.yml.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compare the port with the C++ client
         # Decision O53 (2), (4) and (5): the port's oracle files against this runner's C++
         # runs: keymap.jsonl and layout.jsonl's key and option lists, pages and navbar.ini
         # window tree and the start-up's interface windows against run a (the tree also against s1),
         # the single-player login's IClient lines against runs w (a fresh user folder) and a (the
-        # folder w made), a new game's IClient lines up to the frames after entering space against
-        # run s1 of single_player.txt, the load game's up to the base entry's frames (221) against run
+        # folder w made), a new game's IClient lines up to the frames after entering space and the
+        # opening's mission calls through to the landing against run s1 of single_player.txt, the load game's up to the base entry's frames (221) against run
         # l1, the repair window, the ship dealer, the two dealers, the NeuroNet bar's panels (the
         # player-information sheet among them), the pause menu and the load and save window against
         # run r1 of base_screens.txt, and the HUD in flight against run e1 of environment_visit.txt.
@@ -571,6 +574,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p outpost-frontier --test new_game -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The opening's comms answered through to the landing (P5.7): the mission's calls
+          # from the space start to SendServerLand against run s1's frames.
+          cargo test --locked -p outpost-frontier --test sp_opening -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The load game (P5.3): s2's saves loaded as l1 loads them, then the base entered through client state 3's flow (P5.9), up to frame 221.
           cargo test --locked -p outpost-frontier --test load_game -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -643,7 +650,9 @@ jobs:
             Get-ChildItem $user -Recurse -Filter '*.fl' | ForEach-Object { Write-Host "${name} save: $($_.FullName) $($_.LastWriteTime)" }
             $start = Get-Date
             $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\$name-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\$name-stderr.txt"
-            if (-not $p.WaitForExit(600000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
+            # Five minutes a run, as the C++ runs have: a hung run is killed with its process
+            # tree and named here instead of using up the step's and the job's time.
+            if (-not $p.WaitForExit(300000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 5 minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
