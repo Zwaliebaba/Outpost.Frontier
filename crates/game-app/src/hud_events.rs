@@ -260,6 +260,12 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     if ui.widget::<TypeSelect>(node).is_some() {
         return TypeSelect::on_event(ui, msg);
     }
+    if ui
+        .widget::<crate::neuronet::main_button::NnMainButton>(node)
+        .is_some()
+    {
+        return crate::neuronet::main_button::on_event(ui, node, msg);
+    }
     if ui.widget::<NnConfirm>(node).is_some() {
         return crate::neuronet::confirm::on_event(ui, node, msg);
     }

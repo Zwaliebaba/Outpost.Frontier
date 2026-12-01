@@ -21,12 +21,13 @@
 //! `prompt-choice` and `prompt-closed`.
 //!
 //! The script opens the four panels in that order through their key-map
-//! commands, each dumped and then cancelled. The bar's open
-//! (`NN_MainButton::OpenPanel`, its slide and scale, then `OnScaleFinished`)
-//! is D1135's: the test stands in for its end, which makes the panel's
-//! window under the panel's button, places the button at the slot's origin,
-//! sends the window 0xef01 and shows it, and for its close, which sends
-//! 0xef02. The four are opened on one engine in the run's order, so the
+//! commands, each dumped and then cancelled. The test does the same: it
+//! sends each command to the HUD dispatcher (mode 1) at the script's frame,
+//! so the bar (`NN_MainButton`) slides the button, grows the background and
+//! makes the window at the end of the scale (`OnScaleFinished`), and at the
+//! dump's frame sends `EVENT_CANCEL`, which the cancel stack turns into the
+//! bar's close; the whole bar is compared at each dump and at each
+//! `-closed` dump. The four are opened on one engine in the run's order, so the
 //! rich-text windows' automatic bars take the manager's serial numbers as
 //! the reference's, after the main menu's multiplayer notice took the
 //! first (`ScrollV_2` for the mission log, `ScrollV_3` for the information
@@ -48,14 +49,15 @@ use game_app::cameras::StillCamera;
 use game_app::hud_events::{self, EVENT_CANCEL, EventServices, HudEvents, dispatch};
 use game_app::intro::char_select_single::{Roster, RosterRow};
 use game_app::neuronet::help::{self, HelpInput};
-use game_app::neuronet::inventory::{self, InventoryInput};
+use game_app::neuronet::inventory::InventoryInput;
 use game_app::neuronet::load_save::{self, LoadSaveInput};
+use game_app::neuronet::main_button::BarGates;
 use game_app::neuronet::market::{self, MarketView};
-use game_app::neuronet::navmap::{self, NavMapInput, NavMapStatics};
+use game_app::neuronet::navmap::{self, NavMapInput};
 use game_app::neuronet::pause::{self, PauseAction, PauseInput};
 use game_app::neuronet::prompt::{self, PromptBox};
 use game_app::neuronet::story_star::{self, StoryStarInput};
-use game_app::neuronet::{self, main_button};
+use game_app::neuronet::{self, PanelInputs, SharedPanelMaker, main_button};
 use game_app::neuronet::{confirm, exit};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::Reports;
@@ -67,7 +69,6 @@ use neuron_client::text::rdl::{RenderDisplayList, load_ids};
 use neuron_client::ui::montage;
 use neuron_client::ui::services::UiServices;
 use neuron_client::ui::shape::FixedTextures;
-use neuron_client::ui::tree::NodeId;
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
@@ -371,9 +372,10 @@ fn frame(engine: &mut Engine<RecordingBackend>) {
     engine.frame(FrameInput::idle(1.0 / 30.0), &mut camera);
 }
 
-/// The engine with the montage, the catalogs, the NeuroNet classes and the
-/// bar (`NnSystemInit`). `None` without the data.
-fn bar_engine() -> Option<Engine<RecordingBackend>> {
+/// The engine with the montage, the catalogs, the NeuroNet classes, the
+/// client's HUD command registry and the bar (`NnSystemInit`). `None`
+/// without the data.
+fn bar_engine() -> Option<(Engine<RecordingBackend>, Rc<RefCell<HudEvents>>)> {
     let mut engine = engine()?;
     let ui = engine.ui_mut().expect("the UI manager");
     let mut files = DataFiles(data_dir());
@@ -388,21 +390,18 @@ fn bar_engine() -> Option<Engine<RecordingBackend>> {
         },
     );
     ui.catalogs = Some(Rc::new(catalogs()));
-    ui.services = Box::new(files);
+    // The client's HUD command registry over the data services, so the
+    // windows' events, input focus and cancel stack route as in the client.
+    let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
+    ui.services = Box::new(EventServices {
+        inner: Box::new(files),
+        events: Rc::clone(&events),
+    });
     neuronet::register(&mut ui.factory);
     let mut bar = None;
     main_button::system_init(ui, &mut bar, true, true);
     frame(&mut engine);
-    Some(engine)
-}
-
-/// The bar's button of panel slot `slot`.
-fn panel_button(engine: &mut Engine<RecordingBackend>, name: &[u8]) -> NodeId {
-    engine
-        .ui_mut()
-        .unwrap()
-        .find_by_name(name)
-        .expect("the bar's panel button")
+    Some((engine, events))
 }
 
 /// The C++ dump labelled `label`'s node lines.
@@ -574,33 +573,105 @@ fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMap
     }
 }
 
-/// Opens, runs and dumps a panel as the script does: the window made under
-/// the bar's button `button` (slot `slot`), opened, `frames` frames, the
-/// comparison, then the close and a frame.
-#[allow(clippy::too_many_arguments)]
-fn panel(
-    engine: &mut Engine<RecordingBackend>,
-    text: &str,
-    label: &str,
-    name: &str,
-    count: usize,
-    slot: usize,
-    button: NodeId,
-    window: NodeId,
-) {
-    frame(engine);
-    neuronet::panel_window_opened(
-        engine.ui_mut().unwrap(),
-        button,
-        main_button::PANEL_ORIGIN[slot],
-        window,
-    );
-    for _ in 0..2 {
+/// The frame of the session's script line `text` (its first).
+fn script_frame(session: &str, text: &str) -> u32 {
+    let needle = format!("\"text\":\"{text}\"");
+    session
+        .lines()
+        .find(|l| l.contains("\"rec\":\"script\"") && l.contains(&needle))
+        .map(|l| field(l, "frame").parse().expect("a frame"))
+        .unwrap_or_else(|| panic!("the script line {text}"))
+}
+
+/// Frames run until `to` (the script's frame counter `at`).
+fn run_to(engine: &mut Engine<RecordingBackend>, at: &mut u32, to: u32) {
+    while *at < to {
         frame(engine);
+        *at += 1;
     }
+}
+
+/// A panel as the script runs it: its command (`command`, event `id`) a
+/// mode-1 key down at the script's frame, the window `name` compared with
+/// the dump `label` (`count` nodes) at its frame, then `USER_CANCEL`, which
+/// no handler takes, closes it through the cancel stack; the C++ dump
+/// `<label>-closed` has no such window, and the bar no open panel.
+fn panel_by_command(
+    engine: &mut Engine<RecordingBackend>,
+    events: &Rc<RefCell<HudEvents>>,
+    at: &mut u32,
+    (text, session): (&str, &str),
+    (command, id): (&str, u32),
+    (label, name, count): (&str, &str, usize),
+) {
+    let line = format!("command {command}");
+    let start = script_frame(session, &line);
+    run_to(engine, at, start);
+    check_gates(engine, session, start, id);
+    events.borrow_mut().record.down = true;
+    assert!(
+        dispatch(engine.ui_mut().unwrap(), events, id, 1),
+        "the bar takes {command}"
+    );
+    let (dump, _) = cpp_nodes(text, label);
+    run_to(engine, at, dump_frame(text, dump));
     compare_window(engine, text, label, name, count);
-    neuronet::panel_window_closed(engine.ui_mut().unwrap(), window);
-    frame(engine);
+    // The whole bar: the slid button at its panel origin, the background
+    // the inventory keeps, the roots' highlights.
+    let (_, cpp) = cpp_nodes(text, label);
+    let bar_count = subtree(&cpp, "NN_MainButton").len();
+    compare_window(engine, text, label, "NN_MainButton", bar_count);
+    events.borrow_mut().record.down = true;
+    assert!(
+        dispatch(engine.ui_mut().unwrap(), events, EVENT_CANCEL, 1),
+        "the cancel stack closes {name}"
+    );
+    let closed = format!("{label}-closed");
+    let (dump, cpp) = cpp_nodes(text, &closed);
+    run_to(engine, at, dump_frame(text, dump));
+    let shown = |lines: &[String]| {
+        subtree(lines, name)
+            .first()
+            .is_some_and(|l| l.contains("\"vis\":true"))
+    };
+    assert!(!shown(&cpp), "the C++ {name} is closed in {closed}");
+    let ui = engine.ui_mut().unwrap();
+    let port = dump_nodes(ui, dump).nodes;
+    assert!(!shown(&port), "{name} is closed in {closed}");
+    let bar = ui.find_by_name(main_button::CLASS);
+    assert!(!main_button::has_active_panel(ui, bar));
+    println!("{closed}: {name} closed by the cancel stack");
+    // The bar after the close: the button home and hidden, the window gone,
+    // the background dropped.
+    let bar_count = subtree(&cpp, "NN_MainButton").len();
+    compare_window(engine, text, &closed, "NN_MainButton", bar_count);
+}
+
+/// The run's `cmdgates` record of the command `id` at `frame` (the gates
+/// `OnEvent` reads as the C++ bar took the command) against the port's.
+fn check_gates(engine: &mut Engine<RecordingBackend>, session: &str, frame: u32, id: u32) {
+    let prefix = format!("{{\"frame\":{frame},\"rec\":\"cmdgates\",\"id\":{id},");
+    let record = session
+        .lines()
+        .find(|l| l.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("a cmdgates record of {id:#x} at frame {frame}"));
+    let flag = |key: &str| record.contains(&format!("\"{key}\":true"));
+    let ui = engine.ui_mut().unwrap();
+    let bar = ui.find_by_name(main_button::CLASS);
+    let gates = main_button::gates(ui, bar);
+    assert_eq!(gates.nn_screen_up, flag("nnscreen"), "{record}");
+    assert_eq!(ui.cursor_drawn, record.contains("\"cursor\":1"), "{record}");
+    assert_eq!(
+        ui.services.skip_local_server_tick(),
+        flag("paused"),
+        "{record}"
+    );
+    assert_eq!(gates.in_transition, flag("transition"), "{record}");
+    assert_eq!(
+        main_button::mouse_pick_blocked(ui, bar),
+        flag("pickblocked"),
+        "{record}"
+    );
 }
 
 /// The character list the run's user folder holds (`<run>/user/Accts/
@@ -723,88 +794,65 @@ fn the_panels_equal_the_cpp_clients_dumps() {
     let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
     let base = run_base(&dir);
     let data = game_data();
-    let Some(mut engine) = bar_engine() else {
+    let Some((mut engine, events)) = bar_engine() else {
         return;
     };
     // The main menu's multiplayer prompts come first in the run: the
     // notice's scroll bar takes the session's first serial number.
     menu_prompts(&mut engine);
-    // USER_NAV_MAP: the navigation map of the player's system.
-    let (dump, _) = cpp_nodes(&text, "nn-navmap");
-    let input = navmap_input(&dir, &data, base, dump_frame(&text, dump));
-    let button = panel_button(&mut engine, b"NNNavmapButton");
-    let window = navmap::make(
-        engine.ui_mut().unwrap(),
-        button,
-        input,
-        NavMapStatics::default(),
-    )
-    .expect("NeuroNetNavMap");
-    panel(
-        &mut engine,
-        &text,
-        "nn-navmap",
-        "NeuroNetNavMap",
-        108,
-        0,
-        button,
-        window,
-    );
-    // USER_INVENTORY: the player's own inventory.
-    let button = panel_button(&mut engine, b"NNInventoryButton");
-    let window = inventory::open_own(
-        engine.ui_mut().unwrap(),
-        button,
-        &inventory_input(&data, base),
-    )
-    .expect("NN_Inventory");
-    frame(&mut engine);
-    inventory::panel_opened(
-        engine.ui_mut().unwrap(),
-        button,
-        main_button::PANEL_ORIGIN[1],
-        window,
-    );
-    for _ in 0..2 {
-        frame(&mut engine);
+    // The bar's panels through their key-map commands, as the script runs
+    // them: each opened by its command (the bar's `OnEvent`, its slide and
+    // scale, then the window its maker makes), compared at the C++ dump's
+    // frame, then closed by `USER_CANCEL` through the cancel stack.
+    let session = fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    let inputs = Rc::new(RefCell::new(PanelInputs {
+        navmap: navmap_input(
+            &dir,
+            &data,
+            base,
+            dump_frame(&text, cpp_nodes(&text, "nn-navmap").0),
+        ),
+        inventory: inventory_input(&data, base),
+        story_star: story_star_input(&dir, dump_frame(&text, cpp_nodes(&text, "nn-missionlog").0)),
+        help: help_input(&dir, &data, base),
+        ..PanelInputs::default()
+    }));
+    {
+        let ui = engine.ui_mut().unwrap();
+        ui.cursor_drawn = true;
+        let bar = ui.find_by_name(main_button::CLASS);
+        main_button::set_gates(
+            ui,
+            bar,
+            BarGates {
+                docked: true,
+                ..BarGates::default()
+            },
+        );
+        main_button::set_panel_maker(ui, bar, Box::new(SharedPanelMaker(Rc::clone(&inputs))));
     }
-    compare_window(&mut engine, &text, "nn-inventory", "NN_Inventory", 54);
-    neuronet::panel_window_closed(engine.ui_mut().unwrap(), window);
-    frame(&mut engine);
-    // USER_STORY_STAR: the mission log.
-    let (dump, _) = cpp_nodes(&text, "nn-missionlog");
-    let input = story_star_input(&dir, dump_frame(&text, dump));
-    let button = panel_button(&mut engine, b"NNMissionLogButton");
-    let window =
-        story_star::make(engine.ui_mut().unwrap(), button, input).expect("the mission log");
-    panel(
-        &mut engine,
-        &text,
-        "nn-missionlog",
-        "NeuroNetStoryStar",
-        9,
-        2,
-        button,
-        window,
-    );
-    // USER_HELP: the information window.
-    let button = panel_button(&mut engine, b"NNHelpButton");
-    let window = help::make(
-        engine.ui_mut().unwrap(),
-        button,
-        help_input(&dir, &data, base),
-    )
-    .expect("NN_Help");
-    panel(
-        &mut engine,
-        &text,
-        "nn-help",
-        "NN_Help",
-        5,
-        4,
-        button,
-        window,
-    );
+    let mut at = script_frame(&session, "command USER_NAV_MAP");
+    for (command, id, label, name, count) in [
+        ("USER_NAV_MAP", 0x63, "nn-navmap", "NeuroNetNavMap", 108),
+        ("USER_INVENTORY", 0x66, "nn-inventory", "NN_Inventory", 54),
+        (
+            "USER_STORY_STAR",
+            0x67,
+            "nn-missionlog",
+            "NeuroNetStoryStar",
+            9,
+        ),
+        ("USER_HELP", 0x6a, "nn-help", "NN_Help", 5),
+    ] {
+        panel_by_command(
+            &mut engine,
+            &events,
+            &mut at,
+            (&text, &session),
+            (command, id),
+            (label, name, count),
+        );
+    }
     // USER_PAUSE, then the pause menu's second and third rows: the load and
     // save window in its save and load modes.
     let roster = run_roster(&dir, &catalogs());
@@ -832,7 +880,7 @@ fn the_panels_equal_the_cpp_clients_dumps() {
     );
     // USER_PAUSE, then the pause menu's fifth row (quit), which raises the
     // "quit?" box under it; USER_CANCEL closes the menu and the box.
-    confirm_quit(&mut engine, &text);
+    confirm_quit(&mut engine, &events, &text);
 }
 
 /// The pause menu's quit and its yes/no box (`NN_Confirm`) against the
@@ -843,26 +891,16 @@ fn the_panels_equal_the_cpp_clients_dumps() {
 /// `confirm-quit-closed` has neither. The script's second `USER_CANCEL`
 /// finds no handler (its key-down is not taken), and `pause-closed` has
 /// neither still.
-fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
+fn confirm_quit(
+    engine: &mut Engine<RecordingBackend>,
+    events: &Rc<RefCell<HudEvents>>,
+    text: &str,
+) {
     let input = PauseInput {
         single_player: true,
         docked: true,
         can_skip_scripts: true,
     };
-    // The client's HUD command registry over the engine's services, so the
-    // menu's input focus and events route the cancel as in the client.
-    let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
-    {
-        let ui = engine.ui_mut().unwrap();
-        let inner = std::mem::replace(
-            &mut ui.services,
-            Box::new(neuron_client::ui::services::NoServices),
-        );
-        ui.services = Box::new(EventServices {
-            inner,
-            events: Rc::clone(&events),
-        });
-    }
     // The script's `command USER_PAUSE`: a mode-1 key down the main command
     // handler takes, opening the menu behind its gates (docked, no NeuroNet
     // screen, the tick running, no transition).
@@ -874,7 +912,7 @@ fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
     }
     assert!(hud_events::dispatch(
         engine.ui_mut().unwrap(),
-        &events,
+        events,
         hud_events::USER_PAUSE,
         1
     ));
@@ -897,13 +935,13 @@ fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
     assert_eq!(events.borrow().input_focus(), Some(menu));
     events.borrow_mut().record.down = true;
     assert!(
-        dispatch(ui, &events, EVENT_CANCEL, 1),
+        dispatch(ui, events, EVENT_CANCEL, 1),
         "the menu takes the cancel"
     );
     assert!(!ui.contains(dialog) && !ui.contains(menu));
     assert_eq!(events.borrow().input_focus(), None);
     // The script's second USER_CANCEL finds no handler.
-    assert!(!dispatch(ui, &events, EVENT_CANCEL, 1));
+    assert!(!dispatch(ui, events, EVENT_CANCEL, 1));
     assert_eq!((ui.modal_capture_count, ui.key_focus()), (0, None));
     frame(engine);
     for label in ["confirm-quit-closed", "pause-closed"] {
@@ -937,7 +975,7 @@ const EXIT_NODES: usize = 8;
 /// the pause menu it closes, and its answers.
 #[test]
 fn the_exit_dialog_follows_its_create() {
-    let Some(mut engine) = bar_engine() else {
+    let Some((mut engine, _events)) = bar_engine() else {
         return;
     };
     let menu = pause::open(engine.ui_mut().unwrap(), PauseInput::default()).expect("NN_Pause");
@@ -1015,7 +1053,7 @@ fn the_exit_dialog_follows_its_create() {
 /// it; a yes posts `USER_EXIT_GAME` and closes it at its next update).
 #[test]
 fn the_quit_raises_the_yes_no_box() {
-    let Some(mut engine) = bar_engine() else {
+    let Some((mut engine, _events)) = bar_engine() else {
         return;
     };
     let ui = engine.ui_mut().unwrap();
@@ -1127,7 +1165,7 @@ fn prompt_names(engine: &mut Engine<RecordingBackend>) -> Vec<String> {
 /// `prompt-choice`, and `prompt-closed` without a prompt.
 #[test]
 fn the_multiplayer_prompts_equal_the_cpp_clients_dumps() {
-    let Some(mut engine) = bar_engine() else {
+    let Some((mut engine, _events)) = bar_engine() else {
         return;
     };
     let text = std::env::var_os("OUTPOST_CLIENT_ORACLE_BASE_DIR")
@@ -1280,7 +1318,7 @@ impl UiServices for LetterboxFiles {
 fn the_arrival_caption_waits_types_holds_and_goes() {
     use game_app::neuronet::arrival_text::{self, NnArrivalText};
     use neuron_client::ui::tree::VISIBLE;
-    let Some(mut engine) = bar_engine() else {
+    let Some((mut engine, _events)) = bar_engine() else {
         return;
     };
     let letterbox = Rc::new(std::cell::Cell::new(true));

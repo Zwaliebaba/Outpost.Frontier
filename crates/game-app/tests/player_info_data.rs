@@ -4,9 +4,10 @@
 //! `base_screens.txt` (run r1), against the same window in the run's tree
 //! dump labelled `nn-playerinfo` (`command USER_PLAYER_STATS`).
 //!
-//! The NeuroNet bar makes the window under its player-information button
-//! and places the button at the panel's origin (`panel_opened`; the bar's
-//! update and animations are D1135's). The window then asks the server for
+//! The NeuroNet bar opens the panel on its command event (`0x65`, the
+//! dispatcher's mode 1): it slides its player-information button to the
+//! panel's origin, grows the background and makes the window under the
+//! button at the end of the scale. The window then asks the server for
 //! the statistics once a second and takes its answer (D1151 in the port):
 //! the test gives it the last answer the run records before the dump (its
 //! `SendCommonRequestPlayerStats`), over the player's visit map from the
@@ -19,12 +20,15 @@
 //! Left out: `rtti` (decision O53 (4)) and the text windows' heights, which
 //! only the Windows font backend gives.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use game_app::neuronet::{self, main_button, player_info};
+use game_app::hud_events::{EventServices, HudEvents, dispatch};
+use game_app::neuronet::main_button::BarGates;
+use game_app::neuronet::{self, PanelInputs, SharedPanelMaker, main_button, player_info};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::config::{DataConfig, GameData};
 use neuron_client::engine::{Engine, EngineConfig};
@@ -325,6 +329,12 @@ fn last_stats(iclient: &str, frame: u32) -> Option<player_info::PlayerStats> {
     })
 }
 
+/// The bar's player-information command (`USER_PLAYER_STATS`).
+const USER_PLAYER_STATS: u32 = 0x65;
+
+/// More frames than the bar's slide and scale take.
+const OPEN_FRAMES: u32 = 120;
+
 /// The sheet as the bar opens it on the engine's UI manager with `input`,
 /// given `stats` (the server's answer) when there is one, after `frames`
 /// updates and draws; `None` without the data.
@@ -347,14 +357,51 @@ fn sheet_with(
         },
     );
     ui.catalogs = Some(Rc::new(catalogs()));
+    // The client's HUD command registry, so the bar's command routes as in
+    // the client.
+    let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
+    ui.services = Box::new(EventServices {
+        inner: Box::new(files),
+        events: Rc::clone(&events),
+    });
     neuronet::register(&mut ui.factory);
     let mut bar = None;
     main_button::system_init(ui, &mut bar, true, true);
-    let button = ui
-        .find_by_name(player_info::PANEL_BUTTON)
-        .expect("the bar's player-information button");
-    let id = player_info::panel_opened(ui, button, main_button::PANEL_ORIGIN[3], input)
-        .expect("NN_PlayerInfo");
+    ui.cursor_drawn = true;
+    main_button::set_gates(
+        ui,
+        bar,
+        BarGates {
+            docked: true,
+            ..BarGates::default()
+        },
+    );
+    let inputs = PanelInputs {
+        player_info: input,
+        ..PanelInputs::default()
+    };
+    main_button::set_panel_maker(
+        ui,
+        bar,
+        Box::new(SharedPanelMaker(Rc::new(RefCell::new(inputs)))),
+    );
+    // `command USER_PLAYER_STATS`: the bar slides the button to the panel's
+    // origin, grows the background and makes the window at the end.
+    events.borrow_mut().record.down = true;
+    assert!(
+        dispatch(ui, &events, USER_PLAYER_STATS, 1),
+        "the bar takes USER_PLAYER_STATS"
+    );
+    let mut opened = None;
+    for _ in 0..OPEN_FRAMES {
+        ui.update_all(1.0 / 30.0);
+        ui.draw_all(&mut QuadHost::default());
+        opened = ui.find_by_name(player_info::CLASS);
+        if opened.is_some() {
+            break;
+        }
+    }
+    let id = opened.expect("NN_PlayerInfo");
     if let Some(stats) = stats {
         player_info::on_player_stats(ui, id, stats);
     }
@@ -427,5 +474,19 @@ fn the_sheet_equals_the_cpp_clients_dump() {
     println!(
         "tree.jsonl dump {dump}: {} nodes of NN_PlayerInfo are equal",
         ours.len()
+    );
+    // The whole bar: the slid button at the panel's origin, no background,
+    // the roots' highlights. The bar is a root, whose parent index the
+    // subtree's renumbering does not keep: its children are compared.
+    let ours = subtree(&port, "NN_MainButton");
+    let theirs = subtree(&cpp, "NN_MainButton");
+    assert!(theirs.len() > 59, "NN_MainButton in the C++ dump {dump}");
+    for (a, b) in ours.iter().zip(&theirs).skip(1) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(ours.len(), theirs.len(), "NN_MainButton's nodes");
+    println!(
+        "tree.jsonl dump {dump}: {} nodes under NN_MainButton are equal",
+        ours.len() - 1
     );
 }
