@@ -16,6 +16,7 @@
 //! They come with the room runtime and the base screens.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
+use game_sim::protocol::to_server::{ClientMessage, RtcDone};
 
 /// GF's flags (`+0x04..+0x06`) and the gameflow globals its base flow
 /// reads.
@@ -150,6 +151,10 @@ pub fn base_frame(
     if !skip_local_server_tick {
         let ms = state.script_milliseconds(dt);
         host.update_scripts(ms, &*controller);
+        // `IServer::RTCDone(session, id)` of each sequence that stopped.
+        for id in host.take_rtc_done() {
+            server.send(ClientMessage::RtcDone(RtcDone { value: id }));
+        }
         controller.tick(dt as f32, server, host);
     }
     state.frame_result()

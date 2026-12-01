@@ -114,6 +114,11 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// The RTC ids of the sequences that stopped since the last take
+    /// (`IServer::RTCDone` at each stop), in order.
+    fn take_rtc_done(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
 }
 
 /// The controller's server over the client's link: the messages through
