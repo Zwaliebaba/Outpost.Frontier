@@ -337,6 +337,72 @@ fn windows(
 }
 
 /// The first `n` differing lines, for the failure's message.
+/// The player ship's first engine: whether its cruise is on and the
+/// charge time so far, as bits.
+fn player_cruise<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) -> Option<(bool, u32)> {
+    let link = cx.core.link.as_ref()?;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = cx.core.session.as_deref_mut()?.world();
+    let engine = world
+        .get(ship)?
+        .as_equipped()?
+        .equipment
+        .first(game_sim::equip::types::ENGINE)?;
+    match &engine.kind {
+        game_sim::equip::EquipKind::Engine(e) => {
+            Some((e.cruise_active, e.cruise_charge_elapsed.to_bits()))
+        }
+        _ => None,
+    }
+}
+
+/// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
+/// against the port's, reported, not judged: the frames the cruise starts
+/// and its charge's first steps (D2008's trace). Nothing when the C++ run
+/// has none (a run before the record existed).
+fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
+    let cpp: Vec<(u32, (bool, u32))> = lines(run_dir, "server.jsonl")
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"cruise\""))
+        .filter_map(|l| {
+            let after = |key: &str| l.find(key).map(|at| &l[at + key.len()..]);
+            let frame = after("\"frame\":")?;
+            let frame = frame[..frame.find(',')?].parse().ok()?;
+            let active = after("\"active\":")?.starts_with("true");
+            let elapsed = after("\"elapsed\":\"")?;
+            let elapsed = u32::from_str_radix(&elapsed[..elapsed.find('"')?], 16).ok()?;
+            Some((frame, (active, elapsed)))
+        })
+        .collect();
+    let start = |list: &[(u32, (bool, u32))]| list.iter().find(|(_, (a, _))| *a).map(|(f, _)| *f);
+    if cpp.is_empty() {
+        println!(
+            "cruise: the C++ run has no cruise records; the port's cruise starts at frame {:?}",
+            start(ours)
+        );
+        return;
+    }
+    println!(
+        "cruise: {} C++ records, {} port records; the cruise starts at frame {:?} (C++) and {:?} (port)",
+        cpp.len(),
+        ours.len(),
+        start(&cpp),
+        start(ours)
+    );
+    for (i, (c, p)) in cpp.iter().zip(ours).enumerate().take(400) {
+        if c != p {
+            println!("cruise: record {i} differs: C++ {c:?}, port {p:?}");
+            break;
+        }
+    }
+}
+
 fn first_differences(ours: &[String], cpp: &[String], n: usize) -> String {
     ours.iter()
         .zip(cpp)
@@ -539,7 +605,15 @@ fn run_flight(spec: &FlightRun) {
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
+    let mut cruise = Vec::new();
     while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
+        // The player engine's cruise as the frame begins (the C++ oracle's
+        // `cruise` record, `OracleCruise`).
+        if let Some(state) = player_cruise(&mut cx)
+            && cruise.last().map(|(_, s)| *s) != Some(state)
+        {
+            cruise.push((cx.core.frame + 1, state));
+        }
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         // The engine's frame after the client's: `Win3DDrawAll` inside
         // the render pass, as the client's run draws the interface (its
@@ -560,6 +634,8 @@ fn run_flight(spec: &FlightRun) {
         cx.core.frame,
         run.script.session()
     );
+
+    report_cruise(&run_dir, &cruise);
 
     // session.jsonl.
     let ours = compare::session_records(run.script.session()).lines;
