@@ -777,6 +777,11 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
     {
         t.comm_watched = comm_watched;
     }
+    if let Some(l) =
+        window(contact_list::SECTION).and_then(|w| ui.widget_mut::<contact_list::HudContactList>(w))
+    {
+        l.comm_watched = comm_watched;
+    }
     // The targetable objects' pick gate (`OnEvent` 6).
     if let Some(window) = window(targetable_objects::SECTION) {
         targetable_objects::set_mouse_flight(
