@@ -516,11 +516,101 @@ impl KeyMap {
         }
         GroupResult::Done
     }
+
+    /// `UpdateKeyCmdBinding(id, new_vk, new_mods, old_vk, old_mods)`: the
+    /// first command with this id has its binding `old` replaced by `new`,
+    /// or removed when `new`'s key is 0 (true); without that binding, `new`
+    /// is appended while the command has fewer than two (false, as the
+    /// reference's append path answers).
+    pub fn update_binding(&mut self, id: u32, new: KeyBinding, old: KeyBinding) -> bool {
+        let Some(index) = self.find_by_id(id) else {
+            return false;
+        };
+        let bindings = &mut self.commands[index].bindings;
+        if let Some(at) = bindings.iter().position(|b| *b == old) {
+            if new.virtual_key != 0 {
+                bindings[at] = new;
+            } else {
+                bindings.remove(at);
+            }
+            return true;
+        }
+        if new.virtual_key != 0 && bindings.len() < 2 {
+            bindings.push(new);
+        }
+        false
+    }
+
+    /// `SaveUserKeyMapIni`'s text (before the text mode's CR LF): every
+    /// command with a binding and a nickname, with its keys and their
+    /// modifier.
+    #[must_use]
+    pub fn user_text(&self) -> Vec<u8> {
+        let mut text = b"; OutpostFrontier - User Key Commands\n\n[KeyMap=1.1]\n".to_vec();
+        for cmd in &self.commands {
+            if cmd.bindings.is_empty() || cmd.nickname_id == 0 {
+                continue;
+            }
+            let nick = nickname(cmd.nickname_id);
+            text.extend_from_slice(format!("\n[KeyCmd]\nnickname = {nick}\n").as_bytes());
+            for b in &cmd.bindings {
+                let suffix = match b.modifiers {
+                    MOD_SHIFT => ",SHIFT",
+                    MOD_CONTROL => ",CONTROL",
+                    MOD_ALT => ",ALT",
+                    _ => "",
+                };
+                text.extend_from_slice(format!("key = {}{suffix}\n", b.virtual_key).as_bytes());
+            }
+        }
+        text
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_binding_is_replaced_removed_or_appended() {
+        let mut map = KeyMap::new();
+        assert_eq!(map.load_base(Some(BASE), "KeyMap.ini"), 1);
+        let cancel = nickname_id(b"USER_CANCEL");
+        let k = |virtual_key, modifiers| KeyBinding {
+            virtual_key,
+            modifiers,
+        };
+        // Escape becomes F2.
+        assert!(map.update_binding(cancel, k(0x71, 0), k(27, 0)));
+        // Shift+A goes.
+        assert!(map.update_binding(cancel, k(0, 0), k(0x41, MOD_SHIFT)));
+        let at = map.find_by_id(cancel).unwrap();
+        assert_eq!(map.commands[at].bindings, [k(0x71, 0)]);
+        // One binding: a new one is appended, and the answer is false.
+        assert!(!map.update_binding(cancel, k(66, MOD_CONTROL), k(0, 0)));
+        assert_eq!(map.commands[at].bindings, [k(0x71, 0), k(66, MOD_CONTROL)]);
+        // Two bindings: nothing is appended.
+        assert!(!map.update_binding(cancel, k(9, 0), k(1, 0)));
+        assert_eq!(map.commands[at].bindings.len(), 2);
+        let nn = nickname_id(b"USER_NN");
+        assert!(!map.update_binding(nn, k(9, MOD_ALT), k(0, 0)));
+        assert_eq!(map.commands[0].bindings, [k(0x4e, 0), k(9, MOD_ALT)]);
+        assert!(!map.update_binding(nickname_id(b"USER_KEY"), k(9, 0), k(0, 0)));
+
+        let text = String::from_utf8(map.user_text()).unwrap();
+        assert_eq!(
+            text,
+            "; OutpostFrontier - User Key Commands\n\n[KeyMap=1.1]\n\
+             \n[KeyCmd]\nnickname = USER_NN\nkey = 78\nkey = 9,ALT\n\
+             \n[KeyCmd]\nnickname = USER_CANCEL\nkey = 113\nkey = 66,CONTROL\n\
+             \n[KeyCmd]\nnickname = USER_SCREEN_SHOT\nkey = 300\n"
+        );
+        // The text loads back as the player's map.
+        let mut back = KeyMap::new();
+        back.load_base(Some(BASE), "KeyMap.ini");
+        assert_eq!(back.load_user(Some(&map.user_text())), 3);
+        assert_eq!(back.commands, map.commands);
+    }
 
     const BASE: &[u8] = b"[KeyMap=1.1]\n\
 [KeyCmd]\nnickname = USER_NN\nids_name = 1436\nids_info = 3200\nstate = keydown\nkey = \"N\"\n\
