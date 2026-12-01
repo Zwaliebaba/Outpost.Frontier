@@ -121,6 +121,7 @@ fn world_for(s: &Scenario) -> Option<World> {
         },
         server_physics: true,
         seed: s.seed,
+        client_hand_over: false,
     })
 }
 
