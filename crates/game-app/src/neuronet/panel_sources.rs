@@ -1,0 +1,234 @@
+//! What the NeuroNet bar's panels read when the bar makes them
+//! (`NN_MainButton::OnScaleFinished`), kept by the client from its own
+//! state: the client's globals each panel's `Create` reads in the
+//! reference, filled into the shared [`PanelInputs`] each frame.
+//!
+//! The reference reads its globals at the panel's `Create`; the client
+//! keeps them here in the same state and the bar's maker reads the copy:
+//!
+//! - the infocard map (`G_InfocardMap`), loaded by `NnSystemInit`
+//!   (`InfocardMapCreate`, `interface\InfocardMap.ini`) and freed by
+//!   `NnSystemShutdown` ([`PanelSources::load_infocard_map`],
+//!   [`PanelSources::free_infocard_map`]);
+//! - the docked base's market (`GetClientLocationBaseMarket`), which the
+//!   location controller fills with its `rand` draws as the base loads
+//!   (`ClientMarketFill`); its dealers' view ([`MarketView`]) is built once
+//!   per load, not per frame;
+//! - the system object that is the docked base (`NN_Help::Create`'s two
+//!   passes over the system's objects), read once per load;
+//! - the player's money, ship, visit map and mission log, from the
+//!   receiver's [`PlayerState`]; the mission log's history
+//!   (`StoryStarLoadHistory`) read again only when the block changes;
+//! - the reputation groups' names and the ship archetypes' types, from the
+//!   game data once per server.
+//!
+//! What the client cannot source yet stays the inputs' default (D1260): the
+//! waypoints and the best path, the mission briefing, the forced log, the
+//! player's rank and the base's feeling (read by the dealers only), the
+//! inventory's last filter and a multiplayer player's affiliation.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use game_sim::data::DataSource;
+use game_sim::data::Reports;
+use game_sim::data::config::GameData;
+use neuron_core::id::create_id;
+
+use super::PanelInputs;
+use super::help::{self, InfocardMapEntry};
+use super::market::MarketView;
+use super::{navmap, story_star};
+use crate::base::market::ClientMarket;
+use crate::receiver::PlayerState;
+
+/// `interface\InfocardMap.ini` (`FInfocardMap::Load`).
+pub const INFOCARD_MAP_INI: &[u8] = b"interface\\InfocardMap.ini";
+
+/// The client's state a frame's [`PanelSources::fill`] reads.
+#[derive(Clone, Copy)]
+pub struct PanelFrame<'a> {
+    /// The session's game data, `None` without a session.
+    pub data: Option<&'a GameData>,
+    /// The session's data files (the system files), `None` without.
+    pub source: Option<&'a dyn DataSource>,
+    /// The server's identity (a new number for every server started).
+    pub server: u64,
+    /// The receiver's player state, `None` without a link.
+    pub player: Option<&'a PlayerState>,
+    /// `GetClientLocationCurrentBase`, 0 out of a base.
+    pub base_id: u32,
+    /// The location controller's count of base loads, which changes as
+    /// a base loads and fills its market.
+    pub base_loads: u32,
+    /// `GetClientLocationBaseMarket(base_id)`: the loaded base's market.
+    pub market: Option<&'a ClientMarket>,
+    /// The player's system in space (`GetPlayerStarSystemIdbaseline`), 0
+    /// for none.
+    pub space_system: u32,
+    /// `SinglePlayer()`.
+    pub single_player: bool,
+}
+
+/// The docked base's sources, read once per load.
+#[derive(Clone, Debug, Default)]
+struct BaseSources {
+    base_id: u32,
+    loads: u32,
+    market: Option<Rc<MarketView>>,
+    /// The `ids_info`, the `visit` byte and the nickname's id of the system
+    /// object that is the base ([`help::base_object`]).
+    object: Option<(i32, u8, u32)>,
+}
+
+/// The client's copies of what the panels read (see the module's
+/// documentation).
+#[derive(Clone, Debug, Default)]
+pub struct PanelSources {
+    /// `G_InfocardMap`, while the NeuroNet system is up.
+    pub infocard_map: Option<BTreeMap<u32, InfocardMapEntry>>,
+    base: Option<BaseSources>,
+    /// The server whose game data the tables below came from.
+    tables_server: Option<u64>,
+    /// The mission log's block the history was read from.
+    mission_log: Vec<u8>,
+}
+
+impl PanelSources {
+    /// `InfocardMapCreate` (`NnSystemInit`): the map read through `source`
+    /// unless it is already loaded; empty without the file.
+    pub fn load_infocard_map(&mut self, source: Option<&dyn DataSource>) {
+        if self.infocard_map.is_some() {
+            return;
+        }
+        let text = source.and_then(|s| s.read(INFOCARD_MAP_INI));
+        self.infocard_map = Some(
+            text.map(|t| help::load_infocard_map(&t))
+                .unwrap_or_default(),
+        );
+    }
+
+    /// `InfocardMapDestroy` (`NnSystemShutdown`).
+    pub fn free_infocard_map(&mut self) {
+        self.infocard_map = None;
+    }
+
+    /// The panels' inputs from the frame's state: the navigation map's and
+    /// the information window's system (the base's when docked) and its
+    /// name, the base's name, market and system object with the player's
+    /// visit flags of it, the player's money and ship, the mission log's
+    /// history, the visit map and the data's tables, and single player.
+    pub fn fill(&mut self, frame: &PanelFrame<'_>, inputs: &mut PanelInputs) {
+        let docked = frame.base_id != 0;
+        let data = frame.data;
+        let base = data.and_then(|d| d.universe.bases.get(&frame.base_id));
+        let system = base.map_or(frame.space_system, |b| b.system);
+        let system_name = data
+            .and_then(|d| d.universe.systems.get(&system))
+            .map_or(0, |s| s.strid_name);
+        let base_name = base.map_or(0, |b| b.strid_name);
+        let single_player = frame.single_player;
+
+        // The docked base's market view and system object, once per load.
+        if !docked {
+            self.base = None;
+        } else if self
+            .base
+            .as_ref()
+            .is_none_or(|b| b.base_id != frame.base_id || b.loads != frame.base_loads)
+        {
+            self.base = Some(BaseSources {
+                base_id: frame.base_id,
+                loads: frame.base_loads,
+                market: data
+                    .zip(frame.market)
+                    .map(|(d, m)| Rc::new(MarketView::build(d, m.clone()))),
+                object: Self::base_object(frame, system),
+            });
+        }
+        let player = frame.player;
+        let visit = |id: u32| {
+            player
+                .and_then(|p| p.visited.get(&id))
+                .copied()
+                .unwrap_or(0)
+        };
+
+        inputs.navmap.player_system = system;
+        inputs.navmap.player_system_name_ids = system_name;
+        inputs.navmap.player_system_hidden = navmap::HIDDEN_SYSTEMS
+            .iter()
+            .any(|n| create_id(n) == system);
+
+        inputs.help.docked = docked;
+        inputs.help.system_name_ids = system_name;
+        inputs.help.base_name_ids = base_name;
+        let object = self.base.as_ref().and_then(|b| b.object);
+        inputs.help.base_ids_info = object.map_or(0, |(ids_info, _, _)| ids_info);
+        inputs.help.visit_flags = object.map_or(0, |(_, flags, nickname)| flags | visit(nickname));
+        inputs.help.infocard = object.and_then(|(ids_info, _, _)| {
+            self.infocard_map
+                .as_ref()
+                .and_then(|m| m.get(&ids_info.cast_unsigned()))
+                .copied()
+        });
+
+        let inventory = &mut inputs.inventory;
+        inventory.market = self.base.as_ref().and_then(|b| b.market.clone());
+        inventory.credits = player.map_or(0, |p| p.credits.cast_signed());
+        inventory.ship_arch_id = player.map_or(0, |p| p.ship_arch);
+        inventory.base_name_ids = base_name;
+        inventory.single_player = single_player;
+        inventory.max_player_ammo = data.map_or(0, |d| d.constants.general.max_player_ammo);
+
+        let log = player.map_or(&[][..], |p| p.mission_log.as_slice());
+        if log != self.mission_log.as_slice() {
+            self.mission_log = log.to_vec();
+            inputs.story_star.history = story_star::load_history(log);
+        }
+        inputs.story_star.single_player = single_player;
+
+        let info = &mut inputs.player_info;
+        info.single_player = single_player;
+        if single_player {
+            info.affiliation = u32::MAX;
+        }
+        match player {
+            Some(p) if p.visited != info.visit_flags => info.visit_flags.clone_from(&p.visited),
+            None => info.visit_flags.clear(),
+            Some(_) => {}
+        }
+        match data {
+            Some(d) if self.tables_server != Some(frame.server) => {
+                self.tables_server = Some(frame.server);
+                info.group_names = d
+                    .reputation
+                    .groups()
+                    .map(|(id, _)| (id, d.reputation.get_name(id)))
+                    .collect();
+                info.ship_types = d
+                    .archetypes
+                    .ships
+                    .iter()
+                    .map(|(&id, ship)| (id, ship.eq_obj.root.object_type))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+
+    /// The system object that is the docked base among its system's
+    /// objects (the system file read through the session's data).
+    fn base_object(frame: &PanelFrame<'_>, system: u32) -> Option<(i32, u8, u32)> {
+        let (data, source) = (frame.data?, frame.source?);
+        let system = data.universe.systems.get(&system)?;
+        let objects =
+            data.universe
+                .system_objects(source, system, &data.strings, &mut Reports::default());
+        help::base_object(&objects, frame.base_id)
+            .map(|o| (o.ids_info, o.visit, create_id(&o.nickname)))
+    }
+}
+
+#[cfg(test)]
+mod tests;
