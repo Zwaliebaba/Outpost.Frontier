@@ -396,6 +396,45 @@ jobs:
           }
           $result += RunOracle 'k1' 'cargo_screens.txt' 'none'
           if ($acct) { icacls "$acct" /remove:d "${env:USERNAME}" | Write-Host }
+          # The story missions' start saves (Gate G5.3, decision O62): for each mission, the
+          # first base's save as v1 left it (copied before SpaceSave), its mission sections
+          # removed ([MissionState] and the mission's trigger, objective, ship, wing, solar,
+          # vibe and NeuroNet objective records, [Mission01aSave], [BStoryMissionDone]) and
+          # [StoryInfo] naming the mission with its chapter's mission number, written as the
+          # newest save. The server creates the mission as the save loads (FStory::OnLoad).
+          # The run's user-start folder keeps the save for the port's run. No save is
+          # committed (O15).
+          function MissionSave($mission, $number) {
+            $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
+            if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "MissionSave: no account folder or base save"; return }
+            $drop = '^(MissionState|TriggerSave|MObjective|MsnShipSave|MsnWingSave|MsnSolarSave|MsnVibeInfo|NNObjective|Mission\w*Save|BStoryMissionDone|StoryInfo)$'
+            $section = ''
+            $lines = foreach ($l in Get-Content "$env:RUNNER_TEMP\base_autosave.fl") {
+              if ($l -match '^\s*\[(.+)\]') { $section = $Matches[1] }
+              if ($section -match $drop) { continue }
+              $l
+            }
+            $lines += '[StoryInfo]'
+            $lines += 'ship_bought = false'
+            $lines += "Mission = $mission"
+            $lines += "MissionNum = $number"
+            $lines += 'delta_worth = -1.000000'
+            $lines += 'debug = 0'
+            $lines += ''
+            Get-ChildItem $acctDir -Filter '*.fl' | Where-Object { $_.Name -ne 'Restart.fl' } | Remove-Item -Force
+            $lines | Set-Content -Encoding ascii "$acctDir\AutoSave.fl"
+            Write-Host "MissionSave: $mission ($number) in $acctDir\AutoSave.fl"
+          }
+          $missions = @(
+            @('m01a', 'Mission_01a', 1), @('m01b', 'Mission_01b', 4), @('m02', 'Mission_02', 7),
+            @('m03', 'Mission_03', 10), @('m04', 'Mission_04', 13), @('m05', 'Mission_05', 16),
+            @('m06', 'Mission_06', 19), @('m07', 'Mission_07', 22), @('m08', 'Mission_08', 25),
+            @('m09', 'Mission_09', 28), @('m10', 'Mission_10', 31), @('m11', 'Mission_11', 34),
+            @('m12', 'Mission_12', 37), @('m13', 'Mission_13', 40))
+          foreach ($m in $missions) {
+            MissionSave $m[1] $m[2]
+            $result += RunOracle $m[0] 'mission_start.txt' 'none'
+          }
           # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
           # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
           # saves change; the port's run starts from its user-start.
@@ -666,6 +705,18 @@ jobs:
           OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
         run: |
           cargo test --locked -p game-app --test port_runs_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compare the mission runs with the C++ client
+        # Gate G5.3 (decision O62): each story mission's port run (port-m01a to port-m13) against
+        # its C++ run on the same start save, in game-app's tests/mission_runs_data.rs: the
+        # IClient calls and the sound records up to the run's last dump.
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
+        run: |
+          cargo test --locked -p game-app --test mission_runs_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compare the runs

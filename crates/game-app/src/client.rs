@@ -1163,7 +1163,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             self.core.rand_linked = Some(self.core.server_count);
         }
         let skip = self.skip_local_server_tick();
+        let single = self.core.single_precision();
         let core = &mut self.core;
+        if let Some(session) = core.session.as_deref_mut() {
+            session.set_single_precision(single);
+        }
         let Some(link) = core.link.as_mut() else {
             return;
         };
@@ -1927,7 +1931,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
         }
         if let Some(change) = app.music_change.take() {
+            let frame = core.frame;
+            let oracle = &mut core.oracle;
             interface.with_sound(&mut |s| {
+                // In the oracle mode the call is logged (`audio.jsonl`).
+                let mut logged;
+                let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                    Some(r) => {
+                        logged = crate::audio::Logged {
+                            inner: s,
+                            log: &mut r.audio,
+                            frame,
+                        };
+                        &mut logged
+                    }
+                    None => s,
+                };
                 let _ =
                     s.set_background_music(change.track, u32::from(change.no_fade), change.fade);
             });
@@ -2027,14 +2046,32 @@ impl Gameflow {
                 session: core.session.as_deref_mut(),
                 now: &mut *core.now,
             };
-            let (oracle, layout) = match core.oracle.as_mut() {
-                Some(r) => (Some(&mut r.script), Some((&mut r.layout, frame))),
-                None => (None, None),
+            let (oracle, layout, audio) = match core.oracle.as_mut() {
+                Some(r) => (
+                    Some(&mut r.script),
+                    Some((&mut r.layout, frame)),
+                    Some(&mut r.audio),
+                ),
+                None => (None, None, None),
             };
             let surface = ui.as_deref().map_or((1024, 768), |u| {
                 let s = u.camera.surface;
                 (s.width.cast_unsigned(), s.height.cast_unsigned())
             });
+            // In the oracle mode every call into the client's sounds is
+            // logged (`audio.jsonl`).
+            let mut logged;
+            let sound: &mut dyn crate::audio::SoundCalls = match audio {
+                Some(log) => {
+                    logged = crate::audio::Logged {
+                        inner: sound,
+                        log,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => sound,
+            };
             let mut host = core
                 .location_parts
                 .host(&source, sound, ui, oracle, single_player);
