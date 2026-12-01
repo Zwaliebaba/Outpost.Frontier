@@ -154,6 +154,9 @@ pub struct HudContactList {
     /// A row selected (`SendSelectTarget`'s object id), for the client to
     /// apply with the player's ship ([`take_selection`]).
     pub pending_select: Option<u32>,
+    /// The waypoint rows selected (their kind, 4 or 3, and index), for the
+    /// HUD's waypoint ([`take_waypoint_selections`]).
+    pub pending_waypoints: Vec<(i32, i32)>,
     /// The rows' objects as the draw reads them this frame, by id
     /// ([`set_looks`]); a gone object has none.
     pub looks: BTreeMap<u32, label::RowLook>,
@@ -223,14 +226,16 @@ impl HudContactList {
         })
     }
 
-    /// `SelectEntry(index)`: an object's row targets the object
-    /// (`SendSelectTarget`) unless it is the player; the waypoints' rows
-    /// are D2003's.
+    /// `SelectEntry(index)`: a player waypoint's row selects it
+    /// (`HudWaypointSelectPlayerWaypoint`), a best-path point's
+    /// (`HudWaypointSelectBestPath`), on the entry's index; an object's row
+    /// targets the object (`SendSelectTarget`) unless it is the player.
     fn select_entry(&mut self, index: usize) {
         let Some(entry) = self.entries.get(index) else {
             return;
         };
         if entry.kind == 4 || entry.kind == 3 {
+            self.pending_waypoints.push((entry.kind, entry.index));
             return;
         }
         if entry.id == self.player_id {
@@ -245,6 +250,13 @@ impl HudContactList {
 pub fn take_selection(ui: &mut Ui, window: NodeId) -> Option<u32> {
     ui.widget_mut::<HudContactList>(window)
         .and_then(|l| l.pending_select.take())
+}
+
+/// The waypoint rows selected since the last call, in order.
+pub fn take_waypoint_selections(ui: &mut Ui, window: NodeId) -> Vec<(i32, i32)> {
+    ui.widget_mut::<HudContactList>(window)
+        .map(|l| std::mem::take(&mut l.pending_waypoints))
+        .unwrap_or_default()
 }
 
 fn text_init(style: &'static [u8], position: Vector, width: f32, height: f32) -> TextInit<'static> {
@@ -1007,12 +1019,22 @@ pub fn drawn_ids(ui: &Ui, window: NodeId) -> Option<Vec<u32>> {
         .then(|| list.entries.iter().map(|e| e.id).collect())
 }
 
-/// `HudIsMousePickBlocked`: blocked without the cursor, while the local
-/// server's tick is paused, and without the player's ship. The NeuroNet
-/// screen's test, the location's transition and the docked player's
-/// answer are D2000's.
+/// `HudIsMousePickBlocked` (`hud_target.cpp:413-438`): blocked while a
+/// NeuroNet screen is up, without the cursor, while the local server's
+/// tick is paused and while the location is in transition; not blocked when
+/// docked; otherwise blocked without the player's ship.
 pub fn mouse_pick_blocked(ui: &mut Ui) -> bool {
-    !ui.cursor_drawn || ui.services.skip_local_server_tick() || !ui.services.player_ship()
+    if ui.services.nn_screen_up()
+        || !ui.cursor_drawn
+        || ui.services.skip_local_server_tick()
+        || ui.services.location_in_transition()
+    {
+        return true;
+    }
+    if ui.services.docked() {
+        return false;
+    }
+    !ui.services.player_ship()
 }
 
 /// The element (`HUD_ContactList`'s `HUDItem` face).
@@ -1115,6 +1137,78 @@ mod tests {
     use neuron_client::ui::widescreen::Surface;
 
     use super::*;
+
+    /// `HudIsMousePickBlocked`'s order: the NeuroNet screen, the cursor,
+    /// the paused tick and the transition block; docked does not; else the
+    /// player's ship decides.
+    #[test]
+    fn the_pick_is_blocked_in_the_references_order() {
+        #[derive(Clone, Copy, Default)]
+        struct State {
+            screen: bool,
+            paused: bool,
+            transition: bool,
+            docked: bool,
+            ship: bool,
+        }
+        struct Services(State);
+        impl neuron_client::ui::services::UiServices for Services {
+            fn nn_screen_up(&mut self) -> bool {
+                self.0.screen
+            }
+            fn skip_local_server_tick(&mut self) -> bool {
+                self.0.paused
+            }
+            fn location_in_transition(&mut self) -> bool {
+                self.0.transition
+            }
+            fn docked(&mut self) -> bool {
+                self.0.docked
+            }
+            fn player_ship(&mut self) -> bool {
+                self.0.ship
+            }
+        }
+        let blocked = |cursor: bool, state: State| {
+            let mut ui = Ui::new(Surface::new(1024, 768));
+            ui.cursor_drawn = cursor;
+            ui.services = Box::new(Services(state));
+            mouse_pick_blocked(&mut ui)
+        };
+        let flying = State {
+            ship: true,
+            ..State::default()
+        };
+        assert!(!blocked(true, flying));
+        assert!(blocked(false, flying), "no cursor");
+        for state in [
+            State {
+                screen: true,
+                ..flying
+            },
+            State {
+                paused: true,
+                ..flying
+            },
+            State {
+                transition: true,
+                ..flying
+            },
+            State {
+                screen: true,
+                docked: true,
+                ..flying
+            },
+        ] {
+            assert!(blocked(true, state));
+        }
+        let docked = State {
+            docked: true,
+            ..State::default()
+        };
+        assert!(!blocked(true, docked), "docked without a ship");
+        assert!(blocked(true, State::default()), "in space without a ship");
+    }
 
     #[test]
     fn the_window_is_shown_with_every_child_hidden() {
@@ -1247,6 +1341,7 @@ mod tests {
             dt: 0.0,
             target_panel: Some(panel),
             targeting: None,
+            steer: Default::default(),
         };
         item.render(&mut ui, &cx);
         assert!(ui.node(id).unwrap().is(ACTIVE | VISIBLE));

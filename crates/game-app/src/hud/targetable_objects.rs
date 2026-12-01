@@ -286,6 +286,7 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
     // `GetClientFrameTimeCapped`: the frame time the interface's update
     // ran with this frame (`DeltaSeconds` is the same, as a `float`).
     let dt = ui.frame_time;
+    let hud_waypoint = super::waypoint::live_position(ui, scene.world);
     let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
         return;
     };
@@ -315,7 +316,7 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
     contacts::rebuild_contacts(&mut t.contacts, &contact_scene, (cx, cy));
     t.scene = Some(contact_scene);
     let handles: Vec<Option<game_sim::object::ObjHandle>> = scan_handles(scene.world, scene.ship);
-    let looks = looks::LookReader {
+    let mut looks = looks::LookReader {
         world: scene.world,
         ship: scene.ship,
         listener: &scene.listener,
@@ -338,6 +339,7 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         labels::LabelObject::read(scene.world, *h, me.0, me.1, &mut names, visited)
     });
     let system = crate::hud::target_view::caption_system(scene.world, me.1);
+    looks.hud_waypoint = hud_waypoint;
     let mut list = draw::DrawList::default();
     let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
         return;

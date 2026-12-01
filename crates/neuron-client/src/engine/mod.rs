@@ -910,12 +910,19 @@ impl<B: Backend + 'static> Engine<B> {
             cache: Vec::new(),
         }));
 
-        let sound = sound::EngineSound::new(
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut sound = sound::EngineSound::new(
             &audio.reverb,
             audio.force_frequency_to_software,
             client.sounds.clone(),
             client.voices.clone(),
         );
+        // A device asked for that did not start makes no voice, as the
+        // reference's manager without DirectSound.
+        #[cfg(windows)]
+        {
+            sound.device_failed = want_audio && audio_device.is_none();
+        }
         let mut engine = Engine {
             lifecycle,
             ini,
@@ -2052,7 +2059,7 @@ fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
     let Some(ui) = ui else {
         return;
     };
-    for (name, set_default) in ui.cursor_requests.drain(..) {
+    for (name, set_default) in std::mem::take(&mut ui.cursor_requests) {
         cursors.set_cursor(Some(&name), set_default);
         if crate::input::mouse::trace_enabled() {
             println!(
@@ -2062,4 +2069,5 @@ fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
             );
         }
     }
+    ui.current_cursor = cursors.current().map(|c| c.name.clone());
 }

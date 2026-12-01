@@ -125,6 +125,19 @@ fn run(host: &mut ServerHost<ServerEnd>, command: Command) -> Vec<String> {
 }
 
 #[test]
+fn each_frame_advances_the_global_time_by_its_elapsed_time() {
+    let dir = temp_dir("global-time");
+    let (mut host, _client) = host(&dir);
+    assert_eq!(host.world.time(), 0.0);
+    // `ServerThreadProc`: `Timing::UpdateGlobalTime(Elapsed)` with the
+    // frame's double, which the shields and damage stamps read.
+    host.frame(0.25, 0.0);
+    host.frame(0.033_333_335, 0.0);
+    assert_eq!(host.world.time(), 0.25 + 0.033_333_335);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_connection_hears_its_id_and_the_news_and_logs_in() {
     let dir = temp_dir("connect");
     let (mut host, mut client) = host(&dir);

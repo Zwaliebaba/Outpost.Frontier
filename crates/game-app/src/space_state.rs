@@ -16,6 +16,7 @@ use game_sim::protocol::{ClientMessage, ToClient, ToServer};
 use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+use crate::environment::gate_tunnel::GateTunnels;
 use crate::login::wait_for_server_response;
 use crate::objects::{ClientObject, ClientObjectKind};
 use crate::receiver::ClientLink;
@@ -43,6 +44,7 @@ pub enum SpaceEntry {
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
+    tunnels: &mut GateTunnels,
     now: &mut dyn FnMut() -> f64,
 ) -> SpaceEntry
 where
@@ -65,6 +67,13 @@ where
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
     }
+
+    // GateTunnelIniLoad of `[Data] gate_tunnels`: the tunnels' curves are
+    // built from the shared rand before the system is entered (D1421).
+    tunnels.load(
+        session.as_deref_mut().and_then(|s| s.world().data_source()),
+        &mut link.receiver.objects.rand,
+    );
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -139,6 +148,8 @@ where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
+    // `new FClientShipGameobj()` first.
+    let _ = link.receiver.objects.construct_ship();
     let id = link.receiver.player.character_id;
     let archetype = link
         .receiver
@@ -159,9 +170,17 @@ where
         handle: handle.as_ref().and_then(|(h, _)| *h),
         remote_physics: true,
     };
+    let ship = object.handle;
     match handle {
-        Some((_, world)) => link.receiver.objects.register(object, world),
-        None => link.receiver.objects.register(object, &()),
+        Some((_, world)) => {
+            link.receiver.objects.register(object, world);
+            if let Some(h) = ship {
+                let _ = link.receiver.objects.activate_ship_lights(world, h);
+            }
+        }
+        None => {
+            link.receiver.objects.register(object, &());
+        }
     };
     link.receiver.player.launch_acknowledged = false;
     link.send(ToServer::Client(ClientMessage::RequestLaunch(
@@ -326,6 +345,7 @@ pub fn update_scene<T>(
         lighting,
         now,
         draw_range: app.draw_range,
+        fields: app.effects.field_frame.as_ref(),
     };
     app.scene.update(models, &frame);
 }
@@ -488,6 +508,15 @@ pub struct SpaceApp {
     pub hud_camera: crate::hud_camera::SharedHudCamera,
     /// The scene's models in the engine (P5.4c).
     pub scene: crate::space_scene::SpaceScene,
+    /// +0x760 the script camera.
+    pub script: crate::space_camera_script::ScriptCamera,
+    /// +0xba8 raised by a script request (`SetupSpaceScriptCamera`),
+    /// dropped when the finished camera returns to `player`.
+    pub script_latch: bool,
+    /// What the script camera's activations asked of the client, for it
+    /// to take (the letterbox) or for the frame to send (the cinematic
+    /// view).
+    pub script_effects: crate::space_camera_script::ScriptEffects,
 }
 
 impl SpaceApp {
@@ -552,6 +581,9 @@ impl SpaceApp {
             draw_range: 20_000.0,
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
             scene: crate::space_scene::SpaceScene::default(),
+            script: crate::space_camera_script::ScriptCamera::new(),
+            script_latch: false,
+            script_effects: Vec::new(),
         }
     }
 
@@ -582,8 +614,70 @@ impl SpaceApp {
             let cam = self.cameras.camera_mut(mode);
             self.first_person
                 .update(cam, &mut cx, dt, self.cockpit_option);
+        } else if mode == SpaceCameraMode::Script {
+            let cam = self.cameras.camera_mut(mode);
+            self.script.update(cam, world, dt);
         } else {
             self.cameras.camera_mut(mode).update(dt);
+        }
+    }
+
+    /// `SetupSpaceScriptCamera(object, transform, name)`: the script
+    /// camera set up, `script` switched to (the controller exists, so its
+    /// cameras are ready) and the latch raised.
+    pub fn setup_script_camera(
+        &mut self,
+        world: &World,
+        request: &crate::space_camera_script::ScriptRequest,
+    ) {
+        self.script.setup(request);
+        let _ = self.cameras.switch_mode(b"script");
+        self.script_latch = true;
+        self.apply_camera_installs(world);
+    }
+
+    /// The installs since the last call, in order: the script camera's
+    /// deactivation when it goes, its activation (the script loaded from
+    /// the world's data) when it comes.
+    pub fn apply_camera_installs(&mut self, world: &World) {
+        let installs = std::mem::take(&mut self.cameras.installs);
+        for (from, to) in installs {
+            if from == Some(SpaceCameraMode::Script) {
+                self.script.deactivate(&mut self.script_effects);
+            }
+            if to == Some(SpaceCameraMode::Script) {
+                let cam = self.cameras.camera_mut(SpaceCameraMode::Script);
+                let surface = cam.camera.surface;
+                let rect = [0, 0, surface.width - 1, surface.height - 1];
+                let mut reports = game_sim::data::Reports::default();
+                let _ = self.script.activate(
+                    cam,
+                    rect,
+                    world.data_source(),
+                    &mut reports,
+                    &mut self.script_effects,
+                );
+                for r in reports.0 {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::WARNING,
+                        &format!("{}({}) : {}", r.source, r.line, r.text),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The active camera's `IsFinished` (slot 0x60): the script camera's
+    /// own, the others' when they watch nothing.
+    #[must_use]
+    pub fn camera_finished(&self) -> bool {
+        match self.cameras.active() {
+            Some(SpaceCameraMode::Script) => self.script.is_finished(),
+            Some(_) => self
+                .cameras
+                .active_camera()
+                .is_some_and(GameCamera::has_no_target),
+            None => false,
         }
     }
 
@@ -616,21 +710,26 @@ impl SpaceApp {
     }
 }
 
-/// `UpdateSpaceState(dt)`: the in-space frame; the next client state (0
-/// stays, 6 leaves space).
+/// `UpdateSpaceState(dt)`: the in-space frame; the next client state
+/// (`G_SpaceNextState`, the receiver's [`PlayerState::space_next_state`]:
+/// 0 stays, 3 enters the base, 6 leaves space).
 ///
 /// - No installed camera: 6 at once.
 /// - Unless the local server's tick is held (`ShouldSkipLocalServerTick`):
-///   the simulation half ([`crate::space_frame::simulate`]; single player).
+///   the next state reset to 0, then the simulation half
+///   ([`crate::space_frame::simulate`]; single player).
 /// - In the scene bracket: `UpdateMouseFlightDirection` on the player's
 ///   ship with `flight_frame`.
+/// - The pending landing ([`process_pending_land`]): 3.
 /// - A requested leave: 6.
 ///
 /// The active camera's update is the chase camera's own solve when it is
 /// `third_person`, the cockpit camera's when it is `first_person`; the other cameras' motion, and every camera's draw,
 /// are not here yet (P5.4b), nor the docking and lights passes, the sound
-/// mixer, the fade, the reap, the pending system switch and the player's
-/// last position.
+/// mixer, the fade, the reap, the pending system switch's jump and the
+/// player's last position.
+///
+/// [`PlayerState::space_next_state`]: crate::receiver::PlayerState::space_next_state
 pub fn update<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -647,16 +746,27 @@ where
     if app.cameras.active().is_none() {
         return 6;
     }
+    // `G_SpaceNextState = 0` at the start of the simulation half: a 4 that
+    // `EnterBaseFromDock` wrote in this frame's delivery is dropped here.
+    if !skip_local_server_tick {
+        link.receiver.player.space_next_state = 0;
+    }
     let Some(session) = session else {
         // Multiplayer's own world comes with P5.10.
         app.refresh_effect_camera();
-        return if app.leave_requested { 6 } else { 0 };
+        process_pending_land(link);
+        return next_state(app, link);
     };
     let single_player = session.single_player();
     let world = session.world();
     let player = link.receiver.login.connection_id;
+    take_script_requests(app, link, world);
     if !skip_local_server_tick {
-        crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
+        let reports =
+            crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
+        for m in reports {
+            link.send(ToServer::Client(m));
+        }
     }
     let ship = link
         .receiver
@@ -741,15 +851,14 @@ where
     };
     app.flight
         .update_mouse_flight(&mut player_ship, flight_frame);
+    // `ProcessPendingSystemSwitch`'s landing (the pending system switch
+    // before it is not ported).
+    process_pending_land(link);
     // A finished camera (slot 0x60, no object watched): without a player
     // ship the ship-lost message once (`NnExitPostShipLostMessage`: the
     // caller posts it on `post_ship_lost`); otherwise back to `player`,
     // attached to the ship.
-    if app
-        .cameras
-        .active_camera()
-        .is_some_and(GameCamera::has_no_target)
-    {
+    if app.camera_finished() {
         match ship {
             None => {
                 if !app.player_lost_handled {
@@ -759,13 +868,84 @@ where
             }
             Some(h) => {
                 app.cameras.switch_mode(b"player");
+                app.apply_camera_installs(world);
                 app.attach_camera(world, Some(h));
+                app.script_latch = false;
             }
         }
     }
+    app.apply_camera_installs(world);
+    send_cinematic_view(
+        app,
+        link,
+        ship.and_then(|h| world.get(h)).map(|o| o.simple.id),
+    );
     app.refresh_effect_camera();
-    if app.leave_requested { 6 } else { 0 }
+    next_state(app, link)
 }
+
+/// `ProcessPendingSystemSwitch`'s landing (`space_state.cpp:829-838`): a
+/// base the player's ship asked for (`G_PendingLandBase`) becomes the
+/// player's base, location 0, the next state 3 (the base) and the request
+/// is consumed.
+pub fn process_pending_land<T>(link: &mut ClientLink<T>) {
+    let base = std::mem::take(&mut link.receiver.player.pending_land_base);
+    if base != 0 {
+        link.receiver.set_player_base(base);
+        link.receiver.player.space_next_state = 3;
+    }
+}
+
+/// The end of `UpdateSpaceState`: a requested leave makes the next state
+/// 6; the next state is returned.
+fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
+    if app.leave_requested {
+        link.receiver.player.space_next_state = 6;
+    }
+    link.receiver.player.space_next_state
+}
+
+/// The script camera's requests the receiver queued, each set up in
+/// order (`SetupSpaceScriptCamera`), and the installs they made applied.
+pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &World) {
+    for request in std::mem::take(&mut link.receiver.player.space_scripts) {
+        app.setup_script_camera(world, &request);
+    }
+}
+
+/// `NotifyCinematicView(active)` for each the script camera queued:
+/// without the player's ship nothing; otherwise the ship's invincibility
+/// request with reason 5 (`SPRequestInvincibility`). The letterbox effects
+/// stay queued for the client.
+fn send_cinematic_view<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, ship: Option<u32>)
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    use crate::space_camera_script::ScriptEffect;
+    let mut kept = Vec::new();
+    for effect in std::mem::take(&mut app.script_effects) {
+        match effect {
+            ScriptEffect::Cinematic(on) => {
+                if let Some(ship_id) = ship {
+                    link.send(ToServer::Client(
+                        game_sim::protocol::ClientMessage::ReqInvincibility(
+                            game_sim::protocol::to_server::ReqInvincibility {
+                                ship_id,
+                                reason: INVINCIBILITY_REASON_CINEMATIC,
+                                invincible: u8::from(on),
+                            },
+                        ),
+                    ));
+                }
+            }
+            letterbox @ ScriptEffect::Letterbox { .. } => kept.push(letterbox),
+        }
+    }
+    app.script_effects = kept;
+}
+
+/// `INVINCIBILITY_REASON_5`, the cinematic cameras' reason.
+pub const INVINCIBILITY_REASON_CINEMATIC: u8 = 5;
 
 /// The client's weapons in the space frame (P5.6): the effects' options
 /// and the engine's particle system.

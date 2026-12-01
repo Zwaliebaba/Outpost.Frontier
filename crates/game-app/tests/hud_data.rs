@@ -754,7 +754,14 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
                 },
             );
             ui.update_all(step);
-            hud::render(&mut ui, &mut elements, step as f32, None);
+            hud::render(
+                &mut ui,
+                &mut elements,
+                step as f32,
+                None,
+                Default::default(),
+                None,
+            );
             // The interface's draw: the contact list lays its rows out
             // (it hides the rows `UpdateInactive` showed).
             ui.draw_all(&mut host);
@@ -884,7 +891,14 @@ fn the_panels_follow_their_commands_in_flight() {
                 },
             );
             ui.update_all(step);
-            hud::render(&mut ui, &mut elements, step as f32, None);
+            hud::render(
+                &mut ui,
+                &mut elements,
+                step as f32,
+                None,
+                Default::default(),
+                None,
+            );
             // The interface's draw: the contact list lays its rows out
             // (it hides the rows `UpdateInactive` showed).
             ui.draw_all(&mut host);
@@ -1074,7 +1088,14 @@ fn the_contact_list_and_the_target_in_flight() {
                     ..hud::PlayerView::default()
                 },
             );
-            hud::render(&mut ui, &mut elements, step as f32, None);
+            hud::render(
+                &mut ui,
+                &mut elements,
+                step as f32,
+                None,
+                Default::default(),
+                None,
+            );
             ui.draw_all(&mut host);
             typewriters += whole_typewriter_text(&mut ui, &elements);
             frame += 1;
@@ -1235,4 +1256,35 @@ fn the_dock_maneuver_docks_with_the_target() {
     assert_eq!(packets.len(), 1);
     assert_eq!((packets[0].object_id, packets[0].field_08), (ring_id, 7));
     assert_eq!(behavior, 7);
+}
+
+/// `IsTargetTradeLaneDisrupted` over he01's police lane ring: no target is
+/// not disrupted; the ring with its shields up is not; with every shield at
+/// its offline floor it is (`HudSampleShieldHitPoints`' current sum 0).
+#[test]
+fn a_ring_without_shields_is_disrupted() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, _) = he01_world_at(Vector::new(-33356.0, 0.0, -25300.0));
+    assert!(!hud::maneuvers::target_lane_disrupted(&mut world, ship));
+    let ring_id = 2_267_843_020;
+    let Some(ring) = world.find(ring_id) else {
+        println!("notice: the ring is not loaded; nothing was compared");
+        return;
+    };
+    let _ = game_app::player_target::set_target(&mut world, ship, Some(ring), 0xffff);
+    let o = world.get(ring).unwrap();
+    let (max, cur) = hud::shield::sample(o.simple.id, o.as_equipped().unwrap());
+    println!("ring shields: max {max}, current {cur}");
+    assert!(max > 0.0 && cur > 0.0, "the ring carries working shields");
+    assert!(!hud::maneuvers::target_lane_disrupted(&mut world, ship));
+    let e = world.get_mut(ring).unwrap().as_equipped_mut().unwrap();
+    for slot in e.equipment.traverse(game_sim::equip::types::SHIELD, false) {
+        if let Some(item) = e.equipment.get_mut(slot) {
+            item.set_hit_points(0.0);
+        }
+    }
+    assert!(hud::maneuvers::target_lane_disrupted(&mut world, ship));
 }

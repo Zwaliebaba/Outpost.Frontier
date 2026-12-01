@@ -798,9 +798,13 @@ impl LocationHost for ClientLocationHost<'_> {
     fn read_room(&mut self, file: &[u8]) -> RoomData {
         RoomData::read(self.source, file, self.scripts, self.reports)
     }
+    fn location_audio_record(&mut self, location: u32, keep_audio: bool) {
+        self.sound.oracle_location_audio(location, keep_audio);
+    }
     fn sound(&mut self) -> &mut dyn SoundCalls {
         &mut *self.sound
     }
+    #[track_caller]
     fn rand(&mut self) -> i32 {
         self.rand.rand()
     }

@@ -26,6 +26,31 @@ fn r(v: f64) -> f32 {
     v as f32
 }
 
+fn neg(v: Vector) -> Vector {
+    Vector::new(-v.x, -v.y, -v.z)
+}
+
+/// One collision event of a system, resolved (`ResolveCollisionSide` on
+/// each side): the objects and the sub-objects hit, the contact point, the
+/// surface normal toward `a` and `a`'s velocity relative to `b`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    /// The first side.
+    pub a: ObjHandle,
+    /// Its sub-object.
+    pub sub_a: SubObjId,
+    /// The second side.
+    pub b: ObjHandle,
+    /// Its sub-object.
+    pub sub_b: SubObjId,
+    /// The contact point.
+    pub point: Vector,
+    /// The surface normal, toward `a`.
+    pub normal: Vector,
+    /// `a`'s velocity relative to `b` at the contact.
+    pub relative_velocity: Vector,
+}
+
 impl World {
     /// The launch context of one launcher of an equipped object.
     pub(crate) fn launch_context(&self, h: ObjHandle, id: SubObjId) -> Option<LaunchContext> {
@@ -543,6 +568,27 @@ impl World {
     /// (`PhySys::GenerateCollisions`), then every collision event, each side
     /// reporting itself (`on_collision`).
     pub(crate) fn process_collisions(&mut self, system: u32, hooks: &mut dyn ServerHooks) {
+        self.generate_beam_collisions(system, false);
+        for c in self.resolved_contacts(system) {
+            self.on_collision(c.a, c.sub_a, c.b, c.sub_b, c.point, hooks);
+            self.on_collision(c.b, c.sub_b, c.a, c.sub_a, c.point, hooks);
+        }
+    }
+
+    /// The single-player client's collision pass
+    /// (`ClientObjDb_ProcessCollisions`): every live bullet's ray, then the
+    /// collision events resolved to their objects and sub-objects, which
+    /// the client's objects answer (`Slot194` on each side). Nothing acts
+    /// here.
+    pub fn client_contacts(&mut self, system: u32) -> Vec<Contact> {
+        self.generate_beam_collisions(system, true);
+        self.resolved_contacts(system)
+    }
+
+    /// `PhySys::GenerateCollisions` of every bullet of the system that is
+    /// not dead: its ray from where it last was to where it is. The client
+    /// (`client`) also skips a bullet whose life is below 0 or NaN.
+    fn generate_beam_collisions(&mut self, system: u32, client: bool) {
         for h in self.list(system, TickList::Beams) {
             let Some(o) = self.objects.get(h) else {
                 continue;
@@ -550,7 +596,7 @@ impl World {
             let KindData::Beam(b) = &o.data else {
                 continue;
             };
-            if o.dead {
+            if o.dead || (client && !b.projectile.is_alive()) {
                 continue;
             }
             let pos = o.engine.position;
@@ -578,11 +624,19 @@ impl World {
                 let _ = world.generate_beam_collision(&query);
             }
         }
+    }
+
+    /// The system's collision events (`PhySys::GetCollisions`), each side
+    /// resolved to its object and sub-object (`ResolveCollisionSide`); an
+    /// event with a side the world does not know, or with one object on
+    /// both sides, is dropped.
+    fn resolved_contacts(&self, system: u32) -> Vec<Contact> {
         let events: Vec<_> = self
             .physics
             .world(system)
             .map(|w| w.collisions().to_vec())
             .unwrap_or_default();
+        let mut out = Vec::with_capacity(events.len());
         for ev in events {
             let (a, b) = (
                 ObjHandle::from_key(ev.object_a),
@@ -611,14 +665,64 @@ impl World {
                     .get(h)
                     .is_some_and(|o| o.kind == ObjectKind::Guided)
             };
-            let ((a, sub_a), (b, sub_b)) = if guided(self, b) && !guided(self, a) {
+            let swap = guided(self, b) && !guided(self, a);
+            let (normal, relative_velocity) = if swap {
+                (neg(ev.surface_normal), neg(ev.relative_velocity))
+            } else {
+                (ev.surface_normal, ev.relative_velocity)
+            };
+            let ((a, sub_a), (b, sub_b)) = if swap {
                 ((b, sub_b), (a, sub_a))
             } else {
                 ((a, sub_a), (b, sub_b))
             };
-            self.on_collision(a, sub_a, b, sub_b, ev.point, hooks);
-            self.on_collision(b, sub_b, a, sub_a, ev.point, hooks);
+            out.push(Contact {
+                a,
+                sub_a,
+                b,
+                sub_b,
+                point: ev.point,
+                normal,
+                relative_velocity,
+            });
         }
+        out
+    }
+
+    /// A bullet's hit on the client (`FClientBeamGameobj::Slot194`'s
+    /// zeroed velocity and its end, `Slot1b0` without an explosion): the
+    /// bullet stops and is dead, so it neither moves nor hits again; the
+    /// beam list's update lets it go. False for anything but a live bullet.
+    pub fn end_bullet(&mut self, h: ObjHandle) -> bool {
+        let Some(o) = self.objects.get_mut(h) else {
+            return false;
+        };
+        let KindData::Beam(b) = &mut o.data else {
+            return false;
+        };
+        if o.dead || !b.projectile.is_alive() {
+            return false;
+        }
+        b.velocity = Vector::ZERO;
+        b.projectile.set_dead();
+        true
+    }
+
+    /// `FClientGameobj::Slot1ac`'s damage: the speed of `own` relative to
+    /// `other` (`sqrt((x*x + z*z) + y*y)`, stored to a float), then
+    /// `Collision::CalcCollisionDamage(speed, other's mass, own mass)`.
+    #[must_use]
+    pub fn contact_damage(&self, own: ObjHandle, other: ObjHandle) -> f32 {
+        let other_vel = self.velocity(other);
+        let own_vel = self.velocity(own);
+        let rx = r(e(own_vel.x) - e(other_vel.x));
+        let ry = r(e(own_vel.y) - e(other_vel.y));
+        let rz = r(e(own_vel.z) - e(other_vel.z));
+        let own_mass = self.mass(own);
+        let other_mass = self.mass(other);
+        let speed = r(((e(rx) * e(rx) + e(rz) * e(rz)) + e(ry) * e(ry)).sqrt());
+        let factor = self.data.constants.general.collision_damage_factor;
+        calc_collision_damage_scaled(factor, speed, other_mass, own_mass)
     }
 
     /// `StarSystem_ResolveCollisionSide` (`Server/IServerImpl.cpp:3610`):

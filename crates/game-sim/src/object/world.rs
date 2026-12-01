@@ -77,7 +77,7 @@ use super::{Arena, DamageList, ObjHandle, Object};
 pub use ai::ManagerHook;
 pub use animate::ActivateResult;
 pub use cargo::{ScanResult, ScannedEquip};
-pub use combat::damage_sub_obj;
+pub use combat::{Contact, damage_sub_obj};
 pub use launch_action::{LAUNCH_ACTION_CALLBACK, LAUNCH_COAST_TIME, LAUNCH_DECEL_TIME};
 pub use sensors::{EquipStatus, EquipmentVal, equipment_val};
 pub use solar_partition::SolarPartition;
@@ -894,6 +894,14 @@ impl World {
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
             world.set_collision_state(body, false);
         }
+    }
+
+    /// A client-owned object let go (decision O66: the HUD waypoint's
+    /// solar, `Slot15c(true)`): its collisions off and the object marked
+    /// dead without a destruction event, so no server hook or packet sees
+    /// it; the reap removes it.
+    pub fn retire_client_object(&mut self, h: ObjHandle) {
+        self.retire(h);
     }
 
     /// The end-of-tick reap: dead objects leave the lists, the id map, the
