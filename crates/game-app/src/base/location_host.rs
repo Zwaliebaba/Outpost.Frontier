@@ -1174,18 +1174,33 @@ impl LocationHost for ClientLocationHost<'_> {
         cinema.letterbox.update_room(camera, surface, dt);
         cinema.fade.update(dt);
         // The cursor comes back once the letterbox and the fade are clear
-        // in a room (its runtime's `+0x1338` is not the port's, D1714).
+        // in a room whose camera does not move (`+0x1338`).
         let clear = cinema.letterbox.target == 0.0
             && cinema.letterbox.amount == 0.0
             && cinema.fade.target == 0.0
             && cinema.fade.level == 0.0;
         if clear
-            && self.runtimes.contains_key(&room)
+            && self
+                .runtimes
+                .get(&room)
+                .is_some_and(|r| !r.camera_move.moving)
             && let Some(ui) = self.ui.as_deref_mut()
             && !ui.cursor_drawn
         {
             ui.cursor_drawn = true;
         }
+    }
+    fn update_camera_moves(&mut self, dt: f32) -> Vec<(u32, super::room_camera::CameraDone)> {
+        let mut done = Vec::new();
+        for (room, runtime) in self.runtimes.iter_mut() {
+            if let Some(d) = runtime
+                .camera_move
+                .update(&mut runtime.camera, dt, self.skip_latch)
+            {
+                done.push((*room, d));
+            }
+        }
+        done
     }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
         let requested: Vec<u32> = self

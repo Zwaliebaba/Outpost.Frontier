@@ -141,6 +141,12 @@ pub trait LocationHost {
     fn set_fade_immediate(&mut self, _level: f32) {}
     /// `SetClientMouseCursorDrawFlag`.
     fn set_cursor_draw(&mut self, _on: bool) {}
+    /// `FRoomRuntime::Update`'s first step on each room runtime:
+    /// `RoomControlUpdateCameraMove`, with the skip latch. The callbacks of
+    /// the moves that ended, by room.
+    fn update_camera_moves(&mut self, _dt: f32) -> Vec<(u32, super::room_camera::CameraDone)> {
+        Vec::new()
+    }
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}

@@ -290,6 +290,9 @@ pub fn base_frame(
         }
         controller.tick(dt as f32, server, host);
         // The room objects' updates (`FRoomRuntime::Update`).
+        // The callbacks are `NavBar::ScriptDone`, whose caller, the bar's
+        // stateful tab (`ActivateButton`), is not ported yet (D1710).
+        let _ = host.update_camera_moves(dt as f32);
         host.update_rooms(server.db(), &*controller);
         update_room_buttons(dt as f32, controller, host);
         host.update_cinema(controller.current_room, dt as f32);

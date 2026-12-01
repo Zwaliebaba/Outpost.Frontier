@@ -245,6 +245,8 @@ pub struct RoomRuntime {
     pub lights: Vec<GfLightWrapper>,
     /// `+0x500`.
     pub camera: ViewCamera,
+    /// `+0x1338` to `+0x13a4`: the camera's move.
+    pub camera_move: super::room_camera::CameraMove,
     /// `+0x504`.
     pub placements: Vec<RoomPlacement>,
     /// `+0x518`: the room's characters, 0x40 slots.
@@ -872,6 +874,7 @@ pub fn create(
     let pads = ship_pads(room, inputs, reports);
     let buttons = buttons(room, base_id);
     RoomRuntime {
+        camera_move: super::room_camera::CameraMove::default(),
         room: room_id,
         base: base_id,
         props,
