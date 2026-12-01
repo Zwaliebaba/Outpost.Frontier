@@ -72,6 +72,9 @@ pub trait LocationHost {
     fn read_room(&mut self, file: &[u8]) -> RoomData;
     /// The client's sound calls (`ApplyLocationAudio`).
     fn sound(&mut self) -> &mut dyn SoundCalls;
+    /// The oracle mode's `locaudio` record at the start of
+    /// `ApplyLocationAudio` (the location and the keep-audio flag).
+    fn location_audio_record(&mut self, _location: u32, _keep_audio: bool) {}
     /// The C runtime's `rand` (the base's news item).
     fn rand(&mut self) -> i32;
     /// After a base's rooms, mirrors and market: the base's solar and its
@@ -658,6 +661,7 @@ impl LocationController {
 
     /// `ApplyLocationAudio` on a location's room.
     pub fn apply_audio(&mut self, location: u32, host: &mut dyn LocationHost) {
+        host.location_audio_record(location, self.keep_audio);
         let Some(room) = self.rooms.get(&location).and_then(|r| r.data.clone()) else {
             Self::missing_room(location);
             return;

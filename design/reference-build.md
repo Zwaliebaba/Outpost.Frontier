@@ -382,7 +382,13 @@ whose asteroid fields and nebulae the client then reads; the job edits the
 runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
 scene leaves the player without one, and commits no save, decision O15), and
 `weapons_fire.txt` (the same space save, the player's guns fired twice with
-`fire`).
+`fire`), and `mission_start.txt` (Gate G5.3: the same load, of each story
+mission's start save, which the job's `MissionSave` recipe makes from the
+first base's save by dropping its mission sections and writing `[StoryInfo]`
+with the mission and its chapter's slot; runs `m01a` to `m13`, dumps at
+frames 779, 1379 and 1979). The C++ runs enter the intro base at frame 0
+although the job's `intro.ini` sets `bDrawScripts = false` (room
+`3060605825`, `Cityscape` of `Intro1_Base`).
 
 ### Output
 
@@ -604,6 +610,13 @@ later (`Server.dll` and its kin) bind to it. The forwarder calls the CRT's
 `rand`, logs the result for the main thread and returns it. It draws
 nothing itself and reorders nothing, so the sequence the game sees is
 unchanged. DbgHelp is loaded at run time for the callers' names.
+
+`oracle_iclient_args.cpp`'s `Costume` recorder (P5.7, D2020) writes a
+costume's accessory slots past `AccessoryCount` as zeros. The sender fills
+only the counted slots; the others are stack bytes, which differed from run
+to run and from one comm to the next (`SendServerSendComm` of client-oracle
+runs 46641839183, 46663115927 and 46659932808). The game's own value is not
+changed; only the record leaves the undefined bytes out.
 
 ## 9. Renderer traces (`RenderTrace`)
 
