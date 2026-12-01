@@ -497,5 +497,42 @@ pub struct NavView<'a> {
     pub resolver: &'a mut BaseResolver,
 }
 
+/// The targetable objects' waypoint inputs: every player waypoint, and
+/// every best-path record as its resolvers answer.
+pub fn nav_inputs(
+    world: &game_sim::object::World,
+    objects: &crate::objects::ClientObjects,
+    system: u32,
+    nav: &mut NavView<'_>,
+) -> crate::hud::targetable_objects::contacts::NavInputs {
+    use crate::hud::targetable_objects::contacts as c;
+    let places = WorldPlaces {
+        world,
+        objects,
+        system,
+    };
+    let player_waypoints = (0..nav.waypoints.count())
+        .filter_map(|i| nav.waypoints.get(i32::try_from(i).ok()?))
+        .map(|r| c::PlayerWaypoint {
+            system_id: r.system_id,
+            position: r.pos,
+            object_id: r.object_id,
+        })
+        .collect();
+    let best_path = (0..nav.best_paths.waypoint_count())
+        .map(|i| {
+            let wp = nav.best_paths.waypoint(i32::try_from(i).ok()?)?;
+            Some(c::BestPathWaypoint {
+                resolved: resolve_position(wp, nav.resolver, &places),
+                object_id: resolve_object(wp, nav.resolver, &places).unwrap_or(0),
+            })
+        })
+        .collect();
+    c::NavInputs {
+        player_waypoints,
+        best_path,
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -214,7 +214,7 @@ impl WorldContacts {
         world: &World,
         objects: &ClientObjects,
         ship: Option<ObjHandle>,
-        nav: NavView<'_>,
+        nav: &mut NavView<'_>,
     ) -> Self {
         self.system = ship
             .and_then(|h| world.get(h))

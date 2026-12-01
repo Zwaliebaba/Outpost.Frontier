@@ -507,6 +507,7 @@ pub struct PlayerView<'a> {
 /// options on, the ship there and no letterbox), and the status panel's
 /// [`status::StatusInput`] (its latches are the panel's own).
 pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
+    let mut nav = player.nav.take();
     let window = |name: &[u8]| {
         hud.items
             .iter()
@@ -606,7 +607,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             }
             _ => (0, None),
         };
-        let nav = player.nav.take();
+        let nav = nav.as_mut();
         let world = player.world.as_deref_mut();
         contact_list::prepare(
             ui,
@@ -627,6 +628,22 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 None => contact_list::source::WorldContacts::default(),
             },
         );
+    }
+    // The targetable objects' waypoints: the player's and the best path's
+    // records, resolved.
+    if let (Some(window), Some(nav), Some(world), Some(objects)) = (
+        window(targetable_objects::SECTION),
+        nav.as_mut(),
+        player.world.as_deref(),
+        player.objects,
+    ) {
+        let system = ship
+            .and_then(|h| world.get(h))
+            .map_or(0, |o| o.physical.system);
+        let inputs = crate::best_path::nav_inputs(world, objects, system, nav);
+        if let Some(t) = ui.widget_mut::<targetable_objects::HudTargetableObjects>(window) {
+            t.nav = inputs;
+        }
     }
     // The targetable objects' pick gate (`OnEvent` 6).
     if let Some(window) = window(targetable_objects::SECTION) {
