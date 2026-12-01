@@ -116,6 +116,25 @@ impl Default for LodContext {
     }
 }
 
+impl LodContext {
+    /// `ApplyLevelOfDetail(value)` (the `level_of_detail` performance
+    /// option) as `SetArchLodGlobals` keeps it: below 0.75 the low setting
+    /// (the min-spec cap on), with a scale of `v * 4/3 * 0.5 + 0.5`, else
+    /// `(v - 0.75) * 4 + 1`. The cap is the head node's `MinSpecLod`, read
+    /// per archetype ([`CliObjLod::context`]).
+    #[must_use]
+    pub fn level_of_detail(value: f32) -> (bool, f32) {
+        let v = f64::from(value);
+        let low = v < 0.75;
+        let scale = if low {
+            v * (4.0 / 3.0) * 0.5 + 0.5
+        } else {
+            (v - 0.75) * 4.0 + 1.0
+        };
+        (low, narrow(scale))
+    }
+}
+
 /// What `ApplyArchLodRanges` does to one mesh part: each level's switch
 /// distances (`SetArchetypeLodRange(mesh, level, near, far)`), in order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -125,6 +144,19 @@ pub struct PartLod {
 }
 
 impl CliObjLod {
+    /// The context of `ComputeLodPickThis` under the globals `(mute, scale)`.
+    #[must_use]
+    pub fn context(&self, globals: (bool, f32)) -> LodContext {
+        LodContext {
+            min_spec_cap: if globals.0 {
+                self.nodes.first().map_or(0, |n| n.min_spec_lod)
+            } else {
+                0
+            },
+            distance_scale: globals.1,
+        }
+    }
+
     /// `ApplyArchLodRanges(parent, mesh, 0, &context)` for one part of
     /// `level_count` levels named `part` ("Root" for a single part): the
     /// node for the part (the first whose CRC is 0 or the part's), its

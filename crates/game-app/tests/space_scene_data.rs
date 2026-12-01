@@ -119,6 +119,16 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
     assert_eq!(scene.lights.lights.len(), file.light_sources.len());
     assert!(scene.lights.lights.iter().all(|l| l.enabled()));
 
+    scene.lods = game_app::arch_lod::ArchLodDb::from_config(
+        world.data_source().expect("data"),
+        &DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config"),
+    );
+    let cruiser_lod = scene
+        .lods
+        .archetypes
+        .get(&create_id(b"li_cruiser"))
+        .expect("the cruiser's LOD companion");
+    assert!(!cruiser_lod.nodes.is_empty(), "the cruiser has LODranges");
     let mut engine = engine(&root);
     let options = SceneOptions {
         background: true,
