@@ -489,6 +489,8 @@ pub struct SpaceApp {
     pub effects: crate::space_effects::SpaceEffects,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
+    /// The objects' voices for the munitions' hits (P5.6).
+    pub hit_effects: crate::hit_effects::HitEffects,
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
@@ -573,6 +575,7 @@ impl SpaceApp {
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
+            hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -770,8 +773,16 @@ where
         remote_fire(app, link, world, &mut weapons, single_player);
     }
     if !skip_local_server_tick {
-        let reports =
-            crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
+        let mut hits = Vec::new();
+        let reports = crate::space_frame::simulate(
+            world,
+            &link.receiver.objects,
+            app.system,
+            player,
+            dt,
+            &mut hits,
+        );
+        munition_hits(app, link, world, &mut weapons, &hits);
         for m in reports {
             link.send(ToServer::Client(m));
         }
@@ -1079,6 +1090,38 @@ pub fn remote_fire<T>(
             .weapons
             .fire_weapons(&mut cx, h, &fire.hardpoints, Some(target), 0);
     }
+}
+
+/// The effects of the collision pass's munition hits
+/// ([`crate::hit_effects::HitEffects::slot_1a4`]), in their order.
+fn munition_hits<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    weapons: &mut WeaponsFrame<'_>,
+    hits: &[crate::hit_effects::MunitionHit],
+) {
+    app.hit_effects
+        .prune(&link.receiver.objects, &mut *weapons.fx);
+    if hits.is_empty() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut rng = link.receiver.objects.rand.clone();
+    let mut cx = crate::hit_effects::HitCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        rng: &mut rng,
+    };
+    for hit in hits {
+        app.hit_effects.slot_1a4(hit, &mut cx);
+    }
+    link.receiver.objects.rand = rng;
 }
 
 /// The HUD's fire commands at the start of the space update, before the

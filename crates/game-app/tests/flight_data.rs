@@ -227,7 +227,7 @@ fn the_space_frame_flies_the_players_ship() {
     let start = |w: &World, h| w.get(h).unwrap().engine.position;
     let a0 = start(&world, ship);
     for _ in 0..30 {
-        space_frame::simulate(&mut world, &objects, he01, 1, 1.0 / 30.0);
+        space_frame::simulate(&mut world, &objects, he01, 1, 1.0 / 30.0, &mut Vec::new());
     }
     let a1 = start(&world, ship);
     // The fighter faces -z.
@@ -304,7 +304,14 @@ fn the_chase_camera_follows_the_ship() {
 
     world.command(ship, Command::SetThrottle(1.0));
     for _ in 0..30 {
-        space_frame::simulate(&mut world, &objects, create_id(b"he01"), 1, 1.0 / 30.0);
+        space_frame::simulate(
+            &mut world,
+            &objects,
+            create_id(b"he01"),
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        );
         let mut cx = ChaseCx {
             world: &mut world,
             ships: &table,
@@ -362,7 +369,14 @@ fn the_cockpit_camera_sits_at_the_cockpit() {
 
     world.command(ship, Command::SetThrottle(1.0));
     for _ in 0..15 {
-        space_frame::simulate(&mut world, &objects, create_id(b"he01"), 1, 1.0 / 30.0);
+        space_frame::simulate(
+            &mut world,
+            &objects,
+            create_id(b"he01"),
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        );
         for (cam, cockpit, option) in [
             (&mut rigid_cam, &mut rigid, -1.0),
             (&mut lag_cam, &mut lag, 1.0),
