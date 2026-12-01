@@ -306,6 +306,12 @@ single-player AI draws.
    its own body is split at the request, and the split is named in its row
    until the C++'s statement order inside that body is proven equal by a
    comparison.
+   The drain is depth-first, as the C++'s calls nest: a request pushed
+   while `serve` runs (by the window it called back, or by another window
+   that call reached) is served before the requests queued after the one
+   being served, and the drain returns to the next window only when the
+   queue is empty. FIFO across the whole drain would run a nested call's
+   effect after its caller's later siblings, which the C++ never does.
 5. The existing snapshot fields of `ClientServiceState` stay for reads
    that are pure state (`player_ship`, `docked`, ...); the queue is for
    calls that act on the client or the world. `UiServices` gains no
@@ -317,6 +323,16 @@ C++ order: D1287 in port-t1 (`iclient.jsonl`'s `FireWeapon` before the
 frame's server elapse, and the AI's draws through D1421's records), D1103
 in port-m1 or port-l1 (a Delete Game segment), D1283 in port-t1 (a click
 pick at a moving target).
+
+**Hand-over for D1421's trace.** When this lands, the draw order changes
+only in frames where the HUD fires (the status and target panels' fire
+commands) and in the oracle's `fire` lines, which take the same path
+today (`space_state::oracle_fire`, run f1 of `weapons_fire.txt`): the
+fire path's `CliShipFireWeapons` draws move from after the frame's
+`TickLocalServer` to before it, as in the C++. No other frame's draws
+move: the pick (D1283) and Delete Game (D1103) make no draws. Stream B,
+diffing the rand logs, is told the frames of f1's two `fire` lines and
+of any HUD fire in the runs it traces before the change merges.
 
 **Options rejected.** A lifetime on `Ui` so it can hold `&mut ClientCore`
 (every widget signature changes); `Rc<RefCell<ClientCore>>` shared with the
