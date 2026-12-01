@@ -762,6 +762,22 @@ pub fn sweep_weapons<T, S>(
         weapons.fx,
         dt,
     );
+    {
+        // `~FClientGameobj`: a gone object's effect list is cleared.
+        let objects = &link.receiver.objects;
+        let world = session.world_ref();
+        let host = crate::space_effects::ObjectEffects {
+            objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        app.effects.prune_object_lists(
+            &|w| objects.iter().any(|(k, _)| k.watch() == w),
+            &host,
+            weapons.fx,
+        );
+    }
     follow_sounds(
         &mut app.effects.sound_frames,
         &link.receiver.objects,

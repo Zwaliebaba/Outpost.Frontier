@@ -214,21 +214,25 @@ impl DebrisObject {
             lod: None,
             fields: None,
         };
-        let _ = create_one_shot(
-            cx.effects,
-            cx.db,
-            arch,
-            Placement::Attached {
-                owner: Some(self.key.watch()),
-                engine_index,
-                local,
-            },
-            None,
-            cx.options,
-            false,
-            &host,
-            cx.fx,
-        );
+        let (db, options, fx) = (cx.db, cx.options, &mut *cx.fx);
+        cx.effects
+            .with_object_list(self.key.watch(), |effects, list| {
+                create_one_shot(
+                    effects,
+                    db,
+                    arch,
+                    Placement::Attached {
+                        owner: Some(self.key.watch()),
+                        engine_index,
+                        local,
+                    },
+                    Some(list),
+                    options,
+                    false,
+                    &host,
+                    fx,
+                )
+            });
     }
 
     /// `FClientDebrisGameobj::update(dt)`: the object's update
