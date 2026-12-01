@@ -135,6 +135,9 @@ pub(crate) struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The message `window_proc` is dispatching (0 outside it), for the
+    /// trace's lines on messages the busy state dropped.
+    static CURRENT_MESSAGE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Activation messages that came while the state was busy (a message
     /// sent from inside a call made with the state borrowed), applied
     /// before the next message reaches the model and at the next frame,
@@ -148,7 +151,15 @@ thread_local! {
 pub(crate) fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE
         .try_with(|cell| {
-            let mut state = cell.try_borrow_mut().ok()?;
+            let Ok(mut state) = cell.try_borrow_mut() else {
+                if trace_enabled() {
+                    println!(
+                        "mouse-trace: message {:#06x} not handled: the window state is busy",
+                        CURRENT_MESSAGE.get()
+                    );
+                }
+                return None;
+            };
             state.as_mut().map(f)
         })
         .ok()
@@ -213,6 +224,13 @@ fn high_word(v: isize) -> u32 {
 }
 
 extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let outer = CURRENT_MESSAGE.replace(msg);
+    let result = handle_message(hwnd, msg, wparam, lparam);
+    CURRENT_MESSAGE.set(outer);
+    result
+}
+
+fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // The IME gets first refusal on every message.
     if let Some(result) = ime::window_proc(hwnd, msg, wparam, lparam) {
         return result;

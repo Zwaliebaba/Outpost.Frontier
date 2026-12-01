@@ -151,13 +151,22 @@ impl Device {
     }
 }
 
-/// Whether `OUTPOST_MOUSE_TRACE=1` asks for the mouse chain's
-/// diagnostics on stdout (the model's transitions, the cursor selection
-/// and whether frames draw the cursor). Read once.
+static TRACE_FORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the mouse chain's diagnostics go to stdout (the model's
+/// transitions, the device, the cursor selection, whether frames draw the
+/// cursor, the messages the window's busy state dropped): asked for with
+/// `OUTPOST_MOUSE_TRACE=1` (read once) or [`force_trace`].
 #[must_use]
 pub fn trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("OUTPOST_MOUSE_TRACE").is_ok_and(|v| v == "1"))
+    TRACE_FORCED.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENABLED.get_or_init(|| std::env::var("OUTPOST_MOUSE_TRACE").is_ok_and(|v| v == "1"))
+}
+
+/// Turns the mouse trace on (the client's `-mousetrace` argument).
+pub fn force_trace() {
+    TRACE_FORCED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The window messages that move the model between taken and released,

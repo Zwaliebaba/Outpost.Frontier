@@ -274,8 +274,8 @@ fn the_engine_draws_frames_of_the_original_data() {
         String::from_utf8_lossy(&played),
         events.len()
     );
-    // The two frames of the mouse check and the five of the scene.
-    assert_eq!(presents, 7);
+    // The three frames of the mouse check and the five of the scene.
+    assert_eq!(presents, 8);
     assert!(ship_packets > 0, "the ship draws");
     assert!(character_packets > 0, "the character draws");
     for report in &reports {

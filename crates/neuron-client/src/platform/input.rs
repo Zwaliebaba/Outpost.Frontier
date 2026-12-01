@@ -262,6 +262,9 @@ impl MousePlatform for WinMouse<'_> {
     }
 
     fn set_exclusive(&mut self, exclusive: bool) -> bool {
+        if crate::input::mouse::trace_enabled() && self.raw.exclusive != exclusive {
+            println!("mouse-trace: set_exclusive({exclusive})");
+        }
         self.raw.exclusive = exclusive;
         true
     }
@@ -269,15 +272,30 @@ impl MousePlatform for WinMouse<'_> {
     fn acquire(&mut self) -> bool {
         if !self.raw.exclusive {
             self.raw.acquired = register_mouse(self.hwnd, RAWINPUTDEVICE_FLAGS(0));
+            if crate::input::mouse::trace_enabled() {
+                println!(
+                    "mouse-trace: acquire: raw input plain registered={}",
+                    self.raw.acquired
+                );
+            }
             return self.raw.acquired;
         }
         let ok = register_mouse(
             self.hwnd,
             RAWINPUTDEVICE_FLAGS(RIDEV_NOLEGACY.0 | RIDEV_CAPTUREMOUSE.0),
         );
+        // SAFETY: a plain query of this thread's last error.
+        let error = unsafe { windows::Win32::Foundation::GetLastError() };
+        let clipped = ok && self.clip_to_client();
         if ok {
             self.raw.acquired = true;
-            self.clip_to_client();
+        }
+        if crate::input::mouse::trace_enabled() {
+            println!(
+                "mouse-trace: acquire: raw input exclusive registered={ok} clipped={clipped} foreground={} error={}",
+                self.is_foreground(),
+                if ok { 0 } else { error.0 }
+            );
         }
         ok
     }
