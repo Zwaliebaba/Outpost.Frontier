@@ -321,6 +321,9 @@ pub struct ClientCore<'a, C: Clock> {
     weapon_data: Option<crate::weapons_fx::WeaponData>,
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
+    /// The HUD's fire commands (`hud::apply_commands`), for the space
+    /// state's next update (D1287).
+    pub hud_fires: Vec<crate::hud::fire::FireRequest>,
     /// `WarmUpEffectShapes` ran (the first space entry, D1413).
     pub effect_shapes_warm: bool,
     /// `Win3DFindByName("NN_Preferences") != nullptr` as the last interface
@@ -433,6 +436,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
+                hud_fires: Vec::new(),
                 effect_shapes_warm: false,
                 preferences_window: false,
                 menu_column: None,
@@ -949,6 +953,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 ship_arch: player.ship_arch,
                 single_player: link.receiver.single_player,
                 credits: player.credits,
+                objects: Some(&link.receiver.objects),
+                fires: &mut core.hud_fires,
             },
         );
         for message in messages {
@@ -1710,6 +1716,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             if let Some(run) = core.oracle.as_mut() {
                 run.effects.extend(lines);
             }
+        }
+        // The HUD's fire commands (D1287), before the frame's simulation.
+        let fires = std::mem::take(&mut core.hud_fires);
+        if !fires.is_empty()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            interface.with_fx(&mut |fx| {
+                space_state::hud_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    &fires,
+                );
+            });
         }
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
