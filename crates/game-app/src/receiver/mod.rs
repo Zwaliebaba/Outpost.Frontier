@@ -10,7 +10,8 @@
 //! `menu_walk.txt` and `single_player.txt` have them: `Startup` (slot 10),
 //! `OnConnect` (11), `SendServerLoginResponse` (12),
 //! `SendServerCharacterInfo` (13), `SendServerCharSelectVerified` (14),
-//! `Shutdown` (15), the creates (46, 47), `SendServerLaunch` (60),
+//! `Shutdown` (15), the creates (46, 47), `SendServerLand` (59),
+//! `SendServerLaunch` (60),
 //! `SendServerRequestCreateShipResp` (61), `SendServerRequestSpaceScript`
 //! (62), `SendServerSetReputation` (66), `SendServerSetMissionObjectives`
 //! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
@@ -181,6 +182,18 @@ pub struct PlayerState {
     pub equipment: Vec<EquipRecord>,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
+    /// `G_SpaceNextState` (`space_state.cpp`): the client state the space
+    /// state's update returns (0 stays). The update resets it at the start
+    /// of its simulation half and returns it at its end;
+    /// `EnterBaseFromDock` writes 4.
+    pub space_next_state: i32,
+    /// `G_PendingLandBase`: the base the player's ship asked to land in
+    /// (`SetPendingLandBase`), taken at the end of the space state's update
+    /// (`ProcessPendingSystemSwitch`), which then enters it (state 3).
+    pub pending_land_base: u32,
+    /// `SetFadeImmediate(level)`'s level, for the client to apply to its
+    /// fade (`FadeToBlack::set_immediate`) when the delivery returns.
+    pub fade_immediate: Option<f32>,
     /// The base's gameflow messages (characters, script behaviours,
     /// ambient scripts, mission computers, the mission vendor, news), in
     /// order, for the bases (P5.9) to take.
@@ -256,7 +269,7 @@ impl ClientReceiver {
     /// One message from the server on `connection`, as the slot it calls;
     /// `world` is the session's (the shared one in single player), which
     /// the creates look their objects up in.
-    pub fn deliver(&mut self, world: Option<&World>, connection: u32, message: ToClient) {
+    pub fn deliver(&mut self, world: Option<&mut World>, connection: u32, message: ToClient) {
         let c = connection;
         match message {
             ToClient::Server(m) => match m {
@@ -266,11 +279,23 @@ impl ClientReceiver {
                 ServerMessage::CharSelectVerified(m) => self.char_select_verified(c, m),
                 ServerMessage::CreateSolar(m) => {
                     let marked = m.marked_by != 0;
-                    self.create(world, c, &m.object, ClientObjectKind::Solar, marked);
+                    self.create(
+                        world.as_deref(),
+                        c,
+                        &m.object,
+                        ClientObjectKind::Solar,
+                        marked,
+                    );
                 }
                 ServerMessage::CreateShip(m) => {
                     let marked = m.marked_by;
-                    self.create(world, c, &m.object, ClientObjectKind::Ship, marked);
+                    self.create(
+                        world.as_deref(),
+                        c,
+                        &m.object,
+                        ClientObjectKind::Ship,
+                        marked,
+                    );
                 }
                 ServerMessage::Launch(m) => self.launch(c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
@@ -284,7 +309,7 @@ impl ClientReceiver {
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
-                ServerMessage::Land(m) => self.land(c, &m),
+                ServerMessage::Land(m) => self.land(world, c, &m),
                 ServerMessage::SetMissionMessage(m) => self.set_mission_message(c, &m),
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
@@ -686,10 +711,16 @@ impl ClientReceiver {
         }
     }
 
-    /// `IClientImpl::SendServerLand` (slot 59): the ship docks with the
-    /// base (`FServerLandInfo`: ship, base, the third dword); the client's
-    /// landing is P5.4's.
-    fn land(&mut self, client_id: u32, info: &Land) {
+    /// `IClientImpl::SendServerLand` (slot 59, `client_iclient_space.cpp`
+    /// 1199-1236; `FServerLandInfo`: the ship, the dock, the base). Without
+    /// the ship (any bucket) nothing. With the dock (any bucket): the
+    /// player's ship enters the dock's base at once (`EnterBaseFromDock`
+    /// with the dock's `DockingPointBaseId`), any other ship is owned by
+    /// this connection (`SetOwnerPlayer`, on the shared world's object in
+    /// single player). Then the ship's `RequestLand(dock, base)`
+    /// ([`Self::request_land`]). Outside single player the ship's
+    /// remote-control session ends (`PhySys::RCEnd`), which is P5.10's.
+    fn land(&mut self, world: Option<&mut World>, client_id: u32, info: &Land) {
         let mut bytes = Vec::with_capacity(12);
         for word in [info.field_00, info.field_04, info.field_08] {
             bytes.extend_from_slice(&word.to_le_bytes());
@@ -697,7 +728,78 @@ impl ClientReceiver {
         self.call(59, "SendServerLand", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        self.unported_effect("SendServerLand");
+        let Some((ship_key, ship)) = self.objects.find(info.field_00, 0) else {
+            return;
+        };
+        let ship_handle = ship.handle;
+        let is_player = self.player_ship_key() == Some(ship_key);
+        let dock = self.objects.find(info.field_04, 0).map(|(_, o)| o.handle);
+        if let Some(dock_handle) = dock {
+            if is_player {
+                // The dock narrowed to a `CEqObj` (0x303) with no test; an
+                // object without one reads base 0 here.
+                let base = dock_handle
+                    .and_then(|h| world.as_deref()?.get(h))
+                    .and_then(|o| o.equipped.as_deref())
+                    .map_or(0, |e| e.docking_point_base);
+                self.enter_base_from_dock(base);
+            } else if let Some(o) = ship_handle.and_then(|h| world?.get_mut(h)) {
+                o.simple.owner_player = self.login.connection_id;
+            }
+        }
+        self.request_land(dock.is_some(), is_player, info.field_08);
+    }
+
+    /// `EnterBaseFromDock(&base)` (`space_state.cpp:716`): the player's base
+    /// (`SetPlayerBaseIdbaseline`), its location 0
+    /// (`SetPlayerFactionScratchbaseline`) and the space state's next
+    /// state 4.
+    fn enter_base_from_dock(&mut self, base: u32) {
+        self.set_player_base(base);
+        self.player.space_next_state = 4;
+    }
+
+    /// `SetPlayerBaseIdbaseline(base)` and
+    /// `SetPlayerFactionScratchbaseline(0)`: the selected character's base
+    /// and location, which the base state reads.
+    pub fn set_player_base(&mut self, base: u32) {
+        if let Some(r) = self.login.selected.as_mut() {
+            r.base_id = base;
+            r.location_id = 0;
+        }
+    }
+
+    /// `FClientShipGameobj::RequestLand(dock, &base)`
+    /// (`client_gameobj.cpp:4080`), as far as the client's state goes. With
+    /// a dock, the landing action (`Action_Land`, which asks for the base
+    /// once its run ends), the zero throttle and, for the player's ship,
+    /// the docking camera are not ported (D1290); the flag bit 3 of +0x18c
+    /// is not kept either. Without one, the player's ship asks for the base
+    /// (an error for base 0, the base asked for anyway:
+    /// `SetPendingLandBase`) and the fade cuts to covered
+    /// (`SetFadeImmediate(1.0f)`); any other ship's slot 87 (`Slot15c(true)`,
+    /// D1290) is not ported.
+    fn request_land(&mut self, dock: bool, is_player: bool, base: u32) {
+        if dock || !is_player {
+            self.unported_effect("SendServerLand");
+            return;
+        }
+        if base == 0 {
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!("{SHIP_CPP}(680) : *** ERROR: Cannot land on BASE_ID_NONE"),
+            );
+        }
+        self.player.pending_land_base = base;
+        self.player.fade_immediate = Some(1.0);
+    }
+
+    /// `GetPlayerObjRW()`'s game object: the player's ship
+    /// (`G_PlayerCharacterId` in the ship bucket).
+    fn player_ship_key(&self) -> Option<crate::objects::GameobjKey> {
+        self.objects
+            .find(self.player.character_id, 1)
+            .map(|(k, _)| k)
     }
 
     /// `IClientImpl::SendServerSetMissionMessage` (slot 70):
@@ -1025,6 +1127,9 @@ impl ClientReceiver {
 /// The source file the client's space warnings name.
 const ICLIENT_S_CPP: &str = "Client\\space\\IClientS.cpp";
 
+/// `kShipSourceFile`, `RequestLand`'s report.
+const SHIP_CPP: &str = "Client\\space\\ship.cpp";
+
 /// A block's size as the slot's `Size` argument.
 fn block_size(data: &[u8]) -> u32 {
     u32::try_from(data.len()).unwrap_or(u32::MAX)
@@ -1065,7 +1170,7 @@ where
     /// every event the transport holds, in order, to the receiver
     /// (rpclocal's client-bound drain, `rpclocal.cpp:536-550`). A closed
     /// connection is `G_bServerDisconnected`.
-    pub fn deliver_all(&mut self, world: Option<&World>) {
+    pub fn deliver_all(&mut self, mut world: Option<&mut World>) {
         while let Some(event) = self.transport.poll() {
             match event {
                 TransportEvent::Connected(connection) => self.server = Some(connection),
@@ -1075,7 +1180,9 @@ where
                 TransportEvent::Message {
                     connection,
                     message,
-                } => self.receiver.deliver(world, connection.get(), message),
+                } => self
+                    .receiver
+                    .deliver(world.as_deref_mut(), connection.get(), message),
             }
         }
     }
@@ -1143,6 +1250,128 @@ mod tests {
         );
     }
     use game_sim::protocol::to_client::{ConnectResponse, LoginResponse};
+
+    /// A receiver whose player has the ship `id` registered (no world) and
+    /// a selected character in base 7, location 9.
+    fn landing_receiver(id: u32) -> ClientReceiver {
+        struct NoView;
+        impl crate::objects::ObjectView for NoView {
+            fn pose(&self, _: &ClientObject) -> Option<crate::objects::ObjectPose> {
+                None
+            }
+        }
+        let mut r = ClientReceiver::new(false);
+        r.login.connection_id = 1;
+        r.login.selected = Some(CharacterRecord {
+            base_id: 7,
+            location_id: 9,
+            ..CharacterRecord::default()
+        });
+        r.player.character_id = id;
+        r.objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: None,
+                remote_physics: false,
+            },
+            &NoView,
+        );
+        r
+    }
+
+    fn land(r: &mut ClientReceiver, ship: u32, dock: u32, base: u32) {
+        let m = Land {
+            field_00: ship,
+            field_04: dock,
+            field_08: base,
+        };
+        r.deliver(None, 1, ToClient::Server(m.into()));
+    }
+
+    #[test]
+    fn a_land_without_the_ship_does_nothing() {
+        let mut r = landing_receiver(11);
+        land(&mut r, 12, 11, 0xabd2_2f43);
+        assert_eq!(r.player.pending_land_base, 0);
+        assert_eq!(r.player.space_next_state, 0);
+        assert_eq!(r.player.fade_immediate, None);
+        assert!(r.unported_effects.is_empty());
+        let selected = r.login.selected.as_ref().unwrap();
+        assert_eq!((selected.base_id, selected.location_id), (7, 9));
+    }
+
+    #[test]
+    fn the_players_ship_without_a_dock_asks_for_the_base() {
+        // basic_play.txt's land at frame 2175: ship 0xb, no dock.
+        let mut r = landing_receiver(11);
+        land(&mut r, 11, 0, 0xabd2_2f43);
+        assert_eq!(r.player.pending_land_base, 0xabd2_2f43);
+        assert_eq!(r.player.fade_immediate, Some(1.0));
+        // The base becomes the player's at the space state's update.
+        assert_eq!(r.player.space_next_state, 0);
+        assert_eq!(r.login.selected.as_ref().unwrap().base_id, 7);
+        assert!(r.unported_effects.is_empty());
+    }
+
+    #[test]
+    fn the_players_ship_at_a_dock_enters_the_docks_base() {
+        let mut r = landing_receiver(11);
+        // The dock: any registered object (here the ship itself); without
+        // a world object its docking point's base reads as 0.
+        land(&mut r, 11, 11, 0xabd2_2f43);
+        assert_eq!(r.player.space_next_state, 4);
+        let selected = r.login.selected.as_ref().unwrap();
+        assert_eq!((selected.base_id, selected.location_id), (0, 0));
+        assert_eq!(r.player.pending_land_base, 0);
+        // Action_Land and the docking camera (D1290).
+        assert_eq!(r.unported_effects.get("SendServerLand"), Some(&1));
+    }
+
+    #[test]
+    fn the_landing_enters_the_base_from_the_space_states_update() {
+        use crate::space_state::{SpaceApp, WeaponsFrame, update};
+        let (client, _server) = neuron_core::net::transport::loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, landing_receiver(11));
+        let mut app = SpaceApp::new(Default::default(), 0);
+        let _ = app.cameras.switch_mode(b"player");
+        let frame = |link: &mut ClientLink<_>, app: &mut SpaceApp, skip: bool| {
+            update(
+                app,
+                link,
+                None::<&mut dyn crate::session::Session>,
+                &crate::player_behavior::FlightFrame::default(),
+                skip,
+                1.0 / 30.0,
+                WeaponsFrame {
+                    options: crate::effect_spawn::SpawnOptions {
+                        effects: false,
+                        particles: false,
+                    },
+                    fx: &mut crate::fx_host::no_fx(),
+                },
+            )
+        };
+        // A land delivered before the update (the frame's TickLocalServer)
+        // enters the base in the same frame's update.
+        land(&mut link.receiver, 11, 0, 0xabd2_2f43);
+        assert_eq!(frame(&mut link, &mut app, false), 3);
+        let selected = link.receiver.login.selected.as_ref().unwrap();
+        assert_eq!((selected.base_id, selected.location_id), (0xabd2_2f43, 0));
+        assert_eq!(link.receiver.player.pending_land_base, 0);
+        // EnterBaseFromDock's 4 is dropped by the reset at the start of the
+        // simulation half...
+        link.receiver.player.space_next_state = 4;
+        assert_eq!(frame(&mut link, &mut app, false), 0);
+        // ...but kept while the local server's tick is held.
+        link.receiver.player.space_next_state = 4;
+        assert_eq!(frame(&mut link, &mut app, true), 4);
+        // A requested leave overrides it.
+        app.leave_requested = true;
+        land(&mut link.receiver, 11, 0, 0xabd2_2f43);
+        assert_eq!(frame(&mut link, &mut app, false), 6);
+    }
 
     #[test]
     fn a_target_is_logged_as_the_cpp_client_logs_it() {

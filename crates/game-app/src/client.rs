@@ -1199,6 +1199,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
         });
+        // `SetFadeImmediate` from the delivery (`RequestLand`'s cut).
+        if let Some(level) = link.receiver.player.fade_immediate.take() {
+            core.cinema.fade.set_immediate(level);
+        }
     }
 }
 
