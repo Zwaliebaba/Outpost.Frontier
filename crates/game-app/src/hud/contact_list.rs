@@ -967,6 +967,7 @@ mod tests {
         let cx = crate::hud::RenderCx {
             dt: 0.0,
             target_panel: Some(panel),
+            targeting: None,
         };
         item.render(&mut ui, &cx);
         assert!(ui.node(id).unwrap().is(ACTIVE | VISIBLE));

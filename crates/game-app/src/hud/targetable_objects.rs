@@ -21,7 +21,9 @@ use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
-use super::HudItem;
+use super::{HudItem, RenderCx};
+
+pub mod targeting;
 
 /// The factory's section, the element's name and the window's name and
 /// class name.
@@ -84,6 +86,8 @@ pub struct HudTargetableObjects {
     /// `PickSubObjId` (`SUBOBJ_ID_NONE`) and `PickId`.
     pub pick_sub_obj_id: u16,
     pub pick_id: u32,
+    /// The targeting's state ([`targeting::Targeting`]).
+    pub targeting: targeting::Targeting,
 }
 
 /// `SUBOBJ_ID_NONE`.
@@ -189,6 +193,57 @@ impl HudItem for HudTargetableObjectsItem {
     fn window(&self) -> Option<NodeId> {
         Some(self.window)
     }
+    /// `Render`: with the interface or the HUD option off, the cursor not
+    /// drawn or no player, the alerts hidden and nothing else; otherwise
+    /// the target's reticle labels ([`targeting::draw_target_reticle`]).
+    fn render(&mut self, ui: &mut Ui, cx: &RenderCx) {
+        let options = ui
+            .services
+            .game_option(super::maneuvers::OPT_INTERFACE_GROUP)
+            != 0
+            && ui.services.game_option(super::maneuvers::OPT_HUD) != 0;
+        let input = cx.targeting.filter(|t| t.player);
+        let (true, true, Some(input)) = (options, ui.cursor_drawn, input) else {
+            let alerts = ui.widget::<HudTargetableObjects>(self.window).map(|t| {
+                [
+                    t.missile_alert,
+                    t.trail_alert,
+                    t.radiation_alert,
+                    t.lag_alert,
+                ]
+            });
+            for alert in alerts.into_iter().flatten().flatten() {
+                ui.property(alert, Property::Hidden(true));
+            }
+            return;
+        };
+        let Some((label, mut state)) = ui
+            .widget::<HudTargetableObjects>(self.window)
+            .and_then(|t| Some((t.reticle_range_text?, t.targeting)))
+        else {
+            return;
+        };
+        targeting::draw_target_reticle(ui, label, &mut state, &input, f64::from(cx.dt));
+        if let Some(t) = ui.widget_mut::<HudTargetableObjects>(self.window) {
+            t.targeting = state;
+        }
+    }
+}
+
+/// `ClientMeshQueryAabb` of a mesh file through the interface's loader:
+/// the box's height (y max - y min) and width (x max - x min); zero without
+/// the loader, the mesh or a box.
+fn mesh_extent(ui: &mut Ui, path: &[u8]) -> (f32, f32) {
+    let aabb = ui
+        .mesh_loader
+        .as_mut()
+        .and_then(|l| l.load(path, b""))
+        .and_then(|m| m.aabb());
+    aabb.map_or((0.0, 0.0), |b| {
+        #[allow(clippy::cast_possible_truncation)]
+        let d = |a: f32, b: f32| (f64::from(a) - f64::from(b)) as f32;
+        (d(b[2], b[3]), d(b[0], b[1]))
+    })
 }
 
 /// `HUDFACTORY<HudTargetableObjects>::Create`: the constructor (the
@@ -225,6 +280,8 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         ui.property(range, Property::Colour([0xff; 4], true));
     }
     let [missile, trail, radiation, lag] = ALERTS.map(|alert| create_alert(ui, id, alert));
+    // `ReticleRect` from the reticle mesh's box.
+    let reticle = mesh_extent(ui, b"interface\\hud\\hud_reticle.3db");
     if let Some(t) = ui.widget_mut::<HudTargetableObjects>(id) {
         t.missile_blink_timer = 0.1;
         t.missile_blink_period = 0.1;
@@ -237,6 +294,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         t.lag_timer = 1.0;
         t.lag_blink_on = false;
         t.pick_sub_obj_id = SUBOBJ_ID_NONE;
+        (t.targeting.reticle_height, t.targeting.reticle_width) = reticle;
         t.pick_id = 0;
         t.reticle_range_text = range;
         t.missile_alert = missile;
