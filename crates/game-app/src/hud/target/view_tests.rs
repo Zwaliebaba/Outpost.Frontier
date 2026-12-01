@@ -1,0 +1,395 @@
+//! The target view's camera and sub-target pick (`SetupViewCamera`,
+//! `PickSubTarget`), and the update's clear of a cloaked or far target.
+
+use std::collections::BTreeMap;
+
+use game_sim::object::{ObjHandle, World};
+use neuron_client::ui::tree::QuadHost;
+use neuron_client::ui::widescreen::Surface;
+use neuron_core::math::{Matrix, Transform};
+
+use super::pick::{PartSphere, PickPart, SpherePick, pick_parts, ray_sphere_closest};
+use super::view_camera::ViewGeometry;
+use super::*;
+
+const FRAME: f64 = 1.0 / 30.0;
+
+/// The client's answers in flight: the player's ship is there.
+struct InFlight;
+impl neuron_client::ui::services::UiServices for InFlight {
+    fn player_ship(&mut self) -> bool {
+        true
+    }
+}
+
+fn sphere(center: [f32; 3], radius: f32) -> PartSphere {
+    PartSphere {
+        radius,
+        center: Vector::new(center[0], center[1], center[2]),
+        transform: Transform::IDENTITY,
+    }
+}
+
+fn part(sub_id: u16, ids: u32, count: i32, spheres: Vec<PartSphere>) -> PickPart {
+    PickPart {
+        sub_id,
+        ids,
+        count,
+        spheres,
+    }
+}
+
+/// `PickSubTarget` of the panel `id`.
+pub(super) fn pick_at(ui: &mut Ui, id: NodeId) -> Option<tool_tip::SubTargetPick> {
+    let mut out = None;
+    ui.with_widget(id, false, |w, ui| {
+        out = w
+            .as_any()
+            .downcast_ref::<HudTarget>()
+            .and_then(|t| t.pick_sub_target(ui, id));
+        true
+    });
+    out
+}
+
+const DOWN_Z: (Vector, Vector) = (Vector::new(0.0, 0.0, 100.0), Vector::new(0.0, 0.0, 99.0));
+
+#[test]
+fn the_ray_meets_a_sphere_in_front_and_passes_one_to_the_side() {
+    let (from, to) = DOWN_Z;
+    let pick = SpherePick::setup(from, to);
+    assert_eq!(pick.dir, Vector::new(0.0, 0.0, -1.0));
+    // Just off the axis: the ray point inside, moved to the surface.
+    let (cosine, ray, surface) =
+        ray_sphere_closest(pick.origin, pick.dir, &sphere([0.5, 0.0, 0.0], 5.0));
+    assert!(cosine > 0.99);
+    assert_eq!(ray, surface);
+    assert_eq!(surface, Vector::new(-4.5, 0.0, 0.0));
+    // Through the centre itself the surface point is 0 * inf: NaN, and
+    // the slack test fails on it, as in the reference.
+    let mut through = pick;
+    let (_, _, surface) = ray_sphere_closest(pick.origin, pick.dir, &sphere([0.0; 3], 5.0));
+    assert!(surface.x.is_nan());
+    assert!(!through.test(&[sphere([0.0; 3], 5.0)], pick::SUB_TARGET_PICK_SLACK));
+    // 50 to the side: the nearest ray point is 45 from the surface.
+    let side = sphere([50.0, 0.0, 0.0], 5.0);
+    let (cosine, ray, surface) = ray_sphere_closest(pick.origin, pick.dir, &side);
+    assert!(cosine > 0.5);
+    assert_eq!(ray, Vector::new(0.0, 0.0, 0.0));
+    assert_eq!(surface, Vector::new(45.0, 0.0, 0.0));
+    let mut pick = pick;
+    assert!(!pick.test(&[side], pick::SUB_TARGET_PICK_SLACK));
+    assert_eq!(pick.hit_count, 0);
+    // Within the slack of the surface it hits.
+    assert!(pick.test(&[sphere([5.3, 0.0, 0.0], 5.0)], pick::SUB_TARGET_PICK_SLACK));
+    assert_eq!(pick.hit_count, 1);
+}
+
+#[test]
+fn the_pick_answers_the_part_nearest_the_ray_and_nothing_on_a_miss() {
+    let (from, to) = DOWN_Z;
+    let ahead = part(1, 0x100, 1, vec![sphere([0.1, 0.0, 0.0], 5.0)]);
+    let aside = part(2, 0x200, 1, vec![sphere([3.0, 0.0, 0.0], 5.0)]);
+    // Either order: the part straight along the ray.
+    for parts in [
+        vec![ahead.clone(), aside.clone()],
+        vec![aside.clone(), ahead.clone()],
+    ] {
+        let got = pick_parts(&parts, from, to);
+        assert_eq!((got.sub_id, got.ids, got.count), (1, 0x100, 1));
+    }
+    // A part's subtree: any of its spheres hits for it.
+    let launcher = part(
+        3,
+        0x300,
+        12,
+        vec![sphere([40.0, 0.0, 0.0], 1.0), sphere([0.0, 0.05, 0.0], 2.0)],
+    );
+    let got = pick_parts(&[aside.clone(), launcher], from, to);
+    assert_eq!((got.sub_id, got.ids, got.count), (3, 0x300, 12));
+    // A ray past every part names nothing.
+    let away = (Vector::new(60.0, 0.0, 100.0), Vector::new(60.0, 0.0, 99.0));
+    let got = pick_parts(&[ahead, aside], away.0, away.1);
+    assert_eq!(got, tool_tip::SubTargetPick::default());
+}
+
+/// A panel in flight with the cursor drawn, viewing a `CEqObj` at the
+/// origin with one part (id 0x22, a sphere of radius 0.5 just off its
+/// centre) seen from the
+/// player's ship at z 100, opened on the target view (mode 1).
+const PART_AT: [f32; 3] = [0.13, 0.07, 0.0];
+
+fn open_on_view() -> (Ui, NodeId) {
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    ui.services = Box::new(InFlight);
+    ui.cursor_drawn = true;
+    let mut reader = IniReader::new();
+    let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+    let view = TargetView {
+        id: 7,
+        caption: super::super::caption::CaptionObject {
+            eq_obj: true,
+            ..Default::default()
+        },
+        geometry: ViewGeometry {
+            transform: Transform::IDENTITY,
+            ship_transform: Some(Transform::new(
+                Matrix::IDENTITY,
+                Vector::new(0.0, 0.0, 100.0),
+            )),
+            bounds: Some((Vector::ZERO, 5.0)),
+            parts: vec![part(0x22, 0x1234, 1, vec![sphere(PART_AT, 0.5)])],
+        },
+        ..TargetView::default()
+    };
+    set_player_target(&mut ui, id, Some(Some(view)));
+    let gates = crate::hud::EventGates {
+        mouse_pick_blocked: false,
+        player_ship: true,
+        key_down: true,
+    };
+    assert!(ui.with_widget(id, false, |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<HudTarget>()
+            .is_some_and(|t| t.on_event(ui, 0x58, gates))
+    }));
+    for _ in 0..30 {
+        ui.update_all(FRAME);
+    }
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(t.expanded && t.mode == 1 && t.view_id == Some(7));
+    assert_eq!((t.view_center, t.view_radius), (Vector::ZERO, 5.0));
+    (ui, id)
+}
+
+#[test]
+fn the_view_s_draw_points_the_camera_and_enables_the_pick() {
+    let (mut ui, id) = open_on_view();
+    // Before the draw the pick answers nothing.
+    let pick = pick_at(&mut ui, id);
+    assert_eq!(pick, None);
+    ui.draw_all(&mut QuadHost::default());
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(t.sub_target_pick_enabled);
+    // From the ship's side, 5 * 1.1 / tan(35) from the object's centre.
+    let camera = t.view_camera;
+    assert_eq!(camera.world, Matrix::IDENTITY);
+    let distance = view_camera::inv_tan_half_fov() * 5.0 * 1.1;
+    assert!((camera.world_pos.z - distance).abs() < 1e-4);
+    assert_eq!((camera.world_pos.x, camera.world_pos.y), (0.0, 0.0));
+    assert_eq!(camera.half_fov_x_deg, view_camera::VIEW_HALF_FOV_X);
+    // Its viewport lies within the panel's hit box on screen.
+    let [l, t0, r, b] = camera.viewport;
+    assert!(l < r && t0 < b && l > 0 && b < 768);
+}
+
+#[test]
+fn the_cursor_over_a_part_names_it_and_a_press_picks_it() {
+    let (mut ui, id) = open_on_view();
+    ui.draw_all(&mut QuadHost::default());
+    // The cursor on the part's centre as the view camera shows it.
+    let camera = ui.widget::<HudTarget>(id).unwrap().view_camera;
+    let (x, y, _) = camera
+        .project(Vector::new(PART_AT[0], PART_AT[1], PART_AT[2]))
+        .unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let cursor = (x as i32, y as i32);
+    ui.cursor = cursor;
+    let pick = pick_at(&mut ui, id);
+    assert_eq!(
+        pick,
+        Some(tool_tip::SubTargetPick {
+            sub_id: 0x22,
+            ids: 0x1234,
+            count: 1
+        })
+    );
+    // The update names it (the tool tip's key), the press picks it for
+    // the client's command 0x1c.
+    ui.update_all(FRAME);
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().sub_target_id, 0x22);
+    assert!(ui.with_widget(id, false, |w, ui| {
+        w.mouse_event(ui, id, MouseButton::LEFT_DOWN)
+    }));
+    assert_eq!(
+        ui.widget::<HudTarget>(id).unwrap().pending_sub_target,
+        Some((7, 0x22))
+    );
+    // The cursor away from the part: nothing is named.
+    ui.cursor = (cursor.0 + 30, cursor.1);
+    ui.update_all(FRAME);
+    assert_eq!(
+        ui.widget::<HudTarget>(id).unwrap().sub_target_id,
+        SUBOBJ_ID_NONE
+    );
+    // Without the drawn cursor the pick is blocked.
+    ui.cursor = cursor;
+    ui.cursor_drawn = false;
+    let pick = pick_at(&mut ui, id);
+    assert_eq!(pick, None);
+}
+
+#[test]
+fn another_mode_or_no_wires_leaves_the_pick_off() {
+    let (mut ui, id) = open_on_view();
+    ui.widget_mut::<HudTarget>(id).unwrap().mode = 0;
+    ui.draw_all(&mut QuadHost::default());
+    assert!(!ui.widget::<HudTarget>(id).unwrap().sub_target_pick_enabled);
+    // Mode 1 with option 0xb (`SHIP WIRES`) off.
+    struct NoWires;
+    impl neuron_client::ui::services::UiServices for NoWires {
+        fn player_ship(&mut self) -> bool {
+            true
+        }
+        fn game_option(&mut self, index: u32) -> i32 {
+            i32::from(index != 0x0b)
+        }
+    }
+    ui.services = Box::new(NoWires);
+    ui.widget_mut::<HudTarget>(id).unwrap().mode = 1;
+    ui.draw_all(&mut QuadHost::default());
+    assert!(!ui.widget::<HudTarget>(id).unwrap().sub_target_pick_enabled);
+}
+
+/// The ships' system and archetype of the formation tests.
+const SYSTEM: u32 = 7;
+
+fn ship_at(world: &mut World, id: u32, position: Vector) -> ObjHandle {
+    let me = crate::player_behavior::formation_tests::ship(world, id);
+    world.get_mut(me).unwrap().engine.position = position;
+    me
+}
+
+fn view_of(world: &mut World, me: ObjHandle) -> Option<TargetView> {
+    let mut names = super::super::target_view::SolarNames::default();
+    super::super::target_view::read(world, me, SYSTEM, &mut names, &BTreeMap::new())
+}
+
+fn target(world: &mut World, me: ObjHandle, other: ObjHandle) {
+    let _ = crate::player_target::set_target(world, me, Some(other), SUBOBJ_ID_NONE);
+}
+
+#[test]
+fn the_view_reads_a_cloaked_or_far_target() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let near = ship_at(&mut world, 2, Vector::new(6000.0, 0.0, 8000.0));
+    let far = ship_at(&mut world, 3, Vector::new(6000.0, 0.0, 8000.1));
+    target(&mut world, me, near);
+    let view = view_of(&mut world, me).unwrap();
+    // Exactly 10 km is not beyond it.
+    assert!(!view.far && !view.cloaked);
+    assert_eq!(
+        view.geometry.ship_transform,
+        Some(Transform::new(Matrix::IDENTITY, Vector::ZERO))
+    );
+    assert_eq!(
+        view.geometry.transform.translation,
+        Vector::new(6000.0, 0.0, 8000.0)
+    );
+    target(&mut world, me, far);
+    assert!(view_of(&mut world, me).unwrap().far);
+    target(&mut world, me, near);
+    world
+        .get_mut(near)
+        .and_then(|o| o.as_equipped_mut())
+        .unwrap()
+        .cloak_percent = 1.0;
+    let view = view_of(&mut world, me).unwrap();
+    assert!(view.cloaked && !view.far);
+}
+
+fn apply(ui: &mut Ui, world: &mut World, me: ObjHandle) -> Vec<game_sim::protocol::ToServer> {
+    let mut groups = crate::hud::weapon_groups::WeaponGroups::default();
+    crate::hud::apply_commands(
+        ui,
+        world,
+        Some(me),
+        crate::hud::PlayerCommandState {
+            groups: &mut groups,
+            equipment: &[],
+            ship_arch: 0,
+            single_player: true,
+            credits: 0,
+            objects: None,
+            fires: &mut Vec::new(),
+        },
+    )
+}
+
+fn ship_target(world: &World, me: ObjHandle) -> Option<ObjHandle> {
+    world
+        .inspect(me)
+        .and_then(|i| i.ship)
+        .and_then(|s| s.target)
+}
+
+#[test]
+fn the_update_clears_a_cloaked_or_far_target_and_keeps_a_near_one() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let near = ship_at(&mut world, 2, Vector::new(0.0, 0.0, 9000.0));
+    let far = ship_at(&mut world, 3, Vector::new(0.0, 0.0, 11000.0));
+    let cloaked = ship_at(&mut world, 4, Vector::new(0.0, 0.0, 500.0));
+    world
+        .get_mut(cloaked)
+        .and_then(|o| o.as_equipped_mut())
+        .unwrap()
+        .cloak_percent = 1.0;
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let mut reader = IniReader::new();
+    let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+    // The panel opened (the first updates slide it open).
+    set_player_target(&mut ui, id, Some(None));
+    for _ in 0..30 {
+        ui.update_all(FRAME);
+    }
+    for (other, kept) in [(near, true), (far, false), (cloaked, false)] {
+        target(&mut world, me, other);
+        let view = view_of(&mut world, me);
+        set_player_target(&mut ui, id, Some(view));
+        ui.update_all(FRAME);
+        let t = ui.widget::<HudTarget>(id).unwrap();
+        let other_id = world.get(other).unwrap().simple.id;
+        if kept {
+            assert_eq!(t.pending_lost_clear, None);
+            assert_eq!(t.view_id, Some(other_id));
+        } else {
+            // The panel drops the view at once.
+            assert_eq!(t.pending_lost_clear, Some(other_id));
+            assert_eq!(t.view_id, None);
+        }
+        // The client clears the ship's target after the update, with the
+        // server's packet.
+        let out = apply(&mut ui, &mut world, me);
+        if kept {
+            assert!(out.is_empty());
+            assert_eq!(ship_target(&world, me), Some(other));
+        } else {
+            assert_eq!(out.len(), 1);
+            assert!(matches!(
+                &out[0],
+                game_sim::protocol::ToServer::Common(game_sim::protocol::CommonMessage::SetTarget(
+                    p
+                )) if p.target_id == 0
+            ));
+            assert_eq!(ship_target(&world, me), None);
+        }
+    }
+}
+
+#[test]
+fn the_clear_waits_for_the_target_it_was_made_for() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let near = ship_at(&mut world, 2, Vector::new(0.0, 0.0, 900.0));
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let mut reader = IniReader::new();
+    let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+    // The panel found object 3 lost, but the ship has since picked another.
+    ui.widget_mut::<HudTarget>(id).unwrap().pending_lost_clear = Some(3);
+    target(&mut world, me, near);
+    assert!(apply(&mut ui, &mut world, me).is_empty());
+    assert_eq!(ship_target(&world, me), Some(near));
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().pending_lost_clear, None);
+}

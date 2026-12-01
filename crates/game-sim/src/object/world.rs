@@ -699,6 +699,17 @@ impl World {
         &self.scene
     }
 
+    /// `GetInstanceExtent(instance, flags)` on the scene: with flag 1 the
+    /// instance's own sphere, else the sphere around its subtree (cached);
+    /// the centre in the instance's space, -1 for a missing instance.
+    pub fn instance_extent(
+        &mut self,
+        instance: Option<neuron_core::scene::InstanceId>,
+        flags: u32,
+    ) -> (f32, Vector) {
+        self.scene.instance_extent(instance, flags)
+    }
+
     /// `EngineObject::get_centered_radius`: the object's radius and its
     /// centre (+0x38, +0x3c). The reference's object is its root instance's
     /// transform, so the engine's `SetInstanceExtent(root, 1, ..)` (a mesh
