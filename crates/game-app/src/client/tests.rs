@@ -498,3 +498,26 @@ fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interfa
         },
     );
 }
+
+#[test]
+fn the_unported_counts_are_listed_by_kind_and_name() {
+    let calls: Calls = Rc::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "", &calls, &mut start, |_, cx| {
+        assert!(cx.core.unported_lines().is_empty());
+        cx.core
+            .unported_kept
+            .0
+            .insert("FLPACKET_SERVER_SETNUMKILLS", 2);
+        cx.core.unported_kept.1.insert("SendServerDamageObject", 6);
+        cx.core.unported_kept.1.insert("PlayOrRewindUiSoundSlot", 1);
+        assert_eq!(
+            cx.core.unported_lines(),
+            [
+                r#"{"rec":"unported","kind":"message","name":"FLPACKET_SERVER_SETNUMKILLS","count":2}"#,
+                r#"{"rec":"unported","kind":"effect","name":"PlayOrRewindUiSoundSlot","count":1}"#,
+                r#"{"rec":"unported","kind":"effect","name":"SendServerDamageObject","count":6}"#,
+            ]
+        );
+    });
+}

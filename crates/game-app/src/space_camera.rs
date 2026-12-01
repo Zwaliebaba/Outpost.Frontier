@@ -60,6 +60,18 @@ pub enum SpaceCameraMode {
 }
 
 impl SpaceCameraMode {
+    /// The camera is an `FHudCamera` (first person, third person, turret,
+    /// rear view), whose `DrawScene` ends with the HUD's draw
+    /// (`HudCameraDraw`); the others are `FGameCamera`s, whose `DrawScene`
+    /// draws the scene alone.
+    #[must_use]
+    pub fn is_hud_camera(self) -> bool {
+        matches!(
+            self,
+            Self::FirstPerson | Self::ThirdPerson | Self::Turret | Self::Rearview
+        )
+    }
+
     /// The modes in controller order.
     pub const ALL: [Self; 8] = [
         Self::FirstPerson,
@@ -463,6 +475,23 @@ pub fn is_hard_cut(old: Option<&[f32; 9]>, new: &[f32; 9]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_hud_cameras_draw_the_hud() {
+        let drawn: Vec<_> = SpaceCameraMode::ALL
+            .into_iter()
+            .filter(|m| m.is_hud_camera())
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                SpaceCameraMode::FirstPerson,
+                SpaceCameraMode::ThirdPerson,
+                SpaceCameraMode::Turret,
+                SpaceCameraMode::Rearview,
+            ]
+        );
+    }
 
     #[test]
     fn the_mode_names_select_as_the_switch_does() {
