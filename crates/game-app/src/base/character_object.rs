@@ -445,6 +445,76 @@ impl CharacterObject {
     }
 }
 
+/// `FCharacterObject::Update`'s script part, for a character that updates
+/// itself: with the OBJECTS and CHARACTERS options on, a character a script
+/// let go (state 2) has its own script again (`RestartOwnScript`) and no
+/// more self-update. The pose's walk of the mixer, the tooltip and the
+/// cursor are D1712's.
+pub fn update_character(
+    character: &SharedCharacter,
+    options_on: bool,
+    sequences: &mut ScriptManager,
+    cx: &mut ScriptCx<'_>,
+) {
+    if !options_on {
+        return;
+    }
+    if character.borrow().script_state == 2 {
+        character.borrow_mut().script_state = 0;
+        restart_own_script(character, sequences, cx);
+        character.borrow_mut().no_update = true;
+    }
+}
+
+/// `RestartOwnScript`: a live own script restarts (`RestartCurrent`) when it
+/// played before, else plays; without one the idle script, unless it
+/// already is the own one, is made (not spatial) and, unless a script has
+/// the character, played.
+pub fn restart_own_script(
+    character: &SharedCharacter,
+    sequences: &mut ScriptManager,
+    cx: &mut ScriptCx<'_>,
+) {
+    let (own, playing) = {
+        let c = character.borrow();
+        (c.own_script, c.own_script_playing)
+    };
+    if let Some(id) = own {
+        if let Some(sequence) = sequences.sequence_mut(id) {
+            if playing {
+                sequence.restart_current();
+            } else {
+                sequence.play(cx);
+                character.borrow_mut().own_script_playing = true;
+            }
+        }
+        sequences.reap(cx.host);
+        return;
+    }
+    let idle = character.borrow().props.script.clone();
+    {
+        let c = character.borrow();
+        if let (Some(i), Some(n)) = (idle.as_deref(), c.own_script_name.as_deref())
+            && eq_ignore_case(c_text(i), c_text(n))
+        {
+            return;
+        }
+    }
+    character.borrow_mut().own_script_name = idle.clone();
+    let made = create_own_script(character, idle.as_deref(), false, sequences, cx);
+    character.borrow_mut().own_script = made;
+    if character.borrow().script_state != 0 {
+        return;
+    }
+    if let Some(id) = made
+        && let Some(sequence) = sequences.sequence_mut(id)
+    {
+        sequence.play(cx);
+        character.borrow_mut().own_script_playing = true;
+    }
+    sequences.reap(cx.host);
+}
+
 /// The rest of `Load`: no self-update; the idle script made the own one
 /// unless it already is (`SetOwnScript` with the description's spatial
 /// flag); then the own script run on by one full step and, when above 0,

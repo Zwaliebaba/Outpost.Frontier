@@ -31,7 +31,7 @@ use neuron_core::rng::CrtRand;
 
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter, set_own_script,
-    start_own_script,
+    start_own_script, update_character,
 };
 use super::location_controller::LocationHost;
 use super::market::ClientMarket;
@@ -1066,11 +1066,63 @@ impl LocationHost for ClientLocationHost<'_> {
             runtime.scene_flags[2] = false;
             self.runtimes.insert(room, runtime);
         }
+        // The room objects that update themselves (`+0x04` clear): the
+        // characters a script let go.
+        let options_on = self.ui.as_deref_mut().is_none_or(|ui| {
+            ui.services.game_option(GAME_OPT_OBJECTS) != 0
+                && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
+        });
+        let characters: Vec<SharedCharacter> = self
+            .runtimes
+            .values()
+            .flat_map(|r| r.character_objects.iter().flatten().cloned())
+            .filter(|c| !c.borrow().no_update)
+            .collect();
+        if !characters.is_empty() {
+            let mut host = RoomCameras {
+                sound: &mut *self.sound,
+                cinema: self.cinema.as_deref_mut(),
+                effects: &mut self.effects,
+                runtimes: self.runtimes,
+                entering: None,
+                pool: self.sequences.pool.clone(),
+                rtc_done: &mut self.rtc_done,
+                character_scripts: Vec::new(),
+            };
+            let mut cx = ScriptCx {
+                source: self.source,
+                module: self.scripts,
+                reports: self.reports,
+                host: &mut host,
+                game: self.game,
+                rooms: &HostRooms {
+                    rooms,
+                    runtimes: self.runtimes,
+                },
+                engine: self
+                    .engine
+                    .as_deref_mut()
+                    .map(|e| -> &mut dyn InstanceEngine { e }),
+                rand: Some(self.rand),
+            };
+            for character in &characters {
+                update_character(character, options_on, self.sequences, &mut cx);
+            }
+            for r in std::mem::take(&mut host.character_scripts) {
+                if let Some(runtime) = self.runtimes.get_mut(&r) {
+                    runtime.scene_flags[2] = true;
+                }
+            }
+        }
         self.apply_camera_writes();
         self.apply_sound_commands();
         self.apply_deform_commands();
     }
 }
+
+/// `kGameOptObjectsGroup` and `kGameOptCharacters`.
+const GAME_OPT_OBJECTS: u32 = 0x1b;
+const GAME_OPT_CHARACTERS: u32 = 0x1c;
 
 #[cfg(test)]
 mod tests {
