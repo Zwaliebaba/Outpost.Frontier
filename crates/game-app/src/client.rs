@@ -700,6 +700,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             crate::hud::PlayerCommandState {
                 groups: &mut player.weapon_groups,
                 equipment: &player.equipment,
+                ship_arch: player.ship_arch,
+                single_player: link.receiver.single_player,
             },
         );
         for message in messages {

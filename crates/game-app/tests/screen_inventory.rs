@@ -194,7 +194,12 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         Planned("P5.11 (stream D)"),
     ),
     (Factory, "NN_OfferDialog", Planned("P5.11 (stream D)")),
-    (Factory, "NN_Scanner", Planned("P5.11 (stream D)")),
+    // The whole client's scanner run (n1) against the C++ client's.
+    (
+        Factory,
+        "NN_Scanner",
+        Compared("../../../apps/outpost-frontier/tests/hud_flight.rs", "NN_Scanner"),
+    ),
     // Multiplayer.
     (Factory, "ChatControl", Multiplayer),
     (Factory, "ChatTextInputDisplay", Multiplayer),

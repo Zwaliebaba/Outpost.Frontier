@@ -516,7 +516,8 @@ jobs:
           cargo test --locked -p outpost-frontier --test load_game -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The HUD in flight through the whole client (P5.7): hud_target.txt run by the
-          # client's context over the in-process server from t1's user folder, against run t1.
+          # client's context over the in-process server from t1's user folder, against run t1;
+          # and the cargo scanner (P5.11): hud_scanner.txt from n1's user folder against run n1.
           cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
