@@ -205,7 +205,7 @@ impl ClientSound {
     /// Slot 23 (`AltStart`), the stream opened: true without a streamer;
     /// otherwise false when the stream does not open ("Failed to start
     /// streamer sound").
-    fn open_stream(&mut self, env: &mut SoundEnv<'_>, key: u32, arch: ArchRef) -> bool {
+    pub(super) fn open_stream(&mut self, env: &mut SoundEnv<'_>, key: u32, arch: ArchRef) -> bool {
         if env.device.streamer().is_none() {
             return true;
         }
