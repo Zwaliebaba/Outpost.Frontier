@@ -9,9 +9,11 @@
 //! `UpdateTabAndCruise`, `SetFrameButtonCount`) over the player ship's
 //! behaviour manager, which the bar reads through the [`ManeuverFlight`]
 //! its owner hands it each frame ([`set_flight`], [`ManeuverFlight::read`]).
-//! The throttle ramp, the maneuver requests (`OnEvent`, `RequestManeuver`,
-//! `ActivateManeuver`, `OnResult`) and the auto-hiding `Draw` come with the
-//! HUD's input and draw (D1131).
+//! The commands (`OnEvent`, the buttons' `SetProperty`) queue for the
+//! client, which applies them with the throttle ramp, `RequestManeuver`
+//! and `ActivateManeuver` ([`super::maneuver_input`]); the voices, the
+//! formation's `OnResult` and the wheel are D2005's, and the auto-hiding
+//! `Draw` comes with the HUD's draw.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -272,6 +274,9 @@ pub struct HudManeuvers {
     pub throttle_rate: f32,
     /// The player ship's state its owner handed it ([`set_flight`]).
     pub flight: Option<ManeuverFlight>,
+    /// The commands the bar took, for the client to apply
+    /// ([`super::maneuver_input::apply`]).
+    pub pending: Vec<super::maneuver_input::ManeuverCommand>,
 }
 
 /// The children `Create` makes, in its order.
@@ -403,6 +408,106 @@ impl Children {
 }
 
 impl HudManeuvers {
+    /// `HUD_Maneuvers::OnEvent`: the flight commands, queued for the
+    /// client ([`super::maneuver_input`]). The brake key's release always;
+    /// with the pick blocked or the letterbox up only the strafe keys'
+    /// releases; otherwise nothing without the player ship's behaviour
+    /// manager (the HUD's last [`ManeuverFlight`]).
+    pub fn on_event(&mut self, ui: &mut Ui, msg: u32, gates: super::EventGates) -> bool {
+        use super::maneuver_input::ManeuverCommand as C;
+        if msg == 0x78 && !gates.key_down {
+            self.pending.push(C::BrakeReverse(false));
+            return true;
+        }
+        if gates.mouse_pick_blocked || ui.services.letterbox_visible() {
+            if !(0x85..=0x88).contains(&msg) || gates.key_down {
+                return false;
+            }
+            self.pending.push(C::StrafeBurst(0));
+            return true;
+        }
+        let Some(flight) = self.flight.as_ref().filter(|_| gates.player_ship) else {
+            return false;
+        };
+        let current = flight.behavior;
+        match msg {
+            0x81 | 0x82 => self.pending.push(C::Trail(msg == 0x81)),
+            0x83 => self.pending.push(C::Request(5)),
+            // A strafe key down gives its direction; a release stops the
+            // burst (another strafe key still held is D2005's).
+            0x85..=0x88 => self.pending.push(C::StrafeBurst(if gates.key_down {
+                i32::try_from(msg - 0x84).unwrap_or(0)
+            } else {
+                0
+            })),
+            0x45 => self.pending.push(C::ToggleCruise),
+            // USER_CANCEL: the main button's open panel takes it first;
+            // with a maneuver or cruise running, it cancels them. (The
+            // turret view's 0xbf is D1112's; a failed free-flight request
+            // answering false is D2005's.)
+            0x0f => {
+                if main_button_has_active_panel(ui) {
+                    return false;
+                }
+                let maneuver = current != -1 && current != 0x13;
+                if maneuver || flight.cruise_active {
+                    self.pending.push(C::Cancel);
+                }
+            }
+            0x77 => self.pending.push(C::ToggleEngine),
+            0x78 => self.pending.push(C::BrakeReverse(true)),
+            0x43 => self.throttle_rate = if gates.key_down { 1.0 } else { 0.0 },
+            0x44 => {
+                self.pending.push(C::StopCruise);
+                self.throttle_rate = if gates.key_down { -1.0 } else { 0.0 };
+            }
+            // The mouse wheel's throttle step (`GetClientMouseWheel`,
+            // D2005).
+            0x04 => {}
+            0x74 | 0x76 | 0x79..=0x7b | 0x7e..=0x80 | 0xc6 => {
+                if let Some(i) = self
+                    .maneuvers
+                    .iter()
+                    .take(4)
+                    .position(|m| m.command == msg.cast_signed())
+                {
+                    self.activate(ui, i);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `ActivateManeuver`'s gates (the player, the pick), queued.
+    fn activate(&mut self, ui: &mut Ui, index: usize) {
+        if !ui.services.player_ship() || super::contact_list::mouse_pick_blocked(ui) {
+            return;
+        }
+        self.pending
+            .push(super::maneuver_input::ManeuverCommand::Activate(index));
+    }
+
+    /// The bar's state for [`super::maneuver_input::apply`].
+    #[must_use]
+    pub fn bar_state(&self) -> super::maneuver_input::BarState {
+        super::maneuver_input::BarState {
+            behavior_ids: self.maneuvers.iter().map(|m| m.behavior_id).collect(),
+            trail_distance: self.trail_distance,
+            trail_field14: self.trail_field14,
+            field3a4: self.field3a4,
+            field3a8: self.field3a8,
+        }
+    }
+
+    /// The state [`super::maneuver_input::apply`] changed.
+    pub fn set_bar_state(&mut self, bar: &super::maneuver_input::BarState) {
+        self.trail_distance = bar.trail_distance;
+        self.trail_field14 = bar.trail_field14;
+        self.field3a4 = bar.field3a4;
+        self.field3a8 = bar.field3a8;
+    }
+
     /// `UpdateButtons`: each of the four buttons (in the order 0, 2, 1,
     /// 3) shown, available or gray, the frame sized to the count, the
     /// shown buttons laid out from the left, then the tab and the cruise
@@ -674,9 +779,27 @@ impl Widget for HudManeuvers {
     }
     /// `HUD_Maneuvers::SetProperty`: only 0x26 (a button activated), which
     /// waits for the maneuver requests; nothing goes to `WinControl`.
-    fn property(&mut self, _ui: &mut Ui, _id: NodeId, _property: Property<'_>) -> isize {
+    /// `HUD_Maneuvers::SetProperty`: a maneuver button's click activates
+    /// its maneuver (with the player's object); nothing is forwarded.
+    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+        if let Property::FromChild {
+            msg: 0x26, from, ..
+        } = property
+            && ui.services.player_ship()
+            && let Some(i) = self.buttons.iter().position(|&b| b == Some(from))
+        {
+            self.activate(ui, i);
+        }
         0
     }
+}
+
+/// `NnMainButtonHasActivePanel`: the NeuroNet bar has an open button
+/// (`+0x3a8`).
+fn main_button_has_active_panel(ui: &Ui) -> bool {
+    ui.find_by_name(b"NN_MainButton")
+        .and_then(|b| ui.widget::<crate::neuronet::main_button::NnMainButton>(b))
+        .is_some_and(|b| b.open_button.is_some())
 }
 
 /// The element (`HUD_Maneuvers`'s `HUDItem` face).
@@ -940,5 +1063,63 @@ mod tests {
         // Goto is current, so its button is gray.
         let goto_mesh = &ui.win_control(buttons[1].unwrap()).unwrap().mesh_path;
         assert_eq!(goto_mesh, b"b.3db");
+    }
+
+    #[test]
+    fn the_commands_wait_for_the_client() {
+        use crate::hud::maneuver_input::ManeuverCommand as C;
+        let (mut ui, id) = load();
+        ui.services = Box::new(Player);
+        ui.cursor_drawn = true;
+        let gates = |down: bool| crate::hud::EventGates {
+            mouse_pick_blocked: false,
+            player_ship: true,
+            key_down: down,
+        };
+        let on_event = |ui: &mut Ui, msg: u32, g| {
+            ui.with_widget(id, false, |w, ui| {
+                w.as_any_mut()
+                    .downcast_mut::<HudManeuvers>()
+                    .is_some_and(|m| m.on_event(ui, msg, g))
+            })
+        };
+        // Without the ship's flight only the brake key's release.
+        assert!(!on_event(&mut ui, 0x45, gates(true)));
+        assert!(on_event(&mut ui, 0x78, gates(false)));
+        ui.widget_mut::<HudManeuvers>(id).unwrap().flight = Some(ManeuverFlight {
+            behavior: 0x13,
+            ..ManeuverFlight::default()
+        });
+        for (msg, down) in [
+            (0x45, true),
+            (0x79, true),
+            (0xc6, true),
+            (0x86, true),
+            (0x86, false),
+            (0x0f, true),
+        ] {
+            assert!(on_event(&mut ui, msg, gates(down)), "{msg:#x}");
+        }
+        // The ramp keys set the rate.
+        assert!(on_event(&mut ui, 0x44, gates(true)));
+        let m = ui.widget_mut::<HudManeuvers>(id).unwrap();
+        assert_eq!(m.throttle_rate, -1.0);
+        // Dock is the third line, FreeFlight the first; USER_CANCEL in free
+        // flight without cruise queues nothing.
+        assert_eq!(
+            std::mem::take(&mut m.pending),
+            [
+                C::BrakeReverse(false),
+                C::ToggleCruise,
+                C::Activate(2),
+                C::Activate(0),
+                C::StrafeBurst(2),
+                C::StrafeBurst(0),
+                C::StopCruise,
+            ]
+        );
+        // The keys' ids are the keymap's.
+        assert_eq!(crate::keymap::nickname_id(b"USER_MANEUVER_DOCK"), 0x79);
+        assert!(!on_event(&mut ui, 0x1234, gates(true)));
     }
 }

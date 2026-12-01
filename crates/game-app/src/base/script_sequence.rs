@@ -1,0 +1,1386 @@
+//! The gameflow's scene-script sequences (`gf_script_object.cpp`, work
+//! package P5.9): the script manager (`FGfScriptManager`), its sequences
+//! (`FGfScriptSequence`), their script slots (`FGfScriptEntry`) and the
+//! script each slot runs (`FGfScript`), over the client's scene-script
+//! engine (`SceneProgramLoad`).
+//!
+//! A sequence plays its entries one after another; an entry's kind picks
+//! the next one (`NextEntryIndex`): 0 goes on, 5 (traffic) repeats, and the
+//! offer kinds 1 to 4 and 6 branch on the player's answer. The script's
+//! clock is the engine's; it finishes at the script's duration unless it
+//! loops.
+//!
+//! What a sequence does to the rest of the client (the fade, the
+//! letterbox, the cursor and the hotspots, the room camera, the ducking of
+//! the room's audio, the location change and `RTCDone`) goes through the
+//! [`SequenceHost`] the caller hands in. The scripts spawn no objects yet
+//! (`FGfScript::Spawn` and the `SceneScript_*` components, divergence
+//! D1705), so they play no sounds, no offer or info dialog opens, and
+//! no player pose is saved.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use game_sim::data::config::GameData;
+use game_sim::data::{DataSource, Reports};
+use game_sim::protocol::fmtstr::FmtStr;
+use neuron_client::scene_script::playback::{EntityControls, Player};
+use neuron_client::scene_script::{ScriptModule, build, load};
+use neuron_core::hash::eq_ignore_case;
+
+use super::room_data::RoomData;
+use super::scene_components::{
+    Component, ComponentKind, Controls, Frame, SharedComponent, SharedPool, entity,
+};
+
+const SCENE_PROGRAM: &str = "Common\\SceneProgram.cpp";
+
+/// `kSceneScriptEntitySound`.
+const SOUND: i32 = 6;
+
+/// The sequence's capacity (`new FGfScriptEntry[0x20]`).
+pub const ENTRY_CAPACITY: usize = 0x20;
+
+/// The entry kinds (`FGfScriptEntry::Kind`).
+pub mod kind {
+    /// A plain script.
+    pub const PLAIN: i32 = 0;
+    /// An offer (the offer dialog opens).
+    pub const OFFER: i32 = 1;
+    /// An Accept branch.
+    pub const ACCEPT: i32 = 2;
+    /// A Decline branch.
+    pub const DECLINE: i32 = 3;
+    /// An info box, then the Accept branch.
+    pub const INFO: i32 = 4;
+    /// A traffic script, which repeats.
+    pub const TRAFFIC: i32 = 5;
+    /// The branch of a group offer another player took.
+    pub const OTHER: i32 = 6;
+}
+
+/// A loaded scene script (`IScriptEngine`, `SceneProgramLoad`).
+pub struct SceneProgram {
+    player: Player,
+}
+
+impl SceneProgram {
+    /// `SceneProgramLoad(path)`: none for an empty path or a file that
+    /// does not open (each with the reference's report); a file that does
+    /// not run gives an engine with nothing in it, as the reference does
+    /// not test `Slot4Load`.
+    pub fn load(
+        source: &dyn DataSource,
+        path: &[u8],
+        module: &mut ScriptModule,
+        reports: &mut Reports,
+    ) -> Option<SceneProgram> {
+        let path = neuron_core::hash::c_str(path);
+        if path.is_empty() {
+            reports.push(
+                SCENE_PROGRAM,
+                0x18,
+                "*** WARNING: Skipping null script filename...",
+            );
+            return None;
+        }
+        let Some(bytes) = source.read(path) else {
+            reports.push(
+                SCENE_PROGRAM,
+                0x30,
+                format!(
+                    "*** ERROR: Cannot load script file {}",
+                    String::from_utf8_lossy(path)
+                ),
+            );
+            return None;
+        };
+        let mut player = Player::new();
+        if let Ok(summary) = load(&mut module.vm, &bytes)
+            && let Ok(scene) = build(&mut module.vm, &mut module.state, &bytes, summary, false)
+        {
+            player.load(&scene, summary.duration_ms);
+        }
+        Some(SceneProgram { player })
+    }
+
+    /// The engine's playback.
+    #[must_use]
+    pub fn player(&self) -> &Player {
+        &self.player
+    }
+
+    /// `Slot17GetDuration`.
+    #[must_use]
+    pub fn duration(&self) -> i32 {
+        self.player.duration()
+    }
+
+    /// `Slot19GetClock`.
+    #[must_use]
+    pub fn clock(&self) -> i32 {
+        self.player.clock()
+    }
+
+    /// `GfScriptFindBackgroundAudio`: whether a SOUND entity's template
+    /// is `BackgroundAmbient`, and whether one is `BackgroundMusic`.
+    #[must_use]
+    pub fn background_audio(&self) -> (bool, bool) {
+        let mut ambient = false;
+        let mut music = false;
+        let count = self.player.live_entity_count() as i32;
+        for index in 0..count {
+            let Some(e) = self.player.entity_snap(index) else {
+                continue;
+            };
+            if e.kind != SOUND {
+                continue;
+            }
+            let template = e.template_name.unwrap_or_default();
+            if eq_ignore_case(template, b"BackgroundAmbient") {
+                ambient = true;
+            } else if eq_ignore_case(template, b"BackgroundMusic") {
+                music = true;
+            }
+        }
+        (ambient, music)
+    }
+}
+
+/// The room camera a sequence saves at its setup and restores at its stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SavedCamera {
+    /// The orientation (row-major), then the position.
+    pub transform: [f32; 12],
+    pub half_fov_x: f32,
+    pub z_near: f32,
+    pub z_far: f32,
+}
+
+/// What a sequence does to the rest of the client. Every call does
+/// nothing by default.
+pub trait SequenceHost {
+    /// `GetFadeDuration`.
+    fn fade_duration(&self) -> f32 {
+        0.0
+    }
+    /// `SetFadeTarget(target, speed)`.
+    fn set_fade_target(&mut self, _target: f32, _speed: f32) {}
+    /// `SetFadeImmediate(level)`.
+    fn set_fade_immediate(&mut self, _level: f32) {}
+    /// `HoldGameflowTime`.
+    fn hold_time(&mut self) {}
+    /// `SetGameflowArrivalDelayMs`: the arrival caption waits for the
+    /// script just added.
+    fn set_arrival_delay(&mut self, _ms: u32) {}
+    /// The gameflow's skip latch (`GfScriptSequenceSkipLatch`).
+    fn skip_latch(&self) -> bool {
+        false
+    }
+    /// `SetLetterboxTarget(target, rate)`.
+    fn letterbox(&mut self, _target: f32, _rate: f32) {}
+    /// `LockHotspotInput` (true) or `UnlockHotspotInput`.
+    fn lock_hotspots(&mut self, _locked: bool) {}
+    /// `SetClientMouseCursorDrawFlag`.
+    fn cursor_draw(&mut self, _on: bool) {}
+    /// The room runtime's camera, for the room (`GetRoomRuntimeCamera`).
+    fn room_camera(&mut self, _room: u32) -> Option<SavedCamera> {
+        None
+    }
+    /// The room camera set back (`RoomCameraSetTransform` and its kin).
+    fn restore_room_camera(&mut self, _room: u32, _camera: &SavedCamera) {}
+    /// The room's ambience ducked (`FadeClientBackgroundAmbient(3, …)`
+    /// and the Gf fade target), slowly or by the ducking config.
+    fn duck_ambient(&mut self, _slow: bool) {}
+    /// The room's ambience back to 0 dB.
+    fn restore_ambient(&mut self, _slow: bool) {}
+    /// The room's music ducked.
+    fn duck_music(&mut self, _slow: bool) {}
+    /// The room's music back to 0 dB.
+    fn restore_music(&mut self, _slow: bool) {}
+    /// `CharacterInfoDb::FlushQueuedScripts`.
+    fn flush_queued_scripts(&mut self) {}
+    /// The stop's location change: the mission briefing for the
+    /// spaceflight location, else the room's change queued.
+    fn move_to_location(&mut self, _location: u32) {}
+    /// `RoomControlRequestCharacterScripts` on the room.
+    fn request_character_scripts(&mut self, _room: u32) {}
+    /// `IServer::RTCDone(session, id)`.
+    fn rtc_done(&mut self, _id: u32) {}
+    /// The Gf audio fade stepped (`TickClientAudioFade`); whether it
+    /// moved.
+    fn tick_audio_fade(&mut self, _seconds: f32) -> bool {
+        false
+    }
+}
+
+/// A host that does nothing.
+pub struct NoHost;
+
+impl SequenceHost for NoHost {}
+
+/// What a sequence's calls need: the data the scripts load from, the
+/// script module, the reports and the host.
+pub struct ScriptCx<'a> {
+    pub source: &'a dyn DataSource,
+    pub module: &'a mut ScriptModule,
+    pub reports: &'a mut Reports,
+    pub host: &'a mut dyn SequenceHost,
+    /// The game data (the RtcSlider of the entities' priorities); without
+    /// it every entity is enabled.
+    pub game: Option<&'a GameData>,
+    /// The rooms' data, for the setpoints and cameras a script names.
+    pub rooms: &'a dyn RoomSource,
+}
+
+/// The rooms' data by id (`GetRoomRuntimeRoomData`).
+pub trait RoomSource {
+    fn room_data(&self, room: u32) -> Option<&RoomData>;
+}
+
+/// No rooms.
+pub struct NoRooms;
+
+impl RoomSource for NoRooms {
+    fn room_data(&self, _room: u32) -> Option<&RoomData> {
+        None
+    }
+}
+
+/// One room's data.
+impl RoomSource for (u32, &RoomData) {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        (room == self.0).then_some(self.1)
+    }
+}
+
+/// The created objects of the findable sequences' running scripts, by
+/// sequence (`FindCreatedEntity`'s walk).
+pub type SharedCreated = Rc<RefCell<BTreeMap<SequenceId, Vec<SharedComponent>>>>;
+
+/// What a script's spawn reads besides its engine.
+struct SpawnCx<'b, 'a> {
+    cx: &'b mut ScriptCx<'a>,
+    room: Option<u32>,
+    frame: Frame,
+    pool: &'b SharedPool,
+    created: &'b SharedCreated,
+}
+
+/// The script a slot runs (`FGfScript`); its engine is the slot's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GfScript {
+    /// `+0x40`.
+    pub duration: i32,
+    /// `+0x44`: the next update runs the script out.
+    pub paused: bool,
+    /// `+0x45`.
+    pub torn_down: bool,
+    /// `+0x50`.
+    pub bind_mode: i32,
+    /// `+0x54`.
+    pub looping: bool,
+    /// `+0x55`.
+    pub field_55: bool,
+    /// `+0x56`.
+    pub apply_spatial: bool,
+    /// `+0x58`.
+    pub priority: i32,
+    /// `+0x5c`.
+    pub props_to_room: bool,
+    /// `+0x5d`: fade to black at the end.
+    pub fade: bool,
+    /// `+0x5e`.
+    pub fade_started: bool,
+    /// `+0x5f`.
+    pub finished: bool,
+    /// `+0x60`.
+    pub sounds_use_fade: bool,
+    /// `+0xa0`.
+    pub name: Option<Vec<u8>>,
+    /// `+0xa4`.
+    pub script_file: Option<Vec<u8>>,
+    /// `+0x48`: one object per entity, or none.
+    pub spawned: Vec<Option<SharedComponent>>,
+}
+
+/// `FGfScript::Start`'s flags.
+#[derive(Clone, Debug, Default)]
+struct StartFlags<'a> {
+    bind_mode: i32,
+    looping: bool,
+    field_55: bool,
+    apply_spatial: bool,
+    priority: i32,
+    fade: bool,
+    name: Option<&'a [u8]>,
+    props_to_room: bool,
+    sounds_use_fade: bool,
+}
+
+impl GfScript {
+    /// `Init` (`apply_spatial` 1, the rest cleared).
+    fn new() -> GfScript {
+        GfScript {
+            apply_spatial: true,
+            ..GfScript::default()
+        }
+    }
+
+    /// `Start`: the flags kept; with an engine, the duration read, the
+    /// loop set, the engine started and ticked by 0.
+    fn start(
+        &mut self,
+        engine: Option<&mut SceneProgram>,
+        file: Option<&[u8]>,
+        f: StartFlags,
+        spawn: SpawnCx<'_, '_>,
+    ) {
+        self.bind_mode = f.bind_mode;
+        self.field_55 = f.field_55;
+        self.apply_spatial = f.apply_spatial;
+        self.looping = f.looping;
+        self.props_to_room = f.props_to_room;
+        self.fade = f.fade;
+        self.priority = f.priority;
+        self.fade_started = false;
+        self.sounds_use_fade = f.sounds_use_fade;
+        self.name = f.name.map(<[u8]>::to_vec);
+        self.script_file = file.map(<[u8]>::to_vec);
+        let Some(engine) = engine else {
+            return;
+        };
+        self.duration = engine.duration();
+        self.spawn(engine, spawn);
+        // `CollectSoundEvents` and `StartScriptSounds`: no sound is
+        // spawned yet (D1705).
+        engine.player.set_loop(self.looping);
+        engine.player.start(0);
+        engine.player.tick(0);
+    }
+
+    /// `Update(ms)`: the clock advanced (or a paused script run out);
+    /// true once finished.
+    fn update(
+        &mut self,
+        engine: Option<&mut SceneProgram>,
+        ms: i32,
+        host: &mut dyn SequenceHost,
+    ) -> bool {
+        let Some(engine) = engine else {
+            self.finished = true;
+            return true;
+        };
+        if !self.finished {
+            if self.paused {
+                let clock = engine.clock();
+                engine.player.tick(self.duration.wrapping_sub(clock));
+                if self.fade {
+                    host.set_fade_immediate(1.0);
+                    self.fade_started = true;
+                }
+                self.finished = true;
+                self.paused = false;
+            } else {
+                // `GetSoundTailMs`: no voice line is held (D1705).
+                engine.player.tick(ms);
+                let clock = engine.clock();
+                if !self.looping && clock.cast_unsigned() >= self.duration.cast_unsigned() {
+                    self.finished = true;
+                }
+                if self.fade && !self.fade_started {
+                    let remaining = self
+                        .duration
+                        .cast_unsigned()
+                        .wrapping_sub(clock.cast_unsigned());
+                    let exact = f64::from(remaining) * 0.001;
+                    let seconds = exact as f32;
+                    // Not above the fade duration (`!(exact > fade)`).
+                    let fade = f64::from(host.fade_duration());
+                    if exact.partial_cmp(&fade) != Some(std::cmp::Ordering::Greater) {
+                        if seconds > 0.0 {
+                            host.set_fade_target(1.0, (1.0 / f64::from(seconds)) as f32);
+                        } else {
+                            host.set_fade_immediate(1.0);
+                        }
+                        self.fade_started = true;
+                    }
+                }
+            }
+        }
+        if self.finished {
+            engine.player.tick(100);
+            if self.fade {
+                host.set_fade_immediate(1.0);
+                self.fade_started = true;
+            }
+        }
+        self.finished
+    }
+
+    /// `Teardown`, once: every spawned object stopped and detached from
+    /// the engine, both names freed.
+    fn teardown(&mut self, engine: Option<&mut SceneProgram>, pool: &SharedPool) {
+        if self.torn_down {
+            return;
+        }
+        self.torn_down = true;
+        let mut engine = engine;
+        for (index, object) in self.spawned.iter().enumerate() {
+            let Some(object) = object else {
+                continue;
+            };
+            object.borrow_mut().stop(&mut pool.borrow_mut());
+            if let Some(engine) = engine.as_deref_mut() {
+                engine.player.detach(index as i32);
+            }
+        }
+        self.name = None;
+        self.script_file = None;
+    }
+
+    /// `Spawn`: one object per entity the script's kinds make, attached
+    /// to its entity, then the initial writes. The props, characters,
+    /// sounds, lights and particle effects, the scene's arrival text, and
+    /// the `special/` and `camera/` remaps of a generic script are not the
+    /// port's yet (D1705).
+    fn spawn(&mut self, engine: &mut SceneProgram, sc: SpawnCx<'_, '_>) {
+        let player = &engine.player;
+        let count = player.live_entity_count() as i32;
+        let handles: Vec<i32> = player.entity_handles().collect();
+        let mut spawned: Vec<Option<SharedComponent>> = vec![None; count.max(0) as usize];
+        let file = self.script_file.clone().unwrap_or_default();
+        for index in 0..count {
+            let Some(snap) = player.entity_snap(index) else {
+                continue;
+            };
+            let handle = handles.get(index as usize).copied().unwrap_or(-1);
+            let user = |key: &[u8]| player.user_prop(handle, key);
+            if let Some(name) = user(b"priority")
+                && let Some(game) = sc.cx.game
+                && !game.rtc_slider.is_enabled(name, sc.cx.reports)
+            {
+                continue;
+            }
+            let reference = snap.flags & 1 != 0;
+            let name = snap.name.map(<[u8]>::to_vec);
+            let make = |kind| {
+                Some(Rc::new(RefCell::new(Component {
+                    frame: sc.frame,
+                    name: name.clone(),
+                    entity_type: snap.kind,
+                    reference,
+                    kind,
+                })))
+            };
+            let room_data = sc.room.and_then(|r| sc.cx.rooms.room_data(r));
+            let object = match snap.kind {
+                entity::SCENE => {
+                    if let Some(p) = user(b"priority") {
+                        self.priority = msvcrt_atoi(p);
+                    }
+                    let a = &snap.scene;
+                    make(ComponentKind::Scene {
+                        ambient: [
+                            f32::from_bits(a[0]),
+                            f32::from_bits(a[1]),
+                            f32::from_bits(a[2]),
+                        ],
+                    })
+                }
+                entity::MARKER => {
+                    let found = reference
+                        .then(|| find_created(sc.created, entity::MARKER, name.as_deref()))
+                        .flatten();
+                    if let Some(target) = found {
+                        make(ComponentKind::Reference {
+                            target: Some(target),
+                        })
+                    } else {
+                        let pose = if reference {
+                            room_data
+                                .and_then(|r| {
+                                    r.find_setpoint(
+                                        name.as_deref().unwrap_or_default(),
+                                        &file,
+                                        sc.cx.reports,
+                                    )
+                                })
+                                .map(|s| sc.frame.to_frame(&s.frame))
+                        } else {
+                            None
+                        };
+                        let local = pose.unwrap_or(Frame {
+                            pos: snap.pos,
+                            orient: snap.orient,
+                        });
+                        make(ComponentKind::Marker {
+                            world: Frame {
+                                pos: sc.frame.pos_from_frame(local.pos),
+                                orient: sc.frame.orient_from_frame(&local.orient),
+                            },
+                        })
+                    }
+                }
+                entity::MONITOR if !reference => {
+                    let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, true);
+                    make(ComponentKind::Camera { slot })
+                }
+                entity::CAMERA if !reference => {
+                    let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, false);
+                    make(ComponentKind::Camera { slot })
+                }
+                entity::CAMERA => {
+                    if let Some(target) = find_created(sc.created, entity::CAMERA, name.as_deref())
+                    {
+                        make(ComponentKind::Reference {
+                            target: Some(target),
+                        })
+                    } else if let Some(info) = room_data.and_then(|r| {
+                        r.find_camera(name.as_deref().unwrap_or_default(), &file, sc.cx.reports)
+                    }) {
+                        let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, false);
+                        let object = make(ComponentKind::Camera { slot });
+                        if let Some(o) = &object {
+                            let mut c = Controls {
+                                component: o.clone(),
+                                pool: sc.pool.clone(),
+                            };
+                            c.set_position(info.frame.pos);
+                            c.set_orientation(info.frame.orient);
+                            c.set_fov(snap.camera[0]);
+                            c.set_near(snap.camera[1]);
+                            c.set_far(snap.camera[2]);
+                        }
+                        object
+                    } else {
+                        make(ComponentKind::Reference { target: None })
+                    }
+                }
+                _ => None,
+            };
+            spawned[index as usize] = object;
+        }
+        for (index, object) in spawned.iter().enumerate() {
+            if let Some(o) = object {
+                engine.player.attach(
+                    index as i32,
+                    Box::new(Controls {
+                        component: o.clone(),
+                        pool: sc.pool.clone(),
+                    }),
+                );
+            }
+        }
+        for (index, object) in spawned.iter().enumerate() {
+            let Some(o) = object else {
+                continue;
+            };
+            let Some(snap) = engine.player.entity_snap(index as i32) else {
+                continue;
+            };
+            if snap.flags & 1 != 0 || snap.kind != entity::CAMERA {
+                continue;
+            }
+            let mut c = Controls {
+                component: o.clone(),
+                pool: sc.pool.clone(),
+            };
+            c.set_fov(snap.camera[0]);
+            c.set_near(snap.camera[1]);
+            c.set_far(snap.camera[2]);
+            if self.apply_spatial {
+                c.set_position(snap.pos);
+                c.set_orientation(snap.orient);
+            }
+        }
+        self.spawned = spawned;
+    }
+}
+
+/// `MsvcrtAtoi`: the leading decimal number, 0 for none.
+fn msvcrt_atoi(text: &[u8]) -> i32 {
+    let text = neuron_core::hash::c_str(text);
+    let mut i = 0;
+    while i < text.len() && matches!(text[i], b' ' | b'\t'..=b'\r') {
+        i += 1;
+    }
+    let negative = text.get(i) == Some(&b'-');
+    if matches!(text.get(i), Some(b'-' | b'+')) {
+        i += 1;
+    }
+    let mut value: i32 = 0;
+    while let Some(d) = text.get(i).filter(|c| c.is_ascii_digit()) {
+        value = value.wrapping_mul(10).wrapping_add(i32::from(d - b'0'));
+        i += 1;
+    }
+    if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    }
+}
+
+/// `FGfScriptManager::FindCreatedEntity(type, name)`: the first created
+/// object of that type and name among the findable sequences' running
+/// scripts.
+fn find_created(
+    created: &SharedCreated,
+    entity_type: i32,
+    name: Option<&[u8]>,
+) -> Option<SharedComponent> {
+    let name = name?;
+    created
+        .borrow()
+        .values()
+        .flatten()
+        .find(|c| c.borrow().matches(entity_type, name))
+        .cloned()
+}
+
+/// One script slot (`FGfScriptEntry`).
+#[derive(Default)]
+pub struct ScriptEntry {
+    /// `+0x00`.
+    pub script: Option<GfScript>,
+    /// `+0x04`.
+    pub engine: Option<SceneProgram>,
+    /// `+0x08`.
+    pub file: Option<Vec<u8>>,
+    /// `+0x0c`: the script's frame.
+    pub frame: Frame,
+    /// `+0x3c`.
+    pub kind: i32,
+}
+
+impl ScriptEntry {
+    /// `Create`: a new script; a second run reloads the engine from the
+    /// file first.
+    fn create(&mut self, cx: &mut ScriptCx<'_>) {
+        if self.script.is_some() {
+            self.engine = None;
+            self.script = None;
+            self.engine = self
+                .file
+                .as_deref()
+                .and_then(|f| SceneProgram::load(cx.source, f, cx.module, cx.reports));
+        }
+        self.script = Some(GfScript::new());
+    }
+}
+
+/// A sequence (`FGfScriptSequence`).
+pub struct ScriptSequence {
+    /// `+0x00`.
+    pub bind_mode: i32,
+    /// `+0x04`.
+    pub looping: bool,
+    /// `+0x05`.
+    pub field_05: bool,
+    /// `+0x06`: letterbox, cursor and hotspot lock around playback.
+    pub letterbox: bool,
+    /// `+0x07`.
+    pub fade: bool,
+    /// `+0x08`.
+    pub apply_spatial: bool,
+    /// `+0x09`: the room camera restored at the stop.
+    pub restore_camera: bool,
+    /// `+0x0a`.
+    pub duck_ambient: bool,
+    /// `+0x0b`.
+    pub duck_music: bool,
+    /// `+0x0c`.
+    pub duck_slow: bool,
+    /// `+0x0d`.
+    pub sounds_use_fade: bool,
+    /// `+0x0e`.
+    pub restore_player: bool,
+    /// `+0x0f`.
+    pub hold_time: bool,
+    /// `+0x10`.
+    pub priority: i32,
+    /// `+0x14`.
+    pub props_to_room: bool,
+    /// `+0x15`.
+    pub field_15: bool,
+    /// `+0x16`.
+    pub field_16: bool,
+    /// `+0x24`: `RTCDone` at the stop when not 0.
+    pub rtc_id: u32,
+    /// `+0x28`: the location to move to at the stop, 0 for none.
+    pub location: u32,
+    /// `+0x2c`.
+    pub stopped: bool,
+    /// `+0x2d`.
+    pub playing: bool,
+    /// `+0x2e`: run the current script out.
+    pub skip: bool,
+    /// `+0x2f`.
+    pub findable: bool,
+    /// `+0x30`.
+    pub player_saved: bool,
+    /// `+0x70`..`+0xa8`.
+    pub camera: SavedCamera,
+    /// `+0xac`.
+    pub has_ambient: bool,
+    /// `+0xad`.
+    pub has_music: bool,
+    /// `+0xb0`: the room's id, none for a sequence of no room.
+    pub room: Option<u32>,
+    /// `+0xb4`, `+0xbc`.
+    pub entries: Vec<ScriptEntry>,
+    /// `+0xc0`: -1 for none.
+    pub current: i32,
+    /// `+0xc4`.
+    pub active: bool,
+    /// `+0xc8`.
+    pub offer_type: i32,
+    /// `+0xcc`: `IServer::MissionResponse`'s first argument.
+    pub offer_arg: i32,
+    /// `+0xd0`: its mission id.
+    pub offer_mission_id: i32,
+    /// `+0xd4`: the offer text of types 1, 3 and 4.
+    pub dialog_text_a: FmtStr,
+    /// `+0xec`: the offer text of type 2, the info text.
+    pub dialog_text_b: FmtStr,
+    /// `+0x104`.
+    pub offer_shown: bool,
+    /// `+0x105`.
+    pub offer_answered: bool,
+    /// `+0x106`.
+    pub offer_accepted: bool,
+    /// `+0x10c`.
+    pub info_shown: bool,
+    /// `+0x10d`.
+    pub info_closed: bool,
+    /// `+0x120`.
+    pub name: Option<Vec<u8>>,
+    /// Its handle in the manager.
+    pub id: SequenceId,
+    /// The manager's camera pool.
+    pool: SharedPool,
+    /// The manager's created objects of findable sequences.
+    created: SharedCreated,
+}
+
+impl ScriptSequence {
+    /// The constructor's defaults.
+    fn new(
+        id: SequenceId,
+        room: Option<u32>,
+        findable: bool,
+        pool: SharedPool,
+        created: SharedCreated,
+    ) -> ScriptSequence {
+        ScriptSequence {
+            id,
+            pool,
+            created,
+            bind_mode: 0,
+            looping: false,
+            field_05: false,
+            letterbox: true,
+            fade: false,
+            apply_spatial: true,
+            restore_camera: true,
+            duck_ambient: false,
+            duck_music: false,
+            duck_slow: false,
+            sounds_use_fade: false,
+            restore_player: true,
+            hold_time: true,
+            priority: 0,
+            props_to_room: false,
+            field_15: true,
+            field_16: false,
+            rtc_id: 0,
+            location: 0,
+            stopped: true,
+            playing: false,
+            skip: false,
+            findable,
+            player_saved: false,
+            camera: SavedCamera::default(),
+            has_ambient: false,
+            has_music: false,
+            room,
+            entries: Vec::with_capacity(ENTRY_CAPACITY),
+            current: -1,
+            active: false,
+            offer_type: 0,
+            offer_arg: 0,
+            offer_mission_id: 0,
+            dialog_text_a: FmtStr::default(),
+            dialog_text_b: FmtStr::default(),
+            offer_shown: false,
+            offer_answered: false,
+            offer_accepted: false,
+            info_shown: false,
+            info_closed: false,
+            name: None,
+        }
+    }
+
+    /// `SetDialog(a, b, c, text_a, text_b)`.
+    pub fn set_dialog(&mut self, a: i32, b: i32, c: i32, text_a: &FmtStr, text_b: &FmtStr) {
+        self.offer_type = a;
+        self.offer_arg = b;
+        self.offer_mission_id = c;
+        self.dialog_text_a = text_a.clone();
+        self.dialog_text_b = text_b.clone();
+    }
+
+    /// `SetName`.
+    pub fn set_name(&mut self, name: Option<&[u8]>) {
+        self.name = name.map(<[u8]>::to_vec);
+    }
+
+    /// The number of entries (`+0xbc`).
+    #[must_use]
+    pub fn count(&self) -> i32 {
+        self.entries.len() as i32
+    }
+
+    /// The current entry, if there is one.
+    #[must_use]
+    pub fn current_entry(&self) -> Option<&ScriptEntry> {
+        usize::try_from(self.current)
+            .ok()
+            .and_then(|i| self.entries.get(i))
+    }
+
+    /// `AddScript(file, kind, frame, engine)`: an entry appended (framed
+    /// by `frame`), its
+    /// engine loaded from the file when none is given; the arrival caption
+    /// waits for its duration. A file that does not load leaves an entry
+    /// without an engine, whose script finishes at once (the reference
+    /// reads the duration through null there; divergence D1705).
+    pub fn add_script(
+        &mut self,
+        file: &[u8],
+        kind: i32,
+        frame: Frame,
+        engine: Option<SceneProgram>,
+        cx: &mut ScriptCx<'_>,
+    ) {
+        let engine = engine.or_else(|| SceneProgram::load(cx.source, file, cx.module, cx.reports));
+        if let Some(engine) = engine.as_ref() {
+            cx.host.set_arrival_delay(engine.duration().cast_unsigned());
+        }
+        self.entries.push(ScriptEntry {
+            script: None,
+            engine,
+            file: Some(file.to_vec()),
+            frame,
+            kind,
+        });
+    }
+
+    /// `Play`: the setup, the first entry, active.
+    pub fn play(&mut self, cx: &mut ScriptCx<'_>) {
+        self.playing = true;
+        self.setup(cx);
+        self.start_entry(0, cx);
+        self.active = true;
+    }
+
+    /// `Setup`: the room camera saved, the scripts' background audio
+    /// found, the room's audio ducked, the letterbox in.
+    fn setup(&mut self, cx: &mut ScriptCx<'_>) {
+        if let Some(camera) = self.room.and_then(|r| cx.host.room_camera(r)) {
+            self.camera = camera;
+        }
+        self.has_ambient = false;
+        self.has_music = false;
+        for entry in &self.entries {
+            // `GfScriptCharacterAnimations` and `GfScriptTouchEntities`
+            // acquire nothing yet (D1705).
+            let (ambient, music) = entry
+                .engine
+                .as_ref()
+                .map_or((false, false), SceneProgram::background_audio);
+            self.has_ambient |= ambient;
+            self.has_music |= music;
+        }
+        cx.host.flush_queued_scripts();
+        if self.duck_ambient && !self.has_ambient {
+            cx.host.duck_ambient(self.duck_slow);
+        }
+        if self.duck_music && !self.has_music {
+            cx.host.duck_music(self.duck_slow);
+        }
+        if self.letterbox {
+            cx.host.letterbox(1.0, 3.0);
+            cx.host.lock_hotspots(true);
+            cx.host.cursor_draw(false);
+        }
+        self.stopped = false;
+    }
+
+    /// `StartEntry(index)`.
+    fn start_entry(&mut self, index: i32, cx: &mut ScriptCx<'_>) {
+        self.current = index;
+        let Some(at) = usize::try_from(index)
+            .ok()
+            .filter(|&i| i < self.entries.len())
+        else {
+            return;
+        };
+        self.entries[at].create(cx);
+        let mut fade = self.fade;
+        if self.location != 0 && self.next_entry_index() >= self.count() {
+            fade = true;
+        }
+        let flags = StartFlags {
+            bind_mode: self.bind_mode,
+            looping: self.looping,
+            field_55: self.field_05,
+            apply_spatial: self.apply_spatial,
+            priority: self.priority,
+            fade,
+            name: self.name.as_deref(),
+            props_to_room: self.props_to_room,
+            sounds_use_fade: self.sounds_use_fade,
+        };
+        let entry = &mut self.entries[at];
+        if let Some(script) = entry.script.as_mut() {
+            let spawn = SpawnCx {
+                cx,
+                room: self.room,
+                frame: entry.frame,
+                pool: &self.pool,
+                created: &self.created,
+            };
+            script.start(entry.engine.as_mut(), entry.file.as_deref(), flags, spawn);
+            if self.findable {
+                let objects = script.spawned.iter().flatten().cloned().collect();
+                self.created.borrow_mut().insert(self.id, objects);
+            }
+        }
+        if self.field_16 && cx.host.skip_latch() && self.playing && self.field_15 {
+            self.skip = true;
+        }
+        if self.hold_time {
+            cx.host.hold_time();
+        }
+        // The player's pose is saved only by a DEFORMABLE that binds the
+        // player, and the offer (kind 1) and info (kind 4) dialogs open
+        // with their letterbox out; neither is the port's yet (D1705).
+        let kind = self.entries[at].kind;
+        if kind == kind::OFFER && !self.offer_shown {
+            if self.letterbox {
+                cx.host.letterbox(0.0, 3.0);
+                cx.host.cursor_draw(true);
+            }
+            self.offer_shown = true;
+            self.offer_answered = false;
+            self.offer_accepted = false;
+        }
+        if kind == kind::INFO && !self.info_shown {
+            if self.letterbox {
+                cx.host.letterbox(0.0, 3.0);
+                cx.host.cursor_draw(true);
+            }
+            self.info_shown = true;
+            self.info_closed = false;
+        }
+    }
+
+    /// `FindNextOfKinds`: how many entries ahead the next one of `kinds`
+    /// is, one past the last when none is.
+    fn find_next_of_kinds(&self, kinds: &[i32]) -> i32 {
+        let span = self.count() - self.current - 1;
+        if span < 1 {
+            return span + 1;
+        }
+        for offset in 1..=span {
+            let k = self.entries[(self.current + offset) as usize].kind;
+            if kinds.contains(&k) {
+                return offset;
+            }
+        }
+        span + 1
+    }
+
+    /// `NextEntryIndex`: the entry after the current one, by its kind. A
+    /// multiplayer group offer (type 3) is the single-player port's Accept
+    /// branch, as in single player.
+    #[must_use]
+    pub fn next_entry_index(&self) -> i32 {
+        let k = self.entries[self.current as usize].kind;
+        let step = match k {
+            kind::PLAIN => 1,
+            kind::OFFER if self.offer_answered => {
+                if self.offer_accepted {
+                    self.find_next_of_kinds(&[0, 2, 4])
+                } else {
+                    self.find_next_of_kinds(&[0, 3])
+                }
+            }
+            kind::ACCEPT => self.find_next_of_kinds(&[0, 2, 4]),
+            kind::DECLINE => self.find_next_of_kinds(&[0, 3]),
+            kind::INFO if self.info_closed => self.find_next_of_kinds(&[0, 2, 4]),
+            kind::OTHER => self.find_next_of_kinds(&[0, 6]),
+            _ => 0,
+        };
+        self.current + step
+    }
+
+    fn current_parts(&mut self) -> (&mut GfScript, Option<&mut SceneProgram>) {
+        let entry = &mut self.entries[self.current as usize];
+        (
+            entry.script.as_mut().expect("the current entry's script"),
+            entry.engine.as_mut(),
+        )
+    }
+
+    /// `Update(ms)`: true once the sequence is done.
+    pub fn update(&mut self, ms: i32, cx: &mut ScriptCx<'_>) -> bool {
+        if !self.playing {
+            return false;
+        }
+        if !self.active {
+            return true;
+        }
+        let mut done = false;
+        while self.skip && !done {
+            let pool = self.pool.clone();
+            let (script, engine) = self.current_parts();
+            script.paused = true;
+            let mut engine = engine;
+            script.update(engine.as_deref_mut(), 0, cx.host);
+            script.teardown(engine, &pool);
+            self.created.borrow_mut().remove(&self.id);
+            self.current = self.next_entry_index();
+            if self.current >= self.count() {
+                self.current = -1;
+                done = true;
+            } else {
+                let k = self.entries[self.current as usize].kind;
+                if k == kind::OFFER || k == kind::INFO {
+                    self.skip = false;
+                }
+                self.start_entry(self.current, cx);
+            }
+        }
+        if !done {
+            let pool = self.pool.clone();
+            let (script, engine) = self.current_parts();
+            let mut engine = engine;
+            if !script.update(engine.as_deref_mut(), ms, cx.host) {
+                return !self.active;
+            }
+            script.teardown(engine, &pool);
+            self.created.borrow_mut().remove(&self.id);
+            let next = self.next_entry_index();
+            self.current = next;
+            if next < self.count() {
+                self.start_entry(next, cx);
+                return !self.active;
+            }
+            self.current = -1;
+        }
+        self.stop_playback(cx.host);
+        self.current = -1;
+        self.active = false;
+        !self.active
+    }
+
+    /// `StopPlayback`, once: the location change, the letterbox out, the
+    /// room's audio and camera back, `RTCDone`.
+    pub fn stop_playback(&mut self, host: &mut dyn SequenceHost) {
+        if self.stopped {
+            return;
+        }
+        let moved = self.location != 0;
+        if moved {
+            host.move_to_location(self.location);
+            host.set_fade_immediate(1.0);
+            host.hold_time();
+        }
+        if self.letterbox && !moved {
+            host.letterbox(0.0, 3.0);
+            host.lock_hotspots(false);
+            host.cursor_draw(true);
+            if let Some(room) = self.room {
+                host.request_character_scripts(room);
+            }
+        }
+        if self.duck_ambient && !moved {
+            host.restore_ambient(self.duck_slow);
+        }
+        if self.duck_music && !moved {
+            host.restore_music(self.duck_slow);
+        }
+        if self.restore_camera
+            && !moved
+            && let Some(room) = self.room
+        {
+            host.restore_room_camera(room, &self.camera);
+        }
+        self.stopped = true;
+        if self.rtc_id != 0 {
+            host.rtc_done(self.rtc_id);
+        }
+    }
+
+    /// The entries' scripts torn down as the sequence is deleted
+    /// (`~FGfScriptEntry`), stopped first unless already.
+    fn release(&mut self, host: &mut dyn SequenceHost) {
+        self.stop_playback(host);
+        for entry in &mut self.entries {
+            if let Some(script) = entry.script.as_mut() {
+                script.teardown(entry.engine.as_mut(), &self.pool);
+            }
+        }
+        self.created.borrow_mut().remove(&self.id);
+    }
+
+    /// `RestartCurrent`: the current script restarted (`Restart`),
+    /// playing again.
+    pub fn restart_current(&mut self) {
+        let entry = &mut self.entries[self.current as usize];
+        if let Some(engine) = entry.engine.as_mut() {
+            engine.player.stop();
+            engine.player.start(0);
+        }
+        self.playing = true;
+    }
+}
+
+/// A sequence's handle in the manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SequenceId(u32);
+
+/// The script manager (`FGfScriptManager`): its sequences in order.
+#[derive(Default)]
+pub struct ScriptManager {
+    sequences: Vec<(SequenceId, ScriptSequence)>,
+    next_id: u32,
+    /// The Gf camera pool (`G_GfCameraPool`).
+    pub pool: SharedPool,
+    created: SharedCreated,
+}
+
+impl ScriptManager {
+    /// `CreateSequence(room, findable)`: a new sequence with room for
+    /// 0x20 entries, appended.
+    pub fn create_sequence(&mut self, room: Option<u32>, findable: bool) -> SequenceId {
+        let id = SequenceId(self.next_id);
+        self.next_id = self.next_id.wrapping_add(1);
+        let sequence =
+            ScriptSequence::new(id, room, findable, self.pool.clone(), self.created.clone());
+        self.sequences.push((id, sequence));
+        id
+    }
+
+    /// The sequence, if it is listed.
+    #[must_use]
+    pub fn sequence(&self, id: SequenceId) -> Option<&ScriptSequence> {
+        self.sequences
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, s)| s)
+    }
+
+    /// The sequence, if it is listed.
+    pub fn sequence_mut(&mut self, id: SequenceId) -> Option<&mut ScriptSequence> {
+        self.sequences
+            .iter_mut()
+            .find(|(i, _)| *i == id)
+            .map(|(_, s)| s)
+    }
+
+    /// The sequences in order.
+    pub fn sequences(&self) -> impl Iterator<Item = (SequenceId, &ScriptSequence)> {
+        self.sequences.iter().map(|(i, s)| (*i, s))
+    }
+
+    /// `Update(ms)`: every sequence advanced, the finished ones deleted
+    /// (stopped first), then the Gf audio fade stepped.
+    pub fn update(&mut self, ms: i32, cx: &mut ScriptCx<'_>) {
+        let mut at = 0;
+        while at < self.sequences.len() {
+            if self.sequences[at].1.update(ms, cx) {
+                let (_, mut sequence) = self.sequences.remove(at);
+                sequence.release(cx.host);
+            } else {
+                at += 1;
+            }
+        }
+        let seconds = (f64::from(ms) * 0.001) as f32;
+        // The fade's refresh of each spawned sound has nothing to refresh
+        // yet (D1705).
+        let _ = cx.host.tick_audio_fade(seconds);
+    }
+
+    /// `CanSkipAll`: false while a letterboxed sequence that cannot be
+    /// skipped exists.
+    #[must_use]
+    pub fn can_skip_all(&self) -> bool {
+        !self
+            .sequences
+            .iter()
+            .any(|(_, s)| s.letterbox && !s.field_15)
+    }
+
+    /// `OnEvent(0xf)`: every letterboxed sequence that plays and can be
+    /// skipped is marked to skip; whether there was a letterboxed one.
+    pub fn skip(&mut self) -> bool {
+        let mut any = false;
+        for (_, s) in &mut self.sequences {
+            if !s.letterbox {
+                continue;
+            }
+            if s.playing && s.field_15 {
+                s.skip = true;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// `DestroySequence`: the sequence stopped and taken out, if listed.
+    pub fn destroy_sequence(&mut self, id: SequenceId, host: &mut dyn SequenceHost) {
+        if let Some(at) = self.sequences.iter().position(|(i, _)| *i == id) {
+            let (_, mut sequence) = self.sequences.remove(at);
+            sequence.release(host);
+        }
+    }
+
+    /// `DestroyAll`: every sequence stopped and deleted.
+    pub fn destroy_all(&mut self, host: &mut dyn SequenceHost) {
+        for (_, mut sequence) in std::mem::take(&mut self.sequences) {
+            sequence.release(host);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    impl DataSource for Nothing {
+        fn read(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    struct Log(Vec<String>);
+
+    impl SequenceHost for Log {
+        fn letterbox(&mut self, target: f32, _rate: f32) {
+            self.0.push(format!("letterbox {target}"));
+        }
+        fn hold_time(&mut self) {
+            self.0.push("hold".into());
+        }
+        fn rtc_done(&mut self, id: u32) {
+            self.0.push(format!("rtc {id}"));
+        }
+    }
+
+    fn sequence(kinds: &[i32]) -> ScriptSequence {
+        let mut s = ScriptSequence::new(
+            SequenceId(0),
+            Some(1),
+            false,
+            SharedPool::default(),
+            SharedCreated::default(),
+        );
+        for &k in kinds {
+            s.entries.push(ScriptEntry {
+                kind: k,
+                ..ScriptEntry::default()
+            });
+        }
+        s.current = 0;
+        s
+    }
+
+    #[test]
+    fn the_next_entry_follows_the_kinds() {
+        let mut s = sequence(&[kind::OFFER, kind::ACCEPT, kind::DECLINE, kind::PLAIN]);
+        assert_eq!(s.next_entry_index(), 0, "an unanswered offer waits");
+        s.offer_answered = true;
+        s.offer_accepted = true;
+        assert_eq!(s.next_entry_index(), 1);
+        s.offer_accepted = false;
+        assert_eq!(s.next_entry_index(), 2);
+        s.current = 1;
+        assert_eq!(
+            s.next_entry_index(),
+            3,
+            "an Accept branch skips the Decline"
+        );
+        s.current = 3;
+        assert_eq!(s.next_entry_index(), 4);
+        let s = sequence(&[kind::TRAFFIC]);
+        assert_eq!(s.next_entry_index(), 0, "traffic repeats");
+        let mut s = sequence(&[kind::INFO, kind::DECLINE]);
+        assert_eq!(s.next_entry_index(), 0);
+        s.info_closed = true;
+        assert_eq!(s.next_entry_index(), 2, "no Accept branch: past the end");
+    }
+
+    #[test]
+    fn a_sequence_without_engines_runs_out_and_stops_once() {
+        let source = Nothing;
+        let mut module = ScriptModule::new();
+        let mut reports = Reports::default();
+        let mut host = Log::default();
+        let mut manager = ScriptManager::default();
+        let id = manager.create_sequence(Some(7), true);
+        {
+            let mut cx = ScriptCx {
+                source: &source,
+                module: &mut module,
+                reports: &mut reports,
+                host: &mut host,
+                game: None,
+                rooms: &NoRooms,
+            };
+            let s = manager.sequence_mut(id).expect("listed");
+            s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
+            s.add_script(b"", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
+            s.rtc_id = 9;
+            s.play(&mut cx);
+            assert_eq!(s.current, 0);
+            assert!(s.active && s.playing && !s.stopped);
+            manager.update(16, &mut cx);
+            assert_eq!(
+                manager.sequence(id).expect("listed").current,
+                1,
+                "the first script finished, the second started"
+            );
+            manager.update(16, &mut cx);
+        }
+        assert!(manager.sequence(id).is_none(), "both scripts ran out");
+        assert_eq!(
+            host.0,
+            ["letterbox 1", "hold", "hold", "letterbox 0", "rtc 9"]
+        );
+        assert_eq!(reports.0.len(), 2);
+    }
+
+    #[test]
+    fn a_skip_marks_the_letterboxed_sequences_that_play() {
+        let mut manager = ScriptManager::default();
+        let a = manager.create_sequence(None, false);
+        let b = manager.create_sequence(None, false);
+        manager.sequence_mut(a).expect("a").playing = true;
+        manager.sequence_mut(b).expect("b").letterbox = false;
+        assert!(manager.can_skip_all());
+        assert!(manager.skip());
+        assert!(manager.sequence(a).expect("a").skip);
+        assert!(!manager.sequence(b).expect("b").skip);
+        manager.sequence_mut(a).expect("a").field_15 = false;
+        assert!(!manager.can_skip_all());
+        manager.destroy_all(&mut NoHost);
+        assert_eq!(manager.sequences().count(), 0);
+    }
+}

@@ -7,9 +7,11 @@
 //! page of [`super::char_select_single`]), state 10's entry as a hook of the
 //! host (the Options page of [`super::options`]), state 1's poll of the
 //! column, state 10's and state 18's polls of their pages, the leave of
-//! state 10, and the first settled frame's loading-screen step. The other
-//! states (the multiplayer server, account and character pages, the new
-//! game's 16 and 12, the return from the game) come with their screens;
+//! state 10, state 12's entry and state 20's poll (the chosen character
+//! selected and the game entered), and the first settled frame's
+//! loading-screen step. The other states (the multiplayer server, account
+//! and character pages, the new game's 16, the return from the game) come
+//! with their screens;
 //! until then their entry leaves the state as it is (`default:` of the
 //! switch).
 //!
@@ -57,6 +59,26 @@ pub trait MenuHost {
     /// (`LoadingScreenCreateProgressBar`, `LoadingScreenReleaseImage`,
     /// `LoadingScreenSetClear(0)`).
     fn first_settled_frame(&mut self, ui: &mut Ui);
+    /// `GIntroModeLatch`.
+    fn intro_mode_latch(&self) -> i32 {
+        0
+    }
+    /// State 12: `G_LoginMgr.SelectCharacterById` on the character of the
+    /// Load Game page's row data word `data`; false when it failed.
+    fn select_character(&mut self, data: i32) -> bool {
+        let _ = data;
+        false
+    }
+    /// State 12 without a chosen character: `FindAutoSaveCharacter`, and
+    /// `SelectCharacterById` on it; false without an autosave or when the
+    /// selection failed.
+    fn select_auto_save(&mut self) -> bool {
+        false
+    }
+    /// `GetPlayerBaseIdbaseline()`: the selected character's base.
+    fn player_base_id(&self) -> u32 {
+        0
+    }
 }
 
 /// `FMenuNavState`: the parts the ported states use.
@@ -113,6 +135,7 @@ impl MenuNav {
                 self.options_page = Some(page);
                 self.active_page = Some(page);
             }
+            12 => self.enter_game(host),
             18 => {
                 self.release_active_page(ui);
                 match host.enter_load_game(ui) {
@@ -123,6 +146,26 @@ impl MenuNav {
             _ => {}
         }
         host.refresh_loading_progress();
+    }
+
+    /// `EnterMenuState` case 12: the loading screen; the intro base left
+    /// (the host's, when the intro draws its scripts) unless the latch is 4;
+    /// the chosen character selected (`Flag20c`), else the autosave; then
+    /// state 20 (into the game) or, when nothing was selected, 5.
+    /// `G_LoginMgr.DestroyGun` on the way has nothing to release: the port
+    /// keeps no gun wrapper.
+    fn enter_game(&mut self, host: &mut dyn MenuHost) {
+        host.start_loading_screen();
+        if host.intro_mode_latch() != 4 {
+            host.leave_intro_base();
+        }
+        let selected = if self.flag_20c {
+            host.select_character(self.character)
+        } else {
+            host.select_auto_save()
+        };
+        host.refresh_loading_progress();
+        self.current = if selected { 0x14 } else { 5 };
     }
 
     /// `EnterCase1`: the column built again, registered for `USER_CANCEL`
@@ -141,9 +184,10 @@ impl MenuNav {
 
     /// `MenuStateDriverUpdate`'s state part: leave and enter states until
     /// the state settles, then the state's poll; then (after the host's
-    /// draw) the first settled frame's step. Answers the transition code
-    /// (0 so far).
+    /// draw) the first settled frame's step. Answers the transition code:
+    /// state 20's poll gives 3 (a base) or 2 (space), else 0.
     pub fn driver_update(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) -> i32 {
+        let mut transition = 0;
         while self.current != self.prev {
             host.refresh_loading_progress();
             // Leaving 5 comes with its screen. Leaving 10 goes to state 1
@@ -175,13 +219,21 @@ impl MenuNav {
             }
             10 => self.poll_options(ui),
             18 => self.poll_load_game(ui, host),
+            // Poll index 9: into the game, its base's state or space's.
+            0x14 => {
+                transition = if host.player_base_id() & 0x3fff_ffff != 0 {
+                    3
+                } else {
+                    2
+                };
+            }
             _ => {}
         }
         if !self.flag_22c {
             host.first_settled_frame(ui);
             self.flag_22c = true;
         }
-        0
+        transition
     }
 
     /// Poll index 4 (state 10): without a preferences window, state 1; a

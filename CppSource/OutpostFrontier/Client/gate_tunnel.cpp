@@ -17,6 +17,9 @@
 #include "render/shading.h" // ITextureLibrary2
 
 #include <cmath>
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
+
 #include <cstdlib>
 #include <new>
 
@@ -1047,6 +1050,51 @@ void GateTunnelsClear()
     G_GateTunnels.clear();
 }
 
+// Oracle instrumentation (P0.5): one gatetunnel record per loaded tunnel after
+// GateTunnelIniLoad -- its id, the file's values and its layers (the texture left out: it is the
+// effect shape's record).
+static void OracleOnGateTunnels()
+{
+    if (!OracleModeActive())
+        return;
+    for (size_t Index = 0; Index < G_GateTunnels.size(); ++Index)
+    {
+        FGateTunnel const* const T = G_GateTunnels[Index];
+        if (T == nullptr)
+            continue;
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "gatetunnel");
+        J.Uint("i", static_cast<unsigned>(Index));
+        J.Uint("id", T->Id.Id);
+        J.Bool("write_depth_buffer", T->bWriteDepthBuffer != 0);
+        J.Int("control_points", T->NumSplineControlPoints);
+        float const Range[3] = {T->XRange, T->YRange, T->ZRange};
+        J.FloatArray("range", Range, 3);
+        float const Values[10] = {T->MinRadius, T->MaxRadius, T->FarRadiusFactor,
+                                  T->MinSpeed,  T->MaxSpeed,  T->TimeToMaxSpeed,
+                                  T->NumTSteps, T->NumSSteps, T->MinRotation,
+                                  T->MaxRotation};
+        J.FloatArray("values", Values, 10);
+        J.FloatArray("min_rgb", &T->MinRgb.X, 3);
+        J.FloatArray("max_rgb", &T->MaxRgb.X, 3);
+        J.BeginArray("layers");
+        for (int L = 0; L < T->LayerCount; ++L)
+        {
+            FGateTunnelLayer const& Layer = T->Layers[L];
+            J.BeginObject(nullptr);
+            J.FloatArray("color", &Layer.Color.X, 3);
+            float const LayerValues[8] = {Layer.NearAlpha, Layer.FarAlpha, Layer.RadiusFactor,
+                                          Layer.UOffset,   Layer.VOffset,  Layer.Du,
+                                          Layer.Dv,        Layer.VScale};
+            J.FloatArray("values", LayerValues, 8);
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+}
+
 void GateTunnelIniLoad(char const* Path)
 {
     // .
@@ -1217,4 +1265,5 @@ void GateTunnelIniLoad(char const* Path)
             }
         }
     }
+    OracleOnGateTunnels(); // Oracle instrumentation (P0.5)
 }
