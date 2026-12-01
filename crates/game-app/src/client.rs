@@ -318,6 +318,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// `GetIntroConfigState()`: what `LoadClientIniData`'s `intro` key read
+    /// (`intro.ini`), which `run` sets at start-up; the start-up values
+    /// when the file did not open, as with the shipped relative data path.
+    pub intro_config: crate::intro::config::IntroConfigState,
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
@@ -457,6 +461,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 scan_notice_good: 0,
                 skip_frame_draw: false,
                 hud_ini: None,
+                intro_config: crate::intro::config::IntroConfigState::default(),
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
