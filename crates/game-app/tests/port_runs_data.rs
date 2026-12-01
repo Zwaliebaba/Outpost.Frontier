@@ -122,6 +122,103 @@ fn report(file: &str, port: &compare::Masked, cpp: &compare::Masked) -> bool {
     false
 }
 
+/// Roots the port does not make yet, each named by its open temporary
+/// divergence row: the C++ dump's root of that name and its subtree are
+/// taken out before the comparison (and counted), the later nodes'
+/// indices and the head's counts adjusted.
+const ABSENT_ROOTS: &[(&str, &str)] = &[
+    // D1231: walk mode's panel (`base_walk.cpp`, `FBaseWalkPanel`), P6.3.
+    ("D1231", "BaseWalkPanel"),
+];
+
+/// The number after `"<key>":` in a record.
+fn field_int(line: &str, key: &str) -> Option<i64> {
+    let at = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = &line[at..];
+    let end = rest
+        .find(|c: char| c != '-' && !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// `line` with the number after `"<key>":` replaced.
+fn set_field_int(line: &str, key: &str, value: i64) -> String {
+    let Some(old) = field_int(line, key) else {
+        return line.to_string();
+    };
+    line.replacen(
+        &format!("\"{key}\":{old}"),
+        &format!("\"{key}\":{value}"),
+        1,
+    )
+}
+
+/// A dump's lines (head first) without the roots of [`ABSENT_ROOTS`]:
+/// the lines kept and the nodes taken out, per row.
+fn without_absent_roots(lines: &[String]) -> (Vec<String>, Vec<(&'static str, usize)>) {
+    let mut out: Vec<String> = Vec::new();
+    let mut taken = Vec::new();
+    let mut removed: Vec<(i64, i64)> = Vec::new(); // (first index, count)
+    let mut i = 0;
+    while i < lines.len() {
+        let line = &lines[i];
+        let root = field_int(line, "d") == Some(0) && field_int(line, "p") == Some(-1);
+        let absent = root
+            .then(|| {
+                ABSENT_ROOTS
+                    .iter()
+                    .find(|(_, name)| line.contains(&format!("\"name\":\"{name}\"")))
+            })
+            .flatten();
+        if let Some((row, _)) = absent {
+            let first = field_int(line, "i").unwrap_or(0);
+            let mut end = i + 1;
+            while end < lines.len() && field_int(&lines[end], "d").is_some_and(|d| d > 0) {
+                end += 1;
+            }
+            let count = end - i;
+            taken.push((*row, count));
+            removed.push((first, i64::try_from(count).unwrap_or(0)));
+            i = end;
+            continue;
+        }
+        out.push(line.clone());
+        i += 1;
+    }
+    if removed.is_empty() {
+        return (out, taken);
+    }
+    let shift = |index: i64| -> i64 {
+        index
+            - removed
+                .iter()
+                .filter(|(first, _)| index > *first)
+                .map(|(_, n)| n)
+                .sum::<i64>()
+    };
+    let total: i64 = removed.iter().map(|(_, n)| n).sum();
+    let roots = i64::try_from(removed.len()).unwrap_or(0);
+    let out = out
+        .into_iter()
+        .map(|l| {
+            if l.contains("\"rec\":\"dump\"") {
+                let r = field_int(&l, "roots").unwrap_or(0);
+                let n = field_int(&l, "nodes").unwrap_or(0);
+                return set_field_int(&set_field_int(&l, "roots", r - roots), "nodes", n - total);
+            }
+            let l = match field_int(&l, "i") {
+                Some(v) => set_field_int(&l, "i", shift(v)),
+                None => l,
+            };
+            match field_int(&l, "p") {
+                Some(v) if v >= 0 => set_field_int(&l, "p", shift(v)),
+                _ => l,
+            }
+        })
+        .collect();
+    (out, taken)
+}
+
 /// One port run against its C++ run; true when every comparison is equal.
 fn compare_run(root: &Path, run: &PortRun) -> bool {
     println!("== {} against {}", run.name, run.cpp);
@@ -146,7 +243,11 @@ fn compare_run(root: &Path, run: &PortRun) -> bool {
     for label in &run.trees {
         let (_, cpp_dump) = labelled_dump(&cpp_session, label)
             .unwrap_or_else(|| panic!("{}: no dump labelled {label}", run.cpp));
-        let cpp_lines = dump_lines(&lines(&cpp, "tree.jsonl"), cpp_dump, cpp_dump);
+        let cpp_all = dump_lines(&lines(&cpp, "tree.jsonl"), cpp_dump, cpp_dump);
+        let (cpp_lines, taken) = without_absent_roots(&cpp_all);
+        for (row, count) in &taken {
+            println!("tree.jsonl {label}: {row}: {count} C++ nodes of an absent root taken out");
+        }
         assert!(
             cpp_lines.len() > 1,
             "{}: the {label} dump has no nodes",
