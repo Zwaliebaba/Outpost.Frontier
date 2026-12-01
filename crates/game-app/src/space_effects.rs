@@ -29,6 +29,9 @@ use crate::effect_arch::{
 use crate::objects::{ClientObjects, ObjectView};
 use neuron_core::scene::InstanceId;
 
+use crate::audio::SoundSources;
+use neuron_client::audio::client::SourceKey;
+
 /// `kGameOptEffectsGroup` (`[EFFECTS]`).
 pub const OPT_EFFECTS: u32 = 0x25;
 /// `kGameOptParticles` (`PARTICLES`).
@@ -65,6 +68,59 @@ pub struct SpaceEffects {
     /// (P5.8's nebulae and `SelectFieldControllers`); `None` before the
     /// first or without an active camera, when no field rule applies.
     pub field_frame: Option<FieldFrame>,
+    /// The instances the effects' attached sounds follow.
+    pub sound_frames: SoundFrames,
+}
+
+/// An instance's frame for its sounds: its world transform (the 3x3 row
+/// by row, then the translation) and its object's velocity.
+pub type SoundFrame = ([f32; 12], [f32; 3]);
+
+/// The engine instances the effects' sounds are attached to
+/// (`SetPose(engine_index, ..)`), which are the world's: the client's
+/// sounds follow each one's frame as the game sets it every frame
+/// ([`SoundSources::set_instance_frame`]), where the reference's sound
+/// manager asks the engine (`GetInstanceTransform` and the instance's game
+/// object's velocity).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SoundFrames {
+    /// Each instance's owner (the watched object, whose velocity the
+    /// sounds take) and the sources attached to it.
+    pub attached: std::collections::BTreeMap<u32, (Option<u32>, Vec<SourceKey>)>,
+}
+
+impl SoundFrames {
+    /// `source` was attached to `instance` of `owner`.
+    pub fn note(&mut self, instance: u32, owner: Option<u32>, source: SourceKey) {
+        let entry = self.attached.entry(instance).or_insert((owner, Vec::new()));
+        entry.0 = owner;
+        if !entry.1.contains(&source) {
+            entry.1.push(source);
+        }
+    }
+
+    /// The frame's update: each instance's sources that still play and are
+    /// still attached to it are kept; an instance with none left, or whose
+    /// frame `frame` no longer answers (its owner gone), is forgotten
+    /// (`set_instance_frame(.., None)`); every other gets its frame.
+    pub fn update(
+        &mut self,
+        sounds: &mut dyn SoundSources,
+        frame: &dyn Fn(u32, Option<u32>) -> Option<SoundFrame>,
+    ) {
+        let i32_of = |i: u32| i32::try_from(i).unwrap_or(-1);
+        self.attached.retain(|&instance, (owner, sources)| {
+            sources.retain(|&s| sounds.is_active(s) && sounds.attach_handle(s) == i32_of(instance));
+            let now = if sources.is_empty() {
+                None
+            } else {
+                frame(instance, *owner)
+            };
+            let keep = now.is_some();
+            sounds.set_instance_frame(InstanceId::from_index(instance), now);
+            keep
+        });
+    }
 }
 
 /// The space fields of one frame, for the particle effects' field rules:
@@ -185,6 +241,7 @@ impl Default for SpaceEffects {
             walk: WalkState::default(),
             lod: None,
             field_frame: None,
+            sound_frames: SoundFrames::default(),
         }
     }
 }

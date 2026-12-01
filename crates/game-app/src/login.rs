@@ -235,7 +235,8 @@ where
 /// `CLoginMgr::SelectCharacter`: false without a record; otherwise
 /// `Field_0x21c` cleared, `CharacterSelect` sent and waited for; false
 /// unless the server verified it, else the record becomes the player's
-/// (`ApplyCharacterSelectEquipFields`; its equipment and costume fields are
+/// (`ApplyCharacterSelectEquipFields`: its equipment list replaces the
+/// player's, `SyncPlayerEquipDescListbaseline`; its other fields are
 /// P5.4's) and the answer is true.
 pub fn select_character<T, S>(
     link: &mut ClientLink<T>,
@@ -260,6 +261,7 @@ where
     if !link.receiver.login.char_select_verified {
         return false;
     }
+    link.receiver.player.equipment.clone_from(&record.equipment);
     link.receiver.login.selected = Some(record.clone());
     true
 }

@@ -178,3 +178,55 @@ fn clicks_find_their_target_visible_ones_first() {
     assert_eq!(click(&mut ui, "MainMenu"), Ok("press=1 release=0".into()));
     assert_eq!(ui.widget::<Clickable>(hidden).unwrap().0, [-8, -9]);
 }
+
+#[test]
+fn clickat_projects_the_hit_box_onto_the_cursor_before_the_click() {
+    let (mut ui, [_, child, _, text]) = sample();
+    ui.node_mut(text).unwrap().set_name(Some(b"Label"));
+    ui.node_mut(text).unwrap().position = Vector {
+        x: 0.0,
+        y: 0.0,
+        z: -1.0,
+    };
+    let note = click_at(&mut ui, "Label").expect("a control in front of the camera");
+    let cam = &ui.camera;
+    let expected = (
+        neuron_core::num::trunc_to_i32(f64::from(cam.screen_center_x) + 0.5),
+        neuron_core::num::trunc_to_i32(f64::from(cam.screen_center_y) + 0.5),
+    );
+    assert_eq!(ui.cursor, expected);
+    assert!(
+        note.ends_with(&format!(" cursor={},{}", expected.0, expected.1)),
+        "{note}"
+    );
+    ui.node_mut(text).unwrap().position.z = 1.0;
+    assert_eq!(click_at(&mut ui, "Label"), Err("behind the camera".into()));
+    assert_eq!(click_at(&mut ui, "Child"), Err("not a control".into()));
+    let _ = child;
+}
+
+#[test]
+fn row_presses_the_hovered_row_of_a_list() {
+    use neuron_client::ui::controls::list_box::UiListBox;
+    let (mut ui, [root, ..]) = sample();
+    let list = ui
+        .create(
+            Box::new(UiListBox::default()),
+            None,
+            Some(root),
+            &mut Payload::None,
+        )
+        .unwrap();
+    ui.node_mut(list).unwrap().set_name(Some(b"Rows"));
+    {
+        let l = ui.widget_mut::<UiListBox>(list).unwrap();
+        l.list.selectable = true;
+        l.list.item_count = 2;
+    }
+    assert_eq!(row(&mut ui, "Rows 1"), Ok("press=1 selected=1".into()));
+    assert_eq!(
+        row(&mut ui, "Rows x"),
+        Err("usage: row <target> <index>".into())
+    );
+    assert_eq!(row(&mut ui, "Child 0"), Err("not a list box".into()));
+}

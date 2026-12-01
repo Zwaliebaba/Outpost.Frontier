@@ -106,6 +106,9 @@ pub trait SoundSources {
     fn set_instance_frame(&mut self, instance: InstanceId, frame: Option<([f32; 12], [f32; 3])>);
     /// `Release`: the references left (at 0 the source is gone).
     fn release(&mut self, source: SourceKey) -> i32;
+    /// Slot 39 (`GetAttachHandle`): the instance `SetPose` attached the
+    /// source to, -1 for none (a source that is gone answers -1).
+    fn attach_handle(&self, source: SourceKey) -> i32;
 }
 
 impl SoundSources for Silent {
@@ -127,6 +130,9 @@ impl SoundSources for Silent {
     fn stop(&mut self, _: SourceKey) {}
     fn release(&mut self, _: SourceKey) -> i32 {
         0
+    }
+    fn attach_handle(&self, _: SourceKey) -> i32 {
+        -1
     }
 }
 
@@ -176,7 +182,7 @@ impl SoundSources for SoundLayer<'_, '_> {
         self.sound.source(source).is_some() && self.sound.start(&mut self.env, source, arch, extra)
     }
     fn is_active(&self, source: SourceKey) -> bool {
-        self.sound.source(source).is_some_and(|s| s.is_playing())
+        source_active(self.sound, source)
     }
     fn stop(&mut self, source: SourceKey) {
         if self.sound.source(source).is_some() {
@@ -189,6 +195,26 @@ impl SoundSources for SoundLayer<'_, '_> {
         }
         self.sound.release(&mut self.env, source)
     }
+    fn attach_handle(&self, source: SourceKey) -> i32 {
+        source_attach(self.sound, source)
+    }
+}
+
+/// Slot 5 of `source`: in the playing list (false for a source that is
+/// gone).
+#[must_use]
+pub fn source_active(sound: &ClientSound, source: SourceKey) -> bool {
+    sound.source(source).is_some_and(|s| s.is_playing())
+}
+
+/// Slot 39 of `source`: its attached instance, -1 for none or a source
+/// that is gone.
+#[must_use]
+pub fn source_attach(sound: &ClientSound, source: SourceKey) -> i32 {
+    sound
+        .source(source)
+        .and_then(|s| s.spatial)
+        .map_or(-1, |s| s.attach)
 }
 
 /// The client's sound layer for one call.

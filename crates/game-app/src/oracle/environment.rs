@@ -275,3 +275,68 @@ pub fn space_dust_line<E>(
     j.end_array();
     j.finish()
 }
+
+/// The `gatetunnel` record of tunnel `i` after `GateTunnelIniLoad`: its
+/// id, the file's values and its layers (without the texture).
+#[must_use]
+pub fn gate_tunnel_line(
+    frame: u32,
+    i: usize,
+    t: &crate::environment::gate_tunnel::GateTunnel,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "gatetunnel")
+        .uint("i", u32::try_from(i).unwrap_or(u32::MAX))
+        .uint("id", t.id)
+        .bool("write_depth_buffer", t.write_depth_buffer)
+        .int("control_points", t.num_spline_control_points);
+    let floats = |j: &mut OracleJson, name: &str, values: &[f32]| {
+        j.begin_array(name);
+        for &v in values {
+            j.item_float(v);
+        }
+        j.end_array();
+    };
+    floats(&mut j, "range", &t.range);
+    floats(
+        &mut j,
+        "values",
+        &[
+            t.min_radius,
+            t.max_radius,
+            t.far_radius_factor,
+            t.min_speed,
+            t.max_speed,
+            t.time_to_max_speed,
+            t.num_t_steps,
+            t.num_s_steps,
+            t.min_rotation,
+            t.max_rotation,
+        ],
+    );
+    floats(&mut j, "min_rgb", &t.min_rgb);
+    floats(&mut j, "max_rgb", &t.max_rgb);
+    j.begin_array("layers");
+    for l in &t.layers {
+        j.begin_object_item();
+        floats(&mut j, "color", &l.color);
+        floats(
+            &mut j,
+            "values",
+            &[
+                l.near_alpha,
+                l.far_alpha,
+                l.radius_factor,
+                l.u_offset,
+                l.v_offset,
+                l.du,
+                l.dv,
+                l.v_scale,
+            ],
+        );
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}

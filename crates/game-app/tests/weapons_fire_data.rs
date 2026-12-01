@@ -26,7 +26,6 @@ use game_sim::data::equip_desc::EquipDesc;
 use game_sim::data::loadout::read_equip_line;
 use game_sim::object::World;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
-use neuron_client::render::effects::host::NoParticles;
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -220,7 +219,7 @@ fn the_shots_equal_the_cpp_clients() {
             beam_texture: Some(0),
             ..SpaceEffects::default()
         };
-        let mut fx = NoParticles;
+        let mut fx = game_app::fx_host::no_fx();
         let mut weapons = WeaponsFx::default();
         let (pos, aim) = (f.vector("pos"), f.vector("aim"));
         let distance = {
