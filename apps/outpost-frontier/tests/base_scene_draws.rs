@@ -303,6 +303,12 @@ fn the_first_base_draws_its_room() {
                 })
                 .count();
             let fogged_draws = packets.iter().filter(|p| p.constants.fog.is_some()).count();
+            // The opening's start behaviour is letterboxed: the room's draws
+            // render between the bars (`Win3DSetViewport(Runtime->Camera)`).
+            let letterboxed_draws = packets
+                .iter()
+                .filter(|p| p.viewport.y > 0 && p.viewport.y + p.viewport.height < 768)
+                .count();
             judged = Some((
                 scene_camera.is_some(),
                 report.room_objects,
@@ -311,20 +317,25 @@ fn the_first_base_draws_its_room() {
                 packets.len() - report.ui_draws,
                 lit_draws,
                 fogged_draws,
+                letterboxed_draws,
             ));
         }
     }
     let _ = fs::remove_dir_all(&user);
-    let (camera, rooms, lit_rooms, backdrops, scene_draws, lit_draws, fogged_draws) =
+    let (camera, rooms, lit_rooms, backdrops, scene_draws, lit_draws, fogged_draws, letterboxed) =
         judged.expect("the run reached the judged frame");
     println!(
         "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights, \
          {backdrops} backdrops), {scene_draws} scene draws ({lit_draws} lit, \
-         {fogged_draws} fogged)"
+         {fogged_draws} fogged, {letterboxed} between the letterbox's bars)"
     );
     // The skyline and the mountains are render mode 2 (`DrawBackdrop`): six.
     assert_eq!(backdrops, 6, "the room's backdrops draw as backdrops");
     assert!(camera, "the gameflow state's room camera draws the frame");
+    assert!(
+        letterboxed >= rooms,
+        "the room draws between the letterbox's bars: {letterboxed} of {scene_draws}"
+    );
     assert!(rooms > 0, "the room's props are in the scene: {rooms}");
     assert!(
         scene_draws >= MIN_ROOM_DRAWS,

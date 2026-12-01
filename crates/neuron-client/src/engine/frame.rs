@@ -484,7 +484,7 @@ impl<B: Backend + 'static> Engine<B> {
                 apply_camera(&mut self.win3d, &mut pipe, camera);
             }
             // The room's objects (`RoomControlDraw`'s opaque pass), through
-            // the frame's camera: the pass's states (`LESS`, depth test and
+            // the frame's camera: its viewport and transforms, the pass's states (`LESS`, depth test and
             // write, back faces culled, `SRCALPHA` / `INVSRCALPHA` blending)
             // and the room's fog (`GfFogApply`); each object by signed layer
             // (the list's order within a layer) with its fog enable and its
@@ -498,6 +498,12 @@ impl<B: Backend + 'static> Engine<B> {
                         device: &mut shading.device,
                         handles: &shading.handles,
                     };
+                    // `Win3DSetViewport(Runtime->Camera)` and
+                    // `Win3DApplyCamera`: the room camera's viewport, which
+                    // the letterbox narrows between its bars.
+                    let viewport = camera.viewport();
+                    self.win3d.set_viewport(&mut pipe, Some(viewport));
+                    apply_camera(&mut self.win3d, &mut pipe, camera);
                     room_pass_states(&mut self.win3d, &mut pipe, Some(room_scene.fog));
                 }
                 let objects = &room_scene.objects;
