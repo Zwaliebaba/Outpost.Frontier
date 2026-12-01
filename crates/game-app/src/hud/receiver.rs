@@ -7,9 +7,11 @@
 //!
 //! The port so far: the constructor (its section, the comm window's keys,
 //! the speaker's pose and the fixed window spot), the button, `Init` and
-//! the button's half of `Update`. The channels, the inboxes they read, the
-//! portrait light and camera, and `Draw` come with the HUD's comm
-//! (divergence D1115).
+//! the button's half of `Update`; the two slots and their channels'
+//! voices ([`super::comm`]), which the client steps after the interface's
+//! update. The window's layout and draw, the portrait (`Appearance`, the
+//! light and camera), the static, the pan and the duck's fade are
+//! divergence D1115's.
 
 use game_sim::data::zone::euler_matrix;
 use neuron_client::ui::children::{ButtonInit, create_button_control};
@@ -132,6 +134,10 @@ pub struct PortraitCamera {
 pub struct HudReceiver {
     /// Channel A's window.
     pub window: CommWindow,
+    /// The two slots and their channels (`SlotA`, `SlotB`, `ChannelA`,
+    /// `ChannelB`), which the client steps each frame
+    /// ([`super::comm::CommSlots::update`]).
+    pub slots: super::comm::CommSlots,
     /// `+0x47c` "speaker_rotate" (`EulerMatrix`; zero until the file sets
     /// it). Channel A takes a copy.
     pub speaker_rotate: Matrix,
@@ -149,6 +155,7 @@ impl Default for HudReceiver {
     fn default() -> Self {
         Self {
             window: CommWindow::default(),
+            slots: super::comm::CommSlots::default(),
             speaker_rotate: Matrix::from_rows([[0.0; 3]; 3]),
             male_offset: Vector::ZERO,
             female_offset: Vector::ZERO,
@@ -238,6 +245,14 @@ impl Widget for HudReceiver {
     fn update_inactive(&mut self, ui: &mut Ui, id: NodeId) {
         self.update(ui, id);
     }
+}
+
+/// The receiver's window: a nameless root (`Win3DFindByName` cannot find
+/// it), found by its widget.
+#[must_use]
+pub fn find(ui: &Ui) -> Option<NodeId> {
+    ui.registered()
+        .find(|&id| ui.widget::<HudReceiver>(id).is_some())
 }
 
 /// The element (`HUD_Receiver`'s `HUDItem` face).
@@ -392,6 +407,9 @@ mod tests {
             (&b""[..], None, 0x0b)
         );
         assert!(ui.win_control(id).is_none());
+        // Nameless, so the client finds it by its widget.
+        assert_eq!(ui.find_by_name(NAME), None);
+        assert_eq!(find(&ui), Some(id));
         let button = ui.widget::<HudReceiver>(id).unwrap().low_end_comm_button;
         let button = button.expect("the button");
         assert_eq!(ui.children(id), [button]);

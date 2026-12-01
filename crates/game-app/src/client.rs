@@ -812,6 +812,71 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `HUD_Receiver::Update`'s comm step (not while the local server's
+    /// tick is skipped): the receiver's slots over the inboxes, the client's
+    /// sound layer and the shared world; the `CommComplete`s sent.
+    fn update_comm(&mut self) {
+        if self.skip_local_server_tick() {
+            return;
+        }
+        let single_player = !self.core.multiplayer;
+        let (interface, core) = (&mut self.interface, &mut self.core);
+        let Some(link) = core.link.as_mut() else {
+            return;
+        };
+        let world = core.session.as_deref_mut().map(|s| &*s.world());
+        let receiver = &mut link.receiver;
+        let character = receiver.player.character_id;
+        let player = receiver
+            .objects
+            .find(character, 1)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.and_then(|w| w.get(h)))
+            .map(|o| (character, o.engine.position));
+        let mut completed = Vec::new();
+        interface.with_ui_and_sound(&mut |ui, sound| {
+            let Some(ui) = ui else {
+                return;
+            };
+            let Some(node) = crate::hud::receiver::find(ui) else {
+                return;
+            };
+            let Some(mut slots) = ui
+                .widget_mut::<crate::hud::receiver::HudReceiver>(node)
+                .map(|r| std::mem::take(&mut r.slots))
+            else {
+                return;
+            };
+            let dt = ui.frame_time as f32;
+            let letterbox = ui.services.letterbox_visible();
+            let ui_sounds = {
+                let catalog = |ids: u32| ui.ids_string(ids);
+                let mut host = crate::hud::comm::ClientComm {
+                    sound: &mut *sound,
+                    world,
+                    objects: &receiver.objects,
+                    player,
+                    letterbox,
+                    ui_sounds: Vec::new(),
+                    ids: &catalog,
+                };
+                completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
+                std::mem::take(&mut host.ui_sounds)
+            };
+            for slot in ui_sounds {
+                ui.services.play_or_rewind_ui_sound_slot(slot);
+            }
+            if let Some(r) = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node) {
+                r.slots = slots;
+            }
+        });
+        for c in completed {
+            link.send(ToServer::Client(
+                game_sim::protocol::ClientMessage::CommComplete(c.packet()),
+            ));
+        }
+    }
+
     /// The HUD's commands that reach the player's ship applied in single
     /// player's shared world, their packets sent (`hud::apply_commands`).
     fn apply_hud_commands(&mut self) {
@@ -1004,6 +1069,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
+        // `HUD_Receiver::Update`'s comm slots.
+        self.update_comm();
     }
     fn tick_local_server(&mut self, dt: f32) {
         let skip = self.skip_local_server_tick();
@@ -1166,6 +1233,15 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
     if let Some(run) = core.oracle.as_mut() {
         run.layout
             .extend(crate::hud::oracle_lines(core.frame, &path, &hud));
+    }
+    // `HUD_Receiver::Init`: both comm inboxes emptied.
+    if hud
+        .items
+        .iter()
+        .any(|i| i.name() == crate::hud::receiver::SECTION)
+        && let Some(link) = core.link.as_mut()
+    {
+        link.receiver.player.comm.clear();
     }
     hud
 }
