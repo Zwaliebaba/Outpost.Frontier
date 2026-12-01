@@ -248,6 +248,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The HUD command dispatcher's registry, which the screens register
     /// with through the interface's services ([`EventServices`]).
     pub events: Rc<RefCell<HudEvents>>,
+    /// The key map's held keys (`GHeldKeys`): a key down's live
+    /// modifiers, which its key up borrows.
+    pub held_keys: Vec<(u32, u32)>,
     /// The client's state the interface's services answer
     /// ([`ClientServices`]).
     pub services: Rc<RefCell<ClientServiceState>>,
@@ -356,7 +359,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         now: Box<dyn FnMut() -> f64 + 'a>,
     ) -> Self {
         // The registry starts with the static constructors' handlers (the
-        // main command handler; the Win3D input handler is D1113's).
+        // Win3D input handler and the main command handler).
         let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
         let services = Rc::new(RefCell::new(ClientServiceState::default()));
         if let Some(ui) = interface.ui() {
@@ -382,6 +385,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 oracle,
                 keymap: KeyMap::new(),
                 events,
+                held_keys: Vec::new(),
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),

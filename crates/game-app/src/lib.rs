@@ -391,8 +391,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             cx.core.mouse_buttons = buttons;
             let mut ime = w.ime();
             let pumped = {
-                let mut router =
-                    input_router::GameRouter::new(&mut cx.interface, &mut ime, cursor, wheel);
+                let route = input_router::KeyRoute {
+                    events: &cx.core.events,
+                    keymap: &cx.core.keymap,
+                    held: &mut cx.core.held_keys,
+                };
+                let mut router = input_router::GameRouter::new(
+                    &mut cx.interface,
+                    &mut ime,
+                    route,
+                    cursor,
+                    wheel,
+                );
                 let pumped = w.pump_routed(&mut router);
                 let events = match &pumped {
                     Pump::Events(events) | Pump::Quit(_, events) => events,
