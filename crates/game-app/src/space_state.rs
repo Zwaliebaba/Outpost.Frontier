@@ -766,7 +766,11 @@ where
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
-        crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
+        let reports =
+            crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
+        for m in reports {
+            link.send(ToServer::Client(m));
+        }
     }
     let ship = link
         .receiver

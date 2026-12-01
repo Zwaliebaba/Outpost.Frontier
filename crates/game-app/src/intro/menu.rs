@@ -51,7 +51,7 @@ pub trait MenuHost {
     /// intro draws its scripts (`GetIntroConfigState()->bDrawScripts`,
     /// `LeaveIntroBase`).
     fn leave_intro_base(&mut self);
-    /// The load's loading screen (`LoadingScreenSetClear(1)`,
+    /// State 12's loading screen (`LoadingScreenSetClear(1)`,
     /// `LoadingScreenStart`).
     fn start_loading_screen(&mut self);
     /// The first settled frame: the loading screen's progress bar made, its
@@ -83,6 +83,14 @@ pub trait MenuHost {
     /// `GetPlayerBaseIdbaseline()`: the selected character's base.
     fn player_base_id(&self) -> u32 {
         0
+    }
+    /// State 10's poll: what the preferences window did to the client's
+    /// globals in the reference (its options, its key map, the files it
+    /// writes, the video mode it sets), taken from the window
+    /// ([`crate::nn_preferences::PreferencesState::changes`] and its save
+    /// request).
+    fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
+        let _ = state;
     }
 }
 
@@ -240,7 +248,7 @@ impl MenuNav {
                     }
                 }
             }
-            10 => self.poll_options(ui),
+            10 => self.poll_options(ui, host),
             18 => self.poll_load_game(ui, host),
             // Poll index 9: into the game, its base's state or space's.
             0x14 => {
@@ -266,7 +274,7 @@ impl MenuNav {
     /// Poll index 4 (state 10): without a preferences window, state 1; a
     /// closed one is deleted and state 1 follows; else the page's result
     /// becomes the state, cleared once taken.
-    fn poll_options(&mut self, ui: &mut Ui) {
+    fn poll_options(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) {
         let Some(page) = self.options_page else {
             self.current = 1;
             return;
@@ -284,8 +292,11 @@ impl MenuNav {
             return;
         };
         let closed = ui
-            .widget::<crate::nn_preferences::NnPreferences>(window)
-            .is_some_and(|w| w.state.closed);
+            .widget_mut::<crate::nn_preferences::NnPreferences>(window)
+            .is_some_and(|w| {
+                host.preferences_changed(&mut w.state);
+                w.state.closed
+            });
         let Some(p) = ui.widget_mut::<PageOptions>(page) else {
             return;
         };
@@ -305,15 +316,12 @@ impl MenuNav {
     /// Poll index 8 (state 18): the page's load request leaves the intro
     /// base and tells the page; its result becomes the state, with its
     /// character (the result is not cleared: the page's next `Create`
-    /// clears it).
+    /// clears it). The load's loading screen is the page's own `Update`'s.
     fn poll_load_game(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) {
         let Some(page) = self.active_page else { return };
         let Some(p) = ui.widget_mut::<PageCharacterSelectSingle>(page) else {
             return;
         };
-        if std::mem::take(&mut p.loading_screen_requested) {
-            host.start_loading_screen();
-        }
         if p.load_requested {
             host.leave_intro_base();
             p.intro_base_left = true;

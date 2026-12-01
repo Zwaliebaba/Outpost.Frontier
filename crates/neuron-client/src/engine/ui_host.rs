@@ -669,6 +669,22 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
         let _ = self.textures.0.with_batcher(|b, _| b.set_bin_order(1, 1));
     }
 
+    /// `Win3DFlushBeforeOverlayDraw`: the line batchers flushed and rewound
+    /// (`FlushImmedBatchers`, `ResetImmedBatchDirty`), the button montage
+    /// flushed (`FlushMontageButtons`; it is loaded already, D511) and the
+    /// font atlas's overlay pipeline prepared (`PrepUiOverlayPipeline`).
+    fn flush_before_overlay(&mut self) {
+        self.drain_tiles();
+        self.flush_batches();
+        let shading = &mut self.textures.0.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        montage::flush_buttons(&mut pipe, self.quads);
+        prep_ui_overlay(self.layer, &mut pipe, self.quads, font_atlas_key());
+    }
+
     /// `FWidescreenHudShiftScope` with `bDraw`: the batches queued under
     /// the old camera flushed, then the new camera applied.
     fn camera_changed(&mut self, camera: &Camera) {
