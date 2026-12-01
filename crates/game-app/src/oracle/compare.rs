@@ -12,11 +12,10 @@
 //!   paths). Masked for a client without a renderer (the headless tests'
 //!   recording backend, which reads no scene): the `dump` records' `shot`
 //!   ("no renderer"); the real executable's runs keep it
-//!   ([`exe_session_records`]). Removed: the intro base's `room` screen
-//!   line (D1107: not entered yet).
+//!   ([`exe_session_records`]).
 //! - `tree.jsonl`: every line of every dump, `rtti` masked (the C++ type
-//!   names, O53 (4)); the dump heads' `room` (D1107) and, without a
-//!   renderer, `shot` ([`exe_tree_records`] keeps it);
+//!   names, O53 (4)); without a renderer, the dump heads' `shot`
+//!   ([`exe_tree_records`] keeps it);
 //!   for the port's own client, [`PORT_RUN`]'s nodes (D1111). The text
 //!   windows' font-dependent heights (the `h` of `tw` and `tc`) are masked
 //!   only for a test run without the client's fonts, never in CI.
@@ -291,7 +290,7 @@ impl Masked {
         }
     }
 
-    /// `"D1107 1, no renderer 9"`: the counts, for the comparison's
+    /// `"O53 (4) 4, no renderer 9"`: the counts, for the comparison's
     /// summary.
     #[must_use]
     pub fn summary(&self) -> String {
@@ -335,11 +334,6 @@ fn session_records_from(lines: &[String], mask_shots: bool) -> Masked {
         {
             continue;
         }
-        // D1107: the port does not enter the intro base yet.
-        if l.contains("\"rec\":\"screen\"") && l.contains("\"kind\":\"room\"") {
-            out.count("D1107", 1);
-            continue;
-        }
         let mut line = l.clone();
         if mask_shots && l.contains("\"rec\":\"dump\"") {
             let n = usize::from(mask_from(&mut line, 0, "shot"));
@@ -375,14 +369,11 @@ fn tree_records_from(
     for l in lines.iter().filter(|l| !l.is_empty()) {
         let mut line = l.clone();
         if l.contains("\"rec\":\"dump\"") {
-            // Without a renderer, no screenshot; D1107: the intro base's
-            // room.
+            // Without a renderer, no screenshot.
             if mask_shots {
                 let n = usize::from(mask_from(&mut line, 0, "shot"));
                 out.count("no renderer", n);
             }
-            let n = usize::from(mask_from(&mut line, 0, "room"));
-            out.count("D1107", n);
             out.lines.push(line);
             continue;
         }
@@ -424,7 +415,7 @@ mod tests {
         assert_eq!(
             tree_records(&[head.to_owned()], true, &[]).lines,
             [
-                r#"{"frame":31,"rec":"dump","dump":1,"label":"menu-1","client":6,"menu":1,"room":"*","shot":"*","roots":6,"nodes":28}"#
+                r#"{"frame":31,"rec":"dump","dump":1,"label":"menu-1","client":6,"menu":1,"room":3060605825,"shot":"*","roots":6,"nodes":28}"#
             ]
         );
         let node = r#"{"dump":1,"i":3,"class":"TextWin","rtti":"class \"x\" TextWin","name":"a","text":"\"h\":1","tw":{"scale":"3f800000","w":"3e4ccccd","h":"3d4ccccd"}}"#;
@@ -446,24 +437,22 @@ mod tests {
         assert_eq!(
             session_records(&session).lines,
             [
+                r#"{"frame":0,"rec":"screen","kind":"room","id":3060605825}"#,
                 r#"{"frame":0,"rec":"screen","kind":"client","id":6}"#,
                 r#"{"frame":31,"rec":"dump","dump":1,"cause":"screen","label":"menu-1","tree":true,"shot":"*"}"#,
             ]
         );
-        assert_eq!(
-            session_records(&session).summary(),
-            "D1107 1, no renderer 1"
-        );
+        assert_eq!(session_records(&session).summary(), "no renderer 1");
         // The real executable's records keep the screenshot's name.
         assert_eq!(
-            exe_session_records(&session).lines[1],
+            exe_session_records(&session).lines[2],
             r#"{"frame":31,"rec":"dump","dump":1,"cause":"screen","label":"menu-1","tree":true,"shot":""}"#
         );
-        assert_eq!(exe_session_records(&session).summary(), "D1107 1");
+        assert_eq!(exe_session_records(&session).summary(), "none");
         assert_eq!(
             exe_tree_records(&[head.to_owned()], true, &[]).lines,
             [
-                r#"{"frame":31,"rec":"dump","dump":1,"label":"menu-1","client":6,"menu":1,"room":"*","shot":"shot_0001_menu-1.bmp","roots":6,"nodes":28}"#
+                r#"{"frame":31,"rec":"dump","dump":1,"label":"menu-1","client":6,"menu":1,"room":3060605825,"shot":"shot_0001_menu-1.bmp","roots":6,"nodes":28}"#
             ]
         );
     }

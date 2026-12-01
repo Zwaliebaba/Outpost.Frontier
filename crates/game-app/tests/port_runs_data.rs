@@ -9,8 +9,7 @@
 //!
 //! - `session.jsonl`: the screen changes, the dumps, the waits and the
 //!   script lines' results (`game_app::oracle::compare::exe_session_records`,
-//!   with its D1107 mask; the screenshots' names compared) up to and
-//!   including the `until` dump.
+//!   the screenshots' names compared) up to and including the `until` dump.
 //! - `tree.jsonl`: each listed dump's head and nodes, with the masks of the
 //!   port's menu run (`compare::PORT_RUN`) and D290's tolerance; the port's
 //!   dump is renumbered to the C++ one's, since a screen the port changes
