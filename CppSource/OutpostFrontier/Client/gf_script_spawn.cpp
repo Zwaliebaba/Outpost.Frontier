@@ -31,6 +31,7 @@
 #include "room_control.h"
 #include "scenescript_iface.h"
 #include "gf_script.h" // Oracle instrumentation (P0.5): G_GfCameraPool
+#include "NeuronRuntime.h" // Oracle instrumentation (P0.5): the compounds' instance poses
 #include "oracle_json.h" // Oracle instrumentation (P0.5)
 #include "oracle_mode.h" // Oracle instrumentation (P0.5)
 
@@ -71,7 +72,8 @@ static void OracleOnScriptSpawn(FGfScript const* Script, IScriptEngine* Engine)
         FSceneScriptEntitySnap const* const Snap = EntitySnap(Engine, Index);
         int const Type = Snap->Type;
         if (Type != kSceneScriptEntityScene && Type != kSceneScriptEntityMarker &&
-            Type != kSceneScriptEntityCamera && Type != kSceneScriptEntityMonitor)
+            Type != kSceneScriptEntityCamera && Type != kSceneScriptEntityMonitor &&
+            Type != kSceneScriptEntityCompound)
             continue;
         FSceneScriptComponent* const Object = Script->Spawned[Index];
         bool const bReference = (Snap->Flags & 1) != 0;
@@ -84,7 +86,25 @@ static void OracleOnScriptSpawn(FGfScript const* Script, IScriptEngine* Engine)
         J.Str("name", Snap->Name != nullptr ? Snap->Name : "");
         J.Bool("ref", bReference);
         J.Bool("made", Object != nullptr);
-        if (Object != nullptr && !bReference)
+        if (Object != nullptr && Type == kSceneScriptEntityCompound)
+        {
+            // A compound, reference or not: its instance, script, category, scene use, the
+            // local pose the initial writes left, and the instance's world pose.
+            FSceneScriptCompound const* const Compound = static_cast<FSceneScriptCompound const*>(Object);
+            J.Bool("instance", Compound->Instance != -1);
+            J.Bool("script", Compound->AnimScript != reinterpret_cast<void*>(static_cast<intptr_t>(-1)));
+            J.Int("category", Compound->Category);
+            J.Bool("usescene", Compound->bUseScene != 0);
+            J.FloatArray("lpos", &Compound->Local.Pos.x, 3);
+            J.FloatArray("lorient", &Compound->Local.Orient.E[0][0], 9);
+            if (Compound->Instance != -1)
+            {
+                void* const Instance = reinterpret_cast<void*>(static_cast<intptr_t>(Compound->Instance));
+                J.FloatArray("ipos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+                J.FloatArray("iorient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+            }
+        }
+        else if (Object != nullptr && !bReference)
         {
             if (Type == kSceneScriptEntityCamera || Type == kSceneScriptEntityMonitor)
             {
