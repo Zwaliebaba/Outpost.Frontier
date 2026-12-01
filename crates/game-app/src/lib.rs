@@ -54,6 +54,7 @@ pub mod scene_lights;
 pub mod session;
 pub mod space_camera;
 pub mod space_camera_first;
+pub mod space_camera_script;
 pub mod space_camera_third;
 pub mod space_effects;
 pub mod space_frame;
@@ -110,6 +111,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::window::{DisplayMode, WindowEvent};
     use neuron_core::time::InstantClock;
 
+    // `-mousetrace`: the mouse chain's diagnostics on stdout, as with
+    // OUTPOST_MOUSE_TRACE=1 (a port addition; the C++ has no such switch).
+    if std::env::args_os().any(|a| a.eq_ignore_ascii_case("-mousetrace")) {
+        neuron_client::input::mouse::force_trace();
+    }
     let failure = |what: String| io::Error::other(what);
     let mut out = io::stdout().lock();
     writeln!(
@@ -448,6 +454,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             && let Some(w) = window.take()
         {
             w.destroy();
+        }
+        // The intro menu entered a state this frame: the C++ returns before
+        // `BeginClientRenderFrame`, so the frame is neither drawn nor
+        // presented and the screen keeps the frame before it.
+        if std::mem::take(&mut cx.core.skip_frame_draw) {
+            continue;
         }
         let input = FrameInput {
             delta_seconds: dt,

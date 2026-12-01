@@ -223,6 +223,9 @@ pub struct SceneFrame<'a> {
     /// `G_SpaceDrawRange`: the system's draw range; past it only solars are
     /// enqueued.
     pub draw_range: f32,
+    /// The frame's nebulae and field controller (`SelectFieldControllers`);
+    /// `None` without nebulae.
+    pub fields: Option<&'a crate::space_effects::FieldFrame>,
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -364,7 +367,10 @@ impl SpaceScene {
     /// released, and the loaded ones drawn: basic stars, complex stars,
     /// nebulae.
     fn update_star_sphere(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
-        let drawn = frame.camera.is_some() && frame.options.background && frame.options.stars;
+        // Not from fully inside a nebula's core (`G_FieldEnclosure == 2`).
+        let enclosed = frame.fields.is_some_and(|f| f.fields.enclosure == 2);
+        let drawn =
+            frame.camera.is_some() && frame.options.background && frame.options.stars && !enclosed;
         if drawn && self.desired_quality != self.current_quality {
             let want: [bool; 3] = match self.desired_quality {
                 1 => [true, false, false],
@@ -527,6 +533,7 @@ impl SpaceScene {
                         f64::from(d) * f64::from(d)
                             <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
                     }));
+            let drawn = drawn && field_keeps(frame, &pose, ship);
             if drawn {
                 // `EnqueueObject`'s bucket: at or past the draw range the far
                 // bucket, else a near one; the key is the squared distance,
@@ -606,6 +613,51 @@ impl SpaceScene {
     #[must_use]
     pub fn object_model(&self, key: GameobjKey) -> Option<usize> {
         self.objects.get(&key).and_then(|e| e.model)
+    }
+}
+
+/// `EnqueueObject`'s field rules for an object the other tests keep: past
+/// the draw range a solar is dropped inside a field's core or inside a
+/// nebula of its own; nearer, with a field controller, the object's own
+/// nebula and its depth in it (`Slot18c`, `StarSysFindNebula` at its
+/// position) decide: in another nebula deeper than 0.25 it is dropped (and
+/// otherwise counts as outside); fully inside the controller's core only
+/// objects in it are kept, outside it only those not fully in it, and
+/// partly inside those not fully in it or within the field's radius.
+fn field_keeps(frame: &SceneFrame<'_>, pose: &crate::objects::ObjectPose, ship: bool) -> bool {
+    let Some(fields) = frame.fields else {
+        return true;
+    };
+    let Some(camera) = frame.camera else {
+        return true;
+    };
+    let p = pose.position;
+    let (nebula, depth) = crate::environment::fields::find_nebula(
+        &fields.nebulae,
+        fields.options,
+        [p.x, p.y, p.z],
+        None,
+    );
+    let dist_sq = distance_sq(camera, p);
+    let range = f64::from(frame.draw_range);
+    if dist_sq >= range * range {
+        return !ship && fields.fields.enclosure != 2 && nebula.is_none();
+    }
+    let Some(controller) = fields.fields.controller else {
+        return true;
+    };
+    let e = if nebula == Some(controller) {
+        depth
+    } else {
+        if f64::from(depth) > 0.25 {
+            return false;
+        }
+        0.0
+    };
+    match fields.fields.enclosure {
+        2 => e > 0.0,
+        0 => e < 1.0,
+        _ => e < 1.0 || narrow_f32(dist_sq) <= fields.fields.radius_sq,
     }
 }
 
@@ -778,6 +830,7 @@ mod tests {
             },
             now: 0.0,
             draw_range: 20_000.0,
+            fields: None,
         }
     }
 
@@ -895,6 +948,56 @@ mod tests {
         assert_eq!(
             models.passes.get(&model),
             Some(&(neuron_client::engine::ModelPass::Far, 625_000_000.0))
+        );
+    }
+
+    #[test]
+    fn from_inside_a_nebula_only_what_is_in_it_is_drawn() {
+        use crate::environment::fields::{FieldOptions, SpaceNebula, select_field_controllers};
+        use game_sim::data::zone::{Zone, ZoneShape};
+        let mut zone = Zone::new(0);
+        zone.shape = ZoneShape::Sphere;
+        zone.size = Vector {
+            x: 3000.0,
+            y: 3000.0,
+            z: 3000.0,
+        };
+        let mut nebula = SpaceNebula::new(zone, 100.0, 0.0);
+        nebula.fog_far = 50.0;
+        let nebulae = vec![nebula];
+        let options = FieldOptions {
+            effects: true,
+            nebula: true,
+        };
+        let (fields, _) = select_field_controllers(&nebulae, options, [0.0; 3], 20_000.0);
+        assert_eq!(fields.enclosure, 2, "the camera is in the core");
+        let field_frame = crate::space_effects::FieldFrame {
+            nebulae,
+            fields,
+            options,
+            camera: Vector::ZERO,
+        };
+        let view = View(vec![
+            (1, pose(1000.0, 20.0, 0), b"ships/in.cmp"),
+            (2, pose(8000.0, 20.0, 0), b"ships/out.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let inside = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let outside = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        scene.set_background(Some(&Background {
+            nebulae: b"nebulae.cmp".to_vec(),
+            ..Background::default()
+        }));
+        let mut models = Models::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.fields = Some(&field_frame);
+        scene.update(&mut models, &f);
+        assert!(scene.object_drawn(inside));
+        assert!(!scene.object_drawn(outside), "outside the core");
+        assert!(
+            models.starspheres.is_empty(),
+            "no star sphere from the core"
         );
     }
 

@@ -6,7 +6,7 @@
 
 use neuron_client::audio::client::source::ArchRef;
 use neuron_client::audio::client::streamed::Background;
-use neuron_client::audio::client::{ClientSound, InstanceFrame, SoundEnv, SourceKey};
+use neuron_client::audio::client::{ClientSound, InstanceFrame, PlayKey, SoundEnv, SourceKey};
 use neuron_core::scene::InstanceId;
 
 use crate::oracle::audio::AudioLog;
@@ -37,6 +37,29 @@ pub trait SoundCalls {
     /// `BindClientBackgroundMusic` and its source's `IsFinished`: false
     /// without a background music source.
     fn background_music_finished(&mut self) -> bool;
+    /// `LookupClientVoice(voice)` found a profile (the HUD's comm).
+    fn has_voice(&self, _voice: u32) -> bool {
+        false
+    }
+    /// The profile's message (`FindMessage`) and its priority
+    /// (`GetPriority`), `None` without one.
+    fn voice_priority(&self, _voice: u32, _msg: u32) -> Option<i32> {
+        None
+    }
+    /// `PlayClientSoundArch` of a voice line with a play key carrying the
+    /// attenuation (dB), and the source's handle; `None` when it did not
+    /// start.
+    fn play_voice_line(&mut self, _voice: u32, _msg: u32, _attenuation: f32) -> Option<SourceKey> {
+        None
+    }
+    /// The source's `IsFinished` (a released source is finished).
+    fn source_finished(&self, _key: SourceKey) -> bool {
+        true
+    }
+    /// The source's `SetAttenuation` (dB).
+    fn set_source_attenuation(&mut self, _key: SourceKey, _db: f32) {}
+    /// The source's `Stop` and `Release`.
+    fn release_source(&mut self, _key: SourceKey) {}
     /// The calls a scene script's sounds make, when the client has sounds.
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         None
@@ -538,6 +561,45 @@ impl SoundCalls for SoundLayer<'_, '_> {
         self.sound
             .background_finished(&mut self.env, Background::Music)
     }
+    fn has_voice(&self, voice: u32) -> bool {
+        self.sound.voices.get(voice).is_some()
+    }
+    fn voice_priority(&self, voice: u32, msg: u32) -> Option<i32> {
+        self.sound
+            .voices
+            .message(voice, msg)
+            .map(|m| i32::from(m.priority))
+    }
+    fn play_voice_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceKey> {
+        let arch = self.sound.voice_line(voice, msg)?;
+        let key = PlayKey {
+            attenuation,
+            ..PlayKey::default()
+        };
+        let (started, handle) = self.sound.play(&mut self.env, arch, Some(&key), true);
+        if started {
+            handle
+        } else {
+            if let Some(h) = handle {
+                self.sound.release(&mut self.env, h);
+            }
+            None
+        }
+    }
+    fn source_finished(&self, key: SourceKey) -> bool {
+        self.sound.source(key).is_none_or(|s| s.is_finished())
+    }
+    fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
+        if let Some(s) = self.sound.source_mut(key) {
+            s.set_attenuation(db);
+        }
+    }
+    fn release_source(&mut self, key: SourceKey) {
+        if self.sound.source(key).is_some() {
+            self.sound.stop(&mut self.env, key);
+            self.sound.release(&mut self.env, key);
+        }
+    }
     fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
         self.sound.fade.set_target_rate(target, rate);
     }
@@ -624,6 +686,26 @@ impl SoundCalls for Logged<'_> {
     /// Not a logged call: the C++ hook logs the calls that change the sound.
     fn background_music_finished(&mut self) -> bool {
         self.inner.background_music_finished()
+    }
+    // `PlayClientSoundArch` and the source calls are not logged by the
+    // reference's oracle.
+    fn has_voice(&self, voice: u32) -> bool {
+        self.inner.has_voice(voice)
+    }
+    fn voice_priority(&self, voice: u32, msg: u32) -> Option<i32> {
+        self.inner.voice_priority(voice, msg)
+    }
+    fn play_voice_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceKey> {
+        self.inner.play_voice_line(voice, msg, attenuation)
+    }
+    fn source_finished(&self, key: SourceKey) -> bool {
+        self.inner.source_finished(key)
+    }
+    fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
+        self.inner.set_source_attenuation(key, db);
+    }
+    fn release_source(&mut self, key: SourceKey) {
+        self.inner.release_source(key);
     }
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         self.inner.script_sounds()

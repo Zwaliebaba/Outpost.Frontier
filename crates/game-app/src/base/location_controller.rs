@@ -219,6 +219,9 @@ pub struct LocationController {
     pub keep_audio: bool,
     /// `+0x5a`: no server calls and no waits (`SetClientLocationNoServerNotify`).
     pub no_server_notify: bool,
+    /// The bases loaded so far (`LoadLocationBase` calls), which tells a
+    /// reader of a base's market that it was filled again.
+    base_loads: u32,
 }
 
 impl RoomSource for LocationController {
@@ -287,6 +290,13 @@ impl LocationController {
     #[must_use]
     pub fn room(&self, location: u32) -> Option<&RoomData> {
         self.rooms.get(&location).and_then(|r| r.data.as_ref())
+    }
+
+    /// The bases loaded so far: a new number once a base loads and fills
+    /// its market.
+    #[must_use]
+    pub fn base_loads(&self) -> u32 {
+        self.base_loads
     }
 
     /// A loaded base's market (`GetClientLocationBaseMarket`).
@@ -376,6 +386,7 @@ impl LocationController {
         };
         entry.loaded = true;
         entry.news_id = u32::MAX;
+        self.base_loads = self.base_loads.wrapping_add(1);
         server.db().open_base(base);
         for room in entry.rooms.clone() {
             if let Some(r) = self.rooms.get_mut(&room) {

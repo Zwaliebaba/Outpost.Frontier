@@ -83,6 +83,8 @@ pub const SLOT_SET_MISSION_OBJECTIVES: i32 = 72;
 pub const SLOT_LOAD_HINT: i32 = 81;
 /// `IClient` slot 91.
 pub const SLOT_SET_WEAPON_GROUP: i32 = 91;
+/// `SendServerSendComm`'s slot.
+pub const SLOT_SEND_COMM: i32 = 68;
 /// `IClient` slot 92.
 pub const SLOT_SET_VISITED_STATE: i32 = 92;
 /// `IClient` slot 97.
@@ -154,6 +156,9 @@ pub struct PlayerState {
     /// The player's weapon groups (`G_WeaponGroups`), read from the
     /// server's block (`ReadFromServer`).
     pub weapon_groups: crate::hud::weapon_groups::WeaponGroups,
+    /// The comm inboxes (`G_CommInboxPlayer`, `G_CommInboxOther`) the
+    /// server's comm messages land in (`ClientSendComm`).
+    pub comm: crate::hud::comm::CommInboxes,
     /// The mission log's block (`StoryStarLoadHistory`'s input).
     pub mission_log: Vec<u8>,
     /// The music override (`StarSysSetMusicOverride`; the music is P5.5's).
@@ -161,6 +166,9 @@ pub struct PlayerState {
     /// The sound effects asked for, in order (`PlayClientSoundArch`; the
     /// sounds are P5.5's).
     pub sound_effects: Vec<u32>,
+    /// The script camera's requests (`SetupSpaceScriptCamera`), in order,
+    /// for the in-flight controller to take.
+    pub space_scripts: Vec<crate::space_camera_script::ScriptRequest>,
     /// The player's ship archetype (`SendServerSetShipArch`, and the
     /// selected character's, `ApplyCharacterSelectEquipFields`).
     pub ship_arch: u32,
@@ -276,6 +284,7 @@ impl ClientReceiver {
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
+                ServerMessage::SendComm(m) => self.send_comm(c, m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -485,7 +494,9 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerRequestSpaceScript` (slot 62): nothing
-    /// without the object; the space-script camera of mode 1 or 2 is P5.4's.
+    /// without the object; mode 1 or 2 queues the script camera's setup
+    /// (`SetupSpaceScriptCamera`) for the in-flight controller
+    /// ([`PlayerState::space_scripts`]), which applies it when it exists.
     fn request_space_script(&mut self, client_id: u32, info: &RequestSpaceScript) {
         let bytes = args::request_space_script(info);
         self.call(
@@ -495,9 +506,27 @@ impl ClientReceiver {
                 a.uint("ClientId", client_id).bytes("Info", &bytes);
             },
         );
-        if self.objects.find(info.field_00, 0).is_some() {
-            self.unported_effect("SendServerRequestSpaceScript");
-        }
+        // No object, nothing; mode 1 keeps the camera's transform, mode 2
+        // gives an identity orientation at the position.
+        let Some((_, object)) = self.objects.find(info.field_00, 0) else {
+            return;
+        };
+        let transform = match info.priority() {
+            1 => None,
+            2 => {
+                let [x, y, z] = info.position.map(f32::from_bits);
+                Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, y, z])
+            }
+            _ => return,
+        };
+        let name = &info.name[..info.name.len().min(args::SPACE_SCRIPT_NAME_SIZE)];
+        self.player
+            .space_scripts
+            .push(crate::space_camera_script::ScriptRequest {
+                object: object.handle,
+                name: neuron_core::hash::c_str(name).to_vec(),
+                transform,
+            });
     }
 
     /// `IClientImpl::SendServerSetReputation` (slot 66): the vibe's
@@ -848,6 +877,63 @@ impl ClientReceiver {
                 .uint("Size", block_size(&m.data));
         });
         self.player.weapon_groups.read_from_server(&m.data);
+    }
+
+    /// `IClientImpl::SendServerSendComm` (slot 68): the comm into the
+    /// player's inbox when the player's ship sends or receives it, else
+    /// the others' (`ClientSendComm`; the mood is the play order's string
+    /// id, the duration the linger). The duration travels as a byte
+    /// (`RpcServerSendCommExpand`: the byte times 2/51, stored to a float).
+    fn send_comm(&mut self, client_id: u32, m: game_sim::protocol::to_client::SendComm) {
+        #[allow(clippy::cast_possible_truncation)]
+        let duration = (f64::from(m.duration) * (2.0 / 51.0)) as f32;
+        let mut costume = [0u8; 52];
+        for (i, part) in m.costume.parts.iter().enumerate() {
+            costume[i * 4..i * 4 + 4].copy_from_slice(&part.to_le_bytes());
+        }
+        for (i, a) in m.costume.accessories.iter().take(8).enumerate() {
+            costume[16 + i * 4..20 + i * 4].copy_from_slice(&a.to_le_bytes());
+        }
+        let count = u32::try_from(m.costume.accessories.len().min(8)).unwrap_or(0);
+        costume[48..52].copy_from_slice(&count.to_le_bytes());
+        let text_count = i32::try_from(m.text_ids.len()).unwrap_or(i32::MAX);
+        self.call(SLOT_SEND_COMM, "SendServerSendComm", |a| {
+            a.uint("ClientId", client_id)
+                .uint("SenderId", m.field_20)
+                .uint("ReceiverId", m.field_24)
+                .uint("VoiceId", m.field_28)
+                .bytes("CommCostume", &costume)
+                .uint("CommType", m.field_60);
+            a.begin_array("TextIds");
+            for &id in &m.text_ids {
+                a.item_uint(id);
+            }
+            a.end_array()
+                .int("TextCount", text_count)
+                .uint("Mood", u32::from(m.mood))
+                .float("Duration", duration)
+                .bool("bReceiverIsOwnShip", m.costume_flag != 0);
+        });
+        let player = self
+            .objects
+            .find(self.player.character_id, 1)
+            .map(|_| self.player.character_id);
+        let msg = crate::hud::comm::CommMessage {
+            sender: m.field_20,
+            receiver: m.field_24,
+            costume: crate::hud::comm::CommCostume {
+                parts: m.costume.parts,
+                accessories: m.costume.accessories.iter().take(8).copied().collect(),
+            },
+            voice: m.field_28,
+            caption_ids: m.field_60,
+            text_ids: m.text_ids,
+            permutation_ids: u32::from(m.mood),
+            linger: duration,
+            ..crate::hud::comm::CommMessage::default()
+        };
+        // "inbox overflow - too many comm messages".
+        let _ = self.player.comm.send(player, msg);
     }
 
     /// `IClientImpl::SendCommonSetVisitedState` (slot 92): a count, then

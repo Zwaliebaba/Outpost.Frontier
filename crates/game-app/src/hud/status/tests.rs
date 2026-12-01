@@ -287,3 +287,225 @@ fn the_weapon_group_and_launcher_commands_wait_for_the_client() {
         [ShipCommand::SelectGroup(2), ShipCommand::ToggleLauncher(12)]
     );
 }
+
+/// The panel opened over the fighter, its first-group command taken.
+fn open_panel() -> (Ui, NodeId) {
+    let (mut ui, id) = panel();
+    ui.frame_time = 1.0 / 30.0;
+    set_input(
+        &mut ui,
+        id,
+        StatusInput {
+            ship: Some(fighter()),
+            view_object: true,
+            target: true,
+            session_flags: 3,
+            ..StatusInput::default()
+        },
+    );
+    for _ in 0..30 {
+        ui.update_node(id);
+    }
+    let w = ui.widget_mut::<HudStatus>(id).unwrap();
+    assert!(w.state.expanded);
+    assert_eq!(
+        std::mem::take(&mut w.state.pending),
+        [ShipCommand::FirstGroup]
+    );
+    (ui, id)
+}
+
+fn take_pending(ui: &mut Ui, id: NodeId) -> Vec<ShipCommand> {
+    std::mem::take(&mut ui.widget_mut::<HudStatus>(id).unwrap().state.pending)
+}
+
+#[test]
+fn a_rows_click_toggles_its_launcher_from_the_top_row() {
+    let (mut ui, id) = open_panel();
+    let click = |ui: &mut Ui, name: &str| {
+        let from = child(ui, id, name);
+        ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            },
+        )
+    };
+    // The rows: HpWeapon01 (1), HpWeapon02 (2), HpCM01 (3).
+    assert_eq!(click(&mut ui, "WeaponText1"), 0);
+    assert_eq!(click(&mut ui, "AmmoText2"), 0);
+    assert_eq!(click(&mut ui, "WeaponNumberText0"), 0);
+    assert_eq!(
+        take_pending(&mut ui, id),
+        [
+            ShipCommand::ToggleLauncher(2),
+            ShipCommand::ToggleLauncher(3),
+            ShipCommand::ToggleLauncher(1),
+        ]
+    );
+    // A row past the list does nothing; the top row is added.
+    click(&mut ui, "WeaponText3");
+    assert!(take_pending(&mut ui, id).is_empty());
+    ui.widget_mut::<HudStatus>(id).unwrap().state.weapon_top_row = 1;
+    click(&mut ui, "WeaponText0");
+    assert_eq!(take_pending(&mut ui, id), [ShipCommand::ToggleLauncher(2)]);
+    // The close button closes the panel and answers 1.
+    assert_eq!(click(&mut ui, "StatusCloseButton"), 1);
+    assert!(take_pending(&mut ui, id).is_empty());
+}
+
+/// A tool tip that counts what it is told.
+#[derive(Default)]
+struct Tip {
+    hides: u32,
+    hovers: Vec<neuron_client::ui::services::ToolTipHover>,
+}
+
+impl Widget for Tip {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn tooltip_hover(
+        &mut self,
+        _ui: &mut Ui,
+        _id: NodeId,
+        hover: &neuron_client::ui::services::ToolTipHover,
+    ) {
+        self.hovers.push(hover.clone());
+    }
+    fn tooltip_hide(&mut self, _ui: &mut Ui, _id: NodeId) {
+        self.hides += 1;
+    }
+}
+
+fn with_tip(ui: &mut Ui) -> NodeId {
+    let tip = ui.alloc(Some(Box::new(Tip::default())));
+    ui.tooltip = Some(tip);
+    tip
+}
+
+#[test]
+fn the_first_buttons_press_on_a_sub_target_toggles_its_launcher() {
+    use neuron_client::ui::message::ButtonAction;
+    let (mut ui, id) = panel();
+    let tip = with_tip(&mut ui);
+    let mouse = |ui: &mut Ui, index: u32, action: ButtonAction| {
+        ui.with_widget(id, false, |w, ui| {
+            w.mouse_event(ui, id, MouseButton { index, action })
+        })
+    };
+    // No sub-target: the tool tip hides, nothing is toggled.
+    assert!(mouse(&mut ui, 0, ButtonAction::Down));
+    assert!(take_pending(&mut ui, id).is_empty());
+    assert_eq!(ui.widget::<Tip>(tip).unwrap().hides, 1);
+    ui.widget_mut::<HudStatus>(id).unwrap().state.sub_target_id = 7;
+    assert!(mouse(&mut ui, 0, ButtonAction::Down));
+    assert!(mouse(&mut ui, 0, ButtonAction::Up));
+    assert!(mouse(&mut ui, 0, ButtonAction::DoubleClick));
+    // Another button is taken and does nothing.
+    assert!(mouse(&mut ui, 1, ButtonAction::Down));
+    assert_eq!(take_pending(&mut ui, id), [ShipCommand::ToggleLauncher(7)]);
+    assert_eq!(ui.widget::<Tip>(tip).unwrap().hides, 4);
+}
+
+#[test]
+fn the_sub_target_tool_tip_names_the_picked_part() {
+    use neuron_client::ui::services::{HoverKey, ToolTipHover};
+    use tool_tip::{SUBOBJ_ID_NONE, SubTargetPick, update_sub_target_tool_tip};
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let mut catalog = neuron_core::catalog::TextCatalog::new();
+    catalog.add_string(5, wide("Missile")).unwrap();
+    let mut catalogs = neuron_core::catalog::TextCatalogs::new();
+    catalogs.register(Some(catalog));
+    ui.catalogs = Some(std::rc::Rc::new(catalogs));
+    let tip = with_tip(&mut ui);
+    let pick = |sub_id, ids, count| Some(SubTargetPick { sub_id, ids, count });
+    // Blocked, or a pick without a name: none, nothing fed.
+    assert_eq!(
+        update_sub_target_tool_tip(&mut ui, true, pick(3, 5, 1)),
+        SUBOBJ_ID_NONE
+    );
+    assert_eq!(
+        update_sub_target_tool_tip(&mut ui, false, pick(3, 0, 1)),
+        SUBOBJ_ID_NONE
+    );
+    assert_eq!(
+        update_sub_target_tool_tip(&mut ui, false, None),
+        SUBOBJ_ID_NONE
+    );
+    assert!(ui.widget::<Tip>(tip).unwrap().hovers.is_empty());
+    // One part: its name's id; several: "(count) name".
+    assert_eq!(update_sub_target_tool_tip(&mut ui, false, pick(3, 5, 1)), 3);
+    assert_eq!(
+        update_sub_target_tool_tip(&mut ui, false, pick(4, 5, 12)),
+        4
+    );
+    let hovers = &ui.widget::<Tip>(tip).unwrap().hovers;
+    assert_eq!(
+        hovers[0],
+        ToolTipHover {
+            key: HoverKey::Ids(3),
+            ids_alt: 5,
+            ..ToolTipHover::default()
+        }
+    );
+    assert_eq!(
+        hovers[1],
+        ToolTipHover {
+            key: HoverKey::Ids(4),
+            caption: Some(wide("(12) Missile")),
+            ..ToolTipHover::default()
+        }
+    );
+}
+
+#[test]
+fn the_open_panels_update_picks_no_sub_target() {
+    let (mut ui, id) = open_panel();
+    let tip = with_tip(&mut ui);
+    ui.widget_mut::<HudStatus>(id).unwrap().state.sub_target_id = 7;
+    ui.update_node(id);
+    // Without the view camera the pick answers nothing.
+    let w = ui.widget::<HudStatus>(id).unwrap();
+    assert_eq!(w.state.sub_target_id, tool_tip::SUBOBJ_ID_NONE);
+    assert!(ui.widget::<Tip>(tip).unwrap().hovers.is_empty());
+}
+
+#[test]
+fn the_draw_colours_the_rows_by_their_launchers_state() {
+    use neuron_client::ui::pulse::palette;
+    let (mut ui, id) = open_panel();
+    // The second launcher (HpWeapon02, row 1) is off.
+    let mut ship = fighter();
+    ship.launchers[1].active = false;
+    ui.widget_mut::<HudStatus>(id).unwrap().input.ship = Some(ship);
+    let colour = |ui: &Ui, name: &str| {
+        let t = &ui
+            .widget::<TextControlWidget>(child(ui, id, name))
+            .unwrap()
+            .text;
+        t.colour_override.then_some(t.override_colour)
+    };
+    let mut host = neuron_client::ui::tree::QuadHost::default();
+    ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+    let (green, idle) = (palette::GREEN.to_le_bytes(), palette::IDLE.to_le_bytes());
+    for name in ["WeaponNumberText0", "WeaponText0", "AmmoText0"] {
+        assert_eq!(colour(&ui, name), Some(green));
+    }
+    for name in ["WeaponNumberText1", "WeaponText1", "AmmoText1"] {
+        assert_eq!(colour(&ui, name), Some(idle));
+    }
+    assert_eq!(colour(&ui, "WeaponText2"), Some(green));
+    // Rows past the list keep their own colour.
+    assert_eq!(colour(&ui, "WeaponText3"), None);
+    // While the scaler runs only the background draws: no colours.
+    ui.widget_mut::<HudStatus>(id).unwrap().input.ship = Some(fighter());
+    ui.widget_mut::<HudStatus>(id).unwrap().state.scaler.active = true;
+    ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+    assert_eq!(colour(&ui, "WeaponText1"), Some(idle));
+}
