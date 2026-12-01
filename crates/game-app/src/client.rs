@@ -1847,12 +1847,34 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         ship,
                         listener,
                         system: app.system,
-                        objects: &link.receiver.objects,
+                        objects: &mut link.receiver.objects,
                     }),
                     _ => None,
                 };
+                // The waypoint's route state (decision O66).
+                let player = &mut link.receiver.player;
+                let waypoint_frame = crate::hud::WaypointFrame {
+                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    route: crate::hud::waypoint::WaypointRoute {
+                        waypoints: &mut player.waypoints,
+                        best_paths: &player.best_paths,
+                        resolver: &mut player.base_resolver,
+                    },
+                    system: app.system,
+                    paused: core.clock.skip_local_server_tick(!core.multiplayer),
+                };
                 #[allow(clippy::cast_possible_truncation)]
-                crate::hud::render(ui, hud, frame.frame_time as f32, scene, steer);
+                let out = crate::hud::render(
+                    ui,
+                    hud,
+                    frame.frame_time as f32,
+                    scene,
+                    steer,
+                    Some(waypoint_frame),
+                );
+                for message in out.packets {
+                    link.send(message);
+                }
                 // `GetAimPoint`, read at the HUD camera's next update.
                 if let Some(aim) = crate::hud::aim_point(ui, hud) {
                     app.hud_camera.borrow_mut().aim_point = aim;

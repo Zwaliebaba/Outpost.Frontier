@@ -96,6 +96,23 @@ pub trait ContactSource {
     fn best_path_first(&self) -> Option<NavPoint> {
         None
     }
+    /// The HUD waypoint's position while it is live and targeted
+    /// (`GetHudWaypoint()->IsWaypointAt`'s side).
+    fn hud_waypoint(&self) -> Option<Vector> {
+        None
+    }
+}
+
+/// `HUD_Waypoint::IsWaypointAt(pos)` against the live waypoint at `at`:
+/// x unrounded, y and z as floats, each below 2.
+fn is_waypoint_at(at: Option<Vector>, pos: Vector) -> bool {
+    let Some(w) = at else {
+        return false;
+    };
+    let dx = f64::from(w.x) - f64::from(pos.x);
+    let dy = w.y - pos.y;
+    let dz = w.z - pos.z;
+    dx.abs() < 2.0 && f64::from(dy).abs() < 2.0 && f64::from(dz).abs() < 2.0
 }
 
 /// A player waypoint as the list reads it.
@@ -143,13 +160,14 @@ struct Builder {
     target_id: u32,
     target_listed: bool,
     entries: Vec<ContactEntry>,
+    hud_waypoint: Option<Vector>,
 }
 
 impl Builder {
     /// `FHudContactEntry(4, null, 0, 0, index)`: a player waypoint, its
     /// distance from the player (an object's truncated, less its radius);
-    /// listed as the target when its record's object is (`IsEntryTarget`;
-    /// the HUD's waypoint is not ported, so `IsWaypointAt` answers false).
+    /// listed as the target when the HUD's waypoint sits on it or its
+    /// record's object is the target (`IsEntryTarget`).
     fn push_waypoint(&mut self, index: i32, w: &NavWaypoint) {
         let p = self.player_pos;
         let dx = f64::from(w.pos.x) - f64::from(p.x);
@@ -166,7 +184,10 @@ impl Builder {
                 distance = (f64::from(distance) - f64::from(o.radius)) as f32;
             }
         }
-        if !self.target_listed && w.object_id != 0 && w.object_id == self.target_id {
+        if !self.target_listed
+            && (is_waypoint_at(self.hud_waypoint, w.pos)
+                || (w.object_id != 0 && w.object_id == self.target_id))
+        {
             self.target_listed = true;
         }
         self.entries.push(ContactEntry {
@@ -180,15 +201,19 @@ impl Builder {
     }
 
     /// `FHudContactEntry(3, null, 0, 0, index)`: a best-path point; the
-    /// target latch first (its resolved object, `IsWaypointAt` false), then
+    /// target latch first (the HUD's waypoint on its resolved position, or
+    /// its resolved object the target), then
     /// the distance to its position in the player's system (an object's
     /// truncated, less its radius), 0 without one.
     fn push_best_path(&mut self, index: i32, point: &NavPoint, system: u32) {
         if !self.target_listed
-            && point
-                .object
-                .as_ref()
-                .is_some_and(|o| o.id == self.target_id)
+            && (point
+                .position
+                .is_some_and(|(p, _)| is_waypoint_at(self.hud_waypoint, p))
+                || point
+                    .object
+                    .as_ref()
+                    .is_some_and(|o| o.id == self.target_id))
         {
             self.target_listed = true;
         }
@@ -386,6 +411,7 @@ pub fn rebuild(
         target_id: 0,
         target_listed: false,
         entries: Vec::new(),
+        hud_waypoint: src.hud_waypoint(),
     };
     let best_path = src.best_path_first();
     // The best path's first point's object is left out: its row is the
@@ -611,6 +637,9 @@ mod tests {
         system: u32,
         waypoints: Vec<NavWaypoint>,
         best: Option<NavPoint>,
+        hud: Option<Vector>,
+        /// Found by id but outside the query.
+        far: Vec<ContactObject>,
     }
 
     impl ContactSource for Fixed {
@@ -633,7 +662,11 @@ mod tests {
             self.solars.clone()
         }
         fn find(&self, id: u32) -> Option<ContactObject> {
-            self.solars.iter().find(|o| o.id == id).cloned()
+            self.solars
+                .iter()
+                .chain(&self.far)
+                .find(|o| o.id == id)
+                .cloned()
         }
         fn player_system(&self) -> u32 {
             self.system
@@ -643,6 +676,9 @@ mod tests {
         }
         fn best_path_first(&self) -> Option<NavPoint> {
             self.best.clone()
+        }
+        fn hud_waypoint(&self) -> Option<Vector> {
+            self.hud
         }
     }
 
@@ -718,6 +754,7 @@ mod tests {
                 object: Some(station),
                 position: Some((Vector::new(5000.0, 0.0, 0.0), 7)),
             }),
+            ..Fixed::default()
         };
         let rows = rebuild(&src, 4, 0, true).expect("not paused");
         let got: Vec<(i32, i32, f32)> =
@@ -732,6 +769,44 @@ mod tests {
                 .iter()
                 .all(|e| e.kind != 3 && e.kind != 4)
         );
+    }
+
+    #[test]
+    fn the_hud_waypoint_on_a_listed_waypoint_latches_the_target() {
+        // The target (a solar outside the query) is listed at the end
+        // unless a row latched it: here the HUD's waypoint sits on the
+        // player waypoint (within 2 on each axis).
+        let unlatched = Fixed {
+            player: ContactPlayer {
+                id: 1,
+                target: Some(30),
+                ..ContactPlayer::default()
+            },
+            system: 7,
+            waypoints: vec![NavWaypoint {
+                pos: Vector::new(0.0, 300.0, 400.0),
+                system: 7,
+                ..NavWaypoint::default()
+            }],
+            far: vec![solar(30, 0x100, 90_000.0, 10.0, false)],
+            ..Fixed::default()
+        };
+        let kinds = |src: &Fixed| -> Vec<(i32, u32)> {
+            rebuild(src, 4, 0, true)
+                .unwrap()
+                .iter()
+                .map(|e| (e.kind, e.id))
+                .collect()
+        };
+        let before = kinds(&unlatched);
+        assert_eq!(before.iter().filter(|e| e.1 == 30).count(), 1, "{before:?}");
+        let latched = Fixed {
+            hud: Some(Vector::new(1.9, 301.0, 398.5)),
+            ..unlatched
+        };
+        let after = kinds(&latched);
+        assert_eq!(after.iter().filter(|e| e.1 == 30).count(), 0, "{after:?}");
+        assert_eq!(after, [(4, 0)]);
     }
 
     #[test]

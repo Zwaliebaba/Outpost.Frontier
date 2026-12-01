@@ -754,6 +754,7 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
                 step as f32,
                 None,
                 Default::default(),
+                None,
             );
             frame += 1;
         }
@@ -861,6 +862,7 @@ fn the_panels_follow_their_commands_in_flight() {
                 step as f32,
                 None,
                 Default::default(),
+                None,
             );
             frame += 1;
         }
@@ -1068,6 +1070,7 @@ fn the_contact_list_and_the_target_in_flight() {
                 step as f32,
                 None,
                 Default::default(),
+                None,
             );
             ui.draw_all(&mut host);
             typewriters += whole_typewriter_text(&mut ui, &elements);

@@ -89,8 +89,30 @@ pub struct RenderScene<'a> {
     pub listener: neuron_client::ui::camera::Camera,
     /// The active star system (`StarSysGetActiveSystemId`).
     pub system: u32,
-    /// The client's object database (the lead markers' bucket).
-    pub objects: &'a crate::objects::ClientObjects,
+    /// The client's object database (the lead markers' bucket; the
+    /// waypoint's solar is registered in it).
+    pub objects: &'a mut crate::objects::ClientObjects,
+}
+
+/// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
+/// besides the scene: the route state, the player's system, and whether
+/// the local server's tick is skipped.
+#[derive(Debug)]
+pub struct WaypointFrame<'a> {
+    pub route: waypoint::WaypointRoute<'a>,
+    pub system: u32,
+    pub paused: bool,
+    /// `ResetPlayerWaypointsbaseline` emptied the list since the last
+    /// render (its `HudWaypointOnPlayerWaypointsCleared`).
+    pub cleared: bool,
+}
+
+/// What the waypoint's render gave the client: the target packets for the
+/// server, in order, and the voices queued.
+#[derive(Debug, Default)]
+pub struct RenderOut {
+    pub packets: Vec<game_sim::protocol::ToServer>,
+    pub voices: u32,
 }
 
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
@@ -105,7 +127,8 @@ pub fn render(
     dt: f32,
     scene: Option<RenderScene<'_>>,
     mut steer: steer::SteerFrame,
-) {
+    waypoint_frame: Option<WaypointFrame<'_>>,
+) -> RenderOut {
     // `HudStatusIsTurretView`, `HudStatusIsRearView`.
     if let Some(s) = ui
         .registered()
@@ -125,7 +148,8 @@ pub fn render(
         .iter()
         .find(|i| i.name() == targetable_objects::SECTION)
         .and_then(|i| i.window());
-    let targeting = scene.map(|mut s| {
+    let mut scene = scene;
+    let targeting = scene.as_mut().map(|s| {
         let input = targetable_objects::targeting::TargetingInput::read(
             s.world,
             s.ship,
@@ -133,7 +157,7 @@ pub fn render(
             surface,
         );
         if let Some(window) = targetable {
-            targetable_objects::update_aim(ui, window, &mut s, input.player);
+            targetable_objects::update_aim(ui, window, s, input.player);
         }
         input
     });
@@ -143,9 +167,30 @@ pub fn render(
         targeting,
         steer,
     };
+    let mut out = RenderOut::default();
+    let mut waypoint_frame = waypoint_frame;
     for item in &mut hud.items {
         item.render(ui, &cx);
+        if item.name() == waypoint::SECTION
+            && let (Some(window), Some(s), Some(f)) =
+                (item.window(), scene.as_mut(), waypoint_frame.take())
+        {
+            let mut host = waypoint::WorldWaypointHost {
+                world: &mut *s.world,
+                objects: &mut *s.objects,
+                ship: s.ship,
+                system: f.system,
+                route: f.route,
+                paused: f.paused,
+                packets: Vec::new(),
+                voices: 0,
+            };
+            waypoint::render(ui, window, &mut host, dt, f.cleared);
+            out.packets.append(&mut host.packets);
+            out.voices += host.voices;
+        }
     }
+    out
 }
 
 /// The Targetable_Objects element's aim point (`GetAimPoint`), which the
@@ -608,6 +653,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             _ => (0, None),
         };
         let nav = nav.as_mut();
+        let hud_waypoint = player
+            .world
+            .as_deref()
+            .and_then(|w| waypoint::live_position(ui, w));
         let world = player.world.as_deref_mut();
         contact_list::prepare(
             ui,
@@ -621,8 +670,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                         world, objects, visited, ship, paused,
                     );
                     match nav {
-                        Some(nav) => contacts.with_nav(world, objects, ship, nav),
-                        None => contacts,
+                        Some(nav) => contacts
+                            .with_nav(world, objects, ship, nav)
+                            .with_hud_waypoint(hud_waypoint),
+                        None => contacts.with_hud_waypoint(hud_waypoint),
                     }
                 }
                 None => contact_list::source::WorldContacts::default(),

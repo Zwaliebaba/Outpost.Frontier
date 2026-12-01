@@ -29,6 +29,7 @@ pub struct WorldContacts {
     system: u32,
     waypoints: Vec<NavWaypoint>,
     best_path: Option<NavPoint>,
+    hud_waypoint: Option<Vector>,
 }
 
 /// `GetAttitudeClass(player, object)`: the object's attitude toward the
@@ -204,6 +205,14 @@ impl WorldContacts {
 }
 
 impl WorldContacts {
+    /// The HUD waypoint's position while it is live and targeted (what
+    /// `IsWaypointAt` compares).
+    #[must_use]
+    pub fn with_hud_waypoint(mut self, position: Option<Vector>) -> Self {
+        self.hud_waypoint = position;
+        self
+    }
+
     /// The route state the rebuild reads: the player's system (the ship's),
     /// the player's waypoints with their objects, and the best path's first
     /// point resolved (`BestPathWaypointResolveObject`,
@@ -288,5 +297,8 @@ impl ContactSource for WorldContacts {
     }
     fn best_path_first(&self) -> Option<NavPoint> {
         self.best_path.clone()
+    }
+    fn hud_waypoint(&self) -> Option<Vector> {
+        self.hud_waypoint
     }
 }

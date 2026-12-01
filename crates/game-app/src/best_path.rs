@@ -45,6 +45,9 @@ pub struct PlayerWaypoint {
 pub struct PlayerWaypoints {
     records: Vec<PlayerWaypoint>,
     pub tail_tag: u32,
+    /// A reset emptied the list: the HUD's waypoint runs
+    /// `HudWaypointOnPlayerWaypointsCleared` at its next render (D2018).
+    pub cleared: bool,
 }
 
 impl PlayerWaypoints {
@@ -69,6 +72,7 @@ impl PlayerWaypoints {
             return false;
         }
         self.records.clear();
+        self.cleared = true;
         true
     }
 
