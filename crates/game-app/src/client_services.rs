@@ -12,7 +12,7 @@ use neuron_client::ui::services::{ImeBox, MontageTile, SystemCursor, UiServices}
 use neuron_client::ui::tree::NodeId;
 
 /// What the client's states tell the services.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClientServiceState {
     /// The client has the player's ship (`GetPlayerObjRW` not null). The
     /// space state sets it at the end of its update, from the client's
@@ -20,6 +20,10 @@ pub struct ClientServiceState {
     /// HUD's commands and the HUD's render read it after that and before
     /// the next change of the objects (D1116).
     pub player_ship: bool,
+    /// The client's performance options (`FindPerfOption`'s registry) once
+    /// the start-up loaded them; `None` leaves the question to the given
+    /// services.
+    pub perf: Option<crate::perf_options::PerfOptions>,
 }
 
 /// The given services, but the client's state.
@@ -58,8 +62,16 @@ impl UiServices for ClientServices {
     fn montage_tile(&mut self, path: &[u8]) -> Option<MontageTile> {
         self.inner.montage_tile(path)
     }
+    /// `FindPerfOption(name)->Applied` from the client's options, when it
+    /// has loaded them and knows the name.
     fn perf_option(&mut self, name: &[u8]) -> f32 {
-        self.inner.perf_option(name)
+        let applied = self
+            .state
+            .borrow()
+            .perf
+            .as_ref()
+            .and_then(|perf| perf.applied(name));
+        applied.unwrap_or_else(|| self.inner.perf_option(name))
     }
     fn key_binding_name(&mut self, command: i32) -> Option<Vec<u16>> {
         self.inner.key_binding_name(command)
@@ -146,5 +158,30 @@ mod tests {
         services.state.borrow_mut().player_ship = true;
         assert!(services.player_ship());
         assert_eq!(services.game_option(7), 0x107);
+    }
+
+    /// Given services that answer every option with 1, as the default does.
+    struct Given;
+    impl UiServices for Given {}
+
+    #[test]
+    fn the_options_the_client_loaded_answer_find_perf_option() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = ClientServices {
+            inner: Box::new(Given),
+            state: Rc::clone(&state),
+        };
+        // Nothing loaded: the given services answer.
+        assert_eq!(services.perf_option(b"enable_tooltips"), 1.0);
+        let mut perf = crate::perf_options::PerfOptions::default();
+        for name in [&b"enable_tooltips"[..], b"enable_rollover"] {
+            let i = crate::perf_options::PerfOptions::find(name).expect("a known option");
+            perf.options[i].applied = 0.0;
+        }
+        state.borrow_mut().perf = Some(perf);
+        assert_eq!(services.perf_option(b"enable_tooltips"), 0.0);
+        assert_eq!(services.perf_option(b"enable_rollover"), 0.0);
+        // A name the registry does not know goes on to the given services.
+        assert_eq!(services.perf_option(b"no_such_option"), 1.0);
     }
 }

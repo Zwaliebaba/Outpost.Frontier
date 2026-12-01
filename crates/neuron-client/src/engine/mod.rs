@@ -980,6 +980,22 @@ impl<B: Backend + 'static> Engine<B> {
         self.ui.as_mut()
     }
 
+    /// `f` on the UI manager beside `PrintScreen` on the render device
+    /// ([`Device::screenshot`]): the oracle mode's dump walks the interface
+    /// and takes its screenshot in the same step. Between frames the
+    /// device's target still holds the scene the last frame presented.
+    pub fn with_ui_and_screenshot<R>(
+        &mut self,
+        f: impl FnOnce(
+            Option<&mut Ui>,
+            &mut dyn FnMut(&str) -> Result<Vec<u8>, crate::render::ff::screenshot::ScreenshotError>,
+        ) -> R,
+    ) -> R {
+        let render = Rc::clone(&self.render);
+        let mut shot = |name: &str| render.borrow_mut().stack.shading.device.screenshot(name);
+        f(self.ui.as_mut(), &mut shot)
+    }
+
     /// The UI manager.
     #[must_use]
     pub fn ui(&self) -> Option<&Ui> {
