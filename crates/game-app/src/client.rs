@@ -263,6 +263,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
     /// `space_letterbox.cpp`).
     pub cinema: crate::cinema::Cinema,
+    /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
+    pub nn_voice: crate::nn_voice::NnVoice,
+    /// The voice messages asked for in the client's own passes (the HUD
+    /// waypoint's "objective_reached"), for the queue's next step.
+    pub nn_voice_requests: Vec<(u32, bool)>,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -413,6 +418,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 cinema: crate::cinema::Cinema::default(),
+                nn_voice: crate::nn_voice::NnVoice::default(),
+                nn_voice_requests: Vec::new(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 intro_mode_request: 0,
@@ -835,6 +842,49 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// `HUD_Receiver::Update`'s comm step (not while the local server's
     /// tick is skipped): the receiver's slots over the inboxes, the client's
     /// sound layer and the shared world; the `CommComplete`s sent.
+    /// The NeuroNet's voice queue: the messages asked for since the last
+    /// frame (`NnVoiceEnqueue`: the receiver's slot 69, the client's own),
+    /// then `NnVoiceTick`, which the NeuroNet's main button runs each frame.
+    fn update_nn_voice(&mut self) {
+        let core = &mut self.core;
+        let mut requests = std::mem::take(&mut core.nn_voice_requests);
+        if let Some(link) = core.link.as_mut() {
+            requests.append(&mut link.receiver.player.nn_voice_requests);
+        }
+        let letterbox = core.cinema.letterbox.visible();
+        let queue = &mut core.nn_voice;
+        self.interface.with_sound(&mut |sound| {
+            struct Host<'a> {
+                sound: &'a mut dyn crate::audio::SoundCalls,
+                letterbox: bool,
+            }
+            impl crate::nn_voice::NnVoiceHost for Host<'_> {
+                fn letterbox(&self) -> bool {
+                    self.letterbox
+                }
+                fn play_if_idle(
+                    &mut self,
+                    profile: u32,
+                    msg: u32,
+                    key_bit2: bool,
+                ) -> Option<neuron_client::audio::client::SourceKey> {
+                    self.sound.play_voice_line_if_idle(profile, msg, key_bit2)
+                }
+                fn finished(&self, source: neuron_client::audio::client::SourceKey) -> bool {
+                    self.sound.source_finished(source)
+                }
+                fn release(&mut self, source: neuron_client::audio::client::SourceKey) {
+                    self.sound.release_source(source);
+                }
+            }
+            let mut host = Host { sound, letterbox };
+            for &(msg, key_bit2) in &requests {
+                queue.enqueue(&mut host, msg, key_bit2);
+            }
+            queue.tick(&mut host);
+        });
+    }
+
     fn update_comm(&mut self) {
         if self.skip_local_server_tick() {
             return;
@@ -1139,6 +1189,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
         self.update_comm();
+        self.update_nn_voice();
     }
     fn tick_local_server(&mut self, dt: f32) {
         // One CRT state per thread in the reference: in single player the
@@ -1925,6 +1976,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 );
                 for message in out.packets {
                     link.send(message);
+                }
+                // The waypoint's `NnVoiceEnqueue("objective_reached", 0)`.
+                for _ in 0..out.voices {
+                    core.nn_voice_requests
+                        .push((neuron_core::id::create_id(b"objective_reached"), false));
                 }
                 // `GetAimPoint`, read at the HUD camera's next update.
                 if let Some(aim) = crate::hud::aim_point(ui, hud) {

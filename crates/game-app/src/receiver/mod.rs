@@ -135,6 +135,9 @@ pub struct LoginState {
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
 pub struct PlayerState {
+    /// The NeuroNet voice messages asked for since the client last took
+    /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
+    pub nn_voice_requests: Vec<(u32, bool)>,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -318,6 +321,12 @@ impl ClientReceiver {
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
+                // Slot 69 (`SendServerSendNNMessage`): `NnVoiceEnqueue(id, 0)`,
+                // which the client's voice queue takes; its IClient line is
+                // the oracle log's.
+                ServerMessage::SendNnMessage(m) => {
+                    self.player.nn_voice_requests.push((m.value, false))
+                }
                 ServerMessage::Land(m) => self.land(c, &m),
                 ServerMessage::SetMissionMessage(m) => self.set_mission_message(c, &m),
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
