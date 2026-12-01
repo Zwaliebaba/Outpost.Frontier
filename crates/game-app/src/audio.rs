@@ -85,6 +85,9 @@ pub trait SoundCalls {
     fn ducking(&self) -> (f32, f32) {
         (0.0, 0.0)
     }
+    /// The oracle mode's `locaudio` record (`OracleOnLocationAudio`);
+    /// nothing outside it.
+    fn oracle_location_audio(&mut self, _location: u32, _keep_audio: bool) {}
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -734,6 +737,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn ducking(&self) -> (f32, f32) {
         self.inner.ducking()
+    }
+    fn oracle_location_audio(&mut self, location: u32, keep_audio: bool) {
+        self.log.location(self.frame, location, keep_audio);
     }
 }
 

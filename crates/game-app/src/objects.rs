@@ -284,9 +284,52 @@ pub struct ClientObjects {
     /// `PhySys::AnyActive()`: a system is entered, so creates are taken
     /// (`StarSysEnter` makes it true, leaving the system false).
     pub physics_active: bool,
+    /// The client's `rand` for its game objects (in single player linked to
+    /// the shared state, D1421).
+    pub rand: neuron_core::rng::CrtRand,
 }
 
 impl ClientObjects {
+    /// `FClientShipGameobj::FClientShipGameobj`'s draw: its `+0x34` is
+    /// `rand() / 32768` (`client_gameobj.cpp`), drawn as each client ship is
+    /// constructed. Nothing ported reads the field yet; the draw keeps the
+    /// shared sequence in step (D1421).
+    #[track_caller]
+    pub fn construct_ship(&mut self) -> f32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let field = (f64::from(self.rand.rand()) * 3.051_757_812_5e-5) as f32;
+        field
+    }
+
+    /// The draws of `FCliLightEquipFx::Activate`'s `CliEquipLightInit` for
+    /// each light of a newly created ship that is active, in the
+    /// equipment's traverse order: the blink period's jitter, then its
+    /// phase (`client_equip_fx.cpp`). The light wrapper's blink itself is
+    /// not ported yet; the draws keep the shared sequence in step (D1421).
+    /// The number of lights is returned.
+    #[track_caller]
+    pub fn activate_ship_lights(
+        &mut self,
+        world: &game_sim::object::World,
+        ship: ObjHandle,
+    ) -> usize {
+        let lights = world
+            .get(ship)
+            .and_then(|o| o.equipped.as_deref())
+            .map_or(0, |eq| {
+                eq.equipment
+                    .traverse(game_sim::equip::types::LIGHT, false)
+                    .into_iter()
+                    .filter(|&slot| eq.equipment.get(slot).is_some_and(|e| e.is_active()))
+                    .count()
+            });
+        for _ in 0..lights {
+            let _period = self.rand.rand();
+            let _phase = self.rand.rand();
+        }
+        lights
+    }
+
     /// `ClientObjDb_RegisterGameobj`: the object linked at the end of its
     /// bucket. A solar above [`LARGE_SOLAR_RADIUS`] whose type has bit 7
     /// clear also goes into the large-solar list; with the partition up, a

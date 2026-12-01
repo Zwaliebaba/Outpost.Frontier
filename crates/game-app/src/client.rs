@@ -303,6 +303,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
+    /// start-up; the space entry loads the tunnels from it.
+    pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
     /// What the bar's panels read as `OnScaleFinished` makes them, kept
@@ -429,6 +432,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cursor_drawn: false,
                 skip_frame_draw: false,
                 hud_ini: None,
+                gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
@@ -1152,11 +1156,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         {
             let shared = session.world().rng().share();
             self.core.location_parts.rand.link(&shared);
+            if let Some(link) = self.core.link.as_mut() {
+                link.receiver.objects.rand.link(&shared);
+            }
             self.interface.with_sound(&mut |s| s.link_rand(&shared));
             self.core.rand_linked = Some(self.core.server_count);
         }
         let skip = self.skip_local_server_tick();
+        let single = self.core.single_precision();
         let core = &mut self.core;
+        if let Some(session) = core.session.as_deref_mut() {
+            session.set_single_precision(single);
+        }
         let Some(link) = core.link.as_mut() else {
             return;
         };
@@ -1574,7 +1585,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let Some(link) = core.link.as_mut() else {
             return false;
         };
-        let entry = space_state::enter_space(link, core.session.as_deref_mut(), &mut *core.now);
+        let entry = space_state::enter_space(
+            link,
+            core.session.as_deref_mut(),
+            &mut core.gate_tunnels,
+            &mut *core.now,
+        );
         if entry == SpaceEntry::Quit {
             core.quit_requested = true;
         }
@@ -1915,7 +1931,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
         }
         if let Some(change) = app.music_change.take() {
+            let frame = core.frame;
+            let oracle = &mut core.oracle;
             interface.with_sound(&mut |s| {
+                // In the oracle mode the call is logged (`audio.jsonl`).
+                let mut logged;
+                let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                    Some(r) => {
+                        logged = crate::audio::Logged {
+                            inner: s,
+                            log: &mut r.audio,
+                            frame,
+                        };
+                        &mut logged
+                    }
+                    None => s,
+                };
                 let _ =
                     s.set_background_music(change.track, u32::from(change.no_fade), change.fade);
             });
@@ -2015,14 +2046,32 @@ impl Gameflow {
                 session: core.session.as_deref_mut(),
                 now: &mut *core.now,
             };
-            let (oracle, layout) = match core.oracle.as_mut() {
-                Some(r) => (Some(&mut r.script), Some((&mut r.layout, frame))),
-                None => (None, None),
+            let (oracle, layout, audio) = match core.oracle.as_mut() {
+                Some(r) => (
+                    Some(&mut r.script),
+                    Some((&mut r.layout, frame)),
+                    Some(&mut r.audio),
+                ),
+                None => (None, None, None),
             };
             let surface = ui.as_deref().map_or((1024, 768), |u| {
                 let s = u.camera.surface;
                 (s.width.cast_unsigned(), s.height.cast_unsigned())
             });
+            // In the oracle mode every call into the client's sounds is
+            // logged (`audio.jsonl`).
+            let mut logged;
+            let sound: &mut dyn crate::audio::SoundCalls = match audio {
+                Some(log) => {
+                    logged = crate::audio::Logged {
+                        inner: sound,
+                        log,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => sound,
+            };
             let mut host = core
                 .location_parts
                 .host(&source, sound, ui, oracle, single_player);

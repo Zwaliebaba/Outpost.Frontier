@@ -31,3 +31,19 @@ port-t1    hud_target.txt         t1  maneuver-dock  space,all-contacts,target-f
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed
 port-m1    menu_flash.txt         m1  options  -
 port-bp1   basic_play.txt         bp1 main-menu  main-menu  iclient
+# The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
+# and audio records).
+port-m01a  mission_start.txt      m01a started started,later,last
+port-m01b  mission_start.txt      m01b started started,later,last
+port-m02   mission_start.txt      m02  started started,later,last
+port-m03   mission_start.txt      m03  started started,later,last
+port-m04   mission_start.txt      m04  started started,later,last
+port-m05   mission_start.txt      m05  started started,later,last
+port-m06   mission_start.txt      m06  started started,later,last
+port-m07   mission_start.txt      m07  started started,later,last
+port-m08   mission_start.txt      m08  started started,later,last
+port-m09   mission_start.txt      m09  started started,later,last
+port-m10   mission_start.txt      m10  started started,later,last
+port-m11   mission_start.txt      m11  started started,later,last
+port-m12   mission_start.txt      m12  started started,later,last
+port-m13   mission_start.txt      m13  started started,later,last
