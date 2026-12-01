@@ -1265,6 +1265,18 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
         run.layout
             .extend(crate::hud::oracle_lines(core.frame, &path, &hud));
     }
+    // `HUD_Status::Create`'s `RebuildWeaponList` over the player's ship.
+    let ship = core.link.as_ref().and_then(|link| {
+        link.receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)
+    });
+    let status_ship = match (core.session.as_deref_mut(), ship) {
+        (Some(session), Some(h)) => crate::hud::status::live::ship_from_world(session.world(), h),
+        _ => None,
+    };
+    crate::hud::status::rebuild_at_create(ui, status_ship.as_ref());
     // `CommDrawStatic` reads `G_HudStaticBlend`.
     if let Some(r) = crate::hud::receiver::find(ui)
         .and_then(|n| ui.widget_mut::<crate::hud::receiver::HudReceiver>(n))
