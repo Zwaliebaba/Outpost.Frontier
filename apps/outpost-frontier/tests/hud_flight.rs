@@ -383,9 +383,36 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         script: "hud_scanner.txt",
         run: "n1",
         windows: SCANNER_WINDOWS,
-        masks: &[],
+        masks: SCANNER_MASKS,
     });
 }
+
+/// The scanner run's masks. The C++ scanner's bind lists the player's own
+/// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
+/// the empty mounts and the dropper, with their hardpoint texts and icons)
+/// and the commodity filter then hides those rows; the port's inventory has
+/// no ship loadout rows yet (D1148), so the hidden rows' texts and icons
+/// are masked in the scanner's dump (counted).
+const SCANNER_MASKS: &[(&str, &str, &str, &str)] = &[
+    ("scanner", "ItemName01", "text", "D1148"),
+    ("scanner", "ItemName02", "text", "D1148"),
+    ("scanner", "ItemName03", "text", "D1148"),
+    ("scanner", "ItemName04", "text", "D1148"),
+    ("scanner", "ItemName05", "text", "D1148"),
+    ("scanner", "ItemQuantity01", "text", "D1148"),
+    ("scanner", "ItemQuantity02", "text", "D1148"),
+    ("scanner", "ItemQuantity03", "text", "D1148"),
+    ("scanner", "ItemQuantity04", "text", "D1148"),
+    ("scanner", "ItemQuantity05", "text", "D1148"),
+    ("scanner", "ItemPrice01", "text", "D1148"),
+    ("scanner", "ItemPrice02", "text", "D1148"),
+    ("scanner", "ItemPrice03", "text", "D1148"),
+    ("scanner", "ItemPrice04", "text", "D1148"),
+    ("scanner", "ItemPrice05", "text", "D1148"),
+    ("scanner", "ItemMesh1", "mesh", "D1148"),
+    ("scanner", "ItemMesh2", "mesh", "D1148"),
+    ("scanner", "ItemMesh5", "mesh", "D1148"),
+];
 
 /// The scanner run's judged windows: the scanner and the HUD's.
 const SCANNER_WINDOWS: &[&str] = &[

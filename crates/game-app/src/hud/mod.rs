@@ -625,6 +625,7 @@ pub fn apply_commands(
         equipment,
         ship_arch,
         single_player,
+        credits,
     } = client;
     let mut out = Vec::new();
     let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
@@ -838,9 +839,9 @@ pub fn apply_commands(
         {
             common_client(&mut out, scanned.message);
             if let Some((cargo, archetype)) = scanned.cargo {
-                // Out of a base; the player's credits are not kept by the
-                // client yet (D2013).
+                // Out of a base.
                 let inventory = crate::neuronet::inventory::InventoryInput {
+                    credits: credits.cast_signed(),
                     ship_arch_id: ship_arch,
                     single_player,
                     max_player_ammo: world.data().constants.general.max_player_ammo,
@@ -887,6 +888,8 @@ pub struct PlayerCommandState<'a> {
     pub ship_arch: u32,
     /// `SinglePlayer()`.
     pub single_player: bool,
+    /// `GetPlayerCreditsbaseline`.
+    pub credits: u32,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

@@ -704,6 +704,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 equipment: &player.equipment,
                 ship_arch: player.ship_arch,
                 single_player: link.receiver.single_player,
+                credits: player.credits,
             },
         );
         for message in messages {
