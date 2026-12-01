@@ -370,6 +370,9 @@ pub struct ClientCore<'a, C: Clock> {
     rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
+    /// The interface's string tables, for each new receiver
+    /// ([`ClientReceiver::catalogs`]).
+    text_catalogs: Option<Rc<neuron_core::catalog::TextCatalogs>>,
     start_server: StartLocalServer<'a>,
     request: LocalServerRequest,
     now: Box<dyn FnMut() -> f64 + 'a>,
@@ -409,6 +412,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         // Win3D input handler and the main command handler).
         let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
         let services = Rc::new(RefCell::new(ClientServiceState::default()));
+        let text_catalogs = interface.ui().and_then(|ui| ui.catalogs.clone());
         if let Some(ui) = interface.ui() {
             let given = std::mem::replace(
                 &mut ui.services,
@@ -476,6 +480,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 server_count: 0,
                 rand_linked: None,
                 iclient_log: None,
+                text_catalogs,
                 start_server,
                 request,
                 now,
@@ -587,6 +592,7 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.server_count += 1;
         let mut receiver = ClientReceiver::new(false);
+        receiver.catalogs.clone_from(&self.text_catalogs);
         // `InitGameflowData`'s `BuildClientLocationMaps` (gameflow.cpp:504
         // `GF::PreInit`, gameflow.cpp:670), which the reference runs once at
         // start-up over the shared game data. The client's data is the
