@@ -292,6 +292,10 @@ pub struct ClientCore<'a, C: Clock> {
     pub nn_screen_up: bool,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The state's update asked for no frame this time: the intro menu
+    /// entered a state (`MenuStateDriverUpdate`'s early return before
+    /// `BeginClientRenderFrame`), so nothing is drawn or presented.
+    pub skip_frame_draw: bool,
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
@@ -412,6 +416,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 multiplayer: false,
                 nn_screen_up: false,
                 cursor_drawn: false,
+                skip_frame_draw: false,
                 hud_ini: None,
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
@@ -1070,13 +1075,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
 
     /// `MenuStateDriverUpdate`; the menu's draw is the engine's frame after
-    /// it.
+    /// it, which a call that entered a state skips.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
         let ClientContext { interface, core } = cx;
         let Some(ui) = interface.ui() else {
             return 0;
         };
         let code = self.nav.driver_update(ui, core);
+        core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
         core.sync_loading_screen(ui);
         code

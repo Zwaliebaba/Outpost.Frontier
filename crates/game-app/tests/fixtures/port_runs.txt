@@ -19,3 +19,4 @@ port-l1    load_game.txt          l1  loaded loaded
 port-e1    environment_visit.txt  e1  space  space,space-later
 port-t1    hud_target.txt         t1  maneuver-dock  space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed
+port-m1    menu_flash.txt         m1  options  -
