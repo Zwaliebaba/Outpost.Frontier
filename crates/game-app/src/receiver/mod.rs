@@ -186,6 +186,16 @@ enum Stat {
     MissionFailures,
 }
 
+/// A call the server made on the system's music override
+/// (`IClientImpl::SendServerSetMusic`, `SendServerCancelMusic`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MusicCommand {
+    /// `StarSysSetMusicOverride` with the packet's tracks, fade and flag.
+    Set(SetMusic),
+    /// `StarSysClearMusicOverride`.
+    Cancel,
+}
+
 /// The player's state the space slots write (`player_spawn.cpp`'s globals,
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
@@ -218,8 +228,9 @@ pub struct PlayerState {
     pub comm: crate::hud::comm::CommInboxes,
     /// The mission log's block (`StoryStarLoadHistory`'s input).
     pub mission_log: Vec<u8>,
-    /// The music override (`StarSysSetMusicOverride`; the music is P5.5's).
-    pub music_override: Option<SetMusic>,
+    /// The music override's calls since the space frame last took them,
+    /// in order (`StarSysSetMusicOverride`, `StarSysClearMusicOverride`).
+    pub music: Vec<MusicCommand>,
     /// The sound effects asked for, in order (`PlayClientSoundArch`; the
     /// sounds are P5.5's).
     pub sound_effects: Vec<u32>,
@@ -1177,7 +1188,7 @@ impl ClientReceiver {
                 .bool("bFlag", m.field_30 != 0)
                 .float("Fade", m.field_34);
         });
-        self.player.music_override = Some(m);
+        self.player.music.push(MusicCommand::Set(m));
     }
 
     /// `IClientImpl::SendServerPlaySoundEffect` (slot 124): the sound

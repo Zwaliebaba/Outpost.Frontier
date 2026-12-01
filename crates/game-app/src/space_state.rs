@@ -355,7 +355,7 @@ fn star_sys_music(
     app: &mut SpaceApp,
     world: &World,
     ship: Option<game_sim::object::ObjHandle>,
-    set_music: Option<game_sim::protocol::to_client::SetMusic>,
+    commands: &[crate::receiver::MusicCommand],
     dt: f32,
 ) {
     use game_sim::ai::world::AiWorld;
@@ -369,10 +369,13 @@ fn star_sys_music(
             .unwrap_or_default();
         crate::star_system::SystemMusicState::enter(tracks)
     });
-    // `IClientImpl::SendServerSetMusic` from this frame's delivery:
-    // `StarSysSetMusicOverride(space, danger, battle, override, fade, flag)`.
-    if let Some(m) = set_music {
-        music.set_server_music(&m);
+    // The override's calls from the deliveries since the last update, in
+    // order (`IClientImpl::SendServerSetMusic`, `SendServerCancelMusic`).
+    for command in commands {
+        match command {
+            crate::receiver::MusicCommand::Set(m) => music.set_server_music(m),
+            crate::receiver::MusicCommand::Cancel => music.clear_override(),
+        }
     }
     let data = world.data();
     let position = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
@@ -872,8 +875,8 @@ where
         }
         // StarSysUpdate's music part (its dust, nebulae, panels and
         // asteroids are the environment's, P5.8).
-        let set_music = link.receiver.player.music_override.take();
-        star_sys_music(app, world, ship, set_music, dt);
+        let music = std::mem::take(&mut link.receiver.player.music);
+        star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
