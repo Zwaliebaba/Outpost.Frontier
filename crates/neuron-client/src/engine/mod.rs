@@ -275,6 +275,28 @@ struct Model {
     hidden: bool,
     /// The lights it is drawn with ([`Engine::set_model_lighting`]).
     lighting: Option<light::ModelLighting>,
+    /// Its pass and sort key ([`Engine::set_model_pass`]).
+    pass: Option<(ModelPass, f32)>,
+}
+
+/// A model's pass in the scene (`DrawScene`'s buckets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelPass {
+    /// Bucket 2: the far solars, drawn first without depth through the far
+    /// pass's plane (`DrainBucket2Special`).
+    Far,
+    /// The near buckets, drawn after with depth through the near pass's
+    /// plane (`DrainMeshAndAsteroids`).
+    Near,
+}
+
+/// The far planes of the scene's two passes (`CameraSetNearFar`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScenePlanes {
+    /// The far pass's (`kDefaultZFar`, 250000).
+    pub far_pass: f32,
+    /// The near pass's (the system's draw far, `G_DrawCtxZFar`).
+    pub near_pass: f32,
 }
 
 struct LiveEffect {
@@ -473,6 +495,8 @@ pub struct Engine<B: Backend + 'static> {
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
     starspheres: Vec<ModelId>,
+    /// The scene passes' far planes ([`Engine::set_scene_planes`]).
+    scene_planes: Option<ScenePlanes>,
     loaded: Rc<RefCell<Loaded>>,
     material_cache: instances::MaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
@@ -926,6 +950,7 @@ impl<B: Backend + 'static> Engine<B> {
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
+            scene_planes: None,
             loaded,
             material_cache: instances::MaterialCache::default(),
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
@@ -1203,6 +1228,7 @@ impl<B: Backend + 'static> Engine<B> {
             archetype,
             hidden: false,
             lighting: None,
+            pass: None,
         }));
         Ok(ModelId(self.models.len() - 1))
     }
@@ -1242,6 +1268,21 @@ impl<B: Backend + 'static> Engine<B> {
     /// draws up to three).
     pub fn set_starspheres(&mut self, models: &[ModelId]) {
         self.starspheres = models.to_vec();
+    }
+
+    /// The pass the frame draws `model` in and its sort key (its squared
+    /// distance; each pass is drawn far to near); `None` draws it after the
+    /// passes, in model order.
+    pub fn set_model_pass(&mut self, model: ModelId, pass: Option<(ModelPass, f32)>) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.pass = pass;
+        }
+    }
+
+    /// The passes' far planes; `None` draws them through the frame's
+    /// camera as it is.
+    pub fn set_scene_planes(&mut self, planes: Option<ScenePlanes>) {
+        self.scene_planes = planes;
     }
 
     /// The lights the frame draws `model` with: before its draw the
