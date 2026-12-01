@@ -317,6 +317,9 @@ pub struct ClientCore<'a, C: Clock> {
     weapon_data: Option<crate::weapons_fx::WeaponData>,
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
+    /// The HUD's fire commands (`hud::apply_commands`), for the space
+    /// state's next update (D1287).
+    pub hud_fires: Vec<crate::hud::fire::FireRequest>,
     /// `WarmUpEffectShapes` ran (the first space entry, D1413).
     pub effect_shapes_warm: bool,
     /// `Win3DFindByName("NN_Preferences") != nullptr` as the last interface
@@ -334,6 +337,9 @@ pub struct ClientCore<'a, C: Clock> {
     loading_requested: bool,
     /// The server's identity: a new number for every server started.
     server_count: u64,
+    /// The server whose CRT state the client's generators share
+    /// ([`Self::server_count`] when linked).
+    rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
     start_server: StartLocalServer<'a>,
@@ -425,6 +431,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
+                hud_fires: Vec::new(),
                 effect_shapes_warm: false,
                 preferences_window: false,
                 menu_column: None,
@@ -432,6 +439,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 options_page: None,
                 loading_requested: false,
                 server_count: 0,
+                rand_linked: None,
                 iclient_log: None,
                 start_server,
                 request,
@@ -904,6 +912,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 ship_arch: player.ship_arch,
                 single_player: link.receiver.single_player,
                 credits: player.credits,
+                objects: Some(&link.receiver.objects),
+                fires: &mut core.hud_fires,
             },
         );
         for message in messages {
@@ -1050,6 +1060,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             {
                 perf.clone_from(&self.core.preferences.perf);
             }
+            state.nn_screen_up = self.core.nn_screen_up;
+            state.location_in_transition = self.core.location.in_transition;
+            // `GetPlayerBaseId() & 0x3fffffff`: the selected character's
+            // base (`G_PlayerBaseId`, written at the character select only).
+            state.docked = self
+                .core
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.selected.as_ref())
+                .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
         // And the game options as the engine holds them (`GetGameOption`).
         {
@@ -1080,6 +1100,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.update_comm();
     }
     fn tick_local_server(&mut self, dt: f32) {
+        // One CRT state per thread in the reference: in single player the
+        // client's generators draw from the in-process server's (D1421).
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+            && self.core.rand_linked != Some(self.core.server_count)
+        {
+            let shared = session.world().rng().share();
+            self.core.location_parts.rand.link(&shared);
+            self.interface.with_sound(&mut |s| s.link_rand(&shared));
+            self.core.rand_linked = Some(self.core.server_count);
+        }
         let skip = self.skip_local_server_tick();
         let core = &mut self.core;
         let Some(link) = core.link.as_mut() else {
@@ -1494,6 +1525,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
         let mut app = launched_app(surface, system);
+        if let Some(session) = cx.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            app.rand.link(&session.world().rng().share());
+        }
         // A script request of the entry's frame (the opening's camera)
         // finds the cameras ready, as in `InitSpaceState`'s last wait.
         if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
@@ -1621,6 +1657,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             if let Some(run) = core.oracle.as_mut() {
                 run.effects.extend(lines);
             }
+        }
+        // The HUD's fire commands (D1287), before the frame's simulation.
+        let fires = std::mem::take(&mut core.hud_fires);
+        if !fires.is_empty()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            interface.with_fx(&mut |fx| {
+                space_state::hud_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    &fires,
+                );
+            });
         }
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
