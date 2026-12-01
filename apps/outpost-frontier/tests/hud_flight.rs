@@ -399,8 +399,9 @@ const BASIC_PLAY_MAX_FRAMES: u32 = 3000;
 
 /// The C++ base dump's roots this run does not make yet, each with its
 /// open temporary row: walk mode's panel (D1231) and the base's arrival
-/// caption (D1293: in this run the room's start script has set the
-/// runtime's `+0x517` by the end of `EnterGameflowBase`, so no caption).
+/// caption (D1293: the room's start script has set the runtime's `+0x517`
+/// by the end of `EnterGameflowBase`, as in the executable's run, so no
+/// caption).
 const BASIC_PLAY_ABSENT_ROOTS: &[(&str, &str)] =
     &[("D1231", "BaseWalkPanel"), ("D1293", "NN_ArrivalText")];
 
