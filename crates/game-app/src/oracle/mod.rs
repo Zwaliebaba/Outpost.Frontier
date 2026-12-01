@@ -12,6 +12,7 @@ pub mod iclient;
 pub mod json;
 pub mod keymap;
 pub mod layout;
+pub mod port_runs;
 pub mod room;
 pub mod script;
 pub mod tree;

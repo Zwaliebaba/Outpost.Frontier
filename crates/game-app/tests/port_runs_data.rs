@@ -22,37 +22,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use game_app::oracle::compare;
+use game_app::oracle::port_runs::{self, PortRun, PortRunMask};
 
-/// A line of `port_runs.txt`.
-struct PortRun {
-    name: String,
-    cpp: String,
-    until: String,
-    trees: Vec<String>,
+fn fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn port_runs() -> Vec<PortRun> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/port_runs.txt");
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            assert_eq!(f.len(), 5, "port_runs.txt: five fields expected: {l}");
-            PortRun {
-                name: f[0].to_string(),
-                cpp: f[2].to_string(),
-                until: f[3].to_string(),
-                trees: if f[4] == "-" {
-                    Vec::new()
-                } else {
-                    f[4].split(',').map(String::from).collect()
-                },
-            }
-        })
-        .collect()
-}
 fn lines(dir: &Path, file: &str) -> Vec<String> {
     let path = dir.join(file);
     fs::read_to_string(&path)
@@ -220,7 +198,7 @@ fn without_absent_roots(lines: &[String]) -> (Vec<String>, Vec<(&'static str, us
 }
 
 /// One port run against its C++ run; true when every comparison is equal.
-fn compare_run(root: &Path, run: &PortRun) -> bool {
+fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
     println!("== {} against {}", run.name, run.cpp);
     let (port, cpp) = (root.join(&run.name), root.join(&run.cpp));
     let cpp_session = lines(&cpp, "session.jsonl");
@@ -256,6 +234,14 @@ fn compare_run(root: &Path, run: &PortRun) -> bool {
         let port_lines = labelled_dump(&port_session, label).map_or_else(Vec::new, |(_, n)| {
             dump_lines(&lines(&port, "tree.jsonl"), n, cpp_dump)
         });
+        let mut counts = Vec::new();
+        let cpp_lines = port_runs::apply_masks(&cpp_lines, masks, &run.name, label, &mut counts);
+        let mut port_counts = Vec::new();
+        let port_lines =
+            port_runs::apply_masks(&port_lines, masks, &run.name, label, &mut port_counts);
+        for (row, n) in &counts {
+            println!("tree.jsonl {label}: {row}: {n} C++ values masked (port_run_masks.txt)");
+        }
         let cpp_tree = compare::tree_records(&cpp_lines, heights, compare::PORT_RUN);
         let mut port_tree = compare::tree_records(&port_lines, heights, compare::PORT_RUN);
         compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
@@ -266,7 +252,8 @@ fn compare_run(root: &Path, run: &PortRun) -> bool {
 
 #[test]
 fn the_port_runs_equal_the_cpp_clients() {
-    let runs = port_runs();
+    let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
+    let masks = port_runs::parse_masks(&fixture("port_run_masks.txt"));
     assert!(!runs.is_empty(), "port_runs.txt names no run");
     let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
         println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
@@ -274,7 +261,7 @@ fn the_port_runs_equal_the_cpp_clients() {
     };
     let differing: Vec<&str> = runs
         .iter()
-        .filter(|run| !compare_run(&root, run))
+        .filter(|run| !compare_run(&root, run, &masks))
         .map(|run| run.name.as_str())
         .collect();
     assert!(

@@ -17,4 +17,4 @@
 # name     script                 cpp until  trees
 port-l1    load_game.txt          l1  loaded loaded
 port-e1    environment_visit.txt  e1  space  space,space-later
-port-t1    hud_target.txt         t1  space  space
+port-t1    hud_target.txt         t1  maneuver-dock  space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock
