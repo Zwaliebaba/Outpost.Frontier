@@ -134,7 +134,9 @@ fn draw_fade<B: Backend>(
     fade: &FadeOverlay,
 ) {
     use crate::ui::immediate::{capability, primitive};
-    if !(fade.level > 0.0) {
+    // Only a level strictly above 0 draws: 0, a negative level and a NaN
+    // do not.
+    if fade.level.is_nan() || fade.level <= 0.0 {
         return;
     }
     layer.set_ortho_2d(pipe);
