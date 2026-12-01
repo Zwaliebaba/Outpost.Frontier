@@ -1,0 +1,63 @@
+# Oracle script (P0.5, P5.10): a commodity's trade routes (NN_CommodityByBase), opened from the
+# player's own inventory in the first base. Run last (after hud_panels.txt), from the save the
+# workflow's CargoSave step gives the new player's ship and five units of commodity_water (the
+# opening scene leaves the player docked without a ship, so nothing can be bought).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\cargo_screens.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The own inventory (USER_INVENTORY), its commodity filter (Filter_Commodity: SetMode(4)), the
+# first row (ItemButton1: SelectRow(0)), whose selected commodity shows TradeRouteButton, and
+# that button (NN_Inventory's 0x26: NnMainButtonOnModalOpen, then NN_CommodityByBase with the
+# row's archetype), each dumped; then the trade routes cancelled.
+command USER_INVENTORY
+wait 120
+dump cargo-inventory
+clickat Filter_Commodity
+wait 60
+dump cargo-commodities
+clickat ItemButton1
+wait 60
+dump cargo-selected
+clickat TradeRouteButton
+wait 120
+dump commodity-by-base
+command USER_CANCEL
+wait 60
+dump commodity-by-base-closed
+
+# A save that cannot be written (NN_Error, ids 0x5cd). The workflow denies the user the right
+# to add files to the account folder (icacls ... /deny (WD)) before this run, so a new save's
+# file cannot be created while the existing saves stay writable. The pause menu's save row
+# (PauseButtonBox1, docked in single player: NN_LoadSave in its save mode, as base_screens.txt
+# shows), then its Save button with no row selected and an empty description: a new save
+# (NnLoadSave::SaveGame, no overwrite question), IServer::SaveGame's PlayerData_SaveGame picks a
+# free Save%04x name, SaveGame_Writer::Open's fopen fails and the server counts the failure;
+# RefreshSaveList's RequestCharacterInfo answers the count and NnErrorOpen(0x5cd) raises the
+# box over the window. The box's OK button closes it, the keys' USER_CANCEL the window.
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox1
+wait 120
+dump error-loadsave
+clickat LoadSave_SaveGame
+wait 60
+dump error-save-failed
+clickat ErrorOkayButton
+wait 60
+dump error-closed
+command USER_CANCEL
+wait 60
+dump error-loadsave-closed

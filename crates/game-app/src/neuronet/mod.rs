@@ -21,7 +21,9 @@ use neuron_core::math::Vector;
 
 pub mod arrival_text;
 pub mod cargo_bar;
+pub mod commodity_by_base;
 pub mod confirm;
+pub mod error;
 pub mod exit;
 pub mod help;
 pub mod inventory;
@@ -44,8 +46,8 @@ pub mod story_star;
 /// `WINFACTORY<CargoBarControl>`, `WINFACTORY<NN_ShipTrader>`,
 /// `WINFACTORY<ShipViewControl>`, `WINFACTORY<NN_Inventory>`,
 /// `WINFACTORY<NN_Dealer>`, `WINFACTORY<NeuroNetStoryStar>`,
-/// `WINFACTORY<NN_Help>`, `WINFACTORY<NN_News>` and
-/// `WINFACTORY<NN_MissionVendor>`).
+/// `WINFACTORY<NN_Help>`, `WINFACTORY<NN_News>`,
+/// `WINFACTORY<NN_MissionVendor>` and `WINFACTORY<NN_Error>`).
 pub fn register(factory: &mut Factory) {
     main_button::register(factory);
     arrival_text::register(factory);
@@ -62,9 +64,11 @@ pub fn register(factory: &mut Factory) {
     confirm::register(factory);
     exit::register(factory);
     prompt::register(factory);
+    error::register(factory);
     player_info::register(factory);
     news::register(factory);
     mission_vendor::register(factory);
+    commodity_by_base::register(factory);
 }
 
 /// The end of the bar's open of a panel (`NN_MainButton::OpenPanel`, then
