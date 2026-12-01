@@ -24,13 +24,18 @@ on:
   push:
     paths:
       - ".github/workflows/client-oracle.yml"
-      - "CppSource/OutpostFrontier/oracle/**"
-      - "CppSource/OutpostFrontier/Client/oracle_*"
+      # All of the reference: the C++ runs are cached on CppSource's hash, so a change
+      # anywhere in it is re-run and judged (owner, 2026-12-01).
+      - "CppSource/**"
       - "crates/game-app/**"
       # The engine, cursor, input and formats the real exe runs on (owner, 2026-12-01).
       - "crates/neuron-client/**"
       - "crates/neuron-core/**"
       - "apps/outpost-frontier/**"
+      # Single player hosts GameLogic in the client, so the simulation and the server's
+      # rules decide what the client oracle compares (owner, 2026-12-01).
+      - "crates/game-sim/**"
+      - "crates/game-logic/**"
 
 concurrency:
   group: client-oracle-${{ github.ref }}

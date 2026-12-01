@@ -336,6 +336,11 @@ impl<B: Backend + 'static> Engine<B> {
                 device: &mut shading.device,
                 handles: &shading.handles,
             };
+            // `GameCameraBeginFrame`'s `Win3DSetViewport(camera)`: the
+            // scene draws in the camera's rectangle (between the letterbox's
+            // bars), after the whole surface's clear.
+            let viewport = camera.viewport();
+            self.win3d.set_viewport(&mut pipe, Some(viewport));
             apply_camera(&mut self.win3d, &mut pipe, camera);
         }
         {

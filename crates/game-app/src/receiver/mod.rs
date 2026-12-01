@@ -316,6 +316,9 @@ pub struct ClientReceiver {
     pub unported_effects: BTreeMap<&'static str, u32>,
     /// The location controller's mirrors the `GF` slots write.
     pub location: location::LocationDb,
+    /// The shots `SendCommonFireWeapon` queued for the space frame
+    /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
+    pub remote_fires: Vec<FireWeapon>,
     /// What the slots ask of the server (`LocalServer()`'s calls, which
     /// rpclocal queues for the server as the client's packets), in order,
     /// for the link to send when the slot returns.
@@ -341,6 +344,7 @@ impl ClientReceiver {
             unported: BTreeMap::new(),
             unported_effects: BTreeMap::new(),
             location: location::LocationDb::default(),
+            remote_fires: Vec::new(),
             outbox: Vec::new(),
         }
     }
@@ -1391,15 +1395,22 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendCommonFireWeapon` (slot 0): the object's
     /// `IObjAffect` slot 13 (`slot_34`) with the hardpoints and the target,
-    /// nothing without the object. The client's side of the shot (its
-    /// guns' effects and sounds) is not ported yet.
+    /// nothing without the object. In single player the shot is queued for
+    /// the space frame, which runs it as the client's side of another
+    /// source's shot (`CliShipFireWeapons` with source 0: the launchers'
+    /// effects and fire sounds, [`crate::space_state::remote_fire`]); outside
+    /// single player it is not ported yet.
     fn fire_weapon(&mut self, client_id: u32, info: &FireWeapon) {
         self.call(SLOT_FIRE_WEAPON, "SendCommonFireWeapon", |a| {
             a.uint("ClientId", client_id);
             args::fire_weapon(a, "Info", info);
         });
         if self.objects.find(info.object_id, 0).is_some() {
-            self.unported_effect("SendCommonFireWeapon");
+            if self.single_player {
+                self.remote_fires.push(info.clone());
+            } else {
+                self.unported_effect("SendCommonFireWeapon");
+            }
         }
     }
 
