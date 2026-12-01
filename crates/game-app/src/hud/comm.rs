@@ -10,7 +10,7 @@
 //! the voice profiles' messages and priorities, the sound sources, the
 //! objects' positions and the player's id. The talking head (the window,
 //! `Appearance`, the portrait's draw), the static, the pan and the duck's
-//! fade come with the HUD's draw (D2006).
+//! fade come with the HUD's draw (D1115).
 
 use std::collections::VecDeque;
 
@@ -201,7 +201,7 @@ pub struct CommChannel {
     /// What `CommComplete` reports.
     complete: (u32, u32, u32),
     /// The talking head's window (`FCommWindow`'s `bOpen`,
-    /// `bOpenRequest`, `bCloseRequest`; its layout and draw are D2006's).
+    /// `bOpenRequest`, `bCloseRequest`; its layout and draw are D1115's).
     pub window_open: bool,
     pub window_open_request: bool,
     pub window_close_request: bool,
@@ -291,7 +291,7 @@ impl CommChannel {
         for (index, &part) in order.iter().enumerate().take(count) {
             let _ = index;
             // A negative index reads below the ids in the reference
-            // (D2006); it is skipped here.
+            // (D2015); it is skipped here.
             let Ok(part) = usize::try_from(part) else {
                 continue;
             };
@@ -540,7 +540,7 @@ impl CommSlots {
             false,
             &mut completed,
         );
-        // The duck's fade into channel B's duck (D2006), then channel A's
+        // The duck's fade into channel B's duck (D1115), then channel A's
         // window.
         self.a.channel.window_tick(host);
         completed
@@ -605,7 +605,7 @@ fn update_slot(
 
 /// `HUD_Receiver::Dispatch`: the distance attenuation against the player,
 /// then someone else's chatter positional, a message to the player with a
-/// costume the talking head (its window is D2006's), any other without a
+/// costume the talking head (its window is D1115's), any other without a
 /// portrait.
 fn dispatch(
     slot: &mut CommSlot,
@@ -701,7 +701,7 @@ fn dispatch(
     {
         channel.reset(host);
         host.play_ui_sound(TALKING_HEAD_SOUND);
-        // `Appearance`: the window (its portrait is D2006's).
+        // `Appearance`: the window (its portrait is D1115's).
         channel.appearance(host, msg.sender);
         channel.play(host, &msg, true, false);
         channel.linger = msg.linger;

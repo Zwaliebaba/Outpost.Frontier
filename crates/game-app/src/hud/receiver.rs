@@ -7,9 +7,11 @@
 //!
 //! The port so far: the constructor (its section, the comm window's keys,
 //! the speaker's pose and the fixed window spot), the button, `Init` and
-//! the button's half of `Update`. The channels, the inboxes they read, the
-//! portrait light and camera, and `Draw` come with the HUD's comm
-//! (divergence D1115).
+//! the button's half of `Update`; the two slots and their channels'
+//! voices ([`super::comm`]), which the client steps after the interface's
+//! update. The window's layout and draw, the portrait (`Appearance`, the
+//! light and camera), the static, the pan and the duck's fade are
+//! divergence D1115's.
 
 use game_sim::data::zone::euler_matrix;
 use neuron_client::ui::children::{ButtonInit, create_button_control};
