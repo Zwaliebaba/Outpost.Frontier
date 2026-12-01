@@ -219,7 +219,7 @@ impl Widget for NnError {
     ) -> bool {
         // The constructor's `PushClientTimingPause` is D1220's.
         ui.modal_capture_count += 1;
-        ui.services.mouse_set_cursor(b"arrow");
+        ui.set_mouse_cursor(b"arrow", false);
         let mut made = Made::default();
         ui.lend(id, self, |ui| made = Self::build(ui, id));
         self.text = made.text;

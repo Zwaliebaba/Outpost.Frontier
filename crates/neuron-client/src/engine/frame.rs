@@ -76,6 +76,10 @@ use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 /// `D3DRS_DITHERENABLE`.
 /// `D3DRS_AMBIENT`.
 const RS_AMBIENT: u32 = 0x8B;
+/// `D3DRS_ZENABLE`.
+const RS_ZENABLE: u32 = 7;
+/// `D3DRS_ZWRITEENABLE`.
+const RS_ZWRITEENABLE: u32 = 14;
 const RS_DITHERENABLE: u32 = 26;
 /// `D3DTSS_MIPFILTER`.
 const TSS_MIPFILTER: u32 = 18;
@@ -355,23 +359,83 @@ impl<B: Backend + 'static> Engine<B> {
                     report.models += 1;
                 }
             }
+            // The models in their passes (`DrawScene`'s buckets): the far
+            // pass first, without depth, through the far plane its pass
+            // names; then the near pass with depth; each sorted far to near
+            // by its key. Models without a pass are drawn last, in model
+            // order, through the frame's camera as it is.
+            let mut far = Vec::new();
+            let mut near = Vec::new();
+            let mut plain = Vec::new();
             for (index, model) in self.models.iter().enumerate() {
                 let Some(model) = model else { continue };
                 let id = super::ModelId(index);
                 if model.hidden || self.backdrop == Some(id) || self.starspheres.contains(&id) {
                     continue;
                 }
-                if let Some(lighting) = &model.lighting {
-                    let pipe = &mut services.stack.shading.device.lights;
-                    self.lights.clear_registered(pipe);
-                    for (key, data) in &lighting.lights {
-                        pipe.set_light(*key, *data);
-                        self.lights.link(pipe, *key);
-                    }
-                    services.set_render_state(RS_AMBIENT, lighting.ambient);
+                match model.pass {
+                    Some((super::ModelPass::Far, key)) => far.push((key, index)),
+                    Some((super::ModelPass::Near, key)) => near.push((key, index)),
+                    None => plain.push(index),
                 }
-                services.render_instance(camera, model.root.index() as usize, 1.0, 0, None);
-                report.models += 1;
+            }
+            let descending = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0);
+            far.sort_by(descending);
+            near.sort_by(descending);
+            let planes = self.scene_planes;
+            let passes = [
+                (far, planes.map(|p| p.far_pass), false),
+                (near, planes.map(|p| p.near_pass), true),
+                (plain.into_iter().map(|i| (0.0, i)).collect(), None, true),
+            ];
+            for (list, plane, depth) in passes {
+                if list.is_empty() {
+                    continue;
+                }
+                let mut clipped = ClippedCamera {
+                    inner: &mut *camera,
+                    far: plane,
+                };
+                if plane.is_some() {
+                    let shading = &mut services.stack.shading;
+                    let mut pipe = FfPipeline {
+                        device: &mut shading.device,
+                        handles: &shading.handles,
+                    };
+                    apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
+                }
+                services.set_render_state(RS_ZENABLE, u32::from(depth));
+                services.set_render_state(RS_ZWRITEENABLE, u32::from(depth));
+                for (_, index) in list {
+                    let Some(model) = self.models[index].as_ref() else {
+                        continue;
+                    };
+                    if let Some(lighting) = &model.lighting {
+                        let pipe = &mut services.stack.shading.device.lights;
+                        self.lights.clear_registered(pipe);
+                        for (key, data) in &lighting.lights {
+                            pipe.set_light(*key, *data);
+                            self.lights.link(pipe, *key);
+                        }
+                        services.set_render_state(RS_AMBIENT, lighting.ambient);
+                    }
+                    services.render_instance(
+                        &mut clipped,
+                        model.root.index() as usize,
+                        1.0,
+                        0,
+                        None,
+                    );
+                    report.models += 1;
+                }
+            }
+            if planes.is_some() {
+                let shading = &mut services.stack.shading;
+                let mut pipe = FfPipeline {
+                    device: &mut shading.device,
+                    handles: &shading.handles,
+                };
+                apply_camera(&mut self.win3d, &mut pipe, camera);
             }
         }
         for instance in self.deformables.borrow_mut().iter_mut().flatten() {
@@ -483,6 +547,7 @@ impl<B: Backend + 'static> Engine<B> {
             report.ui_montage_icons = host.montage_icons;
         }
         report.quad_lists = flush_quads(&mut self.quads, &mut side.stack.shading);
+        super::apply_cursor_requests(self.ui.as_mut(), &mut self.cursors);
         // MouseFrameUpdate: nothing at all until the cursors are loaded.
         let position = match frame_mouse {
             Some(mouse) => self.cursors.ready.then(|| {
@@ -494,7 +559,7 @@ impl<B: Backend + 'static> Engine<B> {
                 (x, y)
             }),
         };
-        report.cursor = draw_cursor(
+        let drawn = draw_cursor(
             &mut self.cursors,
             position,
             self.ui.as_ref(),
@@ -502,6 +567,10 @@ impl<B: Backend + 'static> Engine<B> {
             self.elapsed,
             &mut side.stack,
         );
+        report.cursor = drawn.is_ok();
+        if crate::input::mouse::trace_enabled() {
+            trace_cursor_draw(self.frames, &self.cursors, position, &drawn);
+        }
         let shading = &mut side.stack.shading;
         report.ui_draws = usize::try_from(shading.device.draw_count - ui_draws_before).unwrap_or(0);
 
@@ -531,6 +600,57 @@ impl<B: Backend + 'static> Engine<B> {
 /// layer's projection cache, then its view transform as the modelview;
 /// with the pipeline's view-space lights off, an identity view and the
 /// camera's view as the world.
+/// The frame's camera with another far plane (`CameraSetNearFar`).
+struct ClippedCamera<'c> {
+    inner: &'c mut dyn Camera,
+    far: Option<f32>,
+}
+
+impl Camera for ClippedCamera<'_> {
+    fn position(&mut self) -> [f32; 3] {
+        self.inner.position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        self.inner.orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        self.inner.viewport()
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        self.inner.half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        self.inner.fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        self.inner.z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        self.far.unwrap_or_else(|| self.inner.z_far())
+    }
+    fn aspect(&mut self) -> f32 {
+        self.inner.aspect()
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        self.inner.x_scale_over_near()
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        self.inner.y_scale_over_near()
+    }
+    fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
+        self.inner.project(world, out)
+    }
+    fn unproject(&mut self, out: &mut [f32; 3], x: f32, y: f32) {
+        self.inner.unproject(out, x, y);
+    }
+    fn classify_sphere(&mut self, centre: [f32; 3], radius: f32) -> i32 {
+        self.inner.classify_sphere(centre, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        self.inner.view_transform()
+    }
+}
+
 fn apply_camera<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
@@ -544,9 +664,44 @@ fn apply_camera<B: Backend>(
     layer.apply_camera(pipe, fov, aspect, near, far, &view);
 }
 
+/// How many frames the trace describes the cursor draw of, one line each;
+/// after them only the changes of the outcome are printed.
+const TRACE_DRAW_FRAMES: u64 = 120;
+
+/// The trace's line on a frame's cursor: the cursor in use, its shape, the
+/// position and whether it was drawn or why not.
+fn trace_cursor_draw(
+    frame: u64,
+    cursors: &crate::ui::cursor::Cursors,
+    position: Option<(i32, i32)>,
+    drawn: &Result<String, String>,
+) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<bool>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else {
+        return;
+    };
+    if frame >= TRACE_DRAW_FRAMES && *last == Some(drawn.is_ok()) {
+        return;
+    }
+    *last = Some(drawn.is_ok());
+    let current = cursors.current();
+    println!(
+        "mouse-trace: frame {frame} cursor ready={} current={:?} shape={:?} position={position:?} {}",
+        cursors.ready,
+        current.map(|c| String::from_utf8_lossy(&c.name).into_owned()),
+        current.map(|c| String::from_utf8_lossy(&c.shape_name).into_owned()),
+        match drawn {
+            Ok(how) => format!("drawn: {how}"),
+            Err(why) => format!("not drawn: {why}"),
+        }
+    );
+}
+
 /// `DrawCursor` at the end of `MouseFrameUpdate`: the cursor in use
 /// animated on the client clock and drawn at the software cursor as one
-/// pre-transformed quad (divergence D346). Whether it was drawn.
+/// pre-transformed quad (divergence D346). Drawn, or why not (for the
+/// mouse trace).
 fn draw_cursor<B: Backend + 'static>(
     cursors: &mut crate::ui::cursor::Cursors,
     position: Option<(i32, i32)>,
@@ -554,24 +709,31 @@ fn draw_cursor<B: Backend + 'static>(
     data: Option<&neuron_core::vfs::Host>,
     elapsed: f64,
     stack: &mut crate::render::stack::RenderStack<B>,
-) -> bool {
-    let (Some((x, y)), Some(ui), Some(data)) = (position, ui, data) else {
-        return false;
+) -> Result<String, String> {
+    let Some((x, y)) = position else {
+        return Err("no position (cursors not ready or no mouse)".into());
+    };
+    let (Some(ui), Some(data)) = (ui, data) else {
+        return Err("no interface or no data".into());
     };
     if !cursors.ready {
-        return false;
+        return Err("cursors not ready".into());
+    }
+    if cursors.current().is_none() {
+        return Err("no cursor selected".into());
     }
     #[allow(clippy::cast_possible_truncation)]
     let Some(shape) = cursors.animate(elapsed as f32) else {
-        return false;
+        return Err("the cursor's shape was not found".into());
     };
     let Some(cursor) = cursors.current() else {
-        return false;
+        return Err("no cursor selected".into());
     };
     let handle = {
         let mut lib = super::StackShapes::new(stack, data);
         shape.gpu_handle(&mut lib, 0)
     };
+
     let surface = ui.camera.surface;
     let shading = &mut stack.shading;
     let mut device = FfQuadDevice {
@@ -579,7 +741,17 @@ fn draw_cursor<B: Backend + 'static>(
         handles: &shading.handles,
     };
     crate::ui::cursor::draw(&mut device, cursor, &shape, handle, (x, y), &surface);
-    true
+    Ok(format!(
+        "texture handle {handle}, surface {}x{}, uv ({}, {})-({}, {}), color {:?}, blend {}",
+        surface.width,
+        surface.height,
+        shape.u0,
+        shape.v0,
+        shape.u1,
+        shape.v1,
+        cursor.color,
+        cursor.blend
+    ))
 }
 
 /// Every screen-quad list the UI draw filled, flushed to the device in

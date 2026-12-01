@@ -52,7 +52,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::input::keyboard::{self, KeyEvent};
-use crate::input::mouse::{Mouse, MouseEvent, MousePlatform};
+use crate::input::mouse::{
+    KeptMouseMessages, Mouse, MouseEvent, MouseMessage, MousePlatform, trace_enabled,
+};
 use crate::platform::ime::{self, ImeWindowState, WindowIme};
 use crate::platform::input::{self as platform_input, RawInputState, WinMouse};
 use crate::text_input::ime::Composition;
@@ -133,6 +135,14 @@ pub(crate) struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The message `window_proc` is dispatching (0 outside it), for the
+    /// trace's lines on messages the busy state dropped.
+    static CURRENT_MESSAGE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Activation messages that came while the state was busy (a message
+    /// sent from inside a call made with the state borrowed), applied
+    /// before the next message reaches the model and at the next frame,
+    /// so the mouse is never left released by a dropped `WM_SETFOCUS`.
+    static PENDING_MOUSE: RefCell<KeptMouseMessages> = RefCell::new(KeptMouseMessages::default());
 }
 
 /// Runs `f` on the window's state; `None` when there is no window or the
@@ -141,7 +151,15 @@ thread_local! {
 pub(crate) fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE
         .try_with(|cell| {
-            let mut state = cell.try_borrow_mut().ok()?;
+            let Ok(mut state) = cell.try_borrow_mut() else {
+                if trace_enabled() {
+                    println!(
+                        "mouse-trace: message {:#06x} not handled: the window state is busy",
+                        CURRENT_MESSAGE.get()
+                    );
+                }
+                return None;
+            };
             state.as_mut().map(f)
         })
         .ok()
@@ -164,6 +182,39 @@ fn with_mouse<R>(f: impl FnOnce(&mut Mouse, &mut dyn MousePlatform) -> R) -> Opt
     })
 }
 
+/// Applies the kept activation messages to the model; whether the state
+/// could be reached (the messages stay kept when it could not).
+fn apply_pending_mouse() -> bool {
+    let pending = PENDING_MOUSE.with_borrow_mut(KeptMouseMessages::take);
+    if pending.is_empty() {
+        return true;
+    }
+    let applied = with_mouse(|m, p| {
+        for message in &pending {
+            if trace_enabled() {
+                println!("mouse-trace: applying kept {message:?}");
+            }
+            m.on_message(*message, p);
+        }
+    })
+    .is_some();
+    if !applied {
+        PENDING_MOUSE.with_borrow_mut(|kept| kept.restore(pending));
+    }
+    applied
+}
+
+/// An activation message for the model, kept for later when the window's
+/// state is in use.
+fn mouse_message(message: MouseMessage) {
+    if !apply_pending_mouse() || with_mouse(|m, p| m.on_message(message, p)).is_none() {
+        if trace_enabled() {
+            println!("mouse-trace: {message:?} kept: the window state is busy");
+        }
+        PENDING_MOUSE.with_borrow_mut(|kept| kept.keep(message));
+    }
+}
+
 fn low_word(v: isize) -> u32 {
     (v as usize & 0xffff) as u32
 }
@@ -173,18 +224,25 @@ fn high_word(v: isize) -> u32 {
 }
 
 extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let outer = CURRENT_MESSAGE.replace(msg);
+    let result = handle_message(hwnd, msg, wparam, lparam);
+    CURRENT_MESSAGE.set(outer);
+    result
+}
+
+fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // The IME gets first refusal on every message.
     if let Some(result) = ime::window_proc(hwnd, msg, wparam, lparam) {
         return result;
     }
     match msg {
         WM_SETFOCUS => {
-            with_mouse(|m, p| m.on_focus_gained(p));
+            mouse_message(MouseMessage::FocusGained);
             push(WindowEvent::FocusGained);
         }
         WM_KILLFOCUS => {
             ime::hold_on_kill_focus(hwnd);
-            with_mouse(|m, p| m.on_focus_lost(p));
+            mouse_message(MouseMessage::FocusLost);
             push(WindowEvent::FocusLost);
         }
         // The renderer owns every pixel.
@@ -193,7 +251,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let active = wparam.0 == 1;
             // `OnActivateApp`: the mouse is taken or released; the present
             // gate and the device release are the game's.
-            with_mouse(|m, p| m.set_enabled(active, p));
+            mouse_message(MouseMessage::ActivateApp(active));
             push(WindowEvent::Activated(active));
         }
         WM_NCHITTEST if is_fullscreen() => return LRESULT(HTCLIENT as isize),
@@ -214,7 +272,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             // Signed client coordinates in the two low words.
             let x = i32::from(low_word(lparam.0) as u16 as i16);
             let y = i32::from(high_word(lparam.0) as u16 as i16);
-            with_mouse(|m, p| m.on_mouse_move(p));
+            mouse_message(MouseMessage::MouseMove);
             push(WindowEvent::MouseMoved { x, y });
         }
         WM_INPUT => {
@@ -340,6 +398,9 @@ impl Window {
         .at("CreateWindowExW")?;
         // The mouse for Raw Input, plainly until the model acquires it.
         let raw_registered = platform_input::register_mouse(hwnd, RAWINPUTDEVICE_FLAGS(0));
+        if trace_enabled() {
+            println!("mouse-trace: window made, raw input registered={raw_registered}");
+        }
         // SAFETY: a plain query; the C++ latches it when it creates the
         // mouse device.
         let double_click_time = unsafe { GetDoubleClickTime() };
@@ -504,6 +565,7 @@ impl Window {
     /// the frame's millisecond stamp. The C++ runs it only once the cursors
     /// are loaded.
     pub fn mouse_frame(&self, frame_ms: u32) {
+        apply_pending_mouse();
         with_mouse(|m, p| m.frame_update(p, frame_ms));
     }
 

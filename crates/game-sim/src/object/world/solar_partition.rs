@@ -71,7 +71,7 @@ impl World {
                 Some(SpatialEntry {
                     object: u32::try_from(index + 1).unwrap_or(u32::MAX),
                     position: o.engine.position,
-                    radius: o.engine.radius,
+                    radius: self.centered_radius(h)?.0,
                 })
             })
             .collect();
@@ -85,7 +85,10 @@ impl World {
     /// position, radius}` joins the system's partition (none for a system
     /// without one).
     pub fn add_to_solar_partition(&mut self, system: u32, h: ObjHandle) {
-        let Some((position, radius)) = self.get(h).map(|o| (o.engine.position, o.engine.radius))
+        let Some((position, radius)) = self
+            .get(h)
+            .zip(self.centered_radius(h))
+            .map(|(o, (radius, _))| (o.engine.position, radius))
         else {
             return;
         };

@@ -105,6 +105,10 @@ pub struct MenuNav {
     pub flag_20c: bool,
     /// The Options page (`G_PageOptions`), once state 10 was entered.
     pub options_page: Option<NodeId>,
+    /// `bDidEnter` (`BL`) of the last [`Self::driver_update`]: it entered a
+    /// state, so the C++ returned before the intro scene's update and the
+    /// frame's draw, and the client draws no frame either.
+    pub entered: bool,
 }
 
 impl MenuNav {
@@ -185,10 +189,14 @@ impl MenuNav {
     /// `MenuStateDriverUpdate`'s state part: leave and enter states until
     /// the state settles, then the state's poll; then (after the host's
     /// draw) the first settled frame's step. Answers the transition code:
-    /// state 20's poll gives 3 (a base) or 2 (space), else 0.
+    /// state 20's poll gives 3 (a base) or 2 (space), else 0. A call that
+    /// entered a state returns after the poll ([`Self::entered`]): no
+    /// scene update, no draw and no first settled frame that frame.
     pub fn driver_update(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) -> i32 {
         let mut transition = 0;
+        self.entered = false;
         while self.current != self.prev {
+            self.entered = true;
             host.refresh_loading_progress();
             // Leaving 5 comes with its screen. Leaving 10 goes to state 1
             // when `GOptionsChild_67c20c` is missing or inactive; nothing
@@ -228,6 +236,10 @@ impl MenuNav {
                 };
             }
             _ => {}
+        }
+        // `TEST BL,BL / JNZ`: a frame that entered a state ends here.
+        if self.entered {
+            return transition;
         }
         if !self.flag_22c {
             host.first_settled_frame(ui);
