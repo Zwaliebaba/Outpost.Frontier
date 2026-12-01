@@ -303,12 +303,15 @@ pub fn update_scene<T>(
     world: &World,
     models: &mut dyn crate::space_scene::SceneModels,
     options: crate::space_scene::SceneOptions,
+    lighting: crate::scene_lights::LightingOptions,
+    now: f32,
 ) {
     if !app.scene.background_read() {
-        let file = crate::star_system::system_file_path(world, app.system)
-            .and_then(|path| crate::star_system::StarSystemFile::load(world.data_source()?, &path));
-        app.scene
-            .set_background(file.as_ref().and_then(|f| f.background.as_ref()));
+        let path = crate::star_system::system_file_path(world, app.system).unwrap_or_default();
+        let file = world
+            .data_source()
+            .and_then(|source| crate::star_system::StarSystemFile::load(source, &path));
+        app.scene.set_system(file.as_ref(), &path);
     }
     let objects = &link.receiver.objects;
     let frame = crate::space_scene::SceneFrame {
@@ -320,6 +323,8 @@ pub fn update_scene<T>(
             .map(|(key, _)| key),
         first_person: app.cameras.active() == Some(SpaceCameraMode::FirstPerson),
         camera: app.cameras.active_camera().map(|c| c.camera.world_pos),
+        lighting,
+        now,
     };
     app.scene.update(models, &frame);
 }
