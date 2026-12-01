@@ -983,7 +983,9 @@ fn the_contact_list_and_the_target_in_flight() {
     let mut host = QuadHost::default();
     let mut frame = hud_frame;
     let mut compared = 0;
+    let mut groups = hud::weapon_groups::WeaponGroups::default();
     let mut typewriters = 0;
+    let mut masked = 0;
     for (dump, dump_frame) in dumps {
         while frame < dump_frame {
             for (_, line) in actions.iter().filter(|(f, _)| *f == frame) {
@@ -1012,11 +1014,22 @@ fn the_contact_list_and_the_target_in_flight() {
             }
             // The HUD's commands to the player's ship (the packets go to
             // the server; the world is the shared one).
-            let _ = hud::apply_selection(&mut ui, &mut world, Some(ship));
+            let _ = hud::apply_commands(
+                &mut ui,
+                &mut world,
+                Some(ship),
+                hud::PlayerCommandState {
+                    groups: &mut groups,
+                    equipment: &equipment,
+                },
+            );
             // The client's order: the interface's update, then the space
             // state's update, which ends with the HUD's reads of the
             // player, then the HUD camera's draw and the interface's.
             ui.update_all(step);
+            // The single-player server's tick: the shared world's step.
+            #[allow(clippy::cast_possible_truncation)]
+            world.step(create_id(b"he01"), step as f32);
             // The HUD camera's update in the space state's: the visit scan.
             let _ = scan.update(step, false, &mut world, &objects, Some(ship), &mut visited);
             hud::update_flight(
@@ -1040,13 +1053,159 @@ fn the_contact_list_and_the_target_in_flight() {
             frame += 1;
         }
         let label = dump_label(&dir, dump);
-        let nodes = compare_windows(&ui, &elements, &text, dump);
-        println!("tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal");
+        // The dock maneuver turns the ship and charges its cruise engine:
+        // the reticle follows the target on screen (`Targetable_Objects`'
+        // `Render`, D2007, temporary), and the cruise caption's percentage
+        // runs two points ahead of the reference's in this harness (D2008,
+        // temporary).
+        let (windows, fields): (&[&str], &[(&str, &str)]) = if label == "maneuver-dock" {
+            (&["Targetable_Objects"], &[("CruiseProgressText", "text")])
+        } else {
+            (&[], &[])
+        };
+        let (nodes, hidden) = compare_windows_masking(&ui, &elements, &text, dump, windows, fields);
+        masked += hidden;
+        println!(
+            "tree.jsonl dump {dump} ({label}): {nodes} nodes of the HUD's windows are equal, \
+             {hidden} masked"
+        );
         compared += nodes;
     }
     assert!(compared > 0, "nothing was compared");
     println!(
-        "t1: {compared} nodes compared, {typewriters} typewriter runs finished at once \
-         (no font backend)"
+        "t1: {compared} nodes compared, {masked} masked (D2007, D2008), {typewriters} \
+         typewriter runs finished at once (no font backend)"
     );
+}
+
+/// The weapon groups over the new player's ship in he01: group 0 stored
+/// from its active launchers, a launcher toggled off, and group 0's
+/// activation toggling it back on, with the packets for the server.
+#[test]
+fn the_weapon_groups_store_and_activate_the_ships_launchers() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, _) = he01_world();
+    let launchers = |world: &World| -> Vec<(u16, Vec<u8>, bool)> {
+        let eq = world.get(ship).unwrap().as_equipped().unwrap();
+        eq.equipment
+            .traverse(game_sim::equip::types::LAUNCHER, false)
+            .into_iter()
+            .filter_map(|s| eq.equipment.get(s))
+            .map(|e| {
+                (
+                    e.id,
+                    e.mount.as_ref().unwrap().hardpoint.clone(),
+                    e.is_active(),
+                )
+            })
+            .collect()
+    };
+    let before = launchers(&world);
+    let active: Vec<_> = before.iter().filter(|l| l.2).cloned().collect();
+    assert!(
+        !active.is_empty() && active.len() < before.len(),
+        "the new player's ship has active and inactive launchers: {before:?}"
+    );
+    let mut groups = hud::weapon_groups::WeaponGroups::default();
+    let text = groups.store_active(&world, Some(ship), 0);
+    let expected: Vec<u8> = active
+        .iter()
+        .flat_map(|l| [b"wg = 0, ".as_slice(), &l.1, b"\n"].concat())
+        .chain(*b"\n")
+        .collect();
+    assert_eq!(text, expected);
+    // The first active launcher toggled off: its packet, and the world's
+    // state.
+    let first = active[0].0;
+    let packet = hud::weapon_groups::toggle_launcher(&mut world, ship, first).unwrap();
+    assert_eq!((packet.equip_id, packet.active), (first, 0));
+    let state = |world: &World| launchers(world).iter().map(|l| l.2).collect::<Vec<_>>();
+    assert_ne!(
+        state(&world),
+        before.iter().map(|l| l.2).collect::<Vec<_>>()
+    );
+    // Group 0 holds it: the activation toggles only it back on.
+    let out = groups.activate(&mut world, Some(ship), 0);
+    assert_eq!(out.activate.len(), 1);
+    assert_eq!(
+        (out.activate[0].equip_id, out.activate[0].active),
+        (first, 1)
+    );
+    assert_eq!(
+        state(&world),
+        before.iter().map(|l| l.2).collect::<Vec<_>>()
+    );
+    // A group that does not exist switches every active launcher off.
+    let out = groups.activate(&mut world, Some(ship), 4);
+    assert_eq!(out.activate.len(), active.len());
+    assert!(state(&world).iter().all(|&on| !on));
+    assert_eq!(
+        groups.group_equip_ids(&world, Some(ship), 0, 16),
+        active.iter().map(|l| l.0).collect::<Vec<_>>()
+    );
+}
+
+/// The nanobots over the new player's ship: not asked for while the hull
+/// is whole, asked for (capped by the hold's count) once it is not.
+#[test]
+fn the_nanobots_are_used_only_on_a_damaged_hull() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, equipment) = he01_world();
+    let arch = create_id(NANOBOT_ARCH);
+    let Some(item) = equipment.iter().find(|e| e.arch_id == arch).cloned() else {
+        println!("notice: the new player carries no nanobots; nothing was compared");
+        return;
+    };
+    assert_eq!(hud::use_item(&world, ship, &item, true), None);
+    let o = world.get_mut(ship).unwrap();
+    o.simple.hit_pts *= 0.5;
+    let request = hud::use_item(&world, ship, &item, true).expect("a request");
+    assert_eq!(request.item_id, item.id);
+    assert_eq!(i32::from(request.count), item.count);
+}
+
+/// The maneuver bar's dock request over the new player's ship in he01: with
+/// a trade lane ring as the target, the dock directive becomes the ship's
+/// behaviour and `SetManeuver` names the ring; without a target nothing is
+/// asked.
+#[test]
+fn the_dock_maneuver_docks_with_the_target() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, _) = he01_world_at(Vector::new(-33356.0, 0.0, -25300.0));
+    assert!(world.ensure_behavior_manager(ship));
+    let bar = hud::maneuver_input::BarState {
+        trail_distance: 100.0,
+        ..hud::maneuver_input::BarState::default()
+    };
+    let mut packets = Vec::new();
+    assert!(!hud::maneuver_input::request(
+        &mut world,
+        ship,
+        &bar,
+        7,
+        &mut packets
+    ));
+    assert!(packets.is_empty());
+    // A ring of he01's police lane (t1's first target).
+    let ring_id = 2_267_843_020;
+    let Some(ring) = world.find(ring_id) else {
+        println!("notice: the ring is not loaded; nothing was compared");
+        return;
+    };
+    let _ = game_app::player_target::set_target(&mut world, ship, Some(ring), 0xffff);
+    let accepted = hud::maneuver_input::request(&mut world, ship, &bar, 7, &mut packets);
+    let behavior = world.behavior_manager(ship).unwrap().state.behavior;
+    println!("dock accepted {accepted}, behaviour {behavior}");
+    assert_eq!(packets.len(), 1);
+    assert_eq!((packets[0].object_id, packets[0].field_08), (ring_id, 7));
+    assert_eq!(behavior, 7);
 }

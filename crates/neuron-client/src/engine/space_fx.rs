@@ -53,6 +53,21 @@ impl<B: Backend + 'static> Engine<B> {
 }
 
 impl<B: Backend + 'static> EngineFx<'_, B> {
+    /// [`Engine::with_client_sound`] through this host: the effects'
+    /// sounds, which a spawn makes beside its particle.
+    pub fn with_client_sound<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::audio::client::ClientSound, crate::audio::client::SoundEnv<'_>) -> R,
+    ) -> R {
+        self.engine.with_client_sound(f)
+    }
+
+    /// The client's sounds, for the questions that change nothing.
+    #[must_use]
+    pub fn client_sound(&self) -> &crate::audio::client::ClientSound {
+        &self.engine.sound.client
+    }
+
     /// Effects drawn through this host.
     #[must_use]
     pub fn drawn(&self) -> usize {

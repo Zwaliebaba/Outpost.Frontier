@@ -580,3 +580,45 @@ fn space_dust_records_equal_the_cpp_client() {
     assert!(compared > 0, "the run has no spacedust record");
     println!("layout.jsonl: {compared} spacedust records equal");
 }
+
+/// `gate_tunnel_records_equal_the_cpp_client` (`OUTPOST_CLIENT_ORACLE_DIR`):
+/// the run's `gatetunnel` records of its first load (the tunnels made at
+/// the space's start), in order, equal the port's reading of the
+/// `[Data] gate_tunnels` file that `OutpostFrontier.ini` names. A run with
+/// no record fails; without the variable it prints a notice.
+#[test]
+fn gate_tunnel_records_equal_the_cpp_client() {
+    use game_app::environment::gate_tunnel::load_gate_tunnels;
+    use game_app::oracle::environment::gate_tunnel_line;
+    use game_app::startup_config::StartupConfig;
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_DIR is not set; nothing was compared");
+        return;
+    };
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let config = StartupConfig::load(std::fs::read(root.join("OutpostFrontier.ini")).ok(), &[]);
+    let source = Host::new(data_dir());
+    let tunnels = load_gate_tunnels(&source, &config.gate_tunnels).expect("the tunnels file");
+    let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
+    let cpp: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"gatetunnel\""))
+        .collect();
+    assert!(!cpp.is_empty(), "the run has no gatetunnel record");
+    let frame = uint_field(cpp[0], "frame").expect("a frame");
+    let first: Vec<&str> = cpp
+        .iter()
+        .copied()
+        .take_while(|l| uint_field(l, "frame") == Some(frame))
+        .collect();
+    let port: Vec<String> = tunnels
+        .iter()
+        .enumerate()
+        .map(|(i, t)| gate_tunnel_line(frame, i, t))
+        .collect();
+    for (i, (c, p)) in first.iter().zip(&port).enumerate() {
+        assert_eq!(p, c, "tunnel {i}");
+    }
+    assert_eq!(first.len(), port.len(), "the tunnel counts differ");
+    println!("layout.jsonl: {} gatetunnel records equal", port.len());
+}

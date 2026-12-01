@@ -28,7 +28,6 @@ use game_sim::equip::{EquipKind, SubObjId};
 use game_sim::object::world::ProjectileSpawn;
 use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::common::FireWeapon;
-use neuron_client::render::effects::host::ParticleHost;
 use neuron_client::render::effects::set::EffectId;
 use neuron_core::math::{Matrix, Transform, Vector};
 
@@ -117,7 +116,7 @@ pub struct FireCx<'a> {
     /// The launchers' and projectiles' client companions.
     pub cli: &'a CliArchDb,
     /// The engine's particle system.
-    pub fx: &'a mut dyn ParticleHost,
+    pub fx: &'a mut dyn crate::fx_host::FxHost,
     /// The `[EFFECTS]` and `PARTICLES` options.
     pub options: SpawnOptions,
     /// The player's ship (`GetPlayerObjRW`).
@@ -605,7 +604,7 @@ impl WeaponsFx {
         db: &EffectArchDb,
         cli: &CliArchDb,
         options: SpawnOptions,
-        fx: &mut dyn ParticleHost,
+        fx: &mut dyn crate::fx_host::FxHost,
         dt: f32,
     ) {
         let mut live = Vec::with_capacity(self.bolts.len());
