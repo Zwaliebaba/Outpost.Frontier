@@ -7,12 +7,14 @@
 //!
 //! The port: the construction (`Create`'s window part, the arrow cursor,
 //! the closing of the pause menu, the input focus and the events), [`open`]
-//! (`NnExitOpen`), `SetProperty`'s clicks, `OnEvent`'s answers and the
-//! close (`Close`). Left for later (D1190, D1191): the bar panel's close
+//! (`NnExitOpen`), `SetProperty`'s clicks, `OnEvent`'s answers, the
+//! close (`Close`), which deletes the dialog, and a quit's
+//! `DestroyWindow(g_client.window)`, which the interface's services
+//! ([`neuron_client::ui::services::UiServices::destroy_window`]) ask of the
+//! client. Left for later (D1190): the bar panel's close
 //! (`NnMainButtonOnModalOpen`), `NavBarCloseService`, the server tick's
 //! hold (`NnModalPauseGame`, `NnModalResumeGame`), `Update`'s immediate
-//! close, `Draw`'s cursor flag and overlay flush, and `DestroyWindow` on a
-//! quit, which the port hands back as [`ExitAnswer::Quit`].
+//! close and `Draw`'s cursor flag and overlay flush.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -39,7 +41,7 @@ pub const EVENTS: [u32; 4] = [0x13, 0x12, 0xf, 0x11];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitAnswer {
     /// `Close(0)` and `DestroyWindow(g_client.window)`: the game window
-    /// closes (D1191: the owner's to do).
+    /// closes.
     Quit,
     /// `Close(1)`: back to where the player was.
     Back,
@@ -67,8 +69,6 @@ pub struct NnExit {
     pub cursor_draw_flag: bool,
     /// `bImmediate`: `Update` quits at once (D1190).
     pub immediate: bool,
-    /// The answer given; the dialog deletes itself after it.
-    pub answer: Option<ExitAnswer>,
 }
 
 #[derive(Default)]
@@ -169,13 +169,19 @@ impl NnExit {
         made
     }
 
-    /// `Close`'s window part: the mouse released (the tick's resume and the
-    /// unset `ResultFn` are D1190's); the caller deletes the tree.
+    /// `Close` and, on a quit, `DestroyWindow`: the mouse released (the
+    /// tick's resume and the unset `ResultFn` are D1190's), the dialog's
+    /// tree deleted with the window back in its node, so its destructor
+    /// pops the input focus and drops its events, then the game window's
+    /// destruction asked of the client.
     fn close(&mut self, ui: &mut Ui, id: NodeId, answer: ExitAnswer) {
-        self.answer = Some(answer);
         if self.control.captured {
             self.control.captured = false;
             ui.remove_capture(id);
+        }
+        ui.lend(id, self, |ui| ui.delete_tree(id));
+        if answer == ExitAnswer::Quit {
+            ui.services.destroy_window();
         }
     }
 }
@@ -267,18 +273,9 @@ impl Widget for NnExit {
     }
 }
 
-/// The dialog's answer, then its tree deleted.
-fn finish(ui: &mut Ui, id: NodeId) -> Option<ExitAnswer> {
-    let answer = ui.widget::<NnExit>(id).and_then(|e| e.answer);
-    if answer.is_some() {
-        ui.delete_tree(id);
-    }
-    answer
-}
-
 /// `NnExit::OnEvent` (the `Event::Handler` face): 0xf and 0x12 go back,
-/// 0x11 and 0x13 quit; anything else is not taken. The answer, `None` when
-/// not taken.
+/// 0x11 and 0x13 quit; anything else is not taken. Either answer closes
+/// the dialog. The answer, `None` when not taken.
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> Option<ExitAnswer> {
     let answer = match msg {
         0xf | 0x12 => ExitAnswer::Back,
@@ -290,13 +287,18 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> Option<ExitAnswer> {
             e.close(ui, id, answer);
         }
     });
-    finish(ui, id)
+    Some(answer)
 }
 
 /// A click on the dialog `id`'s button `index` (0 quit, 1 back), as the box
-/// sends it, then the dialog deleted. The answer.
+/// sends it, which closes the dialog. The answer.
 pub fn click(ui: &mut Ui, id: NodeId, index: usize) -> Option<ExitAnswer> {
     let from = ui.widget::<NnExit>(id)?.button_box.get(index).copied()??;
+    let answer = if index == 0 {
+        ExitAnswer::Quit
+    } else {
+        ExitAnswer::Back
+    };
     ui.property(
         id,
         Property::FromChild {
@@ -305,7 +307,7 @@ pub fn click(ui: &mut Ui, id: NodeId, index: usize) -> Option<ExitAnswer> {
             value: 0,
         },
     );
-    finish(ui, id)
+    Some(answer)
 }
 
 /// `WINFACTORY<NN_Exit>`.
@@ -345,4 +347,109 @@ pub fn open(ui: &mut Ui, immediate: bool) -> Option<NodeId> {
         }
     });
     Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_services::{ClientServiceState, ClientServices};
+    use crate::hud_events::{EventServices, Handler, HudEvents};
+    use neuron_client::ui::widescreen::Surface;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// An interface with the client's services stack: the dispatcher's
+    /// over the client's state.
+    struct Client {
+        ui: Ui,
+        events: Rc<RefCell<HudEvents>>,
+        state: Rc<RefCell<ClientServiceState>>,
+        /// The open dialog's children.
+        tree: Vec<NodeId>,
+    }
+
+    fn client() -> Client {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = Rc::new(RefCell::new(HudEvents::default()));
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        ui.services = Box::new(EventServices {
+            inner: Box::new(ClientServices {
+                inner: Box::new(neuron_client::ui::services::NoServices),
+                state: Rc::clone(&state),
+            }),
+            events: Rc::clone(&events),
+        });
+        Client {
+            ui,
+            events,
+            state,
+            tree: Vec::new(),
+        }
+    }
+
+    fn open_dialog(c: &mut Client) -> NodeId {
+        let dialog = open(&mut c.ui, false).expect("NN_Exit");
+        c.tree = c.ui.children(dialog);
+        assert_eq!(
+            c.tree.len(),
+            7,
+            "the frames, the text, the boxes, the captions"
+        );
+        let events = c.events.borrow();
+        assert_eq!(events.input_focus(), Some(dialog));
+        for msg in EVENTS {
+            assert_eq!(events.handlers(msg, 0), [Handler::Node(dialog)]);
+        }
+        dialog
+    }
+
+    /// The dialog and its tree gone, its focus and events dropped, and the
+    /// window's destruction asked of the client only on a quit.
+    fn assert_closed(c: &Client, dialog: NodeId, quit: bool) {
+        assert!(!c.ui.contains(dialog));
+        assert!(find(&c.ui).is_none());
+        assert!(
+            c.tree.iter().all(|&n| !c.ui.contains(n)),
+            "its tree deleted"
+        );
+        let events = c.events.borrow();
+        assert_eq!(events.input_focus(), None);
+        assert!(events.is_empty(), "the dialog's events dropped");
+        assert_eq!(c.state.borrow().destroy_window, quit);
+    }
+
+    #[test]
+    fn each_button_closes_the_dialog_and_the_quit_destroys_the_window() {
+        for (index, answer) in [(1, ExitAnswer::Back), (0, ExitAnswer::Quit)] {
+            let mut c = client();
+            let dialog = open_dialog(&mut c);
+            assert_eq!(click(&mut c.ui, dialog, index), Some(answer));
+            assert_closed(&c, dialog, answer == ExitAnswer::Quit);
+        }
+    }
+
+    #[test]
+    fn each_event_closes_the_dialog_through_the_dispatcher() {
+        for (msg, quit) in [(0xf, false), (0x12, false), (0x11, true), (0x13, true)] {
+            let mut c = client();
+            let dialog = open_dialog(&mut c);
+            // Another event is not taken and keeps the dialog.
+            assert!(!crate::hud_events::dispatch(&mut c.ui, &c.events, 0x14, 1));
+            assert!(c.ui.contains(dialog));
+            assert!(crate::hud_events::dispatch(&mut c.ui, &c.events, msg, 1));
+            assert_closed(&c, dialog, quit);
+        }
+    }
+
+    #[test]
+    fn the_answers_of_on_event() {
+        let mut c = client();
+        let dialog = open_dialog(&mut c);
+        assert_eq!(on_event(&mut c.ui, dialog, 0x14), None);
+        assert_eq!(on_event(&mut c.ui, dialog, 0x12), Some(ExitAnswer::Back));
+        assert_closed(&c, dialog, false);
+        let dialog = open_dialog(&mut c);
+        assert_eq!(on_event(&mut c.ui, dialog, 0x11), Some(ExitAnswer::Quit));
+        assert_closed(&c, dialog, true);
+    }
 }
