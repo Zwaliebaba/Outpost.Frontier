@@ -78,6 +78,27 @@ impl Frame {
         words(&mul_matrix(&mat(&transposed), &mat(world)))
     }
 
+    /// `Csys::trans_from_frame(Csys)` (`operator*`).
+    #[must_use]
+    pub fn from_frame(&self, local: &Frame) -> Frame {
+        Frame {
+            pos: self.pos_from_frame(local.pos),
+            orient: self.orient_from_frame(&local.orient),
+        }
+    }
+
+    /// `Csys::get_inverse`: the position rotated back and negated, the
+    /// orientation transposed.
+    #[must_use]
+    pub fn inverse(&self) -> Frame {
+        let back = transpose_transform(&self.matrix(), vec3(self.pos));
+        let o = &self.orient;
+        Frame {
+            pos: [-back.x, -back.y, -back.z],
+            orient: [o[0], o[3], o[6], o[1], o[4], o[7], o[2], o[5], o[8]],
+        }
+    }
+
     /// `Csys::trans_to_frame(Csys)`.
     #[must_use]
     pub fn to_frame(&self, world: &Frame) -> Frame {
@@ -776,6 +797,7 @@ pub type SharedComponent = Rc<RefCell<Component>>;
 /// `kSceneScriptEntity*` for the kinds this module spawns.
 pub mod entity {
     pub const COMPOUND: i32 = 1;
+    pub const DEFORMABLE: i32 = 2;
     pub const CAMERA: i32 = 3;
     pub const MONITOR: i32 = 4;
     pub const SOUND: i32 = 6;

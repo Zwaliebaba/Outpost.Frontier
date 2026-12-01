@@ -27,11 +27,12 @@ use neuron_client::scene_script::ScriptModule;
 use neuron_client::ui::tree::{NodeId, Property, Ui};
 use neuron_core::rng::CrtRand;
 
+use super::character_object::{CharacterCx, CharacterDesc, CharacterLod, CharacterObject};
 use super::location_controller::LocationHost;
 use super::market::ClientMarket;
 use super::nav_bar;
-use super::room_data::RoomData;
-use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
+use super::room_data::{Frame, RoomData};
+use super::room_runtime::{self, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, SharedPool, SoundCommand};
 use super::script_sequence::{
@@ -41,7 +42,7 @@ use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
-    room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
+    char_object_line, room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
     room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line,
     script_spawn_lines,
 };
@@ -104,6 +105,8 @@ pub struct ClientLocationHost<'a> {
     /// The Gf script manager (`G_GfScriptManager`), which plays the rooms'
     /// scenes.
     pub sequences: &'a mut ScriptManager,
+    /// `G_SharedCharacterLod`: the body every pc character shares.
+    pub shared_character: &'a mut CharacterLod,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
@@ -138,6 +141,8 @@ pub struct LocationParts {
     pub script_sources: BTreeMap<u32, SourceKey>,
     /// The Gf script manager.
     pub sequences: ScriptManager,
+    /// `G_SharedCharacterLod`.
+    pub shared_character: CharacterLod,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: bool,
 }
@@ -169,6 +174,7 @@ impl LocationParts {
             runtimes: &mut self.runtimes,
             script_sources: &mut self.script_sources,
             sequences: &mut self.sequences,
+            shared_character: &mut self.shared_character,
             landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
@@ -296,6 +302,127 @@ fn apply_camera_write(runtimes: &mut BTreeMap<u32, RoomRuntime>, room: u32, writ
 }
 
 impl ClientLocationHost<'_> {
+    /// The character side of `RoomControlUpdateCharacter` for `runtime`,
+    /// which is out of the map meanwhile.
+    fn character_object(
+        &mut self,
+        room: u32,
+        runtime: &mut RoomRuntime,
+        props: &CharacterProperties,
+        update: CharacterUpdate,
+        rooms: &dyn RoomSource,
+    ) {
+        let Some(game) = self.game else {
+            return;
+        };
+        let snapshot = runtime.clone();
+        let mut host = RoomCameras {
+            runtimes: self.runtimes,
+            entering: Some((room, &snapshot)),
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            character_scripts: Vec::new(),
+        };
+        let host_rooms = HostRooms {
+            rooms,
+            runtimes: self.runtimes,
+        };
+        let entering = rooms.room_data(room).map(|data| EnteringRoom {
+            room,
+            data,
+            runtime: &snapshot,
+        });
+        let script_rooms: &dyn RoomSource = match entering.as_ref() {
+            Some(e) => e,
+            None => &host_rooms,
+        };
+        match update {
+            CharacterUpdate::Updated { slot } => {
+                let Some(object) = runtime.character_objects[slot].as_mut() else {
+                    return;
+                };
+                object.props = props.clone();
+                object.update_hotspot_enabled();
+                let mut cx = ScriptCx {
+                    source: self.source,
+                    module: self.scripts,
+                    reports: self.reports,
+                    host: &mut host,
+                    game: self.game,
+                    rooms: script_rooms,
+                    engine: self
+                        .engine
+                        .as_deref_mut()
+                        .map(|e| -> &mut dyn InstanceEngine { e }),
+                };
+                object.set_own_script(props.script.as_deref(), false, self.sequences, &mut cx);
+            }
+            CharacterUpdate::New {
+                slot,
+                created: true,
+                placement,
+            } => {
+                let placed = placement.and_then(|i| runtime.placements.get(i).map(|p| (i, p)));
+                let desc = CharacterDesc {
+                    props,
+                    placement: placed,
+                    script_spatial: placed.is_none(),
+                    frame: placed.map_or(Frame::IDENTITY, |(_, p)| p.frame),
+                };
+                let mut object = CharacterObject::load(
+                    room,
+                    &desc,
+                    &mut CharacterCx {
+                        game,
+                        engine: self
+                            .engine
+                            .as_deref_mut()
+                            .map(|e| -> &mut dyn InstanceEngine { e }),
+                        reports: self.reports,
+                        shared: self.shared_character,
+                    },
+                );
+                if let Some((lines, frame)) = self.layout.as_mut() {
+                    let engine = self.engine.as_deref_mut();
+                    let pose = engine.and_then(|e| {
+                        let root = object.root(Some(&*e))?;
+                        Some(e.instance_transform(Some(root)))
+                    });
+                    lines.push(char_object_line(*frame, &object, pose.as_ref()));
+                }
+                let mut cx = ScriptCx {
+                    source: self.source,
+                    module: self.scripts,
+                    reports: self.reports,
+                    host: &mut host,
+                    game: self.game,
+                    rooms: script_rooms,
+                    engine: self
+                        .engine
+                        .as_deref_mut()
+                        .map(|e| -> &mut dyn InstanceEngine { e }),
+                };
+                object.start_own_script(desc.script_spatial, self.sequences, self.rand, &mut cx);
+                match slot {
+                    Some(s) => runtime.character_objects[s] = Some(object),
+                    None => {
+                        if let Some(engine) = self.engine.as_deref_mut() {
+                            object.destroy(engine);
+                        }
+                    }
+                }
+            }
+            CharacterUpdate::New { .. } => {}
+        }
+        for r in std::mem::take(&mut host.character_scripts) {
+            if r == room {
+                runtime.scene_flags[2] = true;
+            } else if let Some(other) = self.runtimes.get_mut(&r) {
+                other.scene_flags[2] = true;
+            }
+        }
+    }
+
     /// The pool's queued writes (with the sequences' restores), in order,
     /// applied to the rooms' cameras.
     fn apply_camera_writes(&mut self) {
@@ -436,17 +563,29 @@ impl LocationHost for ClientLocationHost<'_> {
             runtime.destroy(engine);
         }
     }
-    /// `RoomControlUpdateCharacter`; in the oracle mode its `roomcharupd`
+    /// `RoomControlUpdateCharacter`: the slot's character takes the record
+    /// (the hotspot re-gated, the record's idle script made its own), or a
+    /// new character is made (`CreateCharacterObject`) for the free slot;
+    /// one made with every slot taken is destroyed (D1703). In the oracle
+    /// mode the new character's `charobj` record and the `roomcharupd`
     /// record.
-    fn update_room_character(&mut self, props: &CharacterProperties) {
-        let Some(runtime) = self.runtimes.get_mut(&props.room_id) else {
+    fn update_room_character(&mut self, props: &CharacterProperties, rooms: &dyn RoomSource) {
+        let room = props.room_id;
+        let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
         };
-        if let Some(update) = runtime.update_character(props, self.player_connection)
+        let update = runtime.update_character(props, self.player_connection);
+        if let Some(update) = update {
+            self.character_object(room, &mut runtime, props, update, rooms);
+        }
+        self.runtimes.insert(room, runtime);
+        if let Some(update) = update
             && let Some((lines, frame)) = self.layout.as_mut()
         {
-            lines.push(room_char_line(*frame, props.room_id, props.key, update));
+            lines.push(room_char_line(*frame, room, props.key, update));
         }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
     }
     /// `RoomControlPlayScenes` on the room's runtime, in the oracle mode
     /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`:

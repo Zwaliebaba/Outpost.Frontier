@@ -28,7 +28,8 @@ use game_sim::data::{DataSource, Reports};
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::scene_script::playback::{EntityControls, Player};
 use neuron_client::scene_script::{ScriptModule, build, load};
-use neuron_core::hash::eq_ignore_case;
+use neuron_core::hash::{c_str, eq_ignore_case};
+use neuron_core::num::trunc_to_i32;
 
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{RoomRuntime, RuntimeProp, load_prop};
@@ -130,6 +131,36 @@ impl SceneProgram {
     #[must_use]
     pub fn clock(&self) -> i32 {
         self.player.clock()
+    }
+
+    /// `SceneProgramGetCsys(engine, actor)`: the frame of the first
+    /// DEFORMABLE entity whose `actor` property is `actor` (any case) or,
+    /// for none, the first without one or with an actor other than
+    /// `player`: its x and z, its floor height as y, its orientation; the
+    /// identity when none matches.
+    #[must_use]
+    pub fn csys(&self, actor: Option<&[u8]>) -> Frame {
+        let count = self.player.live_entity_count() as i32;
+        for index in 0..count {
+            let Some(e) = self.player.entity_snap(index) else {
+                continue;
+            };
+            if e.kind != entity::DEFORMABLE {
+                continue;
+            }
+            let own = self.player.user_prop(index, b"actor").map(c_str);
+            let matched = match actor {
+                None => own.is_none_or(|a| !eq_ignore_case(a, b"player")),
+                Some(name) => own.is_some_and(|a| eq_ignore_case(a, c_str(name))),
+            };
+            if matched {
+                return Frame {
+                    pos: [e.pos[0], e.floor_height, e.pos[2]],
+                    orient: e.orient,
+                };
+            }
+        }
+        Frame::IDENTITY
     }
 
     /// `GfScriptFindBackgroundAudio`: whether a SOUND entity's template
@@ -408,6 +439,34 @@ impl GfScript {
         engine.player.set_loop(self.looping);
         engine.player.start(0);
         engine.player.tick(0);
+    }
+
+    /// `Advance(scale)`: the clock run on by `scale` of what remains of
+    /// the duration (rounded, one more at a scale of 1 or above); nothing
+    /// once it has run out. Without an engine nothing (the reference reads
+    /// the clock through null).
+    fn advance(
+        &mut self,
+        engine: Option<&mut SceneProgram>,
+        scale: f32,
+        host: &mut dyn SequenceHost,
+    ) {
+        let Some(clock) = engine.as_deref().map(SceneProgram::clock) else {
+            return;
+        };
+        let remaining = self
+            .duration
+            .cast_unsigned()
+            .wrapping_sub(clock.cast_unsigned());
+        if remaining == 0 {
+            return;
+        }
+        let scaled = f64::from(remaining) * f64::from(scale) + 0.5;
+        let mut ms = trunc_to_i32(scaled.floor());
+        if f64::from(scale) >= 1.0 {
+            ms = ms.wrapping_add(1);
+        }
+        self.update(engine, ms, host);
     }
 
     /// `Update(ms)`: the clock advanced (or a paused script run out);
@@ -1231,6 +1290,15 @@ impl ScriptSequence {
             entry.script.as_mut().expect("the current entry's script"),
             entry.engine.as_mut(),
         )
+    }
+
+    /// `AdvanceCurrent(scale)`: the current script advanced, while playing.
+    pub fn advance_current(&mut self, scale: f32, host: &mut dyn SequenceHost) {
+        if !self.playing || self.current < 0 {
+            return;
+        }
+        let (script, engine) = self.current_parts();
+        script.advance(engine, scale, host);
     }
 
     /// `Update(ms)`: true once the sequence is done.

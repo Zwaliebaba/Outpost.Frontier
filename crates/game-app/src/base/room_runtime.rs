@@ -42,6 +42,7 @@ use neuron_client::engine::camera::ViewCamera;
 use neuron_core::math::{Transform, Vector, mul_transform};
 use neuron_core::scene::InstanceId;
 
+use super::character_object::CharacterObject;
 use super::market::{ClientMarket, collect_category};
 use super::room_data::{Frame, RoomCamera, RoomData};
 use crate::engine_instance::{InstanceEngine, LoadedInstance, ScriptSet, instance_matrix};
@@ -164,6 +165,8 @@ pub struct RoomRuntime {
     pub placements: Vec<RoomPlacement>,
     /// `+0x518`: the room's characters, 0x40 slots.
     pub characters: [Option<RoomCharacter>; CHARACTER_SLOTS],
+    /// The character objects of those slots.
+    pub character_objects: Vec<Option<CharacterObject>>,
     /// The main prop's instance (`MainInstance`), -1 for none.
     pub main_instance: Option<InstanceId>,
     /// `+0x81c`: the room's flashlights, each set's lights in order.
@@ -187,6 +190,8 @@ pub const CHARACTER_SLOTS: usize = 0x40;
 pub struct RoomPlacement {
     /// `+0x00`.
     pub name: Option<Vec<u8>>,
+    /// `+0x04`: its frame.
+    pub frame: Frame,
     /// `+0x34`.
     pub char_type: i32,
     /// `+0x38`.
@@ -732,6 +737,7 @@ pub fn create(
         .filter(|c| c.posture != 3)
         .map(|c| RoomPlacement {
             name: c.name.clone(),
+            frame: c.frame,
             char_type: c.char_type,
             posture: c.posture,
             character: None,
@@ -750,6 +756,7 @@ pub fn create(
         camera,
         placements,
         characters: [None; CHARACTER_SLOTS],
+        character_objects: vec![None; CHARACTER_SLOTS],
         main_instance,
         flashlights,
         scripts,
@@ -915,6 +922,10 @@ impl RoomRuntime {
     /// `DestroyRoomRuntime`'s props (`~FObjectProp`, `~FRoomObject`): each
     /// prop's instance destroyed, then its material entries released.
     pub fn destroy(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
+        for object in self.character_objects.iter_mut().filter_map(Option::take) {
+            let mut object = object;
+            object.destroy(engine);
+        }
         for prop in &mut self.props {
             if let Some(instance) = prop.instance() {
                 engine.destroy_instance(instance);
@@ -1078,6 +1089,7 @@ mod tests {
         let mut r = create(70, 7, &RoomData::default(), &inputs, None, &mut reports);
         let place = |name: &str, char_type, posture| RoomPlacement {
             name: Some(name.as_bytes().to_vec()),
+            frame: Frame::IDENTITY,
             char_type,
             posture,
             character: None,
