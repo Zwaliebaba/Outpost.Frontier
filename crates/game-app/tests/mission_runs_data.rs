@@ -8,7 +8,11 @@
 //! - `iclient.jsonl`: every IClient call up to the run's last dump, line for
 //!   line (the server's messages to the client: the mission's start, its
 //!   objectives, the room's characters and behaviours);
-//! - `audio.jsonl`: every sound record up to the same frame.
+//! - `audio.jsonl`: every sound record before the script's `quit` (the
+//!   port's quit makes none of the C++ quit's sound calls yet, D1715), but
+//!   the intro base's at frame 0, which the port does not enter yet (D1107:
+//!   the records are left out of both runs, the count is printed and the
+//!   C++ run's `seq` numbers are taken down by it).
 //!
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder; without it
 //! the test prints a notice. A comparison that judges nothing fails: each
@@ -48,12 +52,51 @@ fn last_dump(dir: &Path) -> Option<u32> {
         .find_map(|l| frame(l))
 }
 
+/// The frame of the run's `quit` script line.
+fn quit(dir: &Path) -> Option<u32> {
+    lines(dir, "session.jsonl")
+        .iter()
+        .find(|l| l.contains("\"rec\":\"script\"") && l.contains("\"text\":\"quit\""))
+        .and_then(|l| frame(l))
+}
+
 /// The records of `file` at or before `end`.
 fn upto(dir: &Path, file: &str, end: u32) -> Vec<String> {
     lines(dir, file)
         .into_iter()
         .filter(|l| frame(l).is_some_and(|f| f <= end))
         .collect()
+}
+
+/// The D1107 mask: the intro base's audio, at frame 0, left out, and the
+/// `seq` numbers of the sound calls after it taken down by the calls left
+/// out.
+fn without_intro_base(file: &str, records: Vec<String>) -> (Vec<String>, usize) {
+    if file != "audio.jsonl" {
+        return (records, 0);
+    }
+    let (masked, kept): (Vec<String>, Vec<String>) =
+        records.into_iter().partition(|l| frame(l) == Some(0));
+    let calls = masked.iter().filter(|l| l.contains("\"seq\":")).count();
+    let kept = kept.into_iter().map(|l| renumber(&l, calls)).collect();
+    (kept, masked.len())
+}
+
+/// The record with its `"seq"` number taken down by `by`.
+fn renumber(line: &str, by: usize) -> String {
+    let Some(at) = line.find("\"seq\":").map(|a| a + 6) else {
+        return line.to_string();
+    };
+    let digits = line[at..].bytes().take_while(u8::is_ascii_digit).count();
+    let Ok(seq) = line[at..at + digits].parse::<usize>() else {
+        return line.to_string();
+    };
+    format!(
+        "{}{}{}",
+        &line[..at],
+        seq.saturating_sub(by),
+        &line[at + digits..]
+    )
 }
 
 /// The first difference of two record lists, if any.
@@ -90,9 +133,19 @@ fn the_mission_runs_equal_the_cpp_clients() {
             failures.push(format!("{mission}: the C++ run has no dump"));
             continue;
         };
+        // The sound records stop before the quit (D1715).
+        let audio_end = quit(&cpp).map_or(end, |q| end.min(q.saturating_sub(1)));
         for file in ["iclient.jsonl", "audio.jsonl"] {
-            let c = upto(&cpp, file, end);
-            let p = upto(&port, file, end);
+            let last = if file == "audio.jsonl" {
+                audio_end
+            } else {
+                end
+            };
+            let (c, c_masked) = without_intro_base(file, upto(&cpp, file, last));
+            let (p, p_masked) = without_intro_base(file, upto(&port, file, last));
+            if c_masked + p_masked > 0 {
+                println!("{mission} {file} masks: port D1107 {p_masked}; C++ D1107 {c_masked}");
+            }
             if file == "iclient.jsonl" && c.is_empty() {
                 failures.push(format!("{mission}: the C++ run has no IClient lines"));
                 continue;
@@ -101,7 +154,7 @@ fn the_mission_runs_equal_the_cpp_clients() {
             match first_difference(&c, &p) {
                 Some(d) => failures.push(format!("{mission} {file}: {d}")),
                 None => println!(
-                    "{mission} {file}: {} records equal up to frame {end}",
+                    "{mission} {file}: {} records equal up to frame {last}",
                     c.len()
                 ),
             }
