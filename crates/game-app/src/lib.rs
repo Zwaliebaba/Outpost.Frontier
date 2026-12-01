@@ -48,6 +48,7 @@ pub mod preferences;
 pub mod profile;
 pub mod receiver;
 pub mod render_mode;
+pub mod scene_lights;
 pub mod session;
 pub mod space_camera;
 pub mod space_camera_first;

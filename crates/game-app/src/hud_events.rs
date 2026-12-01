@@ -322,6 +322,13 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     if ui.widget::<NnMissionVendor>(node).is_some() {
         return crate::neuronet::mission_vendor::on_event(ui, node, msg);
     }
+    if ui
+        .widget::<crate::neuronet::scanner::NnScanner>(node)
+        .is_some()
+    {
+        let blocked = crate::hud::contact_list::mouse_pick_blocked(ui);
+        return crate::neuronet::scanner::on_event(ui, node, msg, blocked);
+    }
     if ui.widget::<NnCommodityByBase>(node).is_some() {
         let blocked = crate::neuronet::commodity_by_base::mouse_pick_blocked(ui, node);
         return crate::neuronet::commodity_by_base::on_event(ui, node, msg, blocked);

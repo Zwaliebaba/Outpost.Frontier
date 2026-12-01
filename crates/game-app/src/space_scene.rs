@@ -14,13 +14,16 @@
 
 use std::collections::BTreeMap;
 
+use neuron_client::engine::light::ModelLighting;
+use neuron_core::graph::GraphLibrary;
 use neuron_core::math::{Transform, Vector};
 
 use crate::objects::{
     ClientObjectKind, ClientObjects, GameobjKey, LARGE_SOLAR_RADIUS, ObjectView,
     SPATIAL_UPDATE_RADIUS, TYPE_NOT_LARGE,
 };
-use crate::star_system::Background;
+use crate::scene_lights::{LightingOptions, SceneLights};
+use crate::star_system::{Background, StarSystemFile};
 
 /// `kGameOptBackgroundGroup`, "[BACKGROUND]".
 pub const OPT_BACKGROUND: u32 = 0x19;
@@ -34,10 +37,6 @@ pub const OPT_SHIPS: u32 = 0x1d;
 pub const OPT_SOLAR: u32 = 0x20;
 /// `kGameOptPlanets`, "PLANETS".
 pub const OPT_PLANETS: u32 = 0x23;
-
-/// The plain light the models are drawn with until the scene's lights are
-/// ported: full white ambient (D1418).
-pub const PLAIN_AMBIENT: u32 = 0xFFFF_FFFF;
 
 /// `FStarSphereBackground::DesiredQuality` as constructed.
 const DEFAULT_QUALITY: i32 = 3;
@@ -58,9 +57,9 @@ pub trait SceneModels {
     fn destroy_model(&mut self, model: usize);
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
-    /// The `AMBIENT` render state the models are drawn with; `None` for
-    /// the state as it is.
-    fn set_model_ambient(&mut self, ambient: Option<u32>);
+    /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
+    /// result for its object).
+    fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
 }
 
 impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
@@ -100,8 +99,12 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             .collect();
         neuron_client::engine::Engine::set_starspheres(self, &ids);
     }
-    fn set_model_ambient(&mut self, ambient: Option<u32>) {
-        neuron_client::engine::Engine::set_model_ambient(self, ambient);
+    fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
+        neuron_client::engine::Engine::set_model_lighting(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            lighting,
+        );
     }
 }
 
@@ -151,6 +154,10 @@ pub struct SceneFrame<'a> {
     /// The active camera's position; `None` without an active camera
     /// (the scene is not drawn).
     pub camera: Option<Vector>,
+    /// The `LIGHTING` and `AMBIENT` options.
+    pub lighting: LightingOptions,
+    /// The client's elapsed time (the lights' colour curves).
+    pub now: f32,
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -185,8 +192,12 @@ pub struct SpaceScene {
     desired_quality: i32,
     /// The background was read from the system file.
     background_read: bool,
-    /// The plain light was handed to the engine.
-    lit: bool,
+    /// The system's lights.
+    pub lights: SceneLights,
+    /// The system's `[Ambient]` (`G_StarSysAmbientRgb`).
+    base_ambient: [u8; 3],
+    /// The graph library the lights' curves come from.
+    pub graphs: GraphLibrary,
     /// The star sphere layers last handed to the engine.
     starspheres: Vec<usize>,
     /// Each object's model.
@@ -202,7 +213,9 @@ impl Default for SpaceScene {
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
             background_read: false,
-            lit: false,
+            lights: SceneLights::default(),
+            base_ambient: [0; 3],
+            graphs: GraphLibrary::default(),
             starspheres: Vec::new(),
             objects: BTreeMap::new(),
             missing: Vec::new(),
@@ -228,6 +241,17 @@ impl SpaceScene {
         self.background_read = true;
     }
 
+    /// `StarSysLoadIni`'s parts the scene keeps: the `[Background]`, the
+    /// `[Ambient]` and the `[LightSource]` lights (none without a file).
+    pub fn set_system(&mut self, file: Option<&StarSystemFile>, path: &[u8]) {
+        self.set_background(file.and_then(|f| f.background.as_ref()));
+        self.base_ambient = file.and_then(|f| f.ambient).unwrap_or([0; 3]);
+        self.lights.clear();
+        if let Some(file) = file {
+            self.lights.load(file, path, &mut self.graphs);
+        }
+    }
+
     /// `StarSphereApplyDetail`: the `star_sphere` performance option's
     /// value picks the layers drawn (3: nebulae and complex stars, 2:
     /// nebulae and basic stars, 1: nebulae, 0: none).
@@ -247,9 +271,9 @@ impl SpaceScene {
     /// The frame's scene: the star sphere's layers, then each object's
     /// model posed and shown or hidden.
     pub fn update(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
-        if !self.lit {
-            models.set_model_ambient(Some(PLAIN_AMBIENT));
-            self.lit = true;
+        // `LightGridRebuild`, each frame with `LIGHTING` on.
+        if frame.lighting.lighting {
+            self.lights.rebuild_grid();
         }
         self.update_star_sphere(models, frame);
         self.update_objects(models, frame);
@@ -395,6 +419,18 @@ impl SpaceScene {
             });
             if drawn {
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
+                // `GameobjUpdateDrawLighting`: the object's lights at its
+                // position and radius; the caller flag only matters for
+                // lights a caller flagged, which the system's are not.
+                let lighting = self.lights.object_lighting(
+                    pose.position.to_words(),
+                    radius,
+                    false,
+                    self.base_ambient,
+                    frame.lighting,
+                    frame.now,
+                );
+                models.set_model_lighting(model, Some(lighting));
             }
             if drawn != entry.visible {
                 models.set_model_visible(model, drawn);
@@ -413,10 +449,6 @@ impl SpaceScene {
     /// The space state's end (`DestroySpaceState`, and the star sphere's
     /// release when the system is left): every model destroyed.
     pub fn release(&mut self, models: &mut dyn SceneModels) {
-        if self.lit {
-            models.set_model_ambient(None);
-            self.lit = false;
-        }
         if !self.starspheres.is_empty() {
             models.set_starspheres(&[]);
             self.starspheres.clear();
@@ -474,7 +506,7 @@ mod tests {
         hidden: Vec<usize>,
         starspheres: Vec<usize>,
         destroyed: Vec<usize>,
-        ambient: Option<u32>,
+        lighting: BTreeMap<usize, Option<ModelLighting>>,
     }
 
     impl SceneModels for Models {
@@ -508,8 +540,8 @@ mod tests {
         fn set_starspheres(&mut self, models: &[usize]) {
             self.starspheres = models.to_vec();
         }
-        fn set_model_ambient(&mut self, ambient: Option<u32>) {
-            self.ambient = ambient;
+        fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
+            self.lighting.insert(model, lighting);
         }
     }
 
@@ -572,6 +604,11 @@ mod tests {
             player: None,
             first_person: false,
             camera: Some(Vector::ZERO),
+            lighting: LightingOptions {
+                lighting: false,
+                ambient: 0,
+            },
+            now: 0.0,
         }
     }
 
@@ -645,8 +682,8 @@ mod tests {
             fn set_starspheres(&mut self, m: &[usize]) {
                 self.0.set_starspheres(m);
             }
-            fn set_model_ambient(&mut self, a: Option<u32>) {
-                self.0.set_model_ambient(a);
+            fn set_model_lighting(&mut self, m: usize, l: Option<ModelLighting>) {
+                self.0.set_model_lighting(m, l);
             }
         }
         let view = View(vec![(1, pose(20_000.0, 0.0, 4), b"solar/sun.sph")]);
@@ -714,7 +751,16 @@ mod tests {
         assert_eq!(models.hidden, [far_model]);
         assert_eq!(scene.object_model(broken), None);
         assert_eq!(scene.missing, [b"missing/ship.cmp".to_vec()]);
-        assert_eq!(models.ambient, Some(PLAIN_AMBIENT));
+        // Lit with LIGHTING off in the test frame: a white ambient.
+        assert_eq!(
+            models
+                .lighting
+                .get(&0)
+                .cloned()
+                .flatten()
+                .map(|l| l.ambient),
+            Some(0xffff_ffff)
+        );
         let a = scene.object_model(ship).expect("ship model");
         assert!((models.live[&a].translation.x - 100.0).abs() < f32::EPSILON);
 
@@ -737,6 +783,5 @@ mod tests {
 
         scene.release(&mut models);
         assert!(models.live.is_empty());
-        assert_eq!(models.ambient, None);
     }
 }

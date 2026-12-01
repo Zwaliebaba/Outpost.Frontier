@@ -232,6 +232,57 @@ fn special(equipment: &Equipment, all: &BTreeMap<u32, Equipment>) -> bool {
     }
 }
 
+/// The views of one archetype's rows outside a stocked market (the
+/// scanner's items, `NN_Scanner::Update`'s `FillItemRow`): its equipment
+/// view, the good its rows show and its filter mode (`NnItemFilterMode`,
+/// with `market` the docked base's market, `None` out of a base). No free
+/// ammo; the good id and category of `Arch2Good`, 0 without one.
+#[must_use]
+pub fn item_view(data: &GameData, arch_id: u32, market: Option<&ClientMarket>) -> StockedGood {
+    let all = &data.archetypes.equipment;
+    let equipment = all.get(&arch_id);
+    let arch_good = data.goods.find_by_archetype(arch_id).map(|g| ArchGoodView {
+        id: g.id,
+        ids_name: g.ids_name,
+        item_icon: (!data.strings.get(g.item_icon).is_empty())
+            .then(|| data.strings.get(g.item_icon).to_vec()),
+        combinable: g.combinable,
+        good_buy_price: g.good_buy_price,
+        bad_buy_price: g.bad_buy_price,
+        good_sell_price: g.good_sell_price,
+        bad_sell_price: g.bad_sell_price,
+    });
+    let good_id = data.goods.arch_to_good(arch_id);
+    let arch_price_zero = market.is_some_and(|m| f64::from(market::price(m, good_id)) == 0.0);
+    let filter_mode = equipment.map_or(5, |e| {
+        filter_mode(
+            e,
+            all,
+            arch_price_zero,
+            data.goods.find_by_id(good_id).is_some(),
+        )
+    });
+    StockedGood {
+        good_id,
+        arch_id,
+        category: data
+            .goods
+            .find_by_id(good_id)
+            .map_or(0, |g| g.category.value()),
+        equipment: equipment.map(|e| EquipmentView {
+            ids_name: e.root.ids_name,
+            class_type: e.class(),
+            special: special(e, all),
+            class_number: hp_type_class_number(highest_hp_type(e, all)),
+            volume: e.volume,
+        }),
+        arch_good,
+        filter_mode,
+        arch_price_zero,
+        free_ammo: None,
+    }
+}
+
 impl MarketView {
     /// The views of `market`'s stocked goods over the game data.
     #[must_use]
