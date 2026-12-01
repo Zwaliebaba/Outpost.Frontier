@@ -284,6 +284,14 @@ pub struct ClientContext<'a, I, C: Clock> {
 }
 
 impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
+    /// The performance options the start-up loaded (`PerfOptions.ini`):
+    /// the preferences' copy, and the one the interface's services answer
+    /// `FindPerfOption` from (the tooltip's and the rollover's switches).
+    pub fn set_perf_options(&mut self, perf: crate::perf_options::PerfOptions) {
+        self.core.services.borrow_mut().perf = Some(perf.clone());
+        self.core.preferences.perf = perf;
+    }
+
     /// The context before `EnterClientState`: no server yet, the
     /// interface's services wrapped so that the screens' event
     /// registrations reach [`ClientCore::events`]; `start_server`
@@ -821,6 +829,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// intro's column first.
     fn update_interface(&mut self, dt: f64) {
         let single = self.core.single_precision();
+        // The services answer the options as the preferences left them.
+        {
+            let mut state = self.core.services.borrow_mut();
+            if let Some(perf) = state.perf.as_mut()
+                && *perf != self.core.preferences.perf
+            {
+                perf.clone_from(&self.core.preferences.perf);
+            }
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };
