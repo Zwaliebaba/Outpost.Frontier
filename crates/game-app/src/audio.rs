@@ -388,6 +388,8 @@ pub trait ScriptSoundCalls {
     fn acquire_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>);
     /// `Archetype::ISound::Release`.
     fn release_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>);
+    /// Slot 29 (`IsFinished`) of a source.
+    fn is_finished(&self, source: SourceKey) -> bool;
 }
 
 impl ScriptSoundCalls for SoundLayer<'_, '_> {
@@ -427,6 +429,9 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
         if let Some(arch) = arch {
             let _ = self.sound.acquire(&mut self.env, arch);
         }
+    }
+    fn is_finished(&self, source: SourceKey) -> bool {
+        self.sound.source(source).is_some_and(|s| s.is_finished())
     }
     fn release_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>) {
         let arch = match (sound_id, voice) {

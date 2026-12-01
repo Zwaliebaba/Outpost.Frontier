@@ -242,6 +242,8 @@ struct RoomCameras<'b> {
     cinema: Option<&'b mut Cinema>,
     /// What the sequences ask of the gameflow.
     effects: &'b mut GameflowEffects,
+    /// The scripts' sounds' sources, by their token.
+    sources: &'b BTreeMap<u32, SourceKey>,
     runtimes: &'b BTreeMap<u32, RoomRuntime>,
     entering: Option<(u32, &'b RoomRuntime)>,
     pool: SharedPool,
@@ -303,6 +305,14 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn tick_audio_fade(&mut self, seconds: f32) -> bool {
         self.sound.tick_audio_fade(seconds)
+    }
+    fn script_sound_finished(&mut self, token: u32) -> bool {
+        let Some(&key) = self.sources.get(&token) else {
+            return false;
+        };
+        self.sound
+            .script_sounds()
+            .is_some_and(|s| s.is_finished(key))
     }
     fn sound_is_streamer(&mut self, sound_id: u32) -> bool {
         self.sound
@@ -480,6 +490,7 @@ impl ClientLocationHost<'_> {
             sound: &mut *self.sound,
             cinema: self.cinema.as_deref_mut(),
             effects: &mut self.effects,
+            sources: self.script_sources,
             runtimes: self.runtimes,
             entering: Some((room, &snapshot)),
             pool: self.sequences.pool.clone(),
@@ -872,6 +883,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 sound: &mut *self.sound,
                 cinema: self.cinema.as_deref_mut(),
                 effects: &mut self.effects,
+                sources: self.script_sources,
                 runtimes: self.runtimes,
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
@@ -994,6 +1006,7 @@ impl LocationHost for ClientLocationHost<'_> {
             sound: &mut *self.sound,
             cinema: self.cinema.as_deref_mut(),
             effects: &mut self.effects,
+            sources: self.script_sources,
             runtimes: self.runtimes,
             entering: None,
             pool: self.sequences.pool.clone(),
@@ -1084,6 +1097,7 @@ impl LocationHost for ClientLocationHost<'_> {
                         sound: &mut *self.sound,
                         cinema: self.cinema.as_deref_mut(),
                         effects: &mut self.effects,
+                        sources: self.script_sources,
                         runtimes: self.runtimes,
                         entering: Some((room, &snapshot)),
                         pool: self.sequences.pool.clone(),
@@ -1141,6 +1155,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 sound: &mut *self.sound,
                 cinema: self.cinema.as_deref_mut(),
                 effects: &mut self.effects,
+                sources: self.script_sources,
                 runtimes: self.runtimes,
                 entering: None,
                 pool: self.sequences.pool.clone(),

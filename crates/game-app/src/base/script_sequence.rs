@@ -368,6 +368,11 @@ pub trait SequenceHost {
     fn request_character_scripts(&mut self, _room: u32) {}
     /// `IServer::RTCDone(session, id)`.
     fn rtc_done(&mut self, _id: u32) {}
+    /// Slot 29 (`IsFinished`) of the source a script sound's token holds;
+    /// false without one.
+    fn script_sound_finished(&mut self, _token: u32) -> bool {
+        false
+    }
     /// `Archetype::ISound::IsStreamer` of a `[Sound]` archetype.
     fn sound_is_streamer(&mut self, _sound_id: u32) -> bool {
         false
@@ -705,8 +710,8 @@ impl GfScript {
                 self.finished = true;
                 self.paused = false;
             } else {
-                // `GetSoundTailMs`: no voice line is held (D1705).
-                engine.player.tick(ms);
+                let tail = self.sound_tail_ms(engine.clock(), host);
+                engine.player.tick(tail.wrapping_add(ms));
                 let clock = engine.clock();
                 if !self.looping && clock.cast_unsigned() >= self.duration.cast_unsigned() {
                     self.finished = true;
@@ -739,6 +744,29 @@ impl GfScript {
             }
         }
         self.finished
+    }
+
+    /// `GetSoundTailMs(clock)`: over the events whose sound holds the
+    /// script (`IsHoldingScript`: a holding line whose source has finished),
+    /// the largest end less the clock above 0.
+    fn sound_tail_ms(&self, clock: i32, host: &mut dyn SequenceHost) -> i32 {
+        let mut tail = 0;
+        for node in self.sound_events.borrow().iter() {
+            let holding = match &node.sound.borrow().kind {
+                ComponentKind::Sound(snd) => {
+                    snd.holds && snd.playing && host.script_sound_finished(snd.token)
+                }
+                _ => false,
+            };
+            if !holding {
+                continue;
+            }
+            let remaining = node.end_ms.wrapping_sub(clock);
+            if remaining > tail {
+                tail = remaining;
+            }
+        }
+        tail
     }
 
     /// `CollectSoundEvents`: one node per START_SOUND event whose entity is
