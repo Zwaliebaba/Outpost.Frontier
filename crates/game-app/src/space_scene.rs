@@ -19,8 +19,7 @@ use neuron_core::graph::GraphLibrary;
 use neuron_core::math::{Transform, Vector};
 
 use crate::objects::{
-    ClientObjectKind, ClientObjects, GameobjKey, LARGE_SOLAR_RADIUS, ObjectView,
-    SPATIAL_UPDATE_RADIUS, TYPE_NOT_LARGE,
+    ClientObjectKind, ClientObjects, GameobjKey, ObjectView, SPATIAL_UPDATE_RADIUS,
 };
 use crate::scene_lights::{LightingOptions, SceneLights};
 use crate::star_system::{Background, StarSystemFile};
@@ -403,10 +402,11 @@ impl SpaceScene {
     ///
     /// Every ship and solar gets its model the first frame it is seen,
     /// drawn or not, as the reference's objects have their instances from
-    /// their creation. A solar's size is its model's extent where the
-    /// object's own radius is 0: the reference's engine writes each
-    /// instance's extent into the object (`set_centered_radius`), the shared
-    /// world does not yet (D1418).
+    /// their creation. A solar is large as the object database filed it at
+    /// registration (its centred radius, `World::centered_radius`); a small
+    /// one is found within the spatial query's range plus that radius. Its
+    /// lights are found with its model's extent for the physical radius the
+    /// reference reads (`Slot178`), which the client has no body for (D1418).
     fn update_objects(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
         let options = frame.options;
         let mut seen = Vec::new();
@@ -461,14 +461,9 @@ impl SpaceScene {
                 }
             });
             let Some(model) = entry.model else { continue };
-            let radius = if pose.radius > 0.0 {
-                pose.radius
-            } else {
-                entry.extent
-            };
+            let radius = pose.radius;
             let type_bits = pose.type_bits.unwrap_or(0);
-            let large = frame.objects.is_large_solar(key)
-                || (!ship && radius > LARGE_SOLAR_RADIUS && type_bits & TYPE_NOT_LARGE == 0);
+            let large = frame.objects.is_large_solar(key);
             let drawn = frame.camera.is_some_and(|camera| {
                 options.objects
                     && if ship {
@@ -504,7 +499,7 @@ impl SpaceScene {
                 // lights a caller flagged, which the system's are not.
                 let lighting = self.lights.object_lighting(
                     pose.position.to_words(),
-                    radius,
+                    entry.extent,
                     false,
                     self.base_ambient,
                     frame.lighting,
@@ -768,43 +763,21 @@ mod tests {
     }
 
     #[test]
-    fn a_solar_without_a_radius_is_sized_by_its_model() {
-        // The fake's extents are 10; a model of radius 10 is no large
-        // solar, so a solar 20000 away stays hidden, until its model is
-        // bigger than the threshold.
-        struct Big(Models);
-        impl SceneModels for Big {
-            fn create_model(&mut self, path: &[u8]) -> Option<usize> {
-                self.0.create_model(path)
-            }
-            fn model_extent(&mut self, _: usize) -> (f32, Vector) {
-                (LARGE_SOLAR_RADIUS + 1.0, Vector::ZERO)
-            }
-            fn place_model(&mut self, m: usize, t: &Transform) {
-                self.0.place_model(m, t);
-            }
-            fn set_model_visible(&mut self, m: usize, v: bool) {
-                self.0.set_model_visible(m, v);
-            }
-            fn destroy_model(&mut self, m: usize) {
-                self.0.destroy_model(m);
-            }
-            fn set_starspheres(&mut self, m: &[usize]) {
-                self.0.set_starspheres(m);
-            }
-            fn set_model_lighting(&mut self, m: usize, l: Option<ModelLighting>) {
-                self.0.set_model_lighting(m, l);
-            }
-        }
-        let view = View(vec![(1, pose(20_000.0, 0.0, 4), b"solar/sun.sph")]);
+    fn a_solar_is_large_by_its_object_radius() {
+        // 20000 away: a solar of radius 0 is beyond the spatial range, one
+        // of radius 300 was filed as a large solar and is drawn from anywhere.
+        let view = View(vec![
+            (1, pose(20_000.0, 0.0, 4), b"solar/station.cmp"),
+            (2, pose(20_000.0, 300.0, 4), b"solar/sun.sph"),
+        ]);
         let mut objects = ClientObjects::default();
-        objects.register(object(1, ClientObjectKind::Solar), &view);
-        let mut small = Models::default();
-        SpaceScene::default().update(&mut small, &frame(&objects, &view, ALL));
-        assert_eq!(small.hidden, [0]);
-        let mut big = Big(Models::default());
-        SpaceScene::default().update(&mut big, &frame(&objects, &view, ALL));
-        assert!(big.0.hidden.is_empty());
+        let station = objects.register(object(1, ClientObjectKind::Solar), &view);
+        let sun = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(!scene.object_drawn(station));
+        assert!(scene.object_drawn(sun));
     }
 
     #[test]
