@@ -814,6 +814,22 @@ pub struct CommSlots {
     pub duck: CommDuck,
 }
 
+impl CommSlots {
+    /// The two channels' watched speakers (`ChannelB.Speaker`, then
+    /// `ChannelA.Speaker`), 0 for none: what `HudCommIsWatchedObjectId`
+    /// compares an object's id with.
+    #[must_use]
+    pub fn watched_ids(&self) -> [u32; 2] {
+        [self.b.channel.speaker, self.a.channel.speaker]
+    }
+}
+
+/// `HudCommIsWatchedObjectId(id)` over [`CommSlots::watched_ids`].
+#[must_use]
+pub fn is_watched_object_id(watched: [u32; 2], id: u32) -> bool {
+    id != 0 && watched.contains(&id)
+}
+
 /// The host the slots run over: the client's, with `PushCommDuck` and
 /// `FCommDuck::Release` keeping the comm's duck beside the sound's ducking.
 struct DuckHost<'a> {

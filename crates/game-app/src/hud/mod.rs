@@ -767,6 +767,16 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             t.nav = inputs;
         }
     }
+    // `HudCommIsWatchedObjectId`'s speakers, which the targetable objects'
+    // marks read.
+    let comm_watched = window(receiver::SECTION)
+        .and_then(|w| ui.widget::<receiver::HudReceiver>(w))
+        .map_or([0; 2], |r| r.slots.watched_ids());
+    if let Some(t) = window(targetable_objects::SECTION)
+        .and_then(|w| ui.widget_mut::<targetable_objects::HudTargetableObjects>(w))
+    {
+        t.comm_watched = comm_watched;
+    }
     // The targetable objects' pick gate (`OnEvent` 6).
     if let Some(window) = window(targetable_objects::SECTION) {
         targetable_objects::set_mouse_flight(
