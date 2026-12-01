@@ -37,7 +37,9 @@ use super::location_controller::LocationHost;
 use super::market::ClientMarket;
 use super::nav_bar;
 use super::room_data::{Frame, RoomData};
-use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
+use super::room_runtime::{
+    self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs, RuntimeProp,
+};
 use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
@@ -1108,24 +1110,33 @@ impl LocationHost for ClientLocationHost<'_> {
         self.apply_deform_commands();
     }
     fn publish_room_scene(&mut self, room: u32) {
-        let objects = self
+        // `RoomControlDraw` draws every room object of the runtime; a
+        // prop's `bVisible` is not read there.
+        let draw = |p: &RuntimeProp| {
+            Some(neuron_client::engine::RoomObjectDraw {
+                root: p.instance()?,
+                layer: p.layer as i8,
+                lighting: None,
+            })
+        };
+        let mut objects: Vec<_> = self
             .runtimes
             .get(&room)
-            .map(|r| {
-                // `RoomControlDraw` draws every room object of the runtime;
-                // a prop's `bVisible` is not read there.
-                r.props
-                    .iter()
-                    .filter_map(|p| {
-                        Some(neuron_client::engine::RoomObjectDraw {
-                            root: p.instance()?,
-                            layer: p.layer as i8,
-                            lighting: None,
-                        })
-                    })
-                    .collect()
-            })
+            .map(|r| r.props.iter().filter_map(draw).collect())
             .unwrap_or_default();
+        // The props the room's scene scripts made are its runtime's room
+        // objects too, made after its own (the intro's rooms have nothing
+        // else); they keep layer 0 (D1708).
+        if self.runtimes.contains_key(&room) {
+            for (_, sequence) in self.sequences.sequences() {
+                if sequence.room != Some(room) {
+                    continue;
+                }
+                for script in sequence.entries.iter().filter_map(|e| e.script.as_ref()) {
+                    objects.extend(script.props.iter().filter_map(draw));
+                }
+            }
+        }
         if let Some(engine) = self.engine.as_deref_mut() {
             engine.set_room_scene(objects);
         }

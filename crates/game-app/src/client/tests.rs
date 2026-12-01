@@ -521,3 +521,15 @@ fn the_unported_counts_are_listed_by_kind_and_name() {
         );
     });
 }
+
+/// The intro scene's frame time (`menu_enter_state.cpp`'s cap): above 0.2
+/// it is 0.2 (the `float` 0.2 included, which is above the `double`), at
+/// or below it the frame's own, an unordered time kept.
+#[test]
+fn the_intro_scene_caps_its_frame_time_at_a_fifth_of_a_second() {
+    assert_eq!(intro_scene_dt(0.5), 0.2);
+    assert_eq!(intro_scene_dt(0.2), 0.2);
+    assert_eq!(intro_scene_dt(0.199_999_99), f64::from(0.199_999_99f32));
+    assert_eq!(intro_scene_dt(1.0 / 30.0), f64::from(1.0f32 / 30.0));
+    assert!(intro_scene_dt(f32::NAN).is_nan());
+}
