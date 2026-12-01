@@ -897,6 +897,14 @@ impl World {
         }
     }
 
+    /// A client-owned object let go (decision O66: the HUD waypoint's
+    /// solar, `Slot15c(true)`): its collisions off and the object marked
+    /// dead without a destruction event, so no server hook or packet sees
+    /// it; the reap removes it.
+    pub fn retire_client_object(&mut self, h: ObjHandle) {
+        self.retire(h);
+    }
+
     /// The end-of-tick reap: dead objects leave the lists, the id map, the
     /// physics and the instance tree; their handles read as gone.
     pub fn reap(&mut self) {
