@@ -59,10 +59,10 @@ namespace
 
 }
 
-// Oracle instrumentation (P0.5): each SCENE, MARKER, CAMERA and MONITOR entity Spawn handled --
-// whether an object was made and, for a created (not reference) one, its state after the initial
-// writes: a camera's pool slot and that slot's pose and planes, a marker's world pose, a scene's
-// ambient colour.
+// Oracle instrumentation (P0.5): each SCENE, MARKER, CAMERA, MONITOR, COMPOUND and DEFORMABLE
+// entity Spawn handled -- whether an object was made and, for a created (not reference) one, its
+// state after the initial writes: a camera's pool slot and that slot's pose and planes, a marker's
+// world pose, a scene's ambient colour, a DEFORMABLE's character.
 static void OracleOnScriptSpawn(FGfScript const* Script, IScriptEngine* Engine)
 {
     if (!OracleModeActive())
@@ -73,7 +73,7 @@ static void OracleOnScriptSpawn(FGfScript const* Script, IScriptEngine* Engine)
         int const Type = Snap->Type;
         if (Type != kSceneScriptEntityScene && Type != kSceneScriptEntityMarker &&
             Type != kSceneScriptEntityCamera && Type != kSceneScriptEntityMonitor &&
-            Type != kSceneScriptEntityCompound)
+            Type != kSceneScriptEntityCompound && Type != kSceneScriptEntityDeformable)
             continue;
         FSceneScriptComponent* const Object = Script->Spawned[Index];
         bool const bReference = (Snap->Flags & 1) != 0;
@@ -125,6 +125,14 @@ static void OracleOnScriptSpawn(FGfScript const* Script, IScriptEngine* Engine)
                 Csys const& W = static_cast<FSceneScriptMarker const*>(Object)->World;
                 J.FloatArray("pos", &W.Pos.x, 3);
                 J.FloatArray("orient", &W.Orient.E[0][0], 9);
+            }
+            else if (Type == kSceneScriptEntityDeformable)
+            {
+                // A DEFORMABLE: its character's record key and placement (-1 for none).
+                FCharacterObject const* const Character =
+                    static_cast<FSceneScriptDeformable const*>(Object)->Character;
+                J.Uint("key", Character->Props.Key);
+                J.Int("placement", Character->PlacementIndex);
             }
             else
             {

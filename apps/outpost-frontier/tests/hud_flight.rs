@@ -13,9 +13,9 @@
 //! screen changes, dumps, waits and script lines, and every node of every
 //! tree dump from the first in space. Left out: what this interface cannot
 //! give (the text windows' heights: no fonts) and the masks named at
-//! [`HUD_MASKS`], each counted by its divergence row. The typewriter
-//! labels need the font backend's glyph slots to advance; without it each
-//! finishes at once after the frame that started it (counted).
+//! [`HUD_MASKS`], each counted by its divergence row. The fake font
+//! backend gives the typewriter labels the glyph slots they type into, so
+//! they type at the C++ client's pace.
 //!
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder, whose `t1`
 //! holds the run and `t1/user` the user folder (the run does not save).
@@ -39,9 +39,9 @@ use game_logic::startup::LocalStartupInfo;
 use neuron_client::engine::{Engine, EngineConfig, FrameInput};
 use neuron_client::render::appearance::Camera;
 use neuron_client::render::ff::device::RecordingBackend;
-use neuron_client::ui::controls::text_control::TextControlWidget;
+use neuron_client::text::font::fake::FakeBackend;
 use neuron_client::ui::services::UiServices;
-use neuron_client::ui::tree::{Property, Ui};
+use neuron_client::ui::tree::Ui;
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::time::ManualClock;
@@ -167,6 +167,7 @@ fn engine() -> Engine<RecordingBackend> {
     let mut config = EngineConfig::new(outdir().join("data"), mode);
     config.engine_ini = fs::read(outdir().join("NeuronComponents.ini")).ok();
     config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    config.font_backend = Some(Box::new(FakeBackend::default()));
     let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
     setup_ui(engine.ui_mut().expect("the engine's interface"));
     engine
@@ -246,28 +247,6 @@ impl KeyMapFiles for KeyMapData<'_> {
     fn user(&mut self) -> Option<Vec<u8>> {
         None
     }
-}
-
-/// Every typewriter label of the interface finished at once: its whole
-/// text set, as the font backend's glyph slots would have revealed it.
-/// The count finished.
-fn whole_typewriter_text(ui: &mut Ui) -> usize {
-    let nodes = game_app::oracle::tree::flatten_all(ui);
-    let mut count = 0;
-    for id in nodes.into_iter().map(|n| n.id) {
-        let whole = ui
-            .widget_mut::<TextControlWidget>(id)
-            .filter(|t| t.text.typewriter && !t.text.pending.is_empty())
-            .map(|t| {
-                t.text.typewriter = false;
-                t.text.pending.clone()
-            });
-        if let Some(whole) = whole {
-            ui.property(id, Property::SetText(Some(&whole)));
-            count += 1;
-        }
-    }
-    count
 }
 
 fn lines(dir: &Path, file: &str) -> Vec<String> {
@@ -525,7 +504,6 @@ fn run_flight(spec: &FlightRun) {
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
-    let mut typewriters = 0;
     while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         // The engine's frame after the client's: `Win3DDrawAll` inside
@@ -538,7 +516,6 @@ fn run_flight(spec: &FlightRun) {
             },
             &mut Viewer,
         );
-        typewriters += whole_typewriter_text(cx.interface.ui_mut().expect("the interface"));
     }
     let _ = fs::remove_dir_all(&user);
     let run = cx.core.oracle.as_ref().expect("the run");
@@ -627,8 +604,7 @@ fn run_flight(spec: &FlightRun) {
     // A comparison that judges nothing fails (the conductor's rule).
     assert!(dumps > 0 && compared > 0, "no HUD node was compared");
     println!(
-        "tree.jsonl: {compared} nodes of the HUD's windows in {dumps} dumps; masks {masked:?}; \
-         {typewriters} typewriter runs finished at once (no font backend)"
+        "tree.jsonl: {compared} nodes of the HUD's windows in {dumps} dumps; masks {masked:?}"
     );
     // The other windows of the same dumps, reported, not judged: they are
     // the other packages' (the NeuroNet bar, the loading screen, P5.10).

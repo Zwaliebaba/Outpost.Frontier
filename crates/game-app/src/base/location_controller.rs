@@ -93,7 +93,7 @@ pub trait LocationHost {
     fn destroy_room_runtime(&mut self, room: u32);
     /// `RoomControlUpdateCharacter` on the room runtime of the record's
     /// room.
-    fn update_room_character(&mut self, props: &CharacterProperties);
+    fn update_room_character(&mut self, props: &CharacterProperties, rooms: &dyn RoomSource);
     /// `RoomControlPlayScenes` with the room's data and server state,
     /// then `NavBarEnsure`.
     fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb);
@@ -117,6 +117,18 @@ pub trait LocationHost {
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
+    /// `TickGameflow`'s tail: `UpdateRoomLetterbox` on the current room's
+    /// camera, `UpdateFade`, and the software cursor drawn again once the
+    /// letterbox and the fade are all clear.
+    fn update_cinema(&mut self, _room: u32, _dt: f32) {}
+    /// The characters whose start behaviour ran, for `GFObjSelect`.
+    fn take_obj_selects(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
+    /// The location a sequence that stopped during the step moves to.
+    fn take_location_change(&mut self) -> Option<u32> {
+        None
+    }
     /// The RTC ids of the sequences that stopped since the last take
     /// (`IServer::RTCDone` at each stop), in order.
     fn take_rtc_done(&mut self) -> Vec<u32> {
@@ -495,7 +507,7 @@ impl LocationController {
                 return;
             }
         }
-        Self::drain_characters(server, host);
+        self.drain_characters(server, host);
         let data = self.rooms.get(&room).and_then(|e| e.data.as_ref());
         host.room_entered(room, data, server.db());
     }
@@ -504,7 +516,7 @@ impl LocationController {
     /// room runtimes, in arrival order: the reference calls
     /// `RoomControlUpdateCharacter` as each record arrives; the port takes
     /// the records the receiver kept after the step that delivered them.
-    fn drain_characters(server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
+    fn drain_characters(&self, server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
         let updated = std::mem::take(&mut server.db().updated_characters);
         for (room, key) in updated {
             let props = server
@@ -513,7 +525,7 @@ impl LocationController {
                 .and_then(|r| r.characters.items.get(&key))
                 .cloned();
             if let Some(props) = props {
-                host.update_room_character(&props);
+                host.update_room_character(&props, self);
             }
         }
     }
@@ -750,7 +762,7 @@ impl LocationController {
     /// has passed (a NaN on either side keeps it waiting), with its audio
     /// when asked.
     pub fn tick(&mut self, dt: f32, server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
-        Self::drain_characters(server, host);
+        self.drain_characters(server, host);
         let pending = self.pending_room;
         if pending & ID_MASK == 0 {
             return;
@@ -852,7 +864,7 @@ mod tests {
         fn destroy_room_runtime(&mut self, room: u32) {
             self.events.push(format!("runtime {room} false"));
         }
-        fn update_room_character(&mut self, props: &CharacterProperties) {
+        fn update_room_character(&mut self, props: &CharacterProperties, _: &dyn RoomSource) {
             self.events.push(format!("character {}", props.key));
         }
         fn room_entered(&mut self, room: u32, _data: Option<&RoomData>, _db: &LocationDb) {

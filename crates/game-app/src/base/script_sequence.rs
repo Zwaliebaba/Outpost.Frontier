@@ -26,17 +26,24 @@ use std::sync::Arc;
 
 use game_sim::data::config::GameData;
 use game_sim::data::{DataSource, Reports};
+use game_sim::protocol::base_props::CharacterProperties;
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::scene_script::playback::{EntityControls, Player};
 use neuron_client::scene_script::{ScriptModule, build, load};
 use neuron_client::ui::tree::NodeId;
-use neuron_core::hash::eq_ignore_case;
+use neuron_core::hash::{c_str, eq_ignore_case};
+use neuron_core::num::trunc_to_i32;
+use neuron_core::rng::CrtRand;
 
+use super::character_object::{
+    CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
+};
 use super::room_data::{RoomData, petal_category};
-use super::room_runtime::{RoomRuntime, RuntimeProp, load_prop};
+use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
-    Component, ComponentKind, Compound, Controls, Frame, SharedComponent, SharedPool, SpawnRecord,
-    entity,
+    Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
+    ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents, SharedSounds,
+    SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -134,6 +141,36 @@ impl SceneProgram {
         self.player.clock()
     }
 
+    /// `SceneProgramGetCsys(engine, actor)`: the frame of the first
+    /// DEFORMABLE entity whose `actor` property is `actor` (any case) or,
+    /// for none, the first without one or with an actor other than
+    /// `player`: its x and z, its floor height as y, its orientation; the
+    /// identity when none matches.
+    #[must_use]
+    pub fn csys(&self, actor: Option<&[u8]>) -> Frame {
+        let count = self.player.live_entity_count() as i32;
+        for index in 0..count {
+            let Some(e) = self.player.entity_snap(index) else {
+                continue;
+            };
+            if e.kind != entity::DEFORMABLE {
+                continue;
+            }
+            let own = self.player.user_prop(index, b"actor").map(c_str);
+            let matched = match actor {
+                None => own.is_none_or(|a| !eq_ignore_case(a, b"player")),
+                Some(name) => own.is_some_and(|a| eq_ignore_case(a, c_str(name))),
+            };
+            if matched {
+                return Frame {
+                    pos: [e.pos[0], e.floor_height, e.pos[2]],
+                    orient: e.orient,
+                };
+            }
+        }
+        Frame::IDENTITY
+    }
+
     /// `GfScriptFindBackgroundAudio`: whether a SOUND entity's template
     /// is `BackgroundAmbient`, and whether one is `BackgroundMusic`.
     #[must_use]
@@ -158,6 +195,120 @@ impl SceneProgram {
         (ambient, music)
     }
 }
+
+/// `FGfScript::ResolveCharacter(snap, actor)`: the character a DEFORMABLE
+/// binds, taken over for the script (`TakeOverForScript` with the
+/// script's `+0x55`; the own script it lets go is for the manager to
+/// destroy). The `player` actor is the room's player character (none is
+/// reported); a role (bartender, trader, shipdealer, equipment) the room's
+/// character of that setpoint segment; otherwise by the binding mode: 1
+/// the mirror's first, 2 the mirror's entry of the actor, 0 none (any
+/// other is reported), then the sequence's own character of the actor;
+/// still none, a new one from the template's costume at the entity's
+/// pose, the sequence's own (its `rand()` step is not drawn, D1713).
+#[allow(clippy::too_many_arguments)]
+fn resolve_character(
+    cx: &mut ScriptCx<'_>,
+    room: Option<u32>,
+    characters: &SharedSequenceCharacters,
+    leftovers: &SharedLeftovers,
+    bind_mode: i32,
+    keep_own: bool,
+    template: &[u8],
+    pose: Frame,
+    actor: Option<&[u8]>,
+) -> Option<SharedCharacter> {
+    let take = |c: SharedCharacter| {
+        if let Some(doomed) = c.borrow_mut().take_over_for_script(keep_own) {
+            leftovers.borrow_mut().doomed.push(doomed);
+        }
+        Some(c)
+    };
+    let is_player = actor.is_some_and(|a| eq_ignore_case(a, b"player"));
+    let is_role = actor.is_some_and(|a| {
+        [&b"bartender"[..], b"trader", b"shipdealer", b"equipment"]
+            .iter()
+            .any(|r| eq_ignore_case(a, r))
+    });
+    if is_player {
+        let found = room.and_then(|r| {
+            cx.rooms
+                .room_character(r, CharacterFind::Player, cx.reports)
+        });
+        if found.is_none() {
+            cx.reports.push(
+                SCRIPT_FILE,
+                0x358,
+                "*** ERROR: Player hardpoint is missing, so script cannot connect to the player.",
+            );
+        }
+        return found.and_then(take);
+    }
+    if is_role {
+        let name = actor.unwrap_or_default();
+        return room
+            .and_then(|r| {
+                cx.rooms
+                    .room_character(r, CharacterFind::Name(name), cx.reports)
+            })
+            .and_then(take);
+    }
+    let mut found = match bind_mode {
+        0 => None,
+        1 => characters.borrow().first(),
+        2 => actor.and_then(|a| characters.borrow().find(a)),
+        _ => {
+            cx.reports.push(
+                SCRIPT_FILE,
+                0x382,
+                "*** ERROR: Invalid character binding method",
+            );
+            None
+        }
+    };
+    if found.is_none() {
+        found = characters.borrow().find_own(actor);
+    }
+    if found.is_none() {
+        let game = cx.game?;
+        let costume = game
+            .costumes
+            .get_costume(game_sim::data::costume::nickname_id(template), cx.reports);
+        let props = CharacterProperties {
+            costume: game_sim::protocol::costume::Costume {
+                parts: costume.part_ids,
+                accessories: costume.accessory_ids,
+            },
+            ..CharacterProperties::default()
+        };
+        let mut no_shared = CharacterLod::default();
+        let object = CharacterObject::load(
+            room.unwrap_or(0),
+            &CharacterDesc {
+                props: &props,
+                placement: None,
+                script_spatial: true,
+                frame: pose,
+            },
+            &mut CharacterCx {
+                game,
+                engine: cx.engine.as_deref_mut(),
+                reports: cx.reports,
+                shared: &mut no_shared,
+            },
+        );
+        let made = Rc::new(RefCell::new(object));
+        characters
+            .borrow_mut()
+            .own
+            .push((made.clone(), actor.map(<[u8]>::to_vec).unwrap_or_default()));
+        found = Some(made);
+    }
+    found.and_then(take)
+}
+
+/// The source file the scripts' sounds' reports name (`GScriptSoundFile`).
+const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
 
 /// The room camera a sequence saves at its setup and restores at its stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -219,6 +370,15 @@ pub trait SequenceHost {
     fn request_character_scripts(&mut self, _room: u32) {}
     /// `IServer::RTCDone(session, id)`.
     fn rtc_done(&mut self, _id: u32) {}
+    /// Slot 29 (`IsFinished`) of the source a script sound's token holds;
+    /// false without one.
+    fn script_sound_finished(&mut self, _token: u32) -> bool {
+        false
+    }
+    /// `Archetype::ISound::IsStreamer` of a `[Sound]` archetype.
+    fn sound_is_streamer(&mut self, _sound_id: u32) -> bool {
+        false
+    }
     /// `WinFactoryCreate(window, "NN_OfferDialog", 0, 0)` and its `Open(kind,
     /// text, single, ...)`: the box, when the host has an interface.
     fn open_offer_dialog(
@@ -266,6 +426,8 @@ pub struct ScriptCx<'a> {
     /// The engine the scripts' props are made in; without it they have no
     /// instance.
     pub engine: Option<&'a mut dyn InstanceEngine>,
+    /// The C runtime's `rand`, when the caller has it.
+    pub rand: Option<&'a mut CrtRand>,
 }
 
 /// The rooms' data by id (`GetRoomRuntimeRoomData`).
@@ -278,6 +440,16 @@ pub trait RoomSource {
     /// `RoomControlFindProp`: the room's first prop named `name` (byte
     /// for byte): its instance and main script.
     fn room_prop(&self, _room: u32, _name: &[u8]) -> Option<RoomPropRef> {
+        None
+    }
+    /// The room's character `find` names
+    /// ([`RoomRuntime::find_character`]).
+    fn room_character(
+        &self,
+        _room: u32,
+        _find: CharacterFind<'_>,
+        _reports: &mut Reports,
+    ) -> Option<SharedCharacter> {
         None
     }
 }
@@ -319,6 +491,72 @@ impl RoomSource for (u32, &RoomData) {
     }
 }
 
+/// A sequence's characters: those it binds (`Mirror`, `FGfMirrorDatabase`)
+/// and those its scripts made (`+0x124`), each with its name.
+#[derive(Debug, Default)]
+pub struct SequenceCharacters {
+    /// `Mirror`: a character (none for a listed key no slot holds) and
+    /// its name (empty for none).
+    pub mirror: Vec<(Option<SharedCharacter>, Vec<u8>)>,
+    /// `+0x124`: the characters made for the sequence's DEFORMABLE
+    /// entities, deleted with it.
+    pub own: Vec<(SharedCharacter, Vec<u8>)>,
+}
+
+impl SequenceCharacters {
+    /// `FGfMirrorDatabase::First`.
+    #[must_use]
+    pub fn first(&self) -> Option<SharedCharacter> {
+        self.mirror.first().and_then(|(c, _)| c.clone())
+    }
+
+    /// `FGfMirrorDatabase::Find(name)`: the first entry of that name (any
+    /// case).
+    #[must_use]
+    pub fn find(&self, name: &[u8]) -> Option<SharedCharacter> {
+        self.mirror
+            .iter()
+            .find(|(_, n)| eq_ignore_case(n, c_str(name)))
+            .and_then(|(c, _)| c.clone())
+    }
+
+    /// `FindCharacter(name)`: none for no name; the first own character of
+    /// that name (any case).
+    #[must_use]
+    pub fn find_own(&self, name: Option<&[u8]>) -> Option<SharedCharacter> {
+        let name = c_str(name?);
+        self.own
+            .iter()
+            .find(|(_, n)| eq_ignore_case(n, name))
+            .map(|(c, _)| c.clone())
+    }
+}
+
+/// The player character's pose a script binding it saved (`bPlayerActor`,
+/// `PlayerCsys`, `PlayerField94`, `PlayerDeformInstance`,
+/// `PlayerCharacter`), which its sequence restores at the stop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerSave {
+    pub character: SharedCharacter,
+    pub frame: Frame,
+    pub height: f32,
+}
+
+/// A sequence's characters, shared with its scripts' spawns.
+pub type SharedSequenceCharacters = Rc<RefCell<SequenceCharacters>>;
+
+/// What the scripts leave for the manager and its host: the own scripts a
+/// take-over destroys (`TakeOverForScript`'s `DestroySequence`), and the
+/// characters deleted with their sequence, whose bodies the host destroys.
+#[derive(Debug, Default)]
+pub struct Leftovers {
+    pub doomed: Vec<SequenceId>,
+    pub dead: Vec<SharedCharacter>,
+}
+
+/// The manager's leftovers, shared with its sequences.
+pub type SharedLeftovers = Rc<RefCell<Leftovers>>;
+
 /// The created objects of the findable sequences' running scripts, by
 /// sequence (`FindCreatedEntity`'s walk).
 pub type SharedCreated = Rc<RefCell<BTreeMap<SequenceId, Vec<SharedComponent>>>>;
@@ -330,6 +568,10 @@ struct SpawnCx<'b, 'a> {
     frame: Frame,
     pool: &'b SharedPool,
     created: &'b SharedCreated,
+    sounds: &'b SharedSounds,
+    characters: &'b SharedSequenceCharacters,
+    leftovers: &'b SharedLeftovers,
+    deforms: &'b SharedDeforms,
 }
 
 /// The script a slot runs (`FGfScript`); its engine is the slot's.
@@ -374,6 +616,13 @@ pub struct GfScript {
     scene: Option<neuron_client::engine::SceneHandle>,
     /// The spawn's oracle records, taken before the script starts.
     pub spawn_records: Vec<SpawnRecord>,
+    /// The characters the spawn made, as each was made, with its root
+    /// bone's world pose (the oracle's `charobj` records).
+    pub made_characters: Vec<(CharacterObject, Option<Frame>)>,
+    /// `+0x61`, `+0x64`..`+0x9c`: the player character it binds.
+    pub player: Option<PlayerSave>,
+    /// `+0x34`'s list: its START_SOUND events (`FGfScriptSoundEvent`).
+    pub sound_events: SharedSoundEvents,
 }
 
 /// `FGfScript::Start`'s flags.
@@ -423,12 +672,41 @@ impl GfScript {
             return;
         };
         self.duration = engine.duration();
+        let sounds = spawn.sounds.clone();
         self.spawn(engine, spawn);
-        // `CollectSoundEvents` and `StartScriptSounds`: no sound is
-        // spawned yet (D1705).
+        self.collect_sound_events(engine);
+        self.start_script_sounds(&sounds);
         engine.player.set_loop(self.looping);
         engine.player.start(0);
         engine.player.tick(0);
+    }
+
+    /// `Advance(scale)`: the clock run on by `scale` of what remains of
+    /// the duration (rounded, one more at a scale of 1 or above); nothing
+    /// once it has run out. Without an engine nothing (the reference reads
+    /// the clock through null).
+    fn advance(
+        &mut self,
+        engine: Option<&mut SceneProgram>,
+        scale: f32,
+        host: &mut dyn SequenceHost,
+    ) {
+        let Some(clock) = engine.as_deref().map(SceneProgram::clock) else {
+            return;
+        };
+        let remaining = self
+            .duration
+            .cast_unsigned()
+            .wrapping_sub(clock.cast_unsigned());
+        if remaining == 0 {
+            return;
+        }
+        let scaled = f64::from(remaining) * f64::from(scale) + 0.5;
+        let mut ms = trunc_to_i32(scaled.floor());
+        if f64::from(scale) >= 1.0 {
+            ms = ms.wrapping_add(1);
+        }
+        self.update(engine, ms, host);
     }
 
     /// `Update(ms)`: the clock advanced (or a paused script run out);
@@ -454,8 +732,8 @@ impl GfScript {
                 self.finished = true;
                 self.paused = false;
             } else {
-                // `GetSoundTailMs`: no voice line is held (D1705).
-                engine.player.tick(ms);
+                let tail = self.sound_tail_ms(engine.clock(), host);
+                engine.player.tick(tail.wrapping_add(ms));
                 let clock = engine.clock();
                 if !self.looping && clock.cast_unsigned() >= self.duration.cast_unsigned() {
                     self.finished = true;
@@ -490,12 +768,142 @@ impl GfScript {
         self.finished
     }
 
+    /// `GetSoundTailMs(clock)`: over the events whose sound holds the
+    /// script (`IsHoldingScript`: a holding line whose source has finished),
+    /// the largest end less the clock above 0.
+    fn sound_tail_ms(&self, clock: i32, host: &mut dyn SequenceHost) -> i32 {
+        let mut tail = 0;
+        for node in self.sound_events.borrow().iter() {
+            let holding = match &node.sound.borrow().kind {
+                ComponentKind::Sound(snd) => {
+                    snd.holds && snd.playing && host.script_sound_finished(snd.token)
+                }
+                _ => false,
+            };
+            if !holding {
+                continue;
+            }
+            let remaining = node.end_ms.wrapping_sub(clock);
+            if remaining > tail {
+                tail = remaining;
+            }
+        }
+        tail
+    }
+
+    /// `CollectSoundEvents`: one node per START_SOUND event whose entity is
+    /// a spawned SOUND (not a reference, not the player's engine): its
+    /// archetype, times, loop and spatial flags.
+    fn collect_sound_events(&mut self, engine: &SceneProgram) {
+        let mut nodes = Vec::new();
+        for (id, desc) in engine.player.events() {
+            let c = &desc.common;
+            if c.kind != neuron_core::scene_script::event::kind::START_SOUND {
+                continue;
+            }
+            let Some(snap) = engine.player.entity_snap(c.primary) else {
+                continue;
+            };
+            if snap.kind != entity::SOUND || snap.flags & 1 != 0 {
+                continue;
+            }
+            if eq_ignore_case(snap.template_name.unwrap_or_default(), b"PlayerShipSound") {
+                continue;
+            }
+            let Some(sound) = usize::try_from(c.primary)
+                .ok()
+                .and_then(|i| self.spawned.get(i).cloned().flatten())
+            else {
+                continue;
+            };
+            let (arch, streamer) = match &sound.borrow().kind {
+                ComponentKind::Sound(snd) => (
+                    snd.voice_line
+                        .as_ref()
+                        .map(|(p, m, _)| ScriptArch::Voice(*p, *m))
+                        .or(snd.sound_id.map(ScriptArch::Sound)),
+                    snd.streamer && snd.voice_line.is_none(),
+                ),
+                _ => continue,
+            };
+            nodes.push(SoundEventNode {
+                event_id: id,
+                arch,
+                streamer,
+                sound,
+                start_ms: c.start_ms,
+                end_ms: c.start_ms.wrapping_add(c.duration_ms),
+                looping: (c.flags >> 3) & 1 != 0,
+                spatial: (snap.flags >> 1) & 1 != 0,
+                token: None,
+                started: false,
+            });
+        }
+        self.sound_events.borrow_mut().extend(nodes);
+    }
+
+    /// `StartScriptSounds`: each node not started: a sound that is not
+    /// streamed preloaded, a streamed one started paused (`AltStart`) for
+    /// its event to restart; started either way.
+    fn start_script_sounds(&mut self, sounds: &SharedSounds) {
+        let mut queue = sounds.borrow_mut();
+        for node in self.sound_events.borrow_mut().iter_mut() {
+            if node.started {
+                continue;
+            }
+            match node.arch {
+                Some(ScriptArch::Sound(sound_id)) if node.streamer => {
+                    let token = queue.token();
+                    queue.commands.push(SoundCommand::Prestart {
+                        token,
+                        sound_id,
+                        flags: key_flags(true, node.spatial, node.looping),
+                    });
+                    node.token = Some(token);
+                }
+                Some(arch) => queue.commands.push(SoundCommand::Acquire(arch)),
+                None => {}
+            }
+            node.started = true;
+        }
+    }
+
+    /// `StopScriptSounds`: each started node: a preloaded sound released, a
+    /// prestarted source stopped and released; not started.
+    fn stop_script_sounds(&mut self, sounds: Option<&SharedSounds>) {
+        let Some(sounds) = sounds else {
+            return;
+        };
+        let mut queue = sounds.borrow_mut();
+        for node in self.sound_events.borrow_mut().iter_mut() {
+            if !node.started {
+                continue;
+            }
+            match node.arch {
+                Some(ScriptArch::Sound(_)) if node.streamer => {
+                    if let Some(token) = node.token.take() {
+                        queue.commands.push(SoundCommand::Stop { token });
+                    }
+                }
+                Some(arch) => queue.commands.push(SoundCommand::ReleaseArch(arch)),
+                None => {}
+            }
+            node.started = false;
+        }
+    }
+
     /// `Teardown`, once: every spawned object stopped and detached from
     /// the engine, both names freed.
-    fn teardown(&mut self, engine: Option<&mut SceneProgram>, pool: &SharedPool) {
+    fn teardown(
+        &mut self,
+        engine: Option<&mut SceneProgram>,
+        pool: &SharedPool,
+        sounds: &SharedSounds,
+    ) {
         if self.torn_down {
             return;
         }
+        self.stop_script_sounds(Some(sounds));
         self.torn_down = true;
         let mut engine = engine;
         for (index, object) in self.spawned.iter().enumerate() {
@@ -610,6 +1018,66 @@ impl GfScript {
                     let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, false);
                     make(ComponentKind::Camera { slot })
                 }
+                entity::DEFORMABLE if !reference => {
+                    let actor = user(b"Actor").map(|a| c_str(a).to_ascii_lowercase());
+                    let made_before = sc.characters.borrow().own.len();
+                    let found = resolve_character(
+                        sc.cx,
+                        sc.room,
+                        sc.characters,
+                        sc.leftovers,
+                        self.bind_mode,
+                        self.field_55,
+                        snap.template_name.unwrap_or_default(),
+                        Frame {
+                            pos: snap.pos,
+                            orient: snap.orient,
+                        },
+                        actor.as_deref(),
+                    );
+                    if let Some(made) = sc.characters.borrow().own.get(made_before) {
+                        let c = made.0.borrow();
+                        let pose = c.root.zip(self.scene.as_ref()).map(|(r, scene)| {
+                            let p = scene.instance_position(Some(r));
+                            let o = scene.instance_orientation(Some(r)).m;
+                            Frame {
+                                pos: [p.x, p.y, p.z],
+                                orient: [
+                                    o[0][0], o[0][1], o[0][2], o[1][0], o[1][1], o[1][2], o[2][0],
+                                    o[2][1], o[2][2],
+                                ],
+                            }
+                        });
+                        self.made_characters.push((c.clone(), pose));
+                    }
+                    found.and_then(|character| {
+                        {
+                            let mut c = character.borrow_mut();
+                            c.light_group = snap.lt_grp;
+                            c.layer = snap.srt_grp;
+                            c.render_mode = 0;
+                        }
+                        let deformable = Deformable::new(
+                            character.clone(),
+                            name.clone(),
+                            self.field_55,
+                            self.scene.clone(),
+                            sc.deforms.clone(),
+                        );
+                        if actor.as_deref() == Some(b"player") {
+                            let frame = deformable
+                                .character_pose()
+                                .map_or(Frame::IDENTITY, |(pos, orient)| Frame { pos, orient });
+                            let height = character.borrow().height;
+                            self.player = Some(PlayerSave {
+                                character: character.clone(),
+                                frame,
+                                height,
+                            });
+                        }
+                        make(ComponentKind::Deformable(Box::new(deformable)))
+                    })
+                }
                 entity::COMPOUND => {
                     let category =
                         petal_category(user(b"category").unwrap_or_default(), sc.cx.reports);
@@ -668,6 +1136,51 @@ impl GfScript {
                         ))))
                     }
                 }
+                entity::SOUND if reference => {
+                    // `SceneScript_SoundReference` (D1711).
+                    make(ComponentKind::Reference { target: None })
+                }
+                entity::SOUND
+                    if eq_ignore_case(
+                        snap.template_name.unwrap_or_default(),
+                        b"PlayerShipSound",
+                    ) =>
+                {
+                    // `SceneScript_PlayerEngineSound`: the player ship's engine
+                    // sound is not the port's in the base (D1711).
+                    None
+                }
+                entity::SOUND => {
+                    let full = snap.template_name.unwrap_or_default();
+                    let prefix = b"VoiceProfile";
+                    let voice =
+                        full.len() >= prefix.len() && eq_ignore_case(&full[..prefix.len()], prefix);
+                    let template = if voice {
+                        full.get(prefix.len() + 1..).unwrap_or_default()
+                    } else {
+                        full
+                    };
+                    let mut sound = ScriptSound::new(template, voice, sc.sounds.clone());
+                    if voice && user(b"speaker").is_none() {
+                        sc.cx.reports.push(
+                            SCRIPT_FILE,
+                            0x21f,
+                            format!(
+                                "*** ERROR: Voice profile sound {} in script {} needs a speaker property",
+                                String::from_utf8_lossy(full),
+                                String::from_utf8_lossy(&file)
+                            ),
+                        );
+                    }
+                    sound.speaker = user(b"speaker").map(|v| c_str(v).to_vec());
+                    sound.events = Some(self.sound_events.clone());
+                    sound.streamer = sound
+                        .sound_id
+                        .is_some_and(|id| sc.cx.host.sound_is_streamer(id));
+                    sound.use_script_fade = self.sounds_use_fade;
+                    sound.spatial = (snap.flags >> 1) & 1 != 0;
+                    make(ComponentKind::Sound(Box::new(sound)))
+                }
                 entity::CAMERA => {
                     if let Some(target) = find_created(sc.created, entity::CAMERA, name.as_deref())
                     {
@@ -699,6 +1212,56 @@ impl GfScript {
             };
             spawned[index as usize] = object;
         }
+        // `SetSpawnTable`: each voice line finds its speaker's character
+        // among the spawned DEFORMABLE entities and resolves its message.
+        let base = sc.room.map_or(0, |r| sc.cx.rooms.room_base(r));
+        for object in spawned.iter().flatten() {
+            let (speaker, template) = match &object.borrow().kind {
+                ComponentKind::Sound(snd) if snd.voice => {
+                    (snd.speaker.clone(), snd.template.clone())
+                }
+                _ => continue,
+            };
+            let actor = speaker.as_deref().and_then(|sp| {
+                spawned
+                    .iter()
+                    .flatten()
+                    .find_map(|e| match &e.try_borrow().ok()?.kind {
+                        ComponentKind::Deformable(d)
+                            if d.actor_name
+                                .as_deref()
+                                .is_some_and(|n| eq_ignore_case(c_str(n), c_str(sp))) =>
+                        {
+                            Some(d.character.clone())
+                        }
+                        _ => None,
+                    })
+            });
+            if actor.is_none() {
+                sc.cx.reports.push(
+                    SCRIPT_SOUND_FILE,
+                    0x123,
+                    format!(
+                        "*** ERROR: Speaker name {} for sound {} in script {} does not match any entity names, sound cannot play",
+                        speaker.as_deref().map_or("(null)".into(), String::from_utf8_lossy),
+                        String::from_utf8_lossy(&template),
+                        String::from_utf8_lossy(&file)
+                    ),
+                );
+            }
+            let voice = actor.as_ref().map_or(0, |c| c.borrow().props.voice_id);
+            let talker = actor.as_ref().map(|c| c.borrow());
+            let game = sc.cx.game;
+            let reports = &mut *sc.cx.reports;
+            let mut rand = sc.cx.rand.as_deref_mut();
+            let mut bgcs = |c: &CharacterObject, t: &[u8]| {
+                game.map_or_else(|| t.to_vec(), |g| c.resolve_bgcs_token(t, base, g, reports))
+            };
+            let mut draw = || rand.as_deref_mut().map_or(0, CrtRand::rand);
+            if let ComponentKind::Sound(snd) = &mut object.borrow_mut().kind {
+                snd.resolve_voice(voice, talker.as_deref(), &mut bgcs, &mut draw);
+            }
+        }
         for (index, object) in spawned.iter().enumerate() {
             if let Some(o) = object {
                 engine.player.attach(
@@ -717,7 +1280,15 @@ impl GfScript {
             let Some(snap) = engine.player.entity_snap(index as i32) else {
                 continue;
             };
-            if snap.flags & 1 != 0 || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND) {
+            if snap.flags & 1 != 0
+                || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND | entity::SOUND)
+            {
+                continue;
+            }
+            // A background sound takes no initial writes.
+            let background = matches!(&o.borrow().kind,
+                ComponentKind::Sound(s) if s.ambient || s.music);
+            if background {
                 continue;
             }
             let mut c = Controls {
@@ -728,6 +1299,8 @@ impl GfScript {
                 c.set_fov(snap.camera[0]);
                 c.set_near(snap.camera[1]);
                 c.set_far(snap.camera[2]);
+            } else if snap.kind == entity::SOUND {
+                c.set_audio_props(snap.audio, -1);
             }
             if self.apply_spatial {
                 c.set_position(snap.pos);
@@ -746,6 +1319,7 @@ impl GfScript {
                         | entity::CAMERA
                         | entity::MONITOR
                         | entity::COMPOUND
+                        | entity::DEFORMABLE
                 )
                 .then(|| {
                     SpawnRecord::of(
@@ -885,6 +1459,8 @@ pub struct ScriptSequence {
     pub findable: bool,
     /// `+0x30`.
     pub player_saved: bool,
+    /// `+0x34`..`+0x6c`: the player's pose saved from a script.
+    pub player: Option<PlayerSave>,
     /// `+0x70`..`+0xa8`.
     pub camera: SavedCamera,
     /// `+0xac`.
@@ -931,6 +1507,14 @@ pub struct ScriptSequence {
     pool: SharedPool,
     /// The manager's created objects of findable sequences.
     created: SharedCreated,
+    /// The manager's sound commands.
+    sounds: SharedSounds,
+    /// Its characters.
+    pub characters: SharedSequenceCharacters,
+    /// The manager's leftovers.
+    leftovers: SharedLeftovers,
+    /// The manager's deformable commands.
+    deforms: SharedDeforms,
 }
 
 impl ScriptSequence {
@@ -943,6 +1527,10 @@ impl ScriptSequence {
         created: SharedCreated,
     ) -> ScriptSequence {
         ScriptSequence {
+            sounds: SharedSounds::default(),
+            characters: SharedSequenceCharacters::default(),
+            leftovers: SharedLeftovers::default(),
+            deforms: SharedDeforms::default(),
             id,
             pool,
             created,
@@ -970,6 +1558,7 @@ impl ScriptSequence {
             skip: false,
             findable,
             player_saved: false,
+            player: None,
             camera: SavedCamera::default(),
             has_ambient: false,
             has_music: false,
@@ -1122,6 +1711,10 @@ impl ScriptSequence {
                 frame: entry.frame,
                 pool: &self.pool,
                 created: &self.created,
+                sounds: &self.sounds,
+                characters: &self.characters,
+                leftovers: &self.leftovers,
+                deforms: &self.deforms,
             };
             script.start(entry.engine.as_mut(), entry.file.as_deref(), flags, spawn);
             if self.findable {
@@ -1135,9 +1728,17 @@ impl ScriptSequence {
         if self.hold_time {
             cx.host.hold_time();
         }
-        // The player's pose is saved only by a DEFORMABLE that binds the
-        // player, which is not the port's yet (D1705). The offer (kind 1)
-        // and info (kind 4) boxes open with their letterbox out.
+        if !self.player_saved
+            && let Some(save) = self.entries[at]
+                .script
+                .as_ref()
+                .and_then(|s| s.player.clone())
+        {
+            self.player_saved = true;
+            self.player = Some(save);
+        }
+        // The offer (kind 1) and info (kind 4) boxes open with their
+        // letterbox out.
         let kind = self.entries[at].kind;
         if kind == kind::OFFER && !self.offer_shown {
             let (accept, decline) = self.offer_branches(at);
@@ -1323,6 +1924,15 @@ impl ScriptSequence {
         )
     }
 
+    /// `AdvanceCurrent(scale)`: the current script advanced, while playing.
+    pub fn advance_current(&mut self, scale: f32, host: &mut dyn SequenceHost) {
+        if !self.playing || self.current < 0 {
+            return;
+        }
+        let (script, engine) = self.current_parts();
+        script.advance(engine, scale, host);
+    }
+
     /// `Update(ms)`: true once the sequence is done.
     pub fn update(&mut self, ms: i32, cx: &mut ScriptCx<'_>) -> bool {
         self.poll_dialogs(cx.host);
@@ -1335,11 +1945,12 @@ impl ScriptSequence {
         let mut done = false;
         while self.skip && !done {
             let pool = self.pool.clone();
+            let sounds = self.sounds.clone();
             let (script, engine) = self.current_parts();
             script.paused = true;
             let mut engine = engine;
             script.update(engine.as_deref_mut(), 0, cx.host);
-            script.teardown(engine, &pool);
+            script.teardown(engine, &pool, &sounds);
             self.created.borrow_mut().remove(&self.id);
             self.current = self.next_entry_index();
             if self.current >= self.count() {
@@ -1355,12 +1966,13 @@ impl ScriptSequence {
         }
         if !done {
             let pool = self.pool.clone();
+            let sounds = self.sounds.clone();
             let (script, engine) = self.current_parts();
             let mut engine = engine;
             if !script.update(engine.as_deref_mut(), ms, cx.host) {
                 return !self.active;
             }
-            script.teardown(engine, &pool);
+            script.teardown(engine, &pool, &sounds);
             self.created.borrow_mut().remove(&self.id);
             let next = self.next_entry_index();
             self.current = next;
@@ -1387,6 +1999,29 @@ impl ScriptSequence {
             host.move_to_location(self.location);
             host.set_fade_immediate(1.0);
             host.hold_time();
+        }
+        if self.restore_player
+            && !moved
+            && self.player_saved
+            && let Some(save) = self.player.as_ref()
+        {
+            let mut c = save.character.borrow_mut();
+            if let Some(body) = c.lod.body {
+                let mut deforms = self.deforms.borrow_mut();
+                deforms.push(DeformCommand {
+                    body,
+                    pos: Some(save.frame.pos),
+                    orient: Some(save.frame.orient),
+                    height: None,
+                });
+                deforms.push(DeformCommand {
+                    body,
+                    pos: None,
+                    orient: None,
+                    height: Some(save.height),
+                });
+            }
+            c.height = save.height;
         }
         if self.letterbox && !moved {
             host.letterbox(0.0, 3.0);
@@ -1424,10 +2059,16 @@ impl ScriptSequence {
         }
         for entry in &mut self.entries {
             if let Some(script) = entry.script.as_mut() {
-                script.teardown(entry.engine.as_mut(), &self.pool);
+                script.teardown(entry.engine.as_mut(), &self.pool, &self.sounds);
             }
         }
         self.created.borrow_mut().remove(&self.id);
+        // The destructor deletes the characters the sequence made.
+        let own = std::mem::take(&mut self.characters.borrow_mut().own);
+        self.leftovers
+            .borrow_mut()
+            .dead
+            .extend(own.into_iter().map(|(c, _)| c));
     }
 
     /// `RestartCurrent`: the current script restarted (`Restart`),
@@ -1454,6 +2095,12 @@ pub struct ScriptManager {
     /// The Gf camera pool (`G_GfCameraPool`).
     pub pool: SharedPool,
     created: SharedCreated,
+    /// The scripts' sound commands, for the host.
+    pub sounds: SharedSounds,
+    /// The scripts' leftovers.
+    leftovers: SharedLeftovers,
+    /// The scripts' deformable commands, for the host.
+    pub deforms: SharedDeforms,
 }
 
 impl ScriptManager {
@@ -1462,8 +2109,11 @@ impl ScriptManager {
     pub fn create_sequence(&mut self, room: Option<u32>, findable: bool) -> SequenceId {
         let id = SequenceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        let sequence =
+        let mut sequence =
             ScriptSequence::new(id, room, findable, self.pool.clone(), self.created.clone());
+        sequence.sounds = self.sounds.clone();
+        sequence.leftovers = self.leftovers.clone();
+        sequence.deforms = self.deforms.clone();
         self.sequences.push((id, sequence));
         id
     }
@@ -1493,6 +2143,7 @@ impl ScriptManager {
     /// `Update(ms)`: every sequence advanced, the finished ones deleted
     /// (stopped first), then the Gf audio fade stepped.
     pub fn update(&mut self, ms: i32, cx: &mut ScriptCx<'_>) {
+        self.reap(cx.host);
         let mut at = 0;
         while at < self.sequences.len() {
             if self.sequences[at].1.update(ms, cx) {
@@ -1501,11 +2152,36 @@ impl ScriptManager {
             } else {
                 at += 1;
             }
+            // A take-over during the step destroyed those own scripts.
+            let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
+            for d in doomed {
+                if let Some(p) = self.sequences.iter().position(|(i, _)| *i == d) {
+                    let (_, mut sequence) = self.sequences.remove(p);
+                    sequence.release(cx.host);
+                    if p < at {
+                        at -= 1;
+                    }
+                }
+            }
         }
         let seconds = (f64::from(ms) * 0.001) as f32;
-        // The fade's refresh of each spawned sound has nothing to refresh
-        // yet (D1705).
-        let _ = cx.host.tick_audio_fade(seconds);
+        // The Gf fade moved: each sequence whose sounds use it refreshes
+        // its current script's spawned objects (slot 21, `RefreshSound`).
+        if cx.host.tick_audio_fade(seconds) {
+            for (_, s) in &self.sequences {
+                if !s.sounds_use_fade {
+                    continue;
+                }
+                let Some(script) = s.current_entry().and_then(|e| e.script.as_ref()) else {
+                    continue;
+                };
+                for object in script.spawned.iter().flatten() {
+                    if let ComponentKind::Sound(sound) = &mut object.borrow_mut().kind {
+                        sound.refresh();
+                    }
+                }
+            }
+        }
     }
 
     /// `CanSkipAll`: false while a letterboxed sequence that cannot be
@@ -1532,6 +2208,22 @@ impl ScriptManager {
             any = true;
         }
         any
+    }
+
+    /// The own scripts a take-over destroyed outside the manager's update
+    /// (a sequence played by the room or a character): stopped and taken
+    /// out.
+    pub fn reap(&mut self, host: &mut dyn SequenceHost) {
+        let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
+        for d in doomed {
+            self.destroy_sequence(d, host);
+        }
+    }
+
+    /// The characters deleted with their sequences, whose bodies the
+    /// host destroys.
+    pub fn take_dead_characters(&mut self) -> Vec<SharedCharacter> {
+        std::mem::take(&mut self.leftovers.borrow_mut().dead)
     }
 
     /// `DestroySequence`: the sequence stopped and taken out, if listed.
@@ -1637,6 +2329,7 @@ mod tests {
                 game: None,
                 rooms: &NoRooms,
                 engine: None,
+                rand: None,
             };
             let s = manager.sequence_mut(id).expect("listed");
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);

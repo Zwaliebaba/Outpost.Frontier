@@ -22,7 +22,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_sim::object::bounds::HardpointSummary;
-use neuron_client::engine::SceneHandle;
+use neuron_client::engine::{DeformableId, SceneHandle};
+
+use super::character_object::SharedCharacter;
 use neuron_client::scene_script::playback::{EntityControls, EventRef, interface};
 use neuron_core::anim::AnimScript;
 use neuron_core::math::{Matrix, Vector, mul_matrix, transform_matrix, transpose_transform};
@@ -76,6 +78,27 @@ impl Frame {
         let o = &self.orient;
         let transposed = [o[0], o[3], o[6], o[1], o[4], o[7], o[2], o[5], o[8]];
         words(&mul_matrix(&mat(&transposed), &mat(world)))
+    }
+
+    /// `Csys::trans_from_frame(Csys)` (`operator*`).
+    #[must_use]
+    pub fn from_frame(&self, local: &Frame) -> Frame {
+        Frame {
+            pos: self.pos_from_frame(local.pos),
+            orient: self.orient_from_frame(&local.orient),
+        }
+    }
+
+    /// `Csys::get_inverse`: the position rotated back and negated, the
+    /// orientation transposed.
+    #[must_use]
+    pub fn inverse(&self) -> Frame {
+        let back = transpose_transform(&self.matrix(), vec3(self.pos));
+        let o = &self.orient;
+        Frame {
+            pos: [-back.x, -back.y, -back.z],
+            orient: [o[0], o[3], o[6], o[1], o[4], o[7], o[2], o[5], o[8]],
+        }
     }
 
     /// `Csys::trans_to_frame(Csys)`.
@@ -292,6 +315,557 @@ pub enum ComponentKind {
     /// `SceneScript_Compound`: a prop's engine instance driven through its
     /// offset.
     Compound(Box<Compound>),
+    /// `SceneScript_Sound`.
+    Sound(Box<ScriptSound>),
+    /// `SceneScript_Deformable`: a character the script drives.
+    Deformable(Box<Deformable>),
+}
+
+/// A pose write of a script's character to its body
+/// (`IDeformable::SetPosePos`, `SetPoseOri`, `SetHeight`), which the host
+/// makes after each step, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeformCommand {
+    pub body: DeformableId,
+    pub pos: Option<[f32; 3]>,
+    pub orient: Option<[f32; 9]>,
+    pub height: Option<f32>,
+}
+
+/// The scripts' deformable commands, for the host.
+pub type SharedDeforms = Rc<RefCell<Vec<DeformCommand>>>;
+
+/// `SceneScript_Deformable` (`gf_scenescript_deformable.cpp`): the
+/// character a DEFORMABLE entity is bound to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Deformable {
+    /// `+0x6c`.
+    pub character: SharedCharacter,
+    /// `+0x70`: the entity's name.
+    pub actor_name: Option<Vec<u8>>,
+    /// `+0x74`.
+    pub floor_height: f32,
+    /// The owning script's `+0x55`, which `Stop` hands the character.
+    pub release: bool,
+    scene: Option<SceneHandle>,
+    deforms: SharedDeforms,
+}
+
+impl Deformable {
+    /// The constructor: the character, the entity's name, the script's
+    /// release flag.
+    #[must_use]
+    pub fn new(
+        character: SharedCharacter,
+        actor_name: Option<Vec<u8>>,
+        release: bool,
+        scene: Option<SceneHandle>,
+        deforms: SharedDeforms,
+    ) -> Deformable {
+        Deformable {
+            character,
+            actor_name,
+            floor_height: 0.0,
+            release,
+            scene,
+            deforms,
+        }
+    }
+
+    /// The character's root bone's world pose (`GetCharacterCsys`).
+    #[must_use]
+    pub fn character_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+        let root = self.character.borrow().root?;
+        let scene = self.scene.as_ref()?;
+        let p = scene.instance_position(Some(root));
+        Some((
+            [p.x, p.y, p.z],
+            words(&scene.instance_orientation(Some(root))),
+        ))
+    }
+
+    fn pose(&self, pos: Option<[f32; 3]>, orient: Option<[f32; 9]>, height: Option<f32>) {
+        if let Some(body) = self.character.borrow().lod.body {
+            self.deforms.borrow_mut().push(DeformCommand {
+                body,
+                pos,
+                orient,
+                height,
+            });
+        }
+    }
+
+    /// `SetFloorHeight(height)`: kept, and the character given the world
+    /// y of the script-frame point (0, height, 0).
+    fn set_floor_height(&mut self, frame: &Frame, height: f32) {
+        self.floor_height = height;
+        let y = frame.pos_from_frame([0.0, height, 0.0])[1];
+        self.character.borrow_mut().height = y;
+        self.pose(None, None, Some(y));
+    }
+
+    /// `GetHardpointXform(type, name)`: the world pose of the root (0) or
+    /// of the named hardpoint of the body (1), into the script frame; a
+    /// part (2) is not found (D1713), any other type is the identity.
+    fn hardpoint_xform(&self, frame: &Frame, target_type: i32, name: &[u8], xform: &mut [f32; 12]) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let c = self.character.borrow();
+        let (pos, orient) = match target_type {
+            0 => {
+                let Some(root) = c.root else {
+                    return;
+                };
+                let p = scene.instance_position(Some(root));
+                (
+                    [p.x, p.y, p.z],
+                    words(&scene.instance_orientation(Some(root))),
+                )
+            }
+            1 => {
+                let Some(i) = c.hardpoints.find_name(name) else {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        &format!(
+                            "{SCRIPT_DEFORMABLE}(613) : *** ERROR: Invalid hardpoint name {} in get_sub_part_transform()",
+                            String::from_utf8_lossy(name)
+                        ),
+                    );
+                    return;
+                };
+                let entry = &c.hardpoints.entries[i];
+                let p = scene.instance_position(entry.instance);
+                let instance = Frame {
+                    pos: [p.x, p.y, p.z],
+                    orient: words(&scene.instance_orientation(entry.instance)),
+                };
+                let hp = entry.info.position();
+                (
+                    instance.pos_from_frame([hp.x, hp.y, hp.z]),
+                    instance.orient_from_frame(&words(&entry.info.orientation())),
+                )
+            }
+            2 => {
+                neuron_core::diag::dump(
+                    neuron_core::diag::DumpFlags::WARNING,
+                    &format!(
+                        "{SCRIPT_DEFORMABLE}(597) : *** WARNING: Invalid part name {} in get_sub_part_transform()",
+                        String::from_utf8_lossy(name)
+                    ),
+                );
+                return;
+            }
+            _ => ([0.0; 3], Frame::IDENTITY.orient),
+        };
+        xform[..9].copy_from_slice(&frame.orient_to_frame(&orient));
+        xform[9..].copy_from_slice(&frame.pos_to_frame(pos));
+    }
+
+    /// `Stop` (slot 14): the actor name freed, the character's light
+    /// group, layer and render mode cleared, and its script state reset
+    /// with the owning script's flag.
+    pub fn stop(&mut self) {
+        self.actor_name = None;
+        let mut c = self.character.borrow_mut();
+        c.light_group = 0;
+        c.layer = 0;
+        c.render_mode = 0;
+        c.reset_script_state(self.release);
+    }
+}
+
+/// A command of a script's sounds to the client's sounds, which the host
+/// applies after each step, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SoundCommand {
+    /// `StartSound`'s play: the sound's token, archetype, flags (bit 0
+    /// looping, bit 1 positioned) and start offset.
+    Play {
+        token: u32,
+        sound_id: u32,
+        flags: u8,
+        offset: u32,
+    },
+    /// `StartSound`'s play of a voice line: the token, the voice
+    /// profile, the message (its id and name), the flags and the offset.
+    PlayVoice {
+        token: u32,
+        profile: u32,
+        msg: u32,
+        name: Vec<u8>,
+        flags: u8,
+        offset: u32,
+    },
+    /// `StartScriptSounds`' start of a streamed sound
+    /// (`PlayClientSoundArch(…, 1)`, `AltStart`): its stream opened, not
+    /// played; the token's source.
+    Prestart {
+        token: u32,
+        sound_id: u32,
+        flags: u8,
+    },
+    /// `PlayStreamedSoundEvent`'s `RestartClientStreamedSound` on a
+    /// prestarted source, from the offset.
+    RestartStreamed {
+        token: u32,
+        sound_id: u32,
+        offset: u32,
+    },
+    /// `StartScriptSounds`' preload of a sound that is not streamed
+    /// (`Acquire`).
+    Acquire(ScriptArch),
+    /// `StopScriptSounds`' release of it.
+    ReleaseArch(ScriptArch),
+    /// `StopSound`: the token's source stopped and released.
+    Stop { token: u32 },
+    /// `RefreshSound`: the attenuation (the script fade added when
+    /// `use_fade`), the pan (already times 100) and the position.
+    Refresh {
+        token: u32,
+        attenuation: f32,
+        use_fade: bool,
+        pan: f32,
+        position: [f32; 3],
+    },
+    /// `SnapClientAudioFade`: the background ambience's attenuation.
+    SnapFade(f32),
+}
+
+/// The script sounds' queue, shared by their controls and the host.
+#[derive(Debug, Default, PartialEq)]
+pub struct SoundQueue {
+    pub commands: Vec<SoundCommand>,
+    next_token: u32,
+}
+
+impl SoundQueue {
+    /// A new sound's token.
+    pub fn token(&mut self) -> u32 {
+        self.next_token = self.next_token.wrapping_add(1);
+        self.next_token
+    }
+}
+
+/// The queue, shared.
+pub type SharedSounds = Rc<RefCell<SoundQueue>>;
+
+/// The archetype a script sound plays: a `[Sound]` archetype or a voice
+/// line (a profile and a message).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptArch {
+    Sound(u32),
+    Voice(u32, u32),
+}
+
+/// One START_SOUND event of a script (`FGfScriptSoundEvent`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundEventNode {
+    /// The event.
+    pub event_id: i32,
+    /// `+0x00`: the sound's archetype, none when it has none.
+    pub arch: Option<ScriptArch>,
+    /// The archetype is streamed.
+    pub streamer: bool,
+    /// `+0x04`: the sound.
+    pub sound: SharedComponent,
+    /// `+0x08`, `+0x0c`.
+    pub start_ms: i32,
+    pub end_ms: i32,
+    /// `+0x10`, `+0x11`.
+    pub looping: bool,
+    pub spatial: bool,
+    /// The prestarted source's token (`Handle`).
+    pub token: Option<u32>,
+    pub started: bool,
+}
+
+/// A script's sound events, which its sounds' starts and stops reach.
+pub type SharedSoundEvents = Rc<RefCell<Vec<SoundEventNode>>>;
+
+/// `MakeKeyFlags(streamer, spatial, loop)`.
+#[must_use]
+pub fn key_flags(streamer: bool, spatial: bool, looping: bool) -> u8 {
+    (u8::from(streamer) << 2) | (u8::from(spatial) << 1) | u8::from(looping)
+}
+
+/// `SceneScript_Sound`: its template and kind, the archetype it plays,
+/// its audio words and its pose.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptSound {
+    /// The source's token in the queue (the handle, `+0x80`).
+    pub token: u32,
+    /// `+0x6c`.
+    pub template: Vec<u8>,
+    /// `+0x74`: a voice line.
+    pub voice: bool,
+    /// `+0x75`.
+    pub spatial: bool,
+    /// `+0x76`, `+0x77`: the room's background ambience or music.
+    pub ambient: bool,
+    pub music: bool,
+    /// `+0x7c`: the `[Sound]` archetype's id, none for a voice line or a
+    /// background sound.
+    pub sound_id: Option<u32>,
+    /// A source plays for the token.
+    pub playing: bool,
+    /// `+0x84`: the script's fade applies.
+    pub use_script_fade: bool,
+    /// `+0x88`..`+0xa4`: attenuation, pan and the six words after them,
+    /// as raw words.
+    pub props: [u32; 8],
+    /// `+0xa8`, `+0xb4`.
+    pub local: Frame,
+    pub sounds: SharedSounds,
+    /// `+0x70`: a voice line's speaker.
+    pub speaker: Option<Vec<u8>>,
+    /// `+0x7c` of a voice line (`ResolveVoice`): the speaker's voice
+    /// profile, the message id and its name.
+    pub voice_line: Option<(u32, u32, Vec<u8>)>,
+    /// `+0x78`: the line holds the script while it plays (the voice tail,
+    /// D1711).
+    pub holds: bool,
+    /// The `[Sound]` archetype is streamed (`IsStreamer`).
+    pub streamer: bool,
+    /// The owning script's sound events.
+    pub events: Option<SharedSoundEvents>,
+}
+
+impl ScriptSound {
+    /// The constructor's state, then `BindTemplate`: the background
+    /// ambience or music, or (not a voice line) the archetype of that
+    /// name.
+    #[must_use]
+    pub fn new(template: &[u8], voice: bool, sounds: SharedSounds) -> ScriptSound {
+        let token = sounds.borrow_mut().token();
+        let ambient = neuron_core::hash::eq_ignore_case(template, b"BackgroundAmbient");
+        let music = !ambient && neuron_core::hash::eq_ignore_case(template, b"BackgroundMusic");
+        let sound_id = (!ambient && !music && !voice && !template.is_empty())
+            .then(|| neuron_core::id::create_id(template));
+        ScriptSound {
+            token,
+            template: template.to_vec(),
+            voice,
+            spatial: false,
+            ambient,
+            music,
+            sound_id,
+            playing: false,
+            use_script_fade: false,
+            props: [0, 0, 0x4e6e_6b28, 0x4e6e_6b28, 0x168, 0x168, 0, 0],
+            local: Frame::IDENTITY,
+            sounds,
+            speaker: None,
+            voice_line: None,
+            holds: false,
+            streamer: false,
+            events: None,
+        }
+    }
+
+    fn background(&self) -> bool {
+        self.ambient || self.music
+    }
+
+    /// `RefreshSound`: with a source, its attenuation (plus the script's
+    /// fade unless background or without `+0x84`), pan times 100 and
+    /// position.
+    pub fn refresh(&self) {
+        if !self.playing {
+            return;
+        }
+        let pan = f32::from_bits(self.props[1]);
+        self.sounds
+            .borrow_mut()
+            .commands
+            .push(SoundCommand::Refresh {
+                token: self.token,
+                attenuation: f32::from_bits(self.props[0]),
+                use_fade: !self.background() && self.use_script_fade,
+                pan: (f64::from(pan) * 100.0) as f32,
+                position: self.local.pos,
+            });
+    }
+
+    /// `StopSound`: a foreground sound's source stopped and released.
+    pub fn stop_sound(&mut self) {
+        // `RemoveSoundEvent(Handle)`: the node holding this source leaves
+        // the script's list.
+        if !self.background()
+            && self.playing
+            && let Some(events) = &self.events
+        {
+            let mut list = events.borrow_mut();
+            if let Some(at) = list.iter().position(|n| n.token == Some(self.token)) {
+                list.remove(at);
+            }
+        }
+        if !self.background() && self.playing {
+            self.playing = false;
+            self.sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::Stop { token: self.token });
+        }
+    }
+
+    /// `StartSound(desc, time)`: the sound stopped, then (unless the script
+    /// is paused) its archetype played from the event's offset, looping by
+    /// the event's flag bit 3; then refreshed.
+    pub fn start_sound(&mut self, paused: bool, offset: i32, looping: bool, event_id: i32) {
+        self.stop_sound();
+        if paused {
+            return;
+        }
+        if self.voice_line.is_none()
+            && self.streamer
+            && let Some(sound_id) = self.sound_id
+        {
+            // `PlayStreamedSoundEvent(event, offset)`: the event's
+            // prestarted source restarted from the offset (and this sound's
+            // handle), else a new streamed play the list does not keep.
+            let held = self.events.as_ref().and_then(|events| {
+                let mut list = events.borrow_mut();
+                let node = list.iter_mut().find(|n| n.event_id == event_id)?;
+                let token = node.token?;
+                node.started = false;
+                Some(token)
+            });
+            let mut queue = self.sounds.borrow_mut();
+            match held {
+                Some(token) => {
+                    self.token = token;
+                    queue.commands.push(SoundCommand::RestartStreamed {
+                        token,
+                        sound_id,
+                        offset: offset.cast_unsigned(),
+                    });
+                }
+                None => {
+                    self.token = queue.token();
+                    queue.commands.push(SoundCommand::Play {
+                        token: self.token,
+                        sound_id,
+                        flags: key_flags(true, self.spatial, looping),
+                        offset: offset.cast_unsigned(),
+                    });
+                }
+            }
+            drop(queue);
+            self.playing = true;
+            self.refresh();
+            return;
+        }
+        if let Some((profile, msg, name)) = self.voice_line.clone() {
+            let flags = u8::from(looping) | (u8::from(self.spatial) << 1);
+            self.sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::PlayVoice {
+                    token: self.token,
+                    profile,
+                    msg,
+                    name,
+                    flags,
+                    offset: offset.cast_unsigned(),
+                });
+            self.playing = true;
+        } else if let Some(sound_id) = self.sound_id {
+            let flags = u8::from(looping) | (u8::from(self.spatial) << 1);
+            self.sounds.borrow_mut().commands.push(SoundCommand::Play {
+                token: self.token,
+                sound_id,
+                flags,
+                offset: offset.cast_unsigned(),
+            });
+            self.playing = true;
+        }
+        self.refresh();
+    }
+
+    /// `ResolveVoice(voice, actor)`: a voice line's message, the template,
+    /// with the six `$BGCS_*` context tokens resolved through the speaking
+    /// character (the faction rebuffs hold the script) and a
+    /// `$BGCS_Rellan_<name>_<n>` template given a random index (`rand() *
+    /// n >> 15`) over its last underscore, losing its leading `$B`; in the
+    /// speaker's voice profile. Without a speaker the tokens stay (the
+    /// reference reads through null there, D1711).
+    pub fn resolve_voice(
+        &mut self,
+        voice: u32,
+        talker: Option<&super::character_object::CharacterObject>,
+        bgcs: &mut dyn FnMut(&super::character_object::CharacterObject, &[u8]) -> Vec<u8>,
+        rand: &mut dyn FnMut() -> i32,
+    ) {
+        if !self.voice || self.template.is_empty() {
+            return;
+        }
+        let t = self.template.clone();
+        let is = |name: &[u8]| neuron_core::hash::eq_ignore_case(&t, name);
+        let mut name = t.clone();
+        if is(b"$BGCS_Base_Name")
+            || is(b"$BGCS_Base_Run_By")
+            || is(b"$BGCS_My_Faction_ML")
+            || is(b"$BGCS_My_Faction_FM")
+        {
+            if let Some(c) = talker {
+                name = bgcs(c, &t);
+            }
+            self.holds = false;
+        }
+        if is(b"$BGCS_Faction_Rebuff_ML") || is(b"$BGCS_Faction_Rebuff_FM") {
+            if let Some(c) = talker {
+                name = bgcs(c, &t);
+            }
+            self.holds = true;
+        }
+        let prefix = b"$BGCS_Rellan_";
+        if t.len() >= prefix.len() && neuron_core::hash::eq_ignore_case(&t[..prefix.len()], prefix)
+        {
+            let at = t.iter().rposition(|&b| b == b'_').unwrap_or(0);
+            let count = neuron_core::msvcrt::atoi(&t[at + 1..]);
+            let product = rand().wrapping_mul(count);
+            let pick = (product.wrapping_add((product >> 31) & 0x7fff)) >> 15;
+            let mut scratch = t[..at].to_vec();
+            scratch.extend_from_slice(pick.to_string().as_bytes());
+            name = scratch[2..].to_vec();
+            self.holds = false;
+        }
+        let msg = neuron_core::id::create_id(&name);
+        self.voice_line = Some((voice, msg, name));
+    }
+
+    /// `SetAudioProps(props, mask)`: each masked word set; the
+    /// attenuation also snaps the fade for the ambience; refreshed.
+    pub fn set_audio_props(&mut self, words: &[u32; 8], mask: i32) {
+        for (i, w) in words.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                self.props[i] = *w;
+            }
+        }
+        if mask & 1 != 0 && self.ambient {
+            self.sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::SnapFade(f32::from_bits(words[0])));
+        }
+        self.refresh();
+    }
+}
+
+/// The eight audio words of `props` as the C++ copies them (raw dwords).
+#[must_use]
+pub fn audio_words(props: &neuron_core::scene_script::entity::AudioProps) -> [u32; 8] {
+    [
+        props.attenuation.to_bits(),
+        props.pan.to_bits(),
+        props.dmin.to_bits(),
+        props.dmax.to_bits(),
+        props.ain.cast_unsigned(),
+        props.aout.cast_unsigned(),
+        props.atout.to_bits(),
+        props.rmix.to_bits(),
+    ]
 }
 
 /// `SceneScript_Compound`'s motion slots (`kMotionSlots`).
@@ -528,6 +1102,12 @@ pub enum SpawnDetail {
     Marker(Frame),
     /// A created scene's ambient colour.
     Scene([f32; 3]),
+    /// A DEFORMABLE's character: its record key and placement (-1 for
+    /// none).
+    Deformable {
+        key: u32,
+        placement: i32,
+    },
 }
 
 impl SpawnRecord {
@@ -561,7 +1141,14 @@ impl SpawnRecord {
                 },
                 ComponentKind::Marker { world } => SpawnDetail::Marker(*world),
                 ComponentKind::Scene { ambient } => SpawnDetail::Scene(*ambient),
-                ComponentKind::Reference { .. } => SpawnDetail::None,
+                ComponentKind::Deformable(d) => {
+                    let c = d.character.borrow();
+                    SpawnDetail::Deformable {
+                        key: c.props.key,
+                        placement: c.placement.map_or(-1, |p| i32::try_from(p).unwrap_or(-1)),
+                    }
+                }
+                ComponentKind::Reference { .. } | ComponentKind::Sound(_) => SpawnDetail::None,
             },
             None => SpawnDetail::None,
         };
@@ -583,6 +1170,7 @@ pub type SharedComponent = Rc<RefCell<Component>>;
 /// `kSceneScriptEntity*` for the kinds this module spawns.
 pub mod entity {
     pub const COMPOUND: i32 = 1;
+    pub const DEFORMABLE: i32 = 2;
     pub const CAMERA: i32 = 3;
     pub const MONITOR: i32 = 4;
     pub const SOUND: i32 = 6;
@@ -610,6 +1198,8 @@ impl Component {
         match &mut self.kind {
             ComponentKind::Camera { slot } => pool.free(*slot),
             ComponentKind::Compound(c) => c.stop(),
+            ComponentKind::Sound(s) => s.stop_sound(),
+            ComponentKind::Deformable(d) => d.stop(),
             _ => {}
         }
     }
@@ -647,6 +1237,8 @@ impl EntityControls for Controls {
             entity::CAMERA | entity::MONITOR => interface::GEO | interface::CAMERA,
             entity::MARKER => interface::GEO,
             entity::COMPOUND => interface::GEO | interface::COMPOUND,
+            entity::SOUND => interface::GEO | interface::SOUND,
+            entity::DEFORMABLE => interface::GEO | interface::COMPOUND | interface::IK,
             _ => 0,
         }
     }
@@ -657,6 +1249,12 @@ impl EntityControls for Controls {
             match &mut c.kind {
                 ComponentKind::Camera { slot } => pool.set(*slot, CameraWrite::Position(world)),
                 ComponentKind::Marker { world: w } => w.pos = world,
+                ComponentKind::Sound(s) => {
+                    // `SetPosition`: the local position as given, refreshed.
+                    s.local.pos = position;
+                    s.refresh();
+                }
+                ComponentKind::Deformable(d) => d.pose(Some(world), None, None),
                 ComponentKind::Compound(k) => {
                     // `Local.Pos`, then the instance at
                     // from_frame(Local.Orient * Offset.Pos + Local.Pos).
@@ -686,6 +1284,8 @@ impl EntityControls for Controls {
                     pool.set(*slot, CameraWrite::Orientation(world));
                 }
                 ComponentKind::Marker { world: w } => w.orient = world,
+                ComponentKind::Sound(s) => s.local.orient = orientation,
+                ComponentKind::Deformable(d) => d.pose(None, Some(world), None),
                 ComponentKind::Compound(k) => {
                     k.local.orient = orientation;
                     let inst = words(&mul_matrix(&mat(&k.local.orient), &mat(&k.offset.orient)));
@@ -716,6 +1316,16 @@ impl EntityControls for Controls {
                 }
                 return;
             }
+            if let ComponentKind::Sound(snd) = &c.kind {
+                *out = snd.local.pos;
+                return;
+            }
+            if let ComponentKind::Deformable(d) = &c.kind {
+                if let Some((pos, _)) = d.character_pose() {
+                    *out = c.frame.pos_to_frame(pos);
+                }
+                return;
+            }
             let world = match &c.kind {
                 ComponentKind::Camera { slot } => pool.slot_mut(*slot).map(|s| s.pos),
                 ComponentKind::Marker { world } => Some(world.pos),
@@ -732,6 +1342,16 @@ impl EntityControls for Controls {
             if let ComponentKind::Compound(k) = &c.kind {
                 if let Some((_, orient)) = k.instance_pose() {
                     *out = k.local_orient(&c.frame, &orient);
+                }
+                return;
+            }
+            if let ComponentKind::Sound(snd) = &c.kind {
+                *out = snd.local.orient;
+                return;
+            }
+            if let ComponentKind::Deformable(d) = &c.kind {
+                if let Some((_, orient)) = d.character_pose() {
+                    *out = c.frame.orient_to_frame(&orient);
                 }
                 return;
             }
@@ -776,6 +1396,83 @@ impl EntityControls for Controls {
         }
     }
 
+    /// `StartSound(desc, time)`: from the event's sound start, looping by
+    /// its flag bit 3, unless the script is paused (the port's scripts
+    /// are not paused while their engine ticks).
+    fn start_sound(&mut self, event: EventRef<'_>, time_ms: i32) -> i32 {
+        let start = match &event.desc.payload {
+            EventPayload::StartSound { start_time } => *start_time,
+            _ => 0,
+        };
+        let offset = start
+            .wrapping_sub(event.desc.common.start_ms)
+            .wrapping_add(time_ms);
+        let looping = event.desc.common.flags & 8 != 0;
+        self.with(|c, _| {
+            if let ComponentKind::Sound(s) = &mut c.kind {
+                s.start_sound(false, offset, looping, event.id);
+            }
+        });
+        0
+    }
+
+    fn stop_sound(&mut self, _event: EventRef<'_>) {
+        self.with(|c, _| {
+            if let ComponentKind::Sound(s) = &mut c.kind {
+                s.stop_sound();
+            }
+        });
+    }
+
+    fn set_audio_props(
+        &mut self,
+        props: &neuron_core::scene_script::entity::AudioProps,
+        mask: i32,
+    ) {
+        let words = audio_words(props);
+        self.with(|c, _| {
+            if let ComponentKind::Sound(s) = &mut c.kind {
+                s.set_audio_props(&words, mask);
+            }
+        });
+    }
+
+    fn get_audio_props(
+        &mut self,
+        props: &mut neuron_core::scene_script::entity::AudioProps,
+        mask: i32,
+    ) {
+        self.with(|c, _| {
+            if let ComponentKind::Sound(s) = &c.kind {
+                let w = &s.props;
+                if mask & 0x1 != 0 {
+                    props.attenuation = f32::from_bits(w[0]);
+                }
+                if mask & 0x2 != 0 {
+                    props.pan = f32::from_bits(w[1]);
+                }
+                if mask & 0x4 != 0 {
+                    props.dmin = f32::from_bits(w[2]);
+                }
+                if mask & 0x8 != 0 {
+                    props.dmax = f32::from_bits(w[3]);
+                }
+                if mask & 0x10 != 0 {
+                    props.ain = w[4].cast_signed();
+                }
+                if mask & 0x20 != 0 {
+                    props.aout = w[5].cast_signed();
+                }
+                if mask & 0x40 != 0 {
+                    props.atout = f32::from_bits(w[6]);
+                }
+                if mask & 0x80 != 0 {
+                    props.rmix = f32::from_bits(w[7]);
+                }
+            }
+        });
+    }
+
     fn start_motion(&mut self, event: EventRef<'_>) -> i32 {
         if let EventPayload::Motion {
             start_time,
@@ -817,6 +1514,23 @@ impl EntityControls for Controls {
     /// instance's transform (unchanged for -1); HARDPOINT: the named
     /// hardpoint's frame on its instance (unchanged when unknown); any
     /// other part or type: reported, unchanged.
+    fn set_floor_height(&mut self, height: f32) {
+        self.with(|c, _| {
+            let frame = c.frame;
+            if let ComponentKind::Deformable(d) = &mut c.kind {
+                d.set_floor_height(&frame, height);
+            }
+        });
+    }
+
+    fn get_floor_height(&mut self, out: &mut f32) {
+        self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &c.kind {
+                *out = d.floor_height;
+            }
+        });
+    }
+
     fn get_hardpoint_xform(
         &mut self,
         target_type: i32,
@@ -824,6 +1538,10 @@ impl EntityControls for Controls {
         xform: &mut [f32; 12],
     ) {
         self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &c.kind {
+                d.hardpoint_xform(&c.frame, target_type, name.unwrap_or_default(), xform);
+                return;
+            }
             let ComponentKind::Compound(k) = &c.kind else {
                 return;
             };
@@ -877,6 +1595,9 @@ impl EntityControls for Controls {
 
 /// `GScriptCompoundFile`.
 const SCRIPT_COMPOUND: &str = "Client\\Gf\\ScriptCompound.cpp";
+
+/// `GScriptDeformableFile`.
+const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
 
 impl Controls {
     fn camera_set(&self, write: CameraWrite) {
@@ -999,5 +1720,137 @@ mod tests {
         k.stop();
         assert_eq!(k.playing, [false; MOTION_SLOTS]);
         assert_eq!(k.event, [-1; MOTION_SLOTS]);
+    }
+
+    #[test]
+    fn a_streamed_sound_restarts_its_prestarted_source_and_leaves_the_list() {
+        let sounds = SharedSounds::default();
+        let events = SharedSoundEvents::default();
+        let mut s = ScriptSound::new(b"music_sting", false, sounds.clone());
+        s.streamer = true;
+        s.events = Some(events.clone());
+        let component = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: None,
+            entity_type: entity::SOUND,
+            reference: false,
+            kind: ComponentKind::Scene { ambient: [0.0; 3] },
+        }));
+        events.borrow_mut().push(SoundEventNode {
+            event_id: 4,
+            arch: s.sound_id.map(ScriptArch::Sound),
+            streamer: true,
+            sound: component,
+            start_ms: 0,
+            end_ms: 1000,
+            looping: false,
+            spatial: false,
+            token: Some(77),
+            started: true,
+        });
+        // The event's prestarted source is restarted and becomes the
+        // sound's.
+        s.start_sound(false, 30, false, 4);
+        assert_eq!(s.token, 77);
+        let commands = std::mem::take(&mut sounds.borrow_mut().commands);
+        assert!(matches!(
+            commands[0],
+            SoundCommand::RestartStreamed {
+                token: 77,
+                offset: 30,
+                ..
+            }
+        ));
+        assert!(!events.borrow()[0].started);
+        // Stopped, its node leaves the script's list.
+        s.stop_sound();
+        assert!(events.borrow().is_empty());
+        // Another event without a prestarted source plays a new stream.
+        s.start_sound(false, 0, true, 9);
+        let commands = std::mem::take(&mut sounds.borrow_mut().commands);
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, SoundCommand::Play { flags: 5, .. }))
+        );
+    }
+
+    #[test]
+    fn a_voice_line_resolves_its_message_and_plays_it() {
+        let sounds = SharedSounds::default();
+        let mut bgcs = |_: &crate::base::character_object::CharacterObject, t: &[u8]| t.to_vec();
+        // A Rellan line: rand() * n >> 15 over its last underscore, the `$B`
+        // dropped.
+        let mut rellan = ScriptSound::new(b"$BGCS_Rellan_greet_4", true, sounds.clone());
+        let mut draw = || 0x6000;
+        rellan.resolve_voice(7, None, &mut bgcs, &mut draw);
+        let name = b"GCS_Rellan_greet3".to_vec();
+        assert_eq!(
+            rellan.voice_line,
+            Some((7, neuron_core::id::create_id(&name), name))
+        );
+        assert!(!rellan.holds);
+        // A plain line keeps its template; it plays as a voice line.
+        let mut line = ScriptSound::new(b"DX_M01_0100_KING", true, sounds.clone());
+        line.resolve_voice(9, None, &mut bgcs, &mut || 0);
+        line.start_sound(false, 25, false, 1);
+        let commands = std::mem::take(&mut sounds.borrow_mut().commands);
+        assert!(matches!(
+            &commands[0],
+            SoundCommand::Play { .. }
+                | SoundCommand::PlayVoice {
+                    profile: 9,
+                    offset: 25,
+                    ..
+                }
+        ));
+        assert!(matches!(&commands[0], SoundCommand::PlayVoice { .. }));
+        // Not a voice line: nothing to resolve.
+        let mut plain = ScriptSound::new(b"amb_bar", false, sounds);
+        plain.resolve_voice(9, None, &mut bgcs, &mut || 0);
+        assert_eq!(plain.voice_line, None);
+    }
+
+    #[test]
+    fn a_script_sound_queues_its_play_refresh_and_stop() {
+        let sounds = SharedSounds::default();
+        let mut s = ScriptSound::new(b"ambience_bar", false, sounds.clone());
+        s.spatial = true;
+        s.use_script_fade = true;
+        let mut words = s.props;
+        words[0] = (-6.0f32).to_bits();
+        words[1] = 0.25f32.to_bits();
+        s.set_audio_props(&words, 0x3);
+        assert!(
+            sounds.borrow().commands.is_empty(),
+            "no source yet: no refresh"
+        );
+        s.start_sound(false, 120, true, 1);
+        s.stop_sound();
+        let token = s.token;
+        assert_eq!(
+            sounds.borrow().commands,
+            [
+                SoundCommand::Play {
+                    token,
+                    sound_id: neuron_core::id::create_id(b"ambience_bar"),
+                    flags: 0b11,
+                    offset: 120,
+                },
+                SoundCommand::Refresh {
+                    token,
+                    attenuation: -6.0,
+                    use_fade: true,
+                    pan: 25.0,
+                    position: [0.0; 3],
+                },
+                SoundCommand::Stop { token },
+            ]
+        );
+        let mut ambient = ScriptSound::new(b"BackgroundAmbient", false, sounds.clone());
+        assert!(ambient.ambient && ambient.sound_id.is_none());
+        sounds.borrow_mut().commands.clear();
+        ambient.set_audio_props(&words, 0x1);
+        assert_eq!(sounds.borrow().commands, [SoundCommand::SnapFade(-6.0)]);
     }
 }
