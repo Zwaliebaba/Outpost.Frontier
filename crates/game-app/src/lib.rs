@@ -56,6 +56,7 @@ pub mod session;
 pub mod session_flags;
 pub mod space_camera;
 pub mod space_camera_first;
+pub mod space_camera_script;
 pub mod space_camera_third;
 pub mod space_effects;
 pub mod space_frame;
@@ -222,6 +223,19 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut engine = create_engine(engine_config, None, Some(window.hwnd()))
         .map_err(|e| failure(e.to_string()))?;
     for notice in &engine.notices {
+        writeln!(out, "engine: {notice}")?;
+    }
+    // `LoadClientDataValue`'s `sounds` and `voices` keys
+    // (`LoadClientSoundArchIni`, `LoadClientVoicesIni`) and
+    // `audio\SoundCFG.ini`: the client's sound archetypes and voice profiles.
+    let notices = engine.notices.len();
+    let tables = engine.load_sound_tables();
+    writeln!(
+        out,
+        "sounds: {} archetypes, {} voice profiles",
+        tables.sounds, tables.voices
+    )?;
+    for notice in &engine.notices[notices..] {
         writeln!(out, "engine: {notice}")?;
     }
     // InitializeEngine's interface windows: the briefing's parent, the

@@ -204,7 +204,7 @@ fn put_on_port(cx: &mut Cx<'_>, ship: ObjHandle, host: ObjHandle, port: i32) {
 /// `Server_PhysicsUpdate` and the global time.
 fn tick(cx: &mut Cx<'_>, dt: f32) {
     world::physics_update(cx, dt);
-    cx.world.update_global_time(dt);
+    cx.world.update_global_time(f64::from(dt));
 }
 
 /// The arrival point of `Solar::ChooseSystemArrivalLocation` for a gate:

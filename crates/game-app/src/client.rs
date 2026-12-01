@@ -343,6 +343,9 @@ pub struct ClientCore<'a, C: Clock> {
     loading_requested: bool,
     /// The server's identity: a new number for every server started.
     server_count: u64,
+    /// The server whose CRT state the client's generators share
+    /// ([`Self::server_count`] when linked).
+    rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
     start_server: StartLocalServer<'a>,
@@ -443,6 +446,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 options_page: None,
                 loading_requested: false,
                 server_count: 0,
+                rand_linked: None,
                 iclient_log: None,
                 start_server,
                 request,
@@ -823,6 +827,71 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `HUD_Receiver::Update`'s comm step (not while the local server's
+    /// tick is skipped): the receiver's slots over the inboxes, the client's
+    /// sound layer and the shared world; the `CommComplete`s sent.
+    fn update_comm(&mut self) {
+        if self.skip_local_server_tick() {
+            return;
+        }
+        let single_player = !self.core.multiplayer;
+        let (interface, core) = (&mut self.interface, &mut self.core);
+        let Some(link) = core.link.as_mut() else {
+            return;
+        };
+        let world = core.session.as_deref_mut().map(|s| &*s.world());
+        let receiver = &mut link.receiver;
+        let character = receiver.player.character_id;
+        let player = receiver
+            .objects
+            .find(character, 1)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.and_then(|w| w.get(h)))
+            .map(|o| (character, o.engine.position));
+        let mut completed = Vec::new();
+        interface.with_ui_and_sound(&mut |ui, sound| {
+            let Some(ui) = ui else {
+                return;
+            };
+            let Some(node) = crate::hud::receiver::find(ui) else {
+                return;
+            };
+            let Some(mut slots) = ui
+                .widget_mut::<crate::hud::receiver::HudReceiver>(node)
+                .map(|r| std::mem::take(&mut r.slots))
+            else {
+                return;
+            };
+            let dt = ui.frame_time as f32;
+            let letterbox = ui.services.letterbox_visible();
+            let ui_sounds = {
+                let catalog = |ids: u32| ui.ids_string(ids);
+                let mut host = crate::hud::comm::ClientComm {
+                    sound: &mut *sound,
+                    world,
+                    objects: &receiver.objects,
+                    player,
+                    letterbox,
+                    ui_sounds: Vec::new(),
+                    ids: &catalog,
+                };
+                completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
+                std::mem::take(&mut host.ui_sounds)
+            };
+            for slot in ui_sounds {
+                ui.services.play_or_rewind_ui_sound_slot(slot);
+            }
+            if let Some(r) = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node) {
+                r.slots = slots;
+            }
+        });
+        for c in completed {
+            link.send(ToServer::Client(
+                game_sim::protocol::ClientMessage::CommComplete(c.packet()),
+            ));
+        }
+    }
+
     /// The HUD's commands that reach the player's ship applied in single
     /// player's shared world, their packets sent (`hud::apply_commands`).
     fn apply_hud_commands(&mut self) {
@@ -963,6 +1032,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     fn update_global_time(&mut self, dt: f64) {
         self.core.frame_dt = dt;
         self.core.clock.update_global_time(dt);
+        // One process-wide clock in the reference: in single player the
+        // server's objects (the shared world) read the same global time.
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            session.world().update_global_time(dt);
+        }
     }
     fn single_player(&self) -> bool {
         !self.core.multiplayer
@@ -1009,6 +1085,26 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             {
                 perf.clone_from(&self.core.preferences.perf);
             }
+            state.nn_screen_up = self.core.nn_screen_up;
+            state.location_in_transition = self.core.location.in_transition;
+            // `GetPlayerBaseId() & 0x3fffffff`: the selected character's
+            // base (`G_PlayerBaseId`, written at the character select only).
+            state.docked = self
+                .core
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.selected.as_ref())
+                .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
+        }
+        // And the game options as the engine holds them (`GetGameOption`).
+        {
+            let options = neuron_client::engine::options::GameOptions {
+                values: std::array::from_fn(|i| self.interface.game_option(i as u32)),
+            };
+            let mut state = self.core.services.borrow_mut();
+            if state.game_options.as_ref() != Some(&options) {
+                state.game_options = Some(options);
+            }
         }
         let Some(ui) = self.interface.ui() else {
             return;
@@ -1025,8 +1121,21 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
+        // `HUD_Receiver::Update`'s comm slots.
+        self.update_comm();
     }
     fn tick_local_server(&mut self, dt: f32) {
+        // One CRT state per thread in the reference: in single player the
+        // client's generators draw from the in-process server's (D1421).
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+            && self.core.rand_linked != Some(self.core.server_count)
+        {
+            let shared = session.world().rng().share();
+            self.core.location_parts.rand.link(&shared);
+            self.interface.with_sound(&mut |s| s.link_rand(&shared));
+            self.core.rand_linked = Some(self.core.server_count);
+        }
         let skip = self.skip_local_server_tick();
         let core = &mut self.core;
         let Some(link) = core.link.as_mut() else {
@@ -1194,6 +1303,15 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
         l.receiver.player.session_flags
     });
     crate::hud::hand_client_state(ui, &hud, flags, core.status_latches);
+    // `HUD_Receiver::Init`: both comm inboxes emptied.
+    if hud
+        .items
+        .iter()
+        .any(|i| i.name() == crate::hud::receiver::SECTION)
+        && let Some(link) = core.link.as_mut()
+    {
+        link.receiver.player.comm.clear();
+    }
     hud
 }
 
@@ -1352,9 +1470,10 @@ fn beam_texture<I: Interface, C: Clock>(
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
-/// option). The HUD's turret and rear views (P5.7), the letterbox (P5.4)
-/// and the NeuroNet main button's panel (P5.10) stay false until those
-/// packages (D1112).
+/// option), and the client's letterbox (`IsLetterboxVisible`, which the
+/// script camera raises). The HUD's turret and rear views (P5.7) and the
+/// NeuroNet main button's panel (P5.10) stay false until those packages
+/// (D1112).
 fn flight_frame<C: Clock>(
     ui: Option<&mut Ui>,
     core: &ClientCore<'_, C>,
@@ -1366,6 +1485,7 @@ fn flight_frame<C: Clock>(
         } else {
             core.frame_dt
         },
+        letterbox: core.cinema.letterbox.visible(),
         ..crate::player_behavior::FlightFrame::default()
     };
     if let Some(ui) = ui {
@@ -1436,6 +1556,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
         let mut app = launched_app(surface, system);
+        if let Some(session) = cx.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            app.rand.link(&session.world().rng().share());
+        }
+        // A script request of the entry's frame (the opening's camera)
+        // finds the cameras ready, as in `InitSpaceState`'s last wait.
+        if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            space_state::take_script_requests(&mut app, link, session.world());
+        }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
@@ -1590,6 +1721,24 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::WeaponsFrame { options, fx },
             );
         });
+        // The script camera's letterbox targets (`SetLetterboxTarget`),
+        // then the bars on the active camera (`UpdateLetterbox`).
+        for effect in std::mem::take(&mut app.script_effects) {
+            if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
+                let opaque = core.cinema.fade.opaque();
+                core.cinema.letterbox.set_target(target, speed, opaque);
+            }
+        }
+        if let Some(mode) = app.cameras.active() {
+            let camera = &mut app.cameras.camera_mut(mode).camera;
+            let surface = (camera.surface.width, camera.surface.height);
+            core.cinema.letterbox.update_space(
+                Some((crate::cinema::space_camera_key(mode), camera)),
+                surface,
+                dt,
+            );
+        }
+        core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
             for _ in 0..broadcasts {

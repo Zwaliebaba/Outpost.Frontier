@@ -528,7 +528,7 @@ fn a_jettison_makes_loot_at_the_computed_launch_point() {
     for _ in 0..400 {
         let before = cx.world.rng().clone();
         world::step_system(&mut cx, he01(), 0.05);
-        cx.world.update_global_time(0.05);
+        cx.world.update_global_time(f64::from(0.05_f32));
         if !of_kind(&cx, ObjectKind::Loot).is_empty() {
             draws = Some(before);
             break;
@@ -589,7 +589,7 @@ fn a_jettison_makes_loot_at_the_computed_launch_point() {
     assert_eq!(state.timer, game_sim::object::ship::JETTISON_CLEARANCE_TIME);
     for _ in 0..100 {
         world::step_system(&mut cx, he01(), 0.05);
-        cx.world.update_global_time(0.05);
+        cx.world.update_global_time(f64::from(0.05_f32));
     }
     let state = cx
         .logic
@@ -648,7 +648,7 @@ fn a_cargo_stack_decays() {
     // second times 1.125.
     for frame in 1..=9 {
         world::step_system(&mut cx, he01(), 0.125);
-        cx.world.update_global_time(0.125);
+        cx.world.update_global_time(f64::from(0.125_f32));
         let expected = if frame < 9 { 100.0 } else { 98.875 };
         assert_eq!(stack_state(&cx, h).1, expected, "frame {frame}");
     }

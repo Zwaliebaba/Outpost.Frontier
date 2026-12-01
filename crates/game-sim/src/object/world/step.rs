@@ -643,13 +643,14 @@ impl World {
     /// (a harness that steps one system per frame).
     pub fn step(&mut self, system: u32, dt: f32) {
         self.step_with(system, dt, &mut NoServerHooks);
-        self.update_global_time(dt);
+        self.update_global_time(f64::from(dt));
     }
 
     /// `Timing::UpdateGlobalTime`: once per frame, whatever number of
-    /// systems the frame steps (the executables' frame loops).
-    pub fn update_global_time(&mut self, dt: f32) {
-        self.time += f64::from(dt);
+    /// systems the frame steps (the executables' frame loops: the client's
+    /// frame in single player, the dedicated server's thread otherwise).
+    pub fn update_global_time(&mut self, dt: f64) {
+        self.time += dt;
     }
 
     /// [`World::step`] with the server's hooks (decision record 0007,

@@ -293,7 +293,7 @@ fn serve(
         let now = Instant::now();
         let real_dt = (now - last_frame).as_secs_f64();
         last_frame = now;
-        host.frame(frame.elapsed as f32, real_dt);
+        host.frame(frame.elapsed, real_dt);
         load.push(neuron_core::num::trunc_to_i32(
             frame_start.elapsed().as_secs_f64() * 1000.0,
         ));

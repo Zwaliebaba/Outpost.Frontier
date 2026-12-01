@@ -219,11 +219,15 @@ where
         neuron_server::tick::elapse_time(&mut cx, dt, real_dt);
     }
 
-    /// One frame of the server thread: [`Self::update`], then
-    /// [`Self::elapse_time`], then the transport's flush, then the reports
-    /// to the log.
-    pub fn frame(&mut self, dt: f32, real_dt: f64) -> Pumped {
+    /// One frame of the server thread (`ServerThreadProc`): [`Self::update`],
+    /// the global time (`Timing::UpdateGlobalTime(Elapsed)`), then
+    /// [`Self::elapse_time`] with `Elapsed` as a float, then the
+    /// transport's flush, then the reports to the log.
+    pub fn frame(&mut self, elapsed: f64, real_dt: f64) -> Pumped {
         let pumped = self.update();
+        self.world.update_global_time(elapsed);
+        #[allow(clippy::cast_possible_truncation)]
+        let dt = elapsed as f32;
         self.elapse_time(dt, real_dt);
         self.transport.borrow_mut().flush();
         drain_reports(&mut self.logic.reports);

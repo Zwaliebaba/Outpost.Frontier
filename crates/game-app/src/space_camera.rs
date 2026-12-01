@@ -17,8 +17,10 @@
 //!   camera's position for the star sphere, the dust and the fog.
 //!
 //! Each concrete camera's own motion (first person, chase, turret, rear
-//! view, death, script, static, docking), its activation with the window's
-//! rectangle and its attach to the player are P5.4b's.
+//! view, death, static, docking), its activation with the window's
+//! rectangle and its attach to the player are P5.4b's; the script camera
+//! is [`crate::space_camera_script`], which the controller activates and
+//! deactivates from [`SpaceCameras::installs`].
 
 use game_sim::object::ObjHandle;
 use neuron_client::ui::camera::Camera;
@@ -254,6 +256,10 @@ pub struct SpaceCameras {
     pub switched: bool,
     /// The last switch was to `script`.
     pub last_was_script: bool,
+    /// Each install since the controller last took them: the outgoing
+    /// and the incoming camera. The cameras with their own activation and
+    /// deactivation (the script camera) run them from these, in order.
+    pub installs: Vec<(Option<SpaceCameraMode>, Option<SpaceCameraMode>)>,
 }
 
 impl SpaceCameras {
@@ -266,6 +272,7 @@ impl SpaceCameras {
             player_preference: 1,
             switched: false,
             last_was_script: false,
+            installs: Vec::new(),
         }
     }
 
@@ -412,6 +419,7 @@ impl SpaceCameras {
             return;
         }
         let old = self.active_camera().map(|c| c.camera.world);
+        self.installs.push((self.active, mode));
         self.active = mode;
         if let Some(mode) = mode {
             let camera = &mut self.cameras[mode.index()];
