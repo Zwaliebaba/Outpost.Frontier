@@ -304,6 +304,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// What the bar's panels read as `OnScaleFinished` makes them, kept
     /// current each frame (D1260: the parts the client cannot fill yet).
     pub panel_inputs: Rc<RefCell<crate::neuronet::PanelInputs>>,
+    /// The client's copies the panels' inputs are filled from (the
+    /// infocard map, the docked base's market view and system object).
+    pub panel_sources: crate::neuronet::panel_sources::PanelSources,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
@@ -417,6 +420,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 hud_ini: None,
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
+                panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
                 nn_arrival_text: None,
                 ship_cameras: None,
                 weapon_data: None,
@@ -439,8 +443,10 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
 
 impl<C: Clock> ClientCore<'_, C> {
     /// The bar's panel maker over [`Self::panel_inputs`], once
-    /// `NnSystemInit` made the bar.
-    fn install_panel_maker(&self, ui: &mut Ui) {
+    /// `NnSystemInit` made the bar, and `NnSystemInit`'s
+    /// `InfocardMapCreate` (the infocard map read through the session's
+    /// data).
+    fn install_panel_maker(&mut self, ui: &mut Ui) {
         crate::neuronet::main_button::set_panel_maker(
             ui,
             self.nn_main_button,
@@ -448,14 +454,20 @@ impl<C: Clock> ClientCore<'_, C> {
                 &self.panel_inputs,
             ))),
         );
+        let source = self
+            .session
+            .as_deref()
+            .and_then(|s| s.world_ref().data_source());
+        self.panel_sources.load_infocard_map(source);
     }
 
     /// Before the bar's frame and the commands that reach it: the gates its
     /// `OnEvent` and `Draw` read (`G_bNnScreenUp`, the location's
-    /// transition, docked), and the panels' inputs the client has: the
-    /// player's system (the base's when docked) for the navigation map and
-    /// the information window, the base, and single player. The rest is
-    /// D1260's.
+    /// transition, docked), and the panels' inputs from the client's state
+    /// ([`crate::neuronet::panel_sources`]): the player's system (the
+    /// base's when docked), the base with its market and system object, the
+    /// player's money, ship, visit map and mission log, the game data's
+    /// tables, and single player. The rest is D1260's.
     fn sync_bar(&mut self, ui: &mut Ui) {
         let docked = self.location.current_base != 0;
         crate::neuronet::main_button::set_gates(
@@ -468,33 +480,21 @@ impl<C: Clock> ClientCore<'_, C> {
             },
         );
         let base_id = self.location.current_base;
-        let single_player = !self.multiplayer;
-        let in_space = self.link.as_ref().map_or(0, space_state::player_system);
-        let (system, system_name, base_name) =
-            self.session.as_deref_mut().map_or((in_space, 0, 0), |s| {
-                let data = s.world().data();
-                let base = data.universe.bases.get(&base_id);
-                let system = base.map_or(in_space, |b| b.system);
-                let name = data
-                    .universe
-                    .systems
-                    .get(&system)
-                    .map_or(0, |sys| sys.strid_name);
-                (system, name, base.map_or(0, |b| b.strid_name))
-            });
-        let mut inputs = self.panel_inputs.borrow_mut();
-        inputs.navmap.player_system = system;
-        inputs.navmap.player_system_name_ids = system_name;
-        inputs.navmap.player_system_hidden = crate::neuronet::navmap::HIDDEN_SYSTEMS
-            .iter()
-            .any(|n| neuron_core::id::create_id(n) == system);
-        inputs.help.docked = docked;
-        inputs.help.system_name_ids = system_name;
-        inputs.help.base_name_ids = base_name;
-        inputs.inventory.single_player = single_player;
-        inputs.inventory.base_name_ids = base_name;
-        inputs.story_star.single_player = single_player;
-        inputs.player_info.single_player = single_player;
+        let space_system = self.link.as_ref().map_or(0, space_state::player_system);
+        let world = self.session.as_deref().map(|s| s.world_ref());
+        let frame = crate::neuronet::panel_sources::PanelFrame {
+            data: world.map(|w| w.data()),
+            source: world.and_then(|w| w.data_source()),
+            server: self.server_count,
+            player: self.link.as_ref().map(|l| &l.receiver.player),
+            base_id,
+            base_loads: self.location.base_loads(),
+            market: self.location.market(base_id),
+            space_system,
+            single_player: !self.multiplayer,
+        };
+        self.panel_sources
+            .fill(&frame, &mut self.panel_inputs.borrow_mut());
     }
 
     /// The frame's x87 precision is 24 bits: the client's frames 1 and 2
@@ -1700,6 +1700,8 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
             &mut cx.core.nn_arrival_text,
         );
     }
+    // `InfocardMapDestroy`.
+    cx.core.panel_sources.free_infocard_map();
 }
 
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
