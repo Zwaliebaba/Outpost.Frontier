@@ -363,6 +363,13 @@ pub struct ClientCore<'a, C: Clock> {
     rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
+    /// The dropped links' receivers' counts of the messages no handler
+    /// takes and of the slots' unported effects, by name, for the oracle's
+    /// `unported.jsonl`.
+    unported_kept: (
+        std::collections::BTreeMap<&'static str, u32>,
+        std::collections::BTreeMap<&'static str, u32>,
+    ),
     start_server: StartLocalServer<'a>,
     request: LocalServerRequest,
     now: Box<dyn FnMut() -> f64 + 'a>,
@@ -467,6 +474,10 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 server_count: 0,
                 rand_linked: None,
                 iclient_log: None,
+                unported_kept: (
+                    std::collections::BTreeMap::new(),
+                    std::collections::BTreeMap::new(),
+                ),
                 start_server,
                 request,
                 now,
@@ -549,6 +560,36 @@ impl<C: Clock> ClientCore<'_, C> {
             .unwrap_or_default()
     }
 
+    /// The oracle's `unported.jsonl` (port only, no C++ counterpart): one
+    /// line per message no receiver handler takes (`kind` "message") and per
+    /// slot effect left unported (`kind` "effect"), with the run's count,
+    /// over every link of the run, in name order.
+    #[must_use]
+    pub fn unported_lines(&self) -> Vec<String> {
+        let mut messages = self.unported_kept.0.clone();
+        let mut effects = self.unported_kept.1.clone();
+        if let Some(l) = self.link.as_ref() {
+            for (name, n) in &l.receiver.unported {
+                *messages.entry(name).or_default() += n;
+            }
+            for (name, n) in &l.receiver.unported_effects {
+                *effects.entry(name).or_default() += n;
+            }
+        }
+        let mut lines = Vec::new();
+        for (kind, map) in [("message", &messages), ("effect", &effects)] {
+            for (name, n) in map {
+                let mut j = crate::oracle::json::OracleJson::new();
+                j.str("rec", "unported")
+                    .str("kind", kind)
+                    .str("name", name)
+                    .uint("count", *n);
+                lines.push(j.finish());
+            }
+        }
+        lines
+    }
+
     /// `ShutdownServerConnection`: unless an intro mode is requested, the
     /// server shut down (its `Shutdown` calls the client's) and dropped.
     /// The login manager's `Logout` asks the server to drop the connection,
@@ -560,6 +601,12 @@ impl<C: Clock> ClientCore<'_, C> {
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
+            for (name, n) in &link.receiver.unported {
+                *self.unported_kept.0.entry(name).or_default() += n;
+            }
+            for (name, n) in &link.receiver.unported_effects {
+                *self.unported_kept.1.entry(name).or_default() += n;
+            }
         }
         self.session = None;
     }
