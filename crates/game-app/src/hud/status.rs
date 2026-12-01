@@ -265,6 +265,18 @@ pub enum ShipCommand {
     UseRepair,
     /// The shield batteries (0x90).
     UseBattery,
+    /// `TractorInAllLoot` (0x6f).
+    TractorAllLoot,
+    /// A launcher of the weapon list fired alone at the aim point (0xa1
+    /// to 0xaa).
+    FireLauncher(u16),
+    /// `FireWeaponGroup(group)` (0xab to 0xb0): `all` when the group is
+    /// the panel's active one, which fires every active launcher.
+    FireGroup { group: i32, all: bool },
+    /// `FireSeekerGuns(mode)` (0xbc, 0xc0, 0xc1; [`super::fire::seeker_ids`]).
+    FireSeekers(i32),
+    /// The mine droppers (0xbd, true) or counter-measure droppers (0xbe).
+    FireDroppers(bool),
 }
 
 fn r(v: f64) -> f32 {
@@ -871,6 +883,50 @@ impl HudStatus {
             // USER_STATUS, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
             0x5e | 0x6d => {
                 self.run(ui, id, |s, ui, _| s.slot12(ui));
+                true
+            }
+            // USER_COLLECT_LOOT: the loot near the ship tractored in
+            // (applied by the client).
+            0x6f => {
+                self.state.pending.push(ShipCommand::TractorAllLoot);
+                true
+            }
+            // USER_FIRE_WEAPON1 to 10: that row's launcher fired alone (no
+            // top-row offset).
+            0xa1..=0xaa => {
+                let row = (msg - 0xa1) as usize;
+                if let Some(w) = self.state.weapons.get(row) {
+                    self.state.pending.push(ShipCommand::FireLauncher(w.sub_id));
+                }
+                true
+            }
+            // USER_FIRE_WEAPON_GROUP1 to 6: the group fired, all active
+            // launchers for the active group.
+            0xab..=0xb0 => {
+                let group = i32::try_from(msg - 0xab).unwrap_or(0);
+                let all = group == self.state.active_weapon_group;
+                self.state
+                    .pending
+                    .push(ShipCommand::FireGroup { group, all });
+                true
+            }
+            // USER_LAUNCH_MISSILES, USER_LAUNCH_TORPEDOS,
+            // USER_LAUNCH_CRUISE_DISRUPTORS: the seeker guns of the kind.
+            0xbc | 0xc0 | 0xc1 => {
+                let mode = match msg {
+                    0xbc => super::fire::SEEKER_MISSILES,
+                    0xc0 => super::fire::SEEKER_TORPEDOES,
+                    _ => super::fire::SEEKER_CRUISE_DISRUPTORS,
+                };
+                self.state.pending.push(ShipCommand::FireSeekers(mode));
+                true
+            }
+            // USER_LAUNCH_MINES, USER_LAUNCH_COUNTERMEASURES: every dropper
+            // of the kind.
+            0xbd | 0xbe => {
+                self.state
+                    .pending
+                    .push(ShipCommand::FireDroppers(msg == 0xbd));
                 true
             }
             _ => false,

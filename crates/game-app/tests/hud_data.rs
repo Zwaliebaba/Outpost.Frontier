@@ -1024,6 +1024,8 @@ fn the_contact_list_and_the_target_in_flight() {
                     ship_arch: 0,
                     single_player: true,
                     credits: 0,
+                    objects: None,
+                    fires: &mut Vec::new(),
                 },
             );
             // The client's order: the interface's update, then the space

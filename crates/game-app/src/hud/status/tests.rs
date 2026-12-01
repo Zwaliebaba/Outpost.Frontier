@@ -206,8 +206,6 @@ fn the_panel_commands_toggle_it_and_switch_the_weapon_list() {
     assert!(on_event(&mut ui, 0x57, in_flight));
     let s = ui.widget::<HudStatus>(id).unwrap();
     assert_eq!((s.state.rows_on, s.input.session_flags & 4), (1, 4));
-    // The loot tractor is not taken yet (D2002).
-    assert!(!on_event(&mut ui, 0x6f, in_flight));
 }
 
 #[test]
@@ -286,4 +284,82 @@ fn the_weapon_group_and_launcher_commands_wait_for_the_client() {
         std::mem::take(&mut s.state.pending),
         [ShipCommand::SelectGroup(2), ShipCommand::ToggleLauncher(12)]
     );
+}
+
+#[test]
+fn the_loot_and_fire_commands_wait_for_the_client() {
+    let (mut ui, id) = panel();
+    let gates = crate::hud::EventGates {
+        mouse_pick_blocked: false,
+        player_ship: true,
+        key_down: true,
+    };
+    let on_event = |ui: &mut Ui, msg: u32, gates| {
+        ui.with_widget(id, false, |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<HudStatus>()
+                .is_some_and(|s| s.on_event(ui, id, msg, gates))
+        })
+    };
+    ui.widget_mut::<HudStatus>(id).unwrap().state.weapons = vec![
+        StatusWeapon {
+            sub_id: 11,
+            ..StatusWeapon::default()
+        },
+        StatusWeapon {
+            sub_id: 12,
+            ..StatusWeapon::default()
+        },
+    ];
+    // Without a player ship nothing is taken.
+    assert!(!on_event(&mut ui, 0x6f, crate::hud::EventGates::default()));
+    assert!(!on_event(&mut ui, 0xa1, crate::hud::EventGates::default()));
+    assert!(on_event(&mut ui, 0x6f, gates));
+    // A launcher alone; a row past the list is taken and does nothing.
+    assert!(on_event(&mut ui, 0xa2, gates));
+    assert!(on_event(&mut ui, 0xa1 + 5, gates));
+    // Group 1 (0xab) is the active group 0: every active launcher; group 2
+    // its list. Then group 2 selected makes 0xac fire all.
+    assert!(on_event(&mut ui, 0xab, gates));
+    assert!(on_event(&mut ui, 0xac, gates));
+    assert!(on_event(&mut ui, 0x92, gates));
+    assert!(on_event(&mut ui, 0xac, gates));
+    assert!(on_event(&mut ui, 0xab, gates));
+    // The seekers and the droppers.
+    for msg in [0xbc, 0xc0, 0xc1, 0xbd, 0xbe] {
+        assert!(on_event(&mut ui, msg, gates));
+    }
+    let s = ui.widget_mut::<HudStatus>(id).unwrap();
+    assert_eq!(
+        std::mem::take(&mut s.state.pending),
+        [
+            ShipCommand::TractorAllLoot,
+            ShipCommand::FireLauncher(12),
+            ShipCommand::FireGroup {
+                group: 0,
+                all: true
+            },
+            ShipCommand::FireGroup {
+                group: 1,
+                all: false
+            },
+            ShipCommand::SelectGroup(1),
+            ShipCommand::FireGroup {
+                group: 1,
+                all: true
+            },
+            ShipCommand::FireGroup {
+                group: 0,
+                all: false
+            },
+            ShipCommand::FireSeekers(crate::hud::fire::SEEKER_MISSILES),
+            ShipCommand::FireSeekers(crate::hud::fire::SEEKER_TORPEDOES),
+            ShipCommand::FireSeekers(crate::hud::fire::SEEKER_CRUISE_DISRUPTORS),
+            ShipCommand::FireDroppers(true),
+            ShipCommand::FireDroppers(false),
+        ]
+    );
+    // The store and turret commands are not taken yet (D2002).
+    assert!(!on_event(&mut ui, 0xb1, gates));
+    assert!(!on_event(&mut ui, 0xb7, gates));
 }

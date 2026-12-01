@@ -826,6 +826,63 @@ where
     lines
 }
 
+/// The HUD's fire commands at the start of the space update, before the
+/// frame's simulation (D1287): each request fired by the player's ship
+/// (`CliShipFireWeapons` with the player's connection) and the requests
+/// sent to the server. Nothing without the player's ship.
+pub fn hud_fire<T, S>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    session: &mut S,
+    weapons: WeaponsFrame<'_>,
+    fires: &[crate::hud::fire::FireRequest],
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+    S: Session + ?Sized,
+{
+    let single_player = session.single_player();
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let Some(ship) = ship else {
+        return;
+    };
+    let data = app.weapon_data.clone();
+    let player_id = link.receiver.login.connection_id;
+    let mut cx = crate::weapons_fx::FireCx {
+        world: session.world(),
+        objects: &mut link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        fx: weapons.fx,
+        options: weapons.options,
+        player: Some(ship),
+        player_id,
+        first_person: app.cameras.active()
+            == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+        single_player,
+    };
+    let mut messages = Vec::new();
+    for fire in fires {
+        #[allow(clippy::cast_possible_wrap)]
+        messages.extend(app.weapons.fire_weapons(
+            &mut cx,
+            ship,
+            &fire.ids,
+            fire.target,
+            player_id as i32,
+        ));
+    }
+    for m in messages {
+        link.send(ToServer::Common(
+            game_sim::protocol::CommonMessage::FireWeapon(m),
+        ));
+    }
+}
+
 /// After the frame's simulation: the bolts' pending effects and the bolts
 /// the world ended ([`crate::weapons_fx::WeaponsFx::sweep`]), then the
 /// frames the effects' attached sounds follow ([`follow_sounds`]).

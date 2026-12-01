@@ -204,8 +204,34 @@ fn the_mode_commands_set_the_mode_and_open_the_panel() {
     assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 2);
     // USER_FIRE_WEAPONS goes on to the other handlers.
     assert!(!on_event(&mut ui, id, 0xcc, IN_FLIGHT));
-    // The tractor command is not taken yet (D2002).
-    assert!(!on_event(&mut ui, id, 0x8b, IN_FLIGHT));
+}
+
+#[test]
+fn the_tractor_and_forward_fire_wait_for_the_client() {
+    let (mut ui, id) = panel();
+    // Without a player ship neither is taken.
+    assert!(!on_event(
+        &mut ui,
+        id,
+        0x8b,
+        crate::hud::EventGates::default()
+    ));
+    assert!(!on_event(
+        &mut ui,
+        id,
+        0xbb,
+        crate::hud::EventGates::default()
+    ));
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(!t.pending_tractor && !t.pending_fire_forward);
+    assert!(on_event(&mut ui, id, 0x8b, IN_FLIGHT));
+    assert!(on_event(&mut ui, id, 0xbb, IN_FLIGHT));
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert!(t.pending_tractor && t.pending_fire_forward);
+    assert_eq!(t.mode, 0);
+    // The group invite and the trade request are multiplayer's (D2002).
+    assert!(!on_event(&mut ui, id, 0xc9, IN_FLIGHT));
+    assert!(!on_event(&mut ui, id, 0xca, IN_FLIGHT));
 }
 
 #[test]
