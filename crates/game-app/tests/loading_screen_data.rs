@@ -98,6 +98,15 @@ fn the_bar_is_made_once_hidden_with_its_caption() {
         ui.node(n.id)
             .is_some_and(|n| n.is(neuron_client::ui::tree::VISIBLE))
     }));
+    // `LoadingScreenReset` at a space or base frame's end hides it again.
+    screen.reset(Some(&mut ui));
+    ui.update_all(1.0 / 30.0);
+    assert!(!screen.started);
+    assert!(
+        ui.node(id)
+            .is_some_and(|n| !n.is(neuron_client::ui::tree::VISIBLE)),
+        "hidden after the reset"
+    );
 }
 
 #[test]

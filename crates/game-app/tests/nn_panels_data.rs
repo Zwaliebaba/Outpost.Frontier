@@ -1240,3 +1240,101 @@ fn the_multiplayer_prompts_equal_the_cpp_clients_dumps() {
     assert_eq!(answer.result, 1);
     assert_eq!(answer.text.as_deref(), Some(&seed[..]));
 }
+
+/// The data files with a letterbox the test raises and lowers.
+struct LetterboxFiles {
+    files: DataFiles,
+    letterbox: Rc<std::cell::Cell<bool>>,
+}
+
+impl UiServices for LetterboxFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        self.files.data_file(path)
+    }
+    fn letterbox_visible(&mut self) -> bool {
+        self.letterbox.get()
+    }
+}
+
+/// The arrival caption's `Update` (`NnArrivalText::Update`): hidden while
+/// the letterbox is up; once it is down, the delay (2 s after
+/// `ShowSystemArrival`) runs out and the caption shows and starts typing;
+/// typed out, the hold time (2 s) runs out and the window tears itself
+/// down. The start system's caption (Omicron Major, no region).
+#[test]
+fn the_arrival_caption_waits_types_holds_and_goes() {
+    use game_app::neuronet::arrival_text::{self, NnArrivalText};
+    use neuron_client::ui::tree::VISIBLE;
+    let Some(mut engine) = bar_engine() else {
+        return;
+    };
+    let letterbox = Rc::new(std::cell::Cell::new(true));
+    let ui = engine.ui_mut().unwrap();
+    ui.services = Box::new(LetterboxFiles {
+        files: DataFiles(data_dir()),
+        letterbox: letterbox.clone(),
+    });
+    let mut window = None;
+    arrival_text::show_system_now(ui, &mut window, 0x30031);
+    let id = window.expect("the arrival caption");
+    let caption = ui.widget::<NnArrivalText>(id).unwrap().caption.unwrap();
+    let visible = |engine: &mut Engine<RecordingBackend>| {
+        let ui = engine.ui_mut().unwrap();
+        ui.node(caption).is_some_and(|n| n.flags & VISIBLE != 0)
+    };
+    let typing = |engine: &mut Engine<RecordingBackend>| {
+        let ui = engine.ui_mut().unwrap();
+        ui.node(caption)
+            .and_then(|n| n.widget())
+            .and_then(|w| w.text_control())
+            .is_some_and(|t| t.typewriter)
+    };
+    // Hidden, and the delay does not run, while the letterbox is up.
+    for _ in 0..90 {
+        frame(&mut engine);
+    }
+    assert!(!visible(&mut engine), "hidden under the letterbox");
+    let ui = engine.ui_mut().unwrap();
+    assert_eq!(
+        ui.widget::<NnArrivalText>(id).unwrap().delay.to_bits(),
+        2.0f32.to_bits()
+    );
+    // The letterbox down: the delay runs out after 2 s (61 frames of 1/30).
+    letterbox.set(false);
+    let mut shown_at = None;
+    for n in 1..=90 {
+        frame(&mut engine);
+        if visible(&mut engine) {
+            shown_at = Some(n);
+            break;
+        }
+    }
+    let shown_at = shown_at.expect("the caption shows once the delay runs out");
+    assert!((60..=62).contains(&shown_at), "shown at frame {shown_at}");
+    assert!(typing(&mut engine), "it starts typing as it shows");
+    // Typed out, then held 2 s, then torn down.
+    let mut typed_at = None;
+    let mut gone_at = None;
+    for n in 1..=400 {
+        frame(&mut engine);
+        let ui = engine.ui_mut().unwrap();
+        if ui.widget::<NnArrivalText>(id).is_none() {
+            gone_at = Some(n);
+            break;
+        }
+        if typed_at.is_none() && !typing(&mut engine) {
+            typed_at = Some(n);
+        }
+    }
+    let typed_at = typed_at.expect("the caption finishes typing");
+    let gone_at = gone_at.expect("the window tears itself down");
+    let held = gone_at - typed_at;
+    assert!((59..=62).contains(&held), "held {held} frames after typing");
+    let ui = engine.ui_mut().unwrap();
+    assert!(ui.node(caption).is_none(), "its caption went with it");
+    // The client's handle is dead: a new show makes a new window.
+    let mut again = window;
+    arrival_text::show_system_now(ui, &mut again, 0x30031);
+    assert_ne!(again, window);
+    assert!(ui.widget::<NnArrivalText>(again.unwrap()).is_some());
+}

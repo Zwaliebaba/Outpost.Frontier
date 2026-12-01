@@ -1,0 +1,34 @@
+# Masks of the port runs' tree comparisons (tests/port_runs_data.rs; the format is in
+# game_app::oracle::port_runs). One per line: run dump node key row. dump is a dump label or *
+# for every dump; the node's key is replaced by "*" on both sides and counted under the row,
+# which must be an open temporary divergence row (decision O53 (4)).
+#
+# run      dump           node                key   row
+port-t1    maneuver-dock  ReticleRangeText    pos   D2007
+port-t1    maneuver-dock  ReticleRangeText    text  D2007
+port-t1    maneuver-dock  CruiseProgressText  text  D2008
+port-l1    loaded         RoomControl1        flags D1232
+port-l1    loaded         RoomControl1        ctl   D1232
+port-l1    loaded         RoomControl2        flags D1232
+port-l1    loaded         RoomControl2        vis   D1232
+port-l1    loaded         RoomControl3        flags D1232
+port-l1    loaded         RoomControl3        vis   D1232
+port-l1    loaded         RoomControl4        flags D1232
+port-l1    loaded         RoomControl4        vis   D1232
+port-l1    loaded         RoomControl5        flags D1232
+port-l1    loaded         RoomControl5        vis   D1232
+port-l1    loaded         RoomControl6        flags D1232
+port-l1    loaded         RoomControl6        vis   D1232
+port-l1    loaded         RoomControl7        flags D1232
+port-l1    loaded         RoomControl7        vis   D1232
+port-l1    loaded         ButtonControl1      ctl   D1232
+port-l1    loaded         ButtonControl2      ctl   D1232
+port-l1    loaded         ButtonControl3      ctl   D1232
+port-l1    loaded         ButtonControl4      ctl   D1232
+port-l1    loaded         ButtonControl5      ctl   D1232
+port-t1    *              ToolTip             pos   D1233
+port-t1    *              ToolTip             text  D1233
+port-t1    *              ToolTip             tw    D1233
+port-t1    *              Rollover            pos   D1233
+port-t1    *              Rollover            text  D1233
+port-t1    subtarget-next SubtargetName       text  D1233
