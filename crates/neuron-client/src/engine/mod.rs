@@ -805,6 +805,13 @@ impl<B: Backend + 'static> Engine<B> {
                 Ok(file) => cursors.init(&file.data, &mut lib),
                 Err(_) => notices.push("mouse.ini: not loaded".to_owned()),
             }
+            if crate::input::mouse::trace_enabled() {
+                println!(
+                    "mouse-trace: cursors ready={} selected={}",
+                    cursors.ready,
+                    cursors.current().is_some()
+                );
+            }
             match data.read_file(b"Interface\\UI\\UITextures.ini") {
                 Ok(file) => {
                     ui_shape_db.load(&file.data, &mut lib);
@@ -1035,6 +1042,12 @@ impl<B: Backend + 'static> Engine<B> {
     /// (`MouseSetCursor`).
     pub fn cursors_mut(&mut self) -> &mut Cursors {
         &mut self.cursors
+    }
+
+    /// Applies the Ui's queued `MouseSetCursor` calls to the cursors, in
+    /// the order the controls and screens made them.
+    pub fn apply_cursor_requests(&mut self) {
+        apply_cursor_requests(self.ui.as_mut(), &mut self.cursors);
     }
 
     /// The `mouse.ini` cursors.
@@ -1939,5 +1952,23 @@ impl<B: Backend + 'static> fmt::Debug for Engine<B> {
             .field("frames", &self.frames)
             .field("notices", &self.notices)
             .finish_non_exhaustive()
+    }
+}
+
+/// The Ui's queued `MouseSetCursor` calls applied to the cursors, oldest
+/// first.
+fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
+    let Some(ui) = ui else {
+        return;
+    };
+    for (name, set_default) in ui.cursor_requests.drain(..) {
+        cursors.set_cursor(Some(&name), set_default);
+        if crate::input::mouse::trace_enabled() {
+            println!(
+                "mouse-trace: cursor {} default={set_default} selected={}",
+                String::from_utf8_lossy(&name),
+                cursors.current().is_some()
+            );
+        }
     }
 }

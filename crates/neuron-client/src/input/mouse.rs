@@ -151,6 +151,83 @@ impl Device {
     }
 }
 
+/// Whether `OUTPOST_MOUSE_TRACE=1` asks for the mouse chain's
+/// diagnostics on stdout (the model's transitions, the cursor selection
+/// and whether frames draw the cursor). Read once.
+#[must_use]
+pub fn trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("OUTPOST_MOUSE_TRACE").is_ok_and(|v| v == "1"))
+}
+
+/// The window messages that move the model between taken and released,
+/// kept when the window's state was busy as they arrived so none is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseMessage {
+    /// `WM_SETFOCUS`.
+    FocusGained,
+    /// `WM_KILLFOCUS`.
+    FocusLost,
+    /// `WM_ACTIVATEAPP` with whether the application is now active.
+    ActivateApp(bool),
+    /// `WM_MOUSEMOVE`.
+    MouseMove,
+}
+
+/// Activation messages kept while the window's state was busy, in the
+/// order they came: a run of the same message is kept once, and at most
+/// [`KeptMouseMessages::LIMIT`] are kept.
+#[derive(Clone, Debug, Default)]
+pub struct KeptMouseMessages(Vec<MouseMessage>);
+
+impl KeptMouseMessages {
+    /// The most messages kept.
+    pub const LIMIT: usize = 16;
+
+    /// Keeps `message` unless it repeats the last one or the list is full.
+    pub fn keep(&mut self, message: MouseMessage) {
+        if self.0.len() < Self::LIMIT && self.0.last() != Some(&message) {
+            self.0.push(message);
+        }
+    }
+
+    /// The messages kept, oldest first; the list is left empty.
+    pub fn take(&mut self) -> Vec<MouseMessage> {
+        std::mem::take(&mut self.0)
+    }
+
+    /// Puts `earlier` back in front of the messages kept since.
+    pub fn restore(&mut self, earlier: Vec<MouseMessage>) {
+        let later = std::mem::replace(&mut self.0, earlier);
+        for message in later {
+            self.keep(message);
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// What [`Mouse::frame_update`] last found on the way to reading the
+/// device, for the trace's change lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FrameGate {
+    active: bool,
+    exclusive: bool,
+    foreground: bool,
+    acquired: bool,
+}
+
+/// How many queued events the trace prints before it falls silent.
+const TRACE_EVENT_LIMIT: u32 = 64;
+
 /// The C++'s mouse state: the device object, the software cursor, the
 /// button bits, the wheel and the event queue.
 #[derive(Clone, Debug)]
@@ -175,6 +252,10 @@ pub struct Mouse {
     speed: f32,
     last_click: (i32, i32),
     mode: DisplayMode,
+    /// The trace: the last frame gate printed and the events still to
+    /// print.
+    trace_gate: Option<FrameGate>,
+    trace_events_left: u32,
 }
 
 impl Mouse {
@@ -201,6 +282,8 @@ impl Mouse {
             speed: 1.0,
             last_click: NO_CLICK,
             mode,
+            trace_gate: None,
+            trace_events_left: TRACE_EVENT_LIMIT,
         }
     }
 
@@ -221,6 +304,30 @@ impl Mouse {
             i32::try_from(w).unwrap_or(i32::MAX),
             i32::try_from(h).unwrap_or(i32::MAX),
         )
+    }
+
+    /// One of the window's activation messages (see [`MouseMessage`]).
+    pub fn on_message(&mut self, message: MouseMessage, platform: &mut dyn MousePlatform) {
+        let was_active = self.active;
+        match message {
+            MouseMessage::FocusGained => self.on_focus_gained(platform),
+            MouseMessage::FocusLost => self.on_focus_lost(platform),
+            MouseMessage::ActivateApp(active) => self.set_enabled(active, platform),
+            MouseMessage::MouseMove => self.on_mouse_move(platform),
+        }
+        // A move arrives with every pointer motion while released: only
+        // the ones that change something are printed.
+        if trace_enabled() && (message != MouseMessage::MouseMove || self.active != was_active) {
+            println!(
+                "mouse-trace: {message:?} -> active={} input_active={} focus={} foreground={} cursor=({}, {})",
+                self.active,
+                self.input_active,
+                platform.has_focus(),
+                platform.is_foreground(),
+                self.x,
+                self.y
+            );
+        }
     }
 
     /// `WM_MOUSEMOVE` (`ClientInputOnMouseMove`): with input active, take
@@ -474,9 +581,14 @@ impl Mouse {
     /// The C++ does nothing at all here until the cursors are loaded
     /// (`MouseInitCursors`); the caller keeps that gate.
     pub fn frame_update(&mut self, platform: &mut dyn MousePlatform, frame_ms: u32) {
-        if !(self.active && self.take_exclusive(platform) && self.acquire(platform)) {
+        let ready = self.active && self.take_exclusive(platform) && self.acquire(platform);
+        if trace_enabled() {
+            self.trace_frame_gate(platform);
+        }
+        if !ready {
             return;
         }
+        let queued = self.events.len();
         let (start_x, start_y, start_z) = (self.x, self.y, self.z);
 
         // The buffer: buttons only (the axes come from the state below).
@@ -524,6 +636,43 @@ impl Mouse {
                 double_click: false,
             });
             wheel -= 1;
+        }
+        if trace_enabled() {
+            for event in self.events.iter().skip(queued) {
+                if self.trace_events_left == 0 {
+                    break;
+                }
+                self.trace_events_left -= 1;
+                println!(
+                    "mouse-trace: event {event:?} at ({}, {}) buttons={:#x}",
+                    self.x, self.y, self.buttons
+                );
+            }
+        }
+    }
+
+    /// Prints the frame's way to the device when it differs from the last
+    /// frame's: the model active, the device exclusive, the window in
+    /// front, the device acquired.
+    fn trace_frame_gate(&mut self, platform: &dyn MousePlatform) {
+        let gate = FrameGate {
+            active: self.active,
+            exclusive: self.device.exclusive,
+            foreground: platform.is_foreground(),
+            acquired: self.device.acquired,
+        };
+        if self.trace_gate != Some(gate) {
+            self.trace_gate = Some(gate);
+            println!(
+                "mouse-trace: frame active={} exclusive={} foreground={} acquired={} input_active={} cursor=({}, {})",
+                gate.active,
+                gate.exclusive,
+                gate.foreground,
+                gate.acquired,
+                self.input_active,
+                self.x,
+                self.y
+            );
         }
     }
 
@@ -697,6 +846,103 @@ mod tests {
             button_flags,
             time,
         }
+    }
+
+    /// The window's activation as Windows sends it to a window shown in
+    /// front: `WM_ACTIVATEAPP` before the window has the focus (the model
+    /// waits), then `WM_SETFOCUS`. The first frame takes the device and the
+    /// cursor follows motion; a click queues its events.
+    #[test]
+    fn activation_then_frames_move_the_cursor_and_queue_clicks() {
+        let mut p = Fake {
+            pointer: Some((320, 240)),
+            showing: true,
+            foreground: true,
+            ..Fake::default()
+        };
+        let mut mouse = Mouse::new(500, windowed(640, 480));
+        mouse.on_message(MouseMessage::ActivateApp(true), &mut p);
+        assert!(!mouse.is_active() && !mouse.input_active());
+        p.focus = true;
+        mouse.on_message(MouseMessage::FocusGained, &mut p);
+        assert!(mouse.is_active() && mouse.input_active());
+        assert!(!p.showing, "the system cursor hidden");
+        assert_eq!(mouse.cursor(), (320, 240, 0));
+
+        // Nothing is read before the device is taken.
+        mouse.feed(&input(5, 5, 0, 0, 10));
+        mouse.frame_update(&mut p, 16);
+        assert!(mouse.is_acquired() && p.exclusive && p.acquired);
+        assert_eq!(mouse.cursor(), (320, 240, 0));
+        assert!(mouse.drain_events().is_empty());
+
+        mouse.feed(&input(10, -4, 0, 0, 20));
+        mouse.feed(&input(0, 0, 0, 0x1, 21));
+        mouse.feed(&input(0, 0, 0, 0x2, 22));
+        mouse.frame_update(&mut p, 33);
+        // Motion scales with the surface width (AXIS_SCALE): right and up.
+        let (x, y, _) = mouse.cursor();
+        assert!(x > 320 && y < 240, "moved to ({x}, {y})");
+        let events = mouse.drain_events();
+        assert!(events.contains(&MouseEvent::Moved));
+        let clicks: Vec<_> = events
+            .iter()
+            .filter_map(|e| match *e {
+                MouseEvent::Button { index, down, .. } => Some((index, down)),
+                MouseEvent::Moved => None,
+            })
+            .collect();
+        assert_eq!(clicks, [(0, true), (0, false)]);
+    }
+
+    /// The window behind another: the model is active but the device is
+    /// not taken until the window comes to the front.
+    #[test]
+    fn a_window_behind_another_waits_to_acquire() {
+        let mut p = focused();
+        p.foreground = false;
+        let mut mouse = Mouse::new(500, windowed(640, 480));
+        mouse.on_message(MouseMessage::FocusGained, &mut p);
+        mouse.frame_update(&mut p, 16);
+        assert!(mouse.is_active() && !mouse.is_acquired());
+        p.foreground = true;
+        mouse.frame_update(&mut p, 33);
+        assert!(mouse.is_acquired());
+    }
+
+    /// A `WM_SETFOCUS` that came while the window's state was busy is
+    /// kept and replayed: the model ends active, as if it had come in time.
+    #[test]
+    fn kept_activation_messages_replay_in_order() {
+        let mut kept = KeptMouseMessages::default();
+        kept.keep(MouseMessage::ActivateApp(true));
+        kept.keep(MouseMessage::FocusGained);
+        kept.keep(MouseMessage::MouseMove);
+        kept.keep(MouseMessage::MouseMove);
+        for _ in 0..40 {
+            kept.keep(MouseMessage::MouseMove);
+            kept.keep(MouseMessage::FocusGained);
+        }
+        assert_eq!(kept.len(), KeptMouseMessages::LIMIT);
+        let messages = kept.take();
+        assert!(kept.is_empty());
+        assert_eq!(
+            messages[..4],
+            [
+                MouseMessage::ActivateApp(true),
+                MouseMessage::FocusGained,
+                MouseMessage::MouseMove,
+                MouseMessage::FocusGained,
+            ]
+        );
+        let mut p = focused();
+        let mut mouse = Mouse::new(500, windowed(640, 480));
+        for m in messages {
+            mouse.on_message(m, &mut p);
+        }
+        assert!(mouse.is_active() && mouse.input_active());
+        mouse.frame_update(&mut p, 16);
+        assert!(mouse.is_acquired());
     }
 
     #[test]

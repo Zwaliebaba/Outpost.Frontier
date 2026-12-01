@@ -544,6 +544,8 @@ jobs:
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $user | Out-Null
           "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
+          # The mouse chain's diagnostics on stdout (activation, the device, the cursor drawn).
+          $env:OUTPOST_MOUSE_TRACE = '1'
           $start = Get-Date
           $p = Start-Process -FilePath "$run\OutpostFrontierPort.exe" -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\port-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\port-stderr.txt"
           if (-not $p.WaitForExit(900000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }

@@ -483,6 +483,7 @@ impl<B: Backend + 'static> Engine<B> {
             report.ui_montage_icons = host.montage_icons;
         }
         report.quad_lists = flush_quads(&mut self.quads, &mut side.stack.shading);
+        super::apply_cursor_requests(self.ui.as_mut(), &mut self.cursors);
         // MouseFrameUpdate: nothing at all until the cursors are loaded.
         let position = match frame_mouse {
             Some(mouse) => self.cursors.ready.then(|| {
@@ -502,6 +503,9 @@ impl<B: Backend + 'static> Engine<B> {
             self.elapsed,
             &mut side.stack,
         );
+        if crate::input::mouse::trace_enabled() {
+            trace_cursor_draw(report.cursor, position, self.cursors.current().is_some());
+        }
         let shading = &mut side.stack.shading;
         report.ui_draws = usize::try_from(shading.device.draw_count - ui_draws_before).unwrap_or(0);
 
@@ -542,6 +546,18 @@ fn apply_camera<B: Backend>(
     let fov = camera.fov_y_deg();
     let view = camera.view_transform();
     layer.apply_camera(pipe, fov, aspect, near, far, &view);
+}
+
+/// Prints whether frames draw the cursor each time that changes, with why
+/// not (no position: the cursors are not ready or there is no mouse; no
+/// selection: no `MouseSetCursor` named a loaded cursor).
+fn trace_cursor_draw(drawn: bool, position: Option<(i32, i32)>, selected: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LAST: AtomicU8 = AtomicU8::new(u8::MAX);
+    let state = u8::from(drawn) | u8::from(position.is_some()) << 1 | u8::from(selected) << 2;
+    if LAST.swap(state, Ordering::Relaxed) != state {
+        println!("mouse-trace: cursor drawn={drawn} position={position:?} selected={selected}");
+    }
 }
 
 /// `DrawCursor` at the end of `MouseFrameUpdate`: the cursor in use
