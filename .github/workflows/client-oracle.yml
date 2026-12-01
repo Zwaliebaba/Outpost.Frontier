@@ -501,6 +501,8 @@ jobs:
           $exe = "$run\OutpostFrontierPort.exe"
           if (-not (Test-Path $exe)) { Write-Host "port runs: no port executable"; exit 0 }
           $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
+          # A panic's backtrace in the run's stderr, which the step prints.
+          $env:RUST_BACKTRACE = '1'
           $list = Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') }
           foreach ($line in $list) {
             $f = $line.Trim() -split '\s+'
