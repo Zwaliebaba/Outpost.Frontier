@@ -57,7 +57,8 @@ use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     BurnFuse, CharSelectVerified, CharacterInfo, CharacterRecord, DestroyObject, Land, Launch,
     LoadHint, MiscObjUpdate, RequestCreateShipResp, RequestSpaceScript, SetMissionMessage,
-    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation, SystemSwitchIn,
+    SystemSwitchOut,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -75,6 +76,10 @@ pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
 pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
 /// `IClient` slot 55.
 pub const SLOT_DESTROY_OBJECT: i32 = 55;
+/// `IClient` slot 57.
+pub const SLOT_SYSTEM_SWITCH_OUT: i32 = 57;
+/// `IClient` slot 58.
+pub const SLOT_SYSTEM_SWITCH_IN: i32 = 58;
 /// `IClient` slot 63.
 pub const SLOT_DAMAGE_OBJECT: i32 = 63;
 /// `IClient` slot 87.
@@ -169,6 +174,10 @@ pub struct PlayerState {
     pub create_ship_result: u8,
     /// `G_PlayerCharacterId`: the player's ship id from the answer.
     pub character_id: u32,
+    /// `G_PendingJumpSystem`: the system a gate without a jump effect leads
+    /// to (`SetPendingJumpSystem`, from `RequestSystemSwitch`); 0 for none.
+    /// The space state's switch to it is not ported yet (D1425).
+    pub pending_jump_system: u32,
     /// `G_bPlayerLaunchAcknowledged`: the player's ship launched
     /// (`SendServerLaunch` found it).
     pub launch_acknowledged: bool,
@@ -345,6 +354,10 @@ impl ClientReceiver {
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
+                ServerMessage::SystemSwitchOut(m) => {
+                    self.system_switch_out(world.as_deref(), c, &m)
+                }
+                ServerMessage::SystemSwitchIn(m) => self.system_switch_in(world, c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -1103,6 +1116,77 @@ impl ClientReceiver {
         });
         if self.objects.find(object_id, 0).is_some() {
             self.unported_effect("SendServerDamageObject");
+        }
+    }
+
+    /// `IClientImpl::SendServerSystemSwitchOut` (slot 57): nothing without
+    /// the ship (bucket 1). A missing gate (bucket 2) is an error and one
+    /// that is no solar a warning; the C++ goes on through the null gate,
+    /// the port stops there. A gate of type bit 0x40 or 0x800 (a jump gate
+    /// or hole) starts the ship's jump out (`BeginJumpOut`, the jump
+    /// effect); any other asks for the system switch at once
+    /// (`RequestSystemSwitch`: the gate's destination becomes the pending
+    /// jump system). The player's behaviour event, another ship's hand-over
+    /// and control exclusion and the jump out are not ported yet (D1425).
+    fn system_switch_out(&mut self, world: Option<&World>, client_id: u32, info: &SystemSwitchOut) {
+        let bytes = args::system_switch_out(info);
+        self.call(SLOT_SYSTEM_SWITCH_OUT, "SendServerSystemSwitchOut", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.field_00, 1).is_none() {
+            return;
+        }
+        let gate = self
+            .objects
+            .find(info.field_04, 2)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.and_then(|w| w.get(h)));
+        let Some(gate) = gate else {
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "{ICLIENT_S_CPP}(1358) : *** ERROR: No facilitator found for SystemSwitchOut"
+                ),
+            );
+            return;
+        };
+        let jump = gate.simple.type_bits & (0x40 | 0x800) != 0;
+        if jump {
+            self.unported_effect("SendServerSystemSwitchOut(jump out)");
+        } else if let game_sim::object::KindData::Solar(solar) = &gate.data {
+            self.player.pending_jump_system = solar.dest_system;
+        }
+        self.unported_effect("SendServerSystemSwitchOut");
+    }
+
+    /// `IClientImpl::SendServerSystemSwitchIn` (slot 58): nothing without
+    /// the object. Jump type bit 0x40 or 0x800 starts its jump in
+    /// (`BeginJumpIn`: the jump effect's exit frame), which is not ported
+    /// yet (D1425); any other arrives through the airlock at the pose
+    /// (`CShip::airlock_in` on the shared world's ship).
+    fn system_switch_in(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &SystemSwitchIn,
+    ) {
+        let bytes = args::system_switch_in(info);
+        self.call(SLOT_SYSTEM_SWITCH_IN, "SendServerSystemSwitchIn", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some((_, object)) = self.objects.find(info.field_00, 0) else {
+            return;
+        };
+        if info.field_04 & (0x40 | 0x800) != 0 {
+            self.unported_effect("SendServerSystemSwitchIn(jump in)");
+            return;
+        }
+        let [w, x, y, z] = info.orientation;
+        let orientation =
+            neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion { w, x, y, z });
+        let position = neuron_core::math::Vector::from_words(info.position);
+        if let (Some(world), Some(h)) = (world, object.handle) {
+            world.airlock_in(h, position, orientation);
         }
     }
 
