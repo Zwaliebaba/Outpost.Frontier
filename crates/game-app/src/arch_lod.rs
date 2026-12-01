@@ -176,7 +176,8 @@ impl CliObjLod {
         let mut index = applied;
         loop {
             let mut range = f64::from(at(index + 1));
-            if !(range >= 0.0) {
+            // A negative or unordered range ends the walk.
+            if range.is_nan() || range < 0.0 {
                 break;
             }
             if far_clamp && range * f64::from(context.distance_scale) > f64::from(FAR_CUTOFF) {
@@ -217,13 +218,12 @@ impl ArchLodDb {
         let mut db = Self::default();
         for entry in &config.entries {
             let key = &entry.key;
-            if key.eq_ignore_ascii_case(b"solar")
+            if (key.eq_ignore_ascii_case(b"solar")
                 || key.eq_ignore_ascii_case(b"asteroids")
-                || key.eq_ignore_ascii_case(b"ships")
+                || key.eq_ignore_ascii_case(b"ships"))
+                && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
             {
-                if let Some(mut reader) = game_sim::data::open_ini(source, &entry.value) {
-                    db.read(&mut reader);
-                }
+                db.read(&mut reader);
             }
         }
         db
@@ -319,7 +319,11 @@ distance_render = 30000\n[Ship]\nnickname = fighter\nLODranges = 0, 1800\n");
         assert_eq!(part.ranges.len(), 1);
         assert_eq!(max, 1800.0);
         // No levels: nothing.
-        assert!(fighter.apply_part(b"Root", 0, LodContext::default(), &mut max).is_none());
+        assert!(
+            fighter
+                .apply_part(b"Root", 0, LodContext::default(), &mut max)
+                .is_none()
+        );
     }
 
     #[test]
@@ -337,14 +341,17 @@ distance_render = 30000\n[Ship]\nnickname = fighter\nLODranges = 0, 1800\n");
 
     #[test]
     fn the_min_spec_cap_turns_the_top_levels_off() {
-        let db = db(b"[Ship]\nnickname = cruiser\nLODranges = 0, 1000, 3000, 9000\nMinSpecLOD = 1\n");
+        let db =
+            db(b"[Ship]\nnickname = cruiser\nLODranges = 0, 1000, 3000, 9000\nMinSpecLOD = 1\n");
         let cruiser = &db.archetypes[&create_id(b"cruiser")];
         let mut max = -1.0;
         let context = LodContext {
             min_spec_cap: 1,
             distance_scale: 1.0,
         };
-        let part = cruiser.apply_part(b"Root", 3, context, &mut max).expect("levels");
+        let part = cruiser
+            .apply_part(b"Root", 3, context, &mut max)
+            .expect("levels");
         assert_eq!(part.ranges[0], (0, 0.0, 0.0));
         assert_eq!(part.ranges.len(), 3);
         assert_eq!(max, 9000.0);
