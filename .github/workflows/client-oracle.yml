@@ -456,6 +456,9 @@ jobs:
       - name: Cache the Rust build
         if: ${{ always() }}
         uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see build.yml.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compare the port with the C++ client
         # Decision O53 (2), (4) and (5): the port's oracle files against this runner's C++
         # runs: keymap.jsonl and layout.jsonl's key and option lists, pages and navbar.ini

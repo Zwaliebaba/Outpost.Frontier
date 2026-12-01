@@ -58,7 +58,8 @@ use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
 use crate::intro::char_select_single::{
-    self, PAGE_FILE, Roster, RosterRow, RowDetails, enter_load_game_page,
+    self, PAGE_FILE, PageCharacterSelectSingle, PageLogin, Roster, RosterRow, RowDetails,
+    enter_load_game_page,
 };
 use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
@@ -268,6 +269,13 @@ pub struct ClientCore<'a, C: Clock> {
     /// What the preferences window reads of the client (its key map is the
     /// client's, copied when the window opens).
     pub preferences: PreferencesContext,
+    /// The per-user folder (`GetUserDataPath`), where the preferences
+    /// window's `UserKeyMap.ini` and `PerfOptions.ini` are; `None` writes
+    /// nothing.
+    pub user_dir: Option<std::path::PathBuf>,
+    /// The `[Display]` block `SavePerfOptions` writes: the mode the device
+    /// took at start-up.
+    pub perf_display: Option<crate::perf_options::PerfDisplay>,
     /// `GIntroModeRequest`.
     pub intro_mode_request: i32,
     /// `GIntroModeLatch`.
@@ -424,6 +432,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cinema: crate::cinema::Cinema::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
+                user_dir: None,
+                perf_display: None,
                 intro_mode_request: 0,
                 intro_mode_latch: 0,
                 quit_requested: false,
@@ -639,43 +649,130 @@ impl<C: Clock> ClientCore<'_, C> {
         self.character_info() != 0
     }
 
-    /// The roster the Load Game page shows: the character list with the
-    /// status `RequestCharacterInfo` answered. A record's text is its
-    /// description or its `DescripStrId` (`NnLoadSaveEntryText`); its time
-    /// and its ship and system names are not given yet (D1110).
+    /// The roster the Load Game page shows: the character list
+    /// ([`roster_rows`]) with the status `RequestCharacterInfo` answered.
     fn roster(&self, ui: &Ui, status: i32) -> Roster {
-        let records = self
-            .link
-            .as_ref()
-            .and_then(|l| l.receiver.login.characters.as_ref())
-            .map(|c| c.records.as_slice())
-            .unwrap_or_default();
-        let rows = records
-            .iter()
-            .zip(1..)
-            .map(|(r, data)| RosterRow {
-                name: if r.descrip_str_id != 0 {
-                    ui.catalogs
-                        .as_ref()
-                        .map(|c| c.string(r.descrip_str_id).to_vec())
-                        .unwrap_or_default()
-                } else {
-                    r.description.clone()
-                },
-                time: Vec::new(),
-                data,
-                is_restart: r.is_restart != 0,
-                details: RowDetails {
-                    money: r.money.cast_signed(),
-                    rank: r.rank.cast_signed(),
-                    ship_name: None,
-                    location_name: None,
-                },
-            })
-            .collect();
-        Roster { status, rows }
+        Roster {
+            status,
+            rows: roster_rows(self.link.as_ref(), ui),
+        }
     }
 
+    /// The Load Game page's calls into the client, after the interface
+    /// update its `Update` and `Slot23` ran in: the started loading screen
+    /// (`G_LoadingScreenStarted`) and the rest of Delete Game's "yes", from
+    /// `G_LoginMgr.DestroyCharacter` on (D1103).
+    fn serve_load_game_page(&mut self, ui: &mut Ui) {
+        let Some(page) = self.load_game_page else {
+            return;
+        };
+        let Some(p) = ui.widget_mut::<PageCharacterSelectSingle>(page) else {
+            return;
+        };
+        if std::mem::take(&mut p.loading_screen_started) {
+            self.loading_screen.started = true;
+        }
+        if p.delete_victim.is_none() {
+            return;
+        }
+        let Some(link) = self.link.as_mut() else {
+            // `G_Server == nullptr`: both calls answer 0.
+            let mut login = NoServer;
+            ui.with_widget(page, (), |w, ui| {
+                if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
+                    p.finish_delete(ui, &mut login);
+                }
+            });
+            return;
+        };
+        let mut login = PageLoginMgr {
+            link,
+            session: self.session.as_deref_mut(),
+            now: &mut *self.now,
+        };
+        ui.with_widget(page, (), |w, ui| {
+            if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
+                p.finish_delete(ui, &mut login);
+            }
+        });
+    }
+}
+
+/// The Load Game page's rows: one per record of the character list, the
+/// data word its place from 1. A record's text is its description or its
+/// `DescripStrId` (`NnLoadSaveEntryText`); its time and its ship and system
+/// names are not given yet (D1110).
+fn roster_rows(link: Option<&ClientLink<LocalClientEnd>>, ui: &Ui) -> Vec<RosterRow> {
+    let records = link
+        .and_then(|l| l.receiver.login.characters.as_ref())
+        .map(|c| c.records.as_slice())
+        .unwrap_or_default();
+    records
+        .iter()
+        .zip(1..)
+        .map(|(r, data)| RosterRow {
+            name: if r.descrip_str_id != 0 {
+                ui.catalogs
+                    .as_ref()
+                    .map(|c| c.string(r.descrip_str_id).to_vec())
+                    .unwrap_or_default()
+            } else {
+                r.description.clone()
+            },
+            time: Vec::new(),
+            data,
+            is_restart: r.is_restart != 0,
+            details: RowDetails {
+                money: r.money.cast_signed(),
+                rank: r.rank.cast_signed(),
+                ship_name: None,
+                location_name: None,
+            },
+            character_id: r.character_id.clone(),
+        })
+        .collect()
+}
+
+/// `G_LoginMgr` for the Load Game page's delete, over the client's link and
+/// server.
+struct PageLoginMgr<'l> {
+    link: &'l mut ClientLink<LocalClientEnd>,
+    session: Option<&'l mut (dyn Session + 'static)>,
+    now: &'l mut dyn FnMut() -> f64,
+}
+
+impl PageLogin for PageLoginMgr<'_> {
+    fn destroy_character(&mut self, id: &[u8]) -> i32 {
+        login::destroy_character(self.link, self.session.as_deref_mut(), id, self.now)
+    }
+    /// The new game's factions have no state yet (D1110).
+    fn reload_factions(&mut self) {}
+    fn request_character_info(&mut self) -> i32 {
+        login::request_character_info(self.link, self.session.as_deref_mut(), self.now)
+    }
+    fn characters(&mut self, ui: &Ui) -> Vec<RosterRow> {
+        roster_rows(Some(self.link), ui)
+    }
+}
+
+/// `G_LoginMgr` without a server: every request answers 0 and the list is
+/// empty.
+struct NoServer;
+
+impl PageLogin for NoServer {
+    fn destroy_character(&mut self, _id: &[u8]) -> i32 {
+        0
+    }
+    fn reload_factions(&mut self) {}
+    fn request_character_info(&mut self) -> i32 {
+        0
+    }
+    fn characters(&mut self, _ui: &Ui) -> Vec<RosterRow> {
+        Vec::new()
+    }
+}
+
+impl<C: Clock> ClientCore<'_, C> {
     /// The loading screen's start, which the menu asked for, handed to the
     /// interface.
     fn sync_loading_screen(&mut self, ui: &mut Ui) {
@@ -724,8 +821,43 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let mut context = self.preferences.clone();
         context.keymap = self.keymap.clone();
         context.single_player = !self.multiplayer;
+        context.user_keymap = self
+            .user_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
         options::enter_options_page(ui, page, context);
         page
+    }
+    /// The window's edits reach the client: its options and key bindings,
+    /// the files it writes, the difficulty scale it asks of the server.
+    /// The video modes it sets are not set on the renderer (D1106).
+    fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
+        let changes = std::mem::take(&mut state.changes);
+        if changes.client {
+            self.keymap.commands.clone_from(&state.ctx.keymap.commands);
+            self.preferences.perf = state.ctx.perf.clone();
+            self.services.borrow_mut().perf = Some(state.ctx.perf.clone());
+        }
+        if let Some(bytes) = changes.user_keymap {
+            self.preferences.user_keymap = Some(bytes.clone());
+            if let Some(dir) = self.user_dir.as_ref() {
+                let _ = std::fs::write(dir.join(crate::keymap::USER_KEY_MAP_FILE), bytes);
+            }
+        }
+        if let Some(value) = changes.difficulty_scale
+            && let Some(link) = self.link.as_mut()
+            && link.receiver.login.connection_id != 0
+        {
+            link.send(ToServer::Client(
+                game_sim::protocol::to_server::ReqDifficultyScale { value }.into(),
+            ));
+        }
+        if std::mem::take(&mut state.save_perf_options_requested)
+            && let (Some(dir), Some(display)) = (self.user_dir.as_ref(), self.perf_display)
+        {
+            let text = self.preferences.perf.save(&display);
+            let _ = std::fs::write(dir.join(crate::perf_options::FILE_NAME), text);
+        }
     }
     /// The intro base is not entered (D1107), so there is none to leave.
     fn leave_intro_base(&mut self) {}
@@ -1166,6 +1298,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         self.core.sync_bar(ui);
         ui.update_all(dt);
+        self.core.serve_load_game_page(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
@@ -1698,6 +1831,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
         self.app = None;
+        // `GateTunnelsClear`: the tunnels go with the space state.
+        cx.core.gate_tunnels.tunnels.clear();
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,
