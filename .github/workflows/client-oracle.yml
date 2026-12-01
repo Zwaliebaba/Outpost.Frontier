@@ -503,6 +503,10 @@ jobs:
           # The load game (P5.3): s2's saves loaded as l1 loads them, then the base entered through client state 3's flow (P5.9), up to frame 221.
           cargo test --locked -p outpost-frontier --test load_game -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The HUD in flight through the whole client (P5.7): hud_target.txt run by the
+          # client's context over the in-process server from t1's user folder, against run t1.
+          cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run the port's client
         # The Rust OutpostFrontier.exe in its +oracle mode (decision O53 (2)) on menu_walk.txt

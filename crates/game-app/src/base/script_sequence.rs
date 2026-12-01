@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 use game_sim::data::config::GameData;
 use game_sim::data::{DataSource, Reports};
+use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::scene_script::playback::{EntityControls, Player};
 use neuron_client::scene_script::{ScriptModule, build, load};
 use neuron_core::hash::eq_ignore_case;
@@ -735,6 +736,14 @@ pub struct ScriptSequence {
     pub active: bool,
     /// `+0xc8`.
     pub offer_type: i32,
+    /// `+0xcc`: `IServer::MissionResponse`'s first argument.
+    pub offer_arg: i32,
+    /// `+0xd0`: its mission id.
+    pub offer_mission_id: i32,
+    /// `+0xd4`: the offer text of types 1, 3 and 4.
+    pub dialog_text_a: FmtStr,
+    /// `+0xec`: the offer text of type 2, the info text.
+    pub dialog_text_b: FmtStr,
     /// `+0x104`.
     pub offer_shown: bool,
     /// `+0x105`.
@@ -800,6 +809,10 @@ impl ScriptSequence {
             current: -1,
             active: false,
             offer_type: 0,
+            offer_arg: 0,
+            offer_mission_id: 0,
+            dialog_text_a: FmtStr::default(),
+            dialog_text_b: FmtStr::default(),
             offer_shown: false,
             offer_answered: false,
             offer_accepted: false,
@@ -807,6 +820,15 @@ impl ScriptSequence {
             info_closed: false,
             name: None,
         }
+    }
+
+    /// `SetDialog(a, b, c, text_a, text_b)`.
+    pub fn set_dialog(&mut self, a: i32, b: i32, c: i32, text_a: &FmtStr, text_b: &FmtStr) {
+        self.offer_type = a;
+        self.offer_arg = b;
+        self.offer_mission_id = c;
+        self.dialog_text_a = text_a.clone();
+        self.dialog_text_b = text_b.clone();
     }
 
     /// `SetName`.
