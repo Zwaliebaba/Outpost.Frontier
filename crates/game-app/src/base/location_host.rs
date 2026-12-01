@@ -1183,6 +1183,20 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map(|p| room_lights::prop_type_shown(p.category, &mut option))
                 .collect()
         });
+        // The room's sequences' script props (`FObjectProp`s the spawn made
+        // in this room), after the room's own in `G_RoomObjects`' order.
+        let script_props: Vec<&super::room_runtime::RuntimeProp> = self
+            .sequences
+            .sequences()
+            .filter(|(_, s)| s.room == Some(room))
+            .flat_map(|(_, s)| s.entries.iter())
+            .filter_map(|e| e.script.as_ref())
+            .flat_map(|script| script.props.iter())
+            .collect();
+        let script_shown: Vec<bool> = script_props
+            .iter()
+            .map(|p| room_lights::prop_type_shown(p.category, &mut option))
+            .collect();
         let pool = self.sequences.pool.clone();
         let fog_state = {
             let mut pool = pool.borrow_mut();
@@ -1196,7 +1210,8 @@ impl LocationHost for ClientLocationHost<'_> {
         };
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
-            for (prop, shown) in runtime.props.iter().zip(shown) {
+            let script = script_props.iter().copied().zip(script_shown);
+            for (prop, shown) in runtime.props.iter().zip(shown).chain(script) {
                 let Some(root) = prop.instance() else {
                     continue;
                 };

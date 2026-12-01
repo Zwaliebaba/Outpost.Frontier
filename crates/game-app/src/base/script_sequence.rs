@@ -1141,6 +1141,25 @@ impl GfScript {
                                 sc.cx.reports,
                             )
                         });
+                        // The compound's object: its light group, sort group
+                        // and render type (`SceneScriptGetRenderType`, bit 1
+                        // over bit 0), then the spawn's `SetFlags` (visible,
+                        // lit, fog, running lights).
+                        let prop = prop.map(|mut p| {
+                            p.light_group = snap.lt_grp;
+                            p.layer = snap.srt_grp;
+                            p.render = if snap.usr_flg & 2 != 0 {
+                                2
+                            } else {
+                                i32::from(snap.usr_flg & 1)
+                            };
+                            let flags = snap.flags.cast_unsigned();
+                            p.visible = (flags >> 1) & 1 != 0;
+                            p.lit = (flags >> 2) & 1 != 0;
+                            p.fog = user(b"nofog").is_none();
+                            p.running_lights = user(b"running_lights").is_some();
+                            p
+                        });
                         let instance = prop.as_ref().and_then(RuntimeProp::instance);
                         let script = prop.as_ref().and_then(|p| p.scripts.script.clone());
                         self.props.extend(prop);

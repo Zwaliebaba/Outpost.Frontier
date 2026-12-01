@@ -362,8 +362,13 @@ fn the_first_base_draws_its_room() {
     );
     // `EnterGameflowBase` opens the fade `RequestLand`'s cut closed.
     assert!(fade < 1.0, "the base fades in: fade level {fade}");
-    // The skyline and the mountains are render mode 2 (`DrawBackdrop`): six.
-    assert_eq!(backdrops, 6, "the room's backdrops draw as backdrops");
+    // Render mode 2 (`DrawBackdrop`): the room's skyline and mountains (six)
+    // and the ambient scene's sky domes (three script props).
+    assert_eq!(backdrops, 9, "the room's backdrops draw as backdrops");
+    // The room's 27 props and the scenes' 9 script props (`FObjectProp`s
+    // in `G_RoomObjects`): the sky domes, and the story scene's armoured
+    // transport, maglev, two ships and three small props.
+    assert_eq!(rooms, 36, "the scenes' props are room objects");
     assert!(camera, "the gameflow state's room camera draws the frame");
     assert!(
         letterboxed >= rooms,
