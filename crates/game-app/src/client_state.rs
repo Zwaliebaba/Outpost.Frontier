@@ -89,6 +89,12 @@ pub trait Environment<C> {
     fn scene_effects(&mut self) -> Option<&mut crate::space_effects::SpaceEffects> {
         None
     }
+    /// The camera the state's scene is drawn through (the space state's
+    /// active space camera, `SpaceCameraGetActive`); `None`, the default,
+    /// keeps the frame's own.
+    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+        None
+    }
 }
 
 /// What `EnterClientState` does outside the state objects.
@@ -231,6 +237,12 @@ impl<C: StateHost> ClientStates<C> {
     pub fn scene_effects(&mut self) -> Option<&mut crate::space_effects::SpaceEffects> {
         let kind = self.current?;
         self.state(kind).scene_effects()
+    }
+
+    /// The current state's scene camera ([`Environment::scene_camera`]).
+    pub fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+        let kind = self.current?;
+        self.state(kind).scene_camera()
     }
 
     /// `CallClientStateUpdateSlot(dt)`: the current state's `Update`, the

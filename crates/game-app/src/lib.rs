@@ -54,6 +54,7 @@ pub mod space_camera_first;
 pub mod space_camera_third;
 pub mod space_effects;
 pub mod space_frame;
+pub mod space_scene;
 pub mod space_state;
 pub mod star_system;
 pub mod startup_config;
@@ -437,6 +438,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
+        // The space state's active camera, else the still one.
+        let mut scene_camera = states.scene_camera();
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
@@ -461,7 +464,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         let mouse = window
             .as_mut()
             .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
-        let report = cx.interface.frame_scene(input, &mut camera, mouse, scene);
+        let frame_camera: &mut dyn neuron_client::render::appearance::Camera =
+            match scene_camera.as_mut() {
+                Some(c) => c,
+                None => &mut camera,
+            };
+        let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run

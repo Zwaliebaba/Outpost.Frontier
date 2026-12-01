@@ -419,6 +419,61 @@ pub fn normalize(v: Vector) -> Vector {
     Vector::new(round(inv * x), round(inv * y), round(inv * z))
 }
 
+/// The space camera as the frame's scene draws through it (`ICamera`'s
+/// slots over `FSpaceCamera`).
+/// The space camera as the engine's frame camera (the camera the scene is
+/// drawn through): its state answers the appearance's camera calls.
+impl crate::render::appearance::Camera for Camera {
+    fn position(&mut self) -> [f32; 3] {
+        self.world_pos.to_words()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        self.world.to_words()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        self.viewport
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        self.half_fov_x_deg
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        self.fov_y_deg
+    }
+    fn z_near(&mut self) -> f32 {
+        self.z_near
+    }
+    fn z_far(&mut self) -> f32 {
+        self.z_far
+    }
+    fn aspect(&mut self) -> f32 {
+        self.aspect
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        Camera::x_scale_over_near(self)
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        Camera::y_scale_over_near(self)
+    }
+    fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
+        match Camera::project(self, Vector::from_words(world)) {
+            Some((x, y, z)) => {
+                *out = [x, y, z];
+                1
+            }
+            None => 0,
+        }
+    }
+    fn unproject(&mut self, out: &mut [f32; 3], x: f32, y: f32) {
+        *out = Camera::unproject(self, x, y).to_words();
+    }
+    fn classify_sphere(&mut self, centre: [f32; 3], radius: f32) -> i32 {
+        Camera::classify_sphere(self, centre, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        Camera::view_transform(self).to_words()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
