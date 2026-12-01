@@ -617,7 +617,16 @@ pub fn apply_commands(
     fn common(out: &mut Vec<ToServer>, message: CommonMessage) {
         out.push(ToServer::Common(message));
     }
-    let PlayerCommandState { groups, equipment } = client;
+    fn common_client(out: &mut Vec<ToServer>, message: game_sim::protocol::ClientMessage) {
+        out.push(ToServer::Client(message));
+    }
+    let PlayerCommandState {
+        groups,
+        equipment,
+        ship_arch,
+        single_player,
+        credits,
+    } = client;
     let mut out = Vec::new();
     let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
         packets
@@ -789,6 +798,16 @@ pub fn apply_commands(
         out.extend(targets(
             crate::player_target::set_target_with_guns(world, ship, Some(object), key).packets,
         ));
+        // The panel's next update reads the new sub-target, as the
+        // reference's reads the ship's.
+        if let Some(view) = ui
+            .find_by_name(target::NAME)
+            .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+            .and_then(|t| t.player_target.as_mut())
+            .and_then(Option::as_mut)
+        {
+            target_view::refresh_sub_target(world, ship, view);
+        }
     }
     // The target panel's enemy commands (`HudTarget::OnEvent` 0x24 to
     // 0x26): the picked enemy, when there is one, with the guns.
@@ -812,6 +831,40 @@ pub fn apply_commands(
                 )
                 .packets,
             ));
+        }
+    }
+    // The target panel's `USER_SCAN_CARGO` (`HudTarget::OpenScanner`): a
+    // ship-like target (type bits 0x7f0000) scanned by the player's ship
+    // (`IObjInspect::scan_cargo`, which tells the server,
+    // `SPScanCargo`), and the scanner opened over its cargo with its
+    // archetype.
+    let scan = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_scan));
+    if scan
+        && let Some(ship) = ship
+        && let Some(scanned) = crate::neuronet::scanner::scan_target(world, ship)
+    {
+        {
+            common_client(&mut out, scanned.message);
+            if let Some((cargo, archetype)) = scanned.cargo {
+                // Out of a base.
+                let inventory = crate::neuronet::inventory::InventoryInput {
+                    credits: credits.cast_signed(),
+                    ship_arch_id: ship_arch,
+                    single_player,
+                    max_player_ammo: world.data().constants.general.max_player_ammo,
+                    ..Default::default()
+                };
+                let input = crate::neuronet::scanner::scanner_input(
+                    world.data(),
+                    inventory,
+                    &cargo,
+                    archetype,
+                );
+                let _ = crate::neuronet::scanner::open(ui, &input);
+            }
         }
     }
     let selection = ui
@@ -841,6 +894,12 @@ pub fn apply_commands(
 pub struct PlayerCommandState<'a> {
     pub groups: &'a mut weapon_groups::WeaponGroups,
     pub equipment: &'a [game_sim::protocol::records::EquipRecord],
+    /// `GetPlayerShipArchetypeId` (the scanner's inventory).
+    pub ship_arch: u32,
+    /// `SinglePlayer()`.
+    pub single_player: bool,
+    /// `GetPlayerCreditsbaseline`.
+    pub credits: u32,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

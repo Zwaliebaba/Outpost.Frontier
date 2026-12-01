@@ -257,6 +257,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's host's own parts (the rooms' scene-script
     /// module, the reads' reports, `rand`).
     pub location_parts: crate::base::location_host::LocationParts,
+    /// The fade to black and the letterbox (`fade_to_black.cpp`,
+    /// `space_letterbox.cpp`).
+    pub cinema: crate::cinema::Cinema,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -388,6 +391,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
+                cinema: crate::cinema::Cinema::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 intro_mode_request: 0,
@@ -823,6 +827,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             crate::hud::PlayerCommandState {
                 groups: &mut player.weapon_groups,
                 equipment: &player.equipment,
+                ship_arch: player.ship_arch,
+                single_player: link.receiver.single_player,
+                credits: player.credits,
             },
         );
         for message in messages {
@@ -1213,6 +1220,37 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 }
 
+/// `GraphLibraryLoad` of the client INI's `[Data] igraph` file (a path of
+/// the data), loaded for the space scene's lights; empty without the file
+/// or a world to read it through.
+fn graph_library<C: Clock>(core: &mut ClientCore<'_, C>) -> neuron_core::graph::GraphLibrary {
+    let mut library = neuron_core::graph::GraphLibrary::default();
+    let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
+    let paths: Vec<Vec<u8>> =
+        game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini")
+            .map(|config| {
+                config
+                    .entries
+                    .iter()
+                    .filter(|e| e.key.eq_ignore_ascii_case(b"igraph"))
+                    .map(|e| e.value.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+    if let Some(session) = core.session.as_deref_mut() {
+        let world = session.world();
+        for path in paths {
+            if let Some(contents) = world.data_source().and_then(|s| s.read(&path)) {
+                library.load(&path, contents);
+            }
+        }
+    }
+    for report in &library.reports {
+        neuron_core::diag::dump(neuron_core::diag::DumpFlags::WARNING, report);
+    }
+    library
+}
+
 /// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
 /// frame 0): the effect shapes warmed up the first time (`WarmUpEffectShapes`
 /// over `OutpostFrontier.ini`'s `[Data] effect_shapes` files, in the
@@ -1334,6 +1372,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.weapon_data = cx.core.weapon_data();
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
+        app.scene.graphs = graph_library(&mut cx.core);
         if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
             && value >= 0.0
         {
@@ -1576,9 +1615,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // objects' models, posed after the frame's simulation.
         if let Some(session) = core.session.as_deref_mut() {
             let options = crate::space_scene::SceneOptions::read(|i| interface.game_option(i));
+            let lighting = crate::scene_lights::LightingOptions {
+                lighting: interface.game_option(crate::scene_lights::OPT_LIGHTING) != 0,
+                ambient: interface.game_option(crate::scene_lights::OPT_AMBIENT),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let now = core.clock.elapsed() as f32;
             let world = session.world();
             interface.with_scene(&mut |models| {
-                space_state::update_scene(app, link, world, models, options);
+                space_state::update_scene(app, link, world, models, options, lighting, now);
             });
         }
         if let Some(change) = app.music_change.take() {
@@ -1670,6 +1715,7 @@ impl Gameflow {
         let mut out = None;
         let mut change = None;
         let mut failed = false;
+        let mut effects = crate::base::location_host::GameflowEffects::default();
         interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
             let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
                 return;
@@ -1697,6 +1743,7 @@ impl Gameflow {
             host.player_connection = player_connection;
             host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
             host.layout = layout;
+            host.cinema = Some(&mut core.cinema);
             out = Some(f(
                 &mut self.state,
                 &mut core.location,
@@ -1705,7 +1752,19 @@ impl Gameflow {
             ));
             change = host.base_change;
             failed = host.sync_failed;
+            effects = host.effects;
         });
+        // What the sequences asked of the gameflow (`HoldGameflowTime`:
+        // two frames on from this one).
+        if effects.hold {
+            self.state.hold_until_frame = frame.wrapping_add(2);
+        }
+        if let Some(ms) = effects.arrival_delay_ms {
+            self.state.arrival_delay_ms = ms;
+        }
+        if let Some(locked) = effects.hotspot_lock {
+            self.state.hotspot_lock = locked;
+        }
         if let Some(c) = change
             && let Some(r) = core
                 .link

@@ -13,9 +13,9 @@
 //! screen changes, dumps, waits and script lines, and every node of every
 //! tree dump from the first in space. Left out: what this interface cannot
 //! give (the text windows' heights: no fonts) and the masks named at
-//! [`HUD_MASKS`], each counted by its divergence row. The typewriter
-//! labels need the font backend's glyph slots to advance; without it each
-//! finishes at once after the frame that started it (counted).
+//! [`HUD_MASKS`], each counted by its divergence row. The fake font
+//! backend gives the typewriter labels the glyph slots they type into, so
+//! they type at the C++ client's pace.
 //!
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder, whose `t1`
 //! holds the run and `t1/user` the user folder (the run does not save).
@@ -39,9 +39,9 @@ use game_logic::startup::LocalStartupInfo;
 use neuron_client::engine::{Engine, EngineConfig, FrameInput};
 use neuron_client::render::appearance::Camera;
 use neuron_client::render::ff::device::RecordingBackend;
-use neuron_client::ui::controls::text_control::TextControlWidget;
+use neuron_client::text::font::fake::FakeBackend;
 use neuron_client::ui::services::UiServices;
-use neuron_client::ui::tree::{Property, Ui};
+use neuron_client::ui::tree::Ui;
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::time::ManualClock;
@@ -84,6 +84,16 @@ const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
     ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
     ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
 ];
+
+/// One run of the whole client against the C++ client's: the oracle
+/// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
+/// judged and their masks.
+struct FlightRun {
+    script: &'static str,
+    run: &'static str,
+    windows: &'static [&'static str],
+    masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
+}
 
 fn outdir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -157,6 +167,7 @@ fn engine() -> Engine<RecordingBackend> {
     let mut config = EngineConfig::new(outdir().join("data"), mode);
     config.engine_ini = fs::read(outdir().join("NeuronComponents.ini")).ok();
     config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    config.font_backend = Some(Box::new(FakeBackend::default()));
     let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
     setup_ui(engine.ui_mut().expect("the engine's interface"));
     engine
@@ -238,28 +249,6 @@ impl KeyMapFiles for KeyMapData<'_> {
     }
 }
 
-/// Every typewriter label of the interface finished at once: its whole
-/// text set, as the font backend's glyph slots would have revealed it.
-/// The count finished.
-fn whole_typewriter_text(ui: &mut Ui) -> usize {
-    let nodes = game_app::oracle::tree::flatten_all(ui);
-    let mut count = 0;
-    for id in nodes.into_iter().map(|n| n.id) {
-        let whole = ui
-            .widget_mut::<TextControlWidget>(id)
-            .filter(|t| t.text.typewriter && !t.text.pending.is_empty())
-            .map(|t| {
-                t.text.typewriter = false;
-                t.text.pending.clone()
-            });
-        if let Some(whole) = whole {
-            ui.property(id, Property::SetText(Some(&whole)));
-            count += 1;
-        }
-    }
-    count
-}
-
 fn lines(dir: &Path, file: &str) -> Vec<String> {
     let path = dir.join(file);
     fs::read_to_string(&path)
@@ -287,14 +276,14 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
     &rest[..end]
 }
 
-/// Dump `dump`'s HUD windows among `lines` (masked tree lines).
-fn hud_windows(lines: &[String], dump: u32) -> Vec<(String, Vec<String>)> {
-    windows(lines, dump, |root| root.hud)
+/// Dump `dump`'s judged windows among `lines` (masked tree lines).
+fn judged_windows(lines: &[String], dump: u32, judged: &[&str]) -> Vec<(String, Vec<String>)> {
+    windows(lines, dump, judged, |root| root.hud)
 }
 
 /// One root of a dump, as [`windows`] offers it to its filter.
 struct Root {
-    /// One of [`HUD_WINDOWS`] (the receiver's is the unnamed root just
+    /// One of the judged windows (the receiver's is the unnamed root just
     /// before the waypoint's).
     hud: bool,
 }
@@ -304,6 +293,7 @@ struct Root {
 fn windows(
     lines: &[String],
     dump: u32,
+    judged: &[&str],
     wanted: impl Fn(&Root) -> bool,
 ) -> Vec<(String, Vec<String>)> {
     let prefix = format!("{{\"dump\":{dump},\"i\":");
@@ -318,9 +308,9 @@ fn windows(
             .get(k + 1)
             .is_some_and(|&n| field(nodes[n], "name") == "\"HUD_Waypoint\"");
         let hud = if name.is_empty() {
-            next_is_waypoint
+            next_is_waypoint && judged.contains(&"")
         } else {
-            HUD_WINDOWS.contains(&name.as_str())
+            judged.contains(&name.as_str())
         };
         if !wanted(&Root { hud }) {
             continue;
@@ -355,18 +345,94 @@ fn first_differences(ours: &[String], cpp: &[String], n: usize) -> String {
 
 #[test]
 fn hud_target_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_target.txt",
+        run: "t1",
+        windows: HUD_WINDOWS,
+        masks: HUD_MASKS,
+    });
+}
+
+/// The cargo scanner's run (n1, P5.11): the target panel's scan command
+/// opens `NN_Scanner` over the nearest parked ship's cargo, the same
+/// command closes it.
+#[test]
+fn hud_scanner_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_scanner.txt",
+        run: "n1",
+        windows: SCANNER_WINDOWS,
+        masks: SCANNER_MASKS,
+    });
+}
+
+/// The scanner run's masks. The C++ scanner's bind lists the player's own
+/// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
+/// the empty mounts and the dropper, with their hardpoint texts and icons)
+/// and the commodity filter then hides those rows; the port's inventory has
+/// no ship loadout rows yet (D1148), so the hidden rows' texts and icons
+/// are masked in the scanner's dump (counted).
+const SCANNER_MASKS: &[(&str, &str, &str, &str)] = &[
+    ("scanner", "ItemName01", "text", "D1148"),
+    ("scanner", "ItemName02", "text", "D1148"),
+    ("scanner", "ItemName03", "text", "D1148"),
+    ("scanner", "ItemName04", "text", "D1148"),
+    ("scanner", "ItemName05", "text", "D1148"),
+    ("scanner", "ItemQuantity01", "text", "D1148"),
+    ("scanner", "ItemQuantity02", "text", "D1148"),
+    ("scanner", "ItemQuantity03", "text", "D1148"),
+    ("scanner", "ItemQuantity04", "text", "D1148"),
+    ("scanner", "ItemQuantity05", "text", "D1148"),
+    ("scanner", "ItemPrice01", "text", "D1148"),
+    ("scanner", "ItemPrice02", "text", "D1148"),
+    ("scanner", "ItemPrice03", "text", "D1148"),
+    ("scanner", "ItemPrice04", "text", "D1148"),
+    ("scanner", "ItemPrice05", "text", "D1148"),
+    ("scanner", "ItemMesh1", "mesh", "D1148"),
+    ("scanner", "ItemMesh2", "mesh", "D1148"),
+    ("scanner", "ItemMesh5", "mesh", "D1148"),
+];
+
+/// The scanner run's judged windows: the scanner and the HUD's.
+const SCANNER_WINDOWS: &[&str] = &[
+    "NN_Scanner",
+    "",
+    "HUD_Waypoint",
+    "HUD_Status",
+    "HUD_Target",
+    "HUD_Core",
+    "HUD_ContactList",
+    "HUD_Maneuvers",
+    "Targetable_Objects",
+    "HUD_DamageIndicator",
+    "HUD_CruiseProgress",
+];
+
+#[allow(clippy::too_many_lines)]
+fn run_flight(spec: &FlightRun) {
     let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
         println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
         return;
     };
-    let run_dir = root.join("t1");
-    let user = std::env::temp_dir().join(format!("outpost-hud-flight-{}", std::process::id()));
+    let run_dir = root.join(spec.run);
+    assert!(
+        run_dir.join("tree.jsonl").exists(),
+        "{} has no run {}: nothing would be compared",
+        root.display(),
+        spec.run
+    );
+    let user = std::env::temp_dir().join(format!(
+        "outpost-hud-flight-{}-{}",
+        spec.run,
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&user);
     copy_dir(&run_dir.join("user"), &user);
 
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../CppSource/OutpostFrontier/oracle/hud_target.txt");
-    let script = fs::read_to_string(&script_path).expect("hud_target.txt");
+        .join("../../CppSource/OutpostFrontier/oracle")
+        .join(spec.script);
+    let script = fs::read_to_string(&script_path).expect("the oracle script");
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -379,7 +445,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
-        script: OracleScript::start(&script, "hud_target.txt", "out"),
+        script: OracleScript::start(&script, spec.script, "out"),
         out: "out".into(),
         keymap: Vec::new(),
         layout: Vec::new(),
@@ -438,7 +504,6 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
-    let mut typewriters = 0;
     while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         // The engine's frame after the client's: `Win3DDrawAll` inside
@@ -451,7 +516,6 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
             },
             &mut Viewer,
         );
-        typewriters += whole_typewriter_text(cx.interface.ui_mut().expect("the interface"));
     }
     let _ = fs::remove_dir_all(&user);
     let run = cx.core.oracle.as_ref().expect("the run");
@@ -492,13 +556,21 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     let mut dumps = 0;
     for (&dump, label) in labels.range(FIRST_SPACE_DUMP..) {
         dumps += 1;
-        let (mut a, mut b) = (hud_windows(&ours, dump), hud_windows(&cpp, dump));
-        assert_eq!(
-            b.len(),
-            HUD_WINDOWS.len(),
+        let (mut a, mut b) = (
+            judged_windows(&ours, dump, spec.windows),
+            judged_windows(&cpp, dump, spec.windows),
+        );
+        assert!(
+            b.len() >= HUD_WINDOWS.len(),
             "the C++ dump {dump} has the HUD's windows"
         );
-        for &(mask_label, node, key, row) in HUD_MASKS {
+        // A judged window only the port has differs too.
+        for (name, _) in &a {
+            if !b.iter().any(|(n, _)| n == name) {
+                differing.push(format!("dump {dump} ({label}), {name}: only in the port"));
+            }
+        }
+        for &(mask_label, node, key, row) in spec.masks {
             if !mask_label.is_empty() && mask_label != label {
                 continue;
             }
@@ -532,17 +604,16 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     // A comparison that judges nothing fails (the conductor's rule).
     assert!(dumps > 0 && compared > 0, "no HUD node was compared");
     println!(
-        "tree.jsonl: {compared} nodes of the HUD's windows in {dumps} dumps; masks {masked:?}; \
-         {typewriters} typewriter runs finished at once (no font backend)"
+        "tree.jsonl: {compared} nodes of the HUD's windows in {dumps} dumps; masks {masked:?}"
     );
     // The other windows of the same dumps, reported, not judged: they are
     // the other packages' (the NeuroNet bar, the loading screen, P5.10).
     let mut other_equal = 0;
     let mut other_differing = std::collections::BTreeSet::new();
     for &dump in labels.range(FIRST_SPACE_DUMP..).map(|(d, _)| d) {
-        let mine = windows(&ours, dump, |_| true);
-        for (name, theirs) in windows(&cpp, dump, |_| true) {
-            if HUD_WINDOWS.contains(&name.as_str()) {
+        let mine = windows(&ours, dump, spec.windows, |_| true);
+        for (name, theirs) in windows(&cpp, dump, spec.windows, |_| true) {
+            if spec.windows.contains(&name.as_str()) {
                 continue;
             }
             if mine.iter().any(|(n, l)| *n == name && *l == theirs) {

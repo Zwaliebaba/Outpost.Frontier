@@ -224,6 +224,9 @@ pub struct HudTarget {
     /// `USER_PREV_ENEMY`, `USER_CLOSEST_ENEMY`), for the client to apply
     /// to the player's ship (`hud::apply_commands`).
     pub pending_enemy: Option<EnemyCommand>,
+    /// `USER_SCAN_CARGO` asked the player's target scanned
+    /// (`OpenScanner`), for the client to apply (`hud::apply_commands`).
+    pub pending_scan: bool,
     /// `bFirstUpdate`.
     pub first_update: bool,
     /// The game session flags (`GSessionFlags`, `TestGameSessionFlags`):
@@ -558,8 +561,8 @@ impl HudTarget {
     /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
     /// ship in space (`gates`): the panel's mode commands, the clear and
     /// the enemy commands (applied by the client). The sub-targets, the
-    /// tractor, the scanner, the group invite and the trade request answer
-    /// false here (D2002).
+    /// tractor, the group invite and the trade request answer false here
+    /// (D2002).
     pub fn on_event(&mut self, ui: &mut Ui, msg: u32, gates: super::EventGates) -> bool {
         if gates.mouse_pick_blocked || !gates.player_ship {
             return false;
@@ -614,6 +617,19 @@ impl HudTarget {
                 self.pending_clear = true;
                 self.clear_player_target = false;
                 false
+            }
+            // USER_SCAN_CARGO: the labels refreshed; an open scanner is
+            // closed (its slot 23's 0xEF02), otherwise the target scanned
+            // (`OpenScanner`, applied by the client).
+            0x8a => {
+                self.label_refresh_timer = 1.0;
+                match ui.find_by_name(crate::neuronet::scanner::CLASS) {
+                    Some(scanner) => {
+                        crate::neuronet::scanner::close(ui, scanner);
+                    }
+                    None => self.pending_scan = true,
+                }
+                true
             }
             // USER_FIRE_WEAPONS: the labels refreshed, the open target
             // view's names written again (`Slot15`); the event goes on to

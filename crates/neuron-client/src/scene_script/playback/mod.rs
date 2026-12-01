@@ -56,6 +56,8 @@ pub struct EntitySnap<'a> {
     pub camera: [f32; 4],
     /// LIGHT.
     pub light: &'a super::entity::LightProps,
+    /// SOUND: the eight audio words.
+    pub audio: &'a super::entity::AudioProps,
     /// SCENE and SUB_SCENE: the fifteen words, the ambient colour first.
     pub scene: [u32; 15],
 }
@@ -608,6 +610,7 @@ impl Player {
             floor_height: e.snap_floor_height,
             camera: e.snap_camera,
             light: &e.snap_light,
+            audio: &e.snap_audio,
             scene: e.snap_scene,
         })
     }
