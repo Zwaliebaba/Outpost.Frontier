@@ -1551,6 +1551,7 @@ pub fn server(id: u32, case: u32, mode: Mode, g: &mut Gen) -> ServerMessage {
                 text_ids,
                 mood,
                 duration,
+                local_duration: None,
             }
             .into()
         }

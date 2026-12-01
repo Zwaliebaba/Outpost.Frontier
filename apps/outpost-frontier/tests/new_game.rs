@@ -11,10 +11,10 @@
 //! test runs frames 1 to 118 as the frame does (the delivery, the pump and
 //! the server's time step), then the new game in frame 118's state update:
 //! the restart character selected (menu states 16 and 12), and the entry
-//! into space (`InitSpaceState`), then frames 119 and 120, which the C++
-//! client's lines are compared with. The run goes on to frame 300: the
-//! opening mission's launch at frame 270 (its first comm, then the three
-//! fighters) and, in frame 291, the first of their targets.
+//! into space (`InitSpaceState`), then frames 119 to 290, which the C++
+//! client's lines are compared with: the opening mission's launch at frame
+//! 270 (its first comm, then the three fighters). The run goes on to frame
+//! 300: in frame 291, the first of their targets.
 
 use std::path::PathBuf;
 
@@ -53,6 +53,10 @@ const TARGET_FRAME: u32 = 291;
 
 /// The last frame the test runs.
 const LAST_FRAME: u32 = 300;
+
+/// The last frame compared with the C++ client's lines: the fighters'
+/// targets from frame 291 on follow the AI's draws (D1421).
+const COMPARED_FRAME: u32 = TARGET_FRAME - 1;
 
 fn outdir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -284,12 +288,13 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 /// players after the server's next tick) moves the mission ships' running
 /// lights (`SendCommonActivateEquip`, which the C++ sends inside the
 /// launch, right after each ship's create) to [`LIGHTS_FRAME`], in their
-/// order; the call numbers follow.
+/// order and before the later frames' calls, up to [`COMPARED_FRAME`]; the
+/// call numbers follow.
 fn cpp_with_d857(cpp: &[&str]) -> Vec<String> {
     let (lights, rest): (Vec<&str>, Vec<&str>) = cpp
         .iter()
         .copied()
-        .filter(|l| field(l, "frame").parse::<u32>().unwrap() <= SPACE_FRAME)
+        .filter(|l| field(l, "frame").parse::<u32>().unwrap() <= COMPARED_FRAME)
         .partition(|l| field(l, "frame") == SPACE_FRAME.to_string() && field(l, "slot") == "1");
     let moved = lights.iter().map(|l| {
         l.replacen(
@@ -298,11 +303,14 @@ fn cpp_with_d857(cpp: &[&str]) -> Vec<String> {
             1,
         )
     });
+    let mut ordered: Vec<String> = rest.iter().map(|l| (*l).to_string()).chain(moved).collect();
+    // In frame order, the moved lights after the entry's frame and before
+    // the later frames' calls.
+    ordered.sort_by_key(|l| field(l, "frame").parse::<u32>().unwrap());
     let mut seq = 0;
     let mut last = String::new();
-    rest.iter()
-        .map(|l| (*l).to_string())
-        .chain(moved)
+    ordered
+        .into_iter()
         .map(|l| {
             let old = field(&l, "seq").to_string();
             // An answer line keeps its call's number.
@@ -336,8 +344,8 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
         println!("{line}");
     }
     // The opening mission's launch: the three fighters (ids 16 to 18), each
-    // with its two reputation calls. Its comm (`SendServerSendComm`) comes
-    // first in the frame once the client has the slot (D's comm package).
+    // with its two reputation calls, after its comm (`SendServerSendComm`),
+    // which comes first in the frame.
     let in_frame = |n: u32| -> Vec<&String> {
         later
             .iter()
@@ -346,6 +354,14 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
             .collect()
     };
     let method = |l: &&String| field(l, "m").trim_matches('"').to_string();
+    assert_eq!(
+        later
+            .iter()
+            .find(|l| frame_of(l) == LAUNCH_FRAME)
+            .map(|l| field(l, "m")),
+        Some("\"SendServerSendComm\""),
+        "the comm opens the launch's frame"
+    );
     let launch: Vec<String> = in_frame(LAUNCH_FRAME).iter().map(method).collect();
     assert_eq!(
         launch,
@@ -419,14 +435,18 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
     let text = std::fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
     let cpp: Vec<&str> = text.lines().collect();
     let expected = cpp_with_d857(&cpp);
-    for (i, (port, cpp)) in lines.iter().zip(&expected).enumerate() {
-        assert_eq!(port, cpp, "IClient line {}", i + 1);
+    let compared: Vec<&String> = lines
+        .iter()
+        .chain(later.iter().filter(|l| frame_of(l) <= COMPARED_FRAME))
+        .collect();
+    for (i, (port, cpp)) in compared.iter().zip(&expected).enumerate() {
+        assert_eq!(*port, cpp, "IClient line {}", i + 1);
     }
-    assert_eq!(lines.len(), expected.len());
+    assert_eq!(compared.len(), expected.len());
     println!(
         "the {} IClient lines up to frame {} equal the C++ client's (D857's moved lights included)",
-        lines.len(),
-        LIGHTS_FRAME
+        compared.len(),
+        COMPARED_FRAME
     );
 }
 

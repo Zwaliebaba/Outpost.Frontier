@@ -2106,6 +2106,7 @@ pub fn send_comm_for_player(cx: &mut Cx<'_>, system: u32, index: usize, comm: &C
         text_ids: comm.text_ids.clone(),
         mood: u16::from_le_bytes([m0, m1]),
         duration: quantise_tenths(comm.duration),
+        local_duration: Some(comm.duration),
     };
     send_server(cx.logic, player, message);
 }
