@@ -229,6 +229,9 @@ impl<'a> GameRouter<'a> {
         if taken {
             self.taken += 1;
         }
+        if neuron_client::input::mouse::trace_enabled() {
+            trace_routed(event, self.cursor, taken);
+        }
     }
 
     /// `KeyMapRouteMouseEvent`: the button's record (key `-1 - index`, down,
@@ -343,6 +346,19 @@ impl<'a> GameRouter<'a> {
             WindowEvent::ImeChar(unit) => self.ime_char(*unit),
             _ => {}
         }
+    }
+}
+
+/// Prints the first mouse events routed to the HUD dispatcher: the event,
+/// the cursor and whether a handler took it.
+fn trace_routed(event: MouseEvent, cursor: (i32, i32), taken: bool) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static LEFT: AtomicU32 = AtomicU32::new(64);
+    if LEFT
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok()
+    {
+        println!("mouse-trace: routed {event:?} at {cursor:?} taken={taken}");
     }
 }
 

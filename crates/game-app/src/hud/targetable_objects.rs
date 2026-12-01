@@ -5,11 +5,13 @@
 //!
 //! The port so far: the construction and the window tree (the
 //! constructor, with `Create`'s body inlined, and its range read-out and
-//! alerts). The constructor's 19 mesh holders and their boxes, the
-//! `ButtonMontage` tiles, the fonts and the waypoint captions, which only
-//! the draw reads, come with the contacts' draw and the targeting
-//! (`Render`, `RebuildContacts`, `PickUnderCursor`, `OnEvent` 6, the
-//! alerts' updates), with the HUD's draw (P5.7).
+//! alerts), `Render`'s aim ([`aim`]), its contacts' rebuild ([`contacts`])
+//! and the target's labels ([`targeting`]), and the pick of a click
+//! (`OnEvent` 6, [`pick`]). The constructor's 19 mesh holders and their
+//! boxes, the `ButtonMontage` tiles, the fonts and the waypoint captions,
+//! which only the draw reads, come with the contacts' draw (the brackets,
+//! arrows and reticle tiles) and the alerts' updates, with the HUD's draw
+//! (P5.7, D2007).
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, create_static_control, create_text_control,
@@ -24,6 +26,8 @@ use neuron_core::math::{Matrix, Vector};
 use super::{HudItem, RenderCx};
 
 pub mod aim;
+pub mod contacts;
+pub mod pick;
 pub mod targeting;
 
 /// The factory's section, the element's name and the window's name and
@@ -95,6 +99,107 @@ pub struct HudTargetableObjects {
     pub lead_markers: Vec<aim::LeadMarker>,
     /// `AimPoint`.
     pub aim_point: Vector,
+    /// The contacts' records and the hot contact (`RebuildContacts`).
+    pub contacts: contacts::ContactState,
+    /// The scene the last `Render` read, which the pick of a click reads
+    /// (D1283); `None` when `Render` did not run its draw.
+    pub scene: Option<contacts::ContactScene>,
+    /// The waypoints the rebuild reads (none kept yet).
+    pub nav: contacts::NavInputs,
+    /// What the draw leaves the pick (nothing yet, D2007).
+    pub hover: pick::PickHover,
+    /// `bPickPending`: the key-down's quiet pick found something.
+    pub pick_pending: bool,
+    /// The select-target command 0x1c a click sends (`SpaceSendCommand`):
+    /// the object and its sub-object, which [`super::apply_commands`]
+    /// applies to the player's ship.
+    pub pending_select: Option<(u32, u16)>,
+    /// The waypoint a click selected (`HudWaypointSelectPlayerWaypoint`,
+    /// `HudWaypointSelectBestPath`), for the waypoints to take.
+    pub nav_select: Option<pick::NavSelect>,
+    /// `IsMouseFlightUnlocked` and `IsMouseFlightHoldThresholdReached` as
+    /// the HUD's last flight update read them.
+    pub mouse_flight_unlocked: bool,
+    pub mouse_flight_hold_reached: bool,
+}
+
+impl HudTargetableObjects {
+    /// `PickUnderCursor(quiet)` over the scene the last `Render` read:
+    /// `PickId` and `PickSubObjId` cleared, then set from the pick
+    /// ([`pick::pick_under_cursor`]); false without a scene.
+    pub fn pick_under_cursor(&mut self, cursor: (i32, i32), quiet: bool) -> bool {
+        self.pick_sub_obj_id = SUBOBJ_ID_NONE;
+        self.pick_id = 0;
+        let Some(scene) = self.scene.as_ref() else {
+            return false;
+        };
+        let result = pick::pick_under_cursor(&mut self.contacts, scene, &self.hover, cursor, quiet);
+        self.pick_id = result.id;
+        self.pick_sub_obj_id = result.sub_obj_id;
+        if result.nav_select.is_some() {
+            self.nav_select = result.nav_select;
+        }
+        result.picked
+    }
+
+    /// `OnEvent(msg)` past its gates (the mouse pick not blocked, no
+    /// hovered window, event 6, mouse flight not held past its threshold
+    /// while unlocked): a press re-picks quietly and remembers whether it
+    /// found something; a release picks (unless the press found something
+    /// or an id stands) and sends the select-target command for the
+    /// picked object, which takes the event. The record's +0x1a flag (a
+    /// double click) is clear on a release, so the port's record, which
+    /// lacks it, reads it as clear.
+    pub fn on_pick_event(&mut self, cursor: (i32, i32), down: bool) -> bool {
+        if self.mouse_flight_hold_reached && self.mouse_flight_unlocked {
+            return false;
+        }
+        if down {
+            self.pick_pending = self.pick_under_cursor(cursor, true);
+            return false;
+        }
+        if self.pick_id == 0 && !self.pick_pending {
+            self.pick_under_cursor(cursor, false);
+        }
+        self.pick_pending = false;
+        if self.pick_id == 0 {
+            return false;
+        }
+        self.pending_select = Some((self.pick_id, self.pick_sub_obj_id));
+        true
+    }
+}
+
+/// `HudTargetableObjects::OnEvent(msg)` of the window `node`: with the
+/// mouse pick blocked (`HudIsMousePickBlocked`) or a hovered window
+/// (`Win3DGetHover`) nothing; else event 6 ([`HudTargetableObjects::on_pick_event`])
+/// at the software cursor.
+pub fn on_event(
+    ui: &mut Ui,
+    node: NodeId,
+    msg: u32,
+    record: &neuron_client::ui::services::HudRecord,
+) -> bool {
+    if super::contact_list::mouse_pick_blocked(ui) || ui.hover().is_some() || msg != EVENT {
+        return false;
+    }
+    let cursor = ui.cursor;
+    ui.widget_mut::<HudTargetableObjects>(node)
+        .is_some_and(|t| t.on_pick_event(cursor, record.down))
+}
+
+/// The mouse flight's state the pick's gate reads.
+pub fn set_mouse_flight(ui: &mut Ui, window: NodeId, unlocked: bool, hold_reached: bool) {
+    if let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) {
+        t.mouse_flight_unlocked = unlocked;
+        t.mouse_flight_hold_reached = hold_reached;
+    }
+}
+
+/// The select-target command a click sent, taken.
+pub fn take_pending_select(ui: &mut Ui, window: NodeId) -> Option<(u32, u16)> {
+    ui.widget_mut::<HudTargetableObjects>(window)
+        .and_then(|t| t.pending_select.take())
 }
 
 /// `kGameOptPlayerGroup` and `kGameOptAutoAim`.
@@ -103,9 +208,12 @@ const OPT_AUTO_AIM: u32 = 0x36;
 
 /// `Render`'s aim, under the same gate as its draw (the interface and HUD
 /// options on, the cursor drawn, a player): the camera ray under the
-/// cursor past the player's object ([`aim::camera_ray_pick`]), the lead
-/// markers rebuilt ([`aim::collect_lead_markers`]) and the aim point
-/// ([`aim::update_aim_point`]).
+/// cursor past the player's object ([`aim::camera_ray_pick`]), the
+/// contacts rebuilt ([`contacts::rebuild_contacts`] over the scene, which
+/// the window keeps for the pick), the lead markers rebuilt
+/// ([`aim::collect_lead_markers`]) and the aim point
+/// ([`aim::update_aim_point`]). Without the draw the kept scene is
+/// dropped.
 pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_>, player: bool) {
     let options = ui
         .services
@@ -113,6 +221,9 @@ pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_
         != 0
         && ui.services.game_option(super::maneuvers::OPT_HUD) != 0;
     if !(options && ui.cursor_drawn && player) {
+        if let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) {
+            t.scene = None;
+        }
         return;
     }
     let auto_aim_5 =
@@ -132,6 +243,18 @@ pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_
         scene.ship,
         true,
     );
+    t.hover = pick::PickHover::default();
+    let contact_scene = contacts::ContactScene::read(
+        scene.world,
+        scene.ship,
+        &scene.listener,
+        surface,
+        scene.objects,
+        &t.nav,
+        &t.ray_hit,
+    );
+    contacts::rebuild_contacts(&mut t.contacts, &contact_scene, (cx, cy));
+    t.scene = Some(contact_scene);
     t.lead_markers = aim::collect_lead_markers(
         scene.world,
         scene.ship,

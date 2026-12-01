@@ -31,7 +31,7 @@ pub struct WorldContacts {
 /// player, -1 at or below -0.6, 1 at or above 0.6, else (or failed) 0.
 /// The client object's eight-frame cache (`GetCachedAttitude`) is not
 /// kept (D2003).
-fn attitude_class(world: &World, object: ObjHandle, player: Option<ObjHandle>) -> i32 {
+pub(crate) fn attitude_class(world: &World, object: ObjHandle, player: Option<ObjHandle>) -> i32 {
     let Some(player) = player else {
         return 0;
     };

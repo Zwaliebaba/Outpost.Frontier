@@ -81,6 +81,26 @@ pub struct TargetingInput {
     pub target: Option<TargetRecord>,
 }
 
+/// What `ProjectContact` writes: `OutScreen` (`point`: the projection
+/// clamped into the surface, z zeroed; `None` where the camera does not
+/// project, behind the near plane), the bracket's radius on screen (`None`
+/// off screen, where `OutScreenRadius` is not written) and the distance to
+/// the player, written every time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Projection {
+    pub point: Option<Vector>,
+    pub screen_radius: Option<f32>,
+    pub distance: f32,
+}
+
+impl Projection {
+    /// On screen: the point and the radius.
+    #[must_use]
+    pub fn on_screen(&self) -> Option<(Vector, f32)> {
+        Some((self.point?, self.screen_radius?))
+    }
+}
+
 /// `ProjectContact(world, radius)` through the listener camera: on screen
 /// (on or past the near plane, inside the surface without a clamp) the
 /// screen point (z zeroed) and the bracket's radius, `10 * d / r` scaled
@@ -93,7 +113,21 @@ pub fn project_contact(
     radius: f32,
     player: Vector,
 ) -> (Option<(Vector, f32)>, f32) {
-    let mut screen = None;
+    let p = project_contact_writes(listener, surface, world, radius, player);
+    (p.on_screen(), p.distance)
+}
+
+/// [`project_contact`] with everything the call writes ([`Projection`]).
+#[must_use]
+pub fn project_contact_writes(
+    listener: &Camera,
+    surface: Surface,
+    world: Vector,
+    radius: f32,
+    player: Vector,
+) -> Projection {
+    let mut point = None;
+    let mut on_screen = false;
     if let Some((x, y, _)) = listener.project(world) {
         let max_x = (surface.width - 1) as f32;
         let max_y = (surface.height - 1) as f32;
@@ -113,15 +147,14 @@ pub fn project_contact(
             sy = max_y;
             clamped = true;
         }
-        if !clamped {
-            screen = Some(Vector::new(sx, sy, 0.0));
-        }
+        on_screen = !clamped;
+        point = Some(Vector::new(sx, sy, 0.0));
     }
     let dx = f64::from(player.x) - f64::from(world.x);
     let dy = f64::from(player.y) - f64::from(world.y);
     let dz = f64::from(player.z) - f64::from(world.z);
     let distance = (dx * dx + dz * dz + dy * dy).sqrt();
-    let screen = screen.map(|point| {
+    let screen_radius = on_screen.then(|| {
         let scale = distance / f64::from(radius) * f64::from(PROJECT_SCALE_MUL);
         let numer = if scale < f64::from(PROJECT_SCALE_GATE) {
             PROJECT_NUMER_NEAR_MUL * scale + PROJECT_NUMER_NEAR_ADD
@@ -129,16 +162,19 @@ pub fn project_contact(
             f64::from(PROJECT_NUMER_FAR)
         };
         let unrounded = numer / scale;
-        let screen_radius = if unrounded < f64::from(PROJECT_RADIUS_MIN) {
+        if unrounded < f64::from(PROJECT_RADIUS_MIN) {
             PROJECT_RADIUS_MIN
         } else if unrounded > f64::from(PROJECT_RADIUS_MAX) {
             PROJECT_RADIUS_MAX
         } else {
             r(unrounded)
-        };
-        (point, screen_radius)
+        }
     });
-    (screen, r(distance))
+    Projection {
+        point,
+        screen_radius,
+        distance: r(distance),
+    }
 }
 
 impl TargetingInput {

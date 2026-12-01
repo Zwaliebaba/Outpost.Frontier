@@ -294,7 +294,7 @@ impl Widget for NnPrompt {
         if !ui.base_create(id, parent) {
             return false;
         }
-        ui.services.mouse_set_cursor(b"arrow");
+        ui.set_mouse_cursor(b"arrow", false);
         self.mode = self.payload.mode;
         let payload = self.payload;
         let mut made = Made::default();
