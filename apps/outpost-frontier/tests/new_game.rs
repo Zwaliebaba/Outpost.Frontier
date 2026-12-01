@@ -654,9 +654,9 @@ fn the_opening_lands_in_the_base_in_the_cpp_clients_frame() {
     // Every line up to the room's character list is the C++ client's. The
     // room's script behaviour after it carries the server's sequence id
     // (`ScriptBehavior` +0x25c, game-logic's bar scripts' `sequence_id`):
-    // 8 here, 9 in the C++ run, a server-side count this harness does not
-    // yet match (not traced); so from there on only the calls' order is
-    // compared.
+    // 8 here, 9 in the C++ run, a server-side count not yet traced
+    // (divergence D1291, temporary); so from there on only the calls' order
+    // is compared, until D1291 is removed.
     let exact = cpp
         .iter()
         .position(|l| field(l, "m") == "\"SendServerGFCompleteCharList\"")
@@ -669,7 +669,10 @@ fn the_opening_lands_in_the_base_in_the_cpp_clients_frame() {
         .iter()
         .map(|l| field(l, "m").trim_matches('"'))
         .collect();
-    assert_eq!(methods, cpp_methods);
+    assert_eq!(
+        methods, cpp_methods,
+        "the calls after the character list (D1291 compares their order only)"
+    );
     println!(
         "the first {exact} of the {} IClient lines of frames {LAND_FRAME} and {} equal the \
          C++ client's, and all {} calls come in its order",
