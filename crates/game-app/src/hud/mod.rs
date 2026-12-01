@@ -84,6 +84,10 @@ pub struct RenderScene<'a> {
     pub world: &'a mut game_sim::object::World,
     pub ship: Option<game_sim::object::ObjHandle>,
     pub listener: neuron_client::ui::camera::Camera,
+    /// The active star system (`StarSysGetActiveSystemId`).
+    pub system: u32,
+    /// The client's object database (the lead markers' bucket).
+    pub objects: &'a crate::objects::ClientObjects,
 }
 
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
@@ -99,8 +103,22 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
         .find(|i| i.name() == target::SECTION)
         .and_then(|i| i.window());
     let surface = ui.camera.surface;
-    let targeting = scene.map(|s| {
-        targetable_objects::targeting::TargetingInput::read(s.world, s.ship, &s.listener, surface)
+    let targetable = hud
+        .items
+        .iter()
+        .find(|i| i.name() == targetable_objects::SECTION)
+        .and_then(|i| i.window());
+    let targeting = scene.map(|mut s| {
+        let input = targetable_objects::targeting::TargetingInput::read(
+            s.world,
+            s.ship,
+            &s.listener,
+            surface,
+        );
+        if let Some(window) = targetable {
+            targetable_objects::update_aim(ui, window, &mut s, input.player);
+        }
+        input
     });
     let cx = RenderCx {
         dt,
@@ -110,6 +128,19 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
     for item in &mut hud.items {
         item.render(ui, &cx);
     }
+}
+
+/// The Targetable_Objects element's aim point (`GetAimPoint`), which the
+/// HUD camera's next update fires at; `None` without the element.
+#[must_use]
+pub fn aim_point(ui: &Ui, hud: &HudElements) -> Option<neuron_core::math::Vector> {
+    let window = hud
+        .items
+        .iter()
+        .find(|i| i.name() == targetable_objects::SECTION)
+        .and_then(|i| i.window())?;
+    ui.widget::<targetable_objects::HudTargetableObjects>(window)
+        .map(|t| t.aim_point)
 }
 
 /// `HUDFACTORY<T>`: a section name and the element's constructor over the

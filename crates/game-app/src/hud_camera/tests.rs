@@ -135,3 +135,33 @@ fn the_cockpit_cameras_are_hud_cameras() {
     assert!(!is_hud_camera(SpaceCameraMode::Script));
     assert!(!is_hud_camera(SpaceCameraMode::Death));
 }
+
+#[test]
+fn the_fire_step_fires_the_first_frame_without_a_list_and_counts_the_broadcasts() {
+    let mut world = World::new(Arc::new(GameData::default()), WorldConfig::default());
+    let mut ship = PlayerShip {
+        world: &mut world,
+        ship: None,
+    };
+    let held = HudCameraInput {
+        fire_command_held: true,
+        ..HudCameraInput::default()
+    };
+    let mut cam = HudCameraEvents::default();
+    assert_eq!(update_fire(&mut cam, &mut ship, held), HudFire::None);
+    assert_eq!(cam.fire_broadcasts, 0, "no latch, no broadcast");
+    cam.fire_held = true;
+    cam.fire_changed = true;
+    assert_eq!(update_fire(&mut cam, &mut ship, held), HudFire::NoList);
+    assert!(!cam.fire_changed);
+    // Then the guns' list, which is empty without a ship.
+    assert_eq!(update_fire(&mut cam, &mut ship, held), HudFire::None);
+    assert_eq!(cam.fire_broadcasts, 2);
+    // Released: the latch drops before anything fires.
+    assert_eq!(
+        update_fire(&mut cam, &mut ship, HudCameraInput::default()),
+        HudFire::None
+    );
+    assert!(!cam.fire_held);
+    assert_eq!(cam.fire_broadcasts, 2);
+}

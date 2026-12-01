@@ -14,11 +14,13 @@
 //! holds the windows that close on a `USER_CANCEL` no handler takes: mode 1
 //! pops the newest and sends it 0x10.
 //!
-//! Not here yet (D1113): the two handlers the C++ registers from static
-//! constructors, the Win3D input handler (`win3d.cpp`, events 1, 2
-//! and 4 to 13) and the main command handler (`main_command_handler.cpp`,
-//! `USER_EXIT_GAME`, `USER_PAUSE`, `USER_RESET`, `USER_FULLSCREEN`,
-//! `USER_SCREEN_SHOT`).
+//! The main command handler (`main_command_handler.cpp`,
+//! `FMainCommandHandler`), which a static constructor registers before
+//! anything else, is [`Handler::MainCommand`]: [`HudEvents::with_static_handlers`]
+//! registers its five events, and its `OnEvent` reads and writes the
+//! client's state through [`MainCommandState`]. Not here yet (D1113): the
+//! other static handler, the Win3D input handler (`win3d.cpp`, events 1, 2
+//! and 4 to 13).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,7 +38,7 @@ use crate::neuronet::error::NnError;
 use crate::neuronet::exit::NnExit;
 use crate::neuronet::mission_vendor::NnMissionVendor;
 use crate::neuronet::news::NnNews;
-use crate::neuronet::pause::NnPause;
+use crate::neuronet::pause::{NnPause, PauseInput};
 use crate::neuronet::prompt::NnPrompt;
 use crate::neuronet::repair::NnRepair;
 
@@ -45,6 +47,44 @@ pub const EVENT_CANCEL: u32 = 0xf;
 
 /// What the cancel stack's window is sent when a `USER_CANCEL` pops it.
 pub const EVENT_CANCEL_CLOSE: u32 = 0x10;
+
+/// `USER_PAUSE`.
+pub const USER_PAUSE: u32 = 0x14;
+/// `USER_RESET`.
+pub const USER_RESET: u32 = 0x15;
+/// `USER_FULLSCREEN`.
+pub const USER_FULLSCREEN: u32 = 0x17;
+/// `USER_EXIT_GAME`.
+pub const USER_EXIT_GAME: u32 = 0xc5;
+/// `USER_SCREEN_SHOT`.
+pub const USER_SCREEN_SHOT: u32 = 0xcb;
+
+/// The main command handler's events, in the order its constructor
+/// registers them.
+pub const MAIN_COMMAND_EVENTS: [u32; 5] = [
+    USER_EXIT_GAME,
+    USER_PAUSE,
+    USER_RESET,
+    USER_FULLSCREEN,
+    USER_SCREEN_SHOT,
+];
+
+/// What the main command handler reads of the client and writes back: the
+/// client sets the pause's gates and input before it dispatches, and takes
+/// the quit request after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MainCommandState {
+    /// `NnPauseOpen`'s gates are open: no NeuroNet screen, the server tick
+    /// not held, no location in transition, and with the cursor drawn a
+    /// docked player or a player object.
+    pub pause_gates_open: bool,
+    /// What the pause menu's `Create` reads.
+    pub pause: PauseInput,
+    /// `G_bClientQuitRequested` set by `USER_EXIT_GAME`.
+    pub quit_requested: bool,
+    /// `USER_SCREEN_SHOT`s taken, which take no screenshot (D1250).
+    pub screen_shots: u32,
+}
 
 /// `WM_KEYDOWN`.
 pub const WM_KEYDOWN: u32 = 0x100;
@@ -70,6 +110,8 @@ pub struct HudEvents {
     /// The HUD camera's event face's state, shared with the space state's
     /// controller ([`crate::hud_camera`]).
     pub camera: crate::hud_camera::SharedHudCamera,
+    /// The main command handler's state.
+    pub main: MainCommandState,
 }
 
 /// A registered `Event::Handler` face: a window's, or the HUD camera's
@@ -78,6 +120,8 @@ pub struct HudEvents {
 pub enum Handler {
     Node(NodeId),
     HudCamera,
+    /// `FMainCommandHandler` (`main_command_handler.cpp`).
+    MainCommand,
 }
 
 impl PartialEq<NodeId> for Handler {
@@ -87,6 +131,17 @@ impl PartialEq<NodeId> for Handler {
 }
 
 impl HudEvents {
+    /// The registry as the C++ client starts: the main command handler's
+    /// static constructor registers its events.
+    #[must_use]
+    pub fn with_static_handlers() -> Self {
+        let mut events = Self::default();
+        for msg in MAIN_COMMAND_EVENTS {
+            events.register_handler(Handler::MainCommand, msg);
+        }
+        events
+    }
+
     /// `HudRegisterCommandHandler(handler, msg)`: after every entry whose id
     /// is not above `msg` (signed); the same pair may be registered twice.
     pub fn register(&mut self, handler: NodeId, msg: u32) {
@@ -254,6 +309,33 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     })
 }
 
+/// `FMainCommandHandler::OnEvent`: `USER_PAUSE` opens the pause menu
+/// (`NnPauseOpen`, behind its gates) and is taken either way; `USER_RESET`
+/// is taken; `USER_EXIT_GAME` requests the client's quit; `USER_SCREEN_SHOT`
+/// is taken (no screenshot, D1250); `USER_FULLSCREEN` and anything else are
+/// not.
+fn main_command_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32) -> bool {
+    match msg {
+        USER_PAUSE => {
+            let main = events.borrow().main;
+            if main.pause_gates_open {
+                let _ = crate::neuronet::pause::open(ui, main.pause);
+            }
+            true
+        }
+        USER_RESET => true,
+        USER_EXIT_GAME => {
+            events.borrow_mut().main.quit_requested = true;
+            true
+        }
+        USER_SCREEN_SHOT => {
+            events.borrow_mut().main.screen_shots += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// `HudDispatchCommand(msg, mode)`: false without a registered handler;
 /// else the event's handlers, the last registered first, until one takes
 /// it. A mode-1 `USER_CANCEL` key down that none takes, with a window on
@@ -274,6 +356,7 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
             let mut camera = camera.borrow_mut();
             crate::hud_camera::on_event(ui, &mut camera, msg, &record)
         }
+        Handler::MainCommand => main_command_on_event(ui, events, msg),
     }) {
         return true;
     }
@@ -512,5 +595,77 @@ mod tests {
         let node = ui.alloc(None);
         events.borrow_mut().register(node, EVENT_CANCEL);
         assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+    }
+
+    #[test]
+    fn the_main_command_handler_is_registered_first_and_answers_as_the_cpp() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+        // The five events, each with the handler alone, ordered by id.
+        assert_eq!(
+            events.borrow().registry,
+            [
+                USER_PAUSE,
+                USER_RESET,
+                USER_FULLSCREEN,
+                USER_EXIT_GAME,
+                USER_SCREEN_SHOT
+            ]
+            .map(|m| (m, Handler::MainCommand))
+        );
+        assert_eq!(MAIN_COMMAND_EVENTS, [0xc5, 0x14, 0x15, 0x17, 0xcb]);
+        // A screen registered later is called first for the same event.
+        let screen = ui.alloc(None);
+        events.borrow_mut().register(screen, USER_PAUSE);
+        assert_eq!(
+            events.borrow().handlers(USER_PAUSE, 0),
+            [Handler::MainCommand, Handler::Node(screen)]
+        );
+        events.borrow_mut().unregister_all(screen);
+
+        // USER_FULLSCREEN is registered but not taken; RESET and the
+        // screenshot are taken.
+        assert!(!dispatch(&mut ui, &events, USER_FULLSCREEN, 0));
+        assert!(dispatch(&mut ui, &events, USER_RESET, 0));
+        assert!(dispatch(&mut ui, &events, USER_SCREEN_SHOT, 0));
+        assert_eq!(events.borrow().main.screen_shots, 1);
+
+        // USER_PAUSE is taken either way; the menu opens only behind open
+        // gates, once.
+        assert!(dispatch(&mut ui, &events, USER_PAUSE, 1));
+        assert_eq!(
+            crate::neuronet::pause::find(&ui),
+            None,
+            "closed gates open nothing"
+        );
+        events.borrow_mut().main.pause_gates_open = true;
+        assert!(dispatch(&mut ui, &events, USER_PAUSE, 1));
+        let menu = crate::neuronet::pause::find(&ui).expect("NN_Pause");
+        assert!(ui.widget::<NnPause>(menu).is_some());
+        // With the menu up the handler opens no second one.
+        assert!(main_command_on_event(&mut ui, &events, USER_PAUSE));
+        assert_eq!(
+            crate::neuronet::pause::find(&ui),
+            Some(menu),
+            "one NN_Pause at most"
+        );
+        // A second USER_PAUSE reaches the menu first (registered later, and
+        // the input focus): its OnEvent 0x14 resumes, closing it.
+        assert!(dispatch(&mut ui, &events, USER_PAUSE, 1));
+        assert_eq!(crate::neuronet::pause::find(&ui), None);
+
+        // USER_EXIT_GAME requests the quit.
+        assert!(!events.borrow().main.quit_requested);
+        assert!(dispatch(&mut ui, &events, USER_EXIT_GAME, 0));
+        assert!(events.borrow().main.quit_requested);
     }
 }

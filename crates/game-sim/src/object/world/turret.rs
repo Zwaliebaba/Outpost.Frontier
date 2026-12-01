@@ -318,7 +318,22 @@ impl World {
     pub fn ship_lead_fire_position(&mut self, h: ObjHandle) -> Option<Vector> {
         let ship = self.objects.get(h)?.as_ship()?;
         let target = ship.target.filter(|t| self.objects.contains(*t))?;
-        let sub = ship.sub_target;
+        self.ship_lead_fire_position_at(h, target)
+    }
+
+    /// `CShip::get_tgt_lead_fire_pos(target, pos)`: as
+    /// [`World::ship_lead_fire_position`] for any target (the ship's own
+    /// sub-target index applied to it), `None` out of range or when either
+    /// is gone.
+    pub fn ship_lead_fire_position_at(
+        &mut self,
+        h: ObjHandle,
+        target: ObjHandle,
+    ) -> Option<Vector> {
+        if !self.objects.contains(target) {
+            return None;
+        }
+        let sub = self.objects.get(h)?.as_ship()?.sub_target;
         let stats = self.ship_gun_stats(h)?;
         let own = self.objects.get(h)?.engine.position;
         let mut lead = None;
@@ -366,6 +381,19 @@ impl World {
         let dz = e(out.z) - e(own.z);
         let dist_sq = dz * dz + dy * dy + dx * dx;
         (dist_sq < e(range_sq)).then_some(out)
+    }
+
+    /// `CShip::get_farthest_active_gun_range`: the active guns' farthest
+    /// range, else the countermeasure droppers', `None` without either.
+    pub fn farthest_active_gun_range(&mut self, h: ObjHandle) -> Option<f32> {
+        let stats = self.ship_gun_stats(h)?;
+        if stats.active_guns != 0 {
+            Some(stats.max_munition_range)
+        } else if stats.cm_droppers != 0 {
+            Some(stats.cm_max_munition_range)
+        } else {
+            None
+        }
     }
 
     /// `CEGun::ComputeTgtLeadPosition`: where the gun leads its locked

@@ -198,7 +198,10 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NN_Scanner",
-        Compared("../../../apps/outpost-frontier/tests/hud_flight.rs", "NN_Scanner"),
+        Compared(
+            "../../../apps/outpost-frontier/tests/hud_flight.rs",
+            "NN_Scanner",
+        ),
     ),
     // Multiplayer.
     (Factory, "ChatControl", Multiplayer),
