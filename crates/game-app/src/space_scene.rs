@@ -48,6 +48,13 @@ pub trait SceneModels {
     /// `ClientMeshHolderLoad`: a model of a file of the data, at the
     /// origin; `None` when the file does not load.
     fn create_model(&mut self, path: &[u8]) -> Option<usize>;
+    /// [`SceneModels::create_model`] with the archetype's extra material
+    /// files loaded first (`MiscUtilLoadEngineInstance`'s
+    /// `material_paths`), held as long as the model.
+    fn create_model_with_materials(&mut self, path: &[u8], materials: &[Vec<u8>]) -> Option<usize> {
+        let _ = materials;
+        self.create_model(path)
+    }
     /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
     /// around the model.
     fn model_extent(&mut self, model: usize) -> (f32, Vector);
@@ -97,6 +104,11 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
 {
     fn create_model(&mut self, path: &[u8]) -> Option<usize> {
         neuron_client::engine::Engine::create_model(self, path)
+            .ok()
+            .map(neuron_client::engine::ModelId::index)
+    }
+    fn create_model_with_materials(&mut self, path: &[u8], materials: &[Vec<u8>]) -> Option<usize> {
+        neuron_client::engine::Engine::create_model_with_materials(self, path, materials)
             .ok()
             .map(neuron_client::engine::ModelId::index)
     }
@@ -425,9 +437,14 @@ impl SpaceScene {
             None => {
                 // "*** ERROR: couldnt create starsphere %s".
                 if !self.missing.contains(&layer.name) {
-                    eprintln!(
-                        "*** ERROR: couldnt create starsphere {}",
-                        String::from_utf8_lossy(&layer.name)
+                    // The dump log (the owner's `FLSpew.txt`), not stderr,
+                    // which the windowed client does not keep.
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        &format!(
+                            "*** ERROR: couldnt create starsphere {}",
+                            String::from_utf8_lossy(&layer.name)
+                        ),
                     );
                     self.missing.push(layer.name.clone());
                 }
@@ -466,12 +483,16 @@ impl SpaceScene {
                     .model_file(object)
                     .filter(|f| !f.is_empty())
                     .and_then(|file| {
-                        let made = models.create_model(&file);
+                        let materials = frame.view.material_files(object);
+                        let made = models.create_model_with_materials(&file, &materials);
                         if made.is_none() && !self.missing.contains(&file) {
-                            eprintln!(
-                                "WARNING: no model for object {} ({})",
-                                object.id,
-                                String::from_utf8_lossy(&file)
+                            neuron_core::diag::dump(
+                                neuron_core::diag::DumpFlags::WARNING,
+                                &format!(
+                                    "*** WARNING: no model for object {} ({})",
+                                    object.id,
+                                    String::from_utf8_lossy(&file)
+                                ),
                             );
                             self.missing.push(file);
                         }
