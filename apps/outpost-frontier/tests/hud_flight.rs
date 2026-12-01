@@ -36,11 +36,12 @@ use game_app::oracle::script::{FRAME_SECONDS, OracleScript, RAND_SEED};
 use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
 use game_app::timing::ClientTiming;
 use game_logic::startup::LocalStartupInfo;
-use neuron_client::engine::{Engine, EngineConfig};
+use neuron_client::engine::{Engine, EngineConfig, FrameInput};
+use neuron_client::render::appearance::Camera;
 use neuron_client::render::ff::device::RecordingBackend;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::services::UiServices;
-use neuron_client::ui::tree::{Property, QuadHost, Ui};
+use neuron_client::ui::tree::{Property, Ui};
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::time::ManualClock;
@@ -173,6 +174,53 @@ fn setup_ui(ui: &mut Ui) {
     game_app::boot_interface::register(&mut ui.factory);
     game_app::neuronet::register(&mut ui.factory);
     game_app::boot_interface::create(ui);
+}
+
+/// The camera the engine's frame draws its empty scene with; the interface
+/// is drawn over it.
+struct Viewer;
+
+impl Camera for Viewer {
+    fn position(&mut self) -> [f32; 3] {
+        [0.0; 3]
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        [0, 0, 1023, 767]
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        35.0
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        50.0
+    }
+    fn z_near(&mut self) -> f32 {
+        1.0
+    }
+    fn z_far(&mut self) -> f32 {
+        10_000.0
+    }
+    fn aspect(&mut self) -> f32 {
+        4.0 / 3.0
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn project(&mut self, _: [f32; 3], _: &mut [f32; 3]) -> i32 {
+        0
+    }
+    fn unproject(&mut self, _: &mut [f32; 3], _: f32, _: f32) {}
+    fn classify_sphere(&mut self, _: [f32; 3], _: f32) -> i32 {
+        4
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    }
 }
 
 /// The key map's two files: the base map from the data, no player's map.
@@ -383,15 +431,18 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
     let mut typewriters = 0;
-    let mut host = QuadHost::default();
     while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
-        // The engine's draw of the interface at the frame's end
-        // (`Win3DDrawAll`), which a plain interface does not make.
-        cx.interface
-            .ui_mut()
-            .expect("the interface")
-            .draw_all(&mut host);
+        // The engine's frame after the client's: `Win3DDrawAll` inside
+        // the render pass, as the client's run draws the interface (its
+        // update was the client frame's).
+        let _ = cx.interface.frame(
+            FrameInput {
+                ui_updated: true,
+                ..FrameInput::idle(FRAME_SECONDS)
+            },
+            &mut Viewer,
+        );
         typewriters += whole_typewriter_text(cx.interface.ui_mut().expect("the interface"));
     }
     let _ = fs::remove_dir_all(&user);
