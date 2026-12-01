@@ -297,7 +297,9 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         request: LocalServerRequest,
         now: Box<dyn FnMut() -> f64 + 'a>,
     ) -> Self {
-        let events = Rc::new(RefCell::new(HudEvents::default()));
+        // The registry starts with the static constructors' handlers (the
+        // main command handler; the Win3D input handler is D1113's).
+        let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
         let services = Rc::new(RefCell::new(ClientServiceState::default()));
         if let Some(ui) = interface.ui() {
             let given = std::mem::replace(
@@ -717,6 +719,29 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // What the main command handler reads when the script's commands
+        // reach it: `NnPauseOpen`'s gates and the pause menu's input.
+        {
+            let ui = self.interface.ui();
+            let (paused, cursor_drawn, player_ship) = ui.map_or((false, false, false), |ui| {
+                (
+                    ui.services.skip_local_server_tick(),
+                    ui.cursor_drawn,
+                    ui.services.player_ship(),
+                )
+            });
+            let docked = core.location.current_base != 0;
+            let mut events = core.events.borrow_mut();
+            events.main.pause_gates_open = !core.nn_screen_up
+                && !paused
+                && !core.location.in_transition
+                && (!cursor_drawn || docked || player_ship);
+            events.main.pause = crate::neuronet::pause::PauseInput {
+                single_player: !core.multiplayer,
+                docked,
+                ..crate::neuronet::pause::PauseInput::default()
+            };
+        }
         run.script.frame_tick(&mut ClientHost {
             ui: self.interface.ui(),
             pending_state: &mut core.pending_state,
@@ -728,6 +753,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             gates: None,
         });
         let frame = run.script.frame();
+        // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
+        if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
+            self.core.quit_requested = true;
+        }
         // The HUD's commands the script's lines gave, where the
         // reference's handlers act on them.
         self.apply_hud_commands();
