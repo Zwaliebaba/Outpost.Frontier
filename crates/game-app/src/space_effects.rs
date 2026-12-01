@@ -91,7 +91,8 @@ impl SpaceEffects {
 
     /// The lists of objects that are gone (`live` answers false) are
     /// cleared (`~FClientGameobj`'s `CliEffectListClear(list, none)`: every
-    /// node stopped and released) and dropped.
+    /// node stopped and released) and dropped. An effect on an instance of
+    /// an object the world no longer has is detached first (D1416).
     pub fn prune_object_lists(
         &mut self,
         live: &dyn Fn(u32) -> bool,
@@ -106,6 +107,24 @@ impl SpaceEffects {
             .collect();
         for watch in gone {
             if let Some(mut list) = self.object_lists.remove(&watch) {
+                // The world removed the object first: its effects leave its
+                // instances where they are attached, keeping their local
+                // frames (D1416), which spares the stop's freeze the gone
+                // object (D1404).
+                for node in &list.nodes {
+                    if let Some(p) = node.particle.and_then(|id| self.particles.get_mut(id))
+                        && !host.watched(watch)
+                    {
+                        let local = p.base.local;
+                        p.base.attach(None, -1, local);
+                    }
+                    if let Some(b) = node.beam.and_then(|id| self.beams.get_mut(id))
+                        && !host.watched(watch)
+                    {
+                        let local = b.base.local;
+                        b.base.attach(None, -1, local);
+                    }
+                }
                 list.clear(None, self, host, fx);
             }
         }

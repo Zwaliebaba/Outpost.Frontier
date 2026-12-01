@@ -140,6 +140,8 @@ pub trait SoundArchetypes {
     /// started on the archetype; false for an unknown one or one that does
     /// not start.
     fn play_2d(&mut self, sound_id: u32) -> bool;
+    /// `LookupClientSoundArch`: the archetype is known (nothing acquired).
+    fn is_known(&self, sound_id: u32) -> bool;
 }
 
 impl SoundSources for Silent {
@@ -185,6 +187,9 @@ impl SoundArchetypes for Silent {
     }
     fn release_arch(&mut self, _: u32) {}
     fn play_2d(&mut self, _: u32) -> bool {
+        false
+    }
+    fn is_known(&self, _: u32) -> bool {
         false
     }
 }
@@ -295,6 +300,9 @@ impl SoundArchetypes for SoundLayer<'_, '_> {
             return false;
         };
         self.sound.play(&mut self.env, arch, None, false).0
+    }
+    fn is_known(&self, sound_id: u32) -> bool {
+        self.sound.sound_by_id(sound_id).is_some()
     }
 }
 

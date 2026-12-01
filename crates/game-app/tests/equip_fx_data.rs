@@ -1,0 +1,228 @@
+//! The equipment items' effects on ships of the original data (`outdir/`,
+//! decision O15; work package P5.6).
+//!
+//! - `the_items_effects_follow_the_equipment`: the player's mission
+//!   ge_fighter (`msn_playerloadout`) carries `contrail01`, an attached-FX
+//!   item with `use_throttle`, on its contrail hardpoints. Each wrapper
+//!   starts `li_contrail` on its hardpoint into the fighter's effect list, and the frame's update sets
+//!   the effect's intensity to the throttle. The Liberty cruiser
+//!   (`li_n_li_cruiser`) carries `sfx_rumble_cruiser`, an internal-FX item:
+//!   its wrapper starts a looping voice on the cruiser playing
+//!   `rumble_cruiser`. When the ships go (the world first, as in single
+//!   player), the wrappers end: the voice is stopped and released, and the
+//!   fighter's list, cleared, lets go of the effects (D1416).
+//!
+//! Without the data it prints a notice.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use game_app::cli_arch::CliArchDb;
+use game_app::effect_arch::EffectArchDb;
+use game_app::effect_spawn::SpawnOptions;
+use game_app::equip_fx::{EquipFx, EquipFxCx, EquipFxWrapper};
+use game_app::fx_host::{Hosts, RecordingSounds};
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+use game_app::space_effects::SpaceEffects;
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
+use game_sim::object::{ObjHandle, World};
+use neuron_client::render::effects::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::vfs::Host;
+
+fn outdir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+/// A particle system that makes every effect and keeps the intensities.
+#[derive(Default)]
+struct Particles {
+    made: usize,
+    intensities: Vec<f32>,
+}
+
+impl ParticleHost for Particles {
+    fn create(&mut self, _: &ParticleVis) -> Result<FxHandle, FxCreateError> {
+        self.made += 1;
+        Ok(FxHandle(self.made))
+    }
+    fn cleanup(&mut self, _: FxHandle) {}
+    fn release_vis(&mut self, _: &ParticleVis) {}
+    fn dispatch(&mut self, _: FxHandle, _: u32) {}
+    fn finished(&mut self, _: FxHandle, _: u32) -> bool {
+        false
+    }
+    fn set_intensity(&mut self, _: FxHandle, value: f32) {
+        self.intensities.push(value);
+    }
+    fn set_lod(&mut self, _: FxHandle, _: f32) {}
+    fn place(&mut self, _: FxHandle, _: &[f32; 12]) {}
+    fn compose(&mut self, _: FxHandle) {}
+    fn update(&mut self, _: FxHandle, _: f32) {}
+    fn draw(&mut self, _: FxHandle) {}
+    fn report(&mut self, _: String) {}
+}
+
+fn ship(world: &mut World, arch: &[u8], loadout: &[u8], x: f32) -> ObjHandle {
+    let spawn = ShipSpawn::new(
+        create_id(arch),
+        create_id(loadout),
+        Vector::new(x, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    world
+        .spawn_ship(create_id(b"he01"), &spawn)
+        .expect("the ship")
+}
+
+#[test]
+fn the_items_effects_follow_the_equipment() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(&mut world, b"ge_fighter", b"msn_playerloadout", 0.0);
+    let cruiser = ship(&mut world, b"li_cruiser", b"li_n_li_cruiser", 2000.0);
+    let mut objects = ClientObjects::default();
+    let mut keys = Vec::new();
+    for (h, arch) in [
+        (fighter, b"ge_fighter".as_slice()),
+        (cruiser, b"li_cruiser"),
+    ] {
+        let id = world.get(h).expect("ship").simple.id;
+        keys.push(objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: create_id(arch),
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        ));
+    }
+    if let Some(s) = world.get_mut(fighter).and_then(|o| o.as_ship_mut()) {
+        s.flight.throttle = 0.75;
+    }
+    let rumble = create_id(b"rumble_cruiser");
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds {
+            known: vec![rumble],
+            ..Default::default()
+        },
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let run = |equip: &mut EquipFx,
+               world: &World,
+               objects: &ClientObjects,
+               effects: &mut SpaceEffects,
+               fx: &mut Hosts<Particles, RecordingSounds>| {
+        let mut cx = EquipFxCx {
+            world,
+            objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options,
+            fx,
+        };
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+    };
+    run(&mut equip, &world, &objects, &mut effects, &mut fx);
+
+    let contrail = equip
+        .wrappers
+        .iter()
+        .find_map(|(&(h, _), w)| match w {
+            EquipFxWrapper::AttachedFx { companion, host } if h == fighter => {
+                Some((*companion, *host))
+            }
+            _ => None,
+        })
+        .expect("the contrail's wrapper");
+    let (companion, host) = contrail;
+    let companion = companion.expect("the contrail started");
+    assert_eq!(host, keys[0].watch());
+    assert!(companion.particle.is_some());
+    let attached = equip
+        .wrappers
+        .iter()
+        .filter(|((h, _), w)| *h == fighter && matches!(w, EquipFxWrapper::AttachedFx { .. }))
+        .count();
+    assert!(attached >= 1);
+    assert_eq!(
+        effects.object_lists.get(&host).map(|l| l.nodes.len()),
+        Some(attached),
+        "the fighter's list holds each contrail"
+    );
+    // The particle-system effect is made at the effect's first walk
+    // (`ParticleEffectCreateParticleFxNodes`), so the first update's
+    // `SetIntensity` reaches nothing; with it made, the next update sets
+    // the throttle.
+    assert!(fx.particles.intensities.is_empty());
+    let particle = companion.particle.expect("a particle");
+    effects.particles.get_mut(particle).expect("live").fx = Some(FxHandle(99));
+    run(&mut equip, &world, &objects, &mut effects, &mut fx);
+    assert_eq!(fx.particles.intensities.last(), Some(&0.75), "the throttle");
+
+    let voice = equip
+        .wrappers
+        .iter()
+        .find_map(|(&(h, _), w)| match w {
+            EquipFxWrapper::InternalFx { voice } if h == cruiser => *voice,
+            _ => None,
+        })
+        .expect("the rumble's voice");
+    let (refs, attach, playing, looping) = fx.sounds.sources[voice.0 as usize];
+    assert_eq!((refs, playing, looping), (1, true, true));
+    assert_ne!(attach, -1, "posed on the cruiser");
+    assert!(
+        fx.sounds
+            .calls
+            .contains(&format!("start {} {rumble:#x} 0", voice.0))
+    );
+
+    // The ships go, the world first: the wrappers end.
+    world.destroy(fighter, 0);
+    world.destroy(cruiser, 0);
+    world.reap();
+    run(&mut equip, &world, &objects, &mut effects, &mut fx);
+    assert!(equip.wrappers.is_empty());
+    assert_eq!(fx.sounds.sources[voice.0 as usize].0, 0, "released");
+    // The fighter's list still holds the effects until the gone object's
+    // list is cleared, which detaches them from its vanished instances
+    // (D1416) before stopping them.
+    assert_eq!(
+        effects.object_lists.get(&host).map(|l| l.nodes.len()),
+        Some(attached)
+    );
+    let host_view = game_app::space_effects::ObjectEffects {
+        objects: &objects,
+        view: &world,
+        lod: None,
+        fields: None,
+    };
+    effects.prune_object_lists(&|_| false, &host_view, &mut fx);
+    assert!(effects.object_lists.is_empty());
+}
