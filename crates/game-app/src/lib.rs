@@ -222,6 +222,19 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     for notice in &engine.notices {
         writeln!(out, "engine: {notice}")?;
     }
+    // `LoadClientDataValue`'s `sounds` and `voices` keys
+    // (`LoadClientSoundArchIni`, `LoadClientVoicesIni`) and
+    // `audio\SoundCFG.ini`: the client's sound archetypes and voice profiles.
+    let notices = engine.notices.len();
+    let tables = engine.load_sound_tables();
+    writeln!(
+        out,
+        "sounds: {} archetypes, {} voice profiles",
+        tables.sounds, tables.voices
+    )?;
+    for notice in &engine.notices[notices..] {
+        writeln!(out, "engine: {notice}")?;
+    }
     // InitializeEngine's interface windows: the briefing's parent, the
     // group-request window, the tool tip and the rollover.
     if let Some(ui) = engine.ui_mut() {
