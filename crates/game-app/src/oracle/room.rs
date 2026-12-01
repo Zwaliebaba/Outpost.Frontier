@@ -479,60 +479,64 @@ pub fn room_sequence_line(
 }
 
 /// The `gfspawn` records `FGfScript::Spawn` writes for its SCENE, MARKER,
-/// CAMERA and MONITOR entities: whether an object was made and, for a
-/// created one, its state after the initial writes.
+/// CAMERA, MONITOR and COMPOUND entities, from the state the spawn left
+/// (before the script starts).
 #[must_use]
 pub fn script_spawn_lines(
     frame: u32,
     entry: &crate::base::script_sequence::ScriptEntry,
-    pool: &crate::base::scene_components::CameraPool,
+    _pool: &crate::base::scene_components::CameraPool,
 ) -> Vec<String> {
-    use crate::base::scene_components::{ComponentKind, entity};
-    let (Some(script), Some(engine)) = (entry.script.as_ref(), entry.engine.as_ref()) else {
+    use crate::base::scene_components::SpawnDetail;
+    let Some(script) = entry.script.as_ref() else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (index, object) in script.spawned.iter().enumerate() {
-        let Some(snap) = engine.player().entity_snap(index as i32) else {
-            continue;
-        };
-        if !matches!(
-            snap.kind,
-            entity::SCENE | entity::MARKER | entity::CAMERA | entity::MONITOR
-        ) {
-            continue;
-        }
-        let reference = snap.flags & 1 != 0;
+    for r in &script.spawn_records {
         let mut j = head(frame, "gfspawn");
         j.str_bytes("file", script.script_file.as_deref().unwrap_or_default())
-            .int("index", index as i32)
-            .int("type", snap.kind)
-            .str_bytes("name", snap.name.unwrap_or_default())
-            .bool("ref", reference)
-            .bool("made", object.is_some());
-        if let Some(o) = object
-            && !reference
-        {
-            match &o.borrow().kind {
-                ComponentKind::Camera { slot } => {
-                    j.int("slot", *slot);
-                    if let Some(s) = usize::try_from(*slot).ok().and_then(|s| pool.slots.get(s)) {
-                        j.float_array("pos", &s.pos)
-                            .float_array("orient", &s.orient)
-                            .float("fov", s.half_fov_x)
-                            .float("near", s.z_near)
-                            .float("far", s.z_far);
-                    }
+            .int("index", r.index)
+            .int("type", r.entity_type)
+            .str_bytes("name", &r.name)
+            .bool("ref", r.reference)
+            .bool("made", r.made);
+        match &r.detail {
+            SpawnDetail::Compound {
+                instance,
+                script,
+                category,
+                use_scene,
+                local,
+                instance_pose,
+            } => {
+                j.bool("instance", *instance)
+                    .bool("script", *script)
+                    .int("category", *category)
+                    .bool("usescene", *use_scene)
+                    .float_array("lpos", &local.pos)
+                    .float_array("lorient", &local.orient);
+                if let Some((p, o)) = instance_pose {
+                    j.float_array("ipos", p).float_array("iorient", o);
                 }
-                ComponentKind::Marker { world } => {
-                    j.float_array("pos", &world.pos)
-                        .float_array("orient", &world.orient);
-                }
-                ComponentKind::Scene { ambient } => {
-                    j.float_array("ambient", ambient);
-                }
-                ComponentKind::Reference { .. } => {}
             }
+            SpawnDetail::Camera { slot, state } => {
+                j.int("slot", *slot);
+                if let Some(s) = state {
+                    j.float_array("pos", &s.pos)
+                        .float_array("orient", &s.orient)
+                        .float("fov", s.half_fov_x)
+                        .float("near", s.z_near)
+                        .float("far", s.z_far);
+                }
+            }
+            SpawnDetail::Marker(world) => {
+                j.float_array("pos", &world.pos)
+                    .float_array("orient", &world.orient);
+            }
+            SpawnDetail::Scene(ambient) => {
+                j.float_array("ambient", ambient);
+            }
+            SpawnDetail::None => {}
         }
         out.push(j.finish());
     }

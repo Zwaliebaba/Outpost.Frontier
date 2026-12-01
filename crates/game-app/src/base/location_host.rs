@@ -34,7 +34,9 @@ use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, SharedPool};
-use super::script_sequence::{RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost};
+use super::script_sequence::{
+    RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
+};
 use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
@@ -181,6 +183,9 @@ struct RoomCameras<'b> {
     entering: Option<(u32, &'b RoomRuntime)>,
     pool: SharedPool,
     rtc_done: &'b mut Vec<u32>,
+    /// The rooms whose characters' start script a stopped sequence asked
+    /// for (`RoomControlRequestCharacterScripts`).
+    character_scripts: Vec<u32>,
 }
 
 impl SequenceHost for RoomCameras<'_> {
@@ -203,6 +208,9 @@ impl SequenceHost for RoomCameras<'_> {
     fn rtc_done(&mut self, id: u32) {
         self.rtc_done.push(id);
     }
+    fn request_character_scripts(&mut self, room: u32) {
+        self.character_scripts.push(room);
+    }
     /// `RoomCameraSetTransform`, `SetHalfFovX`, `SetZNear`, `SetZFar`.
     fn restore_room_camera(&mut self, room: u32, camera: &SavedCamera) {
         let mut orient = [0.0; 9];
@@ -218,6 +226,51 @@ impl SequenceHost for RoomCameras<'_> {
         ] {
             self.pool.borrow_mut().queue(room, w);
         }
+    }
+}
+
+/// The room being entered, out of the runtimes' map while its scenes
+/// start: its data, base and props.
+struct EnteringRoom<'b> {
+    room: u32,
+    data: &'b RoomData,
+    runtime: &'b RoomRuntime,
+}
+
+impl RoomSource for EnteringRoom<'_> {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        (room == self.room).then_some(self.data)
+    }
+    fn room_base(&self, room: u32) -> u32 {
+        if room == self.room {
+            self.runtime.base
+        } else {
+            0
+        }
+    }
+    fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
+        (room == self.room)
+            .then(|| find_room_prop(self.runtime, name))
+            .flatten()
+    }
+}
+
+/// The controller's rooms with the host's runtimes (their bases and
+/// props).
+struct HostRooms<'b> {
+    rooms: &'b dyn RoomSource,
+    runtimes: &'b BTreeMap<u32, RoomRuntime>,
+}
+
+impl RoomSource for HostRooms<'_> {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        self.rooms.room_data(room)
+    }
+    fn room_base(&self, room: u32) -> u32 {
+        self.runtimes.get(&room).map_or(0, |r| r.base)
+    }
+    fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
+        find_room_prop(self.runtimes.get(&room)?, name)
     }
 }
 
@@ -364,8 +417,13 @@ impl LocationHost for ClientLocationHost<'_> {
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
                 rtc_done: &mut self.rtc_done,
+                character_scripts: Vec::new(),
             };
-            let rooms = (room, data);
+            let rooms = EnteringRoom {
+                room,
+                data,
+                runtime: &snapshot,
+            };
             let mut cx = ScriptCx {
                 source: self.source,
                 module: self.scripts,
@@ -373,6 +431,10 @@ impl LocationHost for ClientLocationHost<'_> {
                 host: &mut host,
                 game: Some(game),
                 rooms: &rooms,
+                engine: self
+                    .engine
+                    .as_deref_mut()
+                    .map(|e| -> &mut dyn InstanceEngine { e }),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.runtimes.insert(room, runtime);
@@ -467,6 +529,7 @@ impl LocationHost for ClientLocationHost<'_> {
             entering: None,
             pool: self.sequences.pool.clone(),
             rtc_done: &mut self.rtc_done,
+            character_scripts: Vec::new(),
         };
         let mut cx = ScriptCx {
             source: self.source,
@@ -474,9 +537,84 @@ impl LocationHost for ClientLocationHost<'_> {
             reports: self.reports,
             host: &mut host,
             game: self.game,
-            rooms,
+            rooms: &HostRooms {
+                rooms,
+                runtimes: self.runtimes,
+            },
+            engine: self
+                .engine
+                .as_deref_mut()
+                .map(|e| -> &mut dyn InstanceEngine { e }),
         };
         self.sequences.update(ms, &mut cx);
+        // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
+        for room in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&room) {
+                runtime.scene_flags[2] = true;
+            }
+        }
+        self.apply_camera_writes();
+    }
+    /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
+    /// requested character start script (`+0x516`) runs, unless the
+    /// room's scenes already ran (`+0x514`), the start behaviour found
+    /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
+    /// scenes count as run either way. The camera move, the flashlights
+    /// and the buttons of the same update are not the host's yet.
+    fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
+        let requested: Vec<u32> = self
+            .runtimes
+            .iter()
+            .filter(|(_, r)| r.scene_flags[2])
+            .map(|(room, _)| *room)
+            .collect();
+        for room in requested {
+            let Some(mut runtime) = self.runtimes.remove(&room) else {
+                continue;
+            };
+            if !runtime.scene_flags[0] {
+                if let Some((character, behavior)) = RoomRuntime::find_start_script(db.room(room))
+                    && let Some(data) = rooms.room_data(room)
+                {
+                    let snapshot = runtime.clone();
+                    let mut host = RoomCameras {
+                        runtimes: self.runtimes,
+                        entering: Some((room, &snapshot)),
+                        pool: self.sequences.pool.clone(),
+                        rtc_done: &mut self.rtc_done,
+                        character_scripts: Vec::new(),
+                    };
+                    let entering = EnteringRoom {
+                        room,
+                        data,
+                        runtime: &snapshot,
+                    };
+                    let mut cx = ScriptCx {
+                        source: self.source,
+                        module: self.scripts,
+                        reports: self.reports,
+                        host: &mut host,
+                        game: self.game,
+                        rooms: &entering,
+                        engine: self
+                            .engine
+                            .as_deref_mut()
+                            .map(|e| -> &mut dyn InstanceEngine { e }),
+                    };
+                    let _ = runtime.start_behavior_script(
+                        character,
+                        behavior.cast_unsigned(),
+                        db.room(room),
+                        self.sequences,
+                        &mut cx,
+                    );
+                    runtime.scene_flags[3] = true;
+                }
+                runtime.scene_flags[0] = true;
+            }
+            runtime.scene_flags[2] = false;
+            self.runtimes.insert(room, runtime);
+        }
         self.apply_camera_writes();
     }
 }

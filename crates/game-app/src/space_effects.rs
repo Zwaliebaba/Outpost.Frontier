@@ -70,6 +70,65 @@ pub struct SpaceEffects {
     pub field_frame: Option<FieldFrame>,
     /// The instances the effects' attached sounds follow.
     pub sound_frames: SoundFrames,
+    /// Each client object's effect list (`FClientGameobj` +0x28), by the
+    /// object's watch: the effects spawned on it that it owns.
+    pub object_lists: std::collections::BTreeMap<u32, crate::effect_spawn::EffectList>,
+}
+
+impl SpaceEffects {
+    /// `f` on the effects and the effect list of the object `watch` (made
+    /// empty on first use), the list taken out while `f` runs.
+    pub fn with_object_list<R>(
+        &mut self,
+        watch: u32,
+        f: impl FnOnce(&mut SpaceEffects, &mut crate::effect_spawn::EffectList) -> R,
+    ) -> R {
+        let mut list = self.object_lists.remove(&watch).unwrap_or_default();
+        let out = f(self, &mut list);
+        self.object_lists.insert(watch, list);
+        out
+    }
+
+    /// The lists of objects that are gone (`live` answers false) are
+    /// cleared (`~FClientGameobj`'s `CliEffectListClear(list, none)`: every
+    /// node stopped and released) and dropped. An effect on an instance of
+    /// an object the world no longer has is detached first (D1416).
+    pub fn prune_object_lists(
+        &mut self,
+        live: &dyn Fn(u32) -> bool,
+        host: &dyn EffectHost,
+        fx: &mut dyn crate::fx_host::FxHost,
+    ) {
+        let gone: Vec<u32> = self
+            .object_lists
+            .keys()
+            .copied()
+            .filter(|&w| !live(w))
+            .collect();
+        for watch in gone {
+            if let Some(mut list) = self.object_lists.remove(&watch) {
+                // The world removed the object first: its effects leave its
+                // instances where they are attached, keeping their local
+                // frames (D1416), which spares the stop's freeze the gone
+                // object (D1404).
+                for node in &list.nodes {
+                    if let Some(p) = node.particle.and_then(|id| self.particles.get_mut(id))
+                        && !host.watched(watch)
+                    {
+                        let local = p.base.local;
+                        p.base.attach(None, -1, local);
+                    }
+                    if let Some(b) = node.beam.and_then(|id| self.beams.get_mut(id))
+                        && !host.watched(watch)
+                    {
+                        let local = b.base.local;
+                        b.base.attach(None, -1, local);
+                    }
+                }
+                list.clear(None, self, host, fx);
+            }
+        }
+    }
 }
 
 /// An instance's frame for its sounds: its world transform (the 3x3 row
@@ -242,6 +301,7 @@ impl Default for SpaceEffects {
             lod: None,
             field_frame: None,
             sound_frames: SoundFrames::default(),
+            object_lists: std::collections::BTreeMap::new(),
         }
     }
 }
