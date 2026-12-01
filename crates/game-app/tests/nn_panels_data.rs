@@ -1393,3 +1393,117 @@ fn the_arrival_caption_waits_types_holds_and_goes() {
     assert_ne!(again, window);
     assert!(ui.widget::<NnArrivalText>(again.unwrap()).is_some());
 }
+
+/// The client's own panel inputs (`neuronet::panel_sources`, which
+/// `ClientCore::sync_bar` fills the bar's inputs from each frame) over the
+/// game data and the player's state as the client holds them: docked at the
+/// base, its market filled as the base loads, the player's money from
+/// `newplayer.fl`, no ship, and with `OUTPOST_CLIENT_ORACLE_BASE_DIR` set
+/// the run's base, visit map (`SendCommonSetVisitedState`, as the receiver
+/// reads it) and mission log. They are the inputs the comparison above gives
+/// the panels, but the dealers' rank and feeling, which the own inventory
+/// does not read (D1260). Without a run the base is the first base of the
+/// saves (`he01_01_Base`), with an empty visit map and log.
+#[test]
+fn the_clients_panel_sources_give_the_compared_inputs() {
+    use game_app::neuronet::panel_sources::{PanelFrame, PanelSources};
+    use game_app::receiver::PlayerState;
+
+    let data = game_data();
+    if data.universe.bases.is_empty() {
+        return;
+    }
+    let host = Host::new(data_dir());
+    let run = std::env::var_os("OUTPOST_CLIENT_ORACLE_BASE_DIR").map(PathBuf::from);
+    let base = run
+        .as_deref()
+        .map_or_else(|| create_id(b"he01_01_Base"), run_base);
+    let (money, _) = new_player().expect("newplayer.fl's money");
+    let mut player = PlayerState {
+        credits: money.cast_unsigned(),
+        ..PlayerState::default()
+    };
+    if let Some(dir) = &run {
+        let iclient = fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+        if let Some(line) = last_call(&iclient, "SendCommonSetVisitedState", u32::MAX) {
+            let block = hex_bytes(string_field(line, "Data"));
+            let count = i32::from_le_bytes(block[..4].try_into().unwrap());
+            for index in 0..usize::try_from(count).unwrap_or(0) {
+                let at = 4 + index * 5;
+                let Some(&flags) = block.get(at + 4) else {
+                    break;
+                };
+                let id = u32::from_le_bytes(block[at..at + 4].try_into().unwrap());
+                player.visited.insert(id, flags);
+            }
+        }
+        let log = last_call(&iclient, "SendCommonSetMissionLog", u32::MAX)
+            .expect("the run's mission log");
+        player.mission_log = hex_bytes(string_field(log, "Data"));
+    }
+    let market = base_market(&data, base);
+    let mut sources = PanelSources::default();
+    sources.load_infocard_map(Some(&host));
+    let mut inputs = PanelInputs::default();
+    sources.fill(
+        &PanelFrame {
+            data: Some(&data),
+            source: Some(&host),
+            server: 1,
+            player: Some(&player),
+            base_id: base,
+            base_loads: 1,
+            market: Some(&market),
+            space_system: 0,
+            single_player: true,
+        },
+        &mut inputs,
+    );
+
+    let expected = InventoryInput {
+        rank_level: 0,
+        base_feeling: 0.0,
+        ..inventory_input(&data, base)
+    };
+    assert_eq!(inputs.inventory, expected);
+    assert!(
+        !inputs.inventory.market.as_ref().unwrap().stocked.is_empty(),
+        "the base sells goods"
+    );
+
+    let help = &inputs.help;
+    let base_data = data.universe.bases.get(&base).expect("the base");
+    let system = data.universe.systems.get(&base_data.system).unwrap();
+    assert!(help.docked);
+    assert_eq!(help.system_name_ids, system.strid_name);
+    assert_eq!(help.base_name_ids, base_data.strid_name);
+    assert_ne!(help.base_ids_info, 0, "the base's infocard");
+    assert!(help.infocard.is_some(), "the infocard map's entry");
+    assert_eq!(inputs.navmap.player_system, base_data.system);
+    assert_eq!(inputs.navmap.player_system_name_ids, system.strid_name);
+    if let Some(dir) = &run {
+        let compared = help_input(dir, &data, base);
+        assert_eq!(
+            (help.base_ids_info, help.visit_flags, help.infocard),
+            (
+                compared.base_ids_info,
+                compared.visit_flags,
+                compared.infocard
+            )
+        );
+        let story = story_star_input(dir, u32::MAX);
+        assert_eq!(inputs.story_star.history, story.history);
+        assert!(!inputs.story_star.history.is_empty());
+        let navmap = navmap_input(dir, &data, base, u32::MAX);
+        assert_eq!(
+            inputs.navmap.player_system_hidden,
+            navmap.player_system_hidden
+        );
+    }
+    println!(
+        "panel sources at base {base}: {} stocked goods, infocard {}, {} history records",
+        inputs.inventory.market.as_ref().unwrap().stocked.len(),
+        help.base_ids_info,
+        inputs.story_star.history.len()
+    );
+}
