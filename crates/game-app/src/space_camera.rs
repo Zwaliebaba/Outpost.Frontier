@@ -402,8 +402,11 @@ impl SpaceCameras {
     }
 
     /// `InstallSpaceCamera`'s bookkeeping: nothing for the active camera
-    /// unless `force`; otherwise the camera becomes active and its cut flag
-    /// is raised when the view jumps ([`is_hard_cut`]). `None` deactivates.
+    /// unless `force`; otherwise the incoming camera is activated with the
+    /// view rect `{0, 0, width - 1, height - 1}` of its surface (the game
+    /// window's client rect, which is the surface), becomes active and its
+    /// cut flag is raised when the view jumps ([`is_hard_cut`]). `None`
+    /// deactivates.
     pub fn install(&mut self, mode: Option<SpaceCameraMode>, force: bool) {
         if mode == self.active && !force {
             return;
@@ -412,6 +415,8 @@ impl SpaceCameras {
         self.active = mode;
         if let Some(mode) = mode {
             let camera = &mut self.cameras[mode.index()];
+            let surface = camera.camera.surface;
+            let _ = camera.activate([0, 0, surface.width - 1, surface.height - 1]);
             let new = camera.camera.world;
             let old_rows = old.map(|m| rows(&m));
             if is_hard_cut(old_rows.as_ref(), &rows(&new)) {

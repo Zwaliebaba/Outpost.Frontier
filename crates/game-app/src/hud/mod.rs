@@ -74,6 +74,16 @@ pub struct RenderCx {
     /// `G_HudTargetPanel`'s window, the target panel whose mode the
     /// contact list follows.
     pub target_panel: Option<NodeId>,
+    /// What the targeting reads of the space scene, with a scene.
+    pub targeting: Option<targetable_objects::targeting::TargetingInput>,
+}
+
+/// The space scene the HUD's render reads: the shared world, the player's
+/// ship and the listener camera (the active space camera).
+pub struct RenderScene<'a> {
+    pub world: &'a mut game_sim::object::World,
+    pub ship: Option<game_sim::object::ObjHandle>,
+    pub listener: neuron_client::ui::camera::Camera,
 }
 
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
@@ -82,13 +92,21 @@ pub struct RenderCx {
 /// list's order. The elements' draws (the steering arrow, the waypoint's
 /// spin and the targetable objects' brackets) are D1117's; the contact
 /// list follows the target panel's mode here.
-pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32) {
+pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderScene<'_>>) {
     let target_panel = hud
         .items
         .iter()
         .find(|i| i.name() == target::SECTION)
         .and_then(|i| i.window());
-    let cx = RenderCx { dt, target_panel };
+    let surface = ui.camera.surface;
+    let targeting = scene.map(|s| {
+        targetable_objects::targeting::TargetingInput::read(s.world, s.ship, &s.listener, surface)
+    });
+    let cx = RenderCx {
+        dt,
+        target_panel,
+        targeting,
+    };
     for item in &mut hud.items {
         item.render(ui, &cx);
     }
