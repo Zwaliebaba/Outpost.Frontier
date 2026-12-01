@@ -1049,6 +1049,14 @@ impl LocationHost for ClientLocationHost<'_> {
     fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
         std::mem::take(&mut self.mission_responses)
     }
+    fn fade_in_base(&mut self) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_immediate(1.0);
+            // `SetFadeImmediate` puts the duration back to 1 first.
+            let rate = (1.0 / f64::from(c.fade.duration)) as f32;
+            c.fade.set_target(0.0, rate);
+        }
+    }
     fn set_landing_pending(&mut self, pending: bool) {
         *self.landing_pending = pending;
     }

@@ -318,17 +318,29 @@ fn the_first_base_draws_its_room() {
                 lit_draws,
                 fogged_draws,
                 letterboxed_draws,
+                cx.core.cinema.fade.level,
             ));
         }
     }
     let _ = fs::remove_dir_all(&user);
-    let (camera, rooms, lit_rooms, backdrops, scene_draws, lit_draws, fogged_draws, letterboxed) =
-        judged.expect("the run reached the judged frame");
+    let (
+        camera,
+        rooms,
+        lit_rooms,
+        backdrops,
+        scene_draws,
+        lit_draws,
+        fogged_draws,
+        letterboxed,
+        fade,
+    ) = judged.expect("the run reached the judged frame");
     println!(
         "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights, \
          {backdrops} backdrops), {scene_draws} scene draws ({lit_draws} lit, \
-         {fogged_draws} fogged, {letterboxed} between the letterbox's bars)"
+         {fogged_draws} fogged, {letterboxed} between the letterbox's bars), fade {fade}"
     );
+    // `EnterGameflowBase` opens the fade `RequestLand`'s cut closed.
+    assert!(fade < 1.0, "the base fades in: fade level {fade}");
     // The skyline and the mountains are render mode 2 (`DrawBackdrop`): six.
     assert_eq!(backdrops, 6, "the room's backdrops draw as backdrops");
     assert!(camera, "the gameflow state's room camera draws the frame");
