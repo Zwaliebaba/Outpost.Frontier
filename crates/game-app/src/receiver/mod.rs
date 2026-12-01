@@ -285,6 +285,21 @@ impl ClientReceiver {
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
                 ServerMessage::SetReputation(m) => self.set_reputation(c, &m),
                 ServerMessage::SetMissionObjectives(m) => self.set_mission_objectives(c, &m),
+                // Slots 71 and 73 (`BestPathReplaceObjective`,
+                // `BestPathSetObjectiveState`); their IClient lines are the
+                // oracle log's (stream C).
+                ServerMessage::ReplaceMissionObjective(m) => {
+                    self.player.best_paths.replace_objective(
+                        m.field_00,
+                        m.state & 0xff,
+                        &m.text,
+                        m.local_objective_type.unwrap_or(0),
+                    )
+                }
+                ServerMessage::SetMissionObjectiveState(m) => self
+                    .player
+                    .best_paths
+                    .set_objective_state(m.field_00, m.field_04 & 0xff, u32::from(m.field_08)),
                 ServerMessage::LoadHint(m) => self.load_hint(c, &m),
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
