@@ -1657,14 +1657,32 @@ impl Gameflow {
                 session: core.session.as_deref_mut(),
                 now: &mut *core.now,
             };
-            let (oracle, layout) = match core.oracle.as_mut() {
-                Some(r) => (Some(&mut r.script), Some((&mut r.layout, frame))),
-                None => (None, None),
+            let (oracle, layout, audio) = match core.oracle.as_mut() {
+                Some(r) => (
+                    Some(&mut r.script),
+                    Some((&mut r.layout, frame)),
+                    Some(&mut r.audio),
+                ),
+                None => (None, None, None),
             };
             let surface = ui.as_deref().map_or((1024, 768), |u| {
                 let s = u.camera.surface;
                 (s.width.cast_unsigned(), s.height.cast_unsigned())
             });
+            // In the oracle mode every call into the client's sounds is
+            // logged (`audio.jsonl`).
+            let mut logged;
+            let sound: &mut dyn crate::audio::SoundCalls = match audio {
+                Some(log) => {
+                    logged = crate::audio::Logged {
+                        inner: sound,
+                        log,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => sound,
+            };
             let mut host = core
                 .location_parts
                 .host(&source, sound, ui, oracle, single_player);
