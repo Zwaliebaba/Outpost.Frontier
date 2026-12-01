@@ -115,13 +115,22 @@ pub trait Interface {
         let _ = vk;
         false
     }
-    /// `f` on the engine's particle system (P5.6: the effects the space
-    /// update starts and stops); without an engine, a host that makes none.
-    fn with_particles(
-        &mut self,
-        f: &mut dyn FnMut(&mut dyn neuron_client::render::effects::host::ParticleHost),
-    ) {
-        f(&mut neuron_client::render::effects::host::NoParticles);
+    /// `f` on the engine's particle system and the client's sound sources
+    /// (P5.6: the effects the space update starts and stops); without an
+    /// engine, hosts that make none.
+    fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
+        f(&mut crate::fx_host::no_fx());
+    }
+    /// `WarmUpEffectShapes`: the `[Data] effect_shapes` files loaded into
+    /// the effects' shape database; the files that do not open. Nothing
+    /// without an engine.
+    fn warm_up_effect_shapes(&mut self, _files: &[Vec<u8>]) -> Vec<String> {
+        Vec::new()
+    }
+    /// An effect shape's texture frame handle (`TexShapeGetGpuHandle` of
+    /// `G_EffectShapeDB.Find(name)`); none without an engine.
+    fn effect_shape_handle(&mut self, _name: &[u8], _frame: i32) -> Option<u32> {
+        None
     }
 }
 
@@ -153,12 +162,15 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn key_down(&self, vk: u32) -> bool {
         neuron_client::platform::input::key_down(vk)
     }
-    fn with_particles(
-        &mut self,
-        f: &mut dyn FnMut(&mut dyn neuron_client::render::effects::host::ParticleHost),
-    ) {
-        let mut fx = self.effects_host();
+    fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
+        let mut fx = crate::fx_host::EngineHosts(self.effects_host());
         f(&mut fx);
+    }
+    fn warm_up_effect_shapes(&mut self, files: &[Vec<u8>]) -> Vec<String> {
+        Engine::warm_up_effect_shapes(self, files)
+    }
+    fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
+        Engine::effect_shape_handle(self, name, frame)
     }
 }
 
@@ -239,6 +251,8 @@ pub struct ClientCore<'a, C: Clock> {
     weapon_data: Option<crate::weapons_fx::WeaponData>,
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
+    /// `WarmUpEffectShapes` ran (the first space entry, D1413).
+    pub effect_shapes_warm: bool,
     /// `Win3DFindByName("NN_Preferences") != nullptr` as the last interface
     /// update left it (the state machine asks without the interface).
     preferences_window: bool,
@@ -330,6 +344,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
+                effect_shapes_warm: false,
                 preferences_window: false,
                 menu_column: None,
                 load_game_page: None,
@@ -1020,6 +1035,36 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 }
 
+/// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
+/// frame 0): the effect shapes warmed up the first time (`WarmUpEffectShapes`
+/// over `OutpostFrontier.ini`'s `[Data] effect_shapes` files, in the
+/// install root's engine INI), then the shape's handle; none without it,
+/// and the beams stay frozen (D1413).
+fn beam_texture<I: Interface, C: Clock>(
+    interface: &mut I,
+    core: &mut ClientCore<'_, C>,
+) -> Option<u32> {
+    if !core.effect_shapes_warm {
+        core.effect_shapes_warm = true;
+        let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
+        let files: Vec<Vec<u8>> =
+            game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini")
+                .map(|config| {
+                    config
+                        .entries
+                        .iter()
+                        .filter(|e| e.key.eq_ignore_ascii_case(b"effect_shapes"))
+                        .map(|e| e.value.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+        for notice in interface.warm_up_effect_shapes(&files) {
+            neuron_core::diag::dump(neuron_core::diag::DumpFlags::WARNING, &notice);
+        }
+    }
+    interface.effect_shape_handle(b"code_beam", 0)
+}
+
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
@@ -1100,6 +1145,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let mut app = launched_app(surface, system);
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
@@ -1188,7 +1234,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
             let mut lines = Vec::new();
-            interface.with_particles(&mut |fx| {
+            interface.with_fx(&mut |fx| {
                 lines = space_state::oracle_fire(
                     app,
                     link,
@@ -1210,7 +1256,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &core.events,
         );
         if !skip && let Some(session) = core.session.as_deref_mut() {
-            interface.with_particles(&mut |fx| {
+            interface.with_fx(&mut |fx| {
                 space_state::sweep_weapons(
                     app,
                     link,

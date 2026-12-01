@@ -30,7 +30,9 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use crate::intro::char_select_single::PageCharacterSelectSingle;
 use crate::intro::options::PageOptions;
 use crate::intro::type_select::TypeSelect;
+use crate::neuronet::commodity_by_base::NnCommodityByBase;
 use crate::neuronet::confirm::NnConfirm;
+use crate::neuronet::error::NnError;
 use crate::neuronet::exit::NnExit;
 use crate::neuronet::mission_vendor::NnMissionVendor;
 use crate::neuronet::news::NnNews;
@@ -213,6 +215,9 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         // A quit's `DestroyWindow` is the owner's (D1191).
         return crate::neuronet::exit::on_event(ui, node, msg).is_some();
     }
+    if ui.widget::<NnError>(node).is_some() {
+        return crate::neuronet::error::on_event(ui, node, msg);
+    }
     if ui.widget::<NnPrompt>(node).is_some() {
         return crate::neuronet::prompt::on_event(ui, node, msg).is_some();
     }
@@ -230,6 +235,10 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     }
     if ui.widget::<NnMissionVendor>(node).is_some() {
         return crate::neuronet::mission_vendor::on_event(ui, node, msg);
+    }
+    if ui.widget::<NnCommodityByBase>(node).is_some() {
+        let blocked = crate::neuronet::commodity_by_base::mouse_pick_blocked(ui, node);
+        return crate::neuronet::commodity_by_base::on_event(ui, node, msg, blocked);
     }
     ui.with_widget(node, false, |w, ui| {
         w.as_any_mut()

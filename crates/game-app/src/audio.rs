@@ -106,6 +106,40 @@ pub trait SoundSources {
     fn set_instance_frame(&mut self, instance: InstanceId, frame: Option<([f32; 12], [f32; 3])>);
     /// `Release`: the references left (at 0 the source is gone).
     fn release(&mut self, source: SourceKey) -> i32;
+    /// Slot 39 (`GetAttachHandle`): the instance `SetPose` attached the
+    /// source to, -1 for none (a source that is gone answers -1).
+    fn attach_handle(&self, source: SourceKey) -> i32;
+    /// `SetAttenuation` (vtable +0x80): the source's own attenuation in
+    /// decibels.
+    fn set_attenuation(&mut self, source: SourceKey, db: f32);
+    /// `SetPitch` (vtable +0x98).
+    fn set_pitch(&mut self, source: SourceKey, pitch: f32);
+    /// `SetStartOffset` (vtable +0x64): a playing source rewound to
+    /// `offset` milliseconds.
+    fn set_start_offset(&mut self, source: SourceKey, offset: i32);
+}
+
+/// The client's sound archetypes the game asks about and plays without a
+/// source of its own (`menu_sound_arch.cpp`'s archetype calls), by the
+/// `[Sound]` nickname id.
+pub trait SoundArchetypes {
+    /// Slot 6 (`GetAttenuation`); 0 for an unknown archetype.
+    fn arch_attenuation(&self, sound_id: u32) -> i32;
+    /// Slot 11 (`GetRandomPitch`), from the client's sound generator; 0
+    /// for an unknown archetype.
+    fn random_pitch(&mut self, sound_id: u32) -> f32;
+    /// Slot 12 (`GetClientSoundArchLinked`): the level-of-detail link's id;
+    /// none for an unknown archetype or no link.
+    fn linked_id(&mut self, sound_id: u32) -> Option<u32>;
+    /// `LookupClientSoundArch` then, when found, `AcquireClientSoundArch`
+    /// (`PreloadClientSoundArch`): whether the archetype is known.
+    fn preload(&mut self, sound_id: u32) -> bool;
+    /// `ReleaseClientSoundArch` (slot 4) of a known archetype.
+    fn release_arch(&mut self, sound_id: u32);
+    /// `PlayClientSoundArch(arch, no key, no handle, 0)`: a plain source
+    /// started on the archetype; false for an unknown one or one that does
+    /// not start.
+    fn play_2d(&mut self, sound_id: u32) -> bool;
 }
 
 impl SoundSources for Silent {
@@ -127,6 +161,31 @@ impl SoundSources for Silent {
     fn stop(&mut self, _: SourceKey) {}
     fn release(&mut self, _: SourceKey) -> i32 {
         0
+    }
+    fn attach_handle(&self, _: SourceKey) -> i32 {
+        -1
+    }
+    fn set_attenuation(&mut self, _: SourceKey, _: f32) {}
+    fn set_pitch(&mut self, _: SourceKey, _: f32) {}
+    fn set_start_offset(&mut self, _: SourceKey, _: i32) {}
+}
+
+impl SoundArchetypes for Silent {
+    fn arch_attenuation(&self, _: u32) -> i32 {
+        0
+    }
+    fn random_pitch(&mut self, _: u32) -> f32 {
+        0.0
+    }
+    fn linked_id(&mut self, _: u32) -> Option<u32> {
+        None
+    }
+    fn preload(&mut self, _: u32) -> bool {
+        false
+    }
+    fn release_arch(&mut self, _: u32) {}
+    fn play_2d(&mut self, _: u32) -> bool {
+        false
     }
 }
 
@@ -176,7 +235,7 @@ impl SoundSources for SoundLayer<'_, '_> {
         self.sound.source(source).is_some() && self.sound.start(&mut self.env, source, arch, extra)
     }
     fn is_active(&self, source: SourceKey) -> bool {
-        self.sound.source(source).is_some_and(|s| s.is_playing())
+        source_active(self.sound, source)
     }
     fn stop(&mut self, source: SourceKey) {
         if self.sound.source(source).is_some() {
@@ -189,6 +248,71 @@ impl SoundSources for SoundLayer<'_, '_> {
         }
         self.sound.release(&mut self.env, source)
     }
+    fn attach_handle(&self, source: SourceKey) -> i32 {
+        source_attach(self.sound, source)
+    }
+    fn set_attenuation(&mut self, source: SourceKey, db: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_attenuation(db);
+        }
+    }
+    fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_pitch(pitch);
+        }
+    }
+    fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
+        if self.sound.source(source).is_some() {
+            self.sound.set_start_offset(&self.env, source, offset);
+        }
+    }
+}
+
+impl SoundArchetypes for SoundLayer<'_, '_> {
+    fn arch_attenuation(&self, sound_id: u32) -> i32 {
+        self.sound.sound_attenuation(sound_id)
+    }
+    fn random_pitch(&mut self, sound_id: u32) -> f32 {
+        self.sound.sound_random_pitch(&mut self.env, sound_id)
+    }
+    fn linked_id(&mut self, sound_id: u32) -> Option<u32> {
+        self.sound.sound_linked(&mut self.env, sound_id)
+    }
+    fn preload(&mut self, sound_id: u32) -> bool {
+        let Some(arch) = self.sound.sound_by_id(sound_id) else {
+            return false;
+        };
+        self.sound.acquire(&mut self.env, arch);
+        true
+    }
+    fn release_arch(&mut self, sound_id: u32) {
+        if let Some(arch) = self.sound.sound_by_id(sound_id) {
+            self.sound.release_arch(&mut self.env, arch);
+        }
+    }
+    fn play_2d(&mut self, sound_id: u32) -> bool {
+        let Some(arch) = self.sound.sound_by_id(sound_id) else {
+            return false;
+        };
+        self.sound.play(&mut self.env, arch, None, false).0
+    }
+}
+
+/// Slot 5 of `source`: in the playing list (false for a source that is
+/// gone).
+#[must_use]
+pub fn source_active(sound: &ClientSound, source: SourceKey) -> bool {
+    sound.source(source).is_some_and(|s| s.is_playing())
+}
+
+/// Slot 39 of `source`: its attached instance, -1 for none or a source
+/// that is gone.
+#[must_use]
+pub fn source_attach(sound: &ClientSound, source: SourceKey) -> i32 {
+    sound
+        .source(source)
+        .and_then(|s| s.spatial)
+        .map_or(-1, |s| s.attach)
 }
 
 /// The client's sound layer for one call.

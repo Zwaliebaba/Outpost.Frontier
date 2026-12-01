@@ -427,6 +427,9 @@ pub struct Engine<B: Backend + 'static> {
     ui: Option<Ui>,
     cursors: Cursors,
     ui_shape_db: ShapeDb,
+    /// `G_EffectShapeDB`: the `[Data] effect_shapes` files' shapes
+    /// (`WarmUpEffectShapes`), which the beams' texture comes from.
+    effect_shape_db: ShapeDb,
     ime: Option<ImeBoxes>,
     /// The game options the draw reads, at the reference's defaults until
     /// the game sets them (P5).
@@ -882,6 +885,7 @@ impl<B: Backend + 'static> Engine<B> {
             ui: Some(ui),
             cursors,
             ui_shape_db,
+            effect_shape_db: ShapeDb::new(),
             ime: Some(ime),
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
@@ -1524,6 +1528,7 @@ impl<B: Backend + 'static> Engine<B> {
             // `ClearButtonMontage`.
             montage.clear(&mut lib);
             self.ui_shape_db.clear(&mut lib);
+            self.effect_shape_db.clear(&mut lib);
             self.cursors.shapes.clear(&mut lib);
         }
         log(Stage::Ui);

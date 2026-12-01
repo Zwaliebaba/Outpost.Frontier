@@ -428,6 +428,21 @@ impl World {
         ))
     }
 
+    /// `GetProjectilesPerFire` of a launcher: its barrel count
+    /// (`CountLauncherBarrels`).
+    #[must_use]
+    pub fn launcher_projectiles_per_fire(&self, h: ObjHandle, id: SubObjId) -> Option<usize> {
+        Some(self.launcher_of(h, id)?.barrel_count())
+    }
+
+    /// `GetBarrelPosWS(index)` of a launcher: the barrel's muzzle in world
+    /// space (zero when the launcher is destroyed or the barrel unbound).
+    #[must_use]
+    pub fn launcher_barrel_pos(&self, h: ObjHandle, id: SubObjId, index: usize) -> Option<Vector> {
+        let cx = self.launch_context(h, id)?;
+        Some(cx.barrel_pos(&self.launcher_of(h, id)?.barrels, index))
+    }
+
     /// `CEGun::GetTarget`: the gun's lock target (while it exists) and
     /// sub-target; `None` for an item that is no gun.
     #[must_use]
