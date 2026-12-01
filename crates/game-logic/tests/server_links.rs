@@ -161,7 +161,7 @@ fn pilot(cx: &mut Cx<'_>, controller: u32, at: Vector) -> (ObjHandle, u32) {
 fn frames(cx: &mut Cx<'_>, n: usize) {
     for _ in 0..n {
         world::step_system(cx, he01(), 0.05);
-        cx.world.update_global_time(0.05);
+        cx.world.update_global_time(f64::from(0.05_f32));
     }
 }
 
@@ -770,7 +770,7 @@ fn the_server_frame_keeps_no_event_log_or_beam_lists() {
             },
         );
         world::step_system(&mut cx, he01(), 0.05);
-        cx.world.update_global_time(0.05);
+        cx.world.update_global_time(f64::from(0.05_f32));
         assert!(cx.world.take_beam_starts_inside(he01()).is_empty());
         assert!(cx.world.take_beam_ov_culled(he01()).is_empty());
     }
