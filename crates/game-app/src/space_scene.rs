@@ -37,6 +37,9 @@ pub const OPT_SOLAR: u32 = 0x20;
 /// `kGameOptPlanets`, "PLANETS".
 pub const OPT_PLANETS: u32 = 0x23;
 
+/// `kDefaultZFar`: the far solars' pass's far plane.
+const FAR_PASS_Z: f32 = 250_000.0;
+
 /// `FStarSphereBackground::DesiredQuality` as constructed.
 const DEFAULT_QUALITY: i32 = 3;
 
@@ -56,6 +59,18 @@ pub trait SceneModels {
     fn destroy_model(&mut self, model: usize);
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
+    /// The model's pass and sort key (`DrawScene`'s buckets).
+    fn set_model_pass(
+        &mut self,
+        model: usize,
+        pass: Option<(neuron_client::engine::ModelPass, f32)>,
+    ) {
+        let _ = (model, pass);
+    }
+    /// The passes' far planes.
+    fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
+        let _ = planes;
+    }
     /// The model's mesh parts: name, render archetype and level count.
     fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
         let _ = model;
@@ -113,6 +128,20 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             .map(|&m| neuron_client::engine::ModelId::from_index(m))
             .collect();
         neuron_client::engine::Engine::set_starspheres(self, &ids);
+    }
+    fn set_model_pass(
+        &mut self,
+        model: usize,
+        pass: Option<(neuron_client::engine::ModelPass, f32)>,
+    ) {
+        neuron_client::engine::Engine::set_model_pass(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            pass,
+        );
+    }
+    fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
+        neuron_client::engine::Engine::set_scene_planes(self, planes);
     }
     fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
         neuron_client::engine::Engine::model_lod_parts(
@@ -320,6 +349,12 @@ impl SpaceScene {
         if frame.lighting.lighting {
             self.lights.rebuild_grid();
         }
+        // `DrawScene`'s far planes: 250000 for the far solars, the system's
+        // draw far (its range plus 1000) for the near pass.
+        models.set_scene_planes(frame.camera.map(|_| neuron_client::engine::ScenePlanes {
+            far_pass: FAR_PASS_Z,
+            near_pass: frame.draw_range + 1000.0,
+        }));
         self.update_star_sphere(models, frame);
         self.update_objects(models, frame);
     }
@@ -493,6 +528,23 @@ impl SpaceScene {
                             <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
                     }));
             if drawn {
+                // `EnqueueObject`'s bucket: at or past the draw range the far
+                // bucket, else a near one; the key is the squared distance,
+                // less a planet's squared radius in the near pass.
+                let pass = frame.camera.map(|camera| {
+                    let raw = distance_sq(camera, pose.position);
+                    let mut key = narrow_f32(raw);
+                    if raw >= f64::from(frame.draw_range) * f64::from(frame.draw_range) {
+                        (neuron_client::engine::ModelPass::Far, key)
+                    } else {
+                        if !ship && type_bits & 7 != 0 {
+                            key =
+                                narrow_f32(f64::from(key) - f64::from(radius) * f64::from(radius));
+                        }
+                        (neuron_client::engine::ModelPass::Near, key)
+                    }
+                });
+                models.set_model_pass(model, pass);
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
@@ -524,6 +576,7 @@ impl SpaceScene {
     /// The space state's end (`DestroySpaceState`, and the star sphere's
     /// release when the system is left): every model destroyed.
     pub fn release(&mut self, models: &mut dyn SceneModels) {
+        models.set_scene_planes(None);
         if !self.starspheres.is_empty() {
             models.set_starspheres(&[]);
             self.starspheres.clear();
@@ -596,6 +649,7 @@ mod tests {
         destroyed: Vec<usize>,
         lighting: BTreeMap<usize, Option<ModelLighting>>,
         lod_ranges: Vec<(i32, i32, f32, f32)>,
+        passes: BTreeMap<usize, (neuron_client::engine::ModelPass, f32)>,
     }
 
     impl SceneModels for Models {
@@ -631,6 +685,16 @@ mod tests {
         }
         fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
             self.lighting.insert(model, lighting);
+        }
+        fn set_model_pass(
+            &mut self,
+            model: usize,
+            pass: Option<(neuron_client::engine::ModelPass, f32)>,
+        ) {
+            match pass {
+                Some(p) => self.passes.insert(model, p),
+                None => self.passes.remove(&model),
+            };
         }
         fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
             #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
@@ -826,6 +890,12 @@ mod tests {
             "25000 is past the 20000 draw range"
         );
         assert!(scene.object_drawn(planet), "a large solar is still drawn");
+        // In the far pass, keyed by its squared distance.
+        let model = scene.object_model(planet).expect("planet model");
+        assert_eq!(
+            models.passes.get(&model),
+            Some(&(neuron_client::engine::ModelPass::Far, 625_000_000.0))
+        );
     }
 
     #[test]

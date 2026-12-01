@@ -1,0 +1,270 @@
+use std::collections::BTreeMap;
+
+use game_sim::data::base::{MarketGood, TransactionType};
+use game_sim::data::universe::{Base, System};
+use game_sim::protocol::fmtstr::FmtStr;
+use neuron_core::math::Vector;
+
+use super::*;
+use crate::base::market::ClientMarketGood;
+use crate::neuronet::help::InfocardMapEntry;
+
+/// The data files of a test, by path.
+#[derive(Default)]
+struct Files(BTreeMap<Vec<u8>, Vec<u8>>);
+
+impl DataSource for Files {
+    fn read(&self, path: &[u8]) -> Option<Vec<u8>> {
+        self.0.get(path).cloned()
+    }
+}
+
+const BASE: &[u8] = b"Li01_01_Base";
+const SYSTEM: &[u8] = b"Li01";
+
+/// A universe of one system with one base, whose system file has the
+/// base's planet (infocard 0x1234, `visit` 2).
+fn world() -> (GameData, Files) {
+    let mut data = GameData::default();
+    let file = data.strings.alloc(b"li01.ini", false);
+    data.universe.directory = b"universe\\".to_vec();
+    data.universe.systems.insert(
+        create_id(SYSTEM),
+        System {
+            nickname_id: create_id(SYSTEM),
+            nickname: game_sim::data::string_cache::CacheString::EMPTY,
+            msg_id_prefix: Vec::new(),
+            file,
+            strid_name: 0x2001,
+            ids_info: 0,
+            visit: 0,
+            nav_map_scale: 1.0,
+            pos: Vector::ZERO,
+            connections: Vec::new(),
+            zones: Vec::new(),
+            space_music: 0,
+        },
+    );
+    data.universe.bases.insert(
+        create_id(BASE),
+        Base {
+            nickname_id: create_id(BASE),
+            strid_name: 0x3001,
+            system: create_id(SYSTEM),
+            ..Base::default()
+        },
+    );
+    data.constants.general.max_player_ammo = 500;
+    let mut files = Files::default();
+    files.0.insert(
+        b"universe\\li01.ini".to_vec(),
+        b"[Object]\nnickname = Li01_01\nids_info = 4660\nvisit = 2\nbase = Li01_01_Base\n".to_vec(),
+    );
+    files.0.insert(
+        INFOCARD_MAP_INI.to_vec(),
+        b"[InfocardMapTable]\nmap = 4660, 4661, 1, 1, 1\n".to_vec(),
+    );
+    (data, files)
+}
+
+/// A market of one stocked good.
+fn market() -> ClientMarket {
+    let mut market = ClientMarket::new();
+    market.insert(
+        7,
+        ClientMarketGood {
+            info: MarketGood {
+                good_id: 7,
+                price: 10.0,
+                min_inventory: 1,
+                max_inventory: 5,
+                transaction: TransactionType::BUY_AND_SELL,
+                min_level: 0.0,
+                min_rep: 0.0,
+            },
+            stock: 0x7F00_0000,
+            price_scale: 1.0,
+        },
+    );
+    market
+}
+
+/// The player: 500 credits, a ship, the planet visited (flags 4) and a
+/// mission log of one record.
+fn player() -> PlayerState {
+    let mut player = PlayerState {
+        credits: 500,
+        ship_arch: 0xabcd,
+        ..PlayerState::default()
+    };
+    player.visited.insert(create_id(b"Li01_01"), 4);
+    player
+}
+
+fn docked<'a>(
+    data: &'a GameData,
+    files: &'a Files,
+    player: &'a PlayerState,
+    market: &'a ClientMarket,
+    loads: u32,
+) -> PanelFrame<'a> {
+    PanelFrame {
+        data: Some(data),
+        source: Some(files),
+        server: 1,
+        player: Some(player),
+        base_id: create_id(BASE),
+        base_loads: loads,
+        market: Some(market),
+        space_system: 0,
+        single_player: true,
+    }
+}
+
+#[test]
+fn docked_the_panels_get_the_market_the_money_the_ship_and_the_base() {
+    let (data, files) = world();
+    let (player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    sources.load_infocard_map(Some(&files));
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+
+    let inventory = &inputs.inventory;
+    let view = inventory.market.as_ref().expect("the base's market");
+    assert_eq!(view.market, market);
+    assert_eq!(inventory.credits, 500);
+    assert_eq!(inventory.ship_arch_id, 0xabcd);
+    assert_eq!(inventory.base_name_ids, 0x3001);
+    assert_eq!(inventory.max_player_ammo, 500);
+    assert!(inventory.single_player);
+    // Read by the dealers only, and not sourced (D1260).
+    assert_eq!((inventory.rank_level, inventory.last_mode), (0, 0));
+
+    let help = &inputs.help;
+    assert!(help.docked);
+    assert_eq!((help.system_name_ids, help.base_name_ids), (0x2001, 0x3001));
+    assert_eq!(help.base_ids_info, 0x1234);
+    // The object's `visit` OR the visit map's flags of its nickname.
+    assert_eq!(help.visit_flags, 2 | 4);
+    assert_eq!(
+        help.infocard,
+        Some(InfocardMapEntry {
+            extra_ids: 0x1235,
+            equipment: 1,
+            commodities: 1,
+            ships: 1,
+        })
+    );
+
+    assert_eq!(inputs.navmap.player_system, create_id(SYSTEM));
+    assert_eq!(inputs.navmap.player_system_name_ids, 0x2001);
+    assert!(!inputs.navmap.player_system_hidden);
+    assert_eq!(inputs.player_info.visit_flags, player.visited);
+    assert_eq!(inputs.player_info.affiliation, u32::MAX);
+}
+
+#[test]
+fn the_market_view_is_built_once_per_base_load() {
+    let (data, files) = world();
+    let (player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    let first = inputs.inventory.market.clone().unwrap();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert!(Rc::ptr_eq(
+        &first,
+        inputs.inventory.market.as_ref().unwrap()
+    ));
+    // The base loaded again: its market was filled again.
+    sources.fill(&docked(&data, &files, &player, &market, 2), &mut inputs);
+    assert!(!Rc::ptr_eq(
+        &first,
+        inputs.inventory.market.as_ref().unwrap()
+    ));
+}
+
+#[test]
+fn in_space_the_panels_have_no_base() {
+    let (data, files) = world();
+    let (player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    sources.load_infocard_map(Some(&files));
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    let space = PanelFrame {
+        base_id: 0,
+        market: None,
+        space_system: create_id(SYSTEM),
+        ..docked(&data, &files, &player, &market, 1)
+    };
+    sources.fill(&space, &mut inputs);
+    assert!(inputs.inventory.market.is_none());
+    assert_eq!(inputs.inventory.base_name_ids, 0);
+    assert_eq!(inputs.inventory.credits, 500);
+    let help = &inputs.help;
+    assert!(!help.docked);
+    assert_eq!((help.base_ids_info, help.visit_flags), (0, 0));
+    assert!(help.infocard.is_none());
+    assert_eq!(help.system_name_ids, 0x2001);
+    assert_eq!(inputs.navmap.player_system, create_id(SYSTEM));
+}
+
+#[test]
+fn the_history_follows_the_mission_log() {
+    let (data, files) = world();
+    let (mut player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert!(inputs.story_star.history.is_empty());
+    // A block of one record: type 0, count 1, one empty format string.
+    let record = FmtStr::default().flatten().expect("a flat string");
+    let mut block = vec![0, 0, 0, 0, 1, 0, 0, 0];
+    block.extend_from_slice(&record);
+    player.mission_log = block.clone();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert_eq!(inputs.story_star.history, story_star::load_history(&block));
+    assert_eq!(inputs.story_star.history.len(), 1);
+    assert!(inputs.story_star.single_player);
+}
+
+#[test]
+fn the_infocard_map_lives_with_the_neuronet_system() {
+    let (_, files) = world();
+    let mut sources = PanelSources::default();
+    sources.load_infocard_map(Some(&files));
+    assert_eq!(sources.infocard_map.as_ref().map(BTreeMap::len), Some(1));
+    // Loaded once: a second create keeps it.
+    sources.load_infocard_map(None);
+    assert_eq!(sources.infocard_map.as_ref().map(BTreeMap::len), Some(1));
+    sources.free_infocard_map();
+    assert!(sources.infocard_map.is_none());
+    sources.load_infocard_map(None);
+    assert_eq!(sources.infocard_map, Some(BTreeMap::new()));
+}
+
+#[test]
+fn without_a_session_or_a_link_the_inputs_are_empty() {
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    sources.fill(
+        &PanelFrame {
+            data: None,
+            source: None,
+            server: 0,
+            player: None,
+            base_id: 0,
+            base_loads: 0,
+            market: None,
+            space_system: 0,
+            single_player: true,
+        },
+        &mut inputs,
+    );
+    assert!(inputs.inventory.market.is_none());
+    assert_eq!(inputs.inventory.credits, 0);
+    assert!(inputs.player_info.visit_flags.is_empty());
+    assert!(inputs.player_info.ship_types.is_empty());
+}
