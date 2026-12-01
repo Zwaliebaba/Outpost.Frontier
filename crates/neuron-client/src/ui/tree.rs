@@ -105,6 +105,11 @@ pub trait DrawHost {
     fn begin_draw(&mut self, _camera: &Camera) {}
     /// The batch flushes after the roots drew.
     fn end_draw(&mut self) {}
+    /// `Win3DFlushBeforeOverlayDraw`: the line batchers flushed and
+    /// rewound, the button montage flushed and the overlay pipeline
+    /// prepared, so that what a window draws next goes over what was
+    /// queued before it.
+    fn flush_before_overlay(&mut self) {}
     /// A widescreen shift scope changed the camera while drawing: the
     /// batches queued under the old camera go out and the new camera is
     /// handed to the pipeline (`FWidescreenHudShiftScope` with `bDraw`).

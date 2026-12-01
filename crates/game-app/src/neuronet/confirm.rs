@@ -7,8 +7,11 @@
 //! and save window's delete and overwrite questions follow with their
 //! actions (D1181).
 //!
+//! The single-player Load Game page's Delete Game raises it with ids 0x75c
+//! and the save's name ([`open_formatted`], `NnConfirmOpenFormatted`).
+//!
 //! The port: the construction (`Create`), [`open`] (`NnConfirmOpen`'s
-//! find, make, offset and mouse capture), `SetProperty`'s clicks and
+//! find, make, offset and mouse capture), [`open_formatted`], `SetProperty`'s clicks and
 //! offset, `OnEvent`'s answers and the answer's close (`Answer`). Left for
 //! later (D1190): `Draw`'s overlay batch flush (`Win3DFlushBeforeOverlayDraw`),
 //! the invalid button's report and `SetProperty(0xf003)`, which no ported
@@ -390,4 +393,32 @@ pub fn open(
         }
     });
     Some(id)
+}
+
+/// The question `NnConfirmOpenFormatted` formats (`%s` takes the name).
+pub const FORMATTED_IDS: u32 = 0x75c;
+
+/// `NnConfirmOpenFormatted(parent, name, style)` (`nn_confirm.cpp:249-268`):
+/// the text of ids 0x75c (`GetIdsStringWWithRawFallback` into 0x400
+/// characters) with `name` for its `%s` (`swprintf` into 0x400
+/// characters), the style "ConfirmPlayerText" when none is given, then
+/// [`open`]'s find, make, offset and mouse capture.
+pub fn open_formatted(
+    ui: &mut Ui,
+    parent: Option<NodeId>,
+    name: &[u16],
+    style: Option<&[u8]>,
+) -> Option<NodeId> {
+    let mut format = ui.ids_string(FORMATTED_IDS);
+    format.truncate(0x3ff);
+    // `%s` reads the name up to its terminator.
+    let name = &name[..name.iter().position(|&u| u == 0).unwrap_or(name.len())];
+    let mut question = super::arrival_text::format_strings(&format, &[name]);
+    question.truncate(0x3ff);
+    open(
+        ui,
+        parent,
+        &question,
+        Some(style.unwrap_or(b"ConfirmPlayerText")),
+    )
 }
