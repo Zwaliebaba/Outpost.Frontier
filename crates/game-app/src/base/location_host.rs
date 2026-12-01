@@ -183,6 +183,9 @@ struct RoomCameras<'b> {
     entering: Option<(u32, &'b RoomRuntime)>,
     pool: SharedPool,
     rtc_done: &'b mut Vec<u32>,
+    /// The rooms whose characters' start script a stopped sequence asked
+    /// for (`RoomControlRequestCharacterScripts`).
+    character_scripts: Vec<u32>,
 }
 
 impl SequenceHost for RoomCameras<'_> {
@@ -204,6 +207,9 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn rtc_done(&mut self, id: u32) {
         self.rtc_done.push(id);
+    }
+    fn request_character_scripts(&mut self, room: u32) {
+        self.character_scripts.push(room);
     }
     /// `RoomCameraSetTransform`, `SetHalfFovX`, `SetZNear`, `SetZFar`.
     fn restore_room_camera(&mut self, room: u32, camera: &SavedCamera) {
@@ -411,6 +417,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
                 rtc_done: &mut self.rtc_done,
+                character_scripts: Vec::new(),
             };
             let rooms = EnteringRoom {
                 room,
@@ -498,6 +505,7 @@ impl LocationHost for ClientLocationHost<'_> {
             entering: None,
             pool: self.sequences.pool.clone(),
             rtc_done: &mut self.rtc_done,
+            character_scripts: Vec::new(),
         };
         let mut cx = ScriptCx {
             source: self.source,
@@ -515,6 +523,74 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
         };
         self.sequences.update(ms, &mut cx);
+        // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
+        for room in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&room) {
+                runtime.scene_flags[2] = true;
+            }
+        }
+        self.apply_camera_writes();
+    }
+    /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
+    /// requested character start script (`+0x516`) runs, unless the
+    /// room's scenes already ran (`+0x514`), the start behaviour found
+    /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
+    /// scenes count as run either way. The camera move, the flashlights
+    /// and the buttons of the same update are not the host's yet.
+    fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
+        let requested: Vec<u32> = self
+            .runtimes
+            .iter()
+            .filter(|(_, r)| r.scene_flags[2])
+            .map(|(room, _)| *room)
+            .collect();
+        for room in requested {
+            let Some(mut runtime) = self.runtimes.remove(&room) else {
+                continue;
+            };
+            if !runtime.scene_flags[0] {
+                if let Some((character, behavior)) = RoomRuntime::find_start_script(db.room(room))
+                    && let Some(data) = rooms.room_data(room)
+                {
+                    let snapshot = runtime.clone();
+                    let mut host = RoomCameras {
+                        runtimes: self.runtimes,
+                        entering: Some((room, &snapshot)),
+                        pool: self.sequences.pool.clone(),
+                        rtc_done: &mut self.rtc_done,
+                        character_scripts: Vec::new(),
+                    };
+                    let entering = EnteringRoom {
+                        room,
+                        data,
+                        runtime: &snapshot,
+                    };
+                    let mut cx = ScriptCx {
+                        source: self.source,
+                        module: self.scripts,
+                        reports: self.reports,
+                        host: &mut host,
+                        game: self.game,
+                        rooms: &entering,
+                        engine: self
+                            .engine
+                            .as_deref_mut()
+                            .map(|e| -> &mut dyn InstanceEngine { e }),
+                    };
+                    let _ = runtime.start_behavior_script(
+                        character,
+                        behavior.cast_unsigned(),
+                        db.room(room),
+                        self.sequences,
+                        &mut cx,
+                    );
+                    runtime.scene_flags[3] = true;
+                }
+                runtime.scene_flags[0] = true;
+            }
+            runtime.scene_flags[2] = false;
+            self.runtimes.insert(room, runtime);
+        }
         self.apply_camera_writes();
     }
 }

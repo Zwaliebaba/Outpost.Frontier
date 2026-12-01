@@ -574,6 +574,7 @@ mod tests {
             host: &mut host,
             game: None,
             rooms: &NoRooms,
+            engine: None,
         };
         let mut manager = ScriptManager::default();
         assert!(
