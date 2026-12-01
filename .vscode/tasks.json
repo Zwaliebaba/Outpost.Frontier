@@ -2,11 +2,49 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "cargo build OutpostFrontier",
+      "label": "cargo build OutpostFrontier (Debug)",
       "type": "shell",
       "command": "cargo",
-      "args": ["build", "--package", "outpost-frontier", "--bin", "OutpostFrontier"],
+      "args": ["build", "--locked", "--package", "outpost-frontier"],
       "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "text catalogs (Debug)",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["xtask", "catalog", "--out", "${workspaceFolder}/target/x86_64-pc-windows-msvc/debug"],
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "Build OutpostFrontier with assets (Debug)",
+      "dependsOrder": "sequence",
+      "dependsOn": ["cargo build OutpostFrontier (Debug)", "text catalogs (Debug)"],
+      "problemMatcher": [],
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "cargo build OutpostFrontier (Release)",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["build", "--locked", "--release", "--package", "outpost-frontier"],
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "text catalogs (Release)",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["xtask", "catalog", "--out", "${workspaceFolder}/target/x86_64-pc-windows-msvc/release"],
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "Build OutpostFrontier with assets (Release)",
+      "dependsOrder": "sequence",
+      "dependsOn": ["cargo build OutpostFrontier (Release)", "text catalogs (Release)"],
+      "problemMatcher": [],
       "group": "build"
     }
   ]

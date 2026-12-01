@@ -98,6 +98,19 @@ impl SceneHandle {
         f(&self.scene.borrow())
     }
 
+    /// `IHardpoint::ConnectHardpoints(a, key_a, b, key_b)`: `b` joined to
+    /// `a` at the hardpoints of those name CRCs; 0 on success (see
+    /// [`neuron_core::scene::connect_hardpoints`]).
+    pub fn connect_hardpoints(
+        &self,
+        a: Option<InstanceId>,
+        crc_a: u32,
+        b: Option<InstanceId>,
+        crc_b: u32,
+    ) -> u32 {
+        neuron_core::scene::connect_hardpoints(&mut self.scene.borrow_mut(), a, crc_a, b, crc_b)
+    }
+
     /// `IEngine::DestroyInstance`.
     pub fn destroy_instance(&self, instance: InstanceId) {
         self.scene.borrow_mut().destroy_instance(instance);
