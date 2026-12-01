@@ -45,7 +45,7 @@ impl StoryStarHost for Host {
     fn banner_up(&mut self) -> bool {
         self.banner
     }
-    fn close_banner(&mut self) {
+    fn close_banner(&mut self, _pending_empty: bool) {
         self.banner = false;
         self.closed += 1;
     }

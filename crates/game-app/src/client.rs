@@ -984,6 +984,100 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// What the objective banner did in the interface's update: once it
+    /// ends, its objective leaves the queue (unless it was cut short) and
+    /// the banner is deleted, the icon flying into the mission-log button
+    /// when nothing more is pending.
+    fn update_story_star_banner(&mut self) {
+        use crate::neuronet::mission_objective;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let Some(id) = mission_objective::find(ui) else {
+            return;
+        };
+        let Some(outcome) = mission_objective::take_outcome(ui, id) else {
+            return;
+        };
+        if !outcome.closed {
+            return;
+        }
+        let story = &mut self.core.story_star;
+        if outcome.pop {
+            story.pending.pop_front();
+        }
+        ui.delete_tree(id);
+        mission_objective::on_banner_deleted(ui, story.pending.is_empty());
+    }
+
+    /// `StoryStarTick`, while the NeuroNet bar is up: with the arrival
+    /// caption showing or a banner up the idle time restarts; with nothing
+    /// to show it runs; it waits while a NeuroNet screen is up, the local
+    /// server is held, a bar panel is open, the cursor is hidden, or the
+    /// mission message, trade, scanner or commodity window shows. Then a
+    /// pending rank-up goes to the queue's front (ids 0x3d3 with the rank,
+    /// sound slot 0x27), the banner shows the front objective (remembered
+    /// unless it is ids 0x762) and the idle time restarts.
+    /// (`NavBarHasServiceWindow` is D2023's.)
+    fn story_star_tick(&mut self) {
+        use crate::neuronet::{arrival_text, main_button, mission_objective};
+        use crate::story_star_model::IDS_RANK_UP;
+        let skip = self.skip_local_server_tick();
+        let core = &mut self.core;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        if !main_button::exists(ui, core.nn_main_button) {
+            return;
+        }
+        let caption = core
+            .nn_arrival_text
+            .is_some_and(|c| arrival_text::caption_visible(ui, c));
+        let story = &mut core.story_star;
+        if caption || mission_objective::find(ui).is_some() {
+            story.idle_time = 0.0;
+            return;
+        }
+        if story.pending.is_empty() && story.rank_up == 0 {
+            story.idle_time = (ui.frame_time + f64::from(story.idle_time)) as f32;
+            return;
+        }
+        let can_show = !(core.nn_screen_up || skip);
+        if main_button::has_active_panel(ui, core.nn_main_button) || !ui.cursor_drawn || !can_show {
+            return;
+        }
+        let blocking: [&[u8]; 4] = [
+            b"NeuroNetMissionMessage",
+            b"NN_Trade",
+            b"NN_Scanner",
+            b"NN_CommodityByBase",
+        ];
+        if blocking.iter().any(|w| ui.find_by_name(w).is_some()) {
+            return;
+        }
+        if story.rank_up != 0 {
+            let mut rank = game_sim::protocol::fmtstr::FmtStr::new(IDS_RANK_UP);
+            rank.append_int(story.rank_up.cast_unsigned());
+            story.rank_up = 0;
+            story.pending.push_front(rank);
+            ui.services.play_or_rewind_ui_sound_slot(0x27);
+        }
+        let Some(front) = story.pending.front().cloned() else {
+            return;
+        };
+        let text = crate::neuronet::news::fmt_sprintf(ui, &front, STORY_SCRATCH_CHARS);
+        let made =
+            mission_objective::open(ui, front.mad_lib_id == IDS_RANK_UP, story.idle_time, &text);
+        story.idle_time = 0.0;
+        if made.is_none() {
+            return;
+        }
+        if front.mad_lib_id != IDS_NO_LAST_OBJECTIVE {
+            story.last_objective = front;
+            story.has_last_objective = true;
+        }
+    }
+
     /// `StoryStarOnMissionMessage`'s end for types 0 and 5: in multiplayer
     /// with a control holding the mouse, the bar opens the log on its own
     /// later (`SetForceMissionLog`) with the cursor drawn; otherwise the
@@ -1257,6 +1351,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.sync_bar(ui);
         ui.update_all(dt);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The objective banner's end, then `StoryStarTick` (the bar's
+        // update calls it in the reference).
+        self.update_story_star_banner();
+        self.story_star_tick();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
@@ -2379,6 +2477,8 @@ struct ClientStoryHost<'a> {
 const STORY_SCRATCH_CHARS: usize = 0x1000;
 /// The banner's window (`MissionObjectiveWindow`).
 const MISSION_OBJECTIVE_WINDOW: &[u8] = b"MissionObjectiveWindow";
+/// The objective the banner does not remember (`kIdsNoLastObjective`).
+const IDS_NO_LAST_OBJECTIVE: u32 = 0x762;
 
 impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
     fn single_player(&self) -> bool {
@@ -2442,12 +2542,13 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
             .as_deref()
             .is_some_and(|ui| ui.find_by_name(MISSION_OBJECTIVE_WINDOW).is_some())
     }
-    fn close_banner(&mut self) {
+    fn close_banner(&mut self, pending_empty: bool) {
         if let Some(ui) = self.ui.as_deref_mut()
             && let Some(id) = ui.find_by_name(MISSION_OBJECTIVE_WINDOW)
         {
             ui.reparent(id, None);
             ui.delete_tree(id);
+            crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
         }
     }
 }

@@ -12,8 +12,8 @@
 //! `StoryStarForgetLastObjective` and `StoryStarSetRankUp`, over a
 //! [`StoryStarHost`] for what they read and do outside the lists. The
 //! texts they compare are formatted as the NeuroNet's other texts are
-//! (`news::fmt_sprintf`, D1212's escapes). The banner window
-//! (`MissionObjectiveWindow`) and `StoryStarTick` are D2029's.
+//! (`news::fmt_sprintf`, D1212's escapes). The banner window is
+//! `neuronet::mission_objective`; `StoryStarTick` is the client's.
 
 use std::collections::VecDeque;
 
@@ -57,8 +57,9 @@ pub trait StoryStarHost {
     fn send_mission_log(&mut self, block: Vec<u8>);
     /// `G_MissionObjectiveWindow != nullptr`.
     fn banner_up(&mut self) -> bool;
-    /// The banner unlinked and deleted with its subtree.
-    fn close_banner(&mut self);
+    /// The banner unlinked and deleted with its subtree; its destructor
+    /// reads whether the queue is empty then.
+    fn close_banner(&mut self, pending_empty: bool);
 }
 
 /// What `StoryStarOnMissionMessage` asks of the client at its end.
@@ -171,7 +172,7 @@ impl StoryStar {
             self.has_last_objective = false;
         }
         if host.banner_up() {
-            host.close_banner();
+            host.close_banner(self.pending.is_empty());
         }
     }
 
@@ -331,7 +332,7 @@ impl StoryStar {
                 .front()
                 .is_some_and(|f| f.mad_lib_id != IDS_RANK_UP)
         {
-            host.close_banner();
+            host.close_banner(false);
         }
         self.pending.clear();
     }
