@@ -598,7 +598,9 @@ fn gate_tunnel_records_equal_the_cpp_client() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
     let config = StartupConfig::load(std::fs::read(root.join("OutpostFrontier.ini")).ok(), &[]);
     let source = Host::new(data_dir());
-    let tunnels = load_gate_tunnels(&source, &config.gate_tunnels).expect("the tunnels file");
+    let mut rand = neuron_core::rng::CrtRand::default();
+    let tunnels =
+        load_gate_tunnels(&source, &config.gate_tunnels, &mut rand).expect("the tunnels file");
     let text = std::fs::read_to_string(dir.join("layout.jsonl")).expect("layout.jsonl");
     let cpp: Vec<&str> = text
         .lines()

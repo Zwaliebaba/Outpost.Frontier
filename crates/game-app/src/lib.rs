@@ -54,6 +54,7 @@ pub mod receiver;
 pub mod render_mode;
 pub mod scene_lights;
 pub mod session;
+pub mod session_flags;
 pub mod space_camera;
 pub mod space_camera_first;
 pub mod space_camera_script;
@@ -293,6 +294,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     // OracleSeedRandom: the client's seed and the server's clock (O53 (3)).
     if let Some(run) = oracle.as_mut() {
         run.script.note_seed(oracle::script::RAND_SEED, 1000.0);
+        // `rand.jsonl`: the thread's draws from here on (D1421).
+        neuron_core::rng::log_draws(true);
     }
 
     // The client's state (record 0009 point 1). The single-player server
@@ -313,6 +316,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         Box::new(move || started.elapsed().as_secs_f64()),
     );
     cx.core.hud_ini = hud_ini;
+    cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());
@@ -585,8 +589,12 @@ fn finish<C: neuron_core::time::Clock>(
     out: &mut impl Write,
 ) -> io::Result<()> {
     core.shutdown_server_connection();
+    if let Some(run) = core.oracle.as_mut() {
+        run.take_draws();
+    }
+    let iclient = core.iclient_lines();
     if let Some(run) = core.oracle.as_ref() {
-        run.write(&core.iclient_lines())?;
+        run.write(&iclient)?;
         writeln!(out, "oracle: {} written", run.out.display())?;
     }
     Ok(())

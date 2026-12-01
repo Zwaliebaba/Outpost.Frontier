@@ -38,6 +38,11 @@ pub struct ClientServiceState {
     /// the main loop destroys the window after the frame's tick, as it does
     /// for a close request.
     pub destroy_window: bool,
+    /// The panels' `SetGameSessionFlags(mask, set)` calls since the client
+    /// last applied them, in order: the client applies each to its word
+    /// (`PlayerState::session_flags`) and sends the server the new word
+    /// (`crate::session_flags::set_game_session_flags`).
+    pub session_writes: Vec<(u32, bool)>,
     /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
     /// state sets it from the client's letterbox after each update.
     pub letterbox: bool,
@@ -169,6 +174,10 @@ impl UiServices for ClientServices {
     fn destroy_window(&mut self) {
         self.state.borrow_mut().destroy_window = true;
     }
+    /// The call kept, in order, for the client to apply to its flags.
+    fn set_game_session_flags(&mut self, mask: u32, set: bool) {
+        self.state.borrow_mut().session_writes.push((mask, set));
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +239,21 @@ mod tests {
         assert!(!state.borrow().destroy_window);
         services.destroy_window();
         assert!(state.borrow().destroy_window);
+    }
+
+    #[test]
+    fn the_session_flag_calls_are_kept_in_order_for_the_client() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = crate::hud_events::EventServices {
+            inner: Box::new(ClientServices {
+                inner: Box::new(Given),
+                state: Rc::clone(&state),
+            }),
+            events: Rc::default(),
+        };
+        services.set_game_session_flags(1, true);
+        services.set_game_session_flags(2, false);
+        assert_eq!(state.borrow().session_writes, vec![(1, true), (2, false)]);
     }
 
     /// Given services that answer every option with 1, as the default does.
