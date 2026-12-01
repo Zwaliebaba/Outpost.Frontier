@@ -54,17 +54,18 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, SetInterfaceState, SetMissionLog, SetTarget,
-    SetVisitedState, SetWeaponGroup,
+    ActivateCruise, ActivateEquip, FireWeapon, PopUpDialog, SetInterfaceState, SetMissionLog,
+    SetTarget, SetVisitedState, SetWeaponGroup,
 };
+use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified, CharacterInfo,
     CharacterRecord, DestroyObject, FormationUpdate, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestReturned, RequestSpaceScript, SetCollisionGroups,
-    SetGroupFeelings, SetMissionMessage, SetMissionObjectiveState, SetMissionObjectives, SetMusic,
-    SetReputation,
+    RemoteObjectCargoUpdate, RequestCreateShipResp, RequestReturned, RequestSpaceScript,
+    SetCollisionGroups, SetGroupFeelings, SetMissionMessage, SetMissionObjectiveState,
+    SetMissionObjectives, SetMusic, SetReputation,
 };
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
@@ -273,6 +274,13 @@ pub struct PlayerState {
     pub status_window_value: f32,
     pub mission_successes: u32,
     pub mission_failures: u32,
+    /// The server's pop-ups (`SendCommonPopUpDialog`), queued for the
+    /// client's mission message window: the title, the text and the
+    /// button bits.
+    pub pop_ups: Vec<(FmtStr, FmtStr, u32)>,
+    /// The scan notices (`SendServerScanNotify`) queued for the mission
+    /// message window: the scanner and the good.
+    pub scan_notices: Vec<(u32, u32)>,
 }
 
 /// `IClientImpl`: the client's handlers of the server's calls.
@@ -409,6 +417,8 @@ impl ClientReceiver {
                 }
                 ServerMessage::SetCollisionGroups(m) => self.set_collision_groups(c, m),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
+                ServerMessage::ScanNotify(m) => self.scan_notify(c, m.field_00, m.field_04),
+                ServerMessage::RemoteObjectCargoUpdate(m) => self.remote_object_cargo_update(c, &m),
                 ServerMessage::MissionSaveA(m) => self.mission_save_a(c, m.value),
                 ServerMessage::SetStoryCue(m) => self.set_story_cue(c, m.value),
                 ServerMessage::ItemTractored(m) => self.item_tractored(world, c, &m),
@@ -447,6 +457,7 @@ impl ClientReceiver {
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
+                CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
                 CommonMessage::TractorObjects(m) => self.tractor_objects(c, &m),
                 m => self.unported_message(m.name()),
             },
@@ -1296,6 +1307,53 @@ impl ClientReceiver {
         }
     }
 
+    /// `IClientImpl::SendCommonPopUpDialog` (slot 95):
+    /// `NnMissionMessagePopUp(title, text, buttons)`, queued for the
+    /// client. A block that does not read as a string is an empty one.
+    fn pop_up_dialog(&mut self, client_id: u32, m: &PopUpDialog) {
+        self.call(95, "SendCommonPopUpDialog", |a| {
+            a.uint("ClientId", client_id)
+                .str("Title", "present")
+                .str("Text", "present")
+                .uint("Buttons", m.field_10);
+        });
+        let read = |bytes: &[u8]| FmtStr::unflatten(bytes).map(|(f, _)| f).unwrap_or_default();
+        self.player
+            .pop_ups
+            .push((read(&m.data_a), read(&m.data_b), m.field_10));
+    }
+
+    /// `IClientImpl::SendServerScanNotify` (slot 109): with the player's
+    /// ship, `NnMissionMessageShowScanNotice(scanner, good)`, queued for
+    /// the client.
+    fn scan_notify(&mut self, client_id: u32, scanner: u32, good: u32) {
+        self.call(109, "SendServerScanNotify", |a| {
+            a.uint("ClientId", client_id)
+                .uint("ScannerId", scanner)
+                .uint("GoodId", good);
+        });
+        if self.objects.find(self.player.character_id, 1).is_some() {
+            self.player.scan_notices.push((scanner, good));
+        }
+    }
+
+    /// `IClientImpl::SendServerRemoteObjectCargoUpdate` (slot 85): the
+    /// object's cargo synced to the list (`CEqObj::sync_cargo`) when it is
+    /// a ship; the flag is not read. In single player the object is the
+    /// shared world's, whose cargo the server synced before it sent this,
+    /// so the call changes nothing; outside single player the remote
+    /// objects are P6's.
+    fn remote_object_cargo_update(&mut self, client_id: u32, m: &RemoteObjectCargoUpdate) {
+        self.call(85, "SendServerRemoteObjectCargoUpdate", |a| {
+            a.uint("ClientId", client_id).uint("ObjectId", m.object_id);
+            args::equip_desc_vector(a, "Cargo", &m.records);
+            a.uint("Flag", u32::from(m.flag));
+        });
+        if !self.single_player {
+            self.unported_effect("SendServerRemoteObjectCargoUpdate");
+        }
+    }
+
     /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
     /// object. Outside single player its remote target first (`Slot1a8`);
     /// then the target goes to the object (`set_target` for the root,
@@ -2130,6 +2188,60 @@ mod tests {
                 r#"{"frame":0,"seq":1,"slot":22,"m":"SendServerSetHullStatus","a":{"ClientId":1,"HullStatus":"3f000000"}}"#,
                 r#"{"frame":0,"seq":2,"slot":22,"m":"SendServerSetHullStatus","a":{"ClientId":1,"HullStatus":"3f400000"}}"#,
                 r#"{"frame":0,"seq":3,"slot":23,"m":"SendServerSetCollisionGroups","a":{"ClientId":1,"Groups":[[3,"3f800000"],[7,"3e800000"]]}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pop_up_is_logged_and_queued_for_the_mission_message() {
+        let mut r = ClientReceiver::new(true);
+        let title = FmtStr::new(0x1234);
+        let text = FmtStr::new(0x5678);
+        let pop_up = PopUpDialog {
+            data_a: title.flatten().expect("the title"),
+            data_b: text.flatten().expect("the text"),
+            field_10: 5,
+        };
+        r.deliver(None, 1, ToClient::Common(pop_up.into()));
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":95,"m":"SendCommonPopUpDialog","a":{"ClientId":1,"Title":"present","Text":"present","Buttons":5}}"#,
+            ]
+        );
+        let queued = &r.player.pop_ups;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            (queued[0].0.mad_lib_id, queued[0].1.mad_lib_id, queued[0].2),
+            (0x1234, 0x5678, 5)
+        );
+    }
+
+    #[test]
+    fn a_scan_notice_needs_the_player_ship_and_the_cargo_sync_is_logged() {
+        use game_sim::protocol::to_client::ScanNotify;
+        let mut r = ClientReceiver::new(true);
+        let scan = ScanNotify {
+            field_00: 0x55,
+            field_04: 0x1234,
+        };
+        r.deliver(None, 1, ToClient::Server(scan.into()));
+        // No player ship: logged, not queued.
+        assert!(r.player.scan_notices.is_empty());
+        let cargo = RemoteObjectCargoUpdate {
+            object_id: 0x55,
+            flag: 1,
+            records: Vec::new(),
+        };
+        r.deliver(None, 1, ToClient::Server(cargo.into()));
+        // In single player the shared world holds the cargo.
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":109,"m":"SendServerScanNotify","a":{"ClientId":1,"ScannerId":85,"GoodId":4660}}"#,
+                r#"{"frame":0,"seq":2,"slot":85,"m":"SendServerRemoteObjectCargoUpdate","a":{"ClientId":1,"ObjectId":85,"Cargo":[],"Flag":1}}"#,
             ]
         );
     }
