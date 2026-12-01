@@ -80,6 +80,8 @@ pub struct RenderCx {
     pub target_panel: Option<NodeId>,
     /// What the targeting reads of the space scene, with a scene.
     pub targeting: Option<targetable_objects::targeting::TargetingInput>,
+    /// What the steering arrow reads of the frame.
+    pub steer: steer::SteerFrame,
 }
 
 /// The space scene the HUD's render reads: the shared world, the player's
@@ -90,8 +92,30 @@ pub struct RenderScene<'a> {
     pub listener: neuron_client::ui::camera::Camera,
     /// The active star system (`StarSysGetActiveSystemId`).
     pub system: u32,
-    /// The client's object database (the lead markers' bucket).
-    pub objects: &'a crate::objects::ClientObjects,
+    /// The client's object database (the lead markers' bucket; the
+    /// waypoint's solar is registered in it).
+    pub objects: &'a mut crate::objects::ClientObjects,
+}
+
+/// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
+/// besides the scene: the route state, the player's system, and whether
+/// the local server's tick is skipped.
+#[derive(Debug)]
+pub struct WaypointFrame<'a> {
+    pub route: waypoint::WaypointRoute<'a>,
+    pub system: u32,
+    pub paused: bool,
+    /// `ResetPlayerWaypointsbaseline` emptied the list since the last
+    /// render (its `HudWaypointOnPlayerWaypointsCleared`).
+    pub cleared: bool,
+}
+
+/// What the waypoint's render gave the client: the target packets for the
+/// server, in order, and the voices queued.
+#[derive(Debug, Default)]
+pub struct RenderOut {
+    pub packets: Vec<game_sim::protocol::ToServer>,
+    pub voices: u32,
 }
 
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
@@ -100,7 +124,22 @@ pub struct RenderScene<'a> {
 /// list's order. The elements' draws (the steering arrow, the waypoint's
 /// spin and the targetable objects' brackets) are D1117's; the contact
 /// list follows the target panel's mode here.
-pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderScene<'_>>) {
+pub fn render(
+    ui: &mut Ui,
+    hud: &mut HudElements,
+    dt: f32,
+    scene: Option<RenderScene<'_>>,
+    mut steer: steer::SteerFrame,
+    waypoint_frame: Option<WaypointFrame<'_>>,
+) -> RenderOut {
+    // `HudStatusIsTurretView`, `HudStatusIsRearView`.
+    if let Some(s) = ui
+        .registered()
+        .find_map(|id| ui.widget::<status::HudStatus>(id))
+    {
+        steer.turret_view = s.state.turret_view;
+        steer.rear_view = s.state.rear_view;
+    }
     let target_panel = hud
         .items
         .iter()
@@ -112,7 +151,8 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
         .iter()
         .find(|i| i.name() == targetable_objects::SECTION)
         .and_then(|i| i.window());
-    let targeting = scene.map(|mut s| {
+    let mut scene = scene;
+    let targeting = scene.as_mut().map(|s| {
         let input = targetable_objects::targeting::TargetingInput::read(
             s.world,
             s.ship,
@@ -120,7 +160,7 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
             surface,
         );
         if let Some(window) = targetable {
-            targetable_objects::update_aim(ui, window, &mut s, input.player);
+            targetable_objects::update_aim(ui, window, s, input.player);
         }
         input
     });
@@ -128,10 +168,32 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
         dt,
         target_panel,
         targeting,
+        steer,
     };
+    let mut out = RenderOut::default();
+    let mut waypoint_frame = waypoint_frame;
     for item in &mut hud.items {
         item.render(ui, &cx);
+        if item.name() == waypoint::SECTION
+            && let (Some(window), Some(s), Some(f)) =
+                (item.window(), scene.as_mut(), waypoint_frame.take())
+        {
+            let mut host = waypoint::WorldWaypointHost {
+                world: &mut *s.world,
+                objects: &mut *s.objects,
+                ship: s.ship,
+                system: f.system,
+                route: f.route,
+                paused: f.paused,
+                packets: Vec::new(),
+                voices: 0,
+            };
+            waypoint::render(ui, window, &mut host, dt, f.cleared);
+            out.packets.append(&mut host.packets);
+            out.voices += host.voices;
+        }
     }
+    out
 }
 
 /// The Targetable_Objects element's aim point (`GetAimPoint`), which the
@@ -460,6 +522,9 @@ pub fn on_event(
 /// (`GetPlayerObjRW` and the client's player state).
 #[derive(Debug, Default)]
 pub struct PlayerView<'a> {
+    /// The route state (the player's waypoints, the best path and its base
+    /// watch), `None` without the client's.
+    pub nav: Option<crate::best_path::NavView<'a>>,
     /// The single-player world (`None` in multiplayer, whose own world is
     /// P5.10's).
     pub world: Option<&'a mut game_sim::object::World>,
@@ -501,6 +566,7 @@ pub struct PlayerView<'a> {
 /// [`status::StatusInput`] (with the client's latches, when it hands
 /// them), and the target panel's player target and client state.
 pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
+    let mut nav = player.nav.take();
     let window = |name: &[u8]| {
         hud.items
             .iter()
@@ -641,6 +707,11 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             }
             _ => (0, None),
         };
+        let nav = nav.as_mut();
+        let hud_waypoint = player
+            .world
+            .as_deref()
+            .and_then(|w| waypoint::live_position(ui, w));
         let world = player.world.as_deref_mut();
         contact_list::prepare(
             ui,
@@ -650,7 +721,15 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             ids,
             || match world {
                 Some(world) => {
-                    contact_list::source::WorldContacts::read(world, objects, visited, ship, paused)
+                    let contacts = contact_list::source::WorldContacts::read(
+                        world, objects, visited, ship, paused,
+                    );
+                    match nav {
+                        Some(nav) => contacts
+                            .with_nav(world, objects, ship, nav)
+                            .with_hud_waypoint(hud_waypoint),
+                        None => contacts.with_hud_waypoint(hud_waypoint),
+                    }
                 }
                 None => contact_list::source::WorldContacts::default(),
             },
@@ -670,6 +749,22 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             let system = target_view::caption_system(world, system);
             contact_list::set_looks(ui, window, looks, system);
             contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
+        }
+    }
+    // The targetable objects' waypoints: the player's and the best path's
+    // records, resolved.
+    if let (Some(window), Some(nav), Some(world), Some(objects)) = (
+        window(targetable_objects::SECTION),
+        nav.as_mut(),
+        player.world.as_deref(),
+        player.objects,
+    ) {
+        let system = ship
+            .and_then(|h| world.get(h))
+            .map_or(0, |o| o.physical.system);
+        let inputs = crate::best_path::nav_inputs(world, objects, system, nav);
+        if let Some(t) = ui.widget_mut::<targetable_objects::HudTargetableObjects>(window) {
+            t.nav = inputs;
         }
     }
     // The targetable objects' pick gate (`OnEvent` 6).
