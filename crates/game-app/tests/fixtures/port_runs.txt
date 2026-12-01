@@ -14,5 +14,7 @@
 #
 # A run is added by a line here and nothing else; a comparison that judges nothing fails.
 #
-# name     script          cpp  until   trees
-port-l1    load_game.txt   l1   loaded  loaded
+# name     script                 cpp until  trees
+port-l1    load_game.txt          l1  loaded loaded
+port-e1    environment_visit.txt  e1  space  space,space-later
+port-t1    hud_target.txt         t1  space  space
