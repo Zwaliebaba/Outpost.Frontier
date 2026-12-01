@@ -329,6 +329,11 @@ pub fn update_scene<T>(
             .data_source()
             .and_then(|source| crate::star_system::StarSystemFile::load(source, &path));
         app.scene.set_system(file.as_ref(), &path);
+        let star_arch = world
+            .data_source()
+            .and_then(|source| source.read(crate::star_sphere::STAR_ARCH));
+        app.scene
+            .set_stars(file.as_ref(), &path, star_arch.as_deref());
     }
     let objects = &link.receiver.objects;
     let frame = crate::space_scene::SceneFrame {
@@ -346,6 +351,9 @@ pub fn update_scene<T>(
         fields: app.effects.field_frame.as_ref(),
     };
     app.scene.update(models, &frame);
+    app.effects
+        .star_billboards
+        .clone_from(&app.scene.star_billboards);
 }
 
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
