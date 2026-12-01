@@ -57,8 +57,8 @@ pub struct OracleRun {
     pub keymap: Vec<String>,
     /// `layout.jsonl`.
     pub layout: Vec<String>,
-    /// `audio.jsonl` (`oracle::audio::AudioLog`'s lines).
-    pub audio: Vec<String>,
+    /// `audio.jsonl`.
+    pub audio: audio::AudioLog,
     /// `effects.jsonl` (`oracle::effects`' lines).
     pub effects: Vec<String>,
     /// `rand.jsonl`: the thread's `rand` draws ([`Self::take_draws`]).
@@ -92,7 +92,7 @@ impl OracleRun {
             out: PathBuf::from(out.trim_end_matches(['\\', '/'])),
             keymap: Vec::new(),
             layout: Vec::new(),
-            audio: Vec::new(),
+            audio: audio::AudioLog::new(),
             effects: Vec::new(),
             rand: Vec::new(),
         })
@@ -143,7 +143,7 @@ impl OracleRun {
             &self.keymap,
             &self.layout,
             iclient,
-            &self.audio,
+            &self.audio.lines,
             &self.effects,
             &self.rand,
         ];

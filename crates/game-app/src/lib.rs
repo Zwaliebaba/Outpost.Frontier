@@ -53,6 +53,7 @@ pub mod receiver;
 pub mod render_mode;
 pub mod scene_lights;
 pub mod session;
+pub mod session_flags;
 pub mod space_camera;
 pub mod space_camera_first;
 pub mod space_camera_script;
@@ -314,6 +315,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         Box::new(move || started.elapsed().as_secs_f64()),
     );
     cx.core.hud_ini = hud_ini;
+    cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());

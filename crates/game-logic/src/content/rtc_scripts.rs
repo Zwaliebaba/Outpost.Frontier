@@ -145,7 +145,7 @@ fn role(cx: &mut Cx<'_>, reader: &mut IniReader, location: u32) -> RtcScriptRole
 /// without a `Location` line reads them as 0 here (D1040).
 pub fn load(cx: &mut Cx<'_>, path: &[u8]) -> Option<CharacterEncounter> {
     let source = super::data_source(cx);
-    let mut reader = game_sim::data::open_ini(&*source, c_str(path))?;
+    let mut reader = game_sim::data::open_ini(&*source, super::tables::content_data_path(path))?;
     let mut script = CharacterEncounter::default();
     while reader.read_header() {
         if reader.is_header(b"CharacterEncounter") {

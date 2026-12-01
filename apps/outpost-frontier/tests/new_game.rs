@@ -15,6 +15,11 @@
 //! client's lines are compared with: the opening mission's launch at frame
 //! 270 (its first comm, then the three fighters). The run goes on to frame
 //! 300: in frame 291, the first of their targets.
+//!
+//! A second run goes on to the opening's landing: `SendServerLand` in
+//! frame 2175, whose space state update answers 3 (the base), then GF's
+//! first frame in 2176 entering the base through the location controller,
+//! and the server's answers to it.
 
 use std::path::PathBuf;
 
@@ -62,12 +67,25 @@ fn outdir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
 }
 
-/// One run from a start-up to the frame after entering space; the IClient
-/// lines.
+/// One run from a start-up to [`LAST_FRAME`]; the IClient lines.
 fn run(info: &LocalStartupInfo) -> Vec<String> {
+    run_to(info, LAST_FRAME).0
+}
+
+/// One run from a start-up to the frame `last` in space; the IClient
+/// lines and each frame's answer of the space state's update (from
+/// [`LIGHTS_FRAME`] + 1 on), up to the first that leaves space.
+fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) {
     let (mut session, client) =
         start_local_server(info, RealClock::Fixed).expect("the server starts on outdir");
     let mut link = ClientLink::new(client, ClientReceiver::new(true));
+    // The client's object database draws from the in-process server's CRT
+    // state, as the client's first local server tick links it (D1421).
+    link.receiver.objects.rand.link(
+        &game_app::session::Session::world(&mut session)
+            .rng()
+            .share(),
+    );
     assert!(link.receiver.startup(1, 0x36d9));
     let mut t = 0.0;
     let mut now = || {
@@ -115,9 +133,18 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
         &restart,
         &mut now
     ));
-    // Client state 2: InitSpaceState.
+    // Client state 2: InitSpaceState, with `[Data] gate_tunnels` of the
+    // master copy's OutpostFrontier.ini.
+    let config = game_app::startup_config::StartupConfig::load(
+        std::fs::read(outdir().join("OutpostFrontier.ini")).ok(),
+        &[],
+    );
+    let mut tunnels = game_app::environment::gate_tunnel::GateTunnels {
+        path: config.gate_tunnels,
+        ..Default::default()
+    };
     assert_eq!(
-        enter_space(&mut link, Some(&mut session), &mut now),
+        enter_space(&mut link, Some(&mut session), &mut tunnels, &mut now),
         SpaceEntry::Entered
     );
     assert!(link.receiver.objects.find(11, 1).is_some());
@@ -251,9 +278,10 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
     frame(&mut link, &mut session, SPACE_FRAME + 2);
     // The frames in space after it: the server's tick, then the space
     // state's update, as `TickClientFrame` runs them.
-    for n in LIGHTS_FRAME + 1..=LAST_FRAME {
+    let mut answers = Vec::new();
+    for n in LIGHTS_FRAME + 1..=last {
         frame(&mut link, &mut session, n);
-        let _ = space_update(
+        let next = space_update(
             &mut app,
             &mut link,
             Some(&mut session),
@@ -268,12 +296,75 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
                 fx: &mut game_app::fx_host::no_fx(),
             },
         );
+        answers.push((n, next));
+        if next != 0 {
+            if next == 3 {
+                // Client state 3 (`EnterBaseState`): GF's `Init(0)`, and in
+                // the next frame, after its local server tick, GF's first
+                // update enters the player's base (`EnterGameflowBase`).
+                frame(&mut link, &mut session, n + 1);
+                enter_base(&mut link, &mut session, &mut now);
+            }
+            break;
+        }
     }
-    link.receiver
+    let lines = link
+        .receiver
         .log
         .take()
         .map(|mut l| l.take_lines())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (lines, answers)
+}
+
+/// GF's first frame (`GF::Update`'s `EnterGameflowBase` of the player's
+/// base, location 0) through the location controller over the link and
+/// the session, with the client's location host on the data, no interface
+/// and silent sound.
+fn enter_base<T>(link: &mut ClientLink<T>, session: &mut LocalSession, now: &mut dyn FnMut() -> f64)
+where
+    T: neuron_core::net::transport::Transport<
+            Outgoing = game_sim::protocol::ToServer,
+            Incoming = game_sim::protocol::ToClient,
+        >,
+{
+    use game_app::base::gameflow::{GameflowState, enter_gameflow_base};
+    use game_app::base::location_controller::{LinkServer, LocationController};
+    use game_app::base::location_host::LocationParts;
+    let (base, location) = link
+        .receiver
+        .login
+        .selected
+        .as_ref()
+        .map_or((0, 0), |r| (r.base_id, r.location_id));
+    let world = game_app::session::Session::world(session);
+    let source = world.data_host().expect("the world's data");
+    let game = world.data_arc();
+    let mut parts = LocationParts::default();
+    parts.rand.link(&world.rng().share());
+    let mut state = GameflowState::default();
+    assert!(state.init(0));
+    state.first_frame_pending = false;
+    // `BuildClientLocationMaps`, which the client runs at its connect.
+    let mut controller = LocationController::default();
+    controller.build_maps(&game.bases, &game.goods, &mut link.receiver.location);
+    let mut sound = game_app::audio::Silent::default();
+    let mut host = parts.host(&source, &mut sound, None, None, true);
+    host.game = Some(&game);
+    host.player_connection = link.receiver.login.connection_id;
+    let mut server = LinkServer {
+        link,
+        session: Some(session),
+        now,
+    };
+    assert!(enter_gameflow_base(
+        &mut state,
+        &mut controller,
+        base,
+        location,
+        &mut server,
+        &mut host,
+    ));
 }
 
 fn field<'a>(line: &'a str, key: &str) -> &'a str {
@@ -451,12 +542,12 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
 }
 
 /// The C++ client's targets of the launch (`single_player.txt`): four
-/// `SendCommonSetTarget` in each of frames 291, 295 and 298, the three
-/// fighters (ids 16 to 18) on the escorts 0xd and 0xe. The port's draws
-/// from the shared CRT `rand` start elsewhere (D1421), so it picks other
-/// escorts at other frames; this stays ignored until that is traced.
+/// `SendCommonSetTarget` in each of frames 291, 295 and 298, fighter 0x12
+/// on the escort 0xd, then 0x11 and 0x10 on 0xe. The AI picks them with
+/// the shared CRT `rand`, so this holds only when every client draw before
+/// them is the C++ client's too: the gate tunnels' curves, the ships'
+/// constructors and their running lights (D1421).
 #[test]
-#[ignore = "D1421: the AI's draws differ from the C++ client's"]
 fn the_launched_fighters_pick_the_cpp_clients_targets() {
     let user = std::env::temp_dir().join(format!("outpost-new-game-t-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&user);
@@ -477,12 +568,129 @@ fn the_launched_fighters_pick_the_cpp_clients_targets() {
             (field(l, "frame").parse().expect("frame"), word(0), word(16))
         })
         .collect();
-    let frames: Vec<u32> = targets.iter().map(|t| t.0).collect();
-    assert_eq!(frames, [[291; 4], [295; 4], [298; 4]].concat());
-    assert!(
-        targets
-            .iter()
-            .all(|&(_, ship, target)| (16..=18).contains(&ship) && (target == 0xd || target == 0xe)),
-        "{targets:?}"
+    let expected: Vec<(u32, u32, u32)> = [(291, 0x12, 0xd), (295, 0x11, 0xe), (298, 0x10, 0xe)]
+        .iter()
+        .flat_map(|&t| [t; 4])
+        .collect();
+    assert_eq!(targets, expected);
+}
+
+/// The frame the opening lands the player's ship in Manhattan's base
+/// (`SendServerLand`, no dock) and the C++ client enters client state 3
+/// (`single_player.txt` and `basic_play.txt`, runs s1 and bp1).
+const LAND_FRAME: u32 = 2175;
+
+/// The opening's landing: the server's `SendServerLand` reaches the client
+/// in frame 2175's local server tick, and that frame's space state update
+/// answers 3 (`ProcessPendingSystemSwitch`'s landing after
+/// `RequestLand`'s `SetPendingLandBase`), as the C++ client enters the
+/// base in frame 2175. With `OUTPOST_CLIENT_ORACLE_SP_DIR` set, the C++
+/// run's session record names the same frame.
+#[test]
+fn the_opening_lands_in_the_base_in_the_cpp_clients_frame() {
+    let user = std::env::temp_dir().join(format!("outpost-new-game-l-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&user);
+    let info = LocalStartupInfo {
+        install_dir: outdir(),
+        user_data: user.clone(),
+        seed: 0x4f52_4143,
+    };
+    let _ = run(&info);
+    let (lines, answers) = run_to(&info, LAND_FRAME + 10);
+    let _ = std::fs::remove_dir_all(user);
+    let land: Vec<&String> = lines
+        .iter()
+        .filter(|l| field(l, "m") == "\"SendServerLand\"")
+        .collect();
+    assert_eq!(land.len(), 1, "{land:?}");
+    assert_eq!(field(land[0], "frame"), LAND_FRAME.to_string());
+    assert_eq!(
+        field(land[0], "Info"),
+        "\"0b00000000000000432fd2ab\"",
+        "ship 0xb, no dock, base 0xabd22f43"
+    );
+    assert_eq!(answers.last(), Some(&(LAND_FRAME, 3)), "the base entered");
+    assert!(answers[..answers.len() - 1].iter().all(|&(_, a)| a == 0));
+    // The landing's frame and the base entry's answers in the next: the
+    // mission messages, the start room, the mission computers, the news,
+    // the characters and the room's behaviours.
+    let without_seq = |l: &str| {
+        let at = l.find(",\"seq\":").expect("a seq");
+        let end = at + 1 + l[at + 1..].find(',').expect("after the seq");
+        format!("{}{}", &l[..at], &l[end..])
+    };
+    let entry: Vec<String> = lines
+        .iter()
+        .filter(|l| field(l, "frame").parse::<u32>().expect("a frame") >= LAND_FRAME)
+        .map(|l| without_seq(l))
+        .collect();
+    let methods: Vec<&str> = entry
+        .iter()
+        .map(|l| field(l, "m").trim_matches('"'))
+        .collect();
+    assert_eq!(
+        methods[..6],
+        [
+            "SendServerLand",
+            "SendServerSetShipArch",
+            "SendServerSetEquipment",
+            "SendServerSetMissionMessage",
+            "SendServerSetMissionMessage",
+            "SendServerSetStartRoom"
+        ]
+    );
+    for line in &entry {
+        println!("{line}");
+    }
+
+    let Some(dir) = std::env::var_os("OUTPOST_CLIENT_ORACLE_SP_DIR").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_SP_DIR is not set; nothing was compared");
+        return;
+    };
+    let text = std::fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    let cpp = text
+        .lines()
+        .find(|l| l.contains(r#""rec":"screen","kind":"client","id":3"#))
+        .expect("the C++ client enters state 3");
+    assert_eq!(field(cpp, "frame"), LAND_FRAME.to_string());
+    println!("client state 3 in frame {LAND_FRAME}, as the C++ client's");
+    // The C++ client's IClient lines of the two frames, but their numbers.
+    let text = std::fs::read_to_string(dir.join("iclient.jsonl")).expect("iclient.jsonl");
+    let cpp: Vec<String> = text
+        .lines()
+        .filter(|l| {
+            let f = field(l, "frame").parse::<u32>().expect("a frame");
+            (LAND_FRAME..=LAND_FRAME + 1).contains(&f)
+        })
+        .map(without_seq)
+        .collect();
+    // Every line up to the room's character list is the C++ client's. The
+    // room's script behaviour after it carries the server's sequence id
+    // (`ScriptBehavior` +0x25c, game-logic's bar scripts' `sequence_id`):
+    // 8 here, 9 in the C++ run, a server-side count not yet traced
+    // (divergence D1291, temporary); so from there on only the calls' order
+    // is compared, until D1291 is removed.
+    let exact = cpp
+        .iter()
+        .position(|l| field(l, "m") == "\"SendServerGFCompleteCharList\"")
+        .expect("the room's character list")
+        + 1;
+    for (i, (port, cpp)) in entry.iter().zip(&cpp).take(exact).enumerate() {
+        assert_eq!(port, cpp, "line {} of the two frames", i + 1);
+    }
+    let cpp_methods: Vec<&str> = cpp
+        .iter()
+        .map(|l| field(l, "m").trim_matches('"'))
+        .collect();
+    assert_eq!(
+        methods, cpp_methods,
+        "the calls after the character list (D1291 compares their order only)"
+    );
+    println!(
+        "the first {exact} of the {} IClient lines of frames {LAND_FRAME} and {} equal the \
+         C++ client's, and all {} calls come in its order",
+        cpp.len(),
+        LAND_FRAME + 1,
+        cpp.len()
     );
 }
