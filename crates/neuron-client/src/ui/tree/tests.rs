@@ -595,3 +595,18 @@ fn edge_anchors_shift_the_hit_tests_of_their_windows() {
     assert_eq!(ui.shift_pixels_for(child), 0.0);
     assert_eq!(ui.current_shift(), 0.0);
 }
+
+#[test]
+fn cursor_requests_keep_the_last_default_and_the_selection_after_it() {
+    let mut ui = ui();
+    ui.set_mouse_cursor(b"Stretch", false);
+    ui.set_mouse_cursor(b"Arrow", true);
+    ui.set_mouse_cursor(b"Stretch", false);
+    ui.set_mouse_cursor(b"arrow", false);
+    assert_eq!(
+        ui.cursor_requests,
+        [(b"Arrow".to_vec(), true), (b"arrow".to_vec(), false)]
+    );
+    ui.set_mouse_cursor(b"Cross", true);
+    assert_eq!(ui.cursor_requests, [(b"Cross".to_vec(), true)]);
+}
