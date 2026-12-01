@@ -93,6 +93,14 @@ pub struct GameflowEffects {
     pub location_change: Option<u32>,
 }
 
+impl GameflowEffects {
+    /// Nothing asked.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == GameflowEffects::default()
+    }
+}
+
 /// The controller's host over the client's parts.
 pub struct ClientLocationHost<'a> {
     /// The data the rooms' files are read from.
@@ -153,6 +161,9 @@ pub struct ClientLocationHost<'a> {
     pub cinema: Option<&'a mut Cinema>,
     /// What the sequences asked of the gameflow.
     pub effects: GameflowEffects,
+    /// The characters whose start behaviour ran (`RoomControlRunStartScript`'s
+    /// `GFObjSelect`), for the server.
+    pub obj_selects: Vec<u32>,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -214,6 +225,7 @@ impl LocationParts {
             rtc_done: Vec::new(),
             cinema: None,
             effects: GameflowEffects::default(),
+            obj_selects: Vec::new(),
         }
     }
 }
@@ -847,6 +859,9 @@ impl LocationHost for ClientLocationHost<'_> {
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.sequences.reap(cx.host);
+            if let Some((character, _)) = played.start_script {
+                self.obj_selects.push(character);
+            }
             self.runtimes.insert(room, runtime);
             // `RoomControlStartScenes` ends, either way, with the landing
             // no longer pending.
@@ -979,6 +994,9 @@ impl LocationHost for ClientLocationHost<'_> {
     /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
     /// scenes count as run either way. The camera move, the flashlights
     /// and the buttons of the same update are not the host's yet.
+    fn take_obj_selects(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.obj_selects)
+    }
     fn take_location_change(&mut self) -> Option<u32> {
         self.effects.location_change.take()
     }
@@ -1059,6 +1077,7 @@ impl LocationHost for ClientLocationHost<'_> {
                         &mut cx,
                     );
                     self.sequences.reap(cx.host);
+                    self.obj_selects.push(character);
                     runtime.scene_flags[3] = true;
                 }
                 runtime.scene_flags[0] = true;

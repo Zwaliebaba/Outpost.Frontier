@@ -121,6 +121,10 @@ pub trait LocationHost {
     /// camera, `UpdateFade`, and the software cursor drawn again once the
     /// letterbox and the fade are all clear.
     fn update_cinema(&mut self, _room: u32, _dt: f32) {}
+    /// The characters whose start behaviour ran, for `GFObjSelect`.
+    fn take_obj_selects(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
     /// The location a sequence that stopped during the step moves to.
     fn take_location_change(&mut self) -> Option<u32> {
         None

@@ -16,7 +16,7 @@
 //! They come with the room runtime and the base screens.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
-use game_sim::protocol::to_server::{ClientMessage, RtcDone};
+use game_sim::protocol::to_server::{ClientMessage, GfSelectObject, RtcDone};
 
 /// GF's flags (`+0x04..+0x06`) and the gameflow globals its base flow
 /// reads.
@@ -118,6 +118,7 @@ pub fn enter_gameflow_base(
         controller.apply_audio(location, host);
         controller.change_location(location, server, host);
     }
+    send_obj_selects(server, host);
     true
 }
 
@@ -130,6 +131,14 @@ pub fn leave_gameflow_base(
 ) {
     controller.leave_base(server, host);
     host.base_changed(0, 0);
+}
+
+/// `RoomControlRunStartScript`'s `IServer::GFObjSelect(key, session)` of
+/// each character whose start behaviour ran.
+fn send_obj_selects(server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
+    for key in host.take_obj_selects() {
+        server.send(ClientMessage::GfSelectObject(GfSelectObject { value: key }));
+    }
 }
 
 /// `UpdateGameflowBaseFrame`'s step and answer: the frame's time (0 until
@@ -174,6 +183,7 @@ pub fn base_frame(
         // The room objects' updates (`FRoomRuntime::Update`).
         host.update_rooms(server.db(), &*controller);
         host.update_cinema(controller.current_room, dt as f32);
+        send_obj_selects(server, host);
     }
     state.frame_result()
 }

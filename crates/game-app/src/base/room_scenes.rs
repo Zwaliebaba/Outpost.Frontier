@@ -14,9 +14,10 @@
 //! with a start script plays it, each letterboxed. When none of those
 //! played and the scenes had not run, the start script found runs.
 //!
-//! The characters the sequences bind (`Mirror.Add`), the start script's
-//! behaviour sequence (`StartCharacterBehaviorScript`) and its
-//! `GFObjSelect`, and the ship's script callback are not the port's yet
+//! The character start scripts' sequences bind their characters
+//! (`Mirror.Add`); the start script's behaviour sequence
+//! (`StartCharacterBehaviorScript`) binds its own, and the host sends its
+//! `GFObjSelect`. The ship's script callback is not the port's yet
 //! (divergence D1706).
 
 use game_sim::data::Reports;
@@ -282,7 +283,10 @@ impl RoomRuntime {
             self.scene_flags[1] = true;
         }
 
-        for character in self.characters.iter().flatten() {
+        for (slot, character) in self.characters.iter().enumerate() {
+            let Some(character) = character else {
+                continue;
+            };
             let Some(script) = character
                 .placement
                 .and_then(|p| self.placements.get(p))
@@ -294,6 +298,8 @@ impl RoomRuntime {
             let id = manager.create_sequence(Some(self.room), false);
             let s = manager.sequence_mut(id).expect("just made");
             s.add_script(script, kind::PLAIN, Frame::IDENTITY, None, cx);
+            let own = self.character_objects.get(slot).cloned().flatten();
+            s.characters.borrow_mut().mirror.push((own, Vec::new()));
             s.bind_mode = 1;
             s.letterbox = true;
             s.apply_spatial = true;
@@ -402,8 +408,7 @@ impl RoomRuntime {
         played.start_script = Self::find_start_script(inputs.mirror);
         if let Some((character, behavior)) = played.start_script {
             // `RoomControlRunStartScript`: the behaviour's sequence; the
-            // server's selection (`GFObjSelect`) is not the port's yet
-            // (D1706).
+            // host sends the server's selection (`GFObjSelect`).
             if let Some(id) = self.start_behavior_script(
                 character,
                 behavior.cast_unsigned(),
