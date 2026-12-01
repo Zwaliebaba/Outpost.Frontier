@@ -68,7 +68,7 @@ pub struct EngineInstances<'a, B: Backend + 'static> {
     pub(super) data: Option<&'a Host>,
     pub(super) material_cache: &'a mut MaterialCache,
     /// The engine's room scene list ([`Engine::set_room_scene`]).
-    pub(super) room_scene: &'a std::cell::RefCell<Vec<super::RoomObjectDraw>>,
+    pub(super) room_scene: &'a std::cell::RefCell<super::RoomScene>,
 }
 
 /// The scene engine and its animation system, shared (`NeuronRuntime::Engine`
@@ -249,8 +249,8 @@ impl<B: Backend + 'static> Engine<B> {
 
 impl<B: Backend + 'static> EngineInstances<'_, B> {
     /// [`Engine::set_room_scene`] through the shared list.
-    pub fn set_room_scene(&mut self, objects: Vec<super::RoomObjectDraw>) {
-        *self.room_scene.borrow_mut() = objects;
+    pub fn set_room_scene(&mut self, scene: super::RoomScene) {
+        *self.room_scene.borrow_mut() = scene;
     }
 
     /// The shared scene and animation (`SceneHandle`).

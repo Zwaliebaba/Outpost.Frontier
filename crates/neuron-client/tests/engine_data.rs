@@ -308,14 +308,18 @@ fn the_engine_draws_frames_of_the_original_data() {
     // A room's object (`set_room_scene`) draws after the models through
     // the frame's camera, and an empty list draws none.
     let ship_root = engine.model_root(ship).expect("the ship's root");
-    engine.set_room_scene(vec![neuron_client::engine::RoomObjectDraw {
-        root: ship_root,
-        layer: 0,
-        lighting: None,
-    }]);
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root: ship_root,
+            layer: 0,
+            fog: false,
+            lighting: None,
+        }],
+        fog: None,
+    });
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!((room.models, room.room_objects), (1, 1));
-    engine.set_room_scene(Vec::new());
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!(room.room_objects, 0);
     // The engine the atmosphere's `Field20` names answers

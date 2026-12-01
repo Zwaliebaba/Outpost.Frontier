@@ -12,9 +12,11 @@
 //! a findable sequence's running script, or to the room's camera or
 //! setpoint of that name.
 //!
-//! The scene object keeps its ambient colour; its fog and reverb are not
-//! the port's yet, nor are the props, characters, sounds, lights and
-//! particle effects (divergence D1705).
+//! The scene object keeps its ambient colour and sets the room fog
+//! (`GfFog`, kept with the pool); a light (`SceneScript_Light`) holds an
+//! engine light in the script light registry, also kept with the pool,
+//! which the room draw reads. The scene's reverb and the particle effects
+//! are not the port's yet (divergence D1705).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,10 +27,13 @@ use game_sim::object::bounds::HardpointSummary;
 use neuron_client::engine::{DeformableId, SceneHandle};
 
 use super::character_object::SharedCharacter;
+use crate::gf_fog::GfFog;
+use crate::gf_light::{D3dLight8, GfLightRegistry, GfLightWrapper, SharedLight};
 use neuron_client::scene_script::playback::{EntityControls, EventRef, interface};
 use neuron_core::anim::AnimScript;
 use neuron_core::math::{Matrix, Vector, mul_matrix, transform_matrix, transpose_transform};
 use neuron_core::scene::InstanceId;
+use neuron_core::scene_script::entity::LightProps;
 use neuron_core::scene_script::event::EventPayload;
 
 pub use super::room_data::Frame;
@@ -181,6 +186,13 @@ pub struct CameraPool {
     /// -1 for none.
     pub active: i32,
     writes: Vec<(u32, CameraWrite)>,
+    /// The room fog state (`G_GfFog`), which a SCENE's fog control sets;
+    /// it is kept with the pool because both are the Gf scripts' globals
+    /// that every spawned object's controls reach.
+    pub fog: GfFog,
+    /// The script light registry (`G_GfLightRegistry`), which the LIGHT
+    /// entities' lights fill; kept with the pool as the fog is.
+    pub lights: GfLightRegistry,
 }
 
 impl Default for CameraPool {
@@ -193,6 +205,8 @@ impl Default for CameraPool {
             occupied: vec![false; CAMERA_SLOTS],
             active: -1,
             writes: Vec::new(),
+            fog: GfFog::default(),
+            lights: GfLightRegistry::default(),
         }
     }
 }
@@ -319,6 +333,117 @@ pub enum ComponentKind {
     Sound(Box<ScriptSound>),
     /// `SceneScript_Deformable`: a character the script drives.
     Deformable(Box<Deformable>),
+    /// `SceneScript_Light`: an engine light in the script light registry.
+    Light(Box<ScriptLight>),
+}
+
+/// `SceneScript_Light` (`gf_scenescript_light.cpp`): its light wrapper
+/// (`+0x6c`), shared with the script light registry slot it holds
+/// (`+0x70`, -1 for none), the orientation the script last set (`+0x74`)
+/// and the light's direction in it (`+0x98`).
+#[derive(Clone, Debug)]
+pub struct ScriptLight {
+    pub light: SharedLight,
+    pub registry_index: i32,
+    pub orient: [f32; 9],
+    pub direction: [f32; 3],
+}
+
+impl PartialEq for ScriptLight {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.light, &other.light) && self.registry_index == other.registry_index
+    }
+}
+
+impl ScriptLight {
+    /// `new SceneScript_Light(frame, owner, desc)`: a wrapper made at the
+    /// entity's position and orientation (not the script's frame) with the
+    /// props' `D3DLIGHT8`, looking along their direction, of the entity's
+    /// light group; registered with the props' on word.
+    pub fn new(
+        pos: [f32; 3],
+        orient: [f32; 9],
+        props: &LightProps,
+        group: u8,
+        registry: &mut GfLightRegistry,
+    ) -> ScriptLight {
+        let mut frame = [0.0; 12];
+        frame[..3].copy_from_slice(&pos);
+        frame[3..].copy_from_slice(&orient);
+        let light = Rc::new(RefCell::new(GfLightWrapper::create(
+            &frame,
+            &light_props_d3d(props),
+            props.direction,
+            group,
+        )));
+        let registry_index = registry.add(light.clone(), props.on != 0);
+        ScriptLight {
+            light,
+            registry_index,
+            orient,
+            direction: props.direction,
+        }
+    }
+
+    /// The direction carried into the orientation, looked along.
+    fn push_orientation(&mut self) {
+        let (orient, direction) = (self.orient, self.direction);
+        self.light.borrow_mut().light.look_along(&orient, direction);
+    }
+
+    /// `Stop`: the registry slot cleared (no -1 test there: a -1 slot is
+    /// none here), the index -1.
+    pub fn stop(&mut self, registry: &mut GfLightRegistry) {
+        if let Ok(index) = usize::try_from(self.registry_index) {
+            registry.remove(index);
+        }
+        self.registry_index = -1;
+    }
+}
+
+/// The props' `D3DLIGHT8` (`SceneScriptLightPropsD3d`: the 26 words from
+/// the light type to the cutoff).
+#[must_use]
+pub fn light_props_d3d(props: &LightProps) -> D3dLight8 {
+    let mut d = [0; 26];
+    d[0] = props.light_type.cast_unsigned();
+    for (i, v) in props.diffuse.iter().enumerate() {
+        d[1 + i] = v.to_bits();
+    }
+    for (i, v) in props.specular.iter().enumerate() {
+        d[5 + i] = v.to_bits();
+    }
+    for (i, v) in props.ambient.iter().enumerate() {
+        d[9 + i] = v.to_bits();
+    }
+    for (i, v) in props.unused_17.iter().enumerate() {
+        d[13 + i] = v.cast_unsigned();
+    }
+    d[19] = props.range.to_bits();
+    d[20] = props.unused_1e;
+    for (i, v) in props.atten.iter().enumerate() {
+        d[21 + i] = v.to_bits();
+    }
+    d[24] = props.theta.to_bits();
+    d[25] = props.cutoff.to_bits();
+    d
+}
+
+/// `GetLight`: the light type to the cutoff from a `D3DLIGHT8`.
+fn d3d_into_props(d: &D3dLight8, props: &mut LightProps) {
+    let f = |i: usize| f32::from_bits(d[i]);
+    props.light_type = d[0].cast_signed();
+    props.diffuse = [f(1), f(2), f(3), f(4)];
+    props.specular = [f(5), f(6), f(7), f(8)];
+    props.ambient = [f(9), f(10), f(11), f(12)];
+    for (i, v) in props.unused_17.iter_mut().enumerate() {
+        *v = d[13 + i].cast_signed();
+    }
+    props.range = f(19);
+    props.unused_1e = d[20];
+    props.atten = [f(21), f(22), f(23)];
+    props.theta = f(24);
+    props.cutoff = f(25);
 }
 
 /// A pose write of a script's character to its body
@@ -1148,7 +1273,9 @@ impl SpawnRecord {
                         placement: c.placement.map_or(-1, |p| i32::try_from(p).unwrap_or(-1)),
                     }
                 }
-                ComponentKind::Reference { .. } | ComponentKind::Sound(_) => SpawnDetail::None,
+                ComponentKind::Reference { .. }
+                | ComponentKind::Sound(_)
+                | ComponentKind::Light(_) => SpawnDetail::None,
             },
             None => SpawnDetail::None,
         };
@@ -1176,6 +1303,7 @@ pub mod entity {
     pub const SOUND: i32 = 6;
     pub const MARKER: i32 = 7;
     pub const SCENE: i32 = 9;
+    pub const LIGHT: i32 = 5;
     pub const PSYS: i32 = 13;
 }
 
@@ -1200,6 +1328,7 @@ impl Component {
             ComponentKind::Compound(c) => c.stop(),
             ComponentKind::Sound(s) => s.stop_sound(),
             ComponentKind::Deformable(d) => d.stop(),
+            ComponentKind::Light(l) => l.stop(&mut pool.lights),
             _ => {}
         }
     }
@@ -1239,14 +1368,90 @@ impl EntityControls for Controls {
             entity::COMPOUND => interface::GEO | interface::COMPOUND,
             entity::SOUND => interface::GEO | interface::SOUND,
             entity::DEFORMABLE => interface::GEO | interface::COMPOUND | interface::IK,
+            entity::SCENE => interface::FOG,
+            entity::LIGHT => interface::GEO | interface::D3D_LIGHT,
             _ => 0,
         }
+    }
+
+    // `SceneScript_Light`'s `ID3DLightControl` (a reference forwards to
+    // its target).
+    fn d3d_set_on(&mut self, on: i32) {
+        self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind
+                && let Ok(index) = usize::try_from(l.registry_index)
+            {
+                pool.lights.set_enabled(index, on != 0);
+            }
+        });
+    }
+    fn d3d_set_light(&mut self, light: &LightProps) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &c.kind {
+                l.light
+                    .borrow_mut()
+                    .light
+                    .set_light(&light_props_d3d(light));
+            }
+        });
+    }
+    fn d3d_set_direction(&mut self, direction: [f32; 3]) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &mut c.kind {
+                l.direction = direction;
+                l.push_orientation();
+            }
+        });
+    }
+    fn d3d_get_on(&mut self, out: &mut i32) {
+        self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = 0;
+                if let Ok(index) = usize::try_from(l.registry_index) {
+                    *out = i32::from(pool.lights.is_enabled(index));
+                }
+            }
+        });
+    }
+    fn d3d_get_light(&mut self, light: &mut LightProps) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &c.kind {
+                d3d_into_props(&l.light.borrow().light.d3d, light);
+            }
+        });
+    }
+    fn d3d_get_direction(&mut self, out: &mut [f32; 3]) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = l.direction;
+            }
+        });
+    }
+
+    // `SceneScript_Scene`'s `IFogControl`: the room fog state
+    // (`gf_scenescript_scene.cpp`). A reference forwards to its target.
+    fn fog_set_on(&mut self, on: u8) {
+        self.with(|_, pool| pool.fog.set_on(on));
+    }
+    fn fog_set_table_mode(&mut self, table: u8, mode: u32) {
+        self.with(|_, pool| pool.fog.set_mode(table, mode));
+    }
+    fn fog_set_range(&mut self, start: f32, end: f32, density: f32) {
+        self.with(|_, pool| pool.fog.set_range(start, end, density));
+    }
+    fn fog_set_color(&mut self, rgb: [i32; 3]) {
+        self.with(|_, pool| pool.fog.set_color(rgb));
+    }
+    fn fog_get_packed(&mut self, out: &mut [u32; 8]) {
+        self.with(|_, pool| pool.fog.get_packed(out));
     }
 
     fn set_position(&mut self, position: [f32; 3]) {
         self.with(|c, pool| {
             let world = c.frame.pos_from_frame(position);
             match &mut c.kind {
+                // `SceneScript_Light::SetPosition`: the position as given.
+                ComponentKind::Light(l) => l.light.borrow_mut().light.set_position(position),
                 ComponentKind::Camera { slot } => pool.set(*slot, CameraWrite::Position(world)),
                 ComponentKind::Marker { world: w } => w.pos = world,
                 ComponentKind::Sound(s) => {
@@ -1280,6 +1485,12 @@ impl EntityControls for Controls {
         self.with(|c, pool| {
             let world = c.frame.orient_from_frame(&orientation);
             match &mut c.kind {
+                // `SceneScript_Light::SetOrientation`: the orientation as
+                // given, then the direction push.
+                ComponentKind::Light(l) => {
+                    l.orient = orientation;
+                    l.push_orientation();
+                }
                 ComponentKind::Camera { slot } => {
                     pool.set(*slot, CameraWrite::Orientation(world));
                 }
@@ -1302,6 +1513,10 @@ impl EntityControls for Controls {
 
     fn get_position(&mut self, out: &mut [f32; 3]) {
         self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = l.light.borrow().light.position;
+                return;
+            }
             if let ComponentKind::Compound(k) = &c.kind {
                 // `LocalFromInstance`: to_frame(position) - R * Offset.Pos.
                 if let Some((pos, orient)) = k.instance_pose() {
@@ -1339,6 +1554,10 @@ impl EntityControls for Controls {
 
     fn get_orientation(&mut self, out: &mut [f32; 9]) {
         self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = l.orient;
+                return;
+            }
             if let ComponentKind::Compound(k) = &c.kind {
                 if let Some((_, orient)) = k.instance_pose() {
                     *out = k.local_orient(&c.frame, &orient);

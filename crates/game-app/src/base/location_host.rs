@@ -37,6 +37,7 @@ use super::location_controller::LocationHost;
 use super::market::ClientMarket;
 use super::nav_bar;
 use super::room_data::{Frame, RoomData};
+use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, ScriptArch, SharedPool, SoundCommand};
@@ -46,6 +47,7 @@ use super::script_sequence::{
 use crate::audio::SoundCalls;
 use crate::cinema::Cinema;
 use crate::engine_instance::InstanceEngine;
+use crate::gf_fog;
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
     char_object_line, room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
@@ -826,6 +828,15 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(game) = self.game else {
             return;
         };
+        // The runtime's constructor resets the room fog (`GfFogReset`);
+        // the fog's slider is asked here, not at each `GfFogSetOn`.
+        {
+            let slider = game.rtc_slider.is_enabled(b"fog", self.reports);
+            let mut pool = self.sequences.pool.borrow_mut();
+            pool.fog.reset();
+            pool.fog.slider = slider;
+            pool.fog.table_fog = true;
+        }
         let inputs = RuntimeInputs {
             game,
             market,
@@ -1084,27 +1095,62 @@ impl LocationHost for ClientLocationHost<'_> {
         self.apply_sound_commands();
         self.apply_deform_commands();
     }
+    /// `RoomControlDraw`'s room for the frames that follow: the frame's
+    /// lights (`CollectRoomLights`), the room's fog (`GfFogApply`), and each
+    /// prop whose type its options show (`FObjectProp::DrawOpaque`'s
+    /// `IsPropTypeShown`) with its fog enable and lights
+    /// (`ApplyObjectLighting` at its instance's position). A prop's
+    /// `bVisible` does not hide it: `ApplyObjectLighting` gives a prop whose
+    /// `IsVisible` answers false a black ambient.
     fn publish_room_scene(&mut self, room: u32) {
-        let objects = self
-            .runtimes
-            .get(&room)
-            .map(|r| {
-                // `RoomControlDraw` draws every room object of the runtime;
-                // a prop's `bVisible` is not read there.
-                r.props
-                    .iter()
-                    .filter_map(|p| {
-                        Some(neuron_client::engine::RoomObjectDraw {
-                            root: p.instance()?,
-                            layer: p.layer as i8,
-                            lighting: None,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut option = |id: u32| -> i32 {
+            self.ui
+                .as_deref_mut()
+                .map_or(1, |ui| ui.services.game_option(id))
+        };
+        let lighting = option(room_lights::OPT_LIGHTING) != 0;
+        let fog_options = option(gf_fog::OPT_EFFECTS) != 0 && option(gf_fog::OPT_NEBULA) != 0;
+        let shown: Vec<bool> = self.runtimes.get(&room).map_or_else(Vec::new, |r| {
+            r.props
+                .iter()
+                .map(|p| room_lights::prop_type_shown(p.category, &mut option))
+                .collect()
+        });
+        let pool = self.sequences.pool.clone();
+        let fog_state = {
+            let mut pool = pool.borrow_mut();
+            pool.fog.options = fog_options;
+            pool.fog
+        };
+        let fog_active = fog_state.is_active();
+        let mut scene = neuron_client::engine::RoomScene {
+            objects: Vec::new(),
+            fog: fog_state.apply(),
+        };
+        if let Some(runtime) = self.runtimes.get_mut(&room) {
+            room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
+            for (prop, shown) in runtime.props.iter().zip(shown) {
+                let Some(root) = prop.instance() else {
+                    continue;
+                };
+                if !shown {
+                    continue;
+                }
+                let pos = self.engine.as_deref_mut().map_or([0.0; 3], |e| {
+                    let t = e.instance_transform(Some(root)).translation;
+                    [t.x, t.y, t.z]
+                });
+                let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
+                scene.objects.push(neuron_client::engine::RoomObjectDraw {
+                    root,
+                    layer: prop.layer as i8,
+                    fog: lit.fog,
+                    lighting: Some(lit.lighting),
+                });
+            }
+        }
         if let Some(engine) = self.engine.as_deref_mut() {
-            engine.set_room_scene(objects);
+            engine.set_room_scene(scene);
         }
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a

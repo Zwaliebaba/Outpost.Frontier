@@ -7,6 +7,9 @@
 //! - `the_first_base_draws_its_room`: in the first base (frame 2300, the
 //!   city scene) the gameflow state answers the room camera and the frame
 //!   draws the room's props: many draw packets beyond the interface's.
+//!   The room pass sets the props' lights (`CollectRoomLights`,
+//!   `ApplyObjectLighting`): props are drawn with room lights linked, and
+//!   scene draws reach the backend with lights enabled.
 //!
 //! Without the data it prints a notice.
 
@@ -289,21 +292,46 @@ fn the_first_base_draws_its_room() {
                 .frame_scene(input, &mut Viewer, None, space.as_mut()),
         };
         if cx.core.frame == JUDGED_FRAME {
-            let draws = cx.interface.device().backend.draws.len() - before;
+            let packets = &cx.interface.device().backend.draws[before..];
+            let lit_draws = packets
+                .iter()
+                .filter(|p| {
+                    p.constants
+                        .lighting
+                        .as_ref()
+                        .is_some_and(|l| !l.lights.is_empty())
+                })
+                .count();
+            let fogged_draws = packets.iter().filter(|p| p.constants.fog.is_some()).count();
             judged = Some((
                 scene_camera.is_some(),
                 report.room_objects,
-                draws - report.ui_draws,
+                report.room_lit_objects,
+                packets.len() - report.ui_draws,
+                lit_draws,
+                fogged_draws,
             ));
         }
     }
     let _ = fs::remove_dir_all(&user);
-    let (camera, rooms, scene_draws) = judged.expect("the run reached the judged frame");
-    println!("frame {JUDGED_FRAME}: {rooms} room objects, {scene_draws} scene draws");
+    let (camera, rooms, lit_rooms, scene_draws, lit_draws, fogged_draws) =
+        judged.expect("the run reached the judged frame");
+    println!(
+        "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights), \
+         {scene_draws} scene draws ({lit_draws} lit, {fogged_draws} fogged)"
+    );
     assert!(camera, "the gameflow state's room camera draws the frame");
     assert!(rooms > 0, "the room's props are in the scene: {rooms}");
     assert!(
         scene_draws >= MIN_ROOM_DRAWS,
         "the room is drawn: {scene_draws} scene draws"
+    );
+    assert!(
+        lit_rooms > 0,
+        "the room's lights reach its props: {lit_rooms} of {rooms}"
+    );
+    assert!(
+        lit_draws > 0,
+        "the props' draws are lit: {lit_draws} of {scene_draws}"
     );
 }
