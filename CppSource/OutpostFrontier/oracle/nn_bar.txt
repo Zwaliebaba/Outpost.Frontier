@@ -1,0 +1,55 @@
+# Oracle script (P0.5, P5.10): the NeuroNet bar's panels in the first base, from the save of the
+# first base, for the port's own client (tests/fixtures/port_runs.txt's port-b1).
+# Run after base_screens.txt, from the user folder it left, as load_game.txt is.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\nn_bar.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The NeuroNet bar's panels, as base_screens.txt opens them, through their key-map commands
+# (NN_MainButton::OnEvent's 0x63 to 0x6b): the navigation map, the inventory, the story star
+# (the mission log), the player's information and the help, each opened, dumped and cancelled
+# (the cancel stack's pop is the bar's close). The command notes give the gates OnEvent tests.
+command USER_NAV_MAP
+wait 120
+dump nn-navmap
+command USER_CANCEL
+wait 60
+dump nn-navmap-closed
+command USER_INVENTORY
+wait 120
+dump nn-inventory
+command USER_CANCEL
+wait 60
+dump nn-inventory-closed
+command USER_STORY_STAR
+wait 120
+dump nn-missionlog
+command USER_CANCEL
+wait 60
+dump nn-missionlog-closed
+command USER_PLAYER_STATS
+wait 120
+dump nn-playerinfo
+command USER_CANCEL
+wait 60
+dump nn-playerinfo-closed
+command USER_HELP
+wait 120
+dump nn-help
+command USER_CANCEL
+wait 60
+dump nn-help-closed
+
+quit

@@ -3,15 +3,18 @@
 //! screen (nav map, inventory, mission log, player info, help and, in
 //! multiplayer, chat and group) that slide out and open their panel.
 //!
-//! The port so far: the construction (`NN_MainButton::NN_MainButton` and
-//! `Create`: the background, the icon pairs, the nine events, the slot
-//! tables) and `NnSystemInit`'s window ([`system_init`]). `Update` (the
-//! story star's tick, the voice queue, the dealer's inventory re-open),
-//! `Draw`'s conditions (the HUD's pick block, the letterbox, the open
-//! panel), `SetProperty`'s 0x4f while animating, `OnEvent` and the
-//! panels' slide and scale (`ButtonMover`, `ButtonScaler`) come with the
-//! NeuroNet panels (D1135); until then the bar draws its visible children
-//! as `Win3D::Draw` does.
+//! The port: the construction (`NN_MainButton::NN_MainButton` and
+//! `Create`), `NnSystemInit`'s window ([`system_init`]), and the panels'
+//! open and close: `OnEvent`'s commands ([`on_event`]), `OpenPanel`,
+//! `ClosePanel`, the slide and scale (`ButtonMover`, `ButtonScaler`) with
+//! `OnMoveFinished` and `OnScaleFinished`, `MakeScaledBackground`,
+//! `UpdateRootHighlights`, `Update`'s animations and dealer re-opens,
+//! `Draw`'s conditions and `SetProperty`'s 0x4f while animating. The panel
+//! windows are made by the owner's [`PanelMaker`] (the reference's
+//! `WinFactoryCreate` reads the client's globals in each window's
+//! `Create`). Still out (D1135): `Update`'s story star tick and voice queue,
+//! `OnEvent` 0x6e's objective requeue, `Draw`'s `NavMapPostPendingOpen`,
+//! `OpenPanel`'s `NavBarCloseService` and the multiplayer trade's end.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -21,7 +24,9 @@ use neuron_client::ui::controls::button::ButtonWidget;
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
-use neuron_core::math::{Matrix, Vector};
+use neuron_core::math::{Matrix, Transform, Vector};
+
+use crate::hud::button_mover::{ButtonMover, ButtonScaler};
 
 /// The factory class and the window's name.
 pub const CLASS: &[u8] = b"NN_MainButton";
@@ -160,6 +165,61 @@ pub const PANEL_SCALE: [f32; SLOTS] = [
     f(0x3da3_d70a),
 ];
 
+/// `0.3f`, the duration of every slide and scale.
+pub const ANIM_SECONDS: f32 = f(0x3e99_999a);
+
+/// The "ScaledBackground" mesh of each panel slot.
+pub const SCALED_BACKGROUND_MESHES: [&[u8]; SLOTS] = [
+    b"Interface\\NeuroNet\\NavMap\\NewNavMap\\navmap_background.cmp",
+    b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp",
+    b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp",
+    b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp",
+    b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp",
+    b"Interface\\NeuroNet\\Chat\\CHAT_background.cmp",
+    b"Interface\\intro\\objects\\MULTI_attentionreq'd.cmp",
+];
+
+/// The info-card layout's "ScaledBackground" mesh.
+const INFO_CARD_BACKGROUND: &[u8] = b"Interface\\NeuroNet\\Inventory\\INV_biginforcard_center.cmp";
+
+/// The info-card layout's scale (0.05).
+const INFO_CARD_SCALE: f32 = f(0x3d4c_cccd);
+
+/// The window class each panel id opens; `None` for 0x64 and every id
+/// outside 0x63..0x6a.
+#[must_use]
+pub fn panel_window_name(panel_id: i32) -> Option<&'static [u8]> {
+    match panel_id {
+        0x63 => Some(b"NeuroNetNavMap"),
+        0x66 => Some(b"NN_Inventory"),
+        0x67 => Some(b"NeuroNetStoryStar"),
+        0x65 => Some(b"NN_PlayerInfo"),
+        0x6a => Some(b"NN_Help"),
+        0x68 => Some(b"ChatControl"),
+        0x69 => Some(b"NN_GroupControl"),
+        _ => None,
+    }
+}
+
+/// What the client's globals tell the bar: `G_bNnScreenUp`,
+/// `IsClientLocationInTransition()` and a docked player (the player's
+/// base). The cursor, the server tick and the player's object are read
+/// from the interface's services.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BarGates {
+    pub nn_screen_up: bool,
+    pub in_transition: bool,
+    pub docked: bool,
+}
+
+/// The owner's make of a panel's window (`WinFactoryCreate(name, name,
+/// button, 0)` in `OnScaleFinished`, whose window reads the client's state
+/// in `Create`): the window for `panel_id` under the bar's button `button`,
+/// named as [`panel_window_name`]; `None` when it cannot be made.
+pub trait PanelMaker {
+    fn make(&mut self, ui: &mut Ui, panel_id: i32, button: NodeId) -> Option<NodeId>;
+}
+
 /// The window (`NN_MainButton`'s `WinControl` face and its state).
 pub struct NnMainButton {
     pub control: WinControl,
@@ -198,6 +258,15 @@ pub struct NnMainButton {
     pub inventory_after_dealer: bool,
     pub inventory_with_dealer: bool,
     pub force_mission_log: bool,
+    /// `ButtonMover` (+0x330) and `ButtonScaler` (+0x350).
+    pub mover: ButtonMover,
+    pub scaler: ButtonScaler,
+    /// The client's state the gates read.
+    pub gates: BarGates,
+    /// `G_bNnKeepPanelOpen`.
+    pub keep_panel_open: bool,
+    /// The owner's make of the panel windows.
+    pub maker: Option<Box<dyn PanelMaker>>,
 }
 
 impl Default for NnMainButton {
@@ -228,6 +297,11 @@ impl Default for NnMainButton {
             inventory_after_dealer: false,
             inventory_with_dealer: false,
             force_mission_log: false,
+            mover: ButtonMover::default(),
+            scaler: ButtonScaler::default(),
+            gates: BarGates::default(),
+            keep_panel_open: false,
+            maker: None,
         }
     }
 }
@@ -333,6 +407,380 @@ impl Children {
     }
 }
 
+fn shown(ui: &Ui, id: Option<NodeId>) -> bool {
+    id.and_then(|i| ui.node(i))
+        .is_some_and(|n| n.flags & VISIBLE != 0)
+}
+
+fn flags_or(ui: &mut Ui, id: Option<NodeId>, bits: u8) {
+    if let Some(n) = id.and_then(|i| ui.node_mut(i)) {
+        n.flags |= bits;
+    }
+}
+
+fn flags_clear(ui: &mut Ui, id: Option<NodeId>, bits: u8) {
+    if let Some(n) = id.and_then(|i| ui.node_mut(i)) {
+        n.flags &= !bits;
+    }
+}
+
+impl NnMainButton {
+    /// Either animation runs.
+    fn animating(&self) -> bool {
+        self.mover.is_active() || self.scaler.is_active()
+    }
+
+    /// `HudIsMousePickBlocked`: a NeuroNet screen up, no cursor drawn, the
+    /// server tick held, a location in transition; otherwise blocked only
+    /// out of a base without a player object.
+    pub fn mouse_pick_blocked(&self, ui: &mut Ui) -> bool {
+        if self.gates.nn_screen_up
+            || !ui.cursor_drawn
+            || ui.services.skip_local_server_tick()
+            || self.gates.in_transition
+        {
+            return true;
+        }
+        !self.gates.docked && !ui.services.player_ship()
+    }
+
+    /// `OnEvent` (the `Event::Handler` face): the mission log refused only
+    /// by the screen, cursor, pause and transition gates, every other id
+    /// by the pick block; 0x10 (the cancel stack's close) closes the open
+    /// panel, 0x6b toggles the inventory, a panel id opens its panel or
+    /// closes it when it is the open one.
+    pub fn on_event(&mut self, ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+        if msg == 0x67 {
+            if self.gates.nn_screen_up
+                || !ui.cursor_drawn
+                || ui.services.skip_local_server_tick()
+                || self.gates.in_transition
+            {
+                return false;
+            }
+        } else if self.mouse_pick_blocked(ui) {
+            return false;
+        }
+        match msg {
+            // `StoryStarRequeueLastObjective` (the story star's pending
+            // list, D1135).
+            0x6e => true,
+            0x10 => {
+                self.close_panel(ui, id);
+                true
+            }
+            0x6b => {
+                if self.open_button.is_some() && self.open_button == self.buttons[1] {
+                    self.close_panel(ui, id);
+                    return true;
+                }
+                self.inventory_after_dealer = false;
+                if let Some(button) = self.buttons[1] {
+                    self.open_panel(ui, id, button, 0x66);
+                }
+                true
+            }
+            0x63 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6a => {
+                let panel_id = msg.cast_signed();
+                let button = self.buttons[panel_slot(panel_id)];
+                let dealer = ui.find_by_name(b"NN_Dealer").is_some();
+                if button.is_some() && self.open_button == button {
+                    if dealer {
+                        self.inventory_after_dealer = true;
+                    }
+                    self.close_panel(ui, id);
+                    return true;
+                }
+                self.inventory_after_dealer = false;
+                self.inventory_with_dealer = false;
+                if dealer && self.animating() {
+                    self.inventory_with_dealer = true;
+                    return false;
+                }
+                if let Some(button) = button {
+                    self.open_panel(ui, id, button, panel_id);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `OpenPanel(button, panel_id)`: nothing while a NeuroNet screen is up
+    /// (unless queued) or an animation runs, or for the open button; with
+    /// another panel open this one is queued and that one closed;
+    /// otherwise the button shown and slid from its rest offset to the
+    /// slot's open target, the bar on the cancel stack.
+    pub fn open_panel(&mut self, ui: &mut Ui, id: NodeId, button: NodeId, panel_id: i32) {
+        if self.queued_button.is_none() && self.gates.nn_screen_up {
+            return;
+        }
+        if self.animating() {
+            return;
+        }
+        // The trade's end is multiplayer's (P6).
+        if Some(button) == self.open_button {
+            return;
+        }
+        // `NavBarCloseService(true)`: the navigation bar's service tab
+        // (D1135).
+        if self.open_button.is_some() {
+            self.queued_panel_id = panel_id;
+            self.queued_button = Some(button);
+            self.close_panel(ui, id);
+            return;
+        }
+        ui.services.play_or_rewind_ui_sound_slot(0x1b);
+        flags_or(ui, Some(button), ACTIVE | VISIBLE);
+        self.mover.start(ANIM_SECONDS);
+        let target = if self.info_card_layout {
+            v(0, 0xbd99_999a, 0xbfa0_0000)
+        } else {
+            self.open_target[panel_slot(panel_id)]
+        };
+        let home = ui
+            .win_control(button)
+            .map_or(Vector::ZERO, |c| c.home_offset);
+        self.mover.add_button(Some(button), home, target);
+        self.open_button = Some(button);
+        self.open_panel_id = panel_id;
+        ui.services.push_cancel_handler(id, 0);
+        self.update_root_highlights(ui);
+    }
+
+    /// `ClosePanel`: nothing while an animation runs or no panel is open;
+    /// the closing button, its slide start and tool tip remembered, the
+    /// panel window's slot 23 0xEF02, a full-size background shrunk to
+    /// the slot's scale.
+    pub fn close_panel(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.animating() || self.open_button.is_none() {
+            return;
+        }
+        let Some(name) = panel_window_name(self.open_panel_id) else {
+            return;
+        };
+        ui.services.play_or_rewind_ui_sound_slot(0x1b);
+        self.closing_button = self.open_button;
+        self.closing_panel_id = self.open_panel_id;
+        self.closing_tooltip = self.saved_tooltip;
+        self.closing_start = if self.info_card_layout {
+            v(0, 0xbd99_999a, 0xbfa0_0000)
+        } else {
+            self.open_target[panel_slot(self.open_panel_id)]
+        };
+        if let Some(window) = ui.find_by_name(name) {
+            ui.lend(id, self, |ui| {
+                let _ = ui.send_broadcast(window, 0xef02, 0, 0);
+            });
+        }
+        self.make_scaled_background(ui, id, 1.0);
+        self.scaler.start(ANIM_SECONDS);
+        let scale = if self.info_card_layout {
+            INFO_CARD_SCALE
+        } else {
+            self.panel_scale[panel_slot(self.closing_panel_id)]
+        };
+        self.scaler.add_button(self.scaled_background, 1.0, scale);
+        self.open_button = None;
+        self.update_root_highlights(ui);
+    }
+
+    /// `OnMoveFinished`: a running scale finished first; a closing button
+    /// back home hidden; an arrived open button grows the background from
+    /// the slot's scale; otherwise the background dropped and a queued
+    /// panel opened.
+    fn on_move_finished(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.scaler.is_active() {
+            self.on_scale_finished(ui, id);
+        }
+        if self.closing_button.is_some() {
+            flags_clear(ui, self.closing_button, ACTIVE | VISIBLE);
+            self.closing_button = None;
+            self.update_root_highlights(ui);
+        }
+        if self.open_button.is_some() {
+            let scale = if self.info_card_layout {
+                INFO_CARD_SCALE
+            } else {
+                self.panel_scale[panel_slot(self.open_panel_id)]
+            };
+            self.make_scaled_background(ui, id, scale);
+            self.scaler.start(ANIM_SECONDS);
+            self.scaler.add_button(self.scaled_background, scale, 1.0);
+            return;
+        }
+        if let Some(background) = self.scaled_background.take() {
+            ui.delete_tree(background);
+        }
+        if let Some(button) = self.queued_button {
+            self.open_panel(ui, id, button, self.queued_panel_id);
+            self.queued_button = None;
+        }
+    }
+
+    /// `OnScaleFinished`: a closed panel's button slides home with its
+    /// tool tip back and the bar leaves the cancel stack; an open panel's
+    /// window is made under its button (or moved there), the button placed
+    /// at the slot's origin, the window's slot 23 0xEF01, shown, and the
+    /// bar on the cancel stack.
+    fn on_scale_finished(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(closing) = self.closing_button {
+            if let Some(background) = self.scaled_background.take() {
+                ui.delete_tree(background);
+            }
+            if !self.mover.is_active() {
+                self.mover.start(ANIM_SECONDS);
+            }
+            ui.set_position(closing, Vector::ZERO);
+            let home = ui
+                .win_control(closing)
+                .map_or(Vector::ZERO, |c| c.home_offset);
+            self.mover
+                .add_button(Some(closing), self.closing_start, home);
+            if let Some(c) = ui.win_control_mut(closing) {
+                c.tooltip_ids = self.closing_tooltip;
+            }
+            ui.services.remove_cancel_handler(id, 0);
+            return;
+        }
+        let Some(open) = self.open_button else {
+            return;
+        };
+        if (self.open_panel_id != 0x66 || self.info_card_layout)
+            && let Some(background) = self.scaled_background.take()
+        {
+            ui.delete_tree(background);
+        }
+        self.info_card_layout = false;
+        let Some(name) = panel_window_name(self.open_panel_id) else {
+            return;
+        };
+        if !self.force_mission_log && self.gates.nn_screen_up {
+            flags_clear(ui, Some(open), ACTIVE | VISIBLE);
+            self.open_button = None;
+            self.update_root_highlights(ui);
+            return;
+        }
+        let panel_id = self.open_panel_id;
+        let window = match ui.find_by_name(name) {
+            Some(window) => {
+                ui.reparent(window, Some(open));
+                Some(window)
+            }
+            None => {
+                let mut maker = self.maker.take();
+                let mut made = None;
+                ui.lend(id, self, |ui| {
+                    made = match maker.as_mut() {
+                        Some(m) => m.make(ui, panel_id, open),
+                        None => {
+                            ui.create_by_class(Some(name), name, Some(open), &mut Payload::None)
+                        }
+                    };
+                });
+                self.maker = maker;
+                made
+            }
+        };
+        if let Some(c) = ui.win_control_mut(open) {
+            self.saved_tooltip = c.tooltip_ids;
+            c.tooltip_ids = 0;
+        }
+        let Some(window) = window else {
+            return;
+        };
+        ui.set_position(open, self.panel_origin[panel_slot(panel_id)]);
+        ui.lend(id, self, |ui| {
+            if panel_id == 0x66 {
+                // `NnInventory::Slot23(0xEF01)`.
+                crate::neuronet::inventory::open_window(ui, window);
+            } else {
+                let _ = ui.send_broadcast(window, 0xef01, 0, 0);
+            }
+        });
+        flags_or(ui, Some(window), ACTIVE | VISIBLE);
+        ui.services.play_or_rewind_ui_sound_slot(2);
+        ui.services.push_cancel_handler(id, 0);
+        self.update_root_highlights(ui);
+    }
+
+    /// `MakeScaledBackground(scale)`: the "ScaledBackground" (the slot's
+    /// mesh at its position, or the info card) remade, its instance's
+    /// rotation the identity scaled by `scale` at its translation.
+    fn make_scaled_background(&mut self, ui: &mut Ui, id: NodeId, scale: f32) {
+        if let Some(background) = self.scaled_background.take() {
+            ui.delete_tree(background);
+        }
+        let slot = panel_slot(self.open_panel_id);
+        let (mesh, offset): (&[u8], Vector) = if self.info_card_layout {
+            (INFO_CARD_BACKGROUND, v(0, 0xbdb0_20c5, 0xbfa4_dd2f))
+        } else {
+            (
+                SCALED_BACKGROUND_MESHES[slot],
+                self.background_position[slot],
+            )
+        };
+        let mut made = None;
+        ui.lend(id, self, |ui| {
+            made = create_static_control(
+                ui,
+                id,
+                b"ScaledBackground",
+                Some(mesh),
+                &StaticInit {
+                    offset,
+                    no_wire_render: true,
+                    no_clear_render: true,
+                    ..StaticInit::default()
+                },
+            );
+        });
+        self.scaled_background = made;
+        let Some(mesh) = made
+            .and_then(|b| ui.win_control_mut(b))
+            .and_then(|c| c.mesh.as_mut())
+        else {
+            return;
+        };
+        let translation = mesh.transform().translation;
+        let rotation = Matrix::from_rows(
+            Matrix::IDENTITY
+                .m
+                .map(|row| row.map(|x| r32(f64::from(x) * f64::from(scale)))),
+        );
+        mesh.set_transform(Transform {
+            rotation,
+            translation,
+        });
+    }
+
+    /// `UpdateRootHighlights`: each root lit (property 0xC) while its
+    /// button is the open or the closing one.
+    fn update_root_highlights(&self, ui: &mut Ui) {
+        for slot in 0..SLOTS {
+            let Some(root) = self.roots[slot] else {
+                continue;
+            };
+            let button = self.buttons[slot];
+            let lit =
+                button.is_some() && (button == self.open_button || button == self.closing_button);
+            ui.property(root, Property::Other(0xc, usize::from(lit), 0));
+        }
+    }
+
+    /// `HasActivePanel`.
+    #[must_use]
+    pub fn has_active_panel(&self) -> bool {
+        self.open_button.is_some()
+    }
+}
+
+/// A double expression stored to a `float` (T11).
+#[allow(clippy::cast_possible_truncation)]
+fn r32(x: f64) -> f32 {
+    x as f32
+}
+
 impl Widget for NnMainButton {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -389,8 +837,69 @@ impl Widget for NnMainButton {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `NN_MainButton::Update`: the base update, the slide and the scale
+    /// (with their finish handlers), then the inventory re-open once the
+    /// dealer window has gone, or while it is still there. The multiplayer
+    /// forced mission log, the story star's tick and the voice queue are
+    /// D1135's.
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.base_update(id);
+        let dt = ui.frame_time;
+        if self.mover.update(ui, dt) {
+            self.on_move_finished(ui, id);
+        }
+        if self.scaler.update(ui, dt) {
+            self.on_scale_finished(ui, id);
+        }
+        for after in [true, false] {
+            let flag = if after {
+                self.inventory_after_dealer
+            } else {
+                self.inventory_with_dealer
+            };
+            if flag
+                && !self.mouse_pick_blocked(ui)
+                && ui.find_by_name(b"NN_Dealer").is_some() != after
+                && !self.animating()
+            {
+                if after {
+                    self.inventory_after_dealer = false;
+                } else {
+                    self.inventory_with_dealer = false;
+                }
+                ui.services.post_command(0x66);
+            }
+        }
+    }
+    /// `NN_MainButton::Draw`: with the HUD's pick blocked (and no NeuroNet
+    /// screen) the open panel closes and nothing draws; nothing under the
+    /// letterbox, or with a NeuroNet screen up and no panel open; then the
+    /// children in list order, the closing button skipped while the
+    /// background shrinks and the arrived open button drawing only its
+    /// children. `NavMapPostPendingOpen` is D1135's.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        if self.mouse_pick_blocked(ui) && !self.gates.nn_screen_up {
+            if self.open_button.is_some() && !self.mover.is_active() && !self.keep_panel_open {
+                self.close_panel(ui, id);
+            }
+            return;
+        }
+        if ui.services.letterbox_visible() && !self.force_mission_log {
+            return;
+        }
+        if self.gates.nn_screen_up && self.open_button.is_none() {
+            return;
+        }
+        for child in ui.children(id) {
+            if Some(child) == self.closing_button && self.scaler.is_active() {
+                continue;
+            }
+            if Some(child) == self.open_button && !self.mover.is_active() {
+                ui.draw_children(child, host);
+            } else if shown(ui, Some(child)) {
+                ui.draw_node(child, host);
+            }
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -398,7 +907,12 @@ impl Widget for NnMainButton {
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
         base::broadcast(ui, id, self, msg)
     }
+    /// `NN_MainButton::SetProperty`: 0x4F swallowed while an animation
+    /// runs; the rest `WinControl`'s.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
+        if matches!(property, Property::ChildToolTip(_)) && self.animating() {
+            return 1;
+        }
         base::property(ui, id, self, property)
     }
 }
@@ -457,5 +971,71 @@ pub fn system_init(
     *window = ui.create_by_class(Some(CLASS), CLASS, None, &mut Payload::None);
     if !single_player {
         ui.factory.unregister(CLASS_NAME);
+    }
+}
+
+/// `NN_MainButton::OnEvent` on the bar `id` (the HUD dispatcher's call).
+pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+    ui.with_widget(id, false, |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<NnMainButton>()
+            .is_some_and(|bar| bar.on_event(ui, id, msg))
+    })
+}
+
+/// `HudIsMousePickBlocked` as the bar `window` reads it (true without a
+/// bar).
+pub fn mouse_pick_blocked(ui: &mut Ui, window: Option<NodeId>) -> bool {
+    let Some(id) = window else {
+        return true;
+    };
+    ui.with_widget(id, true, |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<NnMainButton>()
+            .is_none_or(|bar| bar.mouse_pick_blocked(ui))
+    })
+}
+
+/// The bar's gates (`window`'s; the defaults without a bar).
+#[must_use]
+pub fn gates(ui: &Ui, window: Option<NodeId>) -> BarGates {
+    window
+        .and_then(|id| ui.widget::<NnMainButton>(id))
+        .map_or_else(BarGates::default, |bar| bar.gates)
+}
+
+/// The client's state the bar's gates read, set before its frame.
+pub fn set_gates(ui: &mut Ui, window: Option<NodeId>, gates: BarGates) {
+    if let Some(bar) = window.and_then(|id| ui.widget_mut::<NnMainButton>(id)) {
+        bar.gates = gates;
+    }
+}
+
+/// The owner's make of the panel windows.
+pub fn set_panel_maker(ui: &mut Ui, window: Option<NodeId>, maker: Box<dyn PanelMaker>) {
+    if let Some(bar) = window.and_then(|id| ui.widget_mut::<NnMainButton>(id)) {
+        bar.maker = Some(maker);
+    }
+}
+
+/// `NnMainButtonHasActivePanel`.
+#[must_use]
+pub fn has_active_panel(ui: &Ui, window: Option<NodeId>) -> bool {
+    window
+        .and_then(|id| ui.widget::<NnMainButton>(id))
+        .is_some_and(NnMainButton::has_active_panel)
+}
+
+/// `NN_MainButton::FreeScaledBackground` on the bar (`G_NnMainButton`, found
+/// by its name): its "ScaledBackground" deleted.
+pub fn free_scaled_background(ui: &mut Ui) {
+    let Some(bar) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    let background = ui
+        .widget_mut::<NnMainButton>(bar)
+        .and_then(|b| b.scaled_background.take());
+    if let Some(background) = background {
+        ui.delete_tree(background);
     }
 }
