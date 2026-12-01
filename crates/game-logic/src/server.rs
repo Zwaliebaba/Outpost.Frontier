@@ -511,6 +511,7 @@ impl BusHost for Cx<'_> {
         self.world.allocate_id()
     }
 
+    #[track_caller]
     fn rand(&mut self) -> i32 {
         self.world.rng().rand()
     }

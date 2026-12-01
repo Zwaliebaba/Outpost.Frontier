@@ -61,6 +61,11 @@ pub trait SoundDevice: VoiceBackend {
     fn streamer(&mut self) -> Option<&mut dyn ClientStreamer> {
         None
     }
+    /// The manager's device started (`SoundManager::Init` succeeded). A
+    /// manager whose DirectSound did not start starts no source.
+    fn started(&self) -> bool {
+        true
+    }
 }
 
 /// Where wavs come from: a file of the data, or a leaf of an archive of the
@@ -786,7 +791,8 @@ impl ClientSound {
     /// only moves its start offset; another archetype stops it first. The
     /// archetype's link becomes the source's archetype, its type the
     /// category; a managed source acquires the archetype (false when that
-    /// fails) and joins the playing list.
+    /// fails) and joins the playing list. Nothing starts when the
+    /// manager's device did not ([`SoundDevice::started`]).
     pub fn start(
         &mut self,
         env: &mut SoundEnv<'_>,
@@ -794,6 +800,9 @@ impl ClientSound {
         arch: ArchRef,
         extra: i32,
     ) -> bool {
+        if !env.device.started() {
+            return false;
+        }
         let source = self.slot(key.0);
         if source.playing {
             if source.arch.map(ArchRef::identity) == Some(arch.identity()) {

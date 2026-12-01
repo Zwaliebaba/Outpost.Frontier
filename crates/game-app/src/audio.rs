@@ -6,7 +6,7 @@
 
 use neuron_client::audio::client::source::ArchRef;
 use neuron_client::audio::client::streamed::Background;
-use neuron_client::audio::client::{ClientSound, InstanceFrame, SoundEnv, SourceKey};
+use neuron_client::audio::client::{ClientSound, InstanceFrame, PlayKey, SoundEnv, SourceKey};
 use neuron_core::scene::InstanceId;
 
 use crate::oracle::audio::AudioLog;
@@ -37,12 +37,44 @@ pub trait SoundCalls {
     /// `BindClientBackgroundMusic` and its source's `IsFinished`: false
     /// without a background music source.
     fn background_music_finished(&mut self) -> bool;
+    /// `LookupClientVoice(voice)` found a profile (the HUD's comm).
+    fn has_voice(&self, _voice: u32) -> bool {
+        false
+    }
+    /// The profile's message (`FindMessage`) and its priority
+    /// (`GetPriority`), `None` without one.
+    fn voice_priority(&self, _voice: u32, _msg: u32) -> Option<i32> {
+        None
+    }
+    /// `PlayClientSoundArch` of a voice line with a play key carrying the
+    /// attenuation (dB), and the source's handle; `None` when it did not
+    /// start.
+    fn play_voice_line(&mut self, _voice: u32, _msg: u32, _attenuation: f32) -> Option<SourceKey> {
+        None
+    }
+    /// The source's `IsFinished` (a released source is finished).
+    fn source_finished(&self, _key: SourceKey) -> bool {
+        true
+    }
+    /// The source's `SetAttenuation` (dB).
+    fn set_source_attenuation(&mut self, _key: SourceKey, _db: f32) {}
+    /// The source's `SetPan`.
+    fn set_source_pan(&mut self, _key: SourceKey, _pan: f32) {}
+    /// The sound configuration (`[Ducking]`, the dialogue's pan).
+    fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
+        neuron_client::audio::client::config::SoundConfig::default()
+    }
+    /// The source's `Stop` and `Release`.
+    fn release_source(&mut self, _key: SourceKey) {}
     /// The calls a scene script's sounds make, when the client has sounds.
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         None
     }
     /// `SetClientAudioFadeTargetRate`.
     fn set_audio_fade_target_rate(&mut self, _target: f32, _rate: f32) {}
+    /// The sounds' `rand` draws from `shared` from now on (the
+    /// single-player process's one CRT state).
+    fn link_rand(&mut self, _shared: &neuron_core::rng::SharedCrtState) {}
     /// `TickClientAudioFade`: whether the master fade moved or was snapped
     /// since the last tick.
     fn tick_audio_fade(&mut self, _dt: f32) -> bool {
@@ -53,6 +85,9 @@ pub trait SoundCalls {
     fn ducking(&self) -> (f32, f32) {
         (0.0, 0.0)
     }
+    /// The oracle mode's `locaudio` record (`OracleOnLocationAudio`);
+    /// nothing outside it.
+    fn oracle_location_audio(&mut self, _location: u32, _keep_audio: bool) {}
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -492,6 +527,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         Some(self)
     }
+    fn link_rand(&mut self, shared: &neuron_core::rng::SharedCrtState) {
+        self.sound.rand.link(shared);
+    }
     fn set_background_music(&mut self, nickname_id: u32, flags: u32, fade: f32) -> bool {
         self.sound
             .set_background(&mut self.env, Background::Music, nickname_id, flags, fade)
@@ -531,6 +569,53 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn background_music_finished(&mut self) -> bool {
         self.sound
             .background_finished(&mut self.env, Background::Music)
+    }
+    fn has_voice(&self, voice: u32) -> bool {
+        self.sound.voices.get(voice).is_some()
+    }
+    fn voice_priority(&self, voice: u32, msg: u32) -> Option<i32> {
+        self.sound
+            .voices
+            .message(voice, msg)
+            .map(|m| i32::from(m.priority))
+    }
+    fn play_voice_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceKey> {
+        let arch = self.sound.voice_line(voice, msg)?;
+        let key = PlayKey {
+            attenuation,
+            ..PlayKey::default()
+        };
+        let (started, handle) = self.sound.play(&mut self.env, arch, Some(&key), true);
+        if started {
+            handle
+        } else {
+            if let Some(h) = handle {
+                self.sound.release(&mut self.env, h);
+            }
+            None
+        }
+    }
+    fn source_finished(&self, key: SourceKey) -> bool {
+        self.sound.source(key).is_none_or(|s| s.is_finished())
+    }
+    fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
+        if let Some(s) = self.sound.source_mut(key) {
+            s.set_attenuation(db);
+        }
+    }
+    fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
+        if let Some(s) = self.sound.source_mut(key) {
+            s.set_pan(pan);
+        }
+    }
+    fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
+        self.sound.config
+    }
+    fn release_source(&mut self, key: SourceKey) {
+        if self.sound.source(key).is_some() {
+            self.sound.stop(&mut self.env, key);
+            self.sound.release(&mut self.env, key);
+        }
     }
     fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
         self.sound.fade.set_target_rate(target, rate);
@@ -619,6 +704,26 @@ impl SoundCalls for Logged<'_> {
     fn background_music_finished(&mut self) -> bool {
         self.inner.background_music_finished()
     }
+    // `PlayClientSoundArch` and the source calls are not logged by the
+    // reference's oracle.
+    fn has_voice(&self, voice: u32) -> bool {
+        self.inner.has_voice(voice)
+    }
+    fn voice_priority(&self, voice: u32, msg: u32) -> Option<i32> {
+        self.inner.voice_priority(voice, msg)
+    }
+    fn play_voice_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceKey> {
+        self.inner.play_voice_line(voice, msg, attenuation)
+    }
+    fn source_finished(&self, key: SourceKey) -> bool {
+        self.inner.source_finished(key)
+    }
+    fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
+        self.inner.set_source_attenuation(key, db);
+    }
+    fn release_source(&mut self, key: SourceKey) {
+        self.inner.release_source(key);
+    }
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         self.inner.script_sounds()
     }
@@ -632,6 +737,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn ducking(&self) -> (f32, f32) {
         self.inner.ducking()
+    }
+    fn oracle_location_audio(&mut self, location: u32, keep_audio: bool) {
+        self.log.location(self.frame, location, keep_audio);
     }
 }
 

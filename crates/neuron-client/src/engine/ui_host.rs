@@ -669,6 +669,22 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
         let _ = self.textures.0.with_batcher(|b, _| b.set_bin_order(1, 1));
     }
 
+    /// `Win3DFlushBeforeOverlayDraw`: the line batchers flushed and rewound
+    /// (`FlushImmedBatchers`, `ResetImmedBatchDirty`), the button montage
+    /// flushed (`FlushMontageButtons`; it is loaded already, D511) and the
+    /// font atlas's overlay pipeline prepared (`PrepUiOverlayPipeline`).
+    fn flush_before_overlay(&mut self) {
+        self.drain_tiles();
+        self.flush_batches();
+        let shading = &mut self.textures.0.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        montage::flush_buttons(&mut pipe, self.quads);
+        prep_ui_overlay(self.layer, &mut pipe, self.quads, font_atlas_key());
+    }
+
     /// `FWidescreenHudShiftScope` with `bDraw`: the batches queued under
     /// the old camera flushed, then the new camera applied.
     fn camera_changed(&mut self, camera: &Camera) {
@@ -724,6 +740,10 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
                 self.set_holder_tint(instance, tint);
                 self.depth_pair(front_cull);
                 self.render(instance, 0, scale, None);
+            }
+            MeshPass::Holder { tint, flags } => {
+                self.set_holder_tint(instance, tint);
+                self.render(instance, flags, 1.0, None);
             }
             MeshPass::Tinted { tint, lighting } => {
                 self.submit_tinted(instance, 0x8200, tint, lighting, 1.0);

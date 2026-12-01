@@ -10,10 +10,12 @@
 //! `menu_walk.txt` and `single_player.txt` have them: `Startup` (slot 10),
 //! `OnConnect` (11), `SendServerLoginResponse` (12),
 //! `SendServerCharacterInfo` (13), `SendServerCharSelectVerified` (14),
-//! `Shutdown` (15), the creates (46, 47), `SendServerLaunch` (60),
+//! `Shutdown` (15), the creates (46, 47), `SendServerLand` (59),
+//! `SendServerLaunch` (60),
 //! `SendServerRequestCreateShipResp` (61), `SendServerRequestSpaceScript`
 //! (62), `SendServerSetReputation` (66), `SendServerSetMissionObjectives`
-//! (72), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
+//! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
+//! `SendCommonSetTarget` (4),
 //! the seven `MISCOBJUPDATE` slots (113 to 120), `SendServerSetMusic` (122)
 //! and `SendServerPlaySoundEffect` (124), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
@@ -23,7 +25,22 @@
 //! costumes, the story star, the best path, the space-script camera, the
 //! game objects' equipment) logs the call, does what is ported and counts
 //! the rest in [`ClientReceiver::unported_effects`]; the other messages are
-//! counted in [`ClientReceiver::unported`] until their packages port them.
+//! counted in [`ClientReceiver::unported`] until their packages port them,
+//! and each kind is named on stderr the first time it arrives.
+//!
+//! The C++ client's IClient slots this receiver does not take yet
+//! (`oracle_iclient_proxy.cpp`; the transport's own methods 9, 16 to 20 and
+//! 125 left out), by owner as the conductor settled them (2026-12-01):
+//!
+//! | Owner | Slots |
+//! |---|---|
+//! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
+//! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
+//! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*` |
+//!
+//! A port that takes one of them removes it here.
 
 pub mod args;
 pub mod location;
@@ -32,13 +49,15 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateEquip, SetInterfaceState, SetMissionLog, SetVisitedState, SetWeaponGroup,
+    ActivateCruise, ActivateEquip, FireWeapon, SetInterfaceState, SetMissionLog, SetTarget,
+    SetVisitedState, SetWeaponGroup,
 };
+use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestSpaceScript, SetMissionMessage, SetMissionObjectives, SetMusic,
-    SetReputation,
+    BurnFuse, CharSelectVerified, CharacterInfo, CharacterRecord, DestroyObject, Land, Launch,
+    LoadHint, MiscObjUpdate, RequestCreateShipResp, RequestSpaceScript, SetMissionMessage,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -48,8 +67,20 @@ use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::json::OracleJson;
 
+/// `IClient` slot 0.
+pub const SLOT_FIRE_WEAPON: i32 = 0;
 /// `IClient` slot 1.
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
+/// `IClient` slot 2.
+pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 55.
+pub const SLOT_DESTROY_OBJECT: i32 = 55;
+/// `IClient` slot 63.
+pub const SLOT_DAMAGE_OBJECT: i32 = 63;
+/// `IClient` slot 87.
+pub const SLOT_BURN_FUSE: i32 = 87;
+/// `IClient` slot 4.
+pub const SLOT_SET_TARGET: i32 = 4;
 /// `IClient` slot 10.
 pub const SLOT_STARTUP: i32 = 10;
 /// `IClient` slot 11.
@@ -76,10 +107,14 @@ pub const SLOT_REQUEST_SPACE_SCRIPT: i32 = 62;
 pub const SLOT_SET_REPUTATION: i32 = 66;
 /// `IClient` slot 72.
 pub const SLOT_SET_MISSION_OBJECTIVES: i32 = 72;
+/// `IClient` slot 73.
+pub const SLOT_SET_MISSION_OBJECTIVE_STATE: i32 = 73;
 /// `IClient` slot 81.
 pub const SLOT_LOAD_HINT: i32 = 81;
 /// `IClient` slot 91.
 pub const SLOT_SET_WEAPON_GROUP: i32 = 91;
+/// `SendServerSendComm`'s slot.
+pub const SLOT_SEND_COMM: i32 = 68;
 /// `IClient` slot 92.
 pub const SLOT_SET_VISITED_STATE: i32 = 92;
 /// `IClient` slot 97.
@@ -151,6 +186,9 @@ pub struct PlayerState {
     /// The player's weapon groups (`G_WeaponGroups`), read from the
     /// server's block (`ReadFromServer`).
     pub weapon_groups: crate::hud::weapon_groups::WeaponGroups,
+    /// The comm inboxes (`G_CommInboxPlayer`, `G_CommInboxOther`) the
+    /// server's comm messages land in (`ClientSendComm`).
+    pub comm: crate::hud::comm::CommInboxes,
     /// The mission log's block (`StoryStarLoadHistory`'s input).
     pub mission_log: Vec<u8>,
     /// The music override (`StarSysSetMusicOverride`; the music is P5.5's).
@@ -158,6 +196,9 @@ pub struct PlayerState {
     /// The sound effects asked for, in order (`PlayClientSoundArch`; the
     /// sounds are P5.5's).
     pub sound_effects: Vec<u32>,
+    /// The script camera's requests (`SetupSpaceScriptCamera`), in order,
+    /// for the in-flight controller to take.
+    pub space_scripts: Vec<crate::space_camera_script::ScriptRequest>,
     /// The player's ship archetype (`SendServerSetShipArch`, and the
     /// selected character's, `ApplyCharacterSelectEquipFields`).
     pub ship_arch: u32,
@@ -168,6 +209,18 @@ pub struct PlayerState {
     pub equipment: Vec<EquipRecord>,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
+    /// `G_SpaceNextState` (`space_state.cpp`): the client state the space
+    /// state's update returns (0 stays). The update resets it at the start
+    /// of its simulation half and returns it at its end;
+    /// `EnterBaseFromDock` writes 4.
+    pub space_next_state: i32,
+    /// `G_PendingLandBase`: the base the player's ship asked to land in
+    /// (`SetPendingLandBase`), taken at the end of the space state's update
+    /// (`ProcessPendingSystemSwitch`), which then enters it (state 3).
+    pub pending_land_base: u32,
+    /// `SetFadeImmediate(level)`'s level, for the client to apply to its
+    /// fade (`FadeToBlack::set_immediate`) when the delivery returns.
+    pub fade_immediate: Option<f32>,
     /// The base's gameflow messages (characters, script behaviours,
     /// ambient scripts, mission computers, the mission vendor, news), in
     /// order, for the bases (P5.9) to take.
@@ -243,7 +296,7 @@ impl ClientReceiver {
     /// One message from the server on `connection`, as the slot it calls;
     /// `world` is the session's (the shared one in single player), which
     /// the creates look their objects up in.
-    pub fn deliver(&mut self, world: Option<&World>, connection: u32, message: ToClient) {
+    pub fn deliver(&mut self, world: Option<&mut World>, connection: u32, message: ToClient) {
         let c = connection;
         match message {
             ToClient::Server(m) => match m {
@@ -253,26 +306,45 @@ impl ClientReceiver {
                 ServerMessage::CharSelectVerified(m) => self.char_select_verified(c, m),
                 ServerMessage::CreateSolar(m) => {
                     let marked = m.marked_by != 0;
-                    self.create(world, c, &m.object, ClientObjectKind::Solar, marked);
+                    self.create(
+                        world.as_deref(),
+                        c,
+                        &m.object,
+                        ClientObjectKind::Solar,
+                        marked,
+                    );
                 }
                 ServerMessage::CreateShip(m) => {
                     let marked = m.marked_by;
-                    self.create(world, c, &m.object, ClientObjectKind::Ship, marked);
+                    self.create(
+                        world.as_deref(),
+                        c,
+                        &m.object,
+                        ClientObjectKind::Ship,
+                        marked,
+                    );
                 }
                 ServerMessage::Launch(m) => self.launch(c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
                 ServerMessage::SetReputation(m) => self.set_reputation(c, &m),
                 ServerMessage::SetMissionObjectives(m) => self.set_mission_objectives(c, &m),
+                ServerMessage::SetMissionObjectiveState(m) => {
+                    self.set_mission_objective_state(c, &m);
+                }
                 ServerMessage::LoadHint(m) => self.load_hint(c, &m),
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
-                ServerMessage::Land(m) => self.land(c, &m),
+                ServerMessage::Land(m) => self.land(world, c, &m),
                 ServerMessage::SetMissionMessage(m) => self.set_mission_message(c, &m),
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
+                ServerMessage::SendComm(m) => self.send_comm(c, m),
+                ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
+                ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
+                ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -290,15 +362,18 @@ impl ClientReceiver {
                 | ServerMessage::GfDestroyNewsBroadcast(_)
                 | ServerMessage::GfUpdateNewsBroadcast(_)
                 | ServerMessage::GfCompleteNewsBroadcastList(_)) => self.gameflow(c, m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                m => self.unported_message(m.name()),
             },
             ToClient::Common(m) => match m {
+                CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
+                CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
+                CommonMessage::SetTarget(m) => self.set_target(c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
-                m => *self.unported.entry(m.name()).or_default() += 1,
+                m => self.unported_message(m.name()),
             },
         }
     }
@@ -308,6 +383,17 @@ impl ClientReceiver {
         if let Some(log) = self.log.as_mut() {
             log.call(slot, method, args);
         }
+    }
+
+    /// A message no handler takes yet: counted in [`Self::unported`], and
+    /// named once on stderr the first time it arrives, so that a run shows
+    /// every kind it met.
+    fn unported_message(&mut self, name: &'static str) {
+        let count = self.unported.entry(name).or_default();
+        if *count == 0 {
+            eprintln!("IClient: {name} arrived and is not handled yet");
+        }
+        *count += 1;
     }
 
     /// A slot's effect on a sub-system not ported yet.
@@ -396,6 +482,10 @@ impl ClientReceiver {
         if !self.objects.physics_active {
             return;
         }
+        // `new FClientShipGameobj()`, before the object is looked up.
+        if kind == ClientObjectKind::Ship {
+            let _ = self.objects.construct_ship();
+        }
         let handle = world.and_then(|w| w.find(object.obj_id));
         if self.single_player && handle.is_none() {
             diag::dump(
@@ -414,10 +504,17 @@ impl ClientReceiver {
             handle,
             remote_physics: false,
         };
+        let ship = (kind == ClientObjectKind::Ship)
+            .then_some(object.handle)
+            .flatten();
         match world {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
         };
+        // The ship's equipment wrappers: its active lights' blink init.
+        if let (Some(world), Some(h)) = (world, ship) {
+            let _ = self.objects.activate_ship_lights(world, h);
+        }
         self.unported_effect(method);
     }
 
@@ -481,7 +578,9 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerRequestSpaceScript` (slot 62): nothing
-    /// without the object; the space-script camera of mode 1 or 2 is P5.4's.
+    /// without the object; mode 1 or 2 queues the script camera's setup
+    /// (`SetupSpaceScriptCamera`) for the in-flight controller
+    /// ([`PlayerState::space_scripts`]), which applies it when it exists.
     fn request_space_script(&mut self, client_id: u32, info: &RequestSpaceScript) {
         let bytes = args::request_space_script(info);
         self.call(
@@ -491,9 +590,27 @@ impl ClientReceiver {
                 a.uint("ClientId", client_id).bytes("Info", &bytes);
             },
         );
-        if self.objects.find(info.field_00, 0).is_some() {
-            self.unported_effect("SendServerRequestSpaceScript");
-        }
+        // No object, nothing; mode 1 keeps the camera's transform, mode 2
+        // gives an identity orientation at the position.
+        let Some((_, object)) = self.objects.find(info.field_00, 0) else {
+            return;
+        };
+        let transform = match info.priority() {
+            1 => None,
+            2 => {
+                let [x, y, z] = info.position.map(f32::from_bits);
+                Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, y, z])
+            }
+            _ => return,
+        };
+        let name = &info.name[..info.name.len().min(args::SPACE_SCRIPT_NAME_SIZE)];
+        self.player
+            .space_scripts
+            .push(crate::space_camera_script::ScriptRequest {
+                object: object.handle,
+                name: neuron_core::hash::c_str(name).to_vec(),
+                transform,
+            });
     }
 
     /// `IClientImpl::SendServerSetReputation` (slot 66): the vibe's
@@ -527,6 +644,25 @@ impl ClientReceiver {
             },
         );
         self.unported_effect("SendServerSetMissionObjectives");
+    }
+
+    /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
+    /// record as `DeliverSetMissionObjectiveState` hands it over (the index
+    /// byte with its three pad bytes zeroed, the state word widened), then
+    /// `BestPathSetObjectiveState`, P5.7's.
+    fn set_mission_objective_state(&mut self, client_id: u32, m: &SetMissionObjectiveState) {
+        let mut info = [0u8; 12];
+        info[0..4].copy_from_slice(&m.field_00.to_le_bytes());
+        info[4] = m.field_04.to_le_bytes()[0];
+        info[8..12].copy_from_slice(&u32::from(m.field_08).to_le_bytes());
+        self.call(
+            SLOT_SET_MISSION_OBJECTIVE_STATE,
+            "SendServerSetMissionObjectiveState",
+            |a| {
+                a.uint("ClientId", client_id).bytes("Info", &info);
+            },
+        );
+        self.unported_effect("SendServerSetMissionObjectiveState");
     }
 
     /// `IClientImpl::SendServerLoadHint` (slot 81): a costume hint (kind 1)
@@ -618,10 +754,16 @@ impl ClientReceiver {
         }
     }
 
-    /// `IClientImpl::SendServerLand` (slot 59): the ship docks with the
-    /// base (`FServerLandInfo`: ship, base, the third dword); the client's
-    /// landing is P5.4's.
-    fn land(&mut self, client_id: u32, info: &Land) {
+    /// `IClientImpl::SendServerLand` (slot 59, `client_iclient_space.cpp`
+    /// 1199-1236; `FServerLandInfo`: the ship, the dock, the base). Without
+    /// the ship (any bucket) nothing. With the dock (any bucket): the
+    /// player's ship enters the dock's base at once (`EnterBaseFromDock`
+    /// with the dock's `DockingPointBaseId`), any other ship is owned by
+    /// this connection (`SetOwnerPlayer`, on the shared world's object in
+    /// single player). Then the ship's `RequestLand(dock, base)`
+    /// ([`Self::request_land`]). Outside single player the ship's
+    /// remote-control session ends (`PhySys::RCEnd`), which is P5.10's.
+    fn land(&mut self, world: Option<&mut World>, client_id: u32, info: &Land) {
         let mut bytes = Vec::with_capacity(12);
         for word in [info.field_00, info.field_04, info.field_08] {
             bytes.extend_from_slice(&word.to_le_bytes());
@@ -629,7 +771,78 @@ impl ClientReceiver {
         self.call(59, "SendServerLand", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        self.unported_effect("SendServerLand");
+        let Some((ship_key, ship)) = self.objects.find(info.field_00, 0) else {
+            return;
+        };
+        let ship_handle = ship.handle;
+        let is_player = self.player_ship_key() == Some(ship_key);
+        let dock = self.objects.find(info.field_04, 0).map(|(_, o)| o.handle);
+        if let Some(dock_handle) = dock {
+            if is_player {
+                // The dock narrowed to a `CEqObj` (0x303) with no test; an
+                // object without one reads base 0 here.
+                let base = dock_handle
+                    .and_then(|h| world.as_deref()?.get(h))
+                    .and_then(|o| o.equipped.as_deref())
+                    .map_or(0, |e| e.docking_point_base);
+                self.enter_base_from_dock(base);
+            } else if let Some(o) = ship_handle.and_then(|h| world?.get_mut(h)) {
+                o.simple.owner_player = self.login.connection_id;
+            }
+        }
+        self.request_land(dock.is_some(), is_player, info.field_08);
+    }
+
+    /// `EnterBaseFromDock(&base)` (`space_state.cpp:716`): the player's base
+    /// (`SetPlayerBaseIdbaseline`), its location 0
+    /// (`SetPlayerFactionScratchbaseline`) and the space state's next
+    /// state 4.
+    fn enter_base_from_dock(&mut self, base: u32) {
+        self.set_player_base(base);
+        self.player.space_next_state = 4;
+    }
+
+    /// `SetPlayerBaseIdbaseline(base)` and
+    /// `SetPlayerFactionScratchbaseline(0)`: the selected character's base
+    /// and location, which the base state reads.
+    pub fn set_player_base(&mut self, base: u32) {
+        if let Some(r) = self.login.selected.as_mut() {
+            r.base_id = base;
+            r.location_id = 0;
+        }
+    }
+
+    /// `FClientShipGameobj::RequestLand(dock, &base)`
+    /// (`client_gameobj.cpp:4080`), as far as the client's state goes. With
+    /// a dock, the landing action (`Action_Land`, which asks for the base
+    /// once its run ends), the zero throttle and, for the player's ship,
+    /// the docking camera are not ported (D1290); the flag bit 3 of +0x18c
+    /// is not kept either. Without one, the player's ship asks for the base
+    /// (an error for base 0, the base asked for anyway:
+    /// `SetPendingLandBase`) and the fade cuts to covered
+    /// (`SetFadeImmediate(1.0f)`); any other ship's slot 87 (`Slot15c(true)`,
+    /// D1290) is not ported.
+    fn request_land(&mut self, dock: bool, is_player: bool, base: u32) {
+        if dock || !is_player {
+            self.unported_effect("SendServerLand");
+            return;
+        }
+        if base == 0 {
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!("{SHIP_CPP}(680) : *** ERROR: Cannot land on BASE_ID_NONE"),
+            );
+        }
+        self.player.pending_land_base = base;
+        self.player.fade_immediate = Some(1.0);
+    }
+
+    /// `GetPlayerObjRW()`'s game object: the player's ship
+    /// (`G_PlayerCharacterId` in the ship bucket).
+    fn player_ship_key(&self) -> Option<crate::objects::GameobjKey> {
+        self.objects
+            .find(self.player.character_id, 1)
+            .map(|(k, _)| k)
     }
 
     /// `IClientImpl::SendServerSetMissionMessage` (slot 70):
@@ -806,6 +1019,106 @@ impl ClientReceiver {
         self.player.sound_effects.push(sound);
     }
 
+    /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
+    /// object. Outside single player its remote target first (`Slot1a8`);
+    /// then the target goes to the object (`set_target` for the root,
+    /// `slot_44` for an item). In single player the object is the shared
+    /// world's, where the server set the same target before it sent this,
+    /// so the call changes nothing.
+    fn set_target(&mut self, client_id: u32, info: &SetTarget) {
+        let bytes = args::set_target(info);
+        self.call(SLOT_SET_TARGET, "SendCommonSetTarget", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if !self.single_player && self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendCommonSetTarget");
+        }
+    }
+
+    /// `IClientImpl::SendCommonFireWeapon` (slot 0): the object's
+    /// `IObjAffect` slot 13 (`slot_34`) with the hardpoints and the target,
+    /// nothing without the object. The client's side of the shot (its
+    /// guns' effects and sounds) is not ported yet.
+    fn fire_weapon(&mut self, client_id: u32, info: &FireWeapon) {
+        self.call(SLOT_FIRE_WEAPON, "SendCommonFireWeapon", |a| {
+            a.uint("ClientId", client_id);
+            args::fire_weapon(a, "Info", info);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendCommonFireWeapon");
+        }
+    }
+
+    /// `IClientImpl::SendCommonActivateCruise` (slot 2): the ship's
+    /// `IObjAffect` slot 20 (`slot_50`) with the two bytes, nothing without
+    /// the ship. In single player the ship is the shared world's, whose
+    /// engine the server set before it sent this; the client's engine
+    /// effects are not ported yet.
+    fn activate_cruise(&mut self, client_id: u32, info: &ActivateCruise) {
+        let bytes = args::activate_cruise(info);
+        self.call(SLOT_ACTIVATE_CRUISE, "SendCommonActivateCruise", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 1).is_some() {
+            self.unported_effect("SendCommonActivateCruise");
+        }
+    }
+
+    /// `IClientImpl::SendServerDestroyObject` (slot 55): nothing without
+    /// the object. The player's ship asks for a zero hull on type 1 and
+    /// arms the death camera; any other object is taken over by the client
+    /// (`connect(GetClientObjDb())`): in single player its record follows
+    /// the world's hold (decision O64). Then its death (`Slot19c`), which is
+    /// not ported yet, and outside single player for type 0 the record
+    /// goes.
+    fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
+        let bytes = args::destroy_object(info);
+        self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some((key, _)) = self.objects.find(info.object_id, 0) else {
+            return;
+        };
+        if info.object_id == self.player.character_id {
+            self.unported_effect("SendServerDestroyObject(player)");
+        } else if self.single_player
+            && let Some(held) = world.and_then(|w| w.held_handle(info.object_id))
+            && let Some(o) = self.objects.get_mut(key)
+        {
+            o.handle = Some(held);
+        }
+        self.unported_effect("SendServerDestroyObject");
+        if !self.single_player && info.field_04 == 0 {
+            let _ = self.objects.unregister(key);
+        }
+    }
+
+    /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
+    /// the object. Its damage (`Slot198`) and, for the player's ship, the
+    /// HUD's equipment, collision groups and hull are not ported yet.
+    fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
+        self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
+            a.uint("ClientId", client_id).uint("ObjectId", object_id);
+            args::damage_list(a, "Damage", damage);
+        });
+        if self.objects.find(object_id, 0).is_some() {
+            self.unported_effect("SendServerDamageObject");
+        }
+    }
+
+    /// `IClientImpl::SendServerBurnFuse` (slot 87): nothing without the
+    /// object. A lit fuse starts (`Slot1c0`), any other burns at its time
+    /// (`Slot1c4`); the client's fuses are not ported yet.
+    fn burn_fuse(&mut self, client_id: u32, info: &BurnFuse) {
+        let bytes = args::burn_fuse(info);
+        self.call(SLOT_BURN_FUSE, "SendServerBurnFuse", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendServerBurnFuse");
+        }
+    }
+
     /// `IClientImpl::SendCommonActivateEquip` (slot 1): the object's
     /// equipment switch (`IObjAffect` slot 19, P5.4 and P5.6), nothing
     /// without the object.
@@ -828,6 +1141,67 @@ impl ClientReceiver {
                 .uint("Size", block_size(&m.data));
         });
         self.player.weapon_groups.read_from_server(&m.data);
+    }
+
+    /// `IClientImpl::SendServerSendComm` (slot 68): the comm into the
+    /// player's inbox when the player's ship sends or receives it, else
+    /// the others' (`ClientSendComm`; the mood is the play order's string
+    /// id, the duration the linger). rpclocal's delivery (`caseD_4f`)
+    /// reads the packet's float, unquantised in process (the wire's byte
+    /// is expanded by `RpcServerSendCommExpand`: times 2/51, stored to a
+    /// float), and pushes 0 for the last argument: the client is never told
+    /// that the addressee is its own ship.
+    fn send_comm(&mut self, client_id: u32, m: game_sim::protocol::to_client::SendComm) {
+        let duration = m
+            .local_duration
+            .unwrap_or_else(|| neuron_core::net::wire::quantise::expand_tenths(m.duration));
+        let mut costume = [0u8; 52];
+        for (i, part) in m.costume.parts.iter().enumerate() {
+            costume[i * 4..i * 4 + 4].copy_from_slice(&part.to_le_bytes());
+        }
+        for (i, a) in m.costume.accessories.iter().take(8).enumerate() {
+            costume[16 + i * 4..20 + i * 4].copy_from_slice(&a.to_le_bytes());
+        }
+        let count = u32::try_from(m.costume.accessories.len().min(8)).unwrap_or(0);
+        costume[48..52].copy_from_slice(&count.to_le_bytes());
+        let text_count = i32::try_from(m.text_ids.len()).unwrap_or(i32::MAX);
+        self.call(SLOT_SEND_COMM, "SendServerSendComm", |a| {
+            a.uint("ClientId", client_id)
+                .uint("SenderId", m.field_20)
+                .uint("ReceiverId", m.field_24)
+                .uint("VoiceId", m.field_28)
+                .bytes("CommCostume", &costume)
+                .uint("CommType", m.field_60);
+            a.begin_array("TextIds");
+            for &id in &m.text_ids {
+                a.item_uint(id);
+            }
+            a.end_array()
+                .int("TextCount", text_count)
+                .uint("Mood", u32::from(m.mood))
+                .float("Duration", duration)
+                .bool("bReceiverIsOwnShip", false);
+        });
+        let player = self
+            .objects
+            .find(self.player.character_id, 1)
+            .map(|_| self.player.character_id);
+        let msg = crate::hud::comm::CommMessage {
+            sender: m.field_20,
+            receiver: m.field_24,
+            costume: crate::hud::comm::CommCostume {
+                parts: m.costume.parts,
+                accessories: m.costume.accessories.iter().take(8).copied().collect(),
+            },
+            voice: m.field_28,
+            caption_ids: m.field_60,
+            text_ids: m.text_ids,
+            permutation_ids: u32::from(m.mood),
+            linger: duration,
+            ..crate::hud::comm::CommMessage::default()
+        };
+        // "inbox overflow - too many comm messages".
+        let _ = self.player.comm.send(player, msg);
     }
 
     /// `IClientImpl::SendCommonSetVisitedState` (slot 92): a count, then
@@ -880,6 +1254,9 @@ impl ClientReceiver {
 /// The source file the client's space warnings name.
 const ICLIENT_S_CPP: &str = "Client\\space\\IClientS.cpp";
 
+/// `kShipSourceFile`, `RequestLand`'s report.
+const SHIP_CPP: &str = "Client\\space\\ship.cpp";
+
 /// A block's size as the slot's `Size` argument.
 fn block_size(data: &[u8]) -> u32 {
     u32::try_from(data.len()).unwrap_or(u32::MAX)
@@ -920,7 +1297,7 @@ where
     /// every event the transport holds, in order, to the receiver
     /// (rpclocal's client-bound drain, `rpclocal.cpp:536-550`). A closed
     /// connection is `G_bServerDisconnected`.
-    pub fn deliver_all(&mut self, world: Option<&World>) {
+    pub fn deliver_all(&mut self, mut world: Option<&mut World>) {
         while let Some(event) = self.transport.poll() {
             match event {
                 TransportEvent::Connected(connection) => self.server = Some(connection),
@@ -930,7 +1307,9 @@ where
                 TransportEvent::Message {
                     connection,
                     message,
-                } => self.receiver.deliver(world, connection.get(), message),
+                } => self
+                    .receiver
+                    .deliver(world.as_deref_mut(), connection.get(), message),
             }
         }
     }
@@ -998,6 +1377,171 @@ mod tests {
         );
     }
     use game_sim::protocol::to_client::{ConnectResponse, LoginResponse};
+
+    /// A receiver whose player has the ship `id` registered (no world) and
+    /// a selected character in base 7, location 9.
+    fn landing_receiver(id: u32) -> ClientReceiver {
+        struct NoView;
+        impl crate::objects::ObjectView for NoView {
+            fn pose(&self, _: &ClientObject) -> Option<crate::objects::ObjectPose> {
+                None
+            }
+        }
+        let mut r = ClientReceiver::new(false);
+        r.login.connection_id = 1;
+        r.login.selected = Some(CharacterRecord {
+            base_id: 7,
+            location_id: 9,
+            ..CharacterRecord::default()
+        });
+        r.player.character_id = id;
+        r.objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: None,
+                remote_physics: false,
+            },
+            &NoView,
+        );
+        r
+    }
+
+    fn land(r: &mut ClientReceiver, ship: u32, dock: u32, base: u32) {
+        let m = Land {
+            field_00: ship,
+            field_04: dock,
+            field_08: base,
+        };
+        r.deliver(None, 1, ToClient::Server(m.into()));
+    }
+
+    #[test]
+    fn a_land_without_the_ship_does_nothing() {
+        let mut r = landing_receiver(11);
+        land(&mut r, 12, 11, 0xabd2_2f43);
+        assert_eq!(r.player.pending_land_base, 0);
+        assert_eq!(r.player.space_next_state, 0);
+        assert_eq!(r.player.fade_immediate, None);
+        assert!(r.unported_effects.is_empty());
+        let selected = r.login.selected.as_ref().unwrap();
+        assert_eq!((selected.base_id, selected.location_id), (7, 9));
+    }
+
+    #[test]
+    fn the_players_ship_without_a_dock_asks_for_the_base() {
+        // basic_play.txt's land at frame 2175: ship 0xb, no dock.
+        let mut r = landing_receiver(11);
+        land(&mut r, 11, 0, 0xabd2_2f43);
+        assert_eq!(r.player.pending_land_base, 0xabd2_2f43);
+        assert_eq!(r.player.fade_immediate, Some(1.0));
+        // The base becomes the player's at the space state's update.
+        assert_eq!(r.player.space_next_state, 0);
+        assert_eq!(r.login.selected.as_ref().unwrap().base_id, 7);
+        assert!(r.unported_effects.is_empty());
+    }
+
+    #[test]
+    fn the_players_ship_at_a_dock_enters_the_docks_base() {
+        let mut r = landing_receiver(11);
+        // The dock: any registered object (here the ship itself); without
+        // a world object its docking point's base reads as 0.
+        land(&mut r, 11, 11, 0xabd2_2f43);
+        assert_eq!(r.player.space_next_state, 4);
+        let selected = r.login.selected.as_ref().unwrap();
+        assert_eq!((selected.base_id, selected.location_id), (0, 0));
+        assert_eq!(r.player.pending_land_base, 0);
+        // Action_Land and the docking camera (D1290).
+        assert_eq!(r.unported_effects.get("SendServerLand"), Some(&1));
+    }
+
+    #[test]
+    fn the_landing_enters_the_base_from_the_space_states_update() {
+        use crate::space_state::{SpaceApp, WeaponsFrame, update};
+        let (client, _server) = neuron_core::net::transport::loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, landing_receiver(11));
+        let mut app = SpaceApp::new(Default::default(), 0);
+        let _ = app.cameras.switch_mode(b"player");
+        let frame = |link: &mut ClientLink<_>, app: &mut SpaceApp, skip: bool| {
+            update(
+                app,
+                link,
+                None::<&mut dyn crate::session::Session>,
+                &crate::player_behavior::FlightFrame::default(),
+                skip,
+                1.0 / 30.0,
+                WeaponsFrame {
+                    options: crate::effect_spawn::SpawnOptions {
+                        effects: false,
+                        particles: false,
+                    },
+                    fx: &mut crate::fx_host::no_fx(),
+                },
+            )
+        };
+        // A land delivered before the update (the frame's TickLocalServer)
+        // enters the base in the same frame's update.
+        land(&mut link.receiver, 11, 0, 0xabd2_2f43);
+        assert_eq!(frame(&mut link, &mut app, false), 3);
+        let selected = link.receiver.login.selected.as_ref().unwrap();
+        assert_eq!((selected.base_id, selected.location_id), (0xabd2_2f43, 0));
+        assert_eq!(link.receiver.player.pending_land_base, 0);
+        // EnterBaseFromDock's 4 is dropped by the reset at the start of the
+        // simulation half...
+        link.receiver.player.space_next_state = 4;
+        assert_eq!(frame(&mut link, &mut app, false), 0);
+        // ...but kept while the local server's tick is held.
+        link.receiver.player.space_next_state = 4;
+        assert_eq!(frame(&mut link, &mut app, true), 4);
+        // A requested leave overrides it.
+        app.leave_requested = true;
+        land(&mut link.receiver, 11, 0, 0xabd2_2f43);
+        assert_eq!(frame(&mut link, &mut app, false), 6);
+    }
+
+    #[test]
+    fn an_unhandled_message_is_counted_and_writes_no_line() {
+        let mut r = ClientReceiver::new(true);
+        for _ in 0..2 {
+            let cash = game_sim::protocol::to_client::SetCash { value: 500 };
+            r.deliver(None, 1, ToClient::Server(cash.into()));
+        }
+        assert_eq!(
+            r.unported.get("FLPACKET_SERVER_SETCASH"),
+            Some(&2),
+            "{:?}",
+            r.unported
+        );
+        assert!(
+            r.log
+                .as_ref()
+                .map(IClientLog::lines)
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_target_is_logged_as_the_cpp_client_logs_it() {
+        let mut r = ClientReceiver::new(true);
+        let target = SetTarget {
+            object_id: 0x12,
+            target_id: 0xc,
+            sub_obj_id: 0xffff,
+            target_sub_obj_id: 0xffff,
+        };
+        r.deliver(None, 1, ToClient::Common(target.into()));
+        assert!(r.unported.is_empty());
+        // In single player the shared world already holds the target.
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"12000000ffff00000c000000ffff0000"}}"#,
+            ]
+        );
+    }
 
     #[test]
     fn the_start_up_calls_are_logged_and_set_the_login_state() {

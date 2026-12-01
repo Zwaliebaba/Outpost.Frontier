@@ -134,4 +134,8 @@ impl Session for LocalSession {
     fn single_player(&self) -> bool {
         !self.host.logic.multiplayer_server
     }
+
+    fn set_single_precision(&mut self, single: bool) {
+        self.single_precision = single;
+    }
 }

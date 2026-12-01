@@ -1,0 +1,27 @@
+# Oracle script (P0.5, Gate G5.3): load a story mission's start save from the main menu and run
+# a fixed number of frames. The client-oracle job's MissionSave recipe makes the save before
+# each run: the first base's save (as the new game left it) without its mission sections and
+# with [StoryInfo] naming the mission, so the server starts that mission as the save loads.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_start.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+# Load Game, the newest save (row 0), as load_game.txt does. The mission may start the player
+# in a base (client state 3) or in space (2), so the runs wait fixed frame counts after the load
+# rather than for a state.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+wait 600
+dump started
+wait 600
+dump later
+wait 600
+dump last
+
+quit
