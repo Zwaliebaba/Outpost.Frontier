@@ -297,6 +297,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub hud_ini: Option<crate::hud::HudIni>,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
+    /// What the bar's panels read as `OnScaleFinished` makes them, kept
+    /// current each frame (D1260: the parts the client cannot fill yet).
+    pub panel_inputs: Rc<RefCell<crate::neuronet::PanelInputs>>,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
@@ -408,6 +411,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cursor_drawn: false,
                 hud_ini: None,
                 nn_main_button: None,
+                panel_inputs: Rc::default(),
                 nn_arrival_text: None,
                 ship_cameras: None,
                 weapon_data: None,
@@ -429,6 +433,65 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// The bar's panel maker over [`Self::panel_inputs`], once
+    /// `NnSystemInit` made the bar.
+    fn install_panel_maker(&self, ui: &mut Ui) {
+        crate::neuronet::main_button::set_panel_maker(
+            ui,
+            self.nn_main_button,
+            Box::new(crate::neuronet::SharedPanelMaker(Rc::clone(
+                &self.panel_inputs,
+            ))),
+        );
+    }
+
+    /// Before the bar's frame and the commands that reach it: the gates its
+    /// `OnEvent` and `Draw` read (`G_bNnScreenUp`, the location's
+    /// transition, docked), and the panels' inputs the client has: the
+    /// player's system (the base's when docked) for the navigation map and
+    /// the information window, the base, and single player. The rest is
+    /// D1260's.
+    fn sync_bar(&mut self, ui: &mut Ui) {
+        let docked = self.location.current_base != 0;
+        crate::neuronet::main_button::set_gates(
+            ui,
+            self.nn_main_button,
+            crate::neuronet::main_button::BarGates {
+                nn_screen_up: self.nn_screen_up,
+                in_transition: self.location.in_transition,
+                docked,
+            },
+        );
+        let base_id = self.location.current_base;
+        let single_player = !self.multiplayer;
+        let in_space = self.link.as_ref().map_or(0, space_state::player_system);
+        let (system, system_name, base_name) =
+            self.session.as_deref_mut().map_or((in_space, 0, 0), |s| {
+                let data = s.world().data();
+                let base = data.universe.bases.get(&base_id);
+                let system = base.map_or(in_space, |b| b.system);
+                let name = data
+                    .universe
+                    .systems
+                    .get(&system)
+                    .map_or(0, |sys| sys.strid_name);
+                (system, name, base.map_or(0, |b| b.strid_name))
+            });
+        let mut inputs = self.panel_inputs.borrow_mut();
+        inputs.navmap.player_system = system;
+        inputs.navmap.player_system_name_ids = system_name;
+        inputs.navmap.player_system_hidden = crate::neuronet::navmap::HIDDEN_SYSTEMS
+            .iter()
+            .any(|n| neuron_core::id::create_id(n) == system);
+        inputs.help.docked = docked;
+        inputs.help.system_name_ids = system_name;
+        inputs.help.base_name_ids = base_name;
+        inputs.inventory.single_player = single_player;
+        inputs.inventory.base_name_ids = base_name;
+        inputs.story_star.single_player = single_player;
+        inputs.player_info.single_player = single_player;
+    }
+
     /// The frame's x87 precision is 24 bits: the client's frames 1 and 2
     /// (D1400).
     #[must_use]
@@ -783,6 +846,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
     fn oracle_frame_tick(&mut self) {
+        if let Some(ui) = self.interface.ui() {
+            self.core.sync_bar(ui);
+        }
         let core = &mut self.core;
         core.frame += 1;
         let Some(run) = core.oracle.as_mut() else {
@@ -918,6 +984,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         {
             column.single_precision = single;
         }
+        self.core.sync_bar(ui);
         ui.update_all(dt);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
@@ -1296,6 +1363,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 true,
                 single_player,
             );
+            cx.core.install_panel_maker(ui);
         }
         // `RegisterAcceleratorGroup("IDR_SPACE")` (the map was loaded at
         // start-up: no file is read).
@@ -1776,6 +1844,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     true,
                     single_player,
                 );
+                cx.core.install_panel_maker(ui);
             }
             let (base, mut location) = cx
                 .core
