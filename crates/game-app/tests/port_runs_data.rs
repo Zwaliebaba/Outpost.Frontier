@@ -1,0 +1,271 @@
+//! The port's own client against the C++ client on the oracle scripts of
+//! `tests/fixtures/port_runs.txt` (P5.1, the port's `+oracle` beyond the
+//! menu). Each line names a port run of the client-oracle job (the Rust
+//! `OutpostFrontier.exe +oracle <script>`), the C++ run it is judged
+//! against (the same script from the same starting user folder), the dump
+//! that ends the session comparison and the dumps whose trees are compared.
+//! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder, which holds
+//! both runs.
+//!
+//! - `session.jsonl`: the screen changes, the dumps, the waits and the
+//!   script lines' results (`game_app::oracle::compare::session_records`,
+//!   with its D1107 and D1114 masks) up to and including the `until` dump.
+//! - `tree.jsonl`: each listed dump's head and nodes, with the masks of the
+//!   port's menu run (`compare::PORT_RUN`) and D290's tolerance; the port's
+//!   dump is renumbered to the C++ one's, since a screen the port changes
+//!   differently moves the numbers.
+//!
+//! A comparison that judges nothing fails: each C++ run must have its
+//! dumps and their nodes, and the list must name a run.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use game_app::oracle::compare;
+use game_app::oracle::port_runs::{self, PortRun, PortRunMask};
+
+fn fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn lines(dir: &Path, file: &str) -> Vec<String> {
+    let path = dir.join(file);
+    fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// The `dump` record labelled `label` in `session.jsonl`: its index and
+/// its dump number.
+fn labelled_dump(session: &[String], label: &str) -> Option<(usize, u32)> {
+    let label = format!("\"label\":\"{label}\"");
+    session.iter().enumerate().find_map(|(i, l)| {
+        if !(l.contains("\"rec\":\"dump\"") && l.contains(&label)) {
+            return None;
+        }
+        let rest = &l[l.find("\"dump\":")? + 7..];
+        let end = rest.find(|c: char| !c.is_ascii_digit())?;
+        Some((i, rest[..end].parse().ok()?))
+    })
+}
+
+/// The tree lines of dump `dump`, renumbered to `to`.
+fn dump_lines(tree: &[String], dump: u32, to: u32) -> Vec<String> {
+    let from = format!("\"dump\":{dump},");
+    let into = format!("\"dump\":{to},");
+    tree.iter()
+        .filter(|l| l.contains(&from))
+        .map(|l| l.replacen(&from, &into, 1))
+        .collect()
+}
+
+fn report(file: &str, port: &compare::Masked, cpp: &compare::Masked) -> bool {
+    println!(
+        "{file} masks: port {}; C++ {}",
+        port.summary(),
+        cpp.summary()
+    );
+    let (port, cpp) = (&port.lines, &cpp.lines);
+    assert!(
+        !cpp.is_empty(),
+        "{file}: the C++ run has no records to compare"
+    );
+    let equal = port.iter().zip(cpp).filter(|(a, b)| a == b).count();
+    if port == cpp {
+        println!("{file}: {equal} records equal");
+        return true;
+    }
+    println!(
+        "{file}: {equal} of {} records equal at the same place ({} in the port's run)",
+        cpp.len(),
+        port.len()
+    );
+    for (i, (a, b)) in port
+        .iter()
+        .zip(cpp)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .take(8)
+    {
+        println!("  record {i}:\n    port: {a}\n    C++:  {b}");
+    }
+    if port.len() < cpp.len() {
+        println!("  first C++ record the port lacks: {}", cpp[port.len()]);
+    }
+    false
+}
+
+/// Roots the port does not make yet, each named by its open temporary
+/// divergence row: the C++ dump's root of that name and its subtree are
+/// taken out before the comparison (and counted), the later nodes'
+/// indices and the head's counts adjusted.
+const ABSENT_ROOTS: &[(&str, &str)] = &[
+    // D1231: walk mode's panel (`base_walk.cpp`, `FBaseWalkPanel`), P6.3.
+    ("D1231", "BaseWalkPanel"),
+];
+
+/// The number after `"<key>":` in a record.
+fn field_int(line: &str, key: &str) -> Option<i64> {
+    let at = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = &line[at..];
+    let end = rest
+        .find(|c: char| c != '-' && !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// `line` with the number after `"<key>":` replaced.
+fn set_field_int(line: &str, key: &str, value: i64) -> String {
+    let Some(old) = field_int(line, key) else {
+        return line.to_string();
+    };
+    line.replacen(
+        &format!("\"{key}\":{old}"),
+        &format!("\"{key}\":{value}"),
+        1,
+    )
+}
+
+/// A dump's lines (head first) without the roots of [`ABSENT_ROOTS`]:
+/// the lines kept and the nodes taken out, per row.
+fn without_absent_roots(lines: &[String]) -> (Vec<String>, Vec<(&'static str, usize)>) {
+    let mut out: Vec<String> = Vec::new();
+    let mut taken = Vec::new();
+    let mut removed: Vec<(i64, i64)> = Vec::new(); // (first index, count)
+    let mut i = 0;
+    while i < lines.len() {
+        let line = &lines[i];
+        let root = field_int(line, "d") == Some(0) && field_int(line, "p") == Some(-1);
+        let absent = root
+            .then(|| {
+                ABSENT_ROOTS
+                    .iter()
+                    .find(|(_, name)| line.contains(&format!("\"name\":\"{name}\"")))
+            })
+            .flatten();
+        if let Some((row, _)) = absent {
+            let first = field_int(line, "i").unwrap_or(0);
+            let mut end = i + 1;
+            while end < lines.len() && field_int(&lines[end], "d").is_some_and(|d| d > 0) {
+                end += 1;
+            }
+            let count = end - i;
+            taken.push((*row, count));
+            removed.push((first, i64::try_from(count).unwrap_or(0)));
+            i = end;
+            continue;
+        }
+        out.push(line.clone());
+        i += 1;
+    }
+    if removed.is_empty() {
+        return (out, taken);
+    }
+    let shift = |index: i64| -> i64 {
+        index
+            - removed
+                .iter()
+                .filter(|(first, _)| index > *first)
+                .map(|(_, n)| n)
+                .sum::<i64>()
+    };
+    let total: i64 = removed.iter().map(|(_, n)| n).sum();
+    let roots = i64::try_from(removed.len()).unwrap_or(0);
+    let out = out
+        .into_iter()
+        .map(|l| {
+            if l.contains("\"rec\":\"dump\"") {
+                let r = field_int(&l, "roots").unwrap_or(0);
+                let n = field_int(&l, "nodes").unwrap_or(0);
+                return set_field_int(&set_field_int(&l, "roots", r - roots), "nodes", n - total);
+            }
+            let l = match field_int(&l, "i") {
+                Some(v) => set_field_int(&l, "i", shift(v)),
+                None => l,
+            };
+            match field_int(&l, "p") {
+                Some(v) if v >= 0 => set_field_int(&l, "p", shift(v)),
+                _ => l,
+            }
+        })
+        .collect();
+    (out, taken)
+}
+
+/// One port run against its C++ run; true when every comparison is equal.
+fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
+    println!("== {} against {}", run.name, run.cpp);
+    let (port, cpp) = (root.join(&run.name), root.join(&run.cpp));
+    let cpp_session = lines(&cpp, "session.jsonl");
+    let port_session = if port.join("session.jsonl").exists() {
+        lines(&port, "session.jsonl")
+    } else {
+        println!("{}: the port's run wrote no session.jsonl", run.name);
+        Vec::new()
+    };
+    let (cpp_at, _) = labelled_dump(&cpp_session, &run.until)
+        .unwrap_or_else(|| panic!("{}: no dump labelled {}", run.cpp, run.until));
+    let port_upto =
+        labelled_dump(&port_session, &run.until).map_or(port_session.len(), |(i, _)| i + 1);
+    let mut equal = report(
+        "session.jsonl",
+        &compare::session_records(&port_session[..port_upto]),
+        &compare::session_records(&cpp_session[..=cpp_at]),
+    );
+    let heights = std::env::var_os("OUTPOST_CLIENT_ORACLE_MASK_HEIGHTS").is_none();
+    for label in &run.trees {
+        let (_, cpp_dump) = labelled_dump(&cpp_session, label)
+            .unwrap_or_else(|| panic!("{}: no dump labelled {label}", run.cpp));
+        let cpp_all = dump_lines(&lines(&cpp, "tree.jsonl"), cpp_dump, cpp_dump);
+        let (cpp_lines, taken) = without_absent_roots(&cpp_all);
+        for (row, count) in &taken {
+            println!("tree.jsonl {label}: {row}: {count} C++ nodes of an absent root taken out");
+        }
+        assert!(
+            cpp_lines.len() > 1,
+            "{}: the {label} dump has no nodes",
+            run.cpp
+        );
+        let port_lines = labelled_dump(&port_session, label).map_or_else(Vec::new, |(_, n)| {
+            dump_lines(&lines(&port, "tree.jsonl"), n, cpp_dump)
+        });
+        let mut counts = Vec::new();
+        let cpp_lines = port_runs::apply_masks(&cpp_lines, masks, &run.name, label, &mut counts);
+        let mut port_counts = Vec::new();
+        let port_lines =
+            port_runs::apply_masks(&port_lines, masks, &run.name, label, &mut port_counts);
+        for (row, n) in &counts {
+            println!("tree.jsonl {label}: {row}: {n} C++ values masked (port_run_masks.txt)");
+        }
+        let cpp_tree = compare::tree_records(&cpp_lines, heights, compare::PORT_RUN);
+        let mut port_tree = compare::tree_records(&port_lines, heights, compare::PORT_RUN);
+        compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
+        equal &= report(&format!("tree.jsonl {label}"), &port_tree, &cpp_tree);
+    }
+    equal
+}
+
+#[test]
+fn the_port_runs_equal_the_cpp_clients() {
+    let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
+    let masks = port_runs::parse_masks(&fixture("port_run_masks.txt"));
+    assert!(!runs.is_empty(), "port_runs.txt names no run");
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
+        return;
+    };
+    let differing: Vec<&str> = runs
+        .iter()
+        .filter(|run| !compare_run(&root, run, &masks))
+        .map(|run| run.name.as_str())
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "port runs differing from the C++ client's: {differing:?}"
+    );
+}

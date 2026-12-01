@@ -4,11 +4,11 @@
 //!
 //! The port so far: the construction (`NnArrivalText::NnArrivalText` and
 //! `Create`), `EnsureNnArrivalText` ([`ensure`]), `ShowSystemArrival`
-//! ([`show_system_arrival`]) and `NnArrivalTextShowSystemNow`
-//! ([`show_system_now`]). The caption's `Update` (the letterbox wait, the
-//! delay and hold countdowns, the typing, the teardown when a NeuroNet
-//! panel, the mission-objective banner or the comm window is up) and the
-//! other `Show*` entry points come with the NeuroNet panels (D1135).
+//! ([`show_system_arrival`]), `NnArrivalTextShowSystemNow`
+//! ([`show_system_now`]) and the caption's `Update` (the letterbox wait,
+//! the delay and hold countdowns, the typing, the teardown when a NeuroNet
+//! panel or the mission-objective banner is up). The comm window's
+//! teardown and the other `Show*` entry points are D1135's.
 //!
 //! The player's system's `strid_name` (`PlayerSystemStridName`:
 //! `Universe::get_system(GetPlayerStarSystemId())`'s, 0 without a system)
@@ -20,6 +20,8 @@ use neuron_client::ui::factory::Factory;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::pulse::palette;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+
+use super::main_button::{self, NnMainButton};
 use neuron_core::catalog::TextCatalogs;
 use neuron_core::math::{Matrix, Vector};
 
@@ -131,6 +133,62 @@ impl Widget for NnArrivalText {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `NnArrivalText::Update` (`nn_modal.cpp:145-213`): torn down while
+    /// the NeuroNet bar has a panel open; while waiting for the letterbox,
+    /// the caption hidden while it is up and shown once it is down with
+    /// the delay spent; a showing caption with its delay spent torn down
+    /// when the mission-objective banner is up; then the children's
+    /// update; a hidden caption's delay counted down by the frame time
+    /// (shown below zero), a fully typed caption's hold time counted down
+    /// (torn down below zero); a caption shown this frame starts typing at
+    /// 60 ms a character (property 0x50).
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        if main_button_has_active_panel(ui) {
+            ui.lend(id, self, |ui| delete_window(ui, id));
+            return;
+        }
+        let Some(caption) = self.caption else {
+            ui.base_update(id);
+            return;
+        };
+        if self.wait_for_letterbox {
+            if ui.services.letterbox_visible() {
+                set_caption_flags(ui, caption, false);
+                return;
+            }
+            if self.delay <= 0.0 {
+                set_caption_flags(ui, caption, true);
+            }
+        }
+        let was_visible = caption_visible(ui, caption);
+        if self.delay <= 0.0 && was_visible && banner_or_comm_up(ui) {
+            ui.lend(id, self, |ui| delete_window(ui, id));
+            return;
+        }
+        ui.base_update(id);
+        if !caption_visible(ui, caption) {
+            if !banner_or_comm_up(ui) {
+                // In double, stored as a float (decision T11).
+                #[allow(clippy::cast_possible_truncation)]
+                let delay = (f64::from(self.delay) - ui.frame_time) as f32;
+                self.delay = delay;
+                if self.delay < 0.0 {
+                    set_caption_flags(ui, caption, true);
+                }
+            }
+        } else if !caption_typing(ui, caption) {
+            #[allow(clippy::cast_possible_truncation)]
+            let hold = (f64::from(self.hold_time) - ui.frame_time) as f32;
+            self.hold_time = hold;
+            if self.hold_time < 0.0 {
+                ui.lend(id, self, |ui| delete_window(ui, id));
+                return;
+            }
+        }
+        if !was_visible && caption_visible(ui, caption) {
+            ui.property(caption, Property::Other(0x50, 1, 0x3c));
+        }
+    }
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         ui.draw_children(id, host);
     }
@@ -143,6 +201,57 @@ impl Widget for NnArrivalText {
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         base::property(ui, id, self, property)
     }
+}
+
+/// `NnMainButtonHasActivePanel`: the NeuroNet bar has an open button
+/// (`+0x3a8`); false without the bar.
+fn main_button_has_active_panel(ui: &Ui) -> bool {
+    ui.find_by_name(main_button::CLASS)
+        .and_then(|bar| ui.widget::<NnMainButton>(bar))
+        .is_some_and(|bar| bar.open_button.is_some())
+}
+
+/// `G_MissionObjectiveWindow != nullptr || HudCommIsWindowOpen()`: the
+/// mission-objective banner by its name (P5.11's window); the comm
+/// window is not tracked yet (D1135), so it counts as closed.
+fn banner_or_comm_up(ui: &Ui) -> bool {
+    ui.find_by_name(b"MissionObjectiveWindow").is_some()
+}
+
+/// The caption's visible bit.
+fn caption_visible(ui: &Ui, caption: NodeId) -> bool {
+    ui.node(caption).is_some_and(|n| n.flags & VISIBLE != 0)
+}
+
+/// The caption shown (`Flags | 3`) or hidden (`Flags & 0xfc`).
+fn set_caption_flags(ui: &mut Ui, caption: NodeId, shown: bool) {
+    if let Some(n) = ui.node_mut(caption) {
+        if shown {
+            n.flags |= ACTIVE | VISIBLE;
+        } else {
+            n.flags &= !(ACTIVE | VISIBLE);
+        }
+    }
+}
+
+/// The caption's typewriter flag (`+0x362`): still typing.
+fn caption_typing(ui: &Ui, caption: NodeId) -> bool {
+    ui.node(caption)
+        .and_then(|n| n.widget())
+        .and_then(|w| w.text_control())
+        .is_some_and(|t| t.typewriter)
+}
+
+/// `DestroySelf` from inside the window's own methods: each child's tree
+/// deleted, `Destroy`, then the window deleted. The client's handle
+/// (`G_NnArrivalText`, cleared by the destructor) is a generational id
+/// that [`ensure`] and [`destroy`] find dead afterwards.
+fn delete_window(ui: &mut Ui, id: NodeId) {
+    for child in ui.children(id) {
+        ui.delete_tree(child);
+    }
+    ui.destroy(id);
+    ui.delete(id);
 }
 
 fn new_window() -> Box<dyn Widget> {

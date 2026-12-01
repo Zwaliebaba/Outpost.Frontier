@@ -723,6 +723,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             keymap: &core.keymap,
             events: &core.events,
             fire: &mut core.oracle_fire,
+            nn_screen_up: core.nn_screen_up,
+            in_transition: core.location.in_transition,
+            gates: None,
         });
         let frame = run.script.frame();
         // The HUD's commands the script's lines gave, where the
@@ -1248,6 +1251,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.effects.extend(lines);
             }
         }
+        // `UpdateSpaceState` returns 6 at once without an active camera,
+        // before its loading screen reset.
+        let had_camera = app.cameras.active().is_some();
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -1377,6 +1383,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 let _ =
                     s.set_background_music(change.track, u32::from(change.no_fade), change.fade);
             });
+        }
+        // `LoadingScreenReset` at the frame's end.
+        if had_camera {
+            core.loading_screen.reset(interface.ui());
         }
         next
     }
@@ -1574,14 +1584,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         if !cx.core.quit_requested && self.state.base_entered {
             let skip = cx.core.clock.skip_local_server_tick(!cx.core.multiplayer);
             let (frame, frame_dt) = (cx.core.frame, cx.core.frame_dt);
-            return self
+            let next = self
                 .with_location(cx, |state, controller, server, host| {
                     crate::base::gameflow::base_frame(
                         state, controller, frame, frame_dt, skip, server, host,
                     )
                 })
                 .unwrap_or(0);
+            // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
+            cx.core.loading_screen.reset(cx.interface.ui());
+            return next;
         }
+        // The black frame's `LoadingScreenReset`.
+        cx.core.loading_screen.reset(cx.interface.ui());
         0
     }
 }
