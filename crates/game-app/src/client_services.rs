@@ -28,6 +28,9 @@ pub struct ClientServiceState {
     /// the main loop destroys the window after the frame's tick, as it does
     /// for a close request.
     pub destroy_window: bool,
+    /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
+    /// state sets it from the client's letterbox after each update.
+    pub letterbox: bool,
 }
 
 /// The given services, but the client's state.
@@ -90,7 +93,7 @@ impl UiServices for ClientServices {
         self.inner.mouse_buttons()
     }
     fn letterbox_visible(&mut self) -> bool {
-        self.inner.letterbox_visible()
+        self.state.borrow().letterbox || self.inner.letterbox_visible()
     }
     fn intro_environment(&mut self) -> bool {
         self.inner.intro_environment()

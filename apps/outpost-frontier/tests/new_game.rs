@@ -154,7 +154,6 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
         ),
         0
     );
-    // The camera had no target, so the frame put `player` back on the ship.
     let ship = link
         .receiver
         .objects
@@ -164,10 +163,31 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
         ship.is_some(),
         "SpawnPlayerShip made the ship in the shared world"
     );
+    // The opening's space script (`SendServerRequestSpaceScript` in frame
+    // 118) set up the script camera, which the frame installed over the
+    // `player` camera: the script loaded with its MONITOR bound, the
+    // letterbox asked for and the cinematic view's invincibility sent.
+    assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Script));
+    assert!(app.script_latch);
+    assert!(app.script.loaded() && !app.script.is_finished());
+    assert_eq!(app.script.name, b"missions\\\\m01a\\\\m01a_fp7_01.thn");
+    assert_ne!(app.script.camera_entity, -1);
+    assert_eq!(
+        app.script_effects,
+        [game_app::space_camera_script::ScriptEffect::Letterbox {
+            target: 1.0,
+            speed: 3.0
+        }]
+    );
+    assert!(!app.camera_finished());
+    // The finished script's return (`player`, attached to the ship): the
+    // chase camera on the ship's `camera_offset`, through the ship's frame.
+    app.cameras.switch_mode(b"player");
+    app.apply_camera_installs(session.world());
+    app.attach_camera(session.world(), ship);
     assert_eq!(app.cameras.active_camera().and_then(|c| c.watched), ship);
-    // `player` is the chase camera; its attach placed it on the ship's
-    // `camera_offset`, through the ship's frame.
     assert_eq!(app.cameras.active(), Some(SpaceCameraMode::ThirdPerson));
+    assert!(!app.script.loaded(), "the script camera let its script go");
     assert_eq!(app.camera_warning, None);
     let ship_pos = session
         .world()
@@ -190,6 +210,17 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
     println!("chase camera {dist:.2} m from the ship");
     assert!(dist > 5.0 && dist < 200.0, "{eye:?} against {ship_pos:?}");
     frame(&mut link, &mut session, SPACE_FRAME + 1);
+    // The server took the cinematic view's request: the ship is invincible.
+    let h = ship.expect("a ship");
+    assert!(
+        session
+            .host()
+            .logic
+            .objects
+            .get(h)
+            .is_some_and(|o| o.invincible),
+        "SPRequestInvincibility(ship, on, 5) applied"
+    );
     frame(&mut link, &mut session, SPACE_FRAME + 2);
     link.receiver
         .log
