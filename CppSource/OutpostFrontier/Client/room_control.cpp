@@ -1381,6 +1381,44 @@ void RoomControlUpdateCharacter(FRoomRuntime* Runtime, CharacterProperties const
     Runtime->Slot518[Free] = Character;
 }
 
+// Oracle instrumentation (P0.5): a sequence RoomControlStartScenes made and played -- the list
+// it came from, its first entry's file, kind and duration, and its flags after Play.
+static void OracleOnRoomSequence(FRoomRuntime const* Runtime, char const* List,
+                                 FGfScriptSequence const* Sequence)
+{
+    if (!OracleModeActive() || Sequence == nullptr)
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomseq");
+    J.Uint("room", Runtime->RoomId);
+    J.Str("list", List);
+    J.Int("count", Sequence->Count);
+    J.Int("current", Sequence->Current);
+    if (Sequence->Current >= 0)
+    {
+        FGfScriptEntry const& Entry = Sequence->Entries[Sequence->Current];
+        J.Str("file", Entry.ScriptFile != nullptr ? Entry.ScriptFile : "");
+        J.Int("kind", Entry.Kind);
+        J.Bool("engine", Entry.Engine != nullptr);
+        J.Int("duration", Entry.Script != nullptr ? Entry.Script->Duration : -1);
+        J.Bool("fade", Entry.Script != nullptr && Entry.Script->bFade != 0);
+    }
+    J.Bool("findable", Sequence->bFindable != 0);
+    J.Int("bind", Sequence->BindMode);
+    J.Bool("loop", Sequence->bLoop != 0);
+    J.Bool("letterbox", Sequence->bLetterbox != 0);
+    J.Bool("spatial", Sequence->bApplySpatial != 0);
+    J.Bool("camera", Sequence->bRestoreCamera != 0);
+    J.Bool("player", Sequence->bRestorePlayer != 0);
+    J.Int("priority", Sequence->Priority);
+    J.Bool("propsroom", Sequence->bPropsToRoom != 0);
+    J.Bool("soundfade", Sequence->bSoundsUseFade != 0);
+    J.Bool("active", Sequence->bActive != 0);
+    J.Bool("skip", Sequence->bSkip != 0);
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 namespace
 {
     // 's three sequence loops (0x0044a800 / 0x0044a890 / 0x0044a920): a sequence
@@ -1409,6 +1447,9 @@ namespace
             Sequence->Priority = 0;
             Sequence->bSoundsUseFade = Flags[Index];
             Sequence->Play();
+            // Oracle instrumentation (P0.5): the list, from the loop's arguments.
+            OracleOnRoomSequence(Runtime, bFindable != 0 ? "ambient" : (Kind == 5 ? "traffic" : "once"),
+                                 Sequence);
         }
     }
 }
@@ -1522,6 +1563,38 @@ static void RoomControlRunStartScript(FRoomRuntime* Runtime, int CharacterKey, i
 // each +0x518 character on a placement with a start script -> a
 //     sequence of its script, bound to the character; +0x515 = 1.
 // the routine(0).
+// Oracle instrumentation (P0.5): the room's three scene lists as RoomControlStartScenes filled
+// them, each path with its flag byte.
+static void OracleOnRoomScenes(FRoomRuntime const* Runtime)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "roomscenes");
+    J.Uint("room", Runtime->RoomId);
+    char* const* const Lists[3] = {Runtime->SceneAmbient, Runtime->SceneTraffic,
+                                   Runtime->SceneOnce};
+    unsigned char const* const Flags[3] = {Runtime->SceneAmbientFlag, Runtime->SceneTrafficFlag,
+                                           Runtime->SceneOnceFlag};
+    int const Counts[3] = {Runtime->SceneAmbientCount, Runtime->SceneTrafficCount,
+                           Runtime->SceneOnceCount};
+    char const* const Names[3] = {"ambient", "traffic", "once"};
+    for (int List = 0; List < 3; ++List)
+    {
+        J.BeginArray(Names[List]);
+        for (int Index = 0; Index < Counts[List]; ++Index)
+        {
+            J.BeginObject(nullptr);
+            J.Str("path", Lists[List][Index] != nullptr ? Lists[List][Index] : "");
+            J.Uint("flag", Flags[List][Index]);
+            J.EndObject();
+        }
+        J.EndArray();
+    }
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 static void RoomControlStartScenes(FRoomRuntime* Runtime)
 {
     RoomData* const Room = Runtime->Room;
@@ -1598,6 +1671,7 @@ static void RoomControlStartScenes(FRoomRuntime* Runtime)
         }
     }
 
+    OracleOnRoomScenes(Runtime); // Oracle instrumentation (P0.5)
     PlayRoomSceneList(Runtime, Runtime->SceneAmbient, Runtime->SceneAmbientFlag,
                       Runtime->SceneAmbientCount, 1, 0, 1);
     PlayRoomSceneList(Runtime, Runtime->SceneTraffic, Runtime->SceneTrafficFlag,
@@ -1632,6 +1706,7 @@ static void RoomControlStartScenes(FRoomRuntime* Runtime)
         Sequence->Priority = 0;
         Sequence->Field_0x16 = 1;
         Sequence->Play();
+        OracleOnRoomSequence(Runtime, "goodscart", Sequence); // Oracle instrumentation (P0.5)
         Runtime->Flags514[1] = 1;
     }
 
@@ -1670,6 +1745,7 @@ static void RoomControlStartScenes(FRoomRuntime* Runtime)
             Sequence->bDuckMusic = 0;
             Sequence->Field_0x16 = 1;
             Sequence->Play();
+            OracleOnRoomSequence(Runtime, "start", Sequence); // Oracle instrumentation (P0.5)
         }
         Runtime->Flags514[1] = 1;
     }

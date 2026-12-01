@@ -12,10 +12,11 @@
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
 //! its instance calls beside the UI and the sound). Not yet the host's: the base's solar and visit flags
 //! after its load (`StoryStarForgetLastObjective` and the visit tail of
-//! `SetPlayerBaseId`), the rest of the room's runtime and its scenes
-//! (`RoomControlPlayScenes`), and the navigation bar's rooms
-//! (`OnLocationEntered`). They are P5.9's next
-//! increments; until then those calls do nothing.
+//! `SetPlayerBaseId`), the rest of the room's runtime, what the room's
+//! scene sequences do to the rest of the client (`room_scenes`,
+//! `script_sequence`, divergences D1705 and D1706), and the navigation
+//! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
+//! until then those calls do nothing.
 
 use std::collections::BTreeMap;
 
@@ -31,14 +32,19 @@ use super::market::ClientMarket;
 use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
+use super::room_scenes::{SceneInputs, SceneSource};
+use super::scene_components::{CameraWrite, SharedPool};
+use super::script_sequence::{RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost};
 use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
     room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
-    room_prop_load_line, room_runtime_line,
+    room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line,
+    script_spawn_lines,
 };
 use crate::oracle::script::OracleScript;
+use crate::receiver::location::LocationDb;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
 const INVENTORY: &[u8] = b"NN_Inventory";
@@ -90,6 +96,11 @@ pub struct ClientLocationHost<'a> {
     pub surface: (u32, u32),
     /// The room runtimes made, by room.
     pub runtimes: &'a mut BTreeMap<u32, RoomRuntime>,
+    /// The Gf script manager (`G_GfScriptManager`), which plays the rooms'
+    /// scenes.
+    pub sequences: &'a mut ScriptManager,
+    /// `G_RoomControlLandingPending`.
+    pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
     /// the oracle mode.
     pub layout: Option<(&'a mut Vec<String>, u32)>,
@@ -101,6 +112,8 @@ pub struct ClientLocationHost<'a> {
     pub sync_failed: bool,
     /// The last base change of the step.
     pub base_change: Option<BaseChange>,
+    /// The RTC ids of the sequences that stopped during the step.
+    pub rtc_done: Vec<u32>,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -116,6 +129,10 @@ pub struct LocationParts {
     pub rand: CrtRand,
     /// The room runtimes made, by room.
     pub runtimes: BTreeMap<u32, RoomRuntime>,
+    /// The Gf script manager.
+    pub sequences: ScriptManager,
+    /// `G_RoomControlLandingPending`.
+    pub landing_pending: bool,
 }
 
 impl LocationParts {
@@ -143,15 +160,92 @@ impl LocationParts {
             engine: None,
             surface: (1024, 768),
             runtimes: &mut self.runtimes,
+            sequences: &mut self.sequences,
+            landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
             sync_failed: false,
             base_change: None,
+            rtc_done: Vec::new(),
         }
     }
 }
 
+/// The sequences' host over the room runtimes' cameras: a camera read
+/// from the runtime (or from the copy of the room being entered, which is
+/// out of the map while its scenes start), a restore queued with the
+/// pool's writes, in their order. The other effects are not the host's yet
+/// (D1705).
+struct RoomCameras<'b> {
+    runtimes: &'b BTreeMap<u32, RoomRuntime>,
+    entering: Option<(u32, &'b RoomRuntime)>,
+    pool: SharedPool,
+    rtc_done: &'b mut Vec<u32>,
+}
+
+impl SequenceHost for RoomCameras<'_> {
+    fn room_camera(&mut self, room: u32) -> Option<SavedCamera> {
+        let runtime = match self.entering {
+            Some((r, runtime)) if r == room => runtime,
+            _ => self.runtimes.get(&room)?,
+        };
+        let c = &runtime.camera;
+        let mut transform = [0.0; 12];
+        transform[..9].copy_from_slice(&c.orientation);
+        transform[9..].copy_from_slice(&c.position);
+        Some(SavedCamera {
+            transform,
+            half_fov_x: c.half_fov_x_deg,
+            z_near: c.z_near,
+            z_far: c.z_far,
+        })
+    }
+    fn rtc_done(&mut self, id: u32) {
+        self.rtc_done.push(id);
+    }
+    /// `RoomCameraSetTransform`, `SetHalfFovX`, `SetZNear`, `SetZFar`.
+    fn restore_room_camera(&mut self, room: u32, camera: &SavedCamera) {
+        let mut orient = [0.0; 9];
+        orient.copy_from_slice(&camera.transform[..9]);
+        let mut pos = [0.0; 3];
+        pos.copy_from_slice(&camera.transform[9..]);
+        for w in [
+            CameraWrite::Orientation(orient),
+            CameraWrite::Position(pos),
+            CameraWrite::HalfFovX(camera.half_fov_x),
+            CameraWrite::ZNear(camera.z_near),
+            CameraWrite::ZFar(camera.z_far),
+        ] {
+            self.pool.borrow_mut().queue(room, w);
+        }
+    }
+}
+
+/// A write to a room runtime's camera (`RoomCameraSet*`).
+fn apply_camera_write(runtimes: &mut BTreeMap<u32, RoomRuntime>, room: u32, write: CameraWrite) {
+    let Some(runtime) = runtimes.get_mut(&room) else {
+        return;
+    };
+    let c = &mut runtime.camera;
+    match write {
+        CameraWrite::Position(p) => c.set_position(p),
+        CameraWrite::Orientation(o) => c.set_orientation(o),
+        CameraWrite::HalfFovX(v) => c.set_half_fov_x(v),
+        CameraWrite::ZNear(v) => c.set_z_near(v),
+        CameraWrite::ZFar(v) => c.set_z_far(v),
+    }
+}
+
 impl ClientLocationHost<'_> {
+    /// The pool's queued writes (with the sequences' restores), in order,
+    /// applied to the rooms' cameras.
+    fn apply_camera_writes(&mut self) {
+        let writes = self.sequences.pool.borrow_mut().take_writes();
+        for (room, write) in writes {
+            apply_camera_write(self.runtimes, room, write);
+        }
+    }
+
     /// The interface's window `name`, when there is one.
     fn find(&mut self, name: &[u8]) -> Option<(&mut Ui, NodeId)> {
         let ui = self.ui.as_deref_mut()?;
@@ -247,9 +341,60 @@ impl LocationHost for ClientLocationHost<'_> {
             lines.push(room_char_line(*frame, props.room_id, props.key, update));
         }
     }
-    /// `NavBarEnsure`'s window; the room's scenes and the bar's rooms are
-    /// not the host's yet (module documentation).
-    fn room_entered(&mut self, _room: u32) {
+    /// `RoomControlPlayScenes` on the room's runtime, in the oracle mode
+    /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`'s
+    /// window (the bar's rooms are not the host's yet).
+    fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb) {
+        let player_ship = self
+            .runtimes
+            .values()
+            .any(|r| usize::try_from(r.pads.player_pad).is_ok_and(|p| r.pads.pads[p].player));
+        if let (Some(game), Some(data), Some(mut runtime)) =
+            (self.game, data, self.runtimes.remove(&room))
+        {
+            let inputs = SceneInputs {
+                game,
+                mirror: db.room(room),
+                landing_pending: *self.landing_pending,
+                player_ship,
+            };
+            let snapshot = runtime.clone();
+            let mut host = RoomCameras {
+                runtimes: self.runtimes,
+                entering: Some((room, &snapshot)),
+                pool: self.sequences.pool.clone(),
+                rtc_done: &mut self.rtc_done,
+            };
+            let rooms = (room, data);
+            let mut cx = ScriptCx {
+                source: self.source,
+                module: self.scripts,
+                reports: self.reports,
+                host: &mut host,
+                game: Some(game),
+                rooms: &rooms,
+            };
+            let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
+            self.runtimes.insert(room, runtime);
+            // `RoomControlStartScenes` ends, either way, with the landing
+            // no longer pending.
+            *self.landing_pending = false;
+            if let Some((lines, frame)) = self.layout.as_mut() {
+                lines.push(room_scenes_line(*frame, room, &played.lists));
+                let pool = self.sequences.pool.borrow();
+                for (source, id) in &played.sequences {
+                    if let Some(s) = self.sequences.sequence(*id)
+                        && !matches!(source, SceneSource::Landing | SceneSource::Behavior)
+                    {
+                        if let Some(entry) = s.current_entry() {
+                            lines.extend(script_spawn_lines(*frame, entry, &pool));
+                        }
+                        lines.push(room_sequence_line(*frame, room, source.name(), s));
+                    }
+                }
+            }
+            self.apply_camera_writes();
+        }
         if let Some(ui) = self.ui.as_deref_mut() {
             let _ = nav_bar::ensure(ui);
         }
@@ -284,6 +429,32 @@ impl LocationHost for ClientLocationHost<'_> {
             script.note_screen("room", location);
         }
     }
+    fn take_rtc_done(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.rtc_done)
+    }
+    fn set_landing_pending(&mut self, pending: bool) {
+        *self.landing_pending = pending;
+    }
+    /// The scene sequences advanced; what they do to the rest of the
+    /// client is not the host's yet (divergence D1705).
+    fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
+        let mut host = RoomCameras {
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+        };
+        let mut cx = ScriptCx {
+            source: self.source,
+            module: self.scripts,
+            reports: self.reports,
+            host: &mut host,
+            game: self.game,
+            rooms,
+        };
+        self.sequences.update(ms, &mut cx);
+        self.apply_camera_writes();
+    }
 }
 
 #[cfg(test)]
@@ -312,7 +483,7 @@ mod tests {
         // Without an interface the window calls do nothing.
         host.nav_bar_destroy();
         host.inventory_location_left();
-        host.room_entered(70);
+        host.room_entered(70, None, &LocationDb::default());
         assert_eq!(
             host.base_change,
             Some(BaseChange {

@@ -484,6 +484,35 @@ impl RoomData {
         found
     }
 
+    /// `find_camera`: the last camera of that name (`stricmp`), the miss
+    /// reported.
+    #[must_use]
+    pub fn find_camera(
+        &self,
+        name: &[u8],
+        script: &[u8],
+        reports: &mut Reports,
+    ) -> Option<&RoomCamera> {
+        let found = self
+            .cameras
+            .iter()
+            .rev()
+            .find(|c| c.name.as_deref().is_some_and(|n| eq_ignore_case(name, n)));
+        if found.is_none() {
+            reports.push(
+                ROOM_DATA,
+                0x557,
+                format!(
+                    "*** WARNING: script {} calls for camera {} which does not exist in room .ini = {}",
+                    lossy(script),
+                    lossy(name),
+                    lossy(&self.file)
+                ),
+            );
+        }
+        found
+    }
+
     fn read_room_info(
         &mut self,
         ini: &mut IniReader,
