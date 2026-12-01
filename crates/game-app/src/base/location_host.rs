@@ -1084,6 +1084,29 @@ impl LocationHost for ClientLocationHost<'_> {
         self.apply_sound_commands();
         self.apply_deform_commands();
     }
+    fn publish_room_scene(&mut self, room: u32) {
+        let objects = self
+            .runtimes
+            .get(&room)
+            .map(|r| {
+                // `RoomControlDraw` draws every room object of the runtime;
+                // a prop's `bVisible` is not read there.
+                r.props
+                    .iter()
+                    .filter_map(|p| {
+                        Some(neuron_client::engine::RoomObjectDraw {
+                            root: p.instance()?,
+                            layer: p.layer as i8,
+                            lighting: None,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.set_room_scene(objects);
+        }
+    }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the
     /// room's scenes already ran (`+0x514`), the start behaviour found
