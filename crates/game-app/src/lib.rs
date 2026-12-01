@@ -32,6 +32,7 @@ pub mod hud_camera;
 pub mod hud_events;
 pub mod input_router;
 pub mod intro;
+pub mod jump;
 pub mod keymap;
 pub mod loading_screen;
 pub mod login;
@@ -316,6 +317,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     );
     cx.core.hud_ini = hud_ini;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());

@@ -141,6 +141,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
     );
     let mut tunnels = game_app::environment::gate_tunnel::GateTunnels {
         path: config.gate_tunnels,
+        jump_effect_path: config.jump_effect,
         ..Default::default()
     };
     assert_eq!(

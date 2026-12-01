@@ -74,6 +74,13 @@ where
         session.as_deref_mut().and_then(|s| s.world().data_source()),
         &mut link.receiver.objects.rand,
     );
+    // `LoadSpaceSceneSlice`'s `JumpEffectIniLoad` (no draws).
+    link.receiver.jumps.descs = session
+        .as_deref_mut()
+        .and_then(|s| s.world().data_source())
+        .filter(|_| !tunnels.jump_effect_path.is_empty())
+        .map(|src| crate::jump::load_jump_effects(src, &tunnels.jump_effect_path))
+        .unwrap_or_default();
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -107,6 +114,72 @@ where
     } else {
         no_answer(link)
     }
+}
+
+/// The jump part of each ship's update (`FClientShipGameobj::update`,
+/// [`crate::jump`]): the steps the jumps' state changes ask for, on the
+/// shared world.
+pub fn update_jumps<T>(link: &mut ClientLink<T>, world: &mut World, dt: f32) {
+    let player = link.receiver.player.character_id;
+    let objects = &link.receiver.objects;
+    let steps = link.receiver.jumps.update(dt, player, &|id| {
+        objects.find(id, 1).and_then(|(_, o)| o.handle)
+    });
+    for step in steps {
+        match step {
+            crate::jump::JumpStep::PendingSystem(system) => {
+                link.receiver.player.pending_jump_system = system;
+            }
+            crate::jump::JumpStep::JumpIn {
+                ship,
+                position,
+                orientation,
+                speed,
+            } => world.jump_in(ship, position, orientation, speed),
+            crate::jump::JumpStep::Beam {
+                ship,
+                position,
+                orientation,
+            } => world.beam_object(ship, position, orientation),
+            crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+        }
+    }
+}
+
+/// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
+/// system, the player's ship leaves its system and enters the pending one
+/// with its body's parameters ([`crate::jump::switch_system`]), the star
+/// system is entered (`StarSysEnter`; `StarSysLeave` of the old one is not
+/// ported, D1425), and the local server hears `SystemSwitchOutComplete`
+/// with the ship's id. The new system comes back.
+pub fn process_pending_system_switch<T>(link: &mut ClientLink<T>, world: &mut World) -> Option<u32>
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    let system = std::mem::take(&mut link.receiver.player.pending_jump_system);
+    if system == 0 {
+        return None;
+    }
+    let ship_id = link.receiver.player.character_id;
+    let ship = link
+        .receiver
+        .objects
+        .find(ship_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let objects = &mut link.receiver.objects;
+    let mut enter = |w: &mut World| {
+        let _ = crate::star_system::enter_system(w, objects, system);
+    };
+    match ship {
+        Some(h) => {
+            let _ = crate::jump::switch_system(world, h, system, enter);
+        }
+        None => enter(world),
+    }
+    link.send(ToServer::Client(ClientMessage::SystemSwitchOutComplete(
+        game_sim::protocol::to_server::SystemSwitchOutComplete { value: ship_id },
+    )));
+    Some(system)
 }
 
 /// `SendServerLaunch`'s beam (`beam_object(Position, Orient, false)`),
@@ -766,6 +839,10 @@ where
             crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
         for m in reports {
             link.send(ToServer::Client(m));
+        }
+        update_jumps(link, world, dt);
+        if let Some(system) = process_pending_system_switch(link, world) {
+            app.system = system;
         }
     }
     let ship = link
