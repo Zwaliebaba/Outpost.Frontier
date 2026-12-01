@@ -38,8 +38,8 @@ use game_sim::protocol::common::{
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestSpaceScript, SetMissionMessage, SetMissionObjectiveState,
-    SetMissionObjectives, SetMusic, SetReputation,
+    RequestCreateShipResp, RequestSpaceScript, SetCollisionGroups, SetMissionMessage,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -131,6 +131,14 @@ pub struct LoginState {
     pub selected: Option<CharacterRecord>,
 }
 
+/// The player's counts slots 78 to 80 set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stat {
+    Kills,
+    MissionSuccesses,
+    MissionFailures,
+}
+
 /// The player's state the space slots write (`player_spawn.cpp`'s globals,
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
@@ -185,6 +193,15 @@ pub struct PlayerState {
     /// ambient scripts, mission computers, the mission vendor, news), in
     /// order, for the bases (P5.9) to take.
     pub gameflow: Vec<ServerMessage>,
+    /// `G_CollisionListGeneration`: counts the collision group list's
+    /// syncs after the character select's.
+    pub collision_generation: u32,
+    /// `G_PlayerNumKills`, `G_PlayerMissionSuccesses` and
+    /// `G_PlayerMissionFailures` (written only; no client code reads
+    /// them).
+    pub num_kills: u32,
+    pub mission_successes: u32,
+    pub mission_failures: u32,
 }
 
 /// `IClientImpl`: the client's handlers of the server's calls.
@@ -289,6 +306,15 @@ impl ClientReceiver {
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
+                ServerMessage::SetHullStatus(m) => self.set_hull_status(c, m.value),
+                ServerMessage::SetNumKills(m) => self.set_stat(c, Stat::Kills, m.value),
+                ServerMessage::SetMissionSuccesses(m) => {
+                    self.set_stat(c, Stat::MissionSuccesses, m.value);
+                }
+                ServerMessage::SetMissionFailures(m) => {
+                    self.set_stat(c, Stat::MissionFailures, m.value);
+                }
+                ServerMessage::SetCollisionGroups(m) => self.set_collision_groups(c, m),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
@@ -874,6 +900,64 @@ impl ClientReceiver {
         self.player.sound_effects.push(sound);
     }
 
+    /// `IClientImpl::SendServerSetHullStatus` (slot 22):
+    /// `SetPlayerHealthScalebaseline`. The port keeps the player's health
+    /// scale in the selected character's record, where the character
+    /// select put it and the ship's spawn reads it (`G_PlayerHealthScale`);
+    /// without a selected character there is nothing to keep it in.
+    fn set_hull_status(&mut self, client_id: u32, hull_status: f32) {
+        self.call(22, "SendServerSetHullStatus", |a| {
+            a.uint("ClientId", client_id)
+                .float("HullStatus", hull_status);
+        });
+        if let Some(record) = self.login.selected.as_mut() {
+            record.hull_status = hull_status;
+        }
+    }
+
+    /// `IClientImpl::SendServerSetCollisionGroups` (slot 23):
+    /// `SyncPlayerCollisionGroupListbaseline`, the list replaced (in the
+    /// selected character's record, as for slot 22) and the generation
+    /// counted. The base room's ship model it rebuilds when the room holds
+    /// the player's ship (`FObjectShip::RebuildModel`) has no port yet
+    /// (D2024).
+    fn set_collision_groups(&mut self, client_id: u32, m: SetCollisionGroups) {
+        self.call(23, "SendServerSetCollisionGroups", |a| {
+            a.uint("ClientId", client_id).begin_array("Groups");
+            for g in &m.groups {
+                a.begin_array_item()
+                    .item_uint(u32::from(g.id))
+                    .item_float(g.health)
+                    .end_array();
+            }
+            a.end_array();
+        });
+        if let Some(record) = self.login.selected.as_mut() {
+            record.collision_groups = m.groups;
+        }
+        self.player.collision_generation = self.player.collision_generation.wrapping_add(1);
+    }
+
+    /// `IClientImpl::SendServerSetNumKills` (slot 78),
+    /// `SendServerSetMissionSuccesses` (79) and
+    /// `SendServerSetMissionFailures` (80): the player's count stored.
+    fn set_stat(&mut self, client_id: u32, stat: Stat, value: u32) {
+        let (slot, method, arg) = match stat {
+            Stat::Kills => (78, "SendServerSetNumKills", "NumKills"),
+            Stat::MissionSuccesses => (79, "SendServerSetMissionSuccesses", "NumSuccesses"),
+            Stat::MissionFailures => (80, "SendServerSetMissionFailures", "NumFailures"),
+        };
+        self.call(slot, method, |a| {
+            a.uint("ClientId", client_id).int(arg, value.cast_signed());
+        });
+        let field = match stat {
+            Stat::Kills => &mut self.player.num_kills,
+            Stat::MissionSuccesses => &mut self.player.mission_successes,
+            Stat::MissionFailures => &mut self.player.mission_failures,
+        };
+        *field = value;
+    }
+
     /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
     /// object. Outside single player its remote target first (`Slot1a8`);
     /// then the target goes to the object (`set_target` for the root,
@@ -1161,6 +1245,83 @@ mod tests {
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
             [
                 r#"{"frame":0,"seq":1,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"12000000ffff00000c000000ffff0000"}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn hull_status_and_collision_groups_go_to_the_selected_record() {
+        use game_sim::protocol::records::CollisionGroup;
+        use game_sim::protocol::to_client::SetHullStatus;
+        let mut r = ClientReceiver::new(true);
+        // Without a selected character only the log and the count change.
+        r.deliver(
+            None,
+            1,
+            ToClient::Server(SetHullStatus { value: 0.5 }.into()),
+        );
+        r.login.selected = Some(CharacterRecord {
+            hull_status: 1.0,
+            ..CharacterRecord::default()
+        });
+        r.deliver(
+            None,
+            1,
+            ToClient::Server(SetHullStatus { value: 0.75 }.into()),
+        );
+        let groups = vec![
+            CollisionGroup { id: 3, health: 1.0 },
+            CollisionGroup {
+                id: 7,
+                health: 0.25,
+            },
+        ];
+        let message = SetCollisionGroups {
+            groups: groups.clone(),
+        };
+        r.deliver(None, 1, ToClient::Server(message.into()));
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        let record = r.login.selected.as_ref().expect("the record");
+        assert_eq!(record.hull_status, 0.75);
+        assert_eq!(record.collision_groups, groups);
+        assert_eq!(r.player.collision_generation, 1);
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":22,"m":"SendServerSetHullStatus","a":{"ClientId":1,"HullStatus":"3f000000"}}"#,
+                r#"{"frame":0,"seq":2,"slot":22,"m":"SendServerSetHullStatus","a":{"ClientId":1,"HullStatus":"3f400000"}}"#,
+                r#"{"frame":0,"seq":3,"slot":23,"m":"SendServerSetCollisionGroups","a":{"ClientId":1,"Groups":[[3,"3f800000"],[7,"3e800000"]]}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_player_counts_are_stored_and_logged() {
+        use game_sim::protocol::to_client::{SetMissionFailures, SetMissionSuccesses, SetNumKills};
+        let mut r = ClientReceiver::new(true);
+        r.deliver(None, 1, ToClient::Server(SetNumKills { value: 12 }.into()));
+        r.deliver(
+            None,
+            1,
+            ToClient::Server(SetMissionSuccesses { value: 3 }.into()),
+        );
+        r.deliver(
+            None,
+            1,
+            ToClient::Server(SetMissionFailures { value: u32::MAX }.into()),
+        );
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        let p = &r.player;
+        assert_eq!(
+            (p.num_kills, p.mission_successes, p.mission_failures),
+            (12, 3, u32::MAX)
+        );
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":78,"m":"SendServerSetNumKills","a":{"ClientId":1,"NumKills":12}}"#,
+                r#"{"frame":0,"seq":2,"slot":79,"m":"SendServerSetMissionSuccesses","a":{"ClientId":1,"NumSuccesses":3}}"#,
+                r#"{"frame":0,"seq":3,"slot":80,"m":"SendServerSetMissionFailures","a":{"ClientId":1,"NumFailures":-1}}"#,
             ]
         );
     }
