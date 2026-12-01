@@ -1375,9 +1375,10 @@ fn an_object_reads_its_radius_from_its_root_instance() {
     let solars = world.load_system_solars(system);
     let ship = fighter(&mut world, system, Vector::new(0.0, 0.0, 5000.0));
     let radius = |h| world.centered_radius(h).expect("an object").0;
-    // The fighter's root instance has its mesh's sphere.
-    assert!(radius(ship) > 1.0, "the fighter's radius: {}", radius(ship));
-    // The sun at the origin is large.
+    // The server's render manager has no VMesh plugin: a ship's root
+    // instance gets no sphere.
+    assert_eq!(radius(ship), 0.0);
+    // The sun at the origin is a Sphere mesh, and large.
     let sun = solars
         .iter()
         .copied()

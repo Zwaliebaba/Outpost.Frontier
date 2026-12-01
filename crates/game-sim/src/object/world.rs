@@ -489,6 +489,9 @@ impl World {
         let reputation = data.reputation.clone();
         let mut scene = Engine::new();
         scene.add_component(Box::new(Hardpoints::new()));
+        scene.add_component(Box::new(
+            neuron_core::scene::mesh_sphere::MeshSpheres::default(),
+        ));
         let beam_arch = scene
             .create_compound_archetype(b"BEAM_ARCH", neuron_core::hash::name_crc32(b"BEAM_ARCH"));
         Self {
@@ -945,7 +948,9 @@ impl World {
         // An archetype the scene already holds needs no file
         // (`CreateArchetypeHandle` finds it by name first).
         if let Ok(Some(archetype)) = self.scene.create_archetype_handle(path, None) {
-            return self.scene.create_instance(archetype);
+            let instance = self.scene.create_instance(archetype);
+            neuron_core::scene::mesh_sphere::apply_pending(&mut self.scene);
+            return instance;
         }
         let mut fs = UtfFileSystem::open(
             &assets.host,
@@ -957,7 +962,9 @@ impl World {
             .create_archetype_handle(path, Some(&mut fs))
             .ok()
             .flatten()?;
-        self.scene.create_instance(archetype)
+        let instance = self.scene.create_instance(archetype);
+        neuron_core::scene::mesh_sphere::apply_pending(&mut self.scene);
+        instance
     }
 
     /// The `.sur` parts of an archetype file (`PhyArch::LoadSurfaces` of the
