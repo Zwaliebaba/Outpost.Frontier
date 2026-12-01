@@ -96,8 +96,8 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// the display is forced, the in-process server starts on the oracle's
 /// clock, and the script runs at the start of each frame on the fixed step
 /// until it ends; its files are written then. Key-map commands go to the
-/// screens' event handlers; no screenshot is taken and keys answer "not
-/// ported yet" (D1114).
+/// screens' event handlers; dumps take the renderer's screenshot and `key`
+/// posts to the window.
 #[cfg(windows)]
 pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::engine::{EngineConfig, FrameInput, windows::create_engine};
