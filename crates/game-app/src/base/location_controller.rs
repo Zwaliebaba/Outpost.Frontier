@@ -117,6 +117,30 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// The NavBar's click this frame, if any ([`super::nav_bar::NavBar::take_click`]).
+    fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
+        None
+    }
+    /// The rooms whose runtimes are loaded.
+    fn loaded_rooms(&self) -> Vec<u32> {
+        Vec::new()
+    }
+    /// `room`'s buttons (`+0x1134`), copied out.
+    fn room_buttons(&mut self, _room: u32) -> Vec<super::room_runtime::RoomButton> {
+        Vec::new()
+    }
+    /// `room`'s buttons written back.
+    fn set_room_buttons(&mut self, _room: u32, _buttons: Vec<super::room_runtime::RoomButton>) {}
+    /// `GetFadeDuration`.
+    fn fade_duration(&self) -> f32 {
+        0.0
+    }
+    /// `SetFadeTarget`.
+    fn set_fade_target(&mut self, _target: f32, _speed: f32) {}
+    /// `SetFadeImmediate`.
+    fn set_fade_immediate(&mut self, _level: f32) {}
+    /// `SetClientMouseCursorDrawFlag`.
+    fn set_cursor_draw(&mut self, _on: bool) {}
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}

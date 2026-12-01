@@ -146,6 +146,8 @@ jobs:
         #          port-m1 (P5.1)
         #   s1, s2 single_player.txt twice, with the in-process server on the oracle clock
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
+        #   nb1    navbar_rooms.txt: the same save, then the navigation bar's commodity room
+        #          button clicked (P5.9, D1710)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
         #   b1     nn_bar.txt: the same save, then the NeuroNet bar's five panels opened through
@@ -302,6 +304,7 @@ jobs:
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
           $result += RunOracle 'b1' 'nn_bar.txt' 'none'
           $result += RunOracle 'v1' 'bar_screens.txt' 'none'
+          $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
           # point 2.5 km past Dock_Ring_he01_01 from its planet. The opening scene leaves the

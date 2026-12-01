@@ -16,6 +16,7 @@
 //! They come with the room runtime and the base screens.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
+use super::room_runtime::RoomButtonHost;
 use game_sim::protocol::to_server::{ClientMessage, GfSelectObject, MissionResponse, RtcDone};
 
 /// GF's flags (`+0x04..+0x06`) and the gameflow globals its base flow
@@ -133,6 +134,102 @@ pub fn leave_gameflow_base(
     host.base_changed(0, 0);
 }
 
+/// A room button's calls on the client: the fade and the cursor through
+/// the host, the location's audio and its queued change through the
+/// controller.
+struct ButtonCx<'a> {
+    controller: &'a mut LocationController,
+    host: &'a mut dyn LocationHost,
+}
+
+impl RoomButtonHost for ButtonCx<'_> {
+    fn fade_duration(&self) -> f32 {
+        self.host.fade_duration()
+    }
+    fn set_fade_target(&mut self, target: f32, speed: f32) {
+        self.host.set_fade_target(target, speed);
+    }
+    fn set_fade_immediate(&mut self, level: f32) {
+        self.host.set_fade_immediate(level);
+    }
+    fn cursor_draw(&mut self, on: bool) {
+        self.host.set_cursor_draw(on);
+    }
+    fn apply_location_audio(&mut self, location: u32) {
+        self.controller.apply_audio(location, self.host);
+    }
+    fn queue_location_change(&mut self, location: u32) {
+        self.controller.queue_change(location, 0.0, false);
+    }
+    /// The ship's launch script is not the host's yet (D1710).
+    fn play_launch_script(&mut self) {}
+}
+
+/// `RoomControlUpdateButtons` on every loaded room's runtime
+/// (`FRoomRuntime::Update`'s button step, the frame's time as a float).
+fn update_room_buttons(dt: f32, controller: &mut LocationController, host: &mut dyn LocationHost) {
+    for room in host.loaded_rooms() {
+        let mut buttons = host.room_buttons(room);
+        let mut cx = ButtonCx {
+            controller: &mut *controller,
+            host: &mut *host,
+        };
+        for b in &mut buttons {
+            b.update(dt, &mut cx);
+        }
+        host.set_room_buttons(room, buttons);
+    }
+}
+
+/// `RoomControlNotifyControllers(room, -1, 3, value)`: each of the room's
+/// buttons whose location or behaviour is `value` activated.
+fn notify_room_buttons(
+    room: u32,
+    value: u32,
+    controller: &mut LocationController,
+    host: &mut dyn LocationHost,
+) {
+    let mut buttons = host.room_buttons(room);
+    let mut cx = ButtonCx { controller, host };
+    for b in &mut buttons {
+        if b.location == value || u32::try_from(b.behavior).ok() == Some(value) {
+            b.activate(&mut cx);
+        }
+    }
+    cx.host.set_room_buttons(room, buttons);
+}
+
+/// `NavBar::SetProperty(0x26)`'s action and `NavBar::OnButtonClicked`, for
+/// a room button outside a virtual room: one that switches to another
+/// room tells the current room's buttons of it, whose door fades out and
+/// queues the change. A stateful hotspot's transition (`ActivateButton`),
+/// a dealer tab's character, the virtual rooms, `SelectRoomButton` and the
+/// service tabs are D1710.
+fn nav_button_clicked(
+    click: &super::nav_bar::NavBarClick,
+    controller: &mut LocationController,
+    host: &mut dyn LocationHost,
+) {
+    let room = controller.current_room;
+    let button = &click.button;
+    let hotspot = button
+        .hotspot
+        .and_then(|h| controller.room(room).and_then(|r| r.hotspots.get(h)))
+        .map(|h| (h.behavior, h.state_read));
+    if hotspot.is_some_and(|(_, state_read)| state_read != 0) {
+        return;
+    }
+    if hotspot.is_some_and(|(behavior, _)| behavior == 0xb) {
+        return;
+    }
+    if button.kind != 0 && button.kind == room {
+        return;
+    }
+    if button.room_switch && button.kind != 0 && hotspot.is_some() {
+        notify_room_buttons(room, button.kind, controller, host);
+    }
+}
+
 /// `RoomControlRunStartScript`'s `IServer::GFObjSelect(key, session)` of
 /// each character whose start behaviour ran.
 fn send_obj_selects(server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
@@ -159,6 +256,10 @@ pub fn base_frame(
     } else {
         0.0
     };
+    // The NavBar's click of the interface update before this frame.
+    if let Some(click) = host.take_nav_click() {
+        nav_button_clicked(&click, controller, host);
+    }
     if !skip_local_server_tick {
         let ms = state.script_milliseconds(dt);
         host.update_scripts(ms, &*controller);
@@ -190,6 +291,7 @@ pub fn base_frame(
         controller.tick(dt as f32, server, host);
         // The room objects' updates (`FRoomRuntime::Update`).
         host.update_rooms(server.db(), &*controller);
+        update_room_buttons(dt as f32, controller, host);
         host.update_cinema(controller.current_room, dt as f32);
         send_obj_selects(server, host);
     }

@@ -116,14 +116,98 @@ impl RuntimeProp {
     }
 }
 
-/// A room button (`RoomButton`'s location and behaviour).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A room button (`RoomButton`'s location and behaviour; an
+/// `ExitDoorButton` or `LaunchButton`'s state).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoomButton {
     /// `+0x08`: the hotspot's behaviour.
     pub behavior: i32,
     /// `+0x04`: the `room_switch` as a location of the room's base, 0
     /// without one.
     pub location: u32,
+    /// `+0x0c`: a door's state, 0 idle, 1 fading out, 2 faded.
+    pub state: u8,
+    /// `+0x14`: the time the fade has run.
+    pub elapsed: f32,
+}
+
+/// What a room button's activation and update do to the rest of the
+/// client (`room_control_hotspot.cpp`).
+pub trait RoomButtonHost {
+    /// `GetFadeDuration`.
+    fn fade_duration(&self) -> f32;
+    /// `SetFadeTarget`.
+    fn set_fade_target(&mut self, target: f32, speed: f32);
+    /// `SetFadeImmediate`.
+    fn set_fade_immediate(&mut self, level: f32);
+    /// `SetClientMouseCursorDrawFlag`.
+    fn cursor_draw(&mut self, on: bool);
+    /// `ApplyClientLocationAudio(location)`.
+    fn apply_location_audio(&mut self, location: u32);
+    /// `QueueClientLocationChange(location, 0, false)`.
+    fn queue_location_change(&mut self, location: u32);
+    /// `GfObjectShip()->PlayLaunchScript()`.
+    fn play_launch_script(&mut self);
+}
+
+impl RoomButton {
+    /// A door (behaviour 1, `ExitDoorButton`) or the launch (4,
+    /// `LaunchButton`).
+    fn is_door(&self) -> bool {
+        matches!(self.behavior, 1 | 4)
+    }
+
+    /// `Activate`: a door from idle starts fading out, the software cursor
+    /// off and the location's audio applied. The news and mission vendor
+    /// buttons (2, 3) open their NeuroNet windows, which the port does not
+    /// yet (D1710); the others do nothing.
+    pub fn activate(&mut self, host: &mut dyn RoomButtonHost) {
+        if !self.is_door() || self.state != 0 {
+            return;
+        }
+        self.state = 1;
+        self.elapsed = 0.0;
+        let duration = host.fade_duration();
+        host.set_fade_target(1.0, (1.0 / f64::from(duration)) as f32);
+        host.cursor_draw(false);
+        host.apply_location_audio(self.location);
+    }
+
+    /// `Update(Delta)`: a fading door, once the fade's duration has run (the
+    /// unrounded sum compared), shows the cursor and holds the fade at
+    /// black; a faded door queues its location (a door) or plays the
+    /// ship's launch script (the launch), then is idle.
+    pub fn update(&mut self, delta: f32, host: &mut dyn RoomButtonHost) {
+        if !self.is_door() {
+            return;
+        }
+        match self.state {
+            1 => {
+                let sum = f64::from(delta) + f64::from(self.elapsed);
+                self.elapsed = sum as f32;
+                // Still fading below the duration, or with a NaN on either
+                // side (the C0 test of the unordered compare).
+                if sum
+                    .partial_cmp(&f64::from(host.fade_duration()))
+                    .is_none_or(std::cmp::Ordering::is_lt)
+                {
+                    return;
+                }
+                self.state = 2;
+                host.cursor_draw(true);
+                host.set_fade_immediate(1.0);
+            }
+            2 => {
+                if self.behavior == 1 {
+                    host.queue_location_change(self.location);
+                } else {
+                    host.play_launch_script();
+                }
+                self.state = 0;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A ship pad (`FRoomShipPad`): which ship went on it.
@@ -692,6 +776,7 @@ fn buttons(room: &RoomData, base: u32) -> Vec<RoomButton> {
                     .room_switch
                     .as_deref()
                     .map_or(0, |name| make_location_id(base, name)),
+                ..RoomButton::default()
             }),
             7..=12 => {}
             other => diag::dump(
@@ -1047,6 +1132,80 @@ mod tests {
         assert_eq!((view.z_near, view.z_far), (0.25, 1_000_000.0));
     }
 
+    #[derive(Default)]
+    struct Doors(Vec<String>);
+
+    impl RoomButtonHost for Doors {
+        fn fade_duration(&self) -> f32 {
+            0.5
+        }
+        fn set_fade_target(&mut self, target: f32, speed: f32) {
+            self.0.push(format!("fade {target} {speed}"));
+        }
+        fn set_fade_immediate(&mut self, level: f32) {
+            self.0.push(format!("immediate {level}"));
+        }
+        fn cursor_draw(&mut self, on: bool) {
+            self.0.push(format!("cursor {on}"));
+        }
+        fn apply_location_audio(&mut self, location: u32) {
+            self.0.push(format!("audio {location}"));
+        }
+        fn queue_location_change(&mut self, location: u32) {
+            self.0.push(format!("queue {location}"));
+        }
+        fn play_launch_script(&mut self) {
+            self.0.push("launch".into());
+        }
+    }
+
+    #[test]
+    fn a_door_fades_out_then_queues_its_room() {
+        let mut door = RoomButton {
+            behavior: 1,
+            location: 77,
+            ..RoomButton::default()
+        };
+        let mut host = Doors::default();
+        door.activate(&mut host);
+        assert_eq!(host.0, ["fade 1 2", "cursor false", "audio 77"]);
+        door.activate(&mut host);
+        assert_eq!(host.0.len(), 3, "only from idle");
+        door.update(0.25, &mut host);
+        assert_eq!(door.state, 1, "the fade still runs");
+        door.update(0.25, &mut host);
+        assert_eq!(
+            (door.state, &host.0[3..]),
+            (
+                2,
+                &["cursor true".to_string(), "immediate 1".to_string()][..]
+            )
+        );
+        door.update(0.25, &mut host);
+        assert_eq!(
+            (door.state, host.0.last().map(String::as_str)),
+            (0, Some("queue 77"))
+        );
+        // The launch plays the ship's script instead; a plain button does
+        // nothing.
+        let mut launch = RoomButton {
+            behavior: 4,
+            ..RoomButton::default()
+        };
+        launch.activate(&mut host);
+        launch.update(1.0, &mut host);
+        launch.update(0.0, &mut host);
+        assert_eq!(host.0.last().map(String::as_str), Some("launch"));
+        let mut plain = RoomButton {
+            behavior: 5,
+            ..RoomButton::default()
+        };
+        let before = host.0.len();
+        plain.activate(&mut host);
+        plain.update(1.0, &mut host);
+        assert_eq!(host.0.len(), before);
+    }
+
     #[test]
     fn props_buttons_and_pads_follow_the_room() {
         let mut room = RoomData::default();
@@ -1084,11 +1243,13 @@ mod tests {
             [
                 RoomButton {
                     behavior: 1,
-                    location: make_location_id(7, b"Bar")
+                    location: make_location_id(7, b"Bar"),
+                    ..RoomButton::default()
                 },
                 RoomButton {
                     behavior: 4,
-                    location: 0
+                    location: 0,
+                    ..RoomButton::default()
                 },
             ],
             "7 makes no button, 99 is reported"

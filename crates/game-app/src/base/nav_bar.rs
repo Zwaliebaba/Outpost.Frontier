@@ -183,6 +183,18 @@ pub struct NavBar {
     pub layout_delay: f32,
     /// The bar's `ButtonMover`.
     pub mover: crate::hud::button_mover::ButtonMover,
+    /// A button's click (`SetProperty(0x26)`) the bar took this frame, for
+    /// the base frame to run ([`NavBar::take_click`]): its index in
+    /// [`Self::buttons`].
+    pub clicked: Option<usize>,
+}
+
+/// A NavBar click the base frame runs (`NavBar::SetProperty(0x26)`'s
+/// action, then `OnButtonClicked`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavBarClick {
+    /// The button as the bar had it.
+    pub button: NavBarButton,
 }
 
 /// `WinControl::CreateStaticControl` with `NavBar::Create`'s arguments: a
@@ -756,7 +768,36 @@ impl Widget for NavBar {
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
         base::broadcast(ui, id, self, msg)
     }
+    /// `SetProperty(0x26)`, a button's click: nothing with a NeuroNet screen
+    /// up; swallowed while the bar animates; otherwise the clicked button
+    /// is kept for the base frame ([`NavBar::take_click`]). Every other
+    /// message is the control's.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
+        if let Property::FromChild {
+            msg: 0x26, from, ..
+        } = property
+        {
+            if ui.services.nn_screen_up() {
+                return 0;
+            }
+            if self.mover.is_active() {
+                return 1;
+            }
+            let Some(index) = self.buttons.iter().position(|b| b.control == from) else {
+                return 0;
+            };
+            self.clicked = Some(index);
+            return 1;
+        }
         base::property(ui, id, self, property)
+    }
+}
+
+impl NavBar {
+    /// The click the bar took this frame, if any (cleared).
+    pub fn take_click(&mut self) -> Option<NavBarClick> {
+        let index = self.clicked.take()?;
+        let button = self.buttons.get(index)?.clone();
+        Some(NavBarClick { button })
     }
 }

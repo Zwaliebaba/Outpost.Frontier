@@ -1089,6 +1089,43 @@ impl LocationHost for ClientLocationHost<'_> {
     /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
     /// scenes count as run either way. The camera move, the flashlights
     /// and the buttons of the same update are not the host's yet.
+    fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
+        let ui = self.ui.as_deref_mut()?;
+        let id = ui.find_by_name(super::nav_bar::NAME)?;
+        ui.widget_mut::<super::nav_bar::NavBar>(id)?.take_click()
+    }
+    fn loaded_rooms(&self) -> Vec<u32> {
+        self.runtimes.keys().copied().collect()
+    }
+    fn room_buttons(&mut self, room: u32) -> Vec<super::room_runtime::RoomButton> {
+        self.runtimes
+            .get(&room)
+            .map(|r| r.buttons.clone())
+            .unwrap_or_default()
+    }
+    fn set_room_buttons(&mut self, room: u32, buttons: Vec<super::room_runtime::RoomButton>) {
+        if let Some(r) = self.runtimes.get_mut(&room) {
+            r.buttons = buttons;
+        }
+    }
+    fn fade_duration(&self) -> f32 {
+        self.cinema.as_deref().map_or(0.0, |c| c.fade.duration)
+    }
+    fn set_fade_target(&mut self, target: f32, speed: f32) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_target(target, speed);
+        }
+    }
+    fn set_fade_immediate(&mut self, level: f32) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_immediate(level);
+        }
+    }
+    fn set_cursor_draw(&mut self, on: bool) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.cursor_drawn = on;
+        }
+    }
     fn take_obj_selects(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.obj_selects)
     }
