@@ -21,6 +21,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use game_sim::data::config::GameData;
 use game_sim::data::{DataSource, Reports};
@@ -28,12 +29,19 @@ use neuron_client::scene_script::playback::{EntityControls, Player};
 use neuron_client::scene_script::{ScriptModule, build, load};
 use neuron_core::hash::eq_ignore_case;
 
-use super::room_data::RoomData;
+use super::room_data::{RoomData, petal_category};
+use super::room_runtime::{RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
-    Component, ComponentKind, Controls, Frame, SharedComponent, SharedPool, entity,
+    Component, ComponentKind, Compound, Controls, Frame, SharedComponent, SharedPool, entity,
 };
+use crate::engine_instance::InstanceEngine;
+use neuron_core::anim::AnimScript;
+use neuron_core::scene::InstanceId;
 
 const SCENE_PROGRAM: &str = "Common\\SceneProgram.cpp";
+
+/// `GScriptFile` of `gf_script_spawn.cpp`.
+const SCRIPT_FILE: &str = "Client\\Gf\\Script.cpp";
 
 /// `kSceneScriptEntitySound`.
 const SOUND: i32 = 6;
@@ -231,11 +239,44 @@ pub struct ScriptCx<'a> {
     pub game: Option<&'a GameData>,
     /// The rooms' data, for the setpoints and cameras a script names.
     pub rooms: &'a dyn RoomSource,
+    /// The engine the scripts' props are made in; without it they have no
+    /// instance.
+    pub engine: Option<&'a mut dyn InstanceEngine>,
 }
 
 /// The rooms' data by id (`GetRoomRuntimeRoomData`).
 pub trait RoomSource {
     fn room_data(&self, room: u32) -> Option<&RoomData>;
+    /// The room's base (`GetRoomRuntimeBaseId`), 0 when unknown.
+    fn room_base(&self, _room: u32) -> u32 {
+        0
+    }
+    /// `RoomControlFindProp`: the room's first prop named `name` (byte
+    /// for byte): its instance and main script.
+    fn room_prop(&self, _room: u32, _name: &[u8]) -> Option<RoomPropRef> {
+        None
+    }
+}
+
+/// A room prop a script's reference entity drives: its engine instance and
+/// main script.
+#[derive(Clone)]
+pub struct RoomPropRef {
+    pub instance: Option<InstanceId>,
+    pub script: Option<Arc<AnimScript>>,
+}
+
+/// A room runtime's props as `RoomControlFindProp` reads them.
+#[must_use]
+pub fn find_room_prop(runtime: &RoomRuntime, name: &[u8]) -> Option<RoomPropRef> {
+    runtime
+        .props
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| RoomPropRef {
+            instance: p.instance(),
+            script: p.scripts.script.clone(),
+        })
 }
 
 /// No rooms.
@@ -302,6 +343,11 @@ pub struct GfScript {
     pub script_file: Option<Vec<u8>>,
     /// `+0x48`: one object per entity, or none.
     pub spawned: Vec<Option<SharedComponent>>,
+    /// The props the script made (`FObjectProp`), which the sequence holds
+    /// until the script's teardown drops them (`ClearProps`).
+    pub props: Vec<RuntimeProp>,
+    /// The engine the props live in.
+    scene: Option<neuron_client::engine::SceneHandle>,
 }
 
 /// `FGfScript::Start`'s flags.
@@ -435,6 +481,13 @@ impl GfScript {
                 engine.player.detach(index as i32);
             }
         }
+        // `ClearProps`: each prop deleted with its instance; its material
+        // entries stay counted (D1708).
+        for prop in self.props.drain(..) {
+            if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance()) {
+                scene.destroy_instance(instance);
+            }
+        }
         self.name = None;
         self.script_file = None;
     }
@@ -450,6 +503,7 @@ impl GfScript {
         let handles: Vec<i32> = player.entity_handles().collect();
         let mut spawned: Vec<Option<SharedComponent>> = vec![None; count.max(0) as usize];
         let file = self.script_file.clone().unwrap_or_default();
+        self.scene = sc.cx.engine.as_deref().and_then(|e| e.scene_handle());
         for index in 0..count {
             let Some(snap) = player.entity_snap(index) else {
                 continue;
@@ -530,6 +584,64 @@ impl GfScript {
                     let slot = sc.pool.borrow_mut().allocate(self.priority, sc.room, false);
                     make(ComponentKind::Camera { slot })
                 }
+                entity::COMPOUND => {
+                    let category =
+                        petal_category(user(b"category").unwrap_or_default(), sc.cx.reports);
+                    let template = snap.template_name.unwrap_or_default();
+                    let scene = sc.cx.engine.as_deref().and_then(|e| e.scene_handle());
+                    if category == 1 && eq_ignore_case(template, b"PlayerShip") {
+                        // `GfObjectShip()` is null in the port's rooms (D1708).
+                        None
+                    } else if reference {
+                        let found = sc.room.and_then(|r| {
+                            sc.cx
+                                .rooms
+                                .room_prop(r, name.as_deref().unwrap_or_default())
+                        });
+                        let compound = if let Some(p) = found {
+                            Compound::new(p.instance, p.script, 6, false, Frame::IDENTITY, scene)
+                        } else {
+                            sc.cx.reports.push(
+                                SCRIPT_FILE,
+                                0x2b4,
+                                format!(
+                                    "*** ERROR: Cannot find referenced prop {} in the set layer",
+                                    String::from_utf8_lossy(name.as_deref().unwrap_or_default())
+                                ),
+                            );
+                            Compound::new(None, None, -1, false, Frame::IDENTITY, scene)
+                        };
+                        make(ComponentKind::Compound(Box::new(compound)))
+                    } else {
+                        let base = sc.room.map_or(0, |r| sc.cx.rooms.room_base(r));
+                        let prop = sc.cx.game.map(|game| {
+                            load_prop(
+                                template,
+                                name.as_deref().unwrap_or_default(),
+                                category,
+                                &Frame {
+                                    pos: snap.pos,
+                                    orient: snap.orient,
+                                },
+                                base,
+                                game,
+                                sc.cx.engine.as_deref_mut(),
+                                sc.cx.reports,
+                            )
+                        });
+                        let instance = prop.as_ref().and_then(RuntimeProp::instance);
+                        let script = prop.as_ref().and_then(|p| p.scripts.script.clone());
+                        self.props.extend(prop);
+                        make(ComponentKind::Compound(Box::new(Compound::new(
+                            instance,
+                            script,
+                            6,
+                            true,
+                            Frame::IDENTITY,
+                            scene,
+                        ))))
+                    }
+                }
                 entity::CAMERA => {
                     if let Some(target) = find_created(sc.created, entity::CAMERA, name.as_deref())
                     {
@@ -579,16 +691,18 @@ impl GfScript {
             let Some(snap) = engine.player.entity_snap(index as i32) else {
                 continue;
             };
-            if snap.flags & 1 != 0 || snap.kind != entity::CAMERA {
+            if snap.flags & 1 != 0 || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND) {
                 continue;
             }
             let mut c = Controls {
                 component: o.clone(),
                 pool: sc.pool.clone(),
             };
-            c.set_fov(snap.camera[0]);
-            c.set_near(snap.camera[1]);
-            c.set_far(snap.camera[2]);
+            if snap.kind == entity::CAMERA {
+                c.set_fov(snap.camera[0]);
+                c.set_near(snap.camera[1]);
+                c.set_far(snap.camera[2]);
+            }
             if self.apply_spatial {
                 c.set_position(snap.pos);
                 c.set_orientation(snap.orient);
@@ -1321,6 +1435,7 @@ mod tests {
                 host: &mut host,
                 game: None,
                 rooms: &NoRooms,
+                engine: None,
             };
             let s = manager.sequence_mut(id).expect("listed");
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);

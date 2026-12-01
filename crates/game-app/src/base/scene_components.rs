@@ -19,8 +19,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use neuron_client::scene_script::playback::{EntityControls, interface};
+use std::sync::Arc;
+
+use game_sim::object::bounds::HardpointSummary;
+use neuron_client::engine::SceneHandle;
+use neuron_client::scene_script::playback::{EntityControls, EventRef, interface};
+use neuron_core::anim::AnimScript;
 use neuron_core::math::{Matrix, Vector, mul_matrix, transform_matrix, transpose_transform};
+use neuron_core::scene::InstanceId;
+use neuron_core::scene_script::event::EventPayload;
 
 pub use super::room_data::Frame;
 
@@ -282,6 +289,194 @@ pub enum ComponentKind {
     Scene { ambient: [f32; 3] },
     /// A reference to another script's object, or to none.
     Reference { target: Option<SharedComponent> },
+    /// `SceneScript_Compound`: a prop's engine instance driven through its
+    /// offset.
+    Compound(Box<Compound>),
+}
+
+/// `SceneScript_Compound`'s motion slots (`kMotionSlots`).
+pub const MOTION_SLOTS: usize = 16;
+
+/// `SceneScript_Compound`: the room object's instance it drives, its
+/// animation script, the offset of the instance from the entity, the
+/// entity's local pose, the sixteen motion slots and the instance's
+/// hardpoints.
+#[derive(Clone)]
+pub struct Compound {
+    /// `+0x70`: -1 (`None`) for none.
+    pub instance: Option<InstanceId>,
+    /// `+0x74`: the main script, -1 (`None`) for none.
+    pub script: Option<Arc<AnimScript>>,
+    /// `+0x78`.
+    pub category: i32,
+    /// `+0x7c`: the object takes the scene's ambient (`SetScene`).
+    pub use_scene: bool,
+    /// The instance's offset from the entity.
+    pub offset: Frame,
+    /// The entity's last pose, in the script's frame.
+    pub local: Frame,
+    /// Each slot's playback (-1 `None`), event id and playing byte.
+    pub playback: [Option<u32>; MOTION_SLOTS],
+    pub event: [i32; MOTION_SLOTS],
+    pub playing: [bool; MOTION_SLOTS],
+    /// The instance's hardpoints (`SetInstance`'s `analyze_instance`).
+    pub hardpoints: HardpointSummary,
+    /// The engine the instance lives in.
+    pub scene: Option<SceneHandle>,
+}
+
+impl std::fmt::Debug for Compound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Compound")
+            .field("instance", &self.instance)
+            .field("script", &self.script.is_some())
+            .field("category", &self.category)
+            .field("use_scene", &self.use_scene)
+            .field("offset", &self.offset)
+            .field("local", &self.local)
+            .field("playback", &self.playback)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Compound {
+    fn eq(&self, other: &Self) -> bool {
+        self.instance == other.instance
+            && self.category == other.category
+            && self.use_scene == other.use_scene
+            && self.offset == other.offset
+            && self.local == other.local
+            && self.playback == other.playback
+            && self.event == other.event
+            && self.playing == other.playing
+    }
+}
+
+impl Compound {
+    /// The constructor's state over `instance` (`SetInstance`: its
+    /// hardpoints analysed).
+    #[must_use]
+    pub fn new(
+        instance: Option<InstanceId>,
+        script: Option<Arc<AnimScript>>,
+        category: i32,
+        use_scene: bool,
+        offset: Frame,
+        scene: Option<SceneHandle>,
+    ) -> Compound {
+        let mut hardpoints = HardpointSummary::default();
+        if let Some(handle) = scene.as_ref() {
+            handle.with_scene(|s| hardpoints.analyze_instance(s, instance));
+        }
+        Compound {
+            instance,
+            script,
+            category,
+            use_scene,
+            offset,
+            local: Frame::IDENTITY,
+            playback: [None; MOTION_SLOTS],
+            event: [-1; MOTION_SLOTS],
+            playing: [false; MOTION_SLOTS],
+            hardpoints,
+            scene,
+        }
+    }
+
+    /// The instance's world pose (`GetInstancePosition`,
+    /// `GetInstanceOrientation`).
+    fn instance_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+        let scene = self.scene.as_ref()?;
+        let p = scene.instance_position(self.instance);
+        let o = scene.instance_orientation(self.instance);
+        Some(([p.x, p.y, p.z], words(&o)))
+    }
+
+    /// `LocalFromInstance`'s orientation: the instance's orientation in
+    /// the frame times the transposed offset.
+    fn local_orient(&self, frame: &Frame, world: &[f32; 9]) -> [f32; 9] {
+        let local = frame.orient_to_frame(world);
+        let o = &self.offset.orient;
+        let transposed = [o[0], o[3], o[6], o[1], o[4], o[7], o[2], o[5], o[8]];
+        words(&mul_matrix(&mat(&local), &mat(&transposed)))
+    }
+
+    /// `StartMotion`: with a script, the first idle slot takes the event
+    /// and plays its animation on the instance, evaluated from the
+    /// event's times. With all sixteen slots busy the reference stores
+    /// through slot -1; the port plays nothing (D1707).
+    pub fn start_motion(&mut self, id: i32, flags: i32, motion: &MotionArgs<'_>) {
+        let Some(script) = self.script.clone() else {
+            return;
+        };
+        let Some(slot) = self.playing.iter().position(|p| !p) else {
+            return;
+        };
+        self.event[slot] = id;
+        self.playing[slot] = true;
+        let Some(scene) = self.scene.as_ref() else {
+            self.playback[slot] = None;
+            return;
+        };
+        let playback = scene.play_script(&script, self.instance, motion.animation);
+        self.playback[slot] = playback;
+        if let Some(p) = playback {
+            scene.eval_playback(
+                p,
+                flags.cast_unsigned(),
+                motion.start_time,
+                motion.time_scale,
+                motion.trans_time,
+                motion.weight,
+                motion.trans_scale,
+            );
+        }
+    }
+
+    /// `StopMotion`: the playing slot of the event stopped, its playback
+    /// destroyed and the slot reset.
+    pub fn stop_motion(&mut self, id: i32) {
+        if self.script.is_none() {
+            return;
+        }
+        let Some(slot) = (0..MOTION_SLOTS).find(|&i| self.playing[i] && self.event[i] == id) else {
+            return;
+        };
+        self.stop_slot(slot);
+    }
+
+    fn stop_slot(&mut self, slot: usize) {
+        if let (Some(scene), Some(p)) = (self.scene.as_ref(), self.playback[slot]) {
+            scene.stop_playback(p);
+            scene.destroy_playback(p);
+        }
+        self.playback[slot] = None;
+        self.event[slot] = -1;
+        self.playing[slot] = false;
+    }
+
+    /// `Stop`: the hardpoints dropped, every playing slot stopped.
+    pub fn stop(&mut self) {
+        self.hardpoints.entries.clear();
+        for slot in 0..MOTION_SLOTS {
+            if self.playing[slot] {
+                self.stop_slot(slot);
+            }
+        }
+        self.playback = [None; MOTION_SLOTS];
+        self.event = [-1; MOTION_SLOTS];
+        self.playing = [false; MOTION_SLOTS];
+    }
+}
+
+/// A START_MOTION event's arguments.
+pub struct MotionArgs<'a> {
+    pub animation: &'a [u8],
+    pub start_time: f32,
+    pub time_scale: f32,
+    pub trans_time: f32,
+    pub weight: f32,
+    pub trans_scale: f32,
 }
 
 /// A spawned object (`FSceneScriptComponent`): the script's frame, the
@@ -303,6 +498,7 @@ pub type SharedComponent = Rc<RefCell<Component>>;
 
 /// `kSceneScriptEntity*` for the kinds this module spawns.
 pub mod entity {
+    pub const COMPOUND: i32 = 1;
     pub const CAMERA: i32 = 3;
     pub const MONITOR: i32 = 4;
     pub const SOUND: i32 = 6;
@@ -324,10 +520,13 @@ impl Component {
                 .is_some_and(|n| neuron_core::hash::eq_ignore_case(n, name))
     }
 
-    /// `Stop`: a camera gives its slot back.
+    /// `Stop`: a camera gives its slot back, a compound stops its
+    /// motions.
     pub fn stop(&mut self, pool: &mut CameraPool) {
-        if let ComponentKind::Camera { slot } = self.kind {
-            pool.free(slot);
+        match &mut self.kind {
+            ComponentKind::Camera { slot } => pool.free(*slot),
+            ComponentKind::Compound(c) => c.stop(),
+            _ => {}
         }
     }
 }
@@ -363,6 +562,7 @@ impl EntityControls for Controls {
         match c.entity_type {
             entity::CAMERA | entity::MONITOR => interface::GEO | interface::CAMERA,
             entity::MARKER => interface::GEO,
+            entity::COMPOUND => interface::GEO | interface::COMPOUND,
             _ => 0,
         }
     }
@@ -373,6 +573,22 @@ impl EntityControls for Controls {
             match &mut c.kind {
                 ComponentKind::Camera { slot } => pool.set(*slot, CameraWrite::Position(world)),
                 ComponentKind::Marker { world: w } => w.pos = world,
+                ComponentKind::Compound(k) => {
+                    // `Local.Pos`, then the instance at
+                    // from_frame(Local.Orient * Offset.Pos + Local.Pos).
+                    k.local.pos = position;
+                    let r = transform_matrix(&mat(&k.local.orient), vec3(k.offset.pos));
+                    let inst = [
+                        r.x + k.local.pos[0],
+                        r.y + k.local.pos[1],
+                        r.z + k.local.pos[2],
+                    ];
+                    let engine = c.frame.pos_from_frame(inst);
+                    if let Some(scene) = k.scene.as_ref() {
+                        scene.set_instance_position(k.instance, vec3(engine));
+                        scene.update_instance(k.instance, 0);
+                    }
+                }
                 _ => {}
             }
         });
@@ -386,6 +602,15 @@ impl EntityControls for Controls {
                     pool.set(*slot, CameraWrite::Orientation(world));
                 }
                 ComponentKind::Marker { world: w } => w.orient = world,
+                ComponentKind::Compound(k) => {
+                    k.local.orient = orientation;
+                    let inst = words(&mul_matrix(&mat(&k.local.orient), &mat(&k.offset.orient)));
+                    let engine = c.frame.orient_from_frame(&inst);
+                    if let Some(scene) = k.scene.as_ref() {
+                        scene.set_instance_orientation(k.instance, &mat(&engine));
+                        scene.update_instance(k.instance, 0);
+                    }
+                }
                 _ => {}
             }
         });
@@ -393,6 +618,20 @@ impl EntityControls for Controls {
 
     fn get_position(&mut self, out: &mut [f32; 3]) {
         self.with(|c, pool| {
+            if let ComponentKind::Compound(k) = &c.kind {
+                // `LocalFromInstance`: to_frame(position) - R * Offset.Pos.
+                if let Some((pos, orient)) = k.instance_pose() {
+                    let local = c.frame.pos_to_frame(pos);
+                    let r = k.local_orient(&c.frame, &orient);
+                    let rotated = transform_matrix(&mat(&r), vec3(k.offset.pos));
+                    *out = [
+                        local[0] - rotated.x,
+                        local[1] - rotated.y,
+                        local[2] - rotated.z,
+                    ];
+                }
+                return;
+            }
             let world = match &c.kind {
                 ComponentKind::Camera { slot } => pool.slot_mut(*slot).map(|s| s.pos),
                 ComponentKind::Marker { world } => Some(world.pos),
@@ -406,6 +645,12 @@ impl EntityControls for Controls {
 
     fn get_orientation(&mut self, out: &mut [f32; 9]) {
         self.with(|c, pool| {
+            if let ComponentKind::Compound(k) = &c.kind {
+                if let Some((_, orient)) = k.instance_pose() {
+                    *out = k.local_orient(&c.frame, &orient);
+                }
+                return;
+            }
             let world = match &c.kind {
                 ComponentKind::Camera { slot } => pool.slot_mut(*slot).map(|s| s.orient),
                 ComponentKind::Marker { world } => Some(world.orient),
@@ -446,7 +691,108 @@ impl EntityControls for Controls {
             *out = s.z_far;
         }
     }
+
+    fn start_motion(&mut self, event: EventRef<'_>) -> i32 {
+        if let EventPayload::Motion {
+            start_time,
+            trans_time,
+            time_scale,
+            weight,
+            animation,
+            trans_scale,
+            ..
+        } = &event.desc.payload
+        {
+            let args = MotionArgs {
+                animation: animation.as_deref().unwrap_or_default(),
+                start_time: *start_time,
+                time_scale: *time_scale,
+                trans_time: *trans_time,
+                weight: *weight,
+                trans_scale: *trans_scale,
+            };
+            let flags = event.desc.common.event_flags;
+            self.with(|c, _| {
+                if let ComponentKind::Compound(k) = &mut c.kind {
+                    k.start_motion(event.id, flags, &args);
+                }
+            });
+        }
+        0
+    }
+
+    fn stop_motion(&mut self, event: EventRef<'_>) {
+        self.with(|c, _| {
+            if let ComponentKind::Compound(k) = &mut c.kind {
+                k.stop_motion(event.id);
+            }
+        });
+    }
+
+    /// `GetHardpointXform`: world space. ROOT, or PART `root` / empty: the
+    /// instance's transform (unchanged for -1); HARDPOINT: the named
+    /// hardpoint's frame on its instance (unchanged when unknown); any
+    /// other part or type: reported, unchanged.
+    fn get_hardpoint_xform(
+        &mut self,
+        target_type: i32,
+        name: Option<&[u8]>,
+        xform: &mut [f32; 12],
+    ) {
+        self.with(|c, _| {
+            let ComponentKind::Compound(k) = &c.kind else {
+                return;
+            };
+            let Some(scene) = k.scene.as_ref() else {
+                return;
+            };
+            let name = name.unwrap_or_default();
+            let root = match target_type {
+                0 => true,
+                2 => {
+                    let is_root = neuron_core::hash::eq_ignore_case(name, b"root") || name.is_empty();
+                    if !is_root {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::ERROR,
+                            &format!("{SCRIPT_COMPOUND}(381) : *** ERROR: SceneScript requested a sub_part for which the implementation is not written"),
+                        );
+                        return;
+                    }
+                    true
+                }
+                1 => {
+                    let Some(i) = k.hardpoints.find_name(name) else {
+                        return;
+                    };
+                    let entry = &k.hardpoints.entries[i];
+                    let p = scene.instance_position(entry.instance);
+                    let o = scene.instance_orientation(entry.instance);
+                    let r = transform_matrix(&o, entry.info.position());
+                    let rot = words(&mul_matrix(&o, &entry.info.orientation()));
+                    xform[..9].copy_from_slice(&rot);
+                    xform[9..].copy_from_slice(&[r.x + p.x, r.y + p.y, r.z + p.z]);
+                    return;
+                }
+                _ => {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        &format!("{SCRIPT_COMPOUND}(381) : *** ERROR: SceneScript requested a sub_part for which the implementation is not written"),
+                    );
+                    return;
+                }
+            };
+            if root && k.instance.is_some() {
+                let p = scene.instance_position(k.instance);
+                let o = scene.instance_orientation(k.instance);
+                xform[..9].copy_from_slice(&words(&o));
+                xform[9..].copy_from_slice(&[p.x, p.y, p.z]);
+            }
+        });
+    }
 }
+
+/// `GScriptCompoundFile`.
+const SCRIPT_COMPOUND: &str = "Client\\Gf\\ScriptCompound.cpp";
 
 impl Controls {
     fn camera_set(&self, write: CameraWrite) {
@@ -547,5 +893,27 @@ mod tests {
         assert!(camera.borrow().matches(entity::CAMERA, b"camera_1"));
         camera.borrow_mut().stop(&mut pool.borrow_mut());
         assert_eq!(pool.borrow().active, -1);
+    }
+
+    #[test]
+    fn a_compound_without_a_script_starts_no_motion_and_stop_clears_its_slots() {
+        let args = MotionArgs {
+            animation: b"Sc_open",
+            start_time: 0.0,
+            time_scale: 1.0,
+            trans_time: 0.0,
+            weight: 1.0,
+            trans_scale: 1.0,
+        };
+        let mut k = Compound::new(None, None, 6, true, Frame::IDENTITY, None);
+        k.start_motion(7, 0, &args);
+        assert!(!k.playing[0], "no script: nothing plays");
+        k.playing[3] = true;
+        k.event[3] = 9;
+        k.stop_motion(9);
+        assert!(k.playing[3], "no script: StopMotion does nothing either");
+        k.stop();
+        assert_eq!(k.playing, [false; MOTION_SLOTS]);
+        assert_eq!(k.event, [-1; MOTION_SLOTS]);
     }
 }

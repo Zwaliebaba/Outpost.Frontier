@@ -34,7 +34,9 @@ use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, SharedPool};
-use super::script_sequence::{RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost};
+use super::script_sequence::{
+    RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
+};
 use crate::audio::SoundCalls;
 use crate::engine_instance::InstanceEngine;
 use crate::oracle::engine::engine_instance_line;
@@ -214,6 +216,51 @@ impl SequenceHost for RoomCameras<'_> {
     }
 }
 
+/// The room being entered, out of the runtimes' map while its scenes
+/// start: its data, base and props.
+struct EnteringRoom<'b> {
+    room: u32,
+    data: &'b RoomData,
+    runtime: &'b RoomRuntime,
+}
+
+impl RoomSource for EnteringRoom<'_> {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        (room == self.room).then_some(self.data)
+    }
+    fn room_base(&self, room: u32) -> u32 {
+        if room == self.room {
+            self.runtime.base
+        } else {
+            0
+        }
+    }
+    fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
+        (room == self.room)
+            .then(|| find_room_prop(self.runtime, name))
+            .flatten()
+    }
+}
+
+/// The controller's rooms with the host's runtimes (their bases and
+/// props).
+struct HostRooms<'b> {
+    rooms: &'b dyn RoomSource,
+    runtimes: &'b BTreeMap<u32, RoomRuntime>,
+}
+
+impl RoomSource for HostRooms<'_> {
+    fn room_data(&self, room: u32) -> Option<&RoomData> {
+        self.rooms.room_data(room)
+    }
+    fn room_base(&self, room: u32) -> u32 {
+        self.runtimes.get(&room).map_or(0, |r| r.base)
+    }
+    fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
+        find_room_prop(self.runtimes.get(&room)?, name)
+    }
+}
+
 /// A write to a room runtime's camera (`RoomCameraSet*`).
 fn apply_camera_write(runtimes: &mut BTreeMap<u32, RoomRuntime>, room: u32, write: CameraWrite) {
     let Some(runtime) = runtimes.get_mut(&room) else {
@@ -357,7 +404,11 @@ impl LocationHost for ClientLocationHost<'_> {
                 entering: Some((room, &snapshot)),
                 pool: self.sequences.pool.clone(),
             };
-            let rooms = (room, data);
+            let rooms = EnteringRoom {
+                room,
+                data,
+                runtime: &snapshot,
+            };
             let mut cx = ScriptCx {
                 source: self.source,
                 module: self.scripts,
@@ -365,6 +416,10 @@ impl LocationHost for ClientLocationHost<'_> {
                 host: &mut host,
                 game: Some(game),
                 rooms: &rooms,
+                engine: self
+                    .engine
+                    .as_deref_mut()
+                    .map(|e| -> &mut dyn InstanceEngine { e }),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.runtimes.insert(room, runtime);
@@ -438,7 +493,14 @@ impl LocationHost for ClientLocationHost<'_> {
             reports: self.reports,
             host: &mut host,
             game: self.game,
-            rooms,
+            rooms: &HostRooms {
+                rooms,
+                runtimes: self.runtimes,
+            },
+            engine: self
+                .engine
+                .as_deref_mut()
+                .map(|e| -> &mut dyn InstanceEngine { e }),
         };
         self.sequences.update(ms, &mut cx);
         self.apply_camera_writes();

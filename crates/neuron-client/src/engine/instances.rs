@@ -79,7 +79,30 @@ pub struct SceneHandle {
     animation: SharedAnimation,
 }
 
+impl std::fmt::Debug for SceneHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SceneHandle")
+    }
+}
+
+impl PartialEq for SceneHandle {
+    /// The same engine.
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.scene, &other.scene)
+    }
+}
+
 impl SceneHandle {
+    /// `f` on the scene engine (a hardpoint summary's walk).
+    pub fn with_scene<R>(&self, f: impl FnOnce(&neuron_core::scene::Engine) -> R) -> R {
+        f(&self.scene.borrow())
+    }
+
+    /// `IEngine::DestroyInstance`.
+    pub fn destroy_instance(&self, instance: InstanceId) {
+        self.scene.borrow_mut().destroy_instance(instance);
+    }
+
     /// `IEngine::GetInstancePosition` (the origin for -1).
     #[must_use]
     pub fn instance_position(&self, instance: Option<InstanceId>) -> neuron_core::math::Vector {

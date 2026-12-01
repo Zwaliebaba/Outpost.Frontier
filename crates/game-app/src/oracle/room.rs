@@ -498,7 +498,7 @@ pub fn script_spawn_lines(
         };
         if !matches!(
             snap.kind,
-            entity::SCENE | entity::MARKER | entity::CAMERA | entity::MONITOR
+            entity::SCENE | entity::MARKER | entity::CAMERA | entity::MONITOR | entity::COMPOUND
         ) {
             continue;
         }
@@ -511,6 +511,22 @@ pub fn script_spawn_lines(
             .bool("ref", reference)
             .bool("made", object.is_some());
         if let Some(o) = object
+            && let ComponentKind::Compound(k) = &o.borrow().kind
+        {
+            j.bool("instance", k.instance.is_some())
+                .bool("script", k.script.is_some())
+                .int("category", k.category)
+                .bool("usescene", k.use_scene)
+                .float_array("lpos", &k.local.pos)
+                .float_array("lorient", &k.local.orient);
+            if let (Some(_), Some(scene)) = (k.instance, k.scene.as_ref()) {
+                let p = scene.instance_position(k.instance);
+                let m = scene.instance_orientation(k.instance).m;
+                let o: Vec<f32> = m.iter().flatten().copied().collect();
+                j.float_array("ipos", &[p.x, p.y, p.z])
+                    .float_array("iorient", &o);
+            }
+        } else if let Some(o) = object
             && !reference
         {
             match &o.borrow().kind {
@@ -531,7 +547,7 @@ pub fn script_spawn_lines(
                 ComponentKind::Scene { ambient } => {
                     j.float_array("ambient", ambient);
                 }
-                ComponentKind::Reference { .. } => {}
+                ComponentKind::Reference { .. } | ComponentKind::Compound(_) => {}
             }
         }
         out.push(j.finish());
