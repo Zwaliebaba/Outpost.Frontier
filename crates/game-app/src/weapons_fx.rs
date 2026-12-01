@@ -86,6 +86,10 @@ pub struct LauncherFx {
     pub one_shot_sound: Option<u32>,
     /// The fire voice (a 3D source), made on the first fire sound.
     pub fire_voice: Option<SourceKey>,
+    /// +0x40 a gun's turret voice, looping on the gun's root.
+    pub turret_voice: Option<SourceKey>,
+    /// The gun companion's `turret_sound` (+0x84) the voice plays.
+    pub turret_sound: Option<u32>,
 }
 
 /// One client bolt (`FClientBeamGameobj` over the world's bullet).
@@ -199,26 +203,98 @@ fn launcher_state<'s>(
     h: ObjHandle,
     id: SubObjId,
 ) -> &'s mut LauncherFx {
+    make_launcher_state(launchers, cx.world, cx.cli, cx.fx, h, id)
+}
+
+/// [`launcher_state`] over the pieces it reads. A gun's state also makes
+/// its turret voice (`CliGunEquipFxConstruct`): with a `turret_sound`
+/// named, the archetype preloaded (its answer not read), then a looping 3D
+/// source posed on the gun's root with an identity frame.
+fn make_launcher_state<'s>(
+    launchers: &'s mut BTreeMap<(ObjHandle, SubObjId), LauncherFx>,
+    world: &World,
+    cli: &CliArchDb,
+    fx: &mut dyn crate::fx_host::FxHost,
+    h: ObjHandle,
+    id: SubObjId,
+) -> &'s mut LauncherFx {
     launchers.entry((h, id)).or_insert_with(|| {
-        let info = launcher_info(cx.world, h, id);
-        let mut acquire = |sound: u32| (sound != 0 && cx.fx.preload(sound)).then_some(sound);
-        let dry = info
-            .as_ref()
-            .and_then(|i| cx.cli.launcher(i.arch))
-            .map_or(0, |c| c.dry_fire_sound);
-        let dry_fire_sound = acquire(dry);
+        let info = launcher_info(world, h, id);
+        let acquire = |fx: &mut dyn crate::fx_host::FxHost, sound: u32| {
+            (sound != 0 && fx.preload(sound)).then_some(sound)
+        };
+        let companion = info.as_ref().and_then(|i| cx_launcher(cli, i.arch));
+        let dry = companion.map_or(0, |c| c.dry_fire_sound);
+        let dry_fire_sound = acquire(fx, dry);
         let one_shot = info
             .as_ref()
             .and_then(|i| i.projectile)
-            .and_then(|(nickname, _, _)| cx.cli.projectile(nickname))
+            .and_then(|(nickname, _, _)| cli.projectile(nickname))
             .map_or(0, |c| c.one_shot_sound);
-        let one_shot_sound = acquire(one_shot);
-        LauncherFx {
+        let one_shot_sound = acquire(fx, one_shot);
+        let mut state = LauncherFx {
             dry_fire_sound,
             one_shot_sound,
             ..LauncherFx::default()
+        };
+        let turret = companion.and_then(|c| c.turret_sound).unwrap_or(0);
+        if info.as_ref().is_some_and(|i| i.gun) && turret != 0 {
+            fx.preload(turret);
+            if let Some(voice) = fx.create_source_3d() {
+                fx.set_looping(voice, true);
+                let root = world
+                    .get(h)
+                    .and_then(|o| o.equipped.as_deref())
+                    .and_then(|eq| eq.equipment.by_id(id))
+                    .and_then(|e| e.attached.as_ref())
+                    .and_then(|a| a.attachment.as_ref())
+                    .and_then(game_sim::equip::Attachment::root_instance);
+                fx.set_pose(voice, root, &Transform::IDENTITY.to_words());
+                state.turret_voice = Some(voice);
+                state.turret_sound = Some(turret);
+            }
         }
+        state
     })
+}
+
+/// `~FCliLauncherFx` of a launcher's state (and the turret voice, which
+/// the reference leaves, D1414).
+fn end_launcher_state(
+    state: LauncherFx,
+    effects: &mut SpaceEffects,
+    fx: &mut dyn crate::fx_host::FxHost,
+) {
+    if let Some(voice) = state.fire_voice {
+        fx.stop(voice);
+        fx.release(voice);
+    }
+    if let Some(muzzle) = state.muzzle {
+        if let Some(p) = effects.particles.get_mut(muzzle) {
+            p.base.attach(None, -1, Transform::IDENTITY);
+        }
+        let mut companion = Companion {
+            particle: Some(muzzle),
+            ..Companion::default()
+        };
+        companion.arm_stop(effects, &crate::space_effects::FreeStanding, fx);
+        companion.clear(effects, fx);
+    }
+    for sound in [state.one_shot_sound, state.dry_fire_sound]
+        .into_iter()
+        .flatten()
+    {
+        fx.release_arch(sound);
+    }
+    if let Some(voice) = state.turret_voice {
+        fx.stop(voice);
+        fx.release(voice);
+    }
+}
+
+/// The launcher companion of an archetype.
+fn cx_launcher(cli: &CliArchDb, arch: u32) -> Option<&crate::cli_arch::LauncherCompanion> {
+    cli.launcher(arch)
 }
 
 /// The effects' host over the client's objects and the world.
@@ -508,6 +584,80 @@ impl WeaponsFx {
         true
     }
 
+    /// The launchers' states follow the equipment (`Slot170`'s equip-FX
+    /// rebuild at an object's creation, and a wrapper's `Update` answering
+    /// false once its equipment is gone): every launcher of a registered
+    /// ship or solar gets its state, and a state whose launcher or object
+    /// is gone is ended (`~FCliLauncherFx`: the fire voice stopped and
+    /// released, the muzzle effect detached, killed and released, the
+    /// sound archetypes released; the turret voice stopped and released,
+    /// D1414).
+    pub fn sync_launchers(
+        &mut self,
+        world: &World,
+        objects: &ClientObjects,
+        effects: &mut SpaceEffects,
+        cli: &CliArchDb,
+        fx: &mut dyn crate::fx_host::FxHost,
+    ) {
+        for (_, object) in objects.iter() {
+            if !matches!(
+                object.kind,
+                ClientObjectKind::Ship | ClientObjectKind::Solar
+            ) {
+                continue;
+            }
+            let Some(h) = object.handle else {
+                continue;
+            };
+            for id in Self::launcher_ids(world, h) {
+                make_launcher_state(&mut self.launchers, world, cli, fx, h, id);
+            }
+        }
+        let gone: Vec<_> = self
+            .launchers
+            .keys()
+            .filter(|k| launcher_info(world, k.0, k.1).is_none())
+            .copied()
+            .collect();
+        for key in gone {
+            if let Some(state) = self.launchers.remove(&key) {
+                end_launcher_state(state, effects, fx);
+            }
+        }
+    }
+
+    /// The launchers' per-frame update (`FCliGunFx::Update`): a gun's
+    /// turret voice starts its sound while `IsJointInMotion` answers true,
+    /// and is otherwise stopped and posed on no instance. (The
+    /// `FCliLauncherFx::Update` sparks of a disabled launcher run outside
+    /// single player only, D1414.)
+    pub fn update_launchers(&mut self, world: &World, fx: &mut dyn crate::fx_host::FxHost) {
+        for (&(h, id), state) in &mut self.launchers {
+            let Some(voice) = state.turret_voice else {
+                continue;
+            };
+            let moving = world
+                .get(h)
+                .and_then(|o| o.equipped.as_deref())
+                .and_then(|eq| eq.equipment.by_id(id))
+                .and_then(|e| match &e.kind {
+                    EquipKind::Gun(g) => Some(g.is_joint_in_motion()),
+                    _ => None,
+                });
+            match moving {
+                None => {}
+                Some(true) => {
+                    fx.start(voice, state.turret_sound.unwrap_or(0), 0);
+                }
+                Some(false) => {
+                    fx.stop(voice);
+                    fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
+                }
+            }
+        }
+    }
+
     /// `FCliLauncherFx::FireBarrelAim` (slot 4): the barrels' average
     /// position plus their average direction scaled to 1e10 over its
     /// length, fired at with `TryFire`; a shot goes to the server alone.
@@ -773,6 +923,8 @@ impl WeaponsFx {
         fx: &mut dyn crate::fx_host::FxHost,
         dt: f32,
     ) {
+        self.sync_launchers(world, objects, effects, cli, fx);
+        self.update_launchers(world, fx);
         let mut live = Vec::with_capacity(self.bolts.len());
         for mut bolt in std::mem::take(&mut self.bolts) {
             let alive = world.get(bolt.handle).is_some_and(|o| !o.dead);
