@@ -33,6 +33,12 @@ pub struct EngineMeshLoader<B: Backend + 'static> {
     pub(super) loaded: Rc<RefCell<Loaded>>,
     /// The meshes made so far.
     pub(super) made: Rc<std::cell::Cell<usize>>,
+    /// The render stack's user-float table (`SetInstanceUserData`), held
+    /// so that a load does not borrow the render side, which the
+    /// interface's draw holds.
+    pub(super) user_floats: UserFloatTable,
+    /// `G_Win3DModelCache`: the archetype handles the preloads keep.
+    pub(super) cache: Vec<ArchetypeId>,
 }
 
 impl<B: Backend + 'static> EngineMeshLoader<B> {
@@ -53,6 +59,48 @@ impl<B: Backend + 'static> EngineMeshLoader<B> {
 }
 
 impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
+    /// `Win3DModelCachePreload`: an archetype of the name already made is
+    /// kept once in the cache (a second reference released); otherwise
+    /// the file's libraries (and the auxiliary path's) load, the scene
+    /// engine makes the archetype and the cache keeps its handle. False
+    /// when the file does not open or gives no archetype.
+    fn preload(&mut self, path: &[u8], aux_path: &[u8]) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        let name = path.to_vec();
+        let found = self.scene.borrow_mut().find_archetype(name_crc32(&name));
+        if let Some(found) = found {
+            if self.cache.contains(&found) {
+                self.scene.borrow_mut().release_handle(found);
+            } else {
+                self.cache.push(found);
+            }
+            return true;
+        }
+        self.libraries(path);
+        if !aux_path.is_empty() {
+            self.libraries(aux_path);
+        }
+        let Some(mut fs) = self.open(path) else {
+            return false;
+        };
+        let made = self
+            .scene
+            .borrow_mut()
+            .create_archetype_handle(&name, Some(&mut fs))
+            .ok()
+            .flatten();
+        self.links.borrow_mut().take_made();
+        let Some(made) = made else {
+            return false;
+        };
+        if !self.cache.contains(&made) {
+            self.cache.push(made);
+        }
+        true
+    }
+
     /// `ClientMeshLoadFromPath`: an archetype of the same name is bound
     /// again; otherwise the file's libraries (and the material path's)
     /// load and the scene engine makes the archetype. `None` when the file
@@ -97,7 +145,7 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
         // floats.
         let floats: UserFloats = Rc::new(Cell::new([1.0; 5]));
         let instances = tree_instances(&self.scene.borrow(), root);
-        let table = self.render.borrow().stack.user_floats.clone();
+        let table = self.user_floats.clone();
         {
             let mut t = table.borrow_mut();
             for &i in &instances {
