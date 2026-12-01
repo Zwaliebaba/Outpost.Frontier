@@ -30,6 +30,7 @@ pub mod damage_indicator;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
+pub mod reputation;
 pub mod shield;
 pub mod status;
 pub mod steer;
@@ -601,6 +602,22 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 None => contact_list::source::WorldContacts::default(),
             },
         );
+        // What the draw reads of the rows' objects this frame.
+        if let (Some(rows), Some(world)) = (
+            contact_list::drawn_ids(ui, window),
+            player.world.as_deref_mut(),
+        ) {
+            let system = ship
+                .and_then(|h| world.get(h))
+                .and_then(|o| o.simple.system)
+                .unwrap_or(0);
+            let mut names = hud.solar_names.borrow_mut();
+            let looks =
+                contact_list::source::read_looks(world, ship, &rows, visited, system, &mut names);
+            let system = target_view::caption_system(world, system);
+            contact_list::set_looks(ui, window, looks, system);
+            contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
+        }
     }
     // The targetable objects' pick gate (`OnEvent` 6).
     if let Some(window) = window(targetable_objects::SECTION) {

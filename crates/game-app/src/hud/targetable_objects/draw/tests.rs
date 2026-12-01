@@ -5,6 +5,7 @@ use neuron_client::ui::quad_batch::QuadBatcher;
 use neuron_client::ui::widescreen::Surface;
 
 use super::*;
+use crate::hud::reputation::reputation_colour;
 
 fn record(x: f32, y: f32, radius: f32) -> ContactRecord {
     ContactRecord {

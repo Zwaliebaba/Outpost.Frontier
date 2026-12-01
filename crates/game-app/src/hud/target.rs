@@ -16,8 +16,8 @@
 //! the two labels (`Slot15`, the caption of [`super::caption`]) and the
 //! view's buttons (the sub-target arrows, the rank line, the scan, tractor,
 //! comm and request group buttons). The formation, a trade in progress, the
-//! hit test and the sub-target tool tip follow (divergence D1125), the
-//! ship names the caption leaves out are D2004's, and the target view's draw
+//! hit test and the sub-target tool tip follow (divergence D1125), other
+//! players' display names are D2004's, and the target view's draw
 //! (`Slot14`) and the rank line's text come with the HUD's draw.
 
 use neuron_client::ui::children::{
@@ -541,6 +541,11 @@ pub struct TargetView {
     /// `GetSubTargetName`'s string id for the flashing sub-target (its
     /// collision group's type, else its part's name), 0 for none.
     pub sub_target_name: u32,
+    /// `HudReputationColor(player's ship, view)`, the labels' colour.
+    pub reputation: u32,
+    /// `CShip::get_group_name` of a ship: its group name, else its
+    /// faction's name (0 for none).
+    pub group_name: u32,
     /// `get_toughness` of a ship.
     pub toughness: f32,
     /// The distance to the player, and the player's cargo scan range
@@ -949,8 +954,7 @@ impl HudTarget {
     /// `UpdateButtons`: once a second of frame time, the view's labels
     /// (`Slot15`), the sub-target arrows, the rank line, and the scan,
     /// tractor, comm and request group buttons for the view object, then
-    /// the trade button. The labels' reputation colour is the draw's
-    /// (D1126).
+    /// the trade button; before the labels their reputation colour.
     fn update_buttons(&mut self, ui: &mut Ui, full: bool, view: Option<&TargetView>) {
         self.label_refresh_timer = r(ui.frame_time + f64::from(self.label_refresh_timer));
         // FCOM 1.0 / TEST AH,0x41: on only when strictly above 1.
@@ -960,6 +964,7 @@ impl HudTarget {
         self.label_refresh_timer = r(f64::from(self.label_refresh_timer) - 1.0);
         let c = self.c;
         if self.expanded && view.is_some() && full {
+            self.label_colours(ui, view);
             self.slot15(ui, view);
         }
         let ship_view = view.filter(|v| v.ship);
@@ -1063,8 +1068,13 @@ impl HudTarget {
             }
             ui.property(label, Property::Offset(offset));
         }
-        let mut ids = |id: u32| ui_ids(ui, id);
-        let first = super::caption::build(&view.caption, 0, true, view.system, &mut ids);
+        let first = super::caption::build(
+            &view.caption,
+            0,
+            true,
+            view.system,
+            &mut super::caption::UiText(ui),
+        );
         if let Some(text) = first {
             ui.property(name, Property::SetText(Some(&text)));
             hide(ui, Some(name), hidden);
@@ -1076,29 +1086,83 @@ impl HudTarget {
                 ui_ids(ui, view.sub_target_name)
             };
             if name.is_empty() {
-                let mut ids = |id: u32| ui_ids(ui, id);
-                if let Some(line) =
-                    super::caption::build(&view.caption, 1, true, view.system, &mut ids)
-                {
+                if let Some(line) = super::caption::build(
+                    &view.caption,
+                    1,
+                    true,
+                    view.system,
+                    &mut super::caption::UiText(ui),
+                ) {
                     ui.property(sub, Property::SetText(Some(&line)));
                 }
             } else {
                 ui.property(sub, Property::SetText(Some(&name)));
             }
             hide(ui, Some(sub), hidden);
+            return;
         }
-        // Without a caption the reference builds the pilot's and the
-        // ship's names by hand (D2004).
+        // No caption: the names built by hand.
+        let (name_text, sub_text) = self.hand_built_names(ui, view);
+        ui.property(name, Property::SetText(Some(&name_text)));
+        hide(ui, Some(name), hidden);
+        ui.property(sub, Property::SetText(Some(&sub_text)));
+        hide(ui, Some(sub), hidden);
+    }
+
+    /// `Slot15`'s names without a caption: the pilot's name
+    /// (`GetShipPilotName`, the vibe's display name) or else the object's
+    /// `ids_name`; under it the flashing sub-target's name, or for a ship
+    /// without one its group's name (`CShip::get_group_name`). (Its own
+    /// unvisited-solar branch is not reached: `Slot15` answered those
+    /// first.)
+    fn hand_built_names(&self, ui: &Ui, view: &TargetView) -> (Vec<u16>, Vec<u16>) {
+        let mut text = super::caption::UiText(ui);
+        let pilot = if view.ship {
+            view.caption
+                .names
+                .as_ref()
+                .map(|n| n.display_name.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let have_pilot = !pilot.is_empty();
+        let mut sub_text = Vec::new();
+        if self.flash_sub_id != SUBOBJ_ID_NONE {
+            if view.sub_target_name != 0 {
+                sub_text = ui_ids(ui, view.sub_target_name);
+            }
+        } else if view.ship && view.group_name != 0 {
+            sub_text = super::caption::ids_into(&mut text, view.group_name, 0x80);
+        }
+        let name_text = if have_pilot {
+            pilot
+        } else {
+            super::caption::ids_into(&mut text, view.caption.ids_name, 0x80)
+        };
+        (name_text, sub_text)
+    }
+
+    /// Both labels coloured by the view's reputation colour
+    /// (`HudReputationColor(Target, ViewObject)`, `SetProperty(0x33)`).
+    fn label_colours(&self, ui: &mut Ui, view: Option<&TargetView>) {
+        let c = self.c;
+        if let (Some(view), Some(name), Some(sub)) = (view, c.ship_name, c.subtarget_name) {
+            let rgba = view.reputation.to_le_bytes();
+            ui.property(name, Property::Colour(rgba, true));
+            ui.property(sub, Property::Colour(rgba, true));
+        }
     }
 
     /// `Slot16`: the view changed: the flashing sub-target dropped, the
-    /// scanner window told, the sub-targets counted again. The help
-    /// window's object and the labels' colours are P5.10's and the draw's.
+    /// scanner window told, the labels coloured, the sub-targets counted
+    /// again. The help window's object is P5.10's.
     fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
         self.flash_sub_id = SUBOBJ_ID_NONE;
         if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
             ui.send_broadcast(scanner, 0xef02, 0, 0);
         }
+        self.label_colours(ui, view);
         let c = self.c;
         other(ui, c.ship_name, 0x50, 1, 0x14);
         other(ui, c.subtarget_name, 0x50, 1, 0x14);
