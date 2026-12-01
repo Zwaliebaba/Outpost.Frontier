@@ -1401,6 +1401,7 @@ pub fn server(id: u32, case: u32, mode: Mode, g: &mut Gen) -> ServerMessage {
                 obj_id,
                 position,
                 orientation,
+                orientation_sp: [1.0, 0.0, 0.0, 0.0],
             }
             .into()
         }

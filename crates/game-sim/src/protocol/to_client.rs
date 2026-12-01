@@ -1234,25 +1234,82 @@ impl Body for SetMissionObjectives {
     }
 }
 
-wire_message! {
-    /// `FLPACKET_SERVER_CREATEGUIDED`: a guided missile.
-    pub struct CreateGuided = 0x20037, "FLPACKET_SERVER_CREATEGUIDED" {
-        /// The small archetype ID.
-        pub archetype: u16,
-        /// The owner.
-        pub owner_id: u32,
-        /// The launching sub-object.
-        pub sub_obj_id: u16,
-        /// The target.
-        pub target_id: u32,
-        /// The target's sub-object.
-        pub target_sub_obj_id: u16,
-        /// The missile object.
-        pub obj_id: u32,
-        /// The position.
-        pub position: [f32; 3],
-        /// The orientation bytes `x`, `y`, `z`, `w`.
-        pub orientation: [u8; 4],
+/// `FLPACKET_SERVER_CREATEGUIDED`: a guided missile. Single player adds
+/// the orientation as the server's floats (`w`, `x`, `y`, `z`), which
+/// rpclocal's in-process payload carries unquantised (`MarshalCreateGuided`
+/// copies the record's dwords).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CreateGuided {
+    /// The small archetype ID.
+    pub archetype: u16,
+    /// The owner.
+    pub owner_id: u32,
+    /// The launching sub-object.
+    pub sub_obj_id: u16,
+    /// The target.
+    pub target_id: u32,
+    /// The target's sub-object.
+    pub target_sub_obj_id: u16,
+    /// The missile object.
+    pub obj_id: u32,
+    /// The position.
+    pub position: [f32; 3],
+    /// The orientation bytes `x`, `y`, `z`, `w`.
+    pub orientation: [u8; 4],
+    /// Single player: the orientation `w`, `x`, `y`, `z` as the server's
+    /// floats.
+    pub orientation_sp: [f32; 4],
+}
+
+impl Body for CreateGuided {
+    const ID: u32 = 0x20037;
+    const NAME: &'static str = "FLPACKET_SERVER_CREATEGUIDED";
+
+    fn encode_body(&self, ctx: &WireContext, writer: &mut WireWriter) -> Result<(), WireError> {
+        writer.put_u16(self.archetype)?;
+        writer.put_u32(self.owner_id)?;
+        writer.put_u16(self.sub_obj_id)?;
+        writer.put_u32(self.target_id)?;
+        writer.put_u16(self.target_sub_obj_id)?;
+        writer.put_u32(self.obj_id)?;
+        writer.put_vector(self.position)?;
+        for b in self.orientation {
+            writer.put_u8(b)?;
+        }
+        if ctx.single_player {
+            writer.put_quaternion(self.orientation_sp)?;
+        }
+        Ok(())
+    }
+
+    fn decode_body(ctx: &WireContext, reader: &mut WireReader<'_>) -> Result<Self, WireError> {
+        let archetype = reader.get_u16()?;
+        let owner_id = reader.get_u32()?;
+        let sub_obj_id = reader.get_u16()?;
+        let target_id = reader.get_u32()?;
+        let target_sub_obj_id = reader.get_u16()?;
+        let obj_id = reader.get_u32()?;
+        let position = reader.get_vector()?;
+        let mut orientation = [0u8; 4];
+        for b in &mut orientation {
+            *b = reader.get_u8()?;
+        }
+        let orientation_sp = if ctx.single_player {
+            reader.get_quaternion()?
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        };
+        Ok(Self {
+            archetype,
+            owner_id,
+            sub_obj_id,
+            target_id,
+            target_sub_obj_id,
+            obj_id,
+            position,
+            orientation,
+            orientation_sp,
+        })
     }
 }
 
@@ -2111,6 +2168,35 @@ mod tests {
             panic!("wrong message");
         };
         assert_eq!((back.position, back.mode, back.priority()), ([0; 3], 1, 1));
+    }
+
+    #[test]
+    fn a_guided_create_carries_the_float_orientation_in_single_player_only() {
+        let message = CreateGuided {
+            archetype: 3,
+            owner_id: 7,
+            sub_obj_id: 12,
+            target_id: 8,
+            target_sub_obj_id: 1,
+            obj_id: 9,
+            position: [1.0, 2.0, 3.0],
+            orientation: [1, 2, 3, 4],
+            orientation_sp: [0.5, -0.5, 0.5, 0.5],
+        };
+        let sp = message.to_wire(&WireContext::SINGLE_PLAYER_SERVER).unwrap();
+        let back = ServerMessage::from_wire(&WireContext::SINGLE_PLAYER_SERVER, &sp).unwrap();
+        assert_eq!(back, ServerMessage::CreateGuided(message.clone()));
+        let mp = message.to_wire(&WireContext::SERVER).unwrap();
+        assert_eq!(mp.len(), sp.len() - 16);
+        let ServerMessage::CreateGuided(back) =
+            ServerMessage::from_wire(&WireContext::SERVER, &mp).unwrap()
+        else {
+            panic!("wrong message");
+        };
+        assert_eq!(
+            (back.orientation, back.orientation_sp),
+            ([1, 2, 3, 4], [1.0, 0.0, 0.0, 0.0])
+        );
     }
 
     #[test]
