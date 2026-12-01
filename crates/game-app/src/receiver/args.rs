@@ -155,24 +155,37 @@ pub fn set_mission_objectives(j: &mut OracleJson, name: &str, info: &SetMissionO
 pub fn equip_desc_vector(j: &mut OracleJson, name: &str, records: &[EquipRecord]) {
     j.begin_array(name);
     for r in records {
-        let hardpoint: &[u8] = if r.hardpoint.is_empty() {
-            b"BAY"
-        } else {
-            &r.hardpoint
-        };
-        j.begin_object_item()
-            .uint("Cached", 0)
-            .uint("Id", u32::from(r.id))
-            .uint("ArchId", r.arch_id)
-            .str_bytes("Hardpoint", hardpoint)
-            .uint("bEquipped", u32::from(r.equipped))
-            .float("Health", r.health)
-            .int("Count", r.count)
-            .bool("bMission", false)
-            .uint("Owner", 0)
-            .end_object();
+        j.begin_object_item();
+        equip_desc_fields(j, r, false);
     }
     j.end_array();
+}
+
+/// `OracleArg(EquipDesc)`: one record as the named object, with its
+/// mission flag.
+pub fn equip_desc(j: &mut OracleJson, name: &str, r: &EquipRecord, mission: bool) {
+    j.begin_object(name);
+    equip_desc_fields(j, r, mission);
+}
+
+/// An `EquipDesc`'s fields and the object's end; the cargo bay for an
+/// empty hardpoint.
+fn equip_desc_fields(j: &mut OracleJson, r: &EquipRecord, mission: bool) {
+    let hardpoint: &[u8] = if r.hardpoint.is_empty() {
+        b"BAY"
+    } else {
+        &r.hardpoint
+    };
+    j.uint("Cached", 0)
+        .uint("Id", u32::from(r.id))
+        .uint("ArchId", r.arch_id)
+        .str_bytes("Hardpoint", hardpoint)
+        .uint("bEquipped", u32::from(r.equipped))
+        .float("Health", r.health)
+        .int("Count", r.count)
+        .bool("bMission", mission)
+        .uint("Owner", 0)
+        .end_object();
 }
 
 #[cfg(test)]

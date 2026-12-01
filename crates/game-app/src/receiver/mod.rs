@@ -40,8 +40,8 @@ use game_sim::protocol::common::{
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestSpaceScript, SetMissionMessage, SetMissionObjectiveState,
-    SetMissionObjectives, SetMusic, SetReputation,
+    RequestCreateShipResp, RequestSpaceScript, SetAddItem, SetMissionMessage,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -177,7 +177,7 @@ pub struct PlayerState {
     /// selected character's, `ApplyCharacterSelectEquipFields`).
     pub ship_arch: u32,
     /// The player's credits (`GetPlayerCreditsbaseline`): the selected
-    /// character's money (`SendServerSetCash` is not handled yet, D2013).
+    /// character's money, then `SendServerSetCash`'s.
     pub credits: u32,
     /// The player's equipment (`G_PlayerEquipDescList`: `SendServerSetEquipment`,
     /// and the list routines of [`player_equipment`]).
@@ -318,6 +318,10 @@ impl ClientReceiver {
                 ServerMessage::SetMissionMessage(m) => self.set_mission_message(c, &m),
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
+                ServerMessage::SetCargo(m) => self.set_cargo(c, &m.records),
+                ServerMessage::SetAddItem(m) => self.set_add_item(world.as_deref(), c, &m),
+                ServerMessage::SetRemoveItem(m) => self.set_remove_item(c, &m),
+                ServerMessage::SetCash(m) => self.set_cash(c, m.value),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
@@ -840,6 +844,67 @@ impl ClientReceiver {
         self.player.sync_equipment(records);
     }
 
+    /// `IClientImpl::SendServerSetCargo` (slot 25): logged; the C++ handler
+    /// returns at once (`client_iclient_space.cpp:151`).
+    fn set_cargo(&mut self, client_id: u32, records: &[EquipRecord]) {
+        self.call(25, "SendServerSetCargo", |a| {
+            a.uint("ClientId", client_id);
+            args::equip_desc_vector(a, "Cargo", records);
+        });
+    }
+
+    /// `IClientImpl::SendServerSetAddItem` (slot 26): the item rpclocal
+    /// builds (`DeliverSetAddItem`: the id's low word, the cargo bay for no
+    /// hardpoint) added to the player's list (`AddPlayerEquipbaseline`),
+    /// folded by the goods' `arch_is_combinable`.
+    fn set_add_item(&mut self, world: Option<&World>, client_id: u32, info: &SetAddItem) {
+        let item = EquipRecord {
+            count: info.count,
+            health: info.health,
+            arch_id: info.arch_id,
+            id: (info.id & 0xffff) as u16,
+            equipped: info.equipped,
+            field_0f: 0,
+            hardpoint: info.hardpoint.clone(),
+        };
+        let add_result = info.field_0c as i32;
+        self.call(26, "SendServerSetAddItem", |a| {
+            a.uint("ClientId", client_id).int("AddResult", add_result);
+            args::equip_desc(a, "Item", &item, info.mission != 0);
+        });
+        let combinable = |arch: u32| world.is_some_and(|w| w.data().goods.arch_is_combinable(arch));
+        self.player.add_equipment(&item, &combinable);
+    }
+
+    /// `IClientImpl::SendServerSetRemoveItem` (slot 27): rpclocal's
+    /// arguments (`DeliverSetRemoveItem`: the result from `+0x08`, the id's
+    /// low word from `+0x00`, the count from `+0x04`), the item taken from
+    /// the player's list (`RemovePlayerEquipbaseline`).
+    fn set_remove_item(&mut self, client_id: u32, info: &SetRemoveItem) {
+        let remove_result = info.field_08 as i32;
+        let id = (info.field_00 & 0xffff) as u16;
+        let count = info.field_04 as i32;
+        self.call(27, "SendServerSetRemoveItem", |a| {
+            a.uint("ClientId", client_id)
+                .int("RemoveResult", remove_result)
+                .uint("ItemId", u32::from(id))
+                .int("Count", count);
+        });
+        self.player.remove_equipment(id, count);
+    }
+
+    /// `IClientImpl::SendServerSetCash` (slot 77): `SetPlayerCreditsbaseline(cash, 0)`,
+    /// which plays the UI sound slot 0x26 when the amount grows (signed).
+    fn set_cash(&mut self, client_id: u32, cash: u32) {
+        self.call(77, "SendServerSetCash", |a| {
+            a.uint("ClientId", client_id).int("Cash", cash as i32);
+        });
+        if (cash as i32) > (self.player.credits as i32) {
+            self.unported_effect("PlayOrRewindUiSoundSlot");
+        }
+        self.player.credits = cash;
+    }
+
     /// `IClientImpl::SendServerSetStartRoom` (slot 28).
     fn set_start_room(&mut self, client_id: u32, base: u32, room: u32) {
         self.call(28, "SendServerSetStartRoom", |a| {
@@ -1254,6 +1319,62 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn the_item_and_cash_slots_change_the_players_list() {
+        use game_sim::protocol::to_client::{SetCargo, SetCash};
+        let mut r = ClientReceiver::new(true);
+        r.player.credits = 500;
+        let add = SetAddItem {
+            arch_id: 77,
+            id: 0x1_0003,
+            count: 2,
+            health: 1.0,
+            equipped: 0,
+            mission: 1,
+            field_0c: 0,
+            hardpoint: Vec::new(),
+        };
+        let remove = SetRemoveItem {
+            field_00: 3,
+            field_04: 1,
+            field_08: 1,
+        };
+        for m in [
+            ServerMessage::from(SetCargo::default()),
+            add.into(),
+            remove.into(),
+            SetCash { value: 400 }.into(),
+            SetCash { value: 900 }.into(),
+        ] {
+            r.deliver(None, 1, ToClient::Server(m));
+        }
+        // The id's low word; one of the two taken.
+        assert_eq!(r.player.equipment.len(), 1);
+        assert_eq!(
+            (r.player.equipment[0].id, r.player.equipment[0].count),
+            (3, 1)
+        );
+        assert_eq!(r.player.equip_generation, 2);
+        assert_eq!(r.player.credits, 900);
+        // Only the rise plays the UI sound.
+        assert_eq!(r.unported_effects.get("PlayOrRewindUiSoundSlot"), Some(&1));
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(
+            lines[0],
+            r#"{"frame":0,"seq":1,"slot":25,"m":"SendServerSetCargo","a":{"ClientId":1,"Cargo":[]}}"#
+        );
+        assert!(lines[1].contains(r#""slot":26,"m":"SendServerSetAddItem","a":{"ClientId":1,"AddResult":0,"Item":{"Cached":0,"Id":3,"ArchId":77,"Hardpoint":"BAY""#));
+        assert!(lines[1].contains(r#""bMission":true,"Owner":0}}"#));
+        assert_eq!(
+            lines[2],
+            r#"{"frame":0,"seq":3,"slot":27,"m":"SendServerSetRemoveItem","a":{"ClientId":1,"RemoveResult":1,"ItemId":3,"Count":1}}"#
+        );
+        assert_eq!(
+            lines[4],
+            r#"{"frame":0,"seq":5,"slot":77,"m":"SendServerSetCash","a":{"ClientId":1,"Cash":900}}"#
+        );
+    }
+
     use game_sim::protocol::to_client::{ConnectResponse, LoginResponse};
 
     /// A receiver whose player has the ship `id` registered (no world) and
