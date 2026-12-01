@@ -153,7 +153,7 @@ fn fighter(cx: &mut Cx<'_>, controller: u32, at: Vector, velocity: Vector) -> Ob
 /// `Server_PhysicsUpdate` and the global time.
 fn tick(cx: &mut Cx<'_>, dt: f32) {
     world::physics_update(cx, dt);
-    cx.world.update_global_time(dt);
+    cx.world.update_global_time(f64::from(dt));
 }
 
 fn server_messages(sink: &Shared) -> Vec<(u32, ServerMessage)> {

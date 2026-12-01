@@ -14,6 +14,7 @@
 //! `SendServerRequestCreateShipResp` (61), `SendServerRequestSpaceScript`
 //! (62), `SendServerSetReputation` (66), `SendServerSetMissionObjectives`
 //! (72), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
+//! `SendCommonSetTarget` (4),
 //! the seven `MISCOBJUPDATE` slots (113 to 120), `SendServerSetMusic` (122)
 //! and `SendServerPlaySoundEffect` (124), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
@@ -32,7 +33,7 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateEquip, SetInterfaceState, SetMissionLog, SetVisitedState, SetWeaponGroup,
+    ActivateEquip, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
 };
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
@@ -50,6 +51,8 @@ use crate::oracle::json::OracleJson;
 
 /// `IClient` slot 1.
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
+/// `IClient` slot 4.
+pub const SLOT_SET_TARGET: i32 = 4;
 /// `IClient` slot 10.
 pub const SLOT_STARTUP: i32 = 10;
 /// `IClient` slot 11.
@@ -300,6 +303,7 @@ impl ClientReceiver {
             },
             ToClient::Common(m) => match m {
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
+                CommonMessage::SetTarget(m) => self.set_target(c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
@@ -812,6 +816,22 @@ impl ClientReceiver {
         self.player.sound_effects.push(sound);
     }
 
+    /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
+    /// object. Outside single player its remote target first (`Slot1a8`);
+    /// then the target goes to the object (`set_target` for the root,
+    /// `slot_44` for an item). In single player the object is the shared
+    /// world's, where the server set the same target before it sent this,
+    /// so the call changes nothing.
+    fn set_target(&mut self, client_id: u32, info: &SetTarget) {
+        let bytes = args::set_target(info);
+        self.call(SLOT_SET_TARGET, "SendCommonSetTarget", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if !self.single_player && self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendCommonSetTarget");
+        }
+    }
+
     /// `IClientImpl::SendCommonActivateEquip` (slot 1): the object's
     /// equipment switch (`IObjAffect` slot 19, P5.4 and P5.6), nothing
     /// without the object.
@@ -1065,6 +1085,27 @@ mod tests {
         );
     }
     use game_sim::protocol::to_client::{ConnectResponse, LoginResponse};
+
+    #[test]
+    fn a_target_is_logged_as_the_cpp_client_logs_it() {
+        let mut r = ClientReceiver::new(true);
+        let target = SetTarget {
+            object_id: 0x12,
+            target_id: 0xc,
+            sub_obj_id: 0xffff,
+            target_sub_obj_id: 0xffff,
+        };
+        r.deliver(None, 1, ToClient::Common(target.into()));
+        assert!(r.unported.is_empty());
+        // In single player the shared world already holds the target.
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"12000000ffff00000c000000ffff0000"}}"#,
+            ]
+        );
+    }
 
     #[test]
     fn the_start_up_calls_are_logged_and_set_the_login_state() {

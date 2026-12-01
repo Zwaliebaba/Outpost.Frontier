@@ -1038,6 +1038,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     fn update_global_time(&mut self, dt: f64) {
         self.core.frame_dt = dt;
         self.core.clock.update_global_time(dt);
+        // One process-wide clock in the reference: in single player the
+        // server's objects (the shared world) read the same global time.
+        if let Some(session) = self.core.session.as_deref_mut()
+            && session.single_player()
+        {
+            session.world().update_global_time(dt);
+        }
     }
     fn single_player(&self) -> bool {
         !self.core.multiplayer
@@ -1083,6 +1090,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 && *perf != self.core.preferences.perf
             {
                 perf.clone_from(&self.core.preferences.perf);
+            }
+        }
+        // And the game options as the engine holds them (`GetGameOption`).
+        {
+            let options = neuron_client::engine::options::GameOptions {
+                values: std::array::from_fn(|i| self.interface.game_option(i as u32)),
+            };
+            let mut state = self.core.services.borrow_mut();
+            if state.game_options.as_ref() != Some(&options) {
+                state.game_options = Some(options);
             }
         }
         let Some(ui) = self.interface.ui() else {
