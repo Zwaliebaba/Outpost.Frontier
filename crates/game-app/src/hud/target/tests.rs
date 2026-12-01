@@ -288,3 +288,105 @@ fn the_hit_test_needs_the_cursor_the_player_and_no_letterbox() {
     ui.widget_mut::<HudTarget>(id).unwrap().expanded = false;
     assert!(!hit(&mut ui));
 }
+
+/// The labels' texts after `Slot15` with `view`, over a string table.
+fn slot15_texts(view: &TargetView, flash_sub_id: u16) -> (String, String) {
+    use neuron_client::ui::controls::text_control::TextControlWidget;
+    use neuron_core::catalog::{TextCatalog, TextCatalogs};
+    let (mut ui, id) = panel();
+    let mut catalog = TextCatalog::new();
+    for (ids, text) in [
+        (0x3f23_u16, "%s0 %s1"),
+        (40, "Juni"),
+        (41, "Hatcher"),
+        (50, "Defender"),
+        (60, "Liberty Navy"),
+        (70, "Engine"),
+    ] {
+        catalog
+            .add_string(ids, text.encode_utf16().collect())
+            .unwrap();
+    }
+    let mut catalogs = TextCatalogs::new();
+    catalogs.register(Some(catalog));
+    ui.catalogs = Some(std::rc::Rc::new(catalogs));
+    ui.with_widget(id, (), |w, ui| {
+        let t = w.as_any_mut().downcast_mut::<HudTarget>().unwrap();
+        t.flash_sub_id = flash_sub_id;
+        t.slot15(ui, Some(view));
+    });
+    let c = ui.widget::<HudTarget>(id).unwrap().c;
+    let text = |node: Option<NodeId>| {
+        ui.widget::<TextControlWidget>(node.unwrap())
+            .and_then(|t| t.text.text.text().map(String::from_utf16_lossy))
+            .unwrap_or_default()
+    };
+    (text(c.ship_name), text(c.subtarget_name))
+}
+
+#[test]
+fn slot15_names_a_ship_by_its_reputation_instance() {
+    use super::super::caption::{CaptionObject, VibeNames};
+    use game_sim::protocol::fmtstr::FmtStr;
+    let mut name2 = FmtStr::new(0x3f23);
+    name2.append_string(40);
+    name2.append_string(41);
+    let caption = CaptionObject {
+        type_bits: 0x1_0000,
+        ids_name: 50,
+        eq_obj: true,
+        affiliation: Some(1),
+        names: Some(VibeNames {
+            name2,
+            ..VibeNames::default()
+        }),
+        ..CaptionObject::default()
+    };
+    let view = TargetView {
+        caption: caption.clone(),
+        ship: true,
+        group_name: 60,
+        ..TargetView::default()
+    };
+    // The caption: an empty name line (no first name, no short name) and
+    // the pilot as the location line.
+    assert_eq!(
+        slot15_texts(&view, SUBOBJ_ID_NONE),
+        (String::new(), "Juni Hatcher".into())
+    );
+    // Without a faction a ship's caption fails: the names by hand, the
+    // archetype's name (an NPC has no display name) over its group's.
+    let view = TargetView {
+        caption: CaptionObject {
+            affiliation: None,
+            ..caption
+        },
+        ..view
+    };
+    assert_eq!(
+        slot15_texts(&view, SUBOBJ_ID_NONE),
+        ("Defender".into(), "Liberty Navy".into())
+    );
+    // A flashing sub-target's name takes the group's place.
+    let view = TargetView {
+        sub_target_name: 70,
+        ..view
+    };
+    assert_eq!(slot15_texts(&view, 3), ("Defender".into(), "Engine".into()));
+}
+
+#[test]
+fn slot15_names_a_solar_by_its_caption() {
+    use super::super::caption::CaptionObject;
+    let view = TargetView {
+        caption: CaptionObject {
+            type_bits: 0x8000,
+            ids_name: 50,
+            ..CaptionObject::default()
+        },
+        ..TargetView::default()
+    };
+    // Mode 0 the name; mode 1 the sector line, here only the sector's
+    // format (the table has none).
+    assert_eq!(slot15_texts(&view, SUBOBJ_ID_NONE).0, "Defender");
+}

@@ -1054,6 +1054,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             {
                 perf.clone_from(&self.core.preferences.perf);
             }
+            state.nn_screen_up = self.core.nn_screen_up;
+            state.location_in_transition = self.core.location.in_transition;
+            // `GetPlayerBaseId() & 0x3fffffff`: the selected character's
+            // base (`G_PlayerBaseId`, written at the character select only).
+            state.docked = self
+                .core
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.selected.as_ref())
+                .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
         // And the game options as the engine holds them (`GetGameOption`).
         {

@@ -490,28 +490,6 @@ pub fn draw_lead_cross(list: &mut DrawList, at: Vector, size: f32) {
     );
 }
 
-/// `HudReputationColor(player, other)`: white without either; pink for a
-/// player's ship in the player's own group; else by the other's attitude
-/// towards the player (white when the query fails): red at or below
-/// -0.6, white at or below -0.2 or below 0.6, green at or above 0.6. The
-/// client ship's +0x18c bit 2 (purple) is never set in the reference.
-#[must_use]
-pub fn reputation_colour(attitude: Option<f32>, same_group_player: bool) -> u32 {
-    if same_group_player {
-        return palette::PINK;
-    }
-    let Some(a) = attitude else {
-        return palette::WHITE;
-    };
-    if a <= -0.6 {
-        palette::RED
-    } else if a <= -0.2 || !(a >= 0.6) {
-        palette::WHITE
-    } else {
-        palette::GREEN
-    }
-}
-
 /// `HudTargetMarkerColor(object)`: cyan when `get_type` fails; violet for
 /// a waypoint (0x200), white for 0x10000000, red for 0x5000000; else the
 /// reputation colour when the player sits in the client's ship bucket,
