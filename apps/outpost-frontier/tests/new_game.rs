@@ -1,8 +1,8 @@
 //! A new game through the in-process server on the original data
 //! (`outdir/`, decision O15), from the login to the player's ship in space
 //! (P5.3, record 0009): the client's side of `single_player.txt` up to
-//! frame 118, where the C++ client's `NEW GAME` enters space, and the
-//! frame after it.
+//! frame 118, where the C++ client's `NEW GAME` enters space, and on to
+//! frame 290, past the opening's first comm (frame 270, P5.7).
 //!
 //! The C++ client clicks `NEW GAME` at frame 92 and its menu enters states
 //! 16, 12 and 20 and client state 2 in frame 118 (the main menu's column
@@ -11,7 +11,7 @@
 //! test runs frames 1 to 118 as the frame does (the delivery, the pump and
 //! the server's time step), then the new game in frame 118's state update:
 //! the restart character selected (menu states 16 and 12), and the entry
-//! into space (`InitSpaceState`), then frames 119 and 120.
+//! into space (`InitSpaceState`), then frames 119 to 290.
 
 use std::path::PathBuf;
 
@@ -40,6 +40,14 @@ const SINGLE_PRECISION_FRAMES: u32 = 2;
 /// The frame the port delivers the mission ships' running lights in: the
 /// server's step after the entry is frame 119's, delivered in frame 120.
 const LIGHTS_FRAME: u32 = SPACE_FRAME + 2;
+
+/// The last frame compared: the opening's first comm (`SendServerSendComm`
+/// and the three ships launched with it) comes in frame 270; the escorts'
+/// targets in frame 291 are the first calls after it.
+const LAST_FRAME: u32 = 290;
+
+/// The frame of the opening's first comm.
+const COMM_FRAME: u32 = 270;
 
 fn outdir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -189,8 +197,9 @@ fn run(info: &LocalStartupInfo) -> Vec<String> {
     .sqrt();
     println!("chase camera {dist:.2} m from the ship");
     assert!(dist > 5.0 && dist < 200.0, "{eye:?} against {ship_pos:?}");
-    frame(&mut link, &mut session, SPACE_FRAME + 1);
-    frame(&mut link, &mut session, SPACE_FRAME + 2);
+    for n in SPACE_FRAME + 1..=LAST_FRAME {
+        frame(&mut link, &mut session, n);
+    }
     link.receiver
         .log
         .take()
@@ -210,12 +219,12 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 /// players after the server's next tick) moves the mission ships' running
 /// lights (`SendCommonActivateEquip`, which the C++ sends inside the
 /// launch, right after each ship's create) to [`LIGHTS_FRAME`], in their
-/// order; the call numbers follow.
+/// order and before the later frames' calls; the call numbers follow.
 fn cpp_with_d857(cpp: &[&str]) -> Vec<String> {
     let (lights, rest): (Vec<&str>, Vec<&str>) = cpp
         .iter()
         .copied()
-        .filter(|l| field(l, "frame").parse::<u32>().unwrap() <= SPACE_FRAME)
+        .filter(|l| field(l, "frame").parse::<u32>().unwrap() <= LAST_FRAME)
         .partition(|l| field(l, "frame") == SPACE_FRAME.to_string() && field(l, "slot") == "1");
     let moved = lights.iter().map(|l| {
         l.replacen(
@@ -224,11 +233,14 @@ fn cpp_with_d857(cpp: &[&str]) -> Vec<String> {
             1,
         )
     });
+    let mut ordered: Vec<String> = rest.iter().map(|l| (*l).to_string()).chain(moved).collect();
+    // In frame order, the moved lights after the entry's frame and before
+    // the later frames' calls.
+    ordered.sort_by_key(|l| field(l, "frame").parse::<u32>().unwrap());
     let mut seq = 0;
     let mut last = String::new();
-    rest.iter()
-        .map(|l| (*l).to_string())
-        .chain(moved)
+    ordered
+        .into_iter()
         .map(|l| {
             let old = field(&l, "seq").to_string();
             // An answer line keeps its call's number.
@@ -263,22 +275,25 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
             .count()
     };
     // Start-up and login at frame 0; nothing in the menu's frames; the new
-    // game's 47 calls in frame 118 and the nine running lights after it.
+    // game's 47 calls in frame 118 and the nine running lights after it;
+    // the first comm in frame 270, with the three ships launched beside it.
     assert_eq!(
         (
             at(0),
             at(SPACE_FRAME),
             at(SPACE_FRAME + 1),
-            at(LIGHTS_FRAME)
+            at(LIGHTS_FRAME),
+            at(COMM_FRAME)
         ),
-        (5, 47, 0, 9)
+        (5, 47, 0, 9, 10)
     );
-    assert_eq!(lines.len(), 5 + 47 + 9);
+    assert_eq!(lines.len(), 5 + 47 + 9 + 10);
     let methods: Vec<&str> = lines.iter().map(|l| field(l, "m")).collect();
     assert_eq!(methods[5], "\"SendCommonSetVisitedState\"");
     assert_eq!(methods[10], "\"SendServerCharSelectVerified\"");
     assert_eq!(methods[13], "\"SendServerLaunch\"");
     assert_eq!(methods[51], "\"SendServerSetMissionObjectives\"");
+    assert_eq!(methods[61], "\"SendServerSendComm\"");
     for line in &lines {
         println!("{line}");
     }
@@ -299,6 +314,6 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
     println!(
         "the {} IClient lines up to frame {} equal the C++ client's (D857's moved lights included)",
         lines.len(),
-        LIGHTS_FRAME
+        LAST_FRAME
     );
 }
