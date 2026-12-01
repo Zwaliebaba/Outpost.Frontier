@@ -355,6 +355,7 @@ fn star_sys_music(
     app: &mut SpaceApp,
     world: &World,
     ship: Option<game_sim::object::ObjHandle>,
+    set_music: Option<game_sim::protocol::to_client::SetMusic>,
     dt: f32,
 ) {
     use game_sim::ai::world::AiWorld;
@@ -368,6 +369,11 @@ fn star_sys_music(
             .unwrap_or_default();
         crate::star_system::SystemMusicState::enter(tracks)
     });
+    // `IClientImpl::SendServerSetMusic` from this frame's delivery:
+    // `StarSysSetMusicOverride(space, danger, battle, override, fade, flag)`.
+    if let Some(m) = set_music {
+        music.set_server_music(&m);
+    }
     let data = world.data();
     let position = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
     let zone_music = position
@@ -866,7 +872,8 @@ where
         }
         // StarSysUpdate's music part (its dust, nebulae, panels and
         // asteroids are the environment's, P5.8).
-        star_sys_music(app, world, ship, dt);
+        let set_music = link.receiver.player.music_override.take();
+        star_sys_music(app, world, ship, set_music, dt);
         star_sys_nebulae(app, world, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {

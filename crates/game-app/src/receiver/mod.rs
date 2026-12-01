@@ -1165,7 +1165,8 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerSetMusic` (slot 122): the system's music
-    /// override, kept for the music (P5.5).
+    /// override, which the space frame hands to the music state before its
+    /// update (`StarSysSetMusicOverride`).
     fn set_music(&mut self, client_id: u32, m: SetMusic) {
         self.call(SLOT_SET_MUSIC, "SendServerSetMusic", |a| {
             a.uint("ClientId", client_id)
