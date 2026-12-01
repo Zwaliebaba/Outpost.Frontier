@@ -391,3 +391,40 @@ fn a_new_game_enters_space_as_the_cpp_client_does() {
         LIGHTS_FRAME
     );
 }
+
+/// The C++ client's targets of the launch (`single_player.txt`): four
+/// `SendCommonSetTarget` in each of frames 291, 295 and 298, the three
+/// fighters (ids 16 to 18) on the escorts 0xd and 0xe. The port's draws
+/// from the shared CRT `rand` start elsewhere (D1421), so it picks other
+/// escorts at other frames; this stays ignored until that is traced.
+#[test]
+#[ignore = "D1421: the AI's draws differ from the C++ client's"]
+fn the_launched_fighters_pick_the_cpp_clients_targets() {
+    let user = std::env::temp_dir().join(format!("outpost-new-game-t-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&user);
+    let info = LocalStartupInfo {
+        install_dir: outdir(),
+        user_data: user.clone(),
+        seed: 0x4f52_4143,
+    };
+    let _ = run(&info);
+    let lines = run(&info);
+    let _ = std::fs::remove_dir_all(user);
+    let targets: Vec<(u32, u32, u32)> = lines
+        .iter()
+        .filter(|l| field(l, "m") == "\"SendCommonSetTarget\"")
+        .map(|l| {
+            let hex = field(l, "Info").trim_matches('"').to_string();
+            let word = |at: usize| u32::from_str_radix(&hex[at..at + 2], 16).expect("hex");
+            (field(l, "frame").parse().expect("frame"), word(0), word(16))
+        })
+        .collect();
+    let frames: Vec<u32> = targets.iter().map(|t| t.0).collect();
+    assert_eq!(frames, [[291; 4], [295; 4], [298; 4]].concat());
+    assert!(
+        targets
+            .iter()
+            .all(|&(_, ship, target)| (16..=18).contains(&ship) && (target == 0xd || target == 0xe)),
+        "{targets:?}"
+    );
+}
