@@ -319,8 +319,11 @@ impl ScriptCamera {
             Vector::from_words(s.camera_position),
         );
         let world_t = mul_transform(&self.start, &local);
-        camera.camera.world = world_t.rotation;
-        camera.camera.world_pos = world_t.translation;
+        // `SetWorld`: the pose and the view marked stale, so the frame's
+        // view follows the script.
+        camera
+            .camera
+            .set_world(world_t.rotation, world_t.translation);
     }
 
     /// `ScriptCameraIsFinished`: no script, or the script's state is

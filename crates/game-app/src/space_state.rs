@@ -517,6 +517,9 @@ pub struct SpaceApp {
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
     pub script_effects: crate::space_camera_script::ScriptEffects,
+    /// `HudCameraUpdate`'s cursor and letterbox latch this frame, for the
+    /// client to apply after the update (D2019).
+    pub hud_latch: Option<crate::hud_camera::CinematicLatch>,
 }
 
 impl SpaceApp {
@@ -584,6 +587,7 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             script_latch: false,
             script_effects: Vec::new(),
+            hud_latch: None,
         }
     }
 
@@ -787,6 +791,13 @@ where
                 .active_camera()
                 .is_some_and(|c| !c.has_no_target());
         if hud {
+            // The head: the cursor and letterbox latch under control
+            // exclusion 4.
+            app.hud_latch = crate::hud_camera::cinematic_latch(
+                world,
+                app.cameras.active_camera().and_then(|c| c.watched),
+                skip_local_server_tick,
+            );
             let fire = crate::hud_camera::update_fire(
                 &mut app.hud_camera.borrow_mut(),
                 &mut crate::player_behavior::PlayerShip {
