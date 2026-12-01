@@ -5,7 +5,7 @@
 //! caller hands the file, the extra material files, and where the script
 //! names and material entries go.
 
-use neuron_client::engine::{Engine, EngineInstances, MaterialEntry};
+use neuron_client::engine::{Engine, EngineInstances, MaterialEntry, SceneHandle};
 use neuron_client::render::ff::device::Backend;
 use std::sync::Arc;
 
@@ -133,9 +133,17 @@ pub trait InstanceEngine {
         scale: f32,
         factor: f32,
     ) -> u32;
+    /// The shared scene and animation, which a scene script's objects
+    /// keep (none for an engine that has no scene).
+    fn scene_handle(&self) -> Option<SceneHandle> {
+        None
+    }
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
+    fn scene_handle(&self) -> Option<SceneHandle> {
+        Some(EngineInstances::scene_handle(self))
+    }
     fn load_instance(
         &mut self,
         file: &[u8],
@@ -189,6 +197,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
 }
 
 impl<B: Backend + 'static> InstanceEngine for Engine<B> {
+    fn scene_handle(&self) -> Option<SceneHandle> {
+        Some(Engine::scene_handle(self))
+    }
     fn load_instance(
         &mut self,
         file: &[u8],

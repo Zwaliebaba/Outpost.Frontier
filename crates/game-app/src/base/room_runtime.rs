@@ -559,49 +559,81 @@ fn props(
         if !game.rtc_slider.is_enabled_id(p.priority, reports) {
             continue;
         }
-        {
-            let template = p.template.clone().unwrap_or_default();
-            let (id, found, mesh, materials) = resolve_prop(&template, p.category, base, game);
-            let mut scripts = ScriptSet::default();
-            let mut entries = Vec::new();
-            let loaded = engine.as_deref_mut().and_then(|engine| {
-                let mesh = mesh.as_deref().filter(|_| found)?;
-                let loaded = engine.load_instance(
-                    mesh,
-                    Some(&mut scripts),
-                    &materials,
-                    Some(&mut entries),
-                    reports,
-                );
-                engine.place_instance(
-                    loaded.instance,
-                    &instance_matrix(p.frame.pos, p.frame.orient),
-                );
-                Some(loaded)
-            });
-            out.push(RuntimeProp {
-                name: p.name.clone().unwrap_or_default(),
-                template,
-                id,
-                found,
-                mesh,
-                materials,
-                category: p.category,
-                main: p.room_main,
-                visible: p.visible,
-                lit: p.lit,
-                fog: p.fog,
-                running_lights: p.running_lights,
-                light_group: p.light_group,
-                layer: p.layer,
-                render: p.render_type.cast_signed(),
-                loaded,
-                scripts,
-                entries,
-            });
-        }
+        let mut prop = load_prop(
+            p.template.as_deref().unwrap_or_default(),
+            p.name.as_deref().unwrap_or_default(),
+            p.category,
+            &p.frame,
+            base,
+            game,
+            engine.as_deref_mut(),
+            reports,
+        );
+        prop.main = p.room_main;
+        prop.visible = p.visible;
+        prop.lit = p.lit;
+        prop.fog = p.fog;
+        prop.running_lights = p.running_lights;
+        prop.light_group = p.light_group;
+        prop.layer = p.layer;
+        prop.render = p.render_type.cast_signed();
+        out.push(prop);
     }
     out
+}
+
+/// `new FObjectProp(room, data)` and its `Load`: the template resolved by
+/// category, its engine instance loaded (with its script set and material
+/// entries) and placed at `frame`, when found and there is an engine. The
+/// record's flags start as the constructor leaves them (visible, lit,
+/// fogged; light group 0, layer 0, render 0); the room's props then take
+/// their record's.
+#[allow(clippy::too_many_arguments)]
+pub fn load_prop(
+    template: &[u8],
+    name: &[u8],
+    category: i32,
+    frame: &Frame,
+    base: u32,
+    game: &GameData,
+    engine: Option<&mut (dyn InstanceEngine + '_)>,
+    reports: &mut Reports,
+) -> RuntimeProp {
+    let (id, found, mesh, materials) = resolve_prop(template, category, base, game);
+    let mut scripts = ScriptSet::default();
+    let mut entries = Vec::new();
+    let loaded = engine.and_then(|engine| {
+        let mesh = mesh.as_deref().filter(|_| found)?;
+        let loaded = engine.load_instance(
+            mesh,
+            Some(&mut scripts),
+            &materials,
+            Some(&mut entries),
+            reports,
+        );
+        engine.place_instance(loaded.instance, &instance_matrix(frame.pos, frame.orient));
+        Some(loaded)
+    });
+    RuntimeProp {
+        name: name.to_vec(),
+        template: template.to_vec(),
+        id,
+        found,
+        mesh,
+        materials,
+        category,
+        main: false,
+        visible: true,
+        lit: true,
+        fog: true,
+        running_lights: false,
+        light_group: 0,
+        layer: 0,
+        render: 0,
+        loaded,
+        scripts,
+        entries,
+    }
 }
 
 /// `RoomControlBuildButtons`'s buttons.
