@@ -7,10 +7,11 @@
 //! (`rpc_iclient_args.h`, `common_server_types.h`); bytes the sender never
 //! sets are written as zeros where rpclocal zeroes them.
 
-use game_sim::protocol::common::{ActivateEquip, SetTarget};
+use game_sim::protocol::common::{ActivateEquip, SetTarget, TractorObjects};
 use game_sim::protocol::records::EquipRecord;
 use game_sim::protocol::to_client::{
-    CharSelectVerified, Launch, RequestSpaceScript, SetMissionObjectives, SetReputation,
+    CharSelectVerified, ItemTractored, Launch, RequestSpaceScript, SetMissionObjectives,
+    SetReputation, UseItem,
 };
 
 use crate::oracle::json::OracleJson;
@@ -69,6 +70,42 @@ pub fn set_target(info: &SetTarget) -> Vec<u8> {
     out.extend_from_slice(&info.target_sub_obj_id.to_le_bytes());
     out.extend_from_slice(&[0; 2]);
     out
+}
+
+/// `FPayloadServerItemTractored` (0x0c bytes): the loot, the tractoring
+/// ship, the tractor's equipment id and the units taken.
+#[must_use]
+pub fn item_tractored(info: &ItemTractored) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x0c);
+    out.extend_from_slice(&info.loot_id.to_le_bytes());
+    out.extend_from_slice(&info.ship_id.to_le_bytes());
+    out.extend_from_slice(&info.tractor_id.to_le_bytes());
+    out.extend_from_slice(&info.units.to_le_bytes());
+    out
+}
+
+/// `FPayloadServerUseItem` (8 bytes): the object, the equipment id and the
+/// count.
+#[must_use]
+pub fn use_item(info: &UseItem) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.extend_from_slice(&info.equip_id.to_le_bytes());
+    out.extend_from_slice(&info.count.to_le_bytes());
+    out
+}
+
+/// `OracleArg(XTractorObjects)`: the ship, the tractor's equipment id and
+/// the target ids.
+pub fn tractor_objects(j: &mut OracleJson, name: &str, info: &TractorObjects) {
+    j.begin_object(name)
+        .uint("ObjectId", info.object_id)
+        .uint("TractorEquipId", u32::from(info.tractor_equip_id))
+        .begin_array("TargetIds");
+    for &id in &info.target_ids {
+        j.item_uint(id);
+    }
+    j.end_array().end_object();
 }
 
 /// `FServerRequestSpaceScriptInfo` (0x118 bytes): the object, the name in
@@ -210,6 +247,19 @@ mod tests {
         assert_eq!(script.len(), 0x118);
         assert_eq!(&script[4..7], b"ab\0");
         assert_eq!(&script[0x114..], 1u32.to_le_bytes());
+        let tractored = item_tractored(&ItemTractored {
+            loot_id: 0x4c,
+            ship_id: 0xb,
+            tractor_id: 0x22,
+            units: 3,
+        });
+        assert_eq!(hex(&tractored), "4c0000000b00000022000300");
+        let used = use_item(&UseItem {
+            object_id: 0xb,
+            equip_id: 0x13,
+            count: 1,
+        });
+        assert_eq!(hex(&used), "0b00000013000100");
     }
 
     fn hex(bytes: &[u8]) -> String {
