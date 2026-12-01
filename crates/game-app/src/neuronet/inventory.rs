@@ -9,7 +9,8 @@
 //! `NnInventoryOpenDealer`): the inventory under the NeuroNet bar's
 //! inventory button, the dealer next to it, both bound and opened; the
 //! bar's open animation then places the button at the panel's origin and
-//! shows the inventory ([`panel_opened`]; the bar's update is D1135's).
+//! shows the inventory ([`open_window`]; the dealer's re-open through the
+//! bar is D1135's, [`panel_opened`] standing in for it).
 //!
 //! The port so far is the windows' trees as they open with the player
 //! docked: the constructors, `Create`, both `Slot45`s, `BindControls`,
@@ -2689,8 +2690,8 @@ impl NnInventory {
         ui.base_update(id);
         if self.need_bind {
             self.bind_controls(ui, id);
-            // `G_NnMainButton->FreeScaledBackground()`: the bar's
-            // background is D1135's.
+            // `G_NnMainButton->FreeScaledBackground()`.
+            crate::neuronet::main_button::free_scaled_background(ui);
         }
         self.refresh_item_list(ui);
         if self.input.ship_arch_id == 0 {
@@ -2982,7 +2983,26 @@ impl Widget for NnInventory {
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
+    /// `NN_Inventory::Slot23`: 0xEF02 is `Close` (the attached dealer
+    /// hidden with its trade mode reset, the window unlinked and deleted with
+    /// its subtree; the saved loadout's reload and the result callback are
+    /// D1148's); anything else is `WinControl`'s.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
+        if msg == 0xef02 {
+            let dealer_shown = |d: &NodeId| ui.node(*d).is_some_and(|n| n.flags & VISIBLE != 0);
+            if let Some(dealer) = self.dealer.filter(dealer_shown) {
+                flags_and(ui, Some(dealer), 0xfc);
+                if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+                    d.trade_mode = 0;
+                }
+            }
+            // The window's own destructor runs: it is back in its node.
+            ui.lend(id, self, |ui| {
+                ui.reparent(id, None);
+                ui.delete_tree(id);
+            });
+            return true;
+        }
         base::broadcast(ui, id, self, msg)
     }
     /// `NN_Inventory::SetProperty` / `NN_Dealer::SetProperty`: no message
@@ -3068,7 +3088,7 @@ pub fn open_dealer(
 /// for panel 0x66: `Win3DFindByName("NN_Inventory")`, else
 /// `WinFactoryCreate("NN_Inventory", "NN_Inventory", button, 0)`) under
 /// the bar's inventory button `panel_button`, with the input the window
-/// reads; the bar's open ([`panel_opened`]) follows. `None` when the window
+/// reads; the bar's slot 23 0xEF01 ([`open_window`]) follows. `None` when the window
 /// cannot be made.
 pub fn open_own(ui: &mut Ui, panel_button: NodeId, input: &InventoryInput) -> Option<NodeId> {
     let window = match ui.find_by_name(INVENTORY) {
@@ -3087,10 +3107,16 @@ pub fn open_own(ui: &mut Ui, panel_button: NodeId, input: &InventoryInput) -> Op
     Some(window)
 }
 
-/// The bar's open of the inventory panel (`NN_MainButton::OpenPanel`, then
-/// `Update` at the end of its animation; the bar's events and update are
-/// D1135's): the button shown, then placed at the panel's origin, the
-/// window opened (slot 23's 0xEF01) and shown.
+/// `NnInventory::Slot23(0xEF01)` on the window `window`: the window and its
+/// dealer shown and updated (the bar's `OnScaleFinished`).
+pub fn open_window(ui: &mut Ui, window: NodeId) {
+    let _ = with_window(ui, Some(window), |w, ui, id| w.open_window(ui, id));
+}
+
+/// The bar's open of the dealer's inventory panel (`NN_MainButton::
+/// OpenPanel`, then `OnScaleFinished`), which the dealer's re-open through
+/// the bar (D1135) leaves to its caller: the button shown, then placed at
+/// the panel's origin, the window opened (slot 23's 0xEF01) and shown.
 pub fn panel_opened(ui: &mut Ui, panel_button: NodeId, origin: Vector, window: NodeId) {
     flags_or(ui, Some(panel_button), ACTIVE | VISIBLE);
     ui.set_position(panel_button, origin);

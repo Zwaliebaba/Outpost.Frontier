@@ -6,19 +6,20 @@
 //!
 //! The NeuroNet bar opens it as panel 0x65 (`NN_MainButton::OpenPanel`,
 //! `OnScaleFinished`): the window made under the bar's player-information
-//! button, the button placed at the panel's origin, the window shown
-//! ([`panel_opened`]; the bar's update and animations are D1135's).
+//! button at the end of the bar's slide and scale ([`make`], through
+//! [`crate::neuronet::SharedPanelMaker`]).
 //!
 //! The port so far: the construction (`NN_PlayerInfo::NN_PlayerInfo`,
 //! `Create`), `Draw`'s rows (filled from the first row, the rest hidden,
 //! the frame column joined), `SortFactions`, the statistics and the faction
 //! list of `OnPlayerStats` over a [`PlayerStats`] and a [`PlayerInfoInput`]
 //! its owner sets (the constructor's visit flags of "he_p_grp" stored in
-//! its visit map), and `SetProperty`'s scroll and infocard close. Left
+//! its visit map), `SetProperty`'s scroll and infocard close, and slot 23's
+//! 0xEF02 (the close). Left
 //! (D1151): those visit flags told to the server, the stats request once a
 //! second and the delivery of its answer, the close button, the faction
 //! infocard (`ShowFactionInfocard`), the reputation bars' darkening quads
-//! and the pulsed colour of the player's own faction, and slot 23's 0xEF02.
+//! and the pulsed colour of the player's own faction.
 
 use std::collections::BTreeMap;
 
@@ -200,7 +201,7 @@ impl Default for NnPlayerInfo {
         Self {
             control: WinControl::default(),
             // `GbSinglePlayer` starts true; a multiplayer sheet comes from
-            // the factory `panel_opened` shadows the class with.
+            // the factory `make` shadows the class with.
             input: PlayerInfoInput {
                 single_player: true,
                 affiliation: u32::MAX,
@@ -738,7 +739,18 @@ impl Widget for NnPlayerInfo {
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
+    /// `NN_PlayerInfo::Slot23` (the body `NN_Help`'s is folded with): 0xEF02
+    /// unlinks and deletes the window with its subtree; anything else is
+    /// `WinControl`'s.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
+        if msg == 0xef02 {
+            // The window's own destructor runs: it is back in its node.
+            ui.lend(id, self, |ui| {
+                ui.reparent(id, None);
+                ui.delete_tree(id);
+            });
+            return true;
+        }
         base::broadcast(ui, id, self, msg)
     }
     /// `NN_PlayerInfo::SetProperty`: the scroll's value, the infocard's
@@ -762,7 +774,7 @@ impl Widget for NnPlayerInfo {
 }
 
 /// `WINFACTORY<NN_PlayerInfo>`: the single-player sheet (`Create` reads
-/// `SinglePlayer()`, whose flag starts true); [`panel_opened`] shadows the
+/// `SinglePlayer()`, whose flag starts true); [`make`] shadows the
 /// class with the multiplayer one around a multiplayer open.
 pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || Box::new(NnPlayerInfo::default()));
@@ -787,19 +799,11 @@ pub fn set_player_visit_flags(map: &mut BTreeMap<u32, u8>, id: u32, flags: u8) {
     map.insert(id, flags);
 }
 
-/// The bar's open of the panel (`OpenPanel`, then `OnScaleFinished`; the
-/// bar's update and animations are D1135's): the panel's button shown, the
-/// window made under it (its constructor's visit flags of "he_p_grp" stored
-/// in the player's visit map, `input`'s), the button placed at the panel's
-/// origin, the window's slot 23 0xEF01 (`WinControl`'s, which takes nothing)
-/// and the window shown.
-pub fn panel_opened(
-    ui: &mut Ui,
-    button: NodeId,
-    origin: Vector,
-    mut input: PlayerInfoInput,
-) -> Option<NodeId> {
-    flags_or(ui, Some(button), ACTIVE | VISIBLE);
+/// The bar's make of the panel's window (`NN_MainButton::OnScaleFinished`:
+/// `WinFactoryCreate("NN_PlayerInfo", ..., button, 0)`): the window made
+/// under the button `button` with `input`, its constructor's visit flags
+/// of "he_p_grp" stored in the player's visit map (`input`'s).
+pub fn make(ui: &mut Ui, button: NodeId, mut input: PlayerInfoInput) -> Option<NodeId> {
     set_player_visit_flags(
         &mut input.visit_flags,
         group_id(b"he_p_grp"),
@@ -816,8 +820,6 @@ pub fn panel_opened(
     if let Some(w) = ui.widget_mut::<NnPlayerInfo>(id) {
         w.input = input;
     }
-    ui.set_position(button, origin);
-    flags_or(ui, Some(id), ACTIVE | VISIBLE);
     Some(id)
 }
 
