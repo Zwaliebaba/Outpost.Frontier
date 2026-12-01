@@ -1284,8 +1284,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             };
             crate::hud::update_flight(ui, hud, player);
             if watching && options {
+                // The scene: the shared world, the player's ship and the
+                // listener camera (the active space camera).
+                let scene = match (
+                    core.session.as_deref_mut(),
+                    app.cameras.active_camera().map(|c| c.camera),
+                ) {
+                    (Some(session), Some(listener)) => Some(crate::hud::RenderScene {
+                        world: session.world(),
+                        ship,
+                        listener,
+                    }),
+                    _ => None,
+                };
                 #[allow(clippy::cast_possible_truncation)]
-                crate::hud::render(ui, hud, frame.frame_time as f32);
+                crate::hud::render(ui, hud, frame.frame_time as f32, scene);
             }
         }
         if let Some(change) = app.music_change.take() {
