@@ -558,7 +558,7 @@ const TADDRESS_WRAP: u32 = 1;
 /// `FGateTunnel::Draw`'s calls on the immediate layer (the camera already
 /// applied): no culling, the depth writes as the tunnel says, blending on,
 /// wrapped texture coordinates; each layer's blend (alpha for layer 0,
-/// additive for layer 1) and each strip its layer's texture (frame 0,
+/// premultiplied for layer 1) and each strip its layer's texture (frame 0,
 /// `textures` by layer), its vertices' coordinates, colours and positions;
 /// then culling, depth writes and no blending again.
 pub fn draw_tunnel<B: Backend>(
@@ -579,7 +579,7 @@ pub fn draw_tunnel<B: Backend>(
             layer = Some(strip.layer);
             match strip.blend {
                 TunnelBlend::Alpha => im.set_blend_func(BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA),
-                TunnelBlend::Additive => im.set_blend_func(BLEND_ONE, BLEND_INV_SRC_ALPHA),
+                TunnelBlend::Premultiplied => im.set_blend_func(BLEND_ONE, BLEND_INV_SRC_ALPHA),
             }
         }
         im.bind_texture(textures.get(strip.layer).copied().unwrap_or(0));
