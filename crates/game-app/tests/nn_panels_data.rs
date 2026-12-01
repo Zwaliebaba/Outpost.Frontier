@@ -45,7 +45,7 @@ use std::rc::Rc;
 
 use game_app::base::market::ClientMarket;
 use game_app::cameras::StillCamera;
-use game_app::hud_events::{EVENT_CANCEL, EventServices, HudEvents, dispatch};
+use game_app::hud_events::{self, EVENT_CANCEL, EventServices, HudEvents, dispatch};
 use game_app::intro::char_select_single::{Roster, RosterRow};
 use game_app::neuronet::help::{self, HelpInput};
 use game_app::neuronet::inventory::{self, InventoryInput};
@@ -851,7 +851,7 @@ fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
     };
     // The client's HUD command registry over the engine's services, so the
     // menu's input focus and events route the cancel as in the client.
-    let events = Rc::new(RefCell::new(HudEvents::default()));
+    let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
     {
         let ui = engine.ui_mut().unwrap();
         let inner = std::mem::replace(
@@ -863,7 +863,22 @@ fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
             events: Rc::clone(&events),
         });
     }
-    let menu = pause::open(engine.ui_mut().unwrap(), input).expect("NN_Pause");
+    // The script's `command USER_PAUSE`: a mode-1 key down the main command
+    // handler takes, opening the menu behind its gates (docked, no NeuroNet
+    // screen, the tick running, no transition).
+    {
+        let mut e = events.borrow_mut();
+        e.main.pause_gates_open = true;
+        e.main.pause = input;
+        e.record.down = true;
+    }
+    assert!(hud_events::dispatch(
+        engine.ui_mut().unwrap(),
+        &events,
+        hud_events::USER_PAUSE,
+        1
+    ));
+    let menu = pause::find(engine.ui_mut().unwrap()).expect("NN_Pause");
     for _ in 0..2 {
         frame(engine);
     }
