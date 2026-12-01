@@ -465,6 +465,23 @@ pub fn show_base_arrival(
 }
 
 /// `NnArrivalTextShowBase`: [`ensure`], then `ShowBaseArrival`.
+/// `NnArrivalTextShowRaw(delay, ids)`: the window ensured, its delay set,
+/// no wait for the letterbox, and the caption's text the resource's
+/// (property `0x1e`).
+pub fn show_raw(ui: &mut Ui, window: &mut Option<NodeId>, delay: f32, ids: u32) {
+    let Some(id) = ensure(ui, window) else {
+        return;
+    };
+    let Some(w) = ui.widget_mut::<NnArrivalText>(id) else {
+        return;
+    };
+    w.delay = delay;
+    w.wait_for_letterbox = false;
+    if let Some(caption) = w.caption {
+        ui.property(caption, Property::Other(0x1e, ids as usize, 0));
+    }
+}
+
 pub fn show_base(
     ui: &mut Ui,
     window: &mut Option<NodeId>,

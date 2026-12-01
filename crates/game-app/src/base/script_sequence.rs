@@ -344,6 +344,9 @@ pub trait SequenceHost {
     /// `SetGameflowArrivalDelayMs`: the arrival caption waits for the
     /// script just added.
     fn set_arrival_delay(&mut self, _ms: u32) {}
+    /// `NnArrivalTextShowRaw(delay, ids)`: a scene entity's caption
+    /// (`TextStart` seconds, `TextString` resource id).
+    fn arrival_text_show_raw(&mut self, _delay: f32, _ids: u32) {}
     /// The gameflow's skip latch (`GfScriptSequenceSkipLatch`).
     fn skip_latch(&self) -> bool {
         false
@@ -972,6 +975,13 @@ impl GfScript {
             let room_data = sc.room.and_then(|r| sc.cx.rooms.room_data(r));
             let object = match snap.kind {
                 entity::SCENE => {
+                    // Both user values found: `NnArrivalTextShowRaw(TextStart,
+                    // TextString)` (MSVCRT `atof` stored as a float, `atol`).
+                    if let (Some(start), Some(string)) = (user(b"TextStart"), user(b"TextString")) {
+                        let start = neuron_core::msvcrt::atof(start) as f32;
+                        let string = msvcrt_atoi(string).cast_unsigned();
+                        sc.cx.host.arrival_text_show_raw(start, string);
+                    }
                     if let Some(p) = user(b"priority") {
                         self.priority = msvcrt_atoi(p);
                     }

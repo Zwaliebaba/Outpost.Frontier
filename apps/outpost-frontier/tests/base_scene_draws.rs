@@ -292,6 +292,19 @@ fn the_first_base_draws_its_room() {
                 .frame_scene(input, &mut Viewer, None, space.as_mut()),
         };
         if cx.core.frame == JUDGED_FRAME {
+            // The story scene's caption (`NnArrivalTextShowRaw`): its text's
+            // length (property `0x20`).
+            let window = cx.core.nn_arrival_text;
+            let caption_length = window.and_then(|w| {
+                let ui = cx.interface.ui_mut()?;
+                let caption = ui
+                    .widget_mut::<game_app::neuronet::arrival_text::NnArrivalText>(w)?
+                    .caption?;
+                Some(ui.property(
+                    caption,
+                    neuron_client::ui::tree::Property::Other(0x20, 0, 0),
+                ))
+            });
             let packets = &cx.interface.device().backend.draws[before..];
             let lit_draws = packets
                 .iter()
@@ -319,6 +332,7 @@ fn the_first_base_draws_its_room() {
                 fogged_draws,
                 letterboxed_draws,
                 cx.core.cinema.fade.level,
+                caption_length,
             ));
         }
     }
@@ -333,11 +347,18 @@ fn the_first_base_draws_its_room() {
         fogged_draws,
         letterboxed,
         fade,
+        caption,
     ) = judged.expect("the run reached the judged frame");
     println!(
         "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights, \
          {backdrops} backdrops), {scene_draws} scene draws ({lit_draws} lit, \
-         {fogged_draws} fogged, {letterboxed} between the letterbox's bars), fade {fade}"
+         {fogged_draws} fogged, {letterboxed} between the letterbox's bars), fade {fade}, caption {caption:?}"
+    );
+    // The story scene's `TextStart` and `TextString` show the arrival
+    // caption ("PLANET WHITEHARBOR, CINDERWELL SYSTEM.").
+    assert!(
+        caption.is_some_and(|n| n > 0),
+        "the scene's caption has its text: {caption:?}"
     );
     // `EnterGameflowBase` opens the fade `RequestLand`'s cut closed.
     assert!(fade < 1.0, "the base fades in: fade level {fade}");

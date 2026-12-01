@@ -87,6 +87,9 @@ pub struct GameflowEffects {
     pub hold: bool,
     /// The arrival caption's delay.
     pub arrival_delay_ms: Option<u32>,
+    /// A scene's caption (`NnArrivalTextShowRaw`): its delay's bits and
+    /// its resource id.
+    pub arrival_raw: Option<(u32, u32)>,
     /// The hotspots locked (true) or unlocked.
     pub hotspot_lock: Option<bool>,
     /// The software cursor drawn or not.
@@ -352,6 +355,9 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn set_arrival_delay(&mut self, ms: u32) {
         self.effects.arrival_delay_ms = Some(ms);
+    }
+    fn arrival_text_show_raw(&mut self, delay: f32, ids: u32) {
+        self.effects.arrival_raw = Some((delay.to_bits(), ids));
     }
     fn lock_hotspots(&mut self, locked: bool) {
         self.effects.hotspot_lock = Some(locked);
@@ -663,6 +669,12 @@ impl ClientLocationHost<'_> {
             && let Some(ui) = self.ui.as_deref_mut()
         {
             ui.cursor_drawn = on;
+        }
+        if let Some((delay, ids)) = self.effects.arrival_raw.take()
+            && let (Some(ui), Some(window)) =
+                (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
+        {
+            crate::neuronet::arrival_text::show_raw(ui, window, f32::from_bits(delay), ids);
         }
         let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
