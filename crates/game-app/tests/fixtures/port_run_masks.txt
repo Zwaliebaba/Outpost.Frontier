@@ -26,3 +26,9 @@ port-l1    loaded         ButtonControl2      ctl   D1232
 port-l1    loaded         ButtonControl3      ctl   D1232
 port-l1    loaded         ButtonControl4      ctl   D1232
 port-l1    loaded         ButtonControl5      ctl   D1232
+port-t1    *              ToolTip             pos   D1233
+port-t1    *              ToolTip             text  D1233
+port-t1    *              ToolTip             tw    D1233
+port-t1    *              Rollover            pos   D1233
+port-t1    *              Rollover            text  D1233
+port-t1    subtarget-next SubtargetName       text  D1233
