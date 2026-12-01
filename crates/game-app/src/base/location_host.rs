@@ -862,6 +862,23 @@ impl LocationHost for ClientLocationHost<'_> {
             lines.push(room_flashlights_line(*frame, &runtime));
         }
         self.runtimes.insert(room, runtime);
+        // The runtime's tail (`room_control.cpp:2424-2440`): the fade
+        // opened at its duration's speed, the letterbox away, the cursor
+        // drawn, the time held and the hotspots unlocked. A scene the
+        // room's entry starts after this can take the cursor away again.
+        if let Some(c) = self.cinema.as_deref_mut() {
+            let speed = (1.0 / f64::from(c.fade.duration)) as f32;
+            c.fade.set_target(0.0, speed);
+            let opaque = c.fade.opaque();
+            c.letterbox.set_target(0.0, 3.0, opaque);
+        }
+        // Drawn now; an earlier request of this frame is overtaken.
+        self.effects.cursor_draw = None;
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.cursor_drawn = true;
+        }
+        self.effects.hold = true;
+        self.effects.hotspot_lock = Some(false);
     }
     /// `DestroyRoomRuntime`: its props' instances and material entries
     /// given back to the engine.
@@ -1325,5 +1342,38 @@ mod tests {
         );
         assert!(host.sync_failed);
         assert_eq!(host.read_room(b"missing.ini"), RoomData::default());
+    }
+
+    #[test]
+    fn a_new_room_fades_in_and_gives_the_cursor_back() {
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut cinema = Cinema::default();
+        // A door's fade has ended in black with the cursor off.
+        cinema.fade.set_immediate(1.0);
+        ui.cursor_drawn = false;
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.game = Some(&game);
+        host.cinema = Some(&mut cinema);
+        host.effects.cursor_draw = Some(false);
+        host.effects.hotspot_lock = Some(true);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        assert_eq!(host.effects.cursor_draw, None);
+        assert_eq!(host.effects.hotspot_lock, Some(false));
+        assert!(host.effects.hold);
+        assert!(host.ui.as_deref().is_some_and(|u| u.cursor_drawn));
+        // A scene of the room takes the cursor away; it comes back once
+        // the fade is clear.
+        host.ui.as_deref_mut().unwrap().cursor_drawn = false;
+        for _ in 0..40 {
+            host.update_cinema(5, 1.0 / 30.0);
+        }
+        let fade = host.cinema.as_deref().unwrap().fade;
+        assert_eq!((fade.level, fade.target), (0.0, 0.0));
+        assert!(host.ui.as_deref().is_some_and(|u| u.cursor_drawn));
     }
 }
