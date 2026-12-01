@@ -99,9 +99,21 @@ ORACLE_HEX_ARG(FServerRepairObjectInfo)
 ORACLE_HEX_ARG(FServerBurnFuseInfo)
 ORACLE_HEX_ARG(FPayloadServerSetCamera)
 ORACLE_HEX_ARG(FPayloadServerSetDirective)
-ORACLE_HEX_ARG(Costume)
 
 #undef ORACLE_HEX_ARG
+
+// A Costume's accessory slots past AccessoryCount are not defined: the
+// sender fills only the counted ones, and the rest are whatever its stack
+// held (they differ from run to run and from one comm to the next). The
+// record writes them as zeros, so it carries only the defined bytes.
+void OracleArg(FOracleJson& J, char const* Name, Costume const& Value)
+{
+    Costume Defined = Value;
+    unsigned const Count = Value.AccessoryCount < 8u ? Value.AccessoryCount : 8u;
+    for (unsigned Index = Count; Index < 8u; ++Index)
+        Defined.AccessoryIds[Index] = 0;
+    HexBytes(J, Name, Defined);
+}
 
 void OracleArg(FOracleJson& J, char const* Name, Vector const& Value)
 {

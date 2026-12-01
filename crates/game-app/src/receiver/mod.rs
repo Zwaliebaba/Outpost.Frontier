@@ -13,7 +13,7 @@
 //! `Shutdown` (15), the creates (46, 47), `SendServerLaunch` (60),
 //! `SendServerRequestCreateShipResp` (61), `SendServerRequestSpaceScript`
 //! (62), `SendServerSetReputation` (66), `SendServerSetMissionObjectives`
-//! (72), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
+//! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
 //! `SendCommonSetTarget` (4),
 //! the seven `MISCOBJUPDATE` slots (113 to 120), `SendServerSetMusic` (122)
 //! and `SendServerPlaySoundEffect` (124), and the location controller's
@@ -38,8 +38,8 @@ use game_sim::protocol::common::{
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestSpaceScript, SetMissionMessage, SetMissionObjectives, SetMusic,
-    SetReputation,
+    RequestCreateShipResp, RequestSpaceScript, SetMissionMessage, SetMissionObjectiveState,
+    SetMissionObjectives, SetMusic, SetReputation,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -79,6 +79,8 @@ pub const SLOT_REQUEST_SPACE_SCRIPT: i32 = 62;
 pub const SLOT_SET_REPUTATION: i32 = 66;
 /// `IClient` slot 72.
 pub const SLOT_SET_MISSION_OBJECTIVES: i32 = 72;
+/// `IClient` slot 73.
+pub const SLOT_SET_MISSION_OBJECTIVE_STATE: i32 = 73;
 /// `IClient` slot 81.
 pub const SLOT_LOAD_HINT: i32 = 81;
 /// `IClient` slot 91.
@@ -275,6 +277,9 @@ impl ClientReceiver {
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
                 ServerMessage::SetReputation(m) => self.set_reputation(c, &m),
                 ServerMessage::SetMissionObjectives(m) => self.set_mission_objectives(c, &m),
+                ServerMessage::SetMissionObjectiveState(m) => {
+                    self.set_mission_objective_state(c, &m);
+                }
                 ServerMessage::LoadHint(m) => self.load_hint(c, &m),
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
@@ -571,6 +576,25 @@ impl ClientReceiver {
             },
         );
         self.unported_effect("SendServerSetMissionObjectives");
+    }
+
+    /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
+    /// record as `DeliverSetMissionObjectiveState` hands it over (the index
+    /// byte with its three pad bytes zeroed, the state word widened), then
+    /// `BestPathSetObjectiveState`, P5.7's.
+    fn set_mission_objective_state(&mut self, client_id: u32, m: &SetMissionObjectiveState) {
+        let mut info = [0u8; 12];
+        info[0..4].copy_from_slice(&m.field_00.to_le_bytes());
+        info[4] = m.field_04.to_le_bytes()[0];
+        info[8..12].copy_from_slice(&u32::from(m.field_08).to_le_bytes());
+        self.call(
+            SLOT_SET_MISSION_OBJECTIVE_STATE,
+            "SendServerSetMissionObjectiveState",
+            |a| {
+                a.uint("ClientId", client_id).bytes("Info", &info);
+            },
+        );
+        self.unported_effect("SendServerSetMissionObjectiveState");
     }
 
     /// `IClientImpl::SendServerLoadHint` (slot 81): a costume hint (kind 1)
