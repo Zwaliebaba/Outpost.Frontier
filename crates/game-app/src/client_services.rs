@@ -20,6 +20,12 @@ pub struct ClientServiceState {
     /// HUD's commands and the HUD's render read it after that and before
     /// the next change of the objects (D1116).
     pub player_ship: bool,
+    /// `G_bNnScreenUp`, the location's transition and the player's base
+    /// (`GetPlayerBaseId`), brought in line with the client before each
+    /// interface update.
+    pub nn_screen_up: bool,
+    pub location_in_transition: bool,
+    pub docked: bool,
     /// The client's performance options (`FindPerfOption`'s registry) once
     /// the start-up loaded them; `None` leaves the question to the given
     /// services.
@@ -94,6 +100,15 @@ impl UiServices for ClientServices {
     /// The client's answer (D1116's player part removed).
     fn player_ship(&mut self) -> bool {
         self.state.borrow().player_ship
+    }
+    fn nn_screen_up(&mut self) -> bool {
+        self.state.borrow().nn_screen_up
+    }
+    fn location_in_transition(&mut self) -> bool {
+        self.state.borrow().location_in_transition
+    }
+    fn docked(&mut self) -> bool {
+        self.state.borrow().docked
     }
     fn game_option(&mut self, index: u32) -> i32 {
         self.inner.game_option(index)

@@ -733,12 +733,22 @@ impl HudContactList {
     }
 }
 
-/// `HudIsMousePickBlocked`: blocked without the cursor, while the local
-/// server's tick is paused, and without the player's ship. The NeuroNet
-/// screen's test, the location's transition and the docked player's
-/// answer are D2000's.
+/// `HudIsMousePickBlocked` (`hud_target.cpp:413-438`): blocked while a
+/// NeuroNet screen is up, without the cursor, while the local server's
+/// tick is paused and while the location is in transition; not blocked when
+/// docked; otherwise blocked without the player's ship.
 pub fn mouse_pick_blocked(ui: &mut Ui) -> bool {
-    !ui.cursor_drawn || ui.services.skip_local_server_tick() || !ui.services.player_ship()
+    if ui.services.nn_screen_up()
+        || !ui.cursor_drawn
+        || ui.services.skip_local_server_tick()
+        || ui.services.location_in_transition()
+    {
+        return true;
+    }
+    if ui.services.docked() {
+        return false;
+    }
+    !ui.services.player_ship()
 }
 
 /// The element (`HUD_ContactList`'s `HUDItem` face).
@@ -836,6 +846,78 @@ mod tests {
     use neuron_client::ui::widescreen::Surface;
 
     use super::*;
+
+    /// `HudIsMousePickBlocked`'s order: the NeuroNet screen, the cursor,
+    /// the paused tick and the transition block; docked does not; else the
+    /// player's ship decides.
+    #[test]
+    fn the_pick_is_blocked_in_the_references_order() {
+        #[derive(Clone, Copy, Default)]
+        struct State {
+            screen: bool,
+            paused: bool,
+            transition: bool,
+            docked: bool,
+            ship: bool,
+        }
+        struct Services(State);
+        impl neuron_client::ui::services::UiServices for Services {
+            fn nn_screen_up(&mut self) -> bool {
+                self.0.screen
+            }
+            fn skip_local_server_tick(&mut self) -> bool {
+                self.0.paused
+            }
+            fn location_in_transition(&mut self) -> bool {
+                self.0.transition
+            }
+            fn docked(&mut self) -> bool {
+                self.0.docked
+            }
+            fn player_ship(&mut self) -> bool {
+                self.0.ship
+            }
+        }
+        let blocked = |cursor: bool, state: State| {
+            let mut ui = Ui::new(Surface::new(1024, 768));
+            ui.cursor_drawn = cursor;
+            ui.services = Box::new(Services(state));
+            mouse_pick_blocked(&mut ui)
+        };
+        let flying = State {
+            ship: true,
+            ..State::default()
+        };
+        assert!(!blocked(true, flying));
+        assert!(blocked(false, flying), "no cursor");
+        for state in [
+            State {
+                screen: true,
+                ..flying
+            },
+            State {
+                paused: true,
+                ..flying
+            },
+            State {
+                transition: true,
+                ..flying
+            },
+            State {
+                screen: true,
+                docked: true,
+                ..flying
+            },
+        ] {
+            assert!(blocked(true, state));
+        }
+        let docked = State {
+            docked: true,
+            ..State::default()
+        };
+        assert!(!blocked(true, docked), "docked without a ship");
+        assert!(blocked(true, State::default()), "in space without a ship");
+    }
 
     #[test]
     fn the_window_is_shown_with_every_child_hidden() {

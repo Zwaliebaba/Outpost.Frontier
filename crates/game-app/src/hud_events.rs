@@ -504,6 +504,15 @@ impl UiServices for EventServices {
     fn player_ship(&mut self) -> bool {
         self.inner.player_ship()
     }
+    fn nn_screen_up(&mut self) -> bool {
+        self.inner.nn_screen_up()
+    }
+    fn location_in_transition(&mut self) -> bool {
+        self.inner.location_in_transition()
+    }
+    fn docked(&mut self) -> bool {
+        self.inner.docked()
+    }
     fn game_option(&mut self, index: u32) -> i32 {
         self.inner.game_option(index)
     }
@@ -591,6 +600,15 @@ mod tests {
             fn game_option(&mut self, index: u32) -> i32 {
                 0x100 + index as i32
             }
+            fn nn_screen_up(&mut self) -> bool {
+                true
+            }
+            fn location_in_transition(&mut self) -> bool {
+                true
+            }
+            fn docked(&mut self) -> bool {
+                true
+            }
         }
         let mut services = EventServices {
             inner: Box::new(Inner),
@@ -598,6 +616,7 @@ mod tests {
         };
         assert!(services.player_ship());
         assert_eq!(services.game_option(7), 0x107);
+        assert!(services.nn_screen_up() && services.location_in_transition() && services.docked());
         let mut defaults = neuron_client::ui::services::NoServices;
         assert!(!defaults.player_ship());
         assert_ne!(defaults.game_option(7), 0x107);
