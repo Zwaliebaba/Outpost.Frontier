@@ -1040,7 +1040,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             }
         }
         self.nav.active_page = None;
-        core.cursor_drawn = true;
+        // MouseSetCursor("Arrow", true); SetClientMouseCursorDrawFlag(1).
+        if let Some(ui) = cx.interface.ui() {
+            ui.set_mouse_cursor(b"Arrow", true);
+            ui.cursor_drawn = true;
+        }
+        cx.core.cursor_drawn = true;
         true
     }
 

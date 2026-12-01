@@ -110,6 +110,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::window::{DisplayMode, WindowEvent};
     use neuron_core::time::InstantClock;
 
+    // `-mousetrace`: the mouse chain's diagnostics on stdout, as with
+    // OUTPOST_MOUSE_TRACE=1 (a port addition; the C++ has no such switch).
+    if std::env::args_os().any(|a| a.eq_ignore_ascii_case("-mousetrace")) {
+        neuron_client::input::mouse::force_trace();
+    }
     let failure = |what: String| io::Error::other(what);
     let mut out = io::stdout().lock();
     writeln!(

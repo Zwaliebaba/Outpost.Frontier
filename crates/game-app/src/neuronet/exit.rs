@@ -220,7 +220,7 @@ impl Widget for NnExit {
         if let Some(pause) = ui.find_by_name(super::pause::CLASS) {
             super::pause::close_now(ui, pause);
         }
-        ui.services.mouse_set_cursor(b"arrow");
+        ui.set_mouse_cursor(b"arrow", false);
         let mut made = Made::default();
         ui.lend(id, self, |ui| made = Self::build(ui, id));
         self.text = made.text;
