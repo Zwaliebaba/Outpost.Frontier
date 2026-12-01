@@ -1,0 +1,179 @@
+//! The single-player client's deaths over the original data (`outdir/`,
+//! decision O15; work package P5.6): `SendServerDestroyObject`'s type 1
+//! death of a freeport 7 dome ([`game_app::destruction`]).
+//!
+//! - `a_destroyed_dome_shatters_into_debris`: a dome the server destroyed
+//!   and held for the client (decision O64), placed beside its base as
+//!   `m01a.ini` places them, dies: its `explosion_space_dome_dmg` starts at
+//!   once, shatters it within its half second into its four parts as
+//!   debris (each a world object with a sphere body and a client record),
+//!   and the dome leaves the client's records and the world's hold. The
+//!   pieces fly from the dome. The contacts the client's collision pass
+//!   reports for them (a piece has no id) are printed: in the C++ run
+//!   (bp1) the base takes them within frames; here none comes yet (D1426).
+//!
+//! Without the data it prints a notice.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use game_app::destruction::{Death, Destruction, DestructionCx};
+use game_app::effect_arch::EffectArchDb;
+use game_app::effect_spawn::SpawnOptions;
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+use game_app::space_effects::SpaceEffects;
+use game_app::space_frame::simulate;
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::object::World;
+use game_sim::object::world::{Assets, SolarSpawn, WorldConfig};
+use game_sim::protocol::ClientMessage;
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::rng::CrtRand;
+use neuron_core::vfs::Host;
+
+fn outdir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+#[test]
+fn a_destroyed_dome_shatters_into_debris() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let debris_db = game_app::debris_arch::DebrisArchDb::from_config(&source, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+
+    // As `m01a.ini` places them: the base and its first dome, 518 m away
+    // and turned to face it.
+    let solar = |world: &mut World, nickname: &[u8], arch: &[u8], at: Vector, orientation| {
+        let spawn = SolarSpawn {
+            archetype: create_id(arch),
+            nickname: create_id(nickname),
+            position: at,
+            orientation,
+            destructible: true,
+            ..SolarSpawn::default()
+        };
+        world.spawn_solar(system, &spawn).expect("the solar")
+    };
+    let base = solar(
+        &mut world,
+        b"fp7base",
+        b"freeport7",
+        Vector::ZERO,
+        Matrix::IDENTITY,
+    );
+    let dome = solar(
+        &mut world,
+        b"freeport7_space_dome1",
+        b"freeport7_space_dome",
+        Vector::new(518.0, 0.0, 0.0),
+        // `orientation = 0, 0, 1, 0`: half a turn about y.
+        Matrix {
+            m: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+        },
+    );
+    let base_id = world.get(base).expect("base").simple.id;
+    let dome_id = world.get(dome).expect("dome").simple.id;
+
+    // The server's destruction, held for the client (O64).
+    world.hold_for_client(dome);
+    world.destroy(dome, 0);
+    world.reap();
+    let held = world.held_handle(dome_id).expect("the dome is held");
+
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id: dome_id,
+            kind: ClientObjectKind::Solar,
+            archetype: create_id(b"freeport7_space_dome"),
+            handle: Some(held),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction {
+        debris_db: Some(std::rc::Rc::new(debris_db)),
+        ..Destruction::default()
+    };
+    macro_rules! cx {
+        () => {
+            DestructionCx {
+                world: &mut world,
+                objects: &mut objects,
+                effects: &mut effects,
+                db: &effects_db,
+                fx: &mut fx,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                player: None,
+                rng: &mut rng,
+            }
+        };
+    }
+    destruction.die(
+        Death {
+            id: dome_id,
+            key,
+            handle: held,
+        },
+        &mut cx!(),
+    );
+    assert_eq!(destruction.explosions.len(), 1, "the dome's explosion");
+
+    let mut most_debris = 0;
+    let mut reports = Vec::new();
+    for _ in 0..30 * 6 {
+        reports.extend(simulate(&mut world, &objects, system, 1, 1.0 / 30.0));
+        destruction.update(1.0 / 30.0, &mut cx!());
+        world.reap();
+        most_debris = most_debris.max(destruction.debris.len());
+    }
+    assert!(most_debris > 0, "the shatter made debris");
+    assert!(
+        objects.get(key).is_none(),
+        "the dome left the client's records"
+    );
+    assert_eq!(world.held_handle(dome_id), None, "and the world's hold");
+    let debris_reports: Vec<_> = reports
+        .iter()
+        .filter_map(|m| match m {
+            ClientMessage::ObjCollision(c) if c.object_id == 0 || c.target_object_id == 0 => {
+                Some(c)
+            }
+            _ => None,
+        })
+        .collect();
+    println!(
+        "{most_debris} pieces at most; {} reports, {} of debris, {} on the base",
+        reports.len(),
+        debris_reports.len(),
+        debris_reports
+            .iter()
+            .filter(|c| c.target_object_id == base_id)
+            .count()
+    );
+    assert_eq!(most_debris, 4, "the dome's four parts");
+}
