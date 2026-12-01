@@ -8,8 +8,9 @@
 //! both runs.
 //!
 //! - `session.jsonl`: the screen changes, the dumps, the waits and the
-//!   script lines' results (`game_app::oracle::compare::session_records`,
-//!   with its D1107 and D1114 masks) up to and including the `until` dump.
+//!   script lines' results (`game_app::oracle::compare::exe_session_records`,
+//!   with its D1107 mask; the screenshots' names compared) up to and
+//!   including the `until` dump.
 //! - `tree.jsonl`: each listed dump's head and nodes, with the masks of the
 //!   port's menu run (`compare::PORT_RUN`) and D290's tolerance; the port's
 //!   dump is renumbered to the C++ one's, since a screen the port changes
@@ -214,8 +215,8 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
         labelled_dump(&port_session, &run.until).map_or(port_session.len(), |(i, _)| i + 1);
     let mut equal = report(
         "session.jsonl",
-        &compare::session_records(&port_session[..port_upto]),
-        &compare::session_records(&cpp_session[..=cpp_at]),
+        &compare::exe_session_records(&port_session[..port_upto]),
+        &compare::exe_session_records(&cpp_session[..=cpp_at]),
     );
     let heights = std::env::var_os("OUTPOST_CLIENT_ORACLE_MASK_HEIGHTS").is_none();
     for label in &run.trees {
@@ -242,8 +243,8 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
         for (row, n) in &counts {
             println!("tree.jsonl {label}: {row}: {n} C++ values masked (port_run_masks.txt)");
         }
-        let cpp_tree = compare::tree_records(&cpp_lines, heights, compare::PORT_RUN);
-        let mut port_tree = compare::tree_records(&port_lines, heights, compare::PORT_RUN);
+        let cpp_tree = compare::exe_tree_records(&cpp_lines, heights, compare::PORT_RUN);
+        let mut port_tree = compare::exe_tree_records(&port_lines, heights, compare::PORT_RUN);
         compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
         equal &= report(&format!("tree.jsonl {label}"), &port_tree, &cpp_tree);
     }

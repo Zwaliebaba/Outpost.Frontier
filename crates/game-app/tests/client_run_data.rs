@@ -6,13 +6,13 @@
 //!
 //! What is compared is `game_app::oracle::compare`'s: in `session.jsonl`
 //! the screen changes, the dumps, the waits and the script lines' results,
-//! without the `start` record's paths, the screenshots' names (D1114) and
-//! the intro base's `room` screen, which the port does not enter yet
-//! (D1107: the line is removed from both files before they are compared);
-//! in `tree.jsonl` every line of every dump without `rtti`, the
-//! screenshots' names and the dump heads' `room` (D1107), and the Options
+//! without the `start` record's paths and the intro base's `room` screen,
+//! which the port does not enter yet (D1107: the line is removed from both
+//! files before they are compared); in `tree.jsonl` every line of every
+//! dump without `rtti`, the dump heads' `room` (D1107), and the Options
 //! page's key names, gamma row and video mode text, which the port's
-//! preferences window does not have yet (D1111, `compare::PORT_RUN`). Each
+//! preferences window does not have yet (D1111, `compare::PORT_RUN`). The
+//! screenshots' names are compared: the port takes them. Each
 //! file's line gives the fields each mask hid, by divergence row. The text
 //! windows' heights are compared: the port's run has the client's fonts.
 //! `OUTPOST_CLIENT_ORACLE_MASK_HEIGHTS` set masks them, for a port run
@@ -92,12 +92,13 @@ fn the_ports_run_equals_the_cpp_clients() {
     };
     let session = compared(
         "session.jsonl",
-        &compare::session_records(&lines(&port, "session.jsonl")),
-        &compare::session_records(&lines(&cpp, "session.jsonl")),
+        &compare::exe_session_records(&lines(&port, "session.jsonl")),
+        &compare::exe_session_records(&lines(&cpp, "session.jsonl")),
     );
-    let cpp_tree = compare::tree_records(&lines(&cpp, "tree.jsonl"), heights, compare::PORT_RUN);
+    let cpp_tree =
+        compare::exe_tree_records(&lines(&cpp, "tree.jsonl"), heights, compare::PORT_RUN);
     let mut port_tree =
-        compare::tree_records(&lines(&port, "tree.jsonl"), heights, compare::PORT_RUN);
+        compare::exe_tree_records(&lines(&port, "tree.jsonl"), heights, compare::PORT_RUN);
     // D290's one pixel on the column's heights (decision O53 (4)).
     compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
     let tree = compared("tree.jsonl", &port_tree, &cpp_tree);
