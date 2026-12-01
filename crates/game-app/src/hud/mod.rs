@@ -30,6 +30,7 @@ pub mod damage_indicator;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
+pub mod shield;
 pub mod status;
 pub mod steer;
 pub mod target;

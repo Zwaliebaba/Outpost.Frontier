@@ -186,6 +186,18 @@ pub trait UiServices {
     fn skip_local_server_tick(&mut self) -> bool {
         false
     }
+    /// `G_bNnScreenUp`: a NeuroNet screen is up.
+    fn nn_screen_up(&mut self) -> bool {
+        false
+    }
+    /// The client's location is in transition (`IsLocationInTransition`).
+    fn location_in_transition(&mut self) -> bool {
+        false
+    }
+    /// `GetPlayerBaseId() & 0x3fffffff != 0`: the player's base is set.
+    fn docked(&mut self) -> bool {
+        false
+    }
     /// `GetClientMouseButtons`: bit 0 left, bit 1 right.
     fn mouse_buttons(&mut self) -> u32 {
         0
