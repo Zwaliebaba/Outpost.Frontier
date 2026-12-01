@@ -182,6 +182,25 @@ impl Curve {
         -f64::from(u32::try_from(q).unwrap_or(u32::MAX))
     }
 
+    /// `EmitLayer`'s inlined sample (`SampleWithFloatFraction`): as
+    /// [`Curve::sample`], but the fraction is rounded to a float before the
+    /// segment is evaluated.
+    #[must_use]
+    pub fn sample_float_fraction(&self, t: f32) -> f64 {
+        let count = self.coeffs.len();
+        if t == 1.0 {
+            return self.samples.get(count).map_or(0.0, |&v| e(v));
+        }
+        let x = f64::from(u32::try_from(count).unwrap_or(u32::MAX)) * e(t);
+        let int = x.trunc();
+        let frac = r(x - int);
+        neuron_core::num::trunc_to_i32_via_i64(int)
+            .try_into()
+            .ok()
+            .and_then(|i: usize| self.coeffs.get(i))
+            .map_or(0.0, |c| c.eval(frac))
+    }
+
     /// `SetFromSamples(count, source, stride)`.
     pub fn set_from_samples(&mut self, count: usize, source: &[f32], stride: usize) {
         self.samples = (0..count)
@@ -427,8 +446,8 @@ impl GateTunnel {
     }
 
     /// The start of `FGateTunnel::Draw`: nothing in state 0; a light that
-    /// is off is switched on for the draw (and stays on). The geometry
-    /// (`BuildFrame`, `EmitLayer`) is not ported yet (D1425).
+    /// is off is switched on for the draw (and stays on). [`GateTunnel::draw`]
+    /// is the whole draw.
     pub fn draw_begin(&mut self) {
         if self.run.state == 0 {
             return;
@@ -550,6 +569,279 @@ impl GateTunnel {
         for layer in &mut self.layers {
             layer.u_offset = r(e(dt) * e(layer.du) + e(layer.u_offset));
             layer.v_offset = r(e(dt) * e(layer.dv) + e(layer.v_offset));
+        }
+    }
+}
+
+/// How a tunnel layer's strips blend (`EmitLayer`'s blend function).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TunnelBlend {
+    /// Layer 0: source alpha over inverse source alpha.
+    Alpha,
+    /// Layer 1: one over inverse source alpha.
+    Additive,
+}
+
+/// A vertex of a tunnel strip, as `EmitLayer` gives it to the immediate
+/// renderer: the texture coordinates, the colour and the position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TunnelVertex {
+    /// The position in the world.
+    pub position: neuron_core::math::Vector,
+    /// `u`, `v`.
+    pub uv: [f32; 2],
+    /// Red, green, blue and alpha.
+    pub colour: [f32; 4],
+}
+
+/// One triangle strip around the tunnel between two path parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TunnelStrip {
+    /// The layer whose texture (frame 0) it binds.
+    pub layer: usize,
+    /// The layer's blend.
+    pub blend: TunnelBlend,
+    /// The strip's vertices, two per step around the ring.
+    pub vertices: Vec<TunnelVertex>,
+}
+
+/// A tunnel's draw (`FGateTunnel::Draw`): no culling, blending on, depth
+/// writes by `write_depth_buffer`, the strips in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TunnelDraw {
+    /// `write_depth_buffer`.
+    pub write_depth: bool,
+    /// Every layer's strips.
+    pub strips: Vec<TunnelStrip>,
+}
+
+/// `BuildFrame`'s look-ahead along the path (a double).
+const FRAME_EPS: f64 = 5e-6;
+/// `EmitLayer`'s per-strip growth of the path step.
+const STEP_GROWTH: f32 = 1.1;
+/// `EmitLayer`'s alpha ramp bias.
+const ALPHA_BIAS: f32 = 0.05;
+/// 2 pi as a float.
+const TWO_PI: f32 = 6.283_185_5;
+
+impl GateTunnel {
+    /// `FGateTunnel::Draw`: nothing in state 0; otherwise the light is
+    /// switched on ([`GateTunnel::draw_begin`]) and each layer is emitted
+    /// from 0.1 behind to 0.01 ahead of the ship, the step count negated
+    /// (the strips run backwards along the path).
+    pub fn draw(&mut self) -> Option<TunnelDraw> {
+        if self.run.state == 0 {
+            return None;
+        }
+        self.draw_begin();
+        let mut strips = Vec::new();
+        let steps = -self.num_t_steps;
+        for index in 0..self.layers.len() {
+            self.emit_layer(0.1, -0.01, index, steps, &mut strips);
+        }
+        Some(TunnelDraw {
+            write_depth: self.write_depth_buffer,
+            strips,
+        })
+    }
+
+    /// `FGateTunnel::BuildFrame(t)`: the path's point at `t` in the frame,
+    /// turned so its third column looks back along the path (the
+    /// look-ahead steps back when stepping forward passes 1), its first
+    /// the unnormalised left axis `-(forward x (0, 1, 0))` and its second
+    /// `forward x left`.
+    #[must_use]
+    pub fn build_frame(&self, t: f32) -> neuron_core::math::Transform {
+        use neuron_core::math::{Matrix, Transform, Vector};
+        let ahead_sum = e(t) + FRAME_EPS;
+        let ahead = if ahead_sum > 1.0 {
+            r(e(t) - FRAME_EPS)
+        } else {
+            r(ahead_sum)
+        };
+        let at = |t: f32| {
+            let local = Vector::new(
+                r(self.path[0].sample(t)),
+                r(self.path[1].sample(t)),
+                r(self.path[2].sample(t)),
+            );
+            neuron_core::math::transform_xform(&self.run.frame, local)
+        };
+        let point = at(t);
+        let ahead_point = at(ahead);
+        let delta = Vector::new(
+            r(e(ahead_point.x) - e(point.x)),
+            r(e(ahead_point.y) - e(point.y)),
+            r(e(ahead_point.z) - e(point.z)),
+        );
+        let inv = 1.0 / vlen(delta);
+        let forward = Vector::new(
+            r(-(e(delta.x) * inv)),
+            r(-(e(delta.y) * inv)),
+            r(-(e(delta.z) * inv)),
+        );
+        let cross = Vector::new(
+            r(e(forward.y) * 0.0 - e(forward.z)),
+            r(e(forward.z) * 0.0 - e(forward.x) * 0.0),
+            r(e(forward.x) - e(forward.y) * 0.0),
+        );
+        let left = Vector::new(-cross.x, -cross.y, -cross.z);
+        let up = Vector::new(
+            r(e(left.z) * e(forward.y) - e(left.y) * e(forward.z)),
+            r(e(forward.z) * e(left.x) - e(left.z) * e(forward.x)),
+            r(e(left.y) * e(forward.x) - e(forward.y) * e(left.x)),
+        );
+        let rotation = Matrix {
+            m: [
+                [left.x, up.x, forward.x],
+                [left.y, up.y, forward.y],
+                [left.z, up.z, forward.z],
+            ],
+        };
+        Transform::new(rotation, point)
+    }
+
+    /// `FGateTunnel::EmitLayer(t0, t1, layer)` with the step count `steps`
+    /// as `Draw` sets it: the window `[t0, t1]` around the ship's phase,
+    /// clamped to `[0, 1]`, cut into strips whose step grows by
+    /// [`STEP_GROWTH`]; each strip's two rings take the radius curve
+    /// blended toward `far_radius_factor` with distance from the ship, the
+    /// path frames, the layer's alpha ramp (cubed), the layer colour plus
+    /// the offset curves (blue reads the red curve, as the C++ does) times
+    /// the brightness, and go around in `num_s_steps` steps. A third layer
+    /// is refused (the loader keeps two).
+    #[allow(clippy::too_many_lines)]
+    fn emit_layer(&self, t0: f32, t1: f32, index: usize, steps: f32, out: &mut Vec<TunnelStrip>) {
+        use neuron_core::math::Vector;
+        use std::cmp::Ordering;
+        let Some(layer) = self.layers.get(index) else {
+            return;
+        };
+        let blend = match index {
+            0 => TunnelBlend::Alpha,
+            1 => TunnelBlend::Additive,
+            _ => return,
+        };
+        let mut step = r(1.0 / e(steps));
+        let ring_step = r(1.0 / e(self.num_s_steps));
+        let phase = e(self.run.phase);
+        let start_sum = (e(t0) + phase).clamp(0.0, 1.0);
+        let start = r(start_sum);
+        let end = r((e(t1) + phase).clamp(0.0, 1.0));
+        let span = r((e(end) - start_sum).abs());
+        let fraction = |t: f32| r(((e(t) - phase).abs() / e(span)).clamp(0.0, 1.0));
+        let progress = |t: f32| {
+            let p = (e(t) - e(start)).abs() / e(span) + e(ALPHA_BIAS);
+            if p < 1.0 { p } else { 1.0 }
+        };
+        let mut t = start;
+        loop {
+            // Forward steps run while `t < end`, backward ones while
+            // `t > end`; a NaN stops either.
+            let wanted = if step > 0.0 {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+            if t.partial_cmp(&end) != Some(wanted) {
+                break;
+            }
+            let grown = e(STEP_GROWTH) * e(step);
+            step = r(grown);
+            let unclamped = r(e(t) + grown);
+            let mut next = unclamped;
+            if 0.0 > unclamped {
+                next = 0.0;
+            }
+            if grown > 0.0 {
+                if end < next {
+                    next = end;
+                }
+            } else if end > next {
+                next = end;
+            }
+            let size = |t: f32, f: f32| {
+                let radius = self.radius.sample(t) * e(layer.radius_factor);
+                r((radius * e(self.far_radius_factor) - radius) * e(f) + radius)
+            };
+            let size0 = size(t, fraction(t));
+            let size1 = size(next, fraction(next));
+            let frame0 = self.build_frame(t);
+            let frame1 = self.build_frame(next);
+
+            let (from, to) = if step < 0.0 {
+                (layer.far_alpha, layer.near_alpha)
+            } else {
+                (layer.near_alpha, layer.far_alpha)
+            };
+            let range = e(to) - e(from);
+            let base0 = r(range * progress(t) + e(from));
+            let alpha0 = r(e(base0) * e(base0) * e(base0));
+            let base1 = progress(next) * e(r(range)) + e(from);
+            let alpha1 = r(base1 * base1 * base1);
+
+            let red = &self.color_offset[0];
+            let green = &self.color_offset[1];
+            let c = layer.color;
+            let mut colour0 = [
+                r(e(c[0]) + e(r(red.sample(t)))),
+                r(e(c[1]) + e(r(green.sample(t)))),
+                r(e(c[2]) + e(r(red.sample(t)))),
+            ];
+            let mut colour1 = [
+                r(e(c[0]) + e(r(red.sample(next)))),
+                r(e(c[1]) + e(r(green.sample(next)))),
+                r(e(c[2]) + red.sample(next)),
+            ];
+            let b0 = self.brightness.sample_float_fraction(t);
+            let b1 = self.brightness.sample_float_fraction(next);
+            for v in &mut colour0 {
+                *v = r(e(*v) * b0);
+            }
+            for v in &mut colour1 {
+                *v = r(e(*v) * b1);
+            }
+
+            let mut vertices = Vec::new();
+            let mut angle = 0.0f32;
+            loop {
+                let radians = e(angle) * e(TWO_PI);
+                let (sin, cos) = radians.sin_cos();
+                let ring0 = Vector::new(r(e(size0) * cos), r(e(size0) * sin), 0.0);
+                let ring1 = Vector::new(r(e(size1) * cos), r(e(size1) * sin), 0.0);
+                let rotated0 = neuron_core::math::rotate(&frame0, ring0);
+                let rotated1 = neuron_core::math::rotate(&frame1, ring1);
+                let u = r(e(angle) + e(layer.u_offset));
+                let place = |f: &neuron_core::math::Transform, v: Vector| {
+                    Vector::new(
+                        r(e(f.translation.x) + e(v.x)),
+                        r(e(f.translation.y) + e(v.y)),
+                        r(e(f.translation.z) + e(v.z)),
+                    )
+                };
+                vertices.push(TunnelVertex {
+                    position: place(&frame0, rotated0),
+                    uv: [u, r(e(t) * e(layer.v_scale) + e(layer.v_offset))],
+                    colour: [colour0[0], colour0[1], colour0[2], alpha0],
+                });
+                vertices.push(TunnelVertex {
+                    position: place(&frame1, rotated1),
+                    uv: [u, r(e(next) * e(layer.v_scale) + e(layer.v_offset))],
+                    colour: [colour1[0], colour1[1], colour1[2], alpha1],
+                });
+                let angle_sum = e(angle) + e(ring_step);
+                angle = r(angle_sum);
+                // Above 1 or NaN stops.
+                if angle_sum.partial_cmp(&1.0).is_none_or(Ordering::is_gt) {
+                    break;
+                }
+            }
+            out.push(TunnelStrip {
+                layer: index,
+                blend,
+                vertices,
+            });
+            t = unclamped;
         }
     }
 }
@@ -901,5 +1193,48 @@ pub(crate) mod tests {
         let before = rand.clone();
         t.update(&mut rand, 0.05);
         assert_eq!(rand, before, "state 0 does nothing");
+        assert!(t.draw().is_none(), "nor draws");
+    }
+
+    #[test]
+    fn the_draw_rings_the_path_behind_the_ship() {
+        let mut rand = CrtRand::default();
+        let mut t = one_tunnel(&mut rand);
+        t.layers.push(TunnelLayer::default());
+        t.set_state(&mut rand, 1);
+        t.set_state(&mut rand, 2);
+        for _ in 0..20 {
+            t.update(&mut rand, 0.05);
+        }
+        let before = rand.clone();
+        let draw = t.draw().expect("a running tunnel draws");
+        assert_eq!(rand, before, "the draw makes no draws");
+        assert!(draw.write_depth);
+        assert!(t.run.light.as_ref().is_some_and(|l| l.enabled));
+        let blends: Vec<_> = draw.strips.iter().map(|s| (s.layer, s.blend)).collect();
+        assert!(blends.contains(&(0, TunnelBlend::Alpha)));
+        assert!(blends.contains(&(1, TunnelBlend::Additive)));
+        let first = blends.iter().filter(|b| b.0 == 0).count();
+        assert!(first > 1, "{first} strips");
+        // Twelve steps around: 0 to 1 inclusive, two vertices each.
+        for strip in &draw.strips {
+            assert_eq!(strip.vertices.len(), 2 * 13);
+            for v in &strip.vertices {
+                assert!(v.position.x.is_finite() && v.position.z.is_finite());
+            }
+        }
+        // The ring's vertices sit off the path's point (the frame's left
+        // axis is not normalised, as the C++'s is not).
+        let strip = &draw.strips[0];
+        let centre = t.build_frame(t.run.phase + 0.1).translation;
+        let v = strip.vertices[0].position;
+        let d =
+            ((v.x - centre.x).powi(2) + (v.y - centre.y).powi(2) + (v.z - centre.z).powi(2)).sqrt();
+        let radius = t.radius.sample(t.run.phase + 0.1) as f32;
+        assert!(d > 0.0 && radius > 0.0, "{d} {radius}");
+        // The first strip starts at the layer's scrolled `u` and its alpha
+        // ramps from the far end (a backward step).
+        assert_eq!(strip.vertices[0].uv[0], t.layers[0].u_offset);
+        assert!(strip.vertices[0].colour[3] < 1.0);
     }
 }
