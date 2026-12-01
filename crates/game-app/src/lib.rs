@@ -441,6 +441,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if cx.core.quit_posted {
             return finish(&mut cx.core, &mut out);
         }
+        // The intro menu entered a state this frame: the C++ returns before
+        // `BeginClientRenderFrame`, so the frame is neither drawn nor
+        // presented and the screen keeps the frame before it.
+        if std::mem::take(&mut cx.core.skip_frame_draw) {
+            continue;
+        }
         let input = FrameInput {
             delta_seconds: dt,
             frame_ms,

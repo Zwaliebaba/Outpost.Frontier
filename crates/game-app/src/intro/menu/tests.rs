@@ -88,6 +88,34 @@ fn the_main_menu_is_entered_once_and_the_first_frame_settles_once() {
     );
 }
 
+/// `MenuStateDriverUpdate` returns after the poll on a call that entered a
+/// state (`TEST BL,BL / JNZ`): that frame has no draw (the client skips it)
+/// and no first settled frame, which waits for the next call. This is the
+/// creation frame of `menu_flash.txt`'s shots, black in run m1.
+#[test]
+fn a_call_that_enters_a_state_ends_before_the_draw_and_the_settled_frame() {
+    let (mut ui, mut nav, mut host) = start();
+    nav.driver_update(&mut ui, &mut host);
+    assert!(nav.entered, "state 1 entered");
+    assert_eq!(
+        host.settled, 0,
+        "no first settled frame on the entering call"
+    );
+    nav.driver_update(&mut ui, &mut host);
+    assert!(!nav.entered);
+    assert_eq!(host.settled, 1);
+    let column = nav.column.unwrap();
+    ui.widget_mut::<TypeSelect>(column).unwrap().next_state = 3;
+    nav.driver_update(&mut ui, &mut host);
+    assert!(!nav.entered, "the poll only moves the state");
+    host.page = true;
+    nav.driver_update(&mut ui, &mut host);
+    assert!(nav.entered, "3, 2 and 18 entered in one call");
+    nav.driver_update(&mut ui, &mut host);
+    assert!(!nav.entered);
+    assert_eq!(host.settled, 1, "the first settled frame runs once");
+}
+
 #[test]
 fn load_game_goes_through_three_and_two_to_eighteen() {
     let (mut ui, mut nav, mut host) = start();
