@@ -109,11 +109,28 @@ pub trait Interface {
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
     }
+    /// `GetKeyState(vk) < 0`: the key is down in the thread's key state;
+    /// none without a window.
+    fn key_down(&self, vk: u32) -> bool {
+        let _ = vk;
+        false
+    }
     /// `f` on the engine's particle system and the client's sound sources
     /// (P5.6: the effects the space update starts and stops); without an
     /// engine, hosts that make none.
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
+    }
+    /// `WarmUpEffectShapes`: the `[Data] effect_shapes` files loaded into
+    /// the effects' shape database; the files that do not open. Nothing
+    /// without an engine.
+    fn warm_up_effect_shapes(&mut self, _files: &[Vec<u8>]) -> Vec<String> {
+        Vec::new()
+    }
+    /// An effect shape's texture frame handle (`TexShapeGetGpuHandle` of
+    /// `G_EffectShapeDB.Find(name)`); none without an engine.
+    fn effect_shape_handle(&mut self, _name: &[u8], _frame: i32) -> Option<u32> {
+        None
     }
 }
 
@@ -141,9 +158,19 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn game_option(&self, index: u32) -> i32 {
         self.options.get(index)
     }
+    #[cfg(windows)]
+    fn key_down(&self, vk: u32) -> bool {
+        neuron_client::platform::input::key_down(vk)
+    }
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         let mut fx = crate::fx_host::EngineHosts(self.effects_host());
         f(&mut fx);
+    }
+    fn warm_up_effect_shapes(&mut self, files: &[Vec<u8>]) -> Vec<String> {
+        Engine::warm_up_effect_shapes(self, files)
+    }
+    fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
+        Engine::effect_shape_handle(self, name, frame)
     }
 }
 
@@ -224,6 +251,8 @@ pub struct ClientCore<'a, C: Clock> {
     weapon_data: Option<crate::weapons_fx::WeaponData>,
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
+    /// `WarmUpEffectShapes` ran (the first space entry, D1413).
+    pub effect_shapes_warm: bool,
     /// `Win3DFindByName("NN_Preferences") != nullptr` as the last interface
     /// update left it (the state machine asks without the interface).
     preferences_window: bool,
@@ -315,6 +344,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
+                effect_shapes_warm: false,
                 preferences_window: false,
                 menu_column: None,
                 load_game_page: None,
@@ -870,6 +900,47 @@ pub struct SpaceEnvironment {
     pub hud: Option<crate::hud::HudElements>,
     /// The HUD camera's visit scan (`HudCameraScanVisits`).
     pub visits: crate::hud::visits::VisitScan,
+    /// A HUD camera is active: its accelerator group and command faces are
+    /// registered (`HudCameraActivate`).
+    pub hud_camera_active: bool,
+}
+
+/// `HudCameraActivate`'s and `HudCameraDerivedDeactivate`'s registrations,
+/// made when the controller's active camera starts or stops being a HUD
+/// camera: `IDR_COCKPIT`, then the nine command faces; on the way out the
+/// faces, then the group.
+fn sync_hud_camera(
+    active: &mut bool,
+    app: Option<&space_state::SpaceApp>,
+    keymap: &mut KeyMap,
+    events: &RefCell<HudEvents>,
+) {
+    let hud = app
+        .and_then(|a| a.cameras.active())
+        .is_some_and(crate::hud_camera::is_hud_camera);
+    if hud == *active {
+        return;
+    }
+    *active = hud;
+    let handler = crate::hud_events::Handler::HudCamera;
+    if hud {
+        let _ = keymap.register_group(
+            crate::hud_camera::COCKPIT_GROUP,
+            &mut LoadedKeyMap,
+            &mut |_, _, _| {},
+        );
+        let mut events = events.borrow_mut();
+        for msg in crate::hud_camera::COCKPIT_EVENTS {
+            events.register_handler(handler, msg);
+        }
+    } else {
+        events.borrow_mut().unregister_handler(handler);
+        let _ = keymap.unregister_group(
+            crate::hud_camera::COCKPIT_GROUP,
+            &mut LoadedKeyMap,
+            &mut |_, _, _| {},
+        );
+    }
 }
 
 /// `LoadHudElementsFromIni` from the client's HUD file, with the oracle's
@@ -964,6 +1035,36 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 }
 
+/// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
+/// frame 0): the effect shapes warmed up the first time (`WarmUpEffectShapes`
+/// over `OutpostFrontier.ini`'s `[Data] effect_shapes` files, in the
+/// install root's engine INI), then the shape's handle; none without it,
+/// and the beams stay frozen (D1413).
+fn beam_texture<I: Interface, C: Clock>(
+    interface: &mut I,
+    core: &mut ClientCore<'_, C>,
+) -> Option<u32> {
+    if !core.effect_shapes_warm {
+        core.effect_shapes_warm = true;
+        let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
+        let files: Vec<Vec<u8>> =
+            game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini")
+                .map(|config| {
+                    config
+                        .entries
+                        .iter()
+                        .filter(|e| e.key.eq_ignore_ascii_case(b"effect_shapes"))
+                        .map(|e| e.value.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+        for notice in interface.warm_up_effect_shapes(&files) {
+            neuron_core::diag::dump(neuron_core::diag::DumpFlags::WARNING, &notice);
+        }
+    }
+    interface.effect_shape_handle(b"code_beam", 0)
+}
+
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
@@ -1003,7 +1104,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app.as_mut().map(|app| &mut app.effects)
     }
 
-    /// `InitSpaceState`: the dialogue with the server, true once the ship
+    /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
+    /// NeuroNet bar, the dialogue with the server, true once the ship
     /// launched (no answer in single player asks the client to quit); then
     /// the controller for the player's system with the "player" camera
     /// installed, as `InitSpaceState` installs it when none is.
@@ -1018,6 +1120,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 single_player,
             );
         }
+        // `RegisterAcceleratorGroup("IDR_SPACE")` (the map was loaded at
+        // start-up: no file is read).
+        let _ = cx
+            .core
+            .keymap
+            .register_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
         let core = &mut cx.core;
         let Some(link) = core.link.as_mut() else {
             return false;
@@ -1037,6 +1145,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let mut app = launched_app(surface, system);
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
@@ -1047,13 +1156,31 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let strid = player_system_strid(cx.core.session.as_deref_mut(), system);
             crate::neuronet::arrival_text::show_system_now(ui, &mut cx.core.nn_arrival_text, strid);
         }
+        app.hud_camera = Rc::clone(&cx.core.events.borrow().camera);
         self.app = Some(app);
+        sync_hud_camera(
+            &mut self.hud_camera_active,
+            self.app.as_ref(),
+            &mut cx.core.keymap,
+            &cx.core.events,
+        );
         true
     }
-    /// `DestroySpaceState`: the space application dropped, then
-    /// `NnSystemShutdown`.
+    /// `DestroySpaceState`: the `IDR_SPACE` group dropped, the space
+    /// application dropped, then `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let _ = cx
+            .core
+            .keymap
+            .unregister_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
+        // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
         self.app = None;
+        sync_hud_camera(
+            &mut self.hud_camera_active,
+            None,
+            &mut cx.core.keymap,
+            &cx.core.events,
+        );
         cx.core.services.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
     }
@@ -1064,10 +1191,31 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let inverse_mouse = cx.interface.game_option(OPT_INVERSE_MOUSE) != 0;
         let mut frame = flight_frame(cx.interface.ui(), &cx.core);
         frame.inverse_mouse = inverse_mouse;
+        // What the HUD camera's update reads of the keys
+        // (`KeyMapIsCommandHeld(0xc7)`, `GetKeyState(VK_SHIFT)`) and the
+        // NeuroNet screen.
+        frame.hud_camera = crate::hud_camera::HudCameraInput {
+            fire_command_held: cx.core.keymap.is_command_held(
+                crate::hud_camera::EVENT_FIRE,
+                &|vk| cx.interface.key_down(vk),
+                cx.core.mouse_buttons,
+            ),
+            shift: cx.interface.key_down(crate::keymap::VK_SHIFT),
+            nn_screen_up: cx.core.nn_screen_up,
+        };
         let (interface, core) = (&mut cx.interface, &mut cx.core);
         let (Some(app), Some(link)) = (self.app.as_mut(), core.link.as_mut()) else {
             return 6;
         };
+        // The lock toggles the HUD camera's 0xc8 asked for
+        // (`ToggleMouseFlightLock`, its UI sound).
+        let sounds =
+            crate::hud_camera::take_lock_toggles(&mut app.hud_camera.borrow_mut(), &mut app.flight);
+        if let Some(ui) = interface.ui() {
+            for slot in sounds {
+                ui.services.play_or_rewind_ui_sound_slot(slot);
+            }
+        }
         // StarSysUpdate's music on the sound layer: whether the background
         // music finished (`BindClientBackgroundMusic`, `IsFinished`) before
         // the frame, and the machine's change (`SetClientBackgroundMusic`)
@@ -1101,6 +1249,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
         }
         let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
+        sync_hud_camera(
+            &mut self.hud_camera_active,
+            Some(&*app),
+            &mut core.keymap,
+            &core.events,
+        );
         if !skip && let Some(session) = core.session.as_deref_mut() {
             interface.with_fx(&mut |fx| {
                 space_state::sweep_weapons(
@@ -1187,6 +1341,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
         }
         next
+    }
+}
+
+/// The key map's files once start-up loaded the map (`run` registers
+/// `IDR_ALWAYS_PRESENT` first): the space state's groups read none.
+struct LoadedKeyMap;
+
+impl crate::keymap::KeyMapFiles for LoadedKeyMap {
+    fn base(&mut self) -> (Option<Vec<u8>>, String) {
+        (None, crate::keymap::KEY_MAP_PATH.to_string())
+    }
+    fn user(&mut self) -> Option<Vec<u8>> {
+        None
     }
 }
 

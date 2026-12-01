@@ -11,12 +11,13 @@ use neuron_client::render::effects::host::{
 use neuron_client::render::ff::device::Backend;
 use neuron_core::scene::InstanceId;
 
-use crate::audio::{Silent, SoundLayer, SoundSources};
+use crate::audio::{Silent, SoundArchetypes, SoundLayer, SoundSources};
 
-/// The particle system and the sound sources together.
-pub trait FxHost: ParticleHost + SoundSources {}
+/// The particle system, the sound sources and the sound archetypes
+/// together.
+pub trait FxHost: ParticleHost + SoundSources + SoundArchetypes {}
 
-impl<T: ParticleHost + SoundSources + ?Sized> FxHost for T {}
+impl<T: ParticleHost + SoundSources + SoundArchetypes + ?Sized> FxHost for T {}
 
 /// A particle host and sound sources side by side.
 #[derive(Debug, Default)]
@@ -122,6 +123,36 @@ impl<P, S: SoundSources> SoundSources for Hosts<P, S> {
     fn attach_handle(&self, source: SourceKey) -> i32 {
         self.sounds.attach_handle(source)
     }
+    fn set_attenuation(&mut self, source: SourceKey, db: f32) {
+        self.sounds.set_attenuation(source, db);
+    }
+    fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
+        self.sounds.set_pitch(source, pitch);
+    }
+    fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
+        self.sounds.set_start_offset(source, offset);
+    }
+}
+
+impl<P, S: SoundArchetypes> SoundArchetypes for Hosts<P, S> {
+    fn arch_attenuation(&self, sound_id: u32) -> i32 {
+        self.sounds.arch_attenuation(sound_id)
+    }
+    fn random_pitch(&mut self, sound_id: u32) -> f32 {
+        self.sounds.random_pitch(sound_id)
+    }
+    fn linked_id(&mut self, sound_id: u32) -> Option<u32> {
+        self.sounds.linked_id(sound_id)
+    }
+    fn preload(&mut self, sound_id: u32) -> bool {
+        self.sounds.preload(sound_id)
+    }
+    fn release_arch(&mut self, sound_id: u32) {
+        self.sounds.release_arch(sound_id);
+    }
+    fn play_2d(&mut self, sound_id: u32) -> bool {
+        self.sounds.play_2d(sound_id)
+    }
 }
 
 /// The engine's hosts: its particle system, and its client sounds through
@@ -176,5 +207,142 @@ impl<B: Backend + 'static> SoundSources for EngineHosts<'_, B> {
     }
     fn attach_handle(&self, source: SourceKey) -> i32 {
         crate::audio::source_attach(self.0.client_sound(), source)
+    }
+    fn set_attenuation(&mut self, source: SourceKey, db: f32) {
+        self.layer(|l| l.set_attenuation(source, db));
+    }
+    fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
+        self.layer(|l| l.set_pitch(source, pitch));
+    }
+    fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
+        self.layer(|l| l.set_start_offset(source, offset));
+    }
+}
+
+impl<B: Backend + 'static> SoundArchetypes for EngineHosts<'_, B> {
+    fn arch_attenuation(&self, sound_id: u32) -> i32 {
+        self.0.client_sound().sound_attenuation(sound_id)
+    }
+    fn random_pitch(&mut self, sound_id: u32) -> f32 {
+        self.layer(|l| l.random_pitch(sound_id))
+    }
+    fn linked_id(&mut self, sound_id: u32) -> Option<u32> {
+        self.layer(|l| l.linked_id(sound_id))
+    }
+    fn preload(&mut self, sound_id: u32) -> bool {
+        self.layer(|l| l.preload(sound_id))
+    }
+    fn release_arch(&mut self, sound_id: u32) {
+        self.layer(|l| l.release_arch(sound_id));
+    }
+    fn play_2d(&mut self, sound_id: u32) -> bool {
+        self.layer(|l| l.play_2d(sound_id))
+    }
+}
+
+/// Sound sources and archetypes that keep what they are told, for tests:
+/// each source's references, attach, playing state and looping, the calls
+/// in order, and the archetypes that are known (which start, preload and
+/// play).
+#[derive(Debug, Default)]
+pub struct RecordingSounds {
+    /// Each source's references, attached instance, playing state and
+    /// looping.
+    pub sources: Vec<(i32, i32, bool, bool)>,
+    /// The known archetypes (by id).
+    pub known: Vec<u32>,
+    /// Each known archetype's attenuation (slot 6), by id; 0 otherwise.
+    pub attenuation: Vec<(u32, i32)>,
+    /// The calls, in order.
+    pub calls: Vec<String>,
+}
+
+impl SoundSources for RecordingSounds {
+    fn create_source_3d(&mut self) -> Option<SourceKey> {
+        self.sources.push((1, -1, false, false));
+        Some(SourceKey(
+            u32::try_from(self.sources.len() - 1).unwrap_or(u32::MAX),
+        ))
+    }
+    fn set_pose(&mut self, s: SourceKey, attach: Option<InstanceId>, local: &[f32; 12]) {
+        let attach = attach.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+        self.sources[s.0 as usize].1 = attach;
+        self.calls
+            .push(format!("pose {} {attach} {:?}", s.0, &local[9..]));
+    }
+    fn set_world_position(&mut self, s: SourceKey, world: [f32; 3]) {
+        self.calls.push(format!("world {} {world:?}", s.0));
+    }
+    fn set_velocity(&mut self, s: SourceKey, velocity: [f32; 3]) {
+        self.calls.push(format!("velocity {} {velocity:?}", s.0));
+    }
+    fn set_looping(&mut self, s: SourceKey, looping: bool) {
+        self.sources[s.0 as usize].3 = looping;
+    }
+    fn start(&mut self, s: SourceKey, id: u32, extra: i32) -> bool {
+        let ok = self.known.contains(&id);
+        self.sources[s.0 as usize].2 = ok;
+        self.calls.push(format!("start {} {id:#x} {extra}", s.0));
+        ok
+    }
+    fn is_active(&self, s: SourceKey) -> bool {
+        let (refs, _, playing, _) = self.sources[s.0 as usize];
+        refs > 0 && playing
+    }
+    fn stop(&mut self, s: SourceKey) {
+        self.sources[s.0 as usize].2 = false;
+        self.calls.push(format!("stop {}", s.0));
+    }
+    fn add_ref(&mut self, s: SourceKey) {
+        self.sources[s.0 as usize].0 += 1;
+    }
+    fn set_instance_frame(&mut self, instance: InstanceId, frame: Option<([f32; 12], [f32; 3])>) {
+        self.calls.push(format!(
+            "frame {} {:?}",
+            instance.index(),
+            frame.map(|(t, v)| (t[9], v[2]))
+        ));
+    }
+    fn release(&mut self, s: SourceKey) -> i32 {
+        self.sources[s.0 as usize].0 -= 1;
+        self.sources[s.0 as usize].0
+    }
+    fn attach_handle(&self, s: SourceKey) -> i32 {
+        self.sources[s.0 as usize].1
+    }
+    fn set_attenuation(&mut self, s: SourceKey, db: f32) {
+        self.calls.push(format!("attenuation {} {db}", s.0));
+    }
+    fn set_pitch(&mut self, s: SourceKey, pitch: f32) {
+        self.calls.push(format!("pitch {} {pitch}", s.0));
+    }
+    fn set_start_offset(&mut self, s: SourceKey, offset: i32) {
+        self.calls.push(format!("rewind {} {offset}", s.0));
+    }
+}
+
+impl SoundArchetypes for RecordingSounds {
+    fn arch_attenuation(&self, sound_id: u32) -> i32 {
+        self.attenuation
+            .iter()
+            .find(|(id, _)| *id == sound_id)
+            .map_or(0, |(_, a)| *a)
+    }
+    fn random_pitch(&mut self, _: u32) -> f32 {
+        0.0
+    }
+    fn linked_id(&mut self, sound_id: u32) -> Option<u32> {
+        self.known.contains(&sound_id).then_some(sound_id)
+    }
+    fn preload(&mut self, sound_id: u32) -> bool {
+        self.calls.push(format!("preload {sound_id:#x}"));
+        self.known.contains(&sound_id)
+    }
+    fn release_arch(&mut self, sound_id: u32) {
+        self.calls.push(format!("release {sound_id:#x}"));
+    }
+    fn play_2d(&mut self, sound_id: u32) -> bool {
+        self.calls.push(format!("play {sound_id:#x}"));
+        self.known.contains(&sound_id)
     }
 }

@@ -442,6 +442,36 @@ impl ClientSound {
         }
     }
 
+    /// Slot 6 of the sound archetype `id` (`GetAttenuation`): its own
+    /// attenuation; 0 for an unknown one.
+    #[must_use]
+    pub fn sound_attenuation(&self, id: u32) -> i32 {
+        self.sounds.get(id).map_or(0, |a| a.attenuation())
+    }
+
+    /// Slot 11 of the sound archetype `id` (`GetRandomPitch`), from the
+    /// client's sound generator; 0 for an unknown one.
+    pub fn sound_random_pitch(&mut self, env: &mut SoundEnv<'_>, id: u32) -> f32 {
+        if self.sounds.lookup(id).is_none() {
+            return 0.0;
+        }
+        let Self {
+            sounds,
+            slots,
+            rand,
+            ..
+        } = self;
+        sounds.random_pitch(id, rand, &mut Wavs { env, slots })
+    }
+
+    /// Slot 12 of the sound archetype `id` (`GetClientSoundArchLinked`):
+    /// its level-of-detail link's id; none for an unknown one or no link.
+    pub fn sound_linked(&mut self, env: &mut SoundEnv<'_>, id: u32) -> Option<u32> {
+        self.sounds.lookup(id)?;
+        let Self { sounds, slots, .. } = self;
+        sounds.linked(id, &mut Wavs { env, slots })
+    }
+
     /// Slot 4 of an archetype.
     pub fn release_arch(&mut self, env: &mut SoundEnv<'_>, arch: ArchRef) -> i32 {
         let Self {

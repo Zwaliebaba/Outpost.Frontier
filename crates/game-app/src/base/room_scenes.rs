@@ -21,6 +21,8 @@
 
 use game_sim::data::Reports;
 use game_sim::data::config::GameData;
+use game_sim::data::room::SetpointProps;
+use neuron_core::hash::eq_ignore_case;
 
 use super::room_data::{Frame, RoomData};
 use super::room_runtime::RoomRuntime;
@@ -63,6 +65,8 @@ pub enum SceneSource {
     Goodscart,
     /// A character's start script.
     Start,
+    /// The start behaviour found (`RoomControlRunStartScript`).
+    Behavior,
 }
 
 impl SceneSource {
@@ -76,6 +80,7 @@ impl SceneSource {
             SceneSource::Landing => "landing",
             SceneSource::Goodscart => "goodscart",
             SceneSource::Start => "start",
+            SceneSource::Behavior => "behavior",
         }
     }
 }
@@ -99,6 +104,25 @@ pub struct PlayedScenes {
     pub sequences: Vec<(SceneSource, SequenceId)>,
     /// The start script run: the character's key and the behaviour's.
     pub start_script: Option<(u32, i32)>,
+}
+
+/// `FCharacterObject`'s role from its placement's setpoint segment: 1
+/// bartender, 2 trader, 3 ship dealer, 4 equipment, else 0.
+#[must_use]
+pub fn character_role(placement: Option<&[u8]>, reports: &mut Reports) -> i32 {
+    let Some(name) = placement else {
+        return 0;
+    };
+    let segment = SetpointProps::from_name(name, reports).segment;
+    [
+        (&b"bartender"[..], 1),
+        (b"trader", 2),
+        (b"shipdealer", 3),
+        (b"equipment", 4),
+    ]
+    .iter()
+    .find(|(n, _)| eq_ignore_case(&segment, n))
+    .map_or(0, |(_, r)| *r)
 }
 
 impl RoomRuntime {
@@ -286,6 +310,66 @@ impl RoomRuntime {
         played
     }
 
+    /// `StartCharacterBehaviorScript(character, room, placement, key)`:
+    /// the room's behaviour of that key played in a sequence of its
+    /// scripts (each with its kind), letterboxed, named after the
+    /// character's placement, with the behaviour's dialog, location, skip
+    /// rule and RTC id, the ambience and music ducked; `+0x16` for a
+    /// dealer's role. None when the room lists no such behaviour. The
+    /// characters the sequence binds (`Mirror.Add`) and the stop callback
+    /// are not the port's yet (D1706).
+    pub fn start_behavior_script(
+        &self,
+        character_key: u32,
+        behavior_key: u32,
+        mirror: Option<&RoomMirror>,
+        manager: &mut ScriptManager,
+        cx: &mut ScriptCx<'_>,
+    ) -> Option<SequenceId> {
+        let behavior = mirror?
+            .script_behaviors
+            .items
+            .values()
+            .find(|b| b.behavior_id.cast_unsigned() == behavior_key)?;
+        let placement = self
+            .characters
+            .iter()
+            .flatten()
+            .find(|c| c.key == character_key)
+            .and_then(|c| c.placement)
+            .and_then(|p| self.placements.get(p));
+        let placement_name = placement.and_then(|p| p.name.as_deref());
+        let role = character_role(placement_name, cx.reports);
+        let id = manager.create_sequence(Some(self.room), false);
+        let s = manager.sequence_mut(id).expect("just made");
+        for (file, entry_kind) in &behavior.words {
+            let Some(file) = file.as_deref().filter(|f| !f.is_empty()) else {
+                continue;
+            };
+            s.add_script(file, entry_kind.cast_signed(), Frame::IDENTITY, None, cx);
+        }
+        s.set_dialog(
+            behavior.field_220.cast_signed(),
+            behavior.field_224.cast_signed(),
+            behavior.field_228.cast_signed(),
+            &behavior.name,
+            &behavior.description,
+        );
+        s.bind_mode = if behavior.flag_14 { 1 } else { 2 };
+        s.letterbox = true;
+        s.apply_spatial = behavior.flag_08;
+        s.set_name(placement_name);
+        s.priority = 0;
+        s.duck_ambient = true;
+        s.duck_music = true;
+        s.location = behavior.field_0c;
+        s.field_15 = behavior.flag_0a;
+        s.rtc_id = behavior.field_25c;
+        s.field_16 = matches!(role, 2..=4);
+        s.play(cx);
+        Some(id)
+    }
+
     /// `RoomControlPlayScenes`: the scenes started; then, unless a landing
     /// or start script played or the scenes had run, the start script
     /// found is run; the scenes have run.
@@ -301,9 +385,19 @@ impl RoomRuntime {
             return played;
         }
         played.start_script = Self::find_start_script(inputs.mirror);
-        if played.start_script.is_some() {
-            // `RoomControlRunStartScript`: the behaviour's sequence and
-            // the selection are not the port's yet (D1706).
+        if let Some((character, behavior)) = played.start_script {
+            // `RoomControlRunStartScript`: the behaviour's sequence; the
+            // server's selection (`GFObjSelect`) is not the port's yet
+            // (D1706).
+            if let Some(id) = self.start_behavior_script(
+                character,
+                behavior.cast_unsigned(),
+                inputs.mirror,
+                manager,
+                cx,
+            ) {
+                played.sequences.push((SceneSource::Behavior, id));
+            }
             self.scene_flags[3] = true;
         }
         self.scene_flags[0] = true;
@@ -428,5 +522,72 @@ mod tests {
         }
         assert_eq!(RoomRuntime::find_start_script(Some(&mirror)), Some((3, 11)));
         assert_eq!(RoomRuntime::find_start_script(None), None);
+    }
+
+    #[test]
+    fn a_behaviour_plays_its_scripts_with_its_fields() {
+        let game = GameData::default();
+        let mut room = RoomData::default();
+        room.characters.push(crate::base::room_data::CharPlacement {
+            name: Some(b"zs/npc/trader/1/stand".to_vec()),
+            frame: Frame::IDENTITY,
+            char_type: 0,
+            posture: 0,
+            zone_script: true,
+            start_script: None,
+        });
+        let inputs = RuntimeInputs {
+            game: &game,
+            market: None,
+            player_ship_archetype: 0,
+            surface: (1024, 768),
+        };
+        let mut reports = Reports::default();
+        let mut r = create(70, 7, &room, &inputs, None, &mut reports);
+        r.characters[0] = Some(crate::base::room_runtime::RoomCharacter {
+            key: 4,
+            placement: Some(0),
+        });
+        let mut mirror = RoomMirror::default();
+        mirror.script_behaviors.upsert(
+            12,
+            ScriptBehavior {
+                behavior_id: 12,
+                field_0c: 99,
+                field_25c: 5,
+                flag_14: false,
+                words: vec![
+                    (Some(b"a.thn".to_vec()), 0),
+                    (None, 0),
+                    (Some(b"b.thn".to_vec()), 1),
+                ],
+                ..ScriptBehavior::default()
+            },
+        );
+        let source = Nothing;
+        let mut module = ScriptModule::new();
+        let mut host = NoHost;
+        let mut cx = ScriptCx {
+            source: &source,
+            module: &mut module,
+            reports: &mut reports,
+            host: &mut host,
+            game: None,
+            rooms: &NoRooms,
+        };
+        let mut manager = ScriptManager::default();
+        assert!(
+            r.start_behavior_script(4, 13, Some(&mirror), &mut manager, &mut cx)
+                .is_none()
+        );
+        let id = r
+            .start_behavior_script(4, 12, Some(&mirror), &mut manager, &mut cx)
+            .expect("the behaviour plays");
+        let s = manager.sequence(id).expect("listed");
+        let kinds: Vec<i32> = s.entries.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [0, 1]);
+        assert_eq!((s.bind_mode, s.location, s.rtc_id), (2, 99, 5));
+        assert!(s.letterbox && s.duck_ambient && s.duck_music && s.field_16);
+        assert_eq!(s.name.as_deref(), Some(&b"zs/npc/trader/1/stand"[..]));
     }
 }
