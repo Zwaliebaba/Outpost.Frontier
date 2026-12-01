@@ -51,6 +51,10 @@ use outpost_frontier::local_server::{RealClock, start_local_server};
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
+/// Each client run's user folder is its own: two runs of one oracle run
+/// (the basic play's two tests) go in parallel in one process.
+static RUN_FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// More frames than the script takes (the C++ run quits at frame 912).
 const MAX_FRAMES: u32 = 1200;
 
@@ -97,6 +101,8 @@ struct FlightRun {
     user: &'static str,
     windows: &'static [&'static str],
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
+    /// The dumps judged, by label; empty judges every dump in space.
+    judged: &'static [&'static str],
 }
 
 fn outdir() -> PathBuf {
@@ -357,6 +363,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         user: "user",
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
+        judged: &[],
     });
 }
 
@@ -371,6 +378,7 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         user: "user",
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
+        judged: &[],
     });
 }
 
@@ -385,6 +393,25 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
         user: "user-start",
         windows: COMM_WINDOWS,
         masks: &[],
+        judged: &[],
+    });
+}
+
+/// The basic play run's comm segment (bp1, stream D's part of
+/// basic_play.txt): a new game's opening, from the fresh user folder the
+/// run began with, to the second and third comms' windows opening and
+/// playing (frames 403, 423, 615 and 635). Only those four dumps are
+/// judged; the run goes on to the first base, which the teardown test
+/// below judges.
+#[test]
+fn basic_play_comms_run_through_the_whole_client() {
+    run_flight(&FlightRun {
+        script: "basic_play.txt",
+        run: BASIC_PLAY_RUN,
+        user: "user-start",
+        windows: COMM_WINDOWS,
+        masks: &[],
+        judged: &["comm-2-open", "comm-2-later", "comm-3-open", "comm-3-later"],
     });
 }
 
@@ -519,19 +546,22 @@ fn basic_play_opens_the_status_panel_and_tears_the_hud_down_in_the_base() {
     assert!(status_equal, "the opening's status panel is the C++ one's");
 }
 
-/// The comm run's judged window: the receiver's (nameless). In the opening
-/// the C++ client hides the waypoint, the maneuvers, the damage indicator
-/// and the contact list's filter buttons and shows the cruise caption,
-/// where the port shows them all (not yet traced; the opening plays a space
-/// script from frame 118, `SendServerRequestSpaceScript`, whose camera the
-/// port does not set up); those windows are reported, not judged.
+/// The comm run's judged windows: the receiver's (nameless), and the
+/// waypoint, the damage indicator and the cruise progress, which the C++
+/// client hides in the opening (the script camera's switch leaves the
+/// software cursor undrawn, `SwitchSpaceCameraMode`; the waypoint and the
+/// damage indicator inactive and hidden, the cruise progress inactive and
+/// shown). The status panel differs and is reported, not judged.
 ///
 /// What the receiver's equality shows is limited: the C++ client plays the
 /// first comm without a portrait, its letterbox being up under the space
-/// script (no `CommText`); the port loads no voice profiles
-/// (`Engine::load_sound_tables` is not called at the client's start), so
-/// its comm is not dispatched at all.
-const COMM_WINDOWS: &[&str] = &[""];
+/// script (no `CommText`).
+const COMM_WINDOWS: &[&str] = &[
+    "",
+    "HUD_Waypoint",
+    "HUD_DamageIndicator",
+    "HUD_CruiseProgress",
+];
 
 /// The scanner run's masks. The C++ scanner's bind lists the player's own
 /// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
@@ -596,8 +626,11 @@ fn run_flight(spec: &FlightRun) {
 /// quit: its `session.jsonl` and `tree.jsonl` lines.
 #[allow(clippy::too_many_lines)]
 fn run_client(script_name: &str, run: &str, user_from: &Path) -> (Vec<String>, Vec<String>) {
-    let user =
-        std::env::temp_dir().join(format!("outpost-hud-flight-{run}-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!(
+        "outpost-hud-flight-{run}-{}-{}",
+        std::process::id(),
+        RUN_FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = fs::remove_dir_all(&user);
     copy_dir(user_from, &user);
 
@@ -738,7 +771,11 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
     let mut compared = 0;
     let mut differing = Vec::new();
     let mut dumps = 0;
+    let judged = |label: &str| spec.judged.is_empty() || spec.judged.contains(&label);
     for (&dump, label) in labels.range(FIRST_SPACE_DUMP..) {
+        if !judged(label) {
+            continue;
+        }
         dumps += 1;
         let (mut a, mut b) = (
             judged_windows(&ours, dump, spec.windows),
@@ -801,7 +838,10 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
     // the other packages' (the NeuroNet bar, the loading screen, P5.10).
     let mut other_equal = 0;
     let mut other_differing = std::collections::BTreeSet::new();
-    for &dump in labels.range(FIRST_SPACE_DUMP..).map(|(d, _)| d) {
+    for (&dump, _) in labels
+        .range(FIRST_SPACE_DUMP..)
+        .filter(|(_, label)| judged(label))
+    {
         let mine = windows(&ours, dump, spec.windows, |_| true);
         for (name, theirs) in windows(&cpp, dump, spec.windows, |_| true) {
             if spec.windows.contains(&name.as_str()) {

@@ -277,6 +277,19 @@ struct Model {
     lighting: Option<light::ModelLighting>,
     /// Its pass and sort key ([`Engine::set_model_pass`]).
     pass: Option<(ModelPass, f32)>,
+    /// The extra material files resolved for it
+    /// ([`Engine::create_model_with_materials`]), released with it.
+    materials: Vec<MaterialEntry>,
+}
+
+/// One room object of [`Engine::set_room_scene`]: an engine instance's
+/// root, its layer (`FRoomObject::Layer`, signed: background layers below
+/// 0 come first) and its lights.
+#[derive(Clone, Debug)]
+pub struct RoomObjectDraw {
+    pub root: InstanceId,
+    pub layer: i8,
+    pub lighting: Option<light::ModelLighting>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).
@@ -491,6 +504,9 @@ pub struct Engine<B: Backend + 'static> {
     /// The engine lights' registered list.
     pub lights: lights::EngineLights,
     models: Vec<Option<Model>>,
+    /// The room's objects the frame draws after the models
+    /// ([`Engine::set_room_scene`]).
+    room_scene: std::cell::RefCell<Vec<RoomObjectDraw>>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
@@ -961,6 +977,7 @@ impl<B: Backend + 'static> Engine<B> {
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
             models: Vec::new(),
+            room_scene: std::cell::RefCell::new(Vec::new()),
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
@@ -1249,16 +1266,57 @@ impl<B: Backend + 'static> Engine<B> {
             hidden: false,
             lighting: None,
             pass: None,
+            materials: Vec::new(),
         }));
         Ok(ModelId(self.models.len() - 1))
     }
 
-    /// Places a model's root instance.
+    /// [`Engine::create_model`] after the archetype's extra material files
+    /// (its `material_library` lines, at most five, as
+    /// `MiscUtilLoadEngineInstance` takes them) are resolved into the
+    /// material cache (`ResolveMaterialEntry` with the textures applied),
+    /// so the model's face groups find their materials when its meshes
+    /// load. The entries are kept with the model and released with it; on
+    /// a failed load they are released at once.
+    pub fn create_model_with_materials(
+        &mut self,
+        path: &[u8],
+        materials: &[Vec<u8>],
+    ) -> Result<ModelId, EngineError> {
+        const MAX_EXTRA_MATERIALS: usize = 5;
+        let entries: Vec<MaterialEntry> = {
+            let mut instances = self.instances();
+            materials
+                .iter()
+                .take(MAX_EXTRA_MATERIALS)
+                .filter_map(|m| instances.resolve_material_entry(m, true))
+                .collect()
+        };
+        match self.create_model(path) {
+            Ok(id) => {
+                if let Some(Some(m)) = self.models.get_mut(id.0) {
+                    m.materials = entries;
+                }
+                Ok(id)
+            }
+            Err(e) => {
+                let mut instances = self.instances();
+                for entry in entries {
+                    instances.release_material_entry(entry);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Places a model's root instance: `SetInstanceMatrix`, then
+    /// `UpdateInstance`, so its parts' world transforms follow the root
+    /// (without the update they keep the pose they were made with).
     pub fn set_model_transform(&mut self, model: ModelId, transform: &Transform) {
         if let Some(Some(m)) = self.models.get(model.0) {
-            self.scene
-                .borrow_mut()
-                .set_instance_matrix(Some(m.root), transform);
+            let mut scene = self.scene.borrow_mut();
+            scene.set_instance_matrix(Some(m.root), transform);
+            scene.update_instance(Some(m.root), 0);
         }
     }
 
@@ -1314,6 +1372,15 @@ impl<B: Backend + 'static> Engine<B> {
         if let Some(Some(m)) = self.models.get_mut(model.0) {
             m.lighting = lighting;
         }
+    }
+
+    /// The room's objects for the frames that follow (`RoomControlDraw`'s
+    /// opaque pass), replacing the list before; an empty list draws none.
+    /// The frame draws them after the models and before the deformables,
+    /// by their signed layer (the list's order within a layer), with depth
+    /// test and write, each with its lights as a model's.
+    pub fn set_room_scene(&mut self, objects: Vec<RoomObjectDraw>) {
+        *self.room_scene.borrow_mut() = objects;
     }
 
     /// The mesh parts `ComputeLodPick` walks for a model: each part's name
@@ -1391,9 +1458,15 @@ impl<B: Backend + 'static> Engine<B> {
             self.backdrop = None;
         }
         self.starspheres.retain(|&m| m != model);
-        let mut scene = self.scene.borrow_mut();
-        scene.destroy_instance(m.root);
-        scene.release_handle(m.archetype);
+        {
+            let mut scene = self.scene.borrow_mut();
+            scene.destroy_instance(m.root);
+            scene.release_handle(m.archetype);
+        }
+        let mut instances = self.instances();
+        for entry in m.materials {
+            instances.release_material_entry(entry);
+        }
     }
 
     /// The node and effect libraries of a `.ale` file of the data, into

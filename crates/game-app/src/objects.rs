@@ -22,6 +22,10 @@
 //! physics simulation) is P5.4b's; [`ClientObject::remote_physics`] only
 //! records that `ClientObjDb_RegisterGameobj` was asked for the block.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use game_sim::object::{ObjHandle, ObjectKind, World};
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::scene::InstanceId;
@@ -196,6 +200,12 @@ pub trait ObjectView {
         None
     }
 
+    /// The extra material files its model loads with (the archetype
+    /// companion's `material_library` lines, in order); none by default.
+    fn material_files(&self, _object: &ClientObject) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
     /// `CEqObj` +0x140, the cloak percentage; `None` for an object that is
     /// no `CEqObj` (class `& 0x103` is not 0x103).
     fn cloak_percent(&self, _object: &ClientObject) -> Option<f32> {
@@ -246,6 +256,28 @@ impl ObjectView for World {
         Some(self.strings().get(root.da_archetype).to_vec())
     }
 
+    fn material_files(&self, object: &ClientObject) -> Vec<Vec<u8>> {
+        let Some(o) = object.handle.and_then(|h| self.get(h)) else {
+            return Vec::new();
+        };
+        let a = &self.data().archetypes;
+        let root = match o.kind {
+            ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
+            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+            _ => a.equipment.get(&o.archetype).map(|e| &e.root),
+        };
+        root.map(|r| {
+            r.material_paths
+                .iter()
+                .map(|(path, _)| self.strings().get(*path).to_vec())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
     fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {
         self.get(object.handle?)?
             .equipped
@@ -287,6 +319,54 @@ pub struct ClientObjects {
     /// The client's `rand` for its game objects (in single player linked to
     /// the shared state, D1421).
     pub rand: neuron_core::rng::CrtRand,
+    /// Each registered object's `GetCachedAttitude` state.
+    pub attitude_cache: AttitudeCache,
+}
+
+/// `FClientGameobj`'s `AttitudeCountdown` and `CachedAttitude` for each
+/// registered object (`client_gameobj.cpp:884`), shared with the contact
+/// list's source for one rebuild ([`AttitudeCache::share`]). A clone of
+/// the cache copies the state.
+#[derive(Debug, Default)]
+pub struct AttitudeCache(Rc<RefCell<BTreeMap<GameobjKey, (i32, i32)>>>);
+
+impl Clone for AttitudeCache {
+    fn clone(&self) -> Self {
+        Self(Rc::new(RefCell::new(self.0.borrow().clone())))
+    }
+}
+
+impl AttitudeCache {
+    /// The cache itself, not a copy.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+
+    /// `GetCachedAttitude` of the object `key`, `fresh` being
+    /// `GetAttitudeClass(player, object)` now (0 without a player): while
+    /// the countdown is above 0 it counts down and the cached class is
+    /// kept; otherwise the class is refreshed and the countdown restarts at
+    /// 8, or at 1 from the constructor's -1.
+    pub fn get(&self, key: GameobjKey, fresh: i32) -> i32 {
+        let mut map = self.0.borrow_mut();
+        let (countdown, cached) = map.entry(key).or_insert((-1, 0));
+        if *countdown > 0 {
+            *countdown -= 1;
+            return *cached;
+        }
+        *countdown = if *countdown >= 0 { 8 } else { 1 };
+        *cached = fresh;
+        fresh
+    }
+
+    fn forget(&self, key: GameobjKey) {
+        self.0.borrow_mut().remove(&key);
+    }
+
+    fn retain(&self, keep: &[GameobjKey]) {
+        self.0.borrow_mut().retain(|k, _| keep.contains(k));
+    }
 }
 
 impl ClientObjects {
@@ -366,6 +446,7 @@ impl ClientObjects {
     pub fn unregister(&mut self, key: GameobjKey) -> Option<ClientObject> {
         let (bucket, at) = self.locate(key)?;
         let (_, object) = self.buckets[bucket].remove(at);
+        self.attitude_cache.forget(key);
         if object.kind == ClientObjectKind::Solar {
             if let Some(at) = self.large_solars.iter().position(|&k| k == key) {
                 self.large_solars.remove(at);
@@ -591,6 +672,7 @@ impl ClientObjects {
         for list in &mut self.buckets {
             list.retain(|(k, _)| keep.contains(k));
         }
+        self.attitude_cache.retain(keep);
         self.large_solars.clear();
         self.free_spatial();
     }
@@ -599,6 +681,29 @@ impl ClientObjects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_attitude_cache_refreshes_soon_after_construction_then_every_ninth_call() {
+        let cache = AttitudeCache::default();
+        let key = GameobjKey(7);
+        // The constructor's -1: refreshed, then kept for one call.
+        assert_eq!(cache.get(key, -1), -1);
+        assert_eq!(cache.get(key, 0), -1);
+        // Refreshed, then kept for eight calls.
+        assert_eq!(cache.get(key, 0), 0);
+        for _ in 0..8 {
+            assert_eq!(cache.get(key, 1), 0);
+        }
+        assert_eq!(cache.get(key, 1), 1);
+        // A copy keeps its own state; a share is the cache.
+        let copy = cache.clone();
+        let shared = cache.share();
+        assert_eq!(shared.get(key, -1), 1);
+        assert_eq!(copy.0.borrow().get(&key), Some(&(8, 1)));
+        assert_eq!(cache.0.borrow().get(&key), Some(&(7, 1)));
+        cache.forget(key);
+        assert_eq!(shared.get(key, -1), -1);
+    }
 
     /// A view of fixed poses by id.
     struct Poses(Vec<(u32, ObjectPose)>);
