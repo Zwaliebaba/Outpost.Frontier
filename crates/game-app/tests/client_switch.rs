@@ -215,7 +215,9 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     let handle = |q: u32| (q == id).then_some(ship);
     let mut steps = Vec::new();
     for _ in 0..30 * 20 {
-        steps.extend(r.jumps.update(1.0 / 30.0, id, &handle));
+        let mut rand = r.objects.rand.clone();
+        steps.extend(r.jumps.update(&mut rand, 1.0 / 30.0, id, &handle));
+        r.objects.rand = rand;
     }
     assert_eq!(
         steps,

@@ -281,6 +281,8 @@ pub struct GateTunnel {
     pub color_offset: [Curve; 3],
     /// The brightness curve.
     pub brightness: Curve,
+    /// The tunnel's run while a jump drives it ([`GateTunnel::set_state`]).
+    pub run: TunnelRun,
 }
 
 impl Default for GateTunnel {
@@ -308,6 +310,7 @@ impl Default for GateTunnel {
             rotation: Curve::default(),
             color_offset: Default::default(),
             brightness: Curve::default(),
+            run: TunnelRun::default(),
         }
     }
 }
@@ -315,6 +318,241 @@ impl Default for GateTunnel {
 /// `kScrollHead + kScrollPad + kScrollTail + 1`, the shift `Update` and
 /// `RebuildColorOffsets` scroll by.
 pub const SCROLL_SHIFT: usize = 8;
+/// `kScrollPad + kScrollHead + 1`: `Update` scrolls once the ship's segment
+/// is within this of the path's end.
+pub const SCROLL_LIMIT_PAD: i32 = 5;
+/// `kShipLookAhead`: how far ahead `Update` samples the path for the
+/// ship's heading.
+pub const SHIP_LOOK_AHEAD: f32 = 0.02;
+/// `kLightDirWeight`: the light direction's weight against its jitter.
+pub const LIGHT_DIR_WEIGHT: f32 = 6.0;
+/// `1/32768`, the light's draws onto `[0, 1)`.
+const RAND_HALF_UNIT: f32 = 1.0 / 32768.0;
+
+/// The tunnel's directional light (`FGateTunnel::Light`): its direction
+/// and whether it is switched on (`Flags & 8`; `Draw` switches it on).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TunnelLight {
+    /// `LightDirection`.
+    pub direction: neuron_core::math::Vector,
+    /// The colour bytes the flicker set (red, green, blue, alpha).
+    pub colour: [u8; 4],
+    /// Switched on.
+    pub enabled: bool,
+}
+
+/// `FGateTunnel`'s run state (+0x18c..): the state, the ship's segment and
+/// phase on the path, the speed clock, the frame the path hangs in, the
+/// ship's pose on the path and the light.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TunnelRun {
+    /// `State`, 0 to 3.
+    pub state: u8,
+    /// `SegmentIndex`.
+    pub segment_index: i32,
+    /// `Phase`, the ship's fraction along the path.
+    pub phase: f32,
+    /// `SpeedClock`.
+    pub speed_clock: f32,
+    /// `Frame` (+0x230): the jump effect's frame at the gate.
+    pub frame: neuron_core::math::Transform,
+    /// The ship's pose on the path (`ShipPosition`, `ShipOrientation`)
+    /// after the last update that moved it.
+    pub ship_pose: Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>,
+    /// The light, made in state 1 and released in state 3.
+    pub light: Option<TunnelLight>,
+}
+
+impl Default for TunnelRun {
+    fn default() -> Self {
+        TunnelRun {
+            state: 0,
+            segment_index: 0,
+            phase: 0.0,
+            speed_clock: 0.0,
+            frame: neuron_core::math::Transform::IDENTITY,
+            ship_pose: None,
+            light: None,
+        }
+    }
+}
+
+fn vlen(v: neuron_core::math::Vector) -> f64 {
+    (e(v.x) * e(v.x) + e(v.y) * e(v.y) + e(v.z) * e(v.z)).sqrt()
+}
+
+fn normalized(v: neuron_core::math::Vector, length_sq: f64) -> neuron_core::math::Vector {
+    let inv = 1.0 / length_sq.sqrt();
+    neuron_core::math::Vector::new(r(inv * e(v.x)), r(inv * e(v.y)), r(inv * e(v.z)))
+}
+
+impl GateTunnel {
+    /// `FGateTunnel::SetState(state)`: the state stored, then its entry:
+    /// - 0: the ship's segment, phase and speed clock back to 0 and no
+    ///   ship pose;
+    /// - 1: every curve rebuilt ([`GateTunnel::build_curves`]) and the
+    ///   directional light made, switched off until the draw, its
+    ///   direction `(2u - 1, -5, 2v - 1)` normalised (two draws, `z`'s
+    ///   first);
+    /// - 2: the speed clock back to 0;
+    /// - 3: the light released.
+    #[track_caller]
+    pub fn set_state(&mut self, rand: &mut CrtRand, state: u8) {
+        self.run.state = state;
+        match state {
+            0 => {
+                self.run.segment_index = 0;
+                self.run.phase = 0.0;
+                self.run.speed_clock = 0.0;
+                self.run.ship_pose = None;
+            }
+            1 => {
+                self.run.speed_clock = 0.0;
+                self.build_curves(rand);
+                let rand_z = f64::from(rand.rand()) * e(RAND_HALF_UNIT);
+                let x = r(f64::from(rand.rand()) * e(RAND_HALF_UNIT) * 2.0 - 1.0);
+                let z = r(rand_z * 2.0 - 1.0);
+                let d = neuron_core::math::Vector::new(x, -5.0, z);
+                let sq = e(d.y) * e(d.y) + e(d.z) * e(d.z) + e(d.x) * e(d.x);
+                self.run.light = Some(TunnelLight {
+                    direction: normalized(d, sq),
+                    colour: [0xff, 0xff, 0xff, 0xff],
+                    enabled: false,
+                });
+            }
+            2 => self.run.speed_clock = 0.0,
+            3 => self.run.light = None,
+            _ => {}
+        }
+    }
+
+    /// The start of `FGateTunnel::Draw`: nothing in state 0; a light that
+    /// is off is switched on for the draw (and stays on). The geometry
+    /// (`BuildFrame`, `EmitLayer`) is not ported yet (D1425).
+    pub fn draw_begin(&mut self) {
+        if self.run.state == 0 {
+            return;
+        }
+        if let Some(light) = self.run.light.as_mut() {
+            light.enabled = true;
+        }
+    }
+
+    /// `FGateTunnel::Update(dt)`: nothing in state 0. In states 2 and 3 the
+    /// speed ramps up over `time_to_max_speed`, the phase advances between
+    /// the minimum and maximum speeds and the segment follows it; near the
+    /// path's end every curve scrolls by [`SCROLL_SHIFT`] (drawing new
+    /// values) and the ship moves back three segments; the ship's pose is
+    /// the path at the phase, turned to look [`SHIP_LOOK_AHEAD`] further on
+    /// ([`TunnelRun::ship_pose`], which the caller beams the ship to). A
+    /// switched-on light flickers in colour and direction (five draws).
+    /// The layers' textures scroll.
+    #[track_caller]
+    #[allow(clippy::too_many_lines)]
+    pub fn update(&mut self, rand: &mut CrtRand, dt: f32) {
+        use neuron_core::math::{Matrix, Vector};
+        if self.run.state == 0 {
+            return;
+        }
+        if self.run.state == 2 || self.run.state == 3 {
+            let clock = e(dt) + e(self.run.speed_clock);
+            self.run.speed_clock = r(clock);
+            let mut ratio = clock / e(self.time_to_max_speed);
+            if 1.0 < ratio {
+                ratio = 1.0;
+            }
+            let count = self.num_spline_control_points;
+            let new_phase = (ratio * (e(self.max_speed) - e(self.min_speed)) + e(self.min_speed))
+                * e(dt)
+                + e(self.run.phase);
+            self.run.phase = r(new_phase);
+            self.run.segment_index =
+                neuron_core::num::trunc_to_i32(f64::from(count - 1) * new_phase);
+            let limit = count - SCROLL_LIMIT_PAD;
+            if self.run.segment_index >= limit {
+                self.rebuild_path(rand, SCROLL_SHIFT);
+                let _ = self.rotation.scroll(rand, SCROLL_SHIFT);
+                let _ = self.radius.scroll(rand, SCROLL_SHIFT);
+                self.rebuild_color_offsets(rand, SCROLL_SHIFT);
+                let _ = self.brightness.scroll(rand, SCROLL_SHIFT);
+                let segments = f64::from(count - 1);
+                self.run.segment_index = 3;
+                self.run.phase =
+                    r(e(self.run.phase) - f64::from(limit) / segments + 3.0 / segments);
+            }
+            let here = self.run.phase;
+            let ahead = r(e(SHIP_LOOK_AHEAD) + e(here));
+            let sample = |t: f32, path: &[Curve; 3]| {
+                Vector::new(
+                    r(path[0].sample(t)),
+                    r(path[1].sample(t)),
+                    r(path[2].sample(t)),
+                )
+            };
+            let frame = self.run.frame;
+            let point = neuron_core::math::transform_xform(&frame, sample(here, &self.path));
+            let ahead_point = neuron_core::math::transform_xform(&frame, sample(ahead, &self.path));
+            let dir = Vector::new(
+                r(e(ahead_point.x) - e(point.x)),
+                r(e(ahead_point.y) - e(point.y)),
+                r(e(ahead_point.z) - e(point.z)),
+            );
+            let inv = 1.0 / vlen(dir);
+            let dir = Vector::new(r(e(dir.x) * inv), r(e(dir.y) * inv), r(e(dir.z) * inv));
+            let back = Vector::new(-dir.x, -dir.y, -dir.z);
+            let cross = Vector::new(
+                r(e(back.y) * 0.0 - e(back.z)),
+                r(e(back.z) * 0.0 - e(back.x) * 0.0),
+                r(e(back.x) - e(back.y) * 0.0),
+            );
+            let right = Vector::new(-cross.x, -cross.y, -cross.z);
+            let up = Vector::new(
+                r(e(right.z) * e(back.y) - e(right.y) * e(back.z)),
+                r(e(back.z) * e(right.x) - e(right.z) * e(back.x)),
+                r(e(right.y) * e(back.x) - e(back.y) * e(right.x)),
+            );
+            let mut m = Matrix::IDENTITY;
+            for (col, v) in [right, up, back].into_iter().enumerate() {
+                let inv = 1.0 / vlen(v);
+                m.m[0][col] = r(e(v.x) * inv);
+                m.m[1][col] = r(e(v.y) * inv);
+                m.m[2][col] = r(e(v.z) * inv);
+            }
+            self.run.ship_pose = Some((point, m));
+        }
+        if let Some(light) = self.run.light.as_mut()
+            && light.enabled
+        {
+            let rand_a = r(f64::from(rand.rand()) * e(RAND_HALF_UNIT));
+            let dim = 1.0 - f64::from(rand.rand()) * e(rand_a) * e(RAND_HALF_UNIT);
+            let colour = [0.8f32, 0.8, 1.0].map(|c| r(e(c) * dim));
+            let byte = |c: f32| {
+                let v = neuron_core::num::trunc_to_i32(e(r(e(c) * 255.0)));
+                v.clamp(0, 0xff) as u8
+            };
+            light.colour = [byte(colour[0]), byte(colour[1]), byte(colour[2]), 0xff];
+            let w = e(LIGHT_DIR_WEIGHT);
+            let d = light.direction;
+            let d = Vector::new(r(w * e(d.x)), r(w * e(d.y)), r(w * e(d.z)));
+            let rand_z = f64::from(rand.rand()) * e(RAND_HALF_UNIT);
+            let rand_y = f64::from(rand.rand()) * e(RAND_HALF_UNIT);
+            let jitter_x = f64::from(rand.rand()) * e(RAND_HALF_UNIT) * 2.0 - 1.0;
+            let jitter_y = rand_y * 2.0 - 1.0;
+            let jitter_z = r(rand_z * 2.0 - 1.0);
+            let d = Vector::new(
+                r(jitter_x + e(d.x)),
+                r(jitter_y + e(d.y)),
+                r(e(jitter_z) + e(d.z)),
+            );
+            let sq = e(d.x) * e(d.x) + e(d.y) * e(d.y) + e(d.z) * e(d.z);
+            light.direction = normalized(d, sq);
+        }
+        for layer in &mut self.layers {
+            layer.u_offset = r(e(dt) * e(layer.du) + e(layer.u_offset));
+            layer.v_offset = r(e(dt) * e(layer.dv) + e(layer.v_offset));
+        }
+    }
+}
 
 impl GateTunnel {
     /// The control-point count as the curves take it (none when not
@@ -535,7 +773,7 @@ pub fn load_gate_tunnels(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -601,5 +839,67 @@ mod tests {
         assert_eq!(t[0].num_spline_control_points, 7);
         assert_eq!(t[0].layers.len(), 2, "a third is refused");
         assert_eq!((t[0].layers[0].color[1], t[0].layers[0].du), (1.0, 1.0));
+    }
+
+    struct Src(&'static [u8]);
+    impl DataSource for Src {
+        fn read(&self, _: &[u8]) -> Option<Vec<u8>> {
+            Some(self.0.to_vec())
+        }
+    }
+
+    /// One tunnel of nine control points, as the shipped file has.
+    pub(crate) fn one_tunnel(rand: &mut CrtRand) -> GateTunnel {
+        let src = Src(
+            b"[gate_tunnel]\nnickname = jump\nnum_spline_control_points = 9\n\
+            x_range = 50\ny_range = 50\nz_range = 1000\nmin_speed = 0.1\nmax_speed = 0.2\n\
+            time_to_max_speed = 1\n[layer]\n",
+        );
+        load_gate_tunnels(&src, b"t.ini", rand)
+            .expect("opened")
+            .remove(0)
+    }
+
+    #[test]
+    fn a_running_tunnel_carries_the_ship_and_lights_its_draw() {
+        let mut rand = CrtRand::default();
+        let mut t = one_tunnel(&mut rand);
+        let mut fresh = rand.clone();
+        t.set_state(&mut rand, 1);
+        // State 1 redraws the eight curves' nine values and aims the light.
+        for _ in 0..9 * 8 + 2 {
+            let _ = fresh.rand();
+        }
+        assert_eq!(rand, fresh, "74 draws");
+        assert!(!t.run.light.as_ref().expect("the light").enabled);
+        t.draw_begin();
+        assert!(t.run.light.as_ref().expect("the light").enabled);
+
+        t.set_state(&mut rand, 2);
+        let mut last = 0.0;
+        let mut scrolls = 0;
+        for _ in 0..60 {
+            t.update(&mut rand, 0.05);
+            if t.run.phase < last {
+                // Near the end the curves scroll and the ship moves back.
+                assert_eq!(t.run.segment_index, 3);
+                scrolls += 1;
+            }
+            last = t.run.phase;
+            let (p, o) = t.run.ship_pose.expect("the ship's pose");
+            assert!(p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
+            assert!(o.m.iter().flatten().all(|v| v.is_finite()), "{o:?}");
+        }
+        assert!(scrolls > 0, "the path scrolled");
+        t.set_state(&mut rand, 3);
+        assert!(t.run.light.is_none(), "state 3 releases the light");
+        t.set_state(&mut rand, 0);
+        assert_eq!(
+            (t.run.phase, t.run.segment_index, t.run.ship_pose),
+            (0.0, 0, None)
+        );
+        let before = rand.clone();
+        t.update(&mut rand, 0.05);
+        assert_eq!(rand, before, "state 0 does nothing");
     }
 }

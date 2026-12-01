@@ -1172,8 +1172,17 @@ impl ClientReceiver {
         };
         if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
             let player = info.field_00 == self.player.character_id;
-            self.jumps
-                .begin_out(info.field_00, player, jump_effect, gate_type, dest_system);
+            let frame =
+                gate_handle.and_then(|g| world.as_deref().and_then(|w| w.jump_out_frame(g)));
+            self.jumps.begin_out(
+                &mut self.objects.rand,
+                info.field_00,
+                player,
+                jump_effect,
+                gate_type,
+                dest_system,
+                frame,
+            );
             let jump_out_time = self
                 .jumps
                 .ships
