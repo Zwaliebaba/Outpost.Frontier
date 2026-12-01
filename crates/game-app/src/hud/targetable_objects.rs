@@ -3,20 +3,24 @@
 //! reticle drawn over the objects in space, the range read-out under the
 //! reticle and the four alert icons (missile, trail, radiation, lag).
 //!
-//! The port so far: the construction and the window tree (the
-//! constructor, with `Create`'s body inlined, and its range read-out and
-//! alerts), `Render`'s aim ([`aim`]), its contacts' rebuild ([`contacts`])
-//! and the target's labels ([`targeting`]), and the pick of a click
-//! (`OnEvent` 6, [`pick`]). The constructor's 19 mesh holders and their
-//! boxes, the `ButtonMontage` tiles, the fonts and the waypoint captions,
-//! which only the draw reads, come with the contacts' draw (the brackets,
-//! arrows and reticle tiles) and the alerts' updates, with the HUD's draw
-//! (P5.7, D2007).
+//! The port: the construction and the window tree (the constructor, with
+//! `Create`'s body inlined, its range read-out and alerts, the mesh boxes,
+//! the `ButtonMontage` tiles and the waypoint captions the draw reads),
+//! `Render` ([`render_frame`]: the aim of [`aim`], the contacts' rebuild of
+//! [`contacts`], the marks of [`reticle`] over the objects' looks of
+//! [`looks`], the lead markers' crosses and the alerts of [`alerts`]),
+//! recorded as draw calls ([`draw`]) the window replays on the interface
+//! pass (D1284), and the pick of a click (`OnEvent` 6, [`pick`]).
+//!
+//! Not ported yet (D2007): `Render`'s cursor and object tooltip, the
+//! fire attitude, the target's caption and toughness strings, the other
+//! players' name labels, and the alerts' inputs the client does not keep.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, create_static_control, create_text_control,
 };
 use neuron_client::ui::control::{WinControl, base};
+use neuron_client::ui::controls::text_control::{ControlText, FontText};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::pulse::palette;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
@@ -26,8 +30,12 @@ use neuron_core::math::{Matrix, Vector};
 use super::{HudItem, RenderCx};
 
 pub mod aim;
+pub mod alerts;
 pub mod contacts;
+pub mod draw;
+pub mod looks;
 pub mod pick;
+pub mod reticle;
 pub mod targeting;
 
 /// The factory's section, the element's name and the window's name and
@@ -37,6 +45,9 @@ pub const SECTION: &[u8] = b"Targetable_Objects";
 pub const EVENT: u32 = 6;
 /// The range read-out's caption ("RANGE: ").
 pub const RANGE_IDS: u32 = 0x453;
+/// The waypoint captions (`WaypointLabel`, `BestPathLabel`).
+const WAYPOINT_IDS: u32 = 0x442;
+const BEST_PATH_IDS: u32 = 0x443;
 
 /// An alert: name, mesh, offset, tooltip (0: none).
 type Alert = (&'static [u8], &'static [u8], [f32; 3], i32);
@@ -77,17 +88,20 @@ pub struct HudTargetableObjects {
     pub trail_alert: Option<NodeId>,
     pub radiation_alert: Option<NodeId>,
     pub lag_alert: Option<NodeId>,
-    /// The alerts' blink timers, periods and states after construction.
-    pub missile_blink_timer: f32,
-    pub missile_blink_period: f32,
-    pub missile_blink_on: bool,
-    pub trail_blink_timer: f32,
-    pub trail_blink_period: f32,
-    pub trail_blink_on: bool,
-    pub radiation_blink_timer: f32,
-    pub radiation_blink_on: bool,
-    pub lag_timer: f32,
-    pub lag_blink_on: bool,
+    /// The alerts' blink timers, periods and states.
+    pub alerts: alerts::Alerts,
+    /// `G_HudTargetableBlinkTimer` and `G_bHudTargetableBlinkPhase`:
+    /// `Render`'s half-second toggle (read nowhere).
+    pub blink_timer: f32,
+    pub blink_phase: bool,
+    /// The `ButtonMontage` tiles and the meshes' boxes the draw reads.
+    pub tiles: reticle::Tiles,
+    pub boxes: reticle::Boxes,
+    /// `WaypointLabel` and `BestPathLabel`.
+    pub captions: draw::Captions,
+    /// The calls the last `Render` recorded, which the window's draw
+    /// replays (D1284).
+    pub draw_list: draw::DrawList,
     /// `PickSubObjId` (`SUBOBJ_ID_NONE`) and `PickId`.
     pub pick_sub_obj_id: u16,
     pub pick_id: u32,
@@ -106,7 +120,8 @@ pub struct HudTargetableObjects {
     pub scene: Option<contacts::ContactScene>,
     /// The waypoints the rebuild reads (none kept yet).
     pub nav: contacts::NavInputs,
-    /// What the draw leaves the pick (nothing yet, D2007).
+    /// What the draw leaves the pick (`G_HudHoverRecord`,
+    /// `G_HudPickOverrideId`).
     pub hover: pick::PickHover,
     /// `bPickPending`: the key-down's quiet pick found something.
     pub pick_pending: bool,
@@ -206,14 +221,9 @@ pub fn take_pending_select(ui: &mut Ui, window: NodeId) -> Option<(u32, u16)> {
 const OPT_PLAYER_GROUP: u32 = 0x35;
 const OPT_AUTO_AIM: u32 = 0x36;
 
-/// `Render`'s aim, under the same gate as its draw (the interface and HUD
-/// options on, the cursor drawn, a player): the camera ray under the
-/// cursor past the player's object ([`aim::camera_ray_pick`]), the
-/// contacts rebuilt ([`contacts::rebuild_contacts`] over the scene, which
-/// the window keeps for the pick), the lead markers rebuilt
-/// ([`aim::collect_lead_markers`]) and the aim point
-/// ([`aim::update_aim_point`]). Without the draw the kept scene is
-/// dropped.
+/// `Render`'s body ([`render_frame`]) under its gate (the interface and
+/// HUD options on, the cursor drawn, a player); without it the kept scene
+/// and the recorded calls are dropped.
 pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_>, player: bool) {
     let options = ui
         .services
@@ -223,13 +233,48 @@ pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_
     if !(options && ui.cursor_drawn && player) {
         if let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) {
             t.scene = None;
+            t.draw_list.items.clear();
         }
         return;
     }
+    render_frame(ui, window, scene);
+}
+
+/// `Render`'s half-second toggle: past 0.5 wound down, the phase flipped
+/// once per 0.5 taken off.
+fn advance_blink(timer: &mut f32, phase: &mut bool, dt: f32) {
+    let mut t = f64::from(*timer) + f64::from(dt);
+    *timer = draw::r(t);
+    if t > 0.5 {
+        while t > 0.5 {
+            t -= 0.5;
+            *phase = !*phase;
+        }
+        *timer = draw::r(t);
+    }
+}
+
+/// `HudTargetableObjects::Render` past its gate: the camera ray under the
+/// cursor past the player's object ([`aim::camera_ray_pick`]), the lead
+/// markers cleared, the half-second toggle, the contacts rebuilt
+/// ([`contacts::rebuild_contacts`] over the scene, which the window keeps
+/// for the pick), the contacts' marks ([`reticle::draw_contact_markers`])
+/// and the reticle ([`reticle::draw_target_reticle`]) over the objects'
+/// looks ([`looks::LookReader`]), the bucket's lead markers
+/// ([`aim::collect_lead_markers`]) and their crosses for a player ship
+/// neither in a trade lane nor cruising, the aim point
+/// ([`aim::update_aim_point`]) and the alerts ([`alerts`]). The draw's
+/// calls are kept for the window's draw.
+#[allow(clippy::too_many_lines)]
+pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_>) {
     let auto_aim_5 =
         ui.services.game_option(OPT_PLAYER_GROUP) > 0 && ui.services.game_option(OPT_AUTO_AIM) == 5;
+    let pick_blocked = super::contact_list::mouse_pick_blocked(ui);
     let (cx, cy) = ui.cursor;
     let surface = ui.camera.surface;
+    // `GetClientFrameTimeCapped`: the frame time the interface's update
+    // ran with this frame (`DeltaSeconds` is the same, as a `float`).
+    let dt = ui.frame_time;
     let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
         return;
     };
@@ -244,6 +289,9 @@ pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_
         true,
     );
     t.hover = pick::PickHover::default();
+    t.lead_markers.clear();
+    #[allow(clippy::cast_possible_truncation)]
+    advance_blink(&mut t.blink_timer, &mut t.blink_phase, dt as f32);
     let contact_scene = contacts::ContactScene::read(
         scene.world,
         scene.ship,
@@ -255,22 +303,184 @@ pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_
     );
     contacts::rebuild_contacts(&mut t.contacts, &contact_scene, (cx, cy));
     t.scene = Some(contact_scene);
-    t.lead_markers = aim::collect_lead_markers(
+    let handles: Vec<Option<game_sim::object::ObjHandle>> = scan_handles(scene.world, scene.ship);
+    let looks = looks::LookReader {
+        world: scene.world,
+        ship: scene.ship,
+        listener: &scene.listener,
+        surface,
+        objects: scene.objects,
+    }
+    .read();
+    let mut list = draw::DrawList::default();
+    let mut state = t.targeting;
+    let mut hover = t.hover;
+    let mut leads = std::mem::take(&mut t.lead_markers);
+    let contacts_state = t.contacts.clone();
+    let nav = t.nav.clone();
+    let (tiles, boxes) = (t.tiles, t.boxes);
+    let label = t.reticle_range_text;
+    let frame = reticle::MarkFrame {
+        scene: &looks,
+        handles: &handles,
+        contacts: &contacts_state,
+        nav: &nav,
+        listener: scene.listener.world_transform(),
+        cursor: (cx, cy),
+        frame_time: dt,
+    };
+    {
+        let mut out = reticle::MarkOut {
+            list: &mut list,
+            state: &mut state,
+            hover: &mut hover,
+            leads: &mut leads,
+            tiles: &tiles,
+            boxes: &boxes,
+        };
+        reticle::draw_contact_markers(ui, &frame, &mut out, pick_blocked);
+        if let Some(label) = label {
+            reticle::draw_target_reticle(ui, label, &frame, &mut out);
+        }
+    }
+    leads.extend(aim::collect_lead_markers(
         scene.world,
         scene.ship,
         &scene.listener,
         surface,
         scene.objects,
-    );
-    let frame = aim::AimFrame {
+    ));
+    if looks.player_ship && !looks.lane_or_cruise {
+        draw_lead_markers(&mut list, scene, &leads, surface);
+    }
+    let aim_frame = aim::AimFrame {
         player: scene.ship,
         camera: &scene.listener,
         surface,
         cursor: (cx, cy),
         auto_aim_5,
     };
-    if let Some(point) = aim::update_aim_point(scene.world, &frame, &t.lead_markers, &t.ray_hit) {
+    let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
+        return;
+    };
+    let aim_point = aim::update_aim_point(scene.world, &aim_frame, &leads, &t.ray_hit);
+    t.targeting = state;
+    t.hover = hover;
+    t.lead_markers = leads;
+    t.draw_list = list;
+    if let Some(point) = aim_point {
         t.aim_point = point;
+    }
+    update_alerts(ui, window, scene, &looks, &contacts_state, dt);
+}
+
+/// The player's scan list as handles (`None` for a gone object), in the
+/// order [`looks::LookReader::read`] and [`contacts::ContactScene::read`]
+/// read it.
+fn scan_handles(
+    world: &game_sim::object::World,
+    ship: Option<game_sim::object::ObjHandle>,
+) -> Vec<Option<game_sim::object::ObjHandle>> {
+    let Some(o) = ship.and_then(|h| world.get(h)) else {
+        return Vec::new();
+    };
+    o.as_equipped()
+        .and_then(|e| e.equipment.first(game_sim::equip::types::SCANNER))
+        .map(|s| match &s.kind {
+            game_sim::equip::EquipKind::Scanner(sc) => sc.scans.clone(),
+            _ => Vec::new(),
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| world.get(h).is_some().then_some(h))
+        .collect()
+}
+
+/// `DrawLeadMarkers`: a cross on every marker whose object is still there,
+/// 6 units on the player's ship's target, 2 on an object of the type
+/// bits 0x55f0000, none otherwise.
+fn draw_lead_markers(
+    list: &mut draw::DrawList,
+    scene: &mut super::RenderScene<'_>,
+    leads: &[aim::LeadMarker],
+    surface: neuron_client::ui::widescreen::Surface,
+) {
+    let target = scene
+        .ship
+        .and_then(|h| scene.world.inspect(h))
+        .and_then(|i| i.ship)
+        .and_then(|s| s.target);
+    let width = neuron_client::ui::widescreen::equivalent_surface_width(&surface);
+    for marker in leads {
+        let Some(info) = scene.world.inspect(marker.target) else {
+            continue;
+        };
+        let Some(size) = draw::cross_size(width, Some(marker.target) == target, info.type_bits)
+        else {
+            continue;
+        };
+        draw::draw_lead_cross(list, marker.lead_screen, size);
+    }
+}
+
+/// `UpdateMissileAlert`, `UpdateTrailAlert`, the radiation alert's blink
+/// and `UpdateLagAlert` (single player: nothing), each icon's hidden flag
+/// set when its timer reached its period.
+fn update_alerts(
+    ui: &mut Ui,
+    window: NodeId,
+    scene: &mut super::RenderScene<'_>,
+    looks: &looks::LookScene,
+    contacts_state: &contacts::ContactState,
+    dt: f64,
+) {
+    let player = scene
+        .ship
+        .and_then(|h| scene.world.get(h))
+        .map(|o| o.engine.position);
+    let mut missiles = Vec::new();
+    if let Some(p) = player {
+        for (index, look) in looks.scans.iter().enumerate() {
+            let Some(look) = look else { continue };
+            let Some(record) = contacts_state.contacts.get(index) else {
+                continue;
+            };
+            if record.type_flags & 0x100_0000 == 0 || !look.targets_player {
+                continue;
+            }
+            let m = look.position;
+            let dx = f64::from(p.x) - f64::from(m.x);
+            let dy = f64::from(p.y) - f64::from(m.y);
+            let dz = f64::from(p.z) - f64::from(m.z);
+            missiles.push(dz * dz + dy * dy + dx * dx);
+        }
+    }
+    let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
+        return;
+    };
+    let mut alerts = t.alerts;
+    let icons = (t.missile_alert, t.trail_alert, t.radiation_alert);
+    let missile = alerts.update_missile(dt, &missiles);
+    // The closest trailing ship of the behaviour manager is not kept
+    // (D2007).
+    let trail = alerts.update_trail(dt, None);
+    // The hazard warning's radiation zone is not ported (D2007).
+    let radiation = alerts.update_radiation(dt, false);
+    // Single player updates no lag alert.
+    let _ = alerts.update_lag(dt, None);
+    t.alerts = alerts;
+    if let (Some(hidden), Some(icon)) = (missile.hidden, icons.0) {
+        ui.property(icon, Property::Hidden(hidden));
+    }
+    if missile.sound {
+        ui.services
+            .play_or_rewind_ui_sound_slot(alerts::MISSILE_SOUND);
+    }
+    if let (Some(hidden), Some(icon)) = (trail, icons.1) {
+        ui.property(icon, Property::Hidden(hidden));
+    }
+    if let (Some(hidden), Some(icon)) = (radiation, icons.2) {
+        ui.property(icon, Property::Hidden(hidden));
     }
 }
 
@@ -347,7 +557,17 @@ impl Widget for HudTargetableObjects {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// The calls the last `Render` recorded, replayed once (D1284), then
+    /// the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        let items = std::mem::take(&mut self.draw_list.items);
+        draw::replay(
+            ui,
+            host,
+            &items,
+            self.reticle_range_text,
+            &mut self.captions,
+        );
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
@@ -379,7 +599,7 @@ impl HudItem for HudTargetableObjectsItem {
     }
     /// `Render`: with the interface or the HUD option off, the cursor not
     /// drawn or no player, the alerts hidden and nothing else; otherwise
-    /// the target's reticle labels ([`targeting::draw_target_reticle`]).
+    /// its body, which [`update_aim`] ran with the frame's scene.
     fn render(&mut self, ui: &mut Ui, cx: &RenderCx) {
         let options = ui
             .services
@@ -387,47 +607,107 @@ impl HudItem for HudTargetableObjectsItem {
             != 0
             && ui.services.game_option(super::maneuvers::OPT_HUD) != 0;
         let input = cx.targeting.filter(|t| t.player);
-        let (true, true, Some(input)) = (options, ui.cursor_drawn, input) else {
-            let alerts = ui.widget::<HudTargetableObjects>(self.window).map(|t| {
-                [
-                    t.missile_alert,
-                    t.trail_alert,
-                    t.radiation_alert,
-                    t.lag_alert,
-                ]
-            });
-            for alert in alerts.into_iter().flatten().flatten() {
-                ui.property(alert, Property::Hidden(true));
-            }
+        if options && ui.cursor_drawn && input.is_some() {
+            // The body ran with the scene ([`update_aim`]).
             return;
-        };
-        let Some((label, mut state)) = ui
-            .widget::<HudTargetableObjects>(self.window)
-            .and_then(|t| Some((t.reticle_range_text?, t.targeting)))
-        else {
-            return;
-        };
-        targeting::draw_target_reticle(ui, label, &mut state, &input, f64::from(cx.dt));
-        if let Some(t) = ui.widget_mut::<HudTargetableObjects>(self.window) {
-            t.targeting = state;
+        }
+        let alerts = ui.widget::<HudTargetableObjects>(self.window).map(|t| {
+            [
+                t.missile_alert,
+                t.trail_alert,
+                t.radiation_alert,
+                t.lag_alert,
+            ]
+        });
+        for alert in alerts.into_iter().flatten().flatten() {
+            ui.property(alert, Property::Hidden(true));
         }
     }
 }
 
-/// `ClientMeshQueryAabb` of a mesh file through the interface's loader:
-/// the box's height (y max - y min) and width (x max - x min); zero without
-/// the loader, the mesh or a box.
-fn mesh_extent(ui: &mut Ui, path: &[u8]) -> (f32, f32) {
-    let aabb = ui
+/// `ClientMeshQueryAabb` of a mesh file through the interface's loader
+/// into the constructor's one buffer `{max x, min x, max y, min y, max z,
+/// min z}`: a mesh without a box (or no loader, or no mesh) leaves the
+/// buffer as the previous query left it (zeroes before the first).
+fn query_aabb(ui: &mut Ui, path: &[u8], extents: &mut [f32; 6]) {
+    if let Some(b) = ui
         .mesh_loader
         .as_mut()
         .and_then(|l| l.load(path, b""))
-        .and_then(|m| m.aabb());
-    aabb.map_or((0.0, 0.0), |b| {
-        #[allow(clippy::cast_possible_truncation)]
-        let d = |a: f32, b: f32| (f64::from(a) - f64::from(b)) as f32;
-        (d(b[2], b[3]), d(b[0], b[1]))
-    })
+        .and_then(|m| m.aabb())
+    {
+        *extents = b;
+    }
+}
+
+/// The constructor's mesh boxes: the off-screen bars from the target
+/// health and shield meshes, the waypoint reticle's width and height, the
+/// reticle's rectangle and its health and shield bars.
+fn mesh_boxes(ui: &mut Ui) -> reticle::Boxes {
+    let d = |a: f32, b: f32| draw::r(f64::from(a) - f64::from(b));
+    let mut x = [0.0_f32; 6];
+    let mut out = reticle::Boxes::default();
+    query_aabb(ui, b"interface\\hud\\hud_targethealth.3db", &mut x);
+    out.health_bar = draw::MeshRect {
+        left: x[1],
+        width: d(x[0], x[1]),
+        top: x[4],
+        bottom: x[5],
+    };
+    query_aabb(ui, b"interface\\hud\\hud_targetshields.3db", &mut x);
+    out.shield_bar = draw::MeshRect {
+        left: x[1],
+        width: d(x[0], x[1]),
+        top: x[4],
+        bottom: x[5],
+    };
+    query_aabb(ui, b"interface\\hud\\hud_waypointreticle.3db", &mut x);
+    out.waypoint_reticle_width = d(x[0], x[1]);
+    out.waypoint_reticle_height = d(x[2], x[3]);
+    query_aabb(ui, b"interface\\hud\\hud_reticle.3db", &mut x);
+    out.reticle = draw::MeshRect {
+        left: x[1],
+        width: d(x[0], x[1]),
+        top: d(x[2], x[3]),
+        bottom: x[3],
+    };
+    query_aabb(ui, b"interface\\hud\\hud_reticle_health.3db", &mut x);
+    out.reticle_health = draw::MeshRect {
+        left: x[1],
+        width: d(x[0], x[1]),
+        top: x[2],
+        bottom: x[3],
+    };
+    query_aabb(ui, b"interface\\hud\\hud_reticle_shields.3db", &mut x);
+    out.reticle_shields = draw::MeshRect {
+        left: x[1],
+        width: d(x[0], x[1]),
+        top: x[2],
+        bottom: x[3],
+    };
+    out
+}
+
+/// A waypoint caption: the ids' string (at most 0x7f units) in the
+/// `HudSmall` font, scaled to twice the waypoint reticle's width.
+fn waypoint_caption(
+    ui: &mut Ui,
+    ids: u32,
+    font: Option<neuron_client::text::font::FontId>,
+    width: f32,
+) -> Box<dyn ControlText> {
+    let mut text = ids_text(ui, ids);
+    text.truncate(0x7f);
+    let mut caption = FontText::default();
+    caption.set_font(ui, font);
+    caption.set_scale(ui, draw::r(f64::from(width) + f64::from(width)), -1.0);
+    caption.set_text(ui, Some(&text));
+    Box::new(caption)
+}
+
+/// `GetIdsStringWWithRawFallback(ids)`.
+fn ids_text(ui: &Ui, ids: u32) -> Vec<u16> {
+    ui.ids_string(ids)
 }
 
 /// `HUDFACTORY<HudTargetableObjects>::Create`: the constructor (the
@@ -464,21 +744,32 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         ui.property(range, Property::Colour([0xff; 4], true));
     }
     let [missile, trail, radiation, lag] = ALERTS.map(|alert| create_alert(ui, id, alert));
-    // `ReticleRect` from the reticle mesh's box.
-    let reticle = mesh_extent(ui, b"interface\\hud\\hud_reticle.3db");
+    let boxes = mesh_boxes(ui);
+    let tiles = reticle::Tiles::find(ui);
+    let small_font = ui.fonts.as_ref().and_then(|f| f.find_font(b"HudSmall"));
+    let captions = draw::Captions {
+        waypoint: Some(waypoint_caption(
+            ui,
+            WAYPOINT_IDS,
+            small_font,
+            boxes.waypoint_reticle_width,
+        )),
+        best_path: Some(waypoint_caption(
+            ui,
+            BEST_PATH_IDS,
+            small_font,
+            boxes.waypoint_reticle_width,
+        )),
+    };
     if let Some(t) = ui.widget_mut::<HudTargetableObjects>(id) {
-        t.missile_blink_timer = 0.1;
-        t.missile_blink_period = 0.1;
-        t.missile_blink_on = true;
-        t.trail_blink_timer = 0.5;
-        t.trail_blink_period = 0.5;
-        t.trail_blink_on = true;
-        t.radiation_blink_timer = 0.7;
-        t.radiation_blink_on = true;
-        t.lag_timer = 1.0;
-        t.lag_blink_on = false;
+        t.alerts = alerts::Alerts::default();
+        t.blink_phase = true;
+        t.boxes = boxes;
+        t.tiles = tiles;
+        t.captions = captions;
         t.pick_sub_obj_id = SUBOBJ_ID_NONE;
-        (t.targeting.reticle_height, t.targeting.reticle_width) = reticle;
+        (t.targeting.reticle_height, t.targeting.reticle_width) =
+            (boxes.reticle.top, boxes.reticle.width);
         t.pick_id = 0;
         t.reticle_range_text = range;
         t.missile_alert = missile;

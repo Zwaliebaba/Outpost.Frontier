@@ -94,6 +94,12 @@ pub trait Immediate {
     fn set_depth_write(&mut self, on: bool) {
         let _ = on;
     }
+    /// `Win3DImmedDrawLine(from, to, argb, rgb, width)`: a thick line of
+    /// the second line batcher (`G_ImmedBatchB`), flushed in screen
+    /// pixels (the HUD's 2D lines).
+    fn immed_draw_line(&mut self, from: Vector, to: Vector, argb: u32, rgb: u32, width: f32) {
+        let _ = (from, to, argb, rgb, width);
+    }
     /// `Win3DSetBlendFunc(src, dest)`, with the blend enable re-applied.
     fn set_blend_func(&mut self, src: u32, dest: u32) {
         let _ = (src, dest);
@@ -120,7 +126,35 @@ pub enum Call {
     BatchLine(Vector, Vector, u32, u32, f32),
     FlushBatches,
     SetDepthWrite(bool),
+    ImmedLine(Vector, Vector, u32, u32, f32),
     SetBlendFunc(u32, u32),
+}
+
+impl Call {
+    /// The recorded call made again on `to`.
+    pub fn replay(&self, to: &mut dyn Immediate) {
+        match *self {
+            Call::Begin(p) => to.begin(p),
+            Call::End => to.end(),
+            Call::Vertex(x, y, z) => to.vertex(x, y, z),
+            Call::Color3ub(r, g, b) => to.color3ub(r, g, b),
+            Call::Color4ubv(rgba) => to.color4ubv(rgba),
+            Call::TexCoord(u, v) => to.tex_coord(u, v),
+            Call::Enable(c) => to.enable(c),
+            Call::Disable(c) => to.disable(c),
+            Call::BindTexture(h) => to.bind_texture(h),
+            Call::PushProjection => to.push_projection(),
+            Call::PopProjection => to.pop_projection(),
+            Call::SetOrtho2D => to.set_ortho_2d(),
+            Call::BindModelview(t) => to.bind_modelview(&t),
+            Call::SetRenderState(s, v) => to.set_render_state(s, v),
+            Call::BatchLine(a, b, argb, rgb, w) => to.batch_line(a, b, argb, rgb, w),
+            Call::FlushBatches => to.flush_batches(),
+            Call::SetDepthWrite(on) => to.set_depth_write(on),
+            Call::ImmedLine(a, b, argb, rgb, w) => to.immed_draw_line(a, b, argb, rgb, w),
+            Call::SetBlendFunc(s, d) => to.set_blend_func(s, d),
+        }
+    }
 }
 
 /// An [`Immediate`] that records every call.
@@ -181,7 +215,38 @@ impl Immediate for ImmediateLog {
     fn set_depth_write(&mut self, on: bool) {
         self.calls.push(Call::SetDepthWrite(on));
     }
+    fn immed_draw_line(&mut self, from: Vector, to: Vector, argb: u32, rgb: u32, width: f32) {
+        self.calls.push(Call::ImmedLine(from, to, argb, rgb, width));
+    }
     fn set_blend_func(&mut self, src: u32, dest: u32) {
         self.calls.push(Call::SetBlendFunc(src, dest));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replay_records_the_same_calls() {
+        let calls = [
+            Call::Begin(primitive::QUADS),
+            Call::Color4ubv([1, 2, 3, 4]),
+            Call::Vertex(1.0, 2.0, 3.0),
+            Call::End,
+            Call::ImmedLine(
+                Vector::ZERO,
+                Vector::new(1.0, 0.0, 0.0),
+                0xff00_0000,
+                0,
+                2.0,
+            ),
+            Call::SetBlendFunc(5, 6),
+        ];
+        let mut log = ImmediateLog::default();
+        for c in &calls {
+            c.replay(&mut log);
+        }
+        assert_eq!(log.calls, calls);
     }
 }
