@@ -153,6 +153,9 @@ impl<P, S: SoundArchetypes> SoundArchetypes for Hosts<P, S> {
     fn play_2d(&mut self, sound_id: u32) -> bool {
         self.sounds.play_2d(sound_id)
     }
+    fn is_known(&self, sound_id: u32) -> bool {
+        self.sounds.is_known(sound_id)
+    }
 }
 
 /// The engine's hosts: its particle system, and its client sounds through
@@ -237,6 +240,9 @@ impl<B: Backend + 'static> SoundArchetypes for EngineHosts<'_, B> {
     }
     fn play_2d(&mut self, sound_id: u32) -> bool {
         self.layer(|l| l.play_2d(sound_id))
+    }
+    fn is_known(&self, sound_id: u32) -> bool {
+        self.0.client_sound().sound_by_id(sound_id).is_some()
     }
 }
 
@@ -343,6 +349,9 @@ impl SoundArchetypes for RecordingSounds {
     }
     fn play_2d(&mut self, sound_id: u32) -> bool {
         self.calls.push(format!("play {sound_id:#x}"));
+        self.known.contains(&sound_id)
+    }
+    fn is_known(&self, sound_id: u32) -> bool {
         self.known.contains(&sound_id)
     }
 }

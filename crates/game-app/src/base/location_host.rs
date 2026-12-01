@@ -395,8 +395,8 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     /// `RoomControlPlayScenes` on the room's runtime, in the oracle mode
-    /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`'s
-    /// window (the bar's rooms are not the host's yet).
+    /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`:
+    /// the bar, laid out for the room (`OnLocationEntered`).
     fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb) {
         let player_ship = self
             .runtimes
@@ -457,8 +457,32 @@ impl LocationHost for ClientLocationHost<'_> {
             }
             self.apply_camera_writes();
         }
-        if let Some(ui) = self.ui.as_deref_mut() {
-            let _ = nav_bar::ensure(ui);
+        if let Some(ui) = self.ui.as_deref_mut()
+            && let Some(bar) = nav_bar::ensure(ui)
+            && let (Some(game), Some(data), Some(runtime)) =
+                (self.game, data, self.runtimes.get(&room))
+        {
+            // `OnLocationEntered`: the room's nickname from the base list,
+            // the base's news from the receiver.
+            let base = runtime.base;
+            let nickname = game
+                .bases
+                .base(base)
+                .and_then(|b| b.rooms.iter().flatten().find(|r| r.room_id == room))
+                .map(|r| r.nickname.clone())
+                .unwrap_or_default();
+            let inputs = nav_bar::LocationInputs {
+                room: data,
+                nickname: &nickname,
+                base,
+                location: room,
+                news: db.base(base).map_or(0, |b| b.news.items.len()),
+                player_ship: self.player_ship_archetype != 0,
+                // `NnRepair::PlayerNeedsRepair` reads the player's ship,
+                // which the host does not have (D1710).
+                needs_repair: false,
+            };
+            nav_bar::location_entered(ui, bar, &inputs);
         }
     }
     /// `NavBarDestroy`: the "NavBar" window, if there is one, destroyed.

@@ -19,6 +19,7 @@ pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
 pub mod environment;
+pub mod equip_fx;
 pub mod explosion;
 pub mod flash_light;
 pub mod frame;
@@ -240,6 +241,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         });
         boot_interface::register(&mut ui.factory);
         neuronet::register(&mut ui.factory);
+        // `WINFACTORY<NavBar>`: the base's navigation bar (`NavBarEnsure`
+        // makes it on entering a room).
+        base::nav_bar::register(&mut ui.factory);
         boot_interface::create(ui);
     }
     // SavePerfOptions with the mode the device took.

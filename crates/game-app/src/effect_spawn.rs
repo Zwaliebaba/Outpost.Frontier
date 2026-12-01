@@ -1006,6 +1006,44 @@ mod tests {
     }
 
     #[test]
+    fn a_gone_objects_effect_list_is_cleared() {
+        let db = EffectArchDb::default();
+        let arch = sound_arch(true);
+        let mut effects = SpaceEffects::default();
+        let mut fx = hosts(true);
+        let place = Placement::Attached {
+            owner: Some(4),
+            engine_index: 6,
+            local: Transform::IDENTITY,
+        };
+        let made = effects.with_object_list(4, |effects, list| {
+            create_one_shot(
+                effects,
+                &db,
+                &arch,
+                place,
+                Some(list),
+                OPTIONS,
+                false,
+                &Alive,
+                &mut fx,
+            )
+        });
+        assert_eq!(made, Some(None));
+        assert_eq!(effects.object_lists.get(&4).map(|l| l.nodes.len()), Some(1));
+        // The list's reference keeps the looping sound.
+        assert_eq!(fx.sounds.sources[0].0, 1);
+        // A live object keeps its list.
+        effects.prune_object_lists(&|w| w == 4, &Alive, &mut fx);
+        assert!(effects.object_lists.contains_key(&4));
+        // Once it is gone the list is cleared: the sound stopped and released.
+        effects.prune_object_lists(&|_| false, &Alive, &mut fx);
+        assert!(effects.object_lists.is_empty());
+        assert_eq!(fx.sounds.sources[0].0, 0);
+        assert!(fx.sounds.calls.contains(&"stop 0".to_string()));
+    }
+
+    #[test]
     fn a_world_sound_takes_the_position_and_velocity() {
         let db = EffectArchDb::default();
         let arch = sound_arch(false);
