@@ -26,13 +26,17 @@ use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
 
 /// The equipment sections whose companion this module keeps, and which.
-const SECTIONS: [(&[u8], Kind); 6] = [
+const SECTIONS: [(&[u8], Kind); 10] = [
     (b"Gun", Kind::Gun),
     (b"MineDropper", Kind::Launcher),
     (b"CounterMeasureDropper", Kind::Launcher),
     (b"Munition", Kind::Munition),
     (b"Mine", Kind::Projectile),
     (b"CounterMeasure", Kind::Projectile),
+    (b"AttachedFX", Kind::AttachedFx),
+    (b"Thruster", Kind::Thruster),
+    (b"InternalFX", Kind::InternalFx),
+    (b"Tractor", Kind::Tractor),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +45,147 @@ enum Kind {
     Launcher,
     Munition,
     Projectile,
+    AttachedFx,
+    Thruster,
+    InternalFx,
+    Tractor,
+}
+
+/// The client companion of an equipment item the equip-FX wrappers read
+/// (`client_cliobj.cpp`'s `CliEQ*` classes).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EqCompanion {
+    /// `FCliEQAttachedFX` (0x5c bytes).
+    AttachedFx {
+        /// +0x54 `particles`'s id.
+        particles: u32,
+        /// +0x58 `use_throttle`.
+        use_throttle: bool,
+    },
+    /// `FCliEQThruster` (0x5c bytes).
+    Thruster {
+        /// +0x54 `particles`'s id.
+        particles: u32,
+        /// +0x58 `hp_particles`.
+        hp_particles: Vec<u8>,
+    },
+    /// `FCliInternalFx` (`CliEQInternalFX`, 0x64 bytes).
+    InternalFx {
+        /// +0x54 `use_sound`'s id.
+        use_sound: u32,
+        /// +0x58 `inside_sound_cone` (360 by default).
+        inside_sound_cone: f32,
+        /// +0x5c `outside_sound_cone` (360 by default).
+        outside_sound_cone: f32,
+        /// +0x60 `outside_cone_attenuation`.
+        outside_cone_attenuation: f32,
+    },
+    /// `FCliTractor` (`CliEQTractor`, 0x60 bytes).
+    Tractor {
+        /// +0x54 `color`, each value through `ftol` to its low byte (0xff
+        /// each by default).
+        color: [u8; 3],
+        /// +0x58 `operating_effect`'s id.
+        operating_effect: u32,
+        /// +0x5c `tractor_complete_snd`'s id.
+        complete_sound: u32,
+    },
+}
+
+impl EqCompanion {
+    /// The constructor's companion of a kind; none for a kind without one.
+    fn new(kind: Kind) -> Option<Self> {
+        Some(match kind {
+            Kind::AttachedFx => Self::AttachedFx {
+                particles: 0,
+                use_throttle: false,
+            },
+            Kind::Thruster => Self::Thruster {
+                particles: 0,
+                hp_particles: Vec::new(),
+            },
+            Kind::InternalFx => Self::InternalFx {
+                use_sound: 0,
+                inside_sound_cone: 360.0,
+                outside_sound_cone: 360.0,
+                outside_cone_attenuation: 0.0,
+            },
+            Kind::Tractor => Self::Tractor {
+                color: [0xff; 3],
+                operating_effect: 0,
+                complete_sound: 0,
+            },
+            _ => return None,
+        })
+    }
+
+    /// The class's `ReadUnknown`: true when the key was this companion's.
+    pub fn read(&mut self, reader: &mut IniReader) -> bool {
+        let id = |reader: &mut IniReader| create_id(&reader.value_string());
+        match self {
+            Self::AttachedFx {
+                particles,
+                use_throttle,
+            } => {
+                if reader.is_value(b"particles") {
+                    *particles = id(reader);
+                } else if reader.is_value(b"use_throttle") {
+                    *use_throttle = reader.value_bool(0);
+                } else {
+                    return false;
+                }
+            }
+            Self::Thruster {
+                particles,
+                hp_particles,
+            } => {
+                if reader.is_value(b"particles") {
+                    *particles = id(reader);
+                } else if reader.is_value(b"hp_particles") {
+                    *hp_particles = reader.value_string();
+                } else {
+                    return false;
+                }
+            }
+            Self::InternalFx {
+                use_sound,
+                inside_sound_cone,
+                outside_sound_cone,
+                outside_cone_attenuation,
+            } => {
+                if reader.is_value(b"use_sound") {
+                    *use_sound = id(reader);
+                } else if reader.is_value(b"inside_sound_cone") {
+                    *inside_sound_cone = reader.value_float(0) as f32;
+                } else if reader.is_value(b"outside_sound_cone") {
+                    *outside_sound_cone = reader.value_float(0) as f32;
+                } else if reader.is_value(b"outside_cone_attenuation") {
+                    *outside_cone_attenuation = reader.value_float(0) as f32;
+                } else {
+                    return false;
+                }
+            }
+            Self::Tractor {
+                color,
+                operating_effect,
+                complete_sound,
+            } => {
+                if reader.is_value(b"color") {
+                    for (i, c) in (0u32..).zip(color.iter_mut()) {
+                        let v = reader.value_float(i) as f32;
+                        *c = neuron_core::num::trunc_to_i32(f64::from(v)).to_le_bytes()[0];
+                    }
+                } else if reader.is_value(b"operating_effect") {
+                    *operating_effect = id(reader);
+                } else if reader.is_value(b"tractor_complete_snd") {
+                    *complete_sound = id(reader);
+                } else {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 /// `FCliLauncher` (`CliEQLauncher`) and `FCliGun` (`CliEQGun`).
@@ -147,6 +292,8 @@ pub struct CliArchDb {
     pub launchers: BTreeMap<u32, LauncherCompanion>,
     /// The munitions', mines' and counter-measures'.
     pub projectiles: BTreeMap<u32, ProjCompanion>,
+    /// The attached-FX, thruster, internal-FX and tractor items'.
+    pub equipment: BTreeMap<u32, EqCompanion>,
     /// Every equipment nickname a record took, for the first-definition
     /// rule.
     taken: std::collections::BTreeSet<u32>,
@@ -195,6 +342,7 @@ impl CliArchDb {
                 Some(Kind::Projectile) => Some(ProjCompanion::new(false)),
                 _ => None,
             };
+            let mut equipment = kind.and_then(EqCompanion::new);
             while reader.read_value() {
                 if reader.is_value(b"nickname") {
                     nickname = create_id(&reader.value_string());
@@ -202,6 +350,8 @@ impl CliArchDb {
                     l.read(reader);
                 } else if let Some(p) = projectile.as_mut() {
                     p.read(reader);
+                } else if let Some(q) = equipment.as_mut() {
+                    q.read(reader);
                 }
             }
             if nickname == 0 || !self.taken.insert(nickname) {
@@ -213,6 +363,9 @@ impl CliArchDb {
             if let Some(p) = projectile {
                 self.projectiles.insert(nickname, p);
             }
+            if let Some(q) = equipment {
+                self.equipment.insert(nickname, q);
+            }
         }
     }
 
@@ -220,6 +373,12 @@ impl CliArchDb {
     #[must_use]
     pub fn launcher(&self, nickname: u32) -> Option<&LauncherCompanion> {
         self.launchers.get(&nickname)
+    }
+
+    /// An attached-FX, thruster, internal-FX or tractor item's companion.
+    #[must_use]
+    pub fn equipment(&self, nickname: u32) -> Option<&EqCompanion> {
+        self.equipment.get(&nickname)
     }
 
     /// A projectile's companion.
@@ -280,5 +439,52 @@ mod tests {
         assert_eq!(mine.const_effect_delay, 0.5);
         assert_eq!(mine.const_effect, 0);
         assert!(db.launcher(create_id(b"p")).is_none());
+    }
+
+    #[test]
+    fn the_equipment_companions_read() {
+        let db = db(
+            "[AttachedFX]\nnickname = afx\nparticles = p\nuse_throttle = true\n\
+                     [Thruster]\nnickname = thr\nparticles = q\nhp_particles = HpEngine\n\
+                     [InternalFX]\nnickname = ifx\nuse_sound = s\ninside_sound_cone = 20\n\
+                     [Tractor]\nnickname = tr\ncolor = 300, 2.9, -1\noperating_effect = e\n\
+                     [InternalFX]\nnickname = bare\n",
+        );
+        assert_eq!(
+            db.equipment(create_id(b"afx")),
+            Some(&EqCompanion::AttachedFx {
+                particles: create_id(b"p"),
+                use_throttle: true
+            })
+        );
+        assert_eq!(
+            db.equipment(create_id(b"thr")),
+            Some(&EqCompanion::Thruster {
+                particles: create_id(b"q"),
+                hp_particles: b"HpEngine".to_vec()
+            })
+        );
+        assert_eq!(
+            db.equipment(create_id(b"ifx")),
+            Some(&EqCompanion::InternalFx {
+                use_sound: create_id(b"s"),
+                inside_sound_cone: 20.0,
+                outside_sound_cone: 360.0,
+                outside_cone_attenuation: 0.0
+            })
+        );
+        // `ftol` then the low byte: 300 wraps to 44, 2.9 truncates, -1 is 0xff.
+        assert_eq!(
+            db.equipment(create_id(b"tr")),
+            Some(&EqCompanion::Tractor {
+                color: [44, 2, 0xff],
+                operating_effect: create_id(b"e"),
+                complete_sound: 0
+            })
+        );
+        assert!(matches!(
+            db.equipment(create_id(b"bare")),
+            Some(EqCompanion::InternalFx { use_sound: 0, .. })
+        ));
     }
 }

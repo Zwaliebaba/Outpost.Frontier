@@ -156,6 +156,8 @@ pub fn base_frame(
             server.send(ClientMessage::RtcDone(RtcDone { value: id }));
         }
         controller.tick(dt as f32, server, host);
+        // The room objects' updates (`FRoomRuntime::Update`).
+        host.update_rooms(server.db(), &*controller);
     }
     state.frame_result()
 }
