@@ -37,9 +37,10 @@ use game_sim::protocol::common::{
 };
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestSpaceScript, SetCollisionGroups, SetMissionMessage,
-    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
+    AdjustAttitude, CfgInterfaceNotification, CharSelectVerified, CharacterInfo, CharacterRecord,
+    Land, Launch, LoadHint, MiscObjUpdate, RequestCreateShipResp, RequestSpaceScript,
+    SetCollisionGroups, SetGroupFeelings, SetMissionMessage, SetMissionObjectiveState,
+    SetMissionObjectives, SetMusic, SetReputation,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -200,6 +201,11 @@ pub struct PlayerState {
     /// `G_PlayerMissionFailures` (written only; no client code reads
     /// them).
     pub num_kills: u32,
+    /// `G_UnknownFloat673568` and `G_UnknownFloat67356c`, the values slot
+    /// 76 gives the target and the status window (written only; no client
+    /// code reads them).
+    pub target_window_value: f32,
+    pub status_window_value: f32,
     pub mission_successes: u32,
     pub mission_failures: u32,
 }
@@ -307,6 +313,11 @@ impl ClientReceiver {
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SetHullStatus(m) => self.set_hull_status(c, m.value),
+                ServerMessage::AdjustAttitude(m) => self.adjust_attitude(c, &m),
+                ServerMessage::SetGroupFeelings(m) => self.set_group_feelings(c, &m),
+                ServerMessage::CfgInterfaceNotification(m) => {
+                    self.cfg_interface_notification(c, &m);
+                }
                 ServerMessage::SetNumKills(m) => self.set_stat(c, Stat::Kills, m.value),
                 ServerMessage::SetMissionSuccesses(m) => {
                     self.set_stat(c, Stat::MissionSuccesses, m.value);
@@ -958,6 +969,71 @@ impl ClientReceiver {
         *field = value;
     }
 
+    /// `IClientImpl::SendServerAdjustAttitude` (slot 67):
+    /// `Reputation::Vibe::AdjustAttitude(group, player vibe, change)` on
+    /// the client's reputation, which, like slot 66's, is P5.4's. No server
+    /// path sends it (the server's `SetAttitude` notifies with slot 66).
+    fn adjust_attitude(&mut self, client_id: u32, m: &AdjustAttitude) {
+        let mut info = m.field_00.to_le_bytes().to_vec();
+        info.extend_from_slice(&m.field_04.to_bits().to_le_bytes());
+        self.call(67, "SendServerAdjustAttitude", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &info);
+        });
+        self.unported_effect("SendServerAdjustAttitude");
+    }
+
+    /// `IClientImpl::SendServerSetGroupFeelings` (slot 82):
+    /// `Reputation::set(name, relations)` on the client's reputation
+    /// (P5.4's, as slot 67). No server path sends it. The record's name is
+    /// the 16-byte field the receiver fills, the count a byte.
+    fn set_group_feelings(&mut self, client_id: u32, m: &SetGroupFeelings) {
+        let mut name = [0u8; 0x10];
+        let text = neuron_core::hash::c_str(&m.name);
+        let n = text.len().min(0xf);
+        name[..n].copy_from_slice(&text[..n]);
+        self.call(82, "SendServerSetGroupFeelings", |a| {
+            a.uint("ClientId", client_id)
+                .begin_object("Info")
+                .bytes("Name", &name)
+                .uint("RelationCount", u32::from(m.relations.len() as u8))
+                .begin_array("Relations");
+            for r in m
+                .relations
+                .iter()
+                .take(usize::from(m.relations.len() as u8))
+            {
+                a.begin_array_item()
+                    .item_uint(r.group_id)
+                    .item_float(r.feeling)
+                    .end_array();
+            }
+            a.end_array().end_object();
+        });
+        self.unported_effect("SendServerSetGroupFeelings");
+    }
+
+    /// `IClientImpl::SendServerCfgInterfaceNotification` (slot 76): the
+    /// parameter, read as float bits, kept for the target window
+    /// (`MakeId("target_window")`) or the status window
+    /// (`MakeId("status_window")`); any other type is ignored. The record
+    /// is the 12-byte block (type, parameter, enable byte); the server
+    /// leaves its three pad bytes unwritten, which the port's record
+    /// writes as zeros.
+    fn cfg_interface_notification(&mut self, client_id: u32, m: &CfgInterfaceNotification) {
+        let mut info = m.notif_type.to_le_bytes().to_vec();
+        info.extend_from_slice(&m.param.to_le_bytes());
+        info.extend_from_slice(&[m.enable, 0, 0, 0]);
+        self.call(76, "SendServerCfgInterfaceNotification", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &info);
+        });
+        let value = f32::from_bits(m.param);
+        if m.notif_type == u32::from(neuron_core::id::make_id(b"target_window")) {
+            self.player.target_window_value = value;
+        } else if m.notif_type == u32::from(neuron_core::id::make_id(b"status_window")) {
+            self.player.status_window_value = value;
+        }
+    }
+
     /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
     /// object. Outside single player its remote target first (`Slot1a8`);
     /// then the target goes to the object (`set_target` for the root,
@@ -1324,6 +1400,58 @@ mod tests {
                 r#"{"frame":0,"seq":3,"slot":80,"m":"SendServerSetMissionFailures","a":{"ClientId":1,"NumFailures":-1}}"#,
             ]
         );
+    }
+
+    #[test]
+    fn the_interface_notification_keeps_the_window_values() {
+        let mut r = ClientReceiver::new(true);
+        let target = u32::from(neuron_core::id::make_id(b"target_window"));
+        let status = u32::from(neuron_core::id::make_id(b"status_window"));
+        for (notif_type, value) in [(target, 0.5f32), (status, 2.0), (7, 9.0)] {
+            let m = CfgInterfaceNotification {
+                notif_type,
+                enable: 1,
+                param: value.to_bits(),
+            };
+            r.deliver(None, 1, ToClient::Server(m.into()));
+        }
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            (r.player.target_window_value, r.player.status_window_value),
+            (0.5, 2.0)
+        );
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(
+            lines[2],
+            r#"{"frame":0,"seq":3,"slot":76,"m":"SendServerCfgInterfaceNotification","a":{"ClientId":1,"Info":"070000000000104101000000"}}"#
+        );
+    }
+
+    #[test]
+    fn the_reputation_slots_are_logged() {
+        use game_sim::protocol::to_client::Relation;
+        let mut r = ClientReceiver::new(true);
+        let attitude = AdjustAttitude {
+            field_00: 5,
+            field_04: -0.25,
+        };
+        r.deliver(None, 1, ToClient::Server(attitude.into()));
+        let feelings = SetGroupFeelings {
+            name: b"li_n_grp\0".to_vec(),
+            relations: vec![Relation {
+                feeling: 1.0,
+                group_id: 9,
+            }],
+        };
+        r.deliver(None, 1, ToClient::Server(feelings.into()));
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":67,"m":"SendServerAdjustAttitude","a":{"ClientId":1,"Info":"05000000000080be"}}"#,
+                r#"{"frame":0,"seq":2,"slot":82,"m":"SendServerSetGroupFeelings","a":{"ClientId":1,"Info":{"Name":"6c695f6e5f6772700000000000000000","RelationCount":1,"Relations":[[9,"3f800000"]]}}}"#,
+            ]
+        );
+        assert_eq!(r.unported_effects.len(), 2);
     }
 
     #[test]
