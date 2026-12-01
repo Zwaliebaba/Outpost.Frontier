@@ -175,6 +175,10 @@ impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
     fn post_key(&mut self, _: u32) -> bool {
         false
     }
+    #[cfg(windows)]
+    fn set_software_cursor(&mut self, x: i32, y: i32) -> bool {
+        neuron_client::platform::window::set_software_cursor(x, y)
+    }
 }
 
 impl Interface for Ui {
@@ -552,6 +556,16 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+    }
+
+    /// The current room's camera (`FRoomRuntime::Camera`), when a room's
+    /// runtime is loaded.
+    #[must_use]
+    pub fn room_camera(&self) -> Option<neuron_client::engine::camera::ViewCamera> {
+        self.location_parts
+            .runtimes
+            .get(&self.location.current_room)
+            .map(|r| r.camera)
     }
 
     /// The frame's x87 precision is 24 bits: the client's frames 1 and 2
@@ -2031,11 +2045,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     }
 
     /// The active space camera, which the frame's scene draws through.
-    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
         self.app
             .as_ref()
             .and_then(|app| app.cameras.active_camera())
-            .map(|c| c.camera)
+            .map(|c| crate::client_state::SceneCamera::Space(c.camera))
     }
 
     /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
@@ -2599,6 +2613,9 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
 #[derive(Debug, Default)]
 pub struct Gameflow {
     state: crate::base::gameflow::GameflowState,
+    /// The current room's camera after the frame's update, which the
+    /// frame's scene is drawn through (`RoomControlDraw`'s camera).
+    room_camera: Option<neuron_client::engine::camera::ViewCamera>,
 }
 
 /// `gameflow.cpp`, for the state's reports.
@@ -2743,8 +2760,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         });
         nn_system_shutdown(cx);
         self.state.destroy();
+        self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The current room's camera, which `RoomControlDraw` draws the room
+    /// through.
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
+        self.room_camera.map(crate::client_state::SceneCamera::Room)
+    }
     /// `GF::Update`: the first frame enters the player's base (a location
     /// other than 0 in multiplayer is reported and dropped); then, unless
     /// the client is quitting, the base frame's answer; otherwise 0.
@@ -2796,6 +2819,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     )
                 })
                 .unwrap_or(0);
+            self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             cx.core.loading_screen.reset(cx.interface.ui());
             return next;

@@ -282,6 +282,16 @@ struct Model {
     materials: Vec<MaterialEntry>,
 }
 
+/// One room object of [`Engine::set_room_scene`]: an engine instance's
+/// root, its layer (`FRoomObject::Layer`, signed: background layers below
+/// 0 come first) and its lights.
+#[derive(Clone, Debug)]
+pub struct RoomObjectDraw {
+    pub root: InstanceId,
+    pub layer: i8,
+    pub lighting: Option<light::ModelLighting>,
+}
+
 /// A model's pass in the scene (`DrawScene`'s buckets).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelPass {
@@ -494,6 +504,9 @@ pub struct Engine<B: Backend + 'static> {
     /// The engine lights' registered list.
     pub lights: lights::EngineLights,
     models: Vec<Option<Model>>,
+    /// The room's objects the frame draws after the models
+    /// ([`Engine::set_room_scene`]).
+    room_scene: std::cell::RefCell<Vec<RoomObjectDraw>>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
@@ -964,6 +977,7 @@ impl<B: Backend + 'static> Engine<B> {
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
             models: Vec::new(),
+            room_scene: std::cell::RefCell::new(Vec::new()),
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
@@ -1358,6 +1372,15 @@ impl<B: Backend + 'static> Engine<B> {
         if let Some(Some(m)) = self.models.get_mut(model.0) {
             m.lighting = lighting;
         }
+    }
+
+    /// The room's objects for the frames that follow (`RoomControlDraw`'s
+    /// opaque pass), replacing the list before; an empty list draws none.
+    /// The frame draws them after the models and before the deformables,
+    /// by their signed layer (the list's order within a layer), with depth
+    /// test and write, each with its lights as a model's.
+    pub fn set_room_scene(&mut self, objects: Vec<RoomObjectDraw>) {
+        *self.room_scene.borrow_mut() = objects;
     }
 
     /// The mesh parts `ComputeLodPick` walks for a model: each part's name

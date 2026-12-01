@@ -151,12 +151,10 @@ where
     // `new FClientShipGameobj()` first.
     let _ = link.receiver.objects.construct_ship();
     let id = link.receiver.player.character_id;
-    let archetype = link
-        .receiver
-        .login
-        .selected
-        .as_ref()
-        .map_or(0, |r| r.ship_archetype);
+    // `Archetype::GetShip(GetPlayerShipArchetypeIdbaseline())`
+    // (`player_spawn.cpp:369-375`): the archetype `SendServerSetShipArch`
+    // last wrote, not the selected character's saved record.
+    let archetype = link.receiver.player.ship_arch;
     let world: Option<&mut World> = session.map(|s| s.world());
     let handle = world.map(|w| {
         let spawned = player_ship_spawn(link, w, id, archetype)
@@ -1320,4 +1318,37 @@ pub fn follow_sounds(
             .unwrap_or(neuron_core::math::Vector::ZERO);
         Some((transform.to_words(), velocity.to_words()))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use game_sim::protocol::to_client::CharacterRecord;
+    use neuron_core::net::transport::loopback;
+
+    use crate::receiver::ClientReceiver;
+
+    /// The player's ship takes the archetype `SendServerSetShipArch` set
+    /// (`GetPlayerShipArchetypeIdbaseline`), as after a purchase, where it
+    /// differs from the selected character's record.
+    #[test]
+    fn the_players_ship_takes_the_archetype_the_server_set() {
+        let (client, _server) = loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(false));
+        link.receiver.player.character_id = 11;
+        link.receiver.login.selected = Some(CharacterRecord {
+            ship_archetype: 0x1111,
+            ..CharacterRecord::default()
+        });
+        link.receiver.player.ship_arch = 0x2222;
+        spawn_player_ship::<_, dyn Session>(&mut link, None);
+        let (_, ship) = link
+            .receiver
+            .objects
+            .find(11, 1)
+            .expect("the player's ship");
+        assert_eq!(ship.kind, ClientObjectKind::Ship);
+        assert_eq!(ship.archetype, 0x2222);
+    }
 }
