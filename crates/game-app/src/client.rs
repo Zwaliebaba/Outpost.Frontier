@@ -1698,6 +1698,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
         self.app = None;
+        // `GateTunnelsClear`: the tunnels go with the space state.
+        cx.core.gate_tunnels.tunnels.clear();
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,
