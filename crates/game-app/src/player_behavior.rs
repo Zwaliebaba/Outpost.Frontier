@@ -170,6 +170,9 @@ pub struct FlightFrame {
     pub main_button_panel: bool,
     /// The inverse-mouse option (`kGameOptInverseMouse`).
     pub inverse_mouse: bool,
+    /// What the HUD camera's update reads of the keys and the NeuroNet
+    /// screen ([`crate::hud_camera::update`]).
+    pub hud_camera: crate::hud_camera::HudCameraInput,
 }
 
 /// The module state of `player_behavior.cpp`.
