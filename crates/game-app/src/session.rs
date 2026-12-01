@@ -34,6 +34,12 @@ pub trait Session {
 
     /// `SinglePlayer()`: the server runs in this process.
     fn single_player(&self) -> bool;
+
+    /// The frame's x87 precision is 24 bits (D1400): the in-process server
+    /// inherits the precision control the client's frame leaves, and a
+    /// server that models it rounds its clock's sum to single precision.
+    /// Nothing for a server that does not.
+    fn set_single_precision(&mut self, _on: bool) {}
 }
 
 /// `TickLocalServer` (`server_connect.cpp:155-162`): nothing without a

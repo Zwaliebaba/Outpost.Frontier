@@ -1156,6 +1156,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             self.core.rand_linked = Some(self.core.server_count);
         }
         let skip = self.skip_local_server_tick();
+        // D1400: the server's frame runs at the precision the client's
+        // frame leaves (24 bits in frames 1 and 2).
+        let single = self.core.single_precision();
+        if let Some(session) = self.core.session.as_deref_mut() {
+            session.set_single_precision(single);
+        }
         let core = &mut self.core;
         let Some(link) = core.link.as_mut() else {
             return;

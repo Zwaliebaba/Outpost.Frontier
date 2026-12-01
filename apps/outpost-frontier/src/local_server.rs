@@ -116,6 +116,10 @@ impl Session for LocalSession {
         self.host.update();
     }
 
+    fn set_single_precision(&mut self, on: bool) {
+        self.single_precision = on;
+    }
+
     fn elapse_time(&mut self, dt: f32) {
         let mut real_dt = self.clock.delta(dt);
         if self.single_precision {
