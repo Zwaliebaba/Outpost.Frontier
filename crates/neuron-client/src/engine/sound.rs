@@ -94,7 +94,8 @@ impl SoundDevice for SilentDevice {
 /// start (`SoundManager.cpp:3083-3090`; the CI runners' "Couldn't
 /// initialize default DSound device"), so it makes no voice: no source
 /// starts, and a comm's line takes its start failure's retry. This device
-/// makes no voice either. A manager that was never asked for a device (the
+/// makes no voice either, and no source starts on it
+/// ([`SoundDevice::started`]). A manager that was never asked for a device (the
 /// headless tests) keeps [`SilentDevice`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AbsentDevice;
@@ -120,6 +121,10 @@ impl VoiceBackend for AbsentDevice {
 impl SoundDevice for AbsentDevice {
     fn set_samples(&mut self, _: ArchetypeId, _: Arc<[u8]>) {}
     fn remove_samples(&mut self, _: ArchetypeId) {}
+    /// `Source::Start` fails on a manager whose `Init` did not.
+    fn started(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]
