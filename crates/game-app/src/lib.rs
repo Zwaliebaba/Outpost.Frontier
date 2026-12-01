@@ -29,6 +29,7 @@ pub mod frame;
 pub mod fx_host;
 pub mod gf_fog;
 pub mod gf_light;
+pub mod hit_effects;
 pub mod hud;
 pub mod hud_camera;
 pub mod hud_events;
@@ -613,8 +614,15 @@ fn finish<C: neuron_core::time::Clock>(
         run.take_draws();
     }
     let iclient = core.iclient_lines();
+    let unported = core.unported_lines();
     if let Some(run) = core.oracle.as_ref() {
         run.write(&iclient)?;
+        // Port only: the receiver's unported messages and effects.
+        let mut text = unported.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        std::fs::write(run.out.join("unported.jsonl"), text)?;
         writeln!(out, "oracle: {} written", run.out.display())?;
     }
     Ok(())

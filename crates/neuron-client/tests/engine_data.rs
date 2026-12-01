@@ -68,6 +68,55 @@ impl Camera for Viewer {
     }
 }
 
+/// [`Viewer`] between a letterbox's bars of 107 rows on 1024 by 768 (the
+/// opening's, `UpdateLetterbox`'s rectangle in inclusive edges).
+struct Letterboxed;
+
+impl Camera for Letterboxed {
+    fn position(&mut self) -> [f32; 3] {
+        Viewer.position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        Viewer.orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        [0, 107, 1023, 660]
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        Viewer.half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        Viewer.fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        Viewer.z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        Viewer.z_far()
+    }
+    fn aspect(&mut self) -> f32 {
+        1024.0 / 554.0
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        Viewer.x_scale_over_near()
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        Viewer.y_scale_over_near()
+    }
+    fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
+        Viewer.project(world, out)
+    }
+    fn unproject(&mut self, out: &mut [f32; 3], x: f32, y: f32) {
+        Viewer.unproject(out, x, y);
+    }
+    fn classify_sphere(&mut self, center: [f32; 3], radius: f32) -> i32 {
+        Viewer.classify_sphere(center, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        Viewer.view_transform()
+    }
+}
+
 /// The draw packets of one idle frame.
 fn frame_packets(engine: &mut Engine<RecordingBackend>) -> usize {
     let before = engine.device().backend.draws.len();
@@ -194,6 +243,30 @@ fn the_engine_draws_frames_of_the_original_data() {
         .count();
     assert!(parts > 1, "the compound's parts are instances");
     let ship_packets = frame_packets(&mut engine);
+    // `GameCameraBeginFrame`'s `Win3DSetViewport(camera)`: under a
+    // letterbox the scene draws between the bars, the interface over the
+    // whole surface.
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Letterboxed);
+    let rects: Vec<(u32, u32, u32, u32)> = engine.device().backend.draws[before..]
+        .iter()
+        .map(|d| {
+            (
+                d.viewport.x,
+                d.viewport.y,
+                d.viewport.width,
+                d.viewport.height,
+            )
+        })
+        .collect();
+    let banded = rects.iter().filter(|r| **r == (0, 107, 1024, 554)).count();
+    assert!(banded > 0, "the ship draws between the bars: {rects:?}");
+    assert!(
+        rects
+            .iter()
+            .all(|r| *r == (0, 107, 1024, 554) || *r == (0, 0, 1024, 768)),
+        "only the band and the whole surface: {rects:?}"
+    );
     let character = b"CHARACTERS\\BODIES\\br_bartender_body.dfm";
     let _ = engine.load_archive(character);
     let body = engine.create_deformable(character).expect("the character");
@@ -274,8 +347,9 @@ fn the_engine_draws_frames_of_the_original_data() {
         String::from_utf8_lossy(&played),
         events.len()
     );
-    // The three frames of the mouse check and the five of the scene.
-    assert_eq!(presents, 8);
+    // The three frames of the mouse check and the six of the scene (one
+    // of them letterboxed).
+    assert_eq!(presents, 9);
     assert!(ship_packets > 0, "the ship draws");
     assert!(character_packets > 0, "the character draws");
     for report in &reports {
@@ -1289,4 +1363,66 @@ fn the_effect_shapes_give_the_beam_texture() {
     let handle = engine.effect_shape_handle(b"code_beam", 0);
     assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
     assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
+}
+
+/// The owner's glass domes (2026-12-01): `freeport7_space_dome`'s glass
+/// (`space_girder01_op`, `DcDtOcOtTwo`, a batched material) draws right
+/// after its model, as `DrawSpaceObject` flushes the batcher when the
+/// render manager drew the object: through the model pass's depth test
+/// and under its lights. The frame's last flush, after the interface with
+/// depth off, drew it before, over everything and unlit.
+#[test]
+fn a_models_batched_glass_draws_with_the_model() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("SOLAR").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Far);
+    let (count, glass): (usize, Vec<_>) = {
+        let device = engine.device();
+        let draws = &device.backend.draws[before..];
+        let glass = draws
+            .iter()
+            .filter(|d| d.key.blend.is_some() && !d.constants.pretransformed)
+            .map(|d| d.key)
+            .collect();
+        (draws.len(), glass)
+    };
+    println!("{count} draws, {} blended", glass.len());
+    assert!(!glass.is_empty(), "the dome's glass and trees blend");
+    for key in &glass {
+        assert!(
+            key.depth.is_some(),
+            "a blended face of the dome is depth tested: {key:?}"
+        );
+    }
+    engine.destroy_model(dome);
 }
