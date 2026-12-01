@@ -1259,6 +1259,32 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     }
 }
 
+/// `f` on the client's sounds; in the oracle mode its calls are logged
+/// (`audio.jsonl`) at the frame.
+fn with_logged_sound<I: Interface, C: Clock>(
+    interface: &mut I,
+    core: &mut ClientCore<'_, C>,
+    f: &mut dyn FnMut(&mut dyn SoundCalls),
+) {
+    let frame = core.frame;
+    let oracle = &mut core.oracle;
+    interface.with_sound(&mut |s| {
+        let mut logged;
+        let s: &mut dyn SoundCalls = match oracle.as_mut() {
+            Some(r) => {
+                logged = crate::audio::Logged {
+                    inner: s,
+                    log: &mut r.audio,
+                    frame,
+                };
+                &mut logged
+            }
+            None => s,
+        };
+        f(s);
+    });
+}
+
 /// Client state 2 (`SpaceApp`): `InitSpaceState`'s dialogue with the server,
 /// then the space controller (`space_state::SpaceApp`, stream B's) and its
 /// frame (`space_state::update`, `UpdateSpaceState`).
@@ -1670,6 +1696,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &cx.core.events,
         );
         cx.core.services.borrow_mut().player_ship = false;
+        // `StopAllClientSounds` (`space_state.cpp:1312`), before the NeuroNet
+        // teardown.
+        with_logged_sound(&mut cx.interface, &mut cx.core, &mut |s| {
+            s.stop_all_except(0);
+        });
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
@@ -1931,22 +1962,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
         }
         if let Some(change) = app.music_change.take() {
-            let frame = core.frame;
-            let oracle = &mut core.oracle;
-            interface.with_sound(&mut |s| {
-                // In the oracle mode the call is logged (`audio.jsonl`).
-                let mut logged;
-                let s: &mut dyn SoundCalls = match oracle.as_mut() {
-                    Some(r) => {
-                        logged = crate::audio::Logged {
-                            inner: s,
-                            log: &mut r.audio,
-                            frame,
-                        };
-                        &mut logged
-                    }
-                    None => s,
-                };
+            with_logged_sound(interface, core, &mut |s| {
                 let _ =
                     s.set_background_music(change.track, u32::from(change.no_fade), change.fade);
             });
