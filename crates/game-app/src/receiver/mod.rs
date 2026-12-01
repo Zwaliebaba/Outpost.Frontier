@@ -296,6 +296,20 @@ impl ClientReceiver {
                         m.local_objective_type.unwrap_or(0),
                     )
                 }
+                // Slot 75 (`SendServerMarkObj`): the object in bucket 1, else
+                // 2, else 7, has its watch-list byte set
+                // (`SetWatchListed`); its IClient line is the oracle log's.
+                ServerMessage::MarkObj(m) => {
+                    let id = m.object_id;
+                    if [1, 2, 7]
+                        .iter()
+                        .any(|&b| self.objects.find(id, b).is_some())
+                    {
+                        #[allow(clippy::cast_possible_wrap)]
+                        self.objects
+                            .set_watch_listed(id, i32::from(m.mark_type as i8));
+                    }
+                }
                 ServerMessage::SetMissionObjectiveState(m) => self
                     .player
                     .best_paths

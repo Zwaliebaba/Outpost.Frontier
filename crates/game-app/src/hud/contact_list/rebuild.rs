@@ -101,6 +101,11 @@ pub trait ContactSource {
     fn hud_waypoint(&self) -> Option<Vector> {
         None
     }
+    /// The client's watch list (`GameobjWatchList`), in its order: each
+    /// watched object still there.
+    fn watch_list(&self) -> Vec<ContactObject> {
+        Vec::new()
+    }
 }
 
 /// `HUD_Waypoint::IsWaypointAt(pos)` against the live waypoint at `at`:
@@ -558,7 +563,45 @@ pub fn rebuild(
         }
     }
 
-    // The client's watch list (D2003: none).
+    // The client's watch list: a watched object the filter allows gets a
+    // row (at distance 0, as `FHudContactEntry(kind, object, 0, 0, 0)`
+    // makes it), or the watch-list byte of the row already listing it.
+    for o in src.watch_list() {
+        if o.id == exclude {
+            continue;
+        }
+        let Some(kind) = classify(&o) else {
+            continue;
+        };
+        let allowed = match filter {
+            3 => kind == 0xb,
+            1 => matches!(kind, 0 | 5 | 8 | 9 | 0xa),
+            2 => matches!(kind, 1 | 2 | 6 | 7 | 0xc | 0xd),
+            _ => true,
+        };
+        if !allowed {
+            continue;
+        }
+        if let Some(e) = b
+            .entries
+            .iter_mut()
+            .find(|e| e.object.as_ref().is_some_and(|x| x.id == o.id))
+        {
+            e.watch_listed = true;
+        } else {
+            if o.id == b.target_id {
+                b.target_listed = true;
+            }
+            b.entries.push(ContactEntry {
+                kind,
+                object: Some(o.clone()),
+                distance: 0.0,
+                id: o.id,
+                index: 0,
+                watch_listed: true,
+            });
+        }
+    }
 
     // The player's target when nothing listed it.
     if panel_mode != 2
@@ -640,6 +683,7 @@ mod tests {
         hud: Option<Vector>,
         /// Found by id but outside the query.
         far: Vec<ContactObject>,
+        watch: Vec<ContactObject>,
     }
 
     impl ContactSource for Fixed {
@@ -679,6 +723,9 @@ mod tests {
         }
         fn hud_waypoint(&self) -> Option<Vector> {
             self.hud
+        }
+        fn watch_list(&self) -> Vec<ContactObject> {
+            self.watch.clone()
         }
     }
 
@@ -807,6 +854,36 @@ mod tests {
         let after = kinds(&latched);
         assert_eq!(after.iter().filter(|e| e.1 == 30).count(), 0, "{after:?}");
         assert_eq!(after, [(4, 0)]);
+    }
+
+    #[test]
+    fn a_watched_object_gets_a_row_at_distance_zero_or_marks_its_listed_row() {
+        let near = solar(20, 0x100, 500.0, 10.0, false);
+        let far = solar(30, 0x100, 90_000.0, 10.0, false);
+        let src = Fixed {
+            player: ContactPlayer {
+                id: 1,
+                ..ContactPlayer::default()
+            },
+            solars: vec![near.clone()],
+            watch: vec![far, near],
+            ..Fixed::default()
+        };
+        let rows: Vec<(u32, f32, bool)> = rebuild(&src, 4, 0, true)
+            .unwrap()
+            .iter()
+            .map(|e| (e.id, e.distance, e.watch_listed))
+            .collect();
+        // The query's row for 20 is marked; 30 is added at 0 and sorts
+        // first.
+        assert_eq!(rows, [(30, 0.0, true), (20, 490.0, true)]);
+        // The "ships" filter (1) leaves the watched solar out.
+        assert!(
+            rebuild(&src, 1, 0, true)
+                .unwrap()
+                .iter()
+                .all(|e| e.id != 30)
+        );
     }
 
     #[test]

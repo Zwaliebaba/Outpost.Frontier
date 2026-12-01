@@ -28,6 +28,7 @@ pub struct WorldContacts {
     large: Vec<ContactObject>,
     spatial: Vec<(ContactObject, f32)>,
     all: BTreeMap<u32, ContactObject>,
+    watch: Vec<ContactObject>,
     system: u32,
     waypoints: Vec<NavWaypoint>,
     best_path: Option<NavPoint>,
@@ -170,6 +171,11 @@ impl WorldContacts {
                 out.large.push(c);
             }
         }
+        out.watch = objects
+            .watch_list
+            .iter()
+            .filter_map(|id| out.all.get(id).cloned())
+            .collect();
         if let Some(spatial) = objects.spatial() {
             for entry in spatial {
                 if let Some(c) = read(world, entry.key) {
@@ -302,6 +308,9 @@ impl ContactSource for WorldContacts {
     }
     fn hud_waypoint(&self) -> Option<Vector> {
         self.hud_waypoint
+    }
+    fn watch_list(&self) -> Vec<ContactObject> {
+        self.watch.clone()
     }
 }
 
