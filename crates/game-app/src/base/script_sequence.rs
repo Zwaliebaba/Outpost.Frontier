@@ -32,7 +32,8 @@ use neuron_core::hash::eq_ignore_case;
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
-    Component, ComponentKind, Compound, Controls, Frame, SharedComponent, SharedPool, entity,
+    Component, ComponentKind, Compound, Controls, Frame, SharedComponent, SharedPool, SpawnRecord,
+    entity,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -348,6 +349,8 @@ pub struct GfScript {
     pub props: Vec<RuntimeProp>,
     /// The engine the props live in.
     scene: Option<neuron_client::engine::SceneHandle>,
+    /// The spawn's oracle records, taken before the script starts.
+    pub spawn_records: Vec<SpawnRecord>,
 }
 
 /// `FGfScript::Start`'s flags.
@@ -708,6 +711,32 @@ impl GfScript {
                 c.set_orientation(snap.orient);
             }
         }
+        // The oracle's `gfspawn` state, as `Spawn` leaves it.
+        let pool = sc.pool.borrow();
+        self.spawn_records = (0..count)
+            .filter_map(|index| {
+                let snap = engine.player.entity_snap(index)?;
+                matches!(
+                    snap.kind,
+                    entity::SCENE
+                        | entity::MARKER
+                        | entity::CAMERA
+                        | entity::MONITOR
+                        | entity::COMPOUND
+                )
+                .then(|| {
+                    SpawnRecord::of(
+                        index,
+                        snap.kind,
+                        snap.name.unwrap_or_default(),
+                        snap.flags & 1 != 0,
+                        spawned[index as usize].as_ref(),
+                        &pool,
+                    )
+                })
+            })
+            .collect();
+        drop(pool);
         self.spawned = spawned;
     }
 }

@@ -492,6 +492,90 @@ pub struct Component {
     pub kind: ComponentKind,
 }
 
+/// The state of a SCENE, MARKER, CAMERA, MONITOR or COMPOUND entity at
+/// the end of its script's spawn, before the script starts (the oracle's
+/// `gfspawn` record).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpawnRecord {
+    pub index: i32,
+    pub entity_type: i32,
+    pub name: Vec<u8>,
+    pub reference: bool,
+    pub made: bool,
+    pub detail: SpawnDetail,
+}
+
+/// What a [`SpawnRecord`] holds of its object.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpawnDetail {
+    None,
+    /// A compound: its instance, script, category, scene use, local pose
+    /// and the instance's world pose.
+    Compound {
+        instance: bool,
+        script: bool,
+        category: i32,
+        use_scene: bool,
+        local: Frame,
+        instance_pose: Option<([f32; 3], [f32; 9])>,
+    },
+    /// A created camera: its slot and the slot's state.
+    Camera {
+        slot: i32,
+        state: Option<CameraSlot>,
+    },
+    /// A created marker's world pose.
+    Marker(Frame),
+    /// A created scene's ambient colour.
+    Scene([f32; 3]),
+}
+
+impl SpawnRecord {
+    /// The record of `object` for an entity of `entity_type`.
+    #[must_use]
+    pub fn of(
+        index: i32,
+        entity_type: i32,
+        name: &[u8],
+        reference: bool,
+        object: Option<&SharedComponent>,
+        pool: &CameraPool,
+    ) -> SpawnRecord {
+        let detail = match object.map(|o| o.borrow()) {
+            Some(c) => match &c.kind {
+                ComponentKind::Compound(k) => SpawnDetail::Compound {
+                    instance: k.instance.is_some(),
+                    script: k.script.is_some(),
+                    category: k.category,
+                    use_scene: k.use_scene,
+                    local: k.local,
+                    instance_pose: k.instance.and(k.instance_pose()),
+                },
+                _ if reference => SpawnDetail::None,
+                ComponentKind::Camera { slot } => SpawnDetail::Camera {
+                    slot: *slot,
+                    state: usize::try_from(*slot)
+                        .ok()
+                        .and_then(|s| pool.slots.get(s))
+                        .copied(),
+                },
+                ComponentKind::Marker { world } => SpawnDetail::Marker(*world),
+                ComponentKind::Scene { ambient } => SpawnDetail::Scene(*ambient),
+                ComponentKind::Reference { .. } => SpawnDetail::None,
+            },
+            None => SpawnDetail::None,
+        };
+        SpawnRecord {
+            index,
+            entity_type,
+            name: name.to_vec(),
+            reference,
+            made: object.is_some(),
+            detail,
+        }
+    }
+}
+
 /// A spawned object, shared by the script that spawned it and the engine
 /// it is attached to.
 pub type SharedComponent = Rc<RefCell<Component>>;
