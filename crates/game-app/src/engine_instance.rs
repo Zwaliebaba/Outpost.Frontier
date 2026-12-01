@@ -5,7 +5,9 @@
 //! caller hands the file, the extra material files, and where the script
 //! names and material entries go.
 
-use neuron_client::engine::{Engine, EngineInstances, MaterialEntry, SceneHandle};
+use neuron_client::engine::{
+    CharacterBody, DeformableId, Engine, EngineInstances, MaterialEntry, SceneHandle,
+};
 use neuron_client::render::ff::device::Backend;
 use std::sync::Arc;
 
@@ -138,6 +140,52 @@ pub trait InstanceEngine {
     fn scene_handle(&self) -> Option<SceneHandle> {
         None
     }
+    /// `IHardpoint::ConnectHardpoints(a, key_a, b, key_b)` by the names'
+    /// CRCs: 0 when joined (1 without an engine, as for `a`'s hardpoint
+    /// missing).
+    fn connect_hardpoints(
+        &mut self,
+        a: Option<InstanceId>,
+        name_a: &[u8],
+        b: Option<InstanceId>,
+        name_b: &[u8],
+    ) -> u32 {
+        let handle = self.scene_handle();
+        handle.map_or(1, |h| {
+            h.connect_hardpoints(
+                a,
+                neuron_core::hash::name_crc32(name_a),
+                b,
+                neuron_core::hash::name_crc32(name_b),
+            )
+        })
+    }
+    /// A character's body ([`Engine::create_character_deformable`]); none
+    /// for an engine without deformables.
+    fn create_character(
+        &mut self,
+        _meshes: &[Option<Vec<u8>>; 4],
+        _low_lod: bool,
+    ) -> Option<CharacterBody> {
+        None
+    }
+    /// `IDeformable::SetPosePos`, `SetPoseOri` and `SetHeight`, those
+    /// given ([`Engine::set_deformable_pose`]).
+    fn set_character_pose(
+        &mut self,
+        _body: DeformableId,
+        _pos: Option<&[f32; 3]>,
+        _orient: Option<&[f32; 9]>,
+        _height: Option<f32>,
+    ) {
+    }
+    /// `IDeformable::GetFirstBone`: the body's root bone instance, -1
+    /// (`None`) for none.
+    fn character_root(&self, _body: DeformableId) -> Option<InstanceId> {
+        None
+    }
+    /// `IDeformable::Destroy`.
+    fn destroy_character(&mut self, _body: DeformableId) {}
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
@@ -199,6 +247,28 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
 impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(Engine::scene_handle(self))
+    }
+    fn create_character(
+        &mut self,
+        meshes: &[Option<Vec<u8>>; 4],
+        low_lod: bool,
+    ) -> Option<CharacterBody> {
+        self.create_character_deformable(meshes, low_lod).ok()
+    }
+    fn set_character_pose(
+        &mut self,
+        body: DeformableId,
+        pos: Option<&[f32; 3]>,
+        orient: Option<&[f32; 9]>,
+        height: Option<f32>,
+    ) {
+        self.set_deformable_pose(body, pos, orient, height);
+    }
+    fn character_root(&self, body: DeformableId) -> Option<InstanceId> {
+        self.deformable_root(body)
+    }
+    fn destroy_character(&mut self, body: DeformableId) {
+        self.destroy_deformable(body);
     }
     fn load_instance(
         &mut self,
