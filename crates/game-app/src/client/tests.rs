@@ -66,6 +66,16 @@ impl Session for Server {
                             save_failure_count: 0,
                         });
                     }
+                    ClientMessage::DestroyChar(d) => {
+                        self.calls.borrow_mut().push(format!(
+                            "destroy {}",
+                            String::from_utf8_lossy(&d.character_id)
+                        ));
+                        self.reply(CharacterInfo {
+                            records: Vec::new(),
+                            save_failure_count: 0,
+                        });
+                    }
                     m => self.calls.borrow_mut().push(format!("{m:?}")),
                 },
                 _ => {}
@@ -436,4 +446,54 @@ fn the_ship_cameras_are_empty_without_the_worlds_data() {
             crate::space_camera_third::ShipCameraTable::default()
         );
     });
+}
+
+/// The Load Game page's calls reach the client after the interface update
+/// and before the local server's tick: Delete Game's "yes" sends the
+/// delete and the page takes the list the answer brought (D1103), and the
+/// load's started loading screen becomes `G_LoadingScreenStarted` (D1105).
+#[test]
+fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interface_update() {
+    use crate::intro::char_select_single::{PageCharacterSelectSingle, RosterRow, make_page};
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            let page = make_page(&mut cx.interface);
+            cx.core.load_game_page = Some(page);
+            {
+                let p = cx
+                    .interface
+                    .widget_mut::<PageCharacterSelectSingle>(page)
+                    .unwrap();
+                p.roster.rows = vec![RosterRow {
+                    data: 1,
+                    ..RosterRow::default()
+                }];
+                p.delete_victim = Some(b"Save01.fl".to_vec());
+                p.loading_screen_started = true;
+            }
+            assert!(!cx.core.loading_screen.started);
+            calls.borrow_mut().clear();
+            frames(states, cx, 1);
+            let calls = calls.borrow().clone();
+            let destroy = calls.iter().position(|c| c == "destroy Save01.fl");
+            let elapse = calls.iter().position(|c| c == "elapse");
+            assert!(destroy.is_some(), "{calls:?}");
+            assert!(destroy < elapse, "{calls:?}");
+            let p = cx
+                .interface
+                .widget::<PageCharacterSelectSingle>(page)
+                .unwrap();
+            assert!(p.delete_victim.is_none());
+            assert!(p.roster.rows.is_empty(), "the answer's list");
+            assert_eq!(p.result, 0, "a delete that answered 1");
+            assert!(!p.loading_screen_started);
+            assert!(cx.core.loading_screen.started);
+        },
+    );
 }

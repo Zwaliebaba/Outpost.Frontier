@@ -51,7 +51,7 @@ pub trait MenuHost {
     /// intro draws its scripts (`GetIntroConfigState()->bDrawScripts`,
     /// `LeaveIntroBase`).
     fn leave_intro_base(&mut self);
-    /// The load's loading screen (`LoadingScreenSetClear(1)`,
+    /// State 12's loading screen (`LoadingScreenSetClear(1)`,
     /// `LoadingScreenStart`).
     fn start_loading_screen(&mut self);
     /// The first settled frame: the loading screen's progress bar made, its
@@ -290,15 +290,12 @@ impl MenuNav {
     /// Poll index 8 (state 18): the page's load request leaves the intro
     /// base and tells the page; its result becomes the state, with its
     /// character (the result is not cleared: the page's next `Create`
-    /// clears it).
+    /// clears it). The load's loading screen is the page's own `Update`'s.
     fn poll_load_game(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) {
         let Some(page) = self.active_page else { return };
         let Some(p) = ui.widget_mut::<PageCharacterSelectSingle>(page) else {
             return;
         };
-        if std::mem::take(&mut p.loading_screen_requested) {
-            host.start_loading_screen();
-        }
         if p.load_requested {
             host.leave_intro_base();
             p.intro_base_left = true;
