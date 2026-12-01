@@ -340,15 +340,16 @@ impl EngineLight {
             if toward {
                 let inv = 1.0 / len;
                 return (
-                    [narrow(dx * inv), narrow(f64::from(dy) * inv), narrow(dz * inv)],
+                    [
+                        narrow(dx * inv),
+                        narrow(f64::from(dy) * inv),
+                        narrow(dz * inv),
+                    ],
                     dist,
                 );
             }
         }
-        (
-            [-self.orient[2], -self.orient[5], -self.orient[8]],
-            dist,
-        )
+        ([-self.orient[2], -self.orient[5], -self.orient[8]], dist)
     }
 
     /// `EngineLightGetEffectiveColor(dist)`: the colour tinted by the colour
@@ -391,7 +392,12 @@ impl EngineLight {
     /// light adds its colour (scaled by its ambient curve) to `ambient`. It
     /// lights the point when its colour sums to at least 1/255 (a light
     /// set whole always does); a disabled light never does.
-    pub fn apply_nearby(&mut self, point: [f32; 3], ambient: &mut [f32; 3], now: f32) -> NearbyLight {
+    pub fn apply_nearby(
+        &mut self,
+        point: [f32; 3],
+        ambient: &mut [f32; 3],
+        now: f32,
+    ) -> NearbyLight {
         let mut lit = false;
         if self.enabled() {
             if self.flags & FLAG_HAS_D3D != 0 {
@@ -419,7 +425,9 @@ impl EngineLight {
                         narrow(curve.evaluate(dist, Some(&reach)))
                     });
                     for (a, c) in ambient.iter_mut().zip(color) {
-                        *a = narrow(f64::from(*a) + f64::from(narrow(f64::from(c) * f64::from(scale))));
+                        *a = narrow(
+                            f64::from(*a) + f64::from(narrow(f64::from(c) * f64::from(scale))),
+                        );
                     }
                 }
                 let sum = (f64::from(color[2]) + f64::from(color[1])) + f64::from(color[0]);
@@ -481,7 +489,11 @@ pub fn ambient_fractions(packed: u32) -> [f32; 3] {
 /// truncated, clamped and packed with an opaque alpha.
 #[must_use]
 pub fn pack_ambient(ambient: [f32; 3]) -> u32 {
-    let [r, g, b] = ambient.map(|c| trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff).cast_unsigned());
+    let [r, g, b] = ambient.map(|c| {
+        trunc_to_i32(f64::from(c) * 255.0)
+            .clamp(0, 0xff)
+            .cast_unsigned()
+    });
     ((r | 0xffff_ff00) << 8 | g) << 8 | b
 }
 

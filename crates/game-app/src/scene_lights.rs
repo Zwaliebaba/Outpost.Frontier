@@ -317,9 +317,8 @@ impl SceneLights {
                 lights: Vec::new(),
             };
         }
-        let work = base_ambient.map(|c| {
-            u8::try_from((i32::from(c) + options.ambient).min(0xff)).unwrap_or(0)
-        });
+        let work = base_ambient
+            .map(|c| u8::try_from((i32::from(c) + options.ambient).min(0xff)).unwrap_or(0));
         let mut ambient = ambient_fractions(ambient_bytes(work));
         let mut lights = Vec::new();
         for index in self.nearby(pos, radius, flag) {
@@ -375,7 +374,10 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         let mut lights = lights();
         assert_eq!(lights.lights.len(), 2);
         // Near the station both lights reach: the sun's (larger range) first.
-        assert_eq!(lights.nearby([-33000.0, 0.0, -30000.0], 100.0, true), [0, 1]);
+        assert_eq!(
+            lights.nearby([-33000.0, 0.0, -30000.0], 100.0, true),
+            [0, 1]
+        );
         // Far from the station only the sun's.
         assert_eq!(lights.nearby([5000.0, 0.0, 5000.0], 100.0, true), [0]);
         let lit = lights.object_lighting([5000.0, 0.0, 5000.0], 100.0, true, [30, 50, 80], ON, 0.0);

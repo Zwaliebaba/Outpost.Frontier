@@ -371,7 +371,11 @@ point = 0, 1\npoint = 1, 0.96\npoint = 2, 0.84\npoint = 5, 0\n\
         // Past the end it clamps just below the last key.
         assert!(g.evaluate(500.0, Some(&reach)) < 1e-3);
         assert!(lib.find(b"nothing").is_none());
-        assert!(lib.reports.last().is_some_and(|r| r.contains("failed to find 'nothing'")));
+        assert!(
+            lib.reports
+                .last()
+                .is_some_and(|r| r.contains("failed to find 'nothing'"))
+        );
     }
 
     #[test]

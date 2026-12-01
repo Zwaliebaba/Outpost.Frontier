@@ -461,9 +461,6 @@ pub struct Engine<B: Backend + 'static> {
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
     starspheres: Vec<ModelId>,
-    /// The `AMBIENT` render state the models are drawn with
-    /// ([`Engine::set_model_ambient`]); `None` leaves the state as it is.
-    model_ambient: Option<u32>,
     loaded: Rc<RefCell<Loaded>>,
     material_cache: instances::MaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
@@ -917,7 +914,6 @@ impl<B: Backend + 'static> Engine<B> {
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
-            model_ambient: None,
             loaded,
             material_cache: instances::MaterialCache::default(),
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
@@ -1218,12 +1214,6 @@ impl<B: Backend + 'static> Engine<B> {
     /// draws up to three).
     pub fn set_starspheres(&mut self, models: &[ModelId]) {
         self.starspheres = models.to_vec();
-    }
-
-    /// The `AMBIENT` render state (ARGB) the frame draws the models with,
-    /// restored after them; `None` draws them with the state as it is.
-    pub fn set_model_ambient(&mut self, ambient: Option<u32>) {
-        self.model_ambient = ambient;
     }
 
     /// The lights the frame draws `model` with: before its draw the
