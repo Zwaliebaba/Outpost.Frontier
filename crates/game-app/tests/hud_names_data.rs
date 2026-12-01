@@ -7,7 +7,9 @@
 //!   vibe: no first name, the individual name as the second. Targeted,
 //!   its caption (`HudBuildObjectCaption`) has an empty name line and
 //!   "LSF - King" as its location line, read through the text catalogs
-//!   built from `outdir/data/text`.
+//!   built from `outdir/data/text`. Its contact list row
+//!   (`source::read_looks`, `label::row_name`) is labelled "LSF - King"
+//!   and coloured by its attitude towards the player.
 //!
 //! Without the data it prints a notice.
 
@@ -17,6 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_app::hud::caption::{self, UiText};
+use game_app::hud::contact_list::{self, label, rebuild::ContactEntry};
 use game_app::hud::target_view::{self, SolarNames};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::World;
@@ -133,4 +136,34 @@ fn the_target_panel_names_a_mission_npc_by_its_reputation_instance() {
     };
     assert_eq!(line(0).as_deref(), Some(""));
     assert_eq!(line(1).as_deref(), Some("LSF - King"));
+
+    // The contact list's row of the escort.
+    let id = world.get(npc).unwrap().simple.id;
+    let looks = contact_list::source::read_looks(
+        &mut world,
+        Some(ship),
+        &[id],
+        &Default::default(),
+        he01,
+        &mut SolarNames::default(),
+    );
+    let look = looks.get(&id).expect("the escort's look");
+    assert!(!look.unaffiliated_npc);
+    assert_eq!(
+        look.colour,
+        game_app::hud::reputation::hud_reputation_colour(&world, Some(ship), Some(npc))
+    );
+    let entry = ContactEntry {
+        kind: 0,
+        id,
+        ..ContactEntry::default()
+    };
+    let name = label::row_name(&entry, Some(look), 0, &[], None, &mut UiText(&ui));
+    assert_eq!(
+        name,
+        label::RowName::Label {
+            text: "LSF - King".encode_utf16().collect(),
+            player_font: false,
+        }
+    );
 }

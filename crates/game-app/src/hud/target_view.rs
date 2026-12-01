@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use game_sim::equip::{EquipKind, types};
 use game_sim::object::{KindData, ObjHandle, World, class};
 
+use neuron_core::math::Vector;
+
 use super::caption::{CaptionObject, CaptionSystem, VibeNames};
 use super::target::TargetView;
 
@@ -22,7 +24,7 @@ pub struct SolarNames {
 
 impl SolarNames {
     /// The names of `system`, read once.
-    fn of(&mut self, world: &World, system: u32) -> (BTreeMap<u32, u32>, BTreeMap<u32, u32>) {
+    fn of(&mut self, world: &World, system: u32) -> (&BTreeMap<u32, u32>, &BTreeMap<u32, u32>) {
         if self.system != Some(system) {
             self.system = Some(system);
             self.names.clear();
@@ -46,8 +48,100 @@ impl SolarNames {
                 }
             }
         }
-        (self.names.clone(), self.bases.clone())
+        (&self.names, &self.bases)
     }
+}
+
+/// What `HudBuildObjectCaption` reads of the object `h` (the player at
+/// `me`, in `system`): its type bits and name (a ship's archetype's, a
+/// solar's from the system file), its faction and short name, its vibe's
+/// names and owner, its docking bases, a ring's lane names and its
+/// position. `None` when the world has no such object.
+pub fn caption_object(
+    world: &mut World,
+    h: ObjHandle,
+    me: Vector,
+    system: u32,
+    names: &mut SolarNames,
+) -> Option<CaptionObject> {
+    let vibe = world.get(h)?.as_equipped().map(|e| e.vibe);
+    let affiliation = vibe.and_then(|v| match world.vibes().0.affiliation(v, false) {
+        (0, g) if g != 0xffff_ffff => Some(g),
+        _ => None,
+    });
+    let short_name = affiliation.map_or(0, |g| world.reputation().get_short_name(g));
+    let pilot_names = vibe.and_then(|v| vibe_names(world, v));
+    let tradelane = tradelane_names(world, h, me);
+    let (names, bases) = names.of(world, system);
+    let o = world.get(h)?;
+    let eq = o.as_equipped();
+    let ids_name = ids_name_of(world, o, names);
+    // The owner of a type 0x20 object's docking point: the solar whose base
+    // is it.
+    let owner_ids_name = (o.simple.type_bits & 0x20 != 0)
+        .then(|| eq.map_or(0, |e| e.docking_point_base))
+        .filter(|&b| b != 0)
+        .and_then(|base| bases.get(&base).copied());
+    Some(CaptionObject {
+        type_bits: o.simple.type_bits,
+        ids_name,
+        watched: false,
+        eq_obj: o.is(class::EQ_OBJ),
+        affiliation,
+        short_name,
+        docking_base: eq.map_or(0, |e| e.docking_base),
+        owner_ids_name,
+        tradelane,
+        loot_units: None,
+        position: o.engine.position,
+        names: if o.is(class::EQ_OBJ) {
+            pilot_names
+        } else {
+            None
+        },
+        owner_player: o.simple.owner_player,
+    })
+}
+
+/// `GetObjectIdsName`: a ship's archetype's `ids_name`, any other
+/// object's own (a solar's from its system file, `names`).
+fn ids_name_of(world: &World, o: &game_sim::object::Object, names: &BTreeMap<u32, u32>) -> u32 {
+    if o.is(class::SHIP) {
+        world
+            .data()
+            .archetypes
+            .ships
+            .get(&o.archetype)
+            .map_or(0, |a| a.eq_obj.root.ids_name.cast_unsigned())
+    } else {
+        names.get(&o.simple.id).copied().unwrap_or(0)
+    }
+}
+
+/// `GetObjectIdsName` of the object `h` in `system`.
+pub fn object_ids_name(
+    world: &World,
+    h: ObjHandle,
+    system: u32,
+    names: &mut SolarNames,
+) -> Option<u32> {
+    let (names, _) = names.of(world, system);
+    let o = world.get(h)?;
+    Some(ids_name_of(world, o, names))
+}
+
+/// The player's system as the location line names it.
+#[must_use]
+pub fn caption_system(world: &World, system: u32) -> Option<CaptionSystem> {
+    world
+        .data()
+        .universe
+        .systems
+        .get(&system)
+        .map(|s| CaptionSystem {
+            strid_name: s.strid_name.cast_unsigned(),
+            nav_map_scale: s.nav_map_scale,
+        })
 }
 
 /// The view of the ship `ship`'s target, `None` without a target.
@@ -71,17 +165,8 @@ pub fn read(
             _ => None,
         });
     let toughness = world.toughness(target);
-    let (names, bases) = names.of(world, system);
-    let affiliation = {
-        let vibe = world.get(target)?.as_equipped().map(|e| e.vibe);
-        vibe.and_then(|v| match world.vibes().0.affiliation(v, false) {
-            (0, g) if g != 0xffff_ffff => Some(g),
-            _ => None,
-        })
-    };
-    let short_name = affiliation.map_or(0, |g| world.reputation().get_short_name(g));
+    let caption = caption_object(world, target, me, system, names)?;
     let vibe = world.get(target)?.as_equipped().map(|e| e.vibe);
-    let pilot_names = vibe.and_then(|v| vibe_names(world, v));
     // `CShip::get_group_name`: the group name, else the faction's name
     // when `GetAffiliation` answers (an unknown group's is 0).
     let group_name = match world.get(target)?.as_ship().map(|s| s.group_name_id) {
@@ -92,6 +177,7 @@ pub fn read(
         Some(id) => id,
         None => 0,
     };
+    let reputation = super::reputation::hud_reputation_colour(world, Some(ship), Some(target));
     let o = world.get(target)?;
     let id = o.simple.id;
     let ship_view = o.is(class::SHIP);
@@ -99,15 +185,6 @@ pub fn read(
     let solar = match &o.data {
         KindData::Solar(s) => Some(s),
         _ => None,
-    };
-    let data = world.data();
-    let ids_name = if ship_view {
-        data.archetypes
-            .ships
-            .get(&o.archetype)
-            .map_or(0, |a| a.eq_obj.root.ids_name.cast_unsigned())
-    } else {
-        names.get(&id).copied().unwrap_or(0)
     };
     let p = o.engine.position;
     let distance = {
@@ -139,50 +216,10 @@ pub fn read(
     let sub_target_name = eq.map_or(0, |e| sub_target_ids(e, sub_target));
     let unvisited = o.is(class::SOLAR)
         && solar.is_some_and(|s| (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0);
-    // The owner of a type 0x20 object's docking point: the solar whose base
-    // is it.
-    let owner_ids_name = (o.simple.type_bits & 0x20 != 0)
-        .then(|| eq.map_or(0, |e| e.docking_point_base))
-        .filter(|&b| b != 0)
-        .and_then(|base| bases.get(&base).copied());
-    let caption = CaptionObject {
-        type_bits: o.simple.type_bits,
-        ids_name,
-        watched: false,
-        eq_obj: o.is(class::EQ_OBJ),
-        affiliation,
-        short_name,
-        docking_base: eq.map_or(0, |e| e.docking_base),
-        owner_ids_name,
-        tradelane: None,
-        loot_units: None,
-        position: p,
-        names: if o.is(class::EQ_OBJ) {
-            pilot_names
-        } else {
-            None
-        },
-        owner_player: o.simple.owner_player,
-    };
-    let caption = CaptionObject {
-        tradelane: tradelane_names(world, target, me),
-        ..caption
-    };
-    let sys = world
-        .data()
-        .universe
-        .systems
-        .get(&system)
-        .map(|s| CaptionSystem {
-            strid_name: s.strid_name.cast_unsigned(),
-            nav_map_scale: s.nav_map_scale,
-        });
-    let reputation = super::reputation::hud_reputation_colour(world, Some(ship), Some(target));
-    let o = world.get(target)?;
     Some(TargetView {
         id,
         caption,
-        system: sys,
+        system: caption_system(world, system),
         unvisited,
         ship: ship_view,
         player_ship: o.as_ship().is_some_and(|s| s.is_player),
