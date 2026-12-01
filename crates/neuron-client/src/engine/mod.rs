@@ -46,6 +46,7 @@ pub mod deform_anim;
 mod effects;
 mod frame;
 mod instances;
+pub mod light;
 pub mod lights;
 pub mod options;
 pub mod order;
@@ -210,6 +211,21 @@ impl std::error::Error for EngineError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModelId(usize);
 
+impl ModelId {
+    /// The id at `index` of the engine's model table, for a host that
+    /// keeps its models in a table of its own.
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+
+    /// The id's index in the engine's model table.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// A live particle effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EffectId(usize);
@@ -251,10 +267,14 @@ pub struct ArchiveLoad {
     pub meshes: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Model {
     root: InstanceId,
     archetype: ArchetypeId,
+    /// Left out of the frame's draw ([`Engine::set_model_visible`]).
+    hidden: bool,
+    /// The lights it is drawn with ([`Engine::set_model_lighting`]).
+    lighting: Option<light::ModelLighting>,
 }
 
 struct LiveEffect {
@@ -451,7 +471,8 @@ pub struct Engine<B: Backend + 'static> {
     models: Vec<Option<Model>>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
-    starsphere: Option<ModelId>,
+    /// The star sphere's layers, drawn in order.
+    starspheres: Vec<ModelId>,
     loaded: Rc<RefCell<Loaded>>,
     material_cache: instances::MaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
@@ -904,7 +925,7 @@ impl<B: Backend + 'static> Engine<B> {
             models: Vec::new(),
             deformables,
             backdrop: None,
-            starsphere: None,
+            starspheres: Vec::new(),
             loaded,
             material_cache: instances::MaterialCache::default(),
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
@@ -969,6 +990,22 @@ impl<B: Backend + 'static> Engine<B> {
     /// The UI manager (which holds the fonts).
     pub fn ui_mut(&mut self) -> Option<&mut Ui> {
         self.ui.as_mut()
+    }
+
+    /// `f` on the UI manager beside `PrintScreen` on the render device
+    /// ([`Device::screenshot`]): the oracle mode's dump walks the interface
+    /// and takes its screenshot in the same step. Between frames the
+    /// device's target still holds the scene the last frame presented.
+    pub fn with_ui_and_screenshot<R>(
+        &mut self,
+        f: impl FnOnce(
+            Option<&mut Ui>,
+            &mut dyn FnMut(&str) -> Result<Vec<u8>, crate::render::ff::screenshot::ScreenshotError>,
+        ) -> R,
+    ) -> R {
+        let render = Rc::clone(&self.render);
+        let mut shot = |name: &str| render.borrow_mut().stack.shading.device.screenshot(name);
+        f(self.ui.as_mut(), &mut shot)
     }
 
     /// The UI manager.
@@ -1161,7 +1198,12 @@ impl<B: Backend + 'static> Engine<B> {
             self.scene.borrow_mut().release_handle(archetype);
             return Err(EngineError::Scene(lossy(path)));
         };
-        self.models.push(Some(Model { root, archetype }));
+        self.models.push(Some(Model {
+            root,
+            archetype,
+            hidden: false,
+            lighting: None,
+        }));
         Ok(ModelId(self.models.len() - 1))
     }
 
@@ -1177,30 +1219,67 @@ impl<B: Backend + 'static> Engine<B> {
     /// The scene instance at a model's root.
     #[must_use]
     pub fn model_root(&self, model: ModelId) -> Option<InstanceId> {
-        self.models.get(model.0).copied().flatten().map(|m| m.root)
+        self.models
+            .get(model.0)
+            .and_then(Option::as_ref)
+            .map(|m| m.root)
     }
 
     /// Draws `model` as the backdrop (`DrawBackdrop`) or the star sphere
     /// (`DrawStarsphere`) of each frame instead of with the models; `None`
-    /// clears the slot.
+    /// clears the slot. A star sphere set here replaces every layer
+    /// [`Engine::set_starspheres`] set.
     pub fn set_backdrop(&mut self, model: Option<ModelId>, starsphere: bool) {
         if starsphere {
-            self.starsphere = model;
+            self.starspheres = model.into_iter().collect();
         } else {
             self.backdrop = model;
         }
     }
 
-    /// Destroys a model: its instance tree, then its archetype's reference.
+    /// The star sphere's layers, each drawn with `DrawStarsphere` in this
+    /// order after the backdrop and before the models (`StarSphereRender`
+    /// draws up to three).
+    pub fn set_starspheres(&mut self, models: &[ModelId]) {
+        self.starspheres = models.to_vec();
+    }
+
+    /// The lights the frame draws `model` with: before its draw the
+    /// registered list is cleared, the `AMBIENT` state set and each light
+    /// set on the pipeline and linked (`StarSysApplyObjectLighting`'s
+    /// `EngineLightSetAmbientRgbBytes` and `EngineLightApplyList`); `None`
+    /// draws it with the state the models before it left.
+    pub fn set_model_lighting(&mut self, model: ModelId, lighting: Option<light::ModelLighting>) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.lighting = lighting;
+        }
+    }
+
+    /// Whether the frame draws `model` (a hidden model keeps its instance
+    /// tree and its place).
+    pub fn set_model_visible(&mut self, model: ModelId, visible: bool) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.hidden = !visible;
+        }
+    }
+
+    /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
+    /// around the model's instance tree; -1 and the origin for a model
+    /// that is gone.
+    pub fn model_extent(&mut self, model: ModelId) -> (f32, neuron_core::math::Vector) {
+        let root = self.model_root(model);
+        self.scene.borrow_mut().instance_extent(root, 0)
+    }
+
+    /// Destroys a model: its instance tree and its archetype reference.
     pub fn destroy_model(&mut self, model: ModelId) {
         let Some(m) = self.models.get_mut(model.0).and_then(Option::take) else {
             return;
         };
-        for slot in [&mut self.backdrop, &mut self.starsphere] {
-            if *slot == Some(model) {
-                *slot = None;
-            }
+        if self.backdrop == Some(model) {
+            self.backdrop = None;
         }
+        self.starspheres.retain(|&m| m != model);
         let mut scene = self.scene.borrow_mut();
         scene.destroy_instance(m.root);
         scene.release_handle(m.archetype);

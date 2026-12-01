@@ -7,9 +7,4 @@
 port-t1    maneuver-dock  ReticleRangeText    pos   D2007
 port-t1    maneuver-dock  ReticleRangeText    text  D2007
 port-t1    maneuver-dock  CruiseProgressText  text  D2008
-port-t1    *              ToolTip             pos   D1233
-port-t1    *              ToolTip             text  D1233
-port-t1    *              ToolTip             tw    D1233
-port-t1    *              Rollover            pos   D1233
-port-t1    *              Rollover            text  D1233
 port-t1    subtarget-next SubtargetName       text  D1233

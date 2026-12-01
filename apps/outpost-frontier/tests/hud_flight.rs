@@ -85,6 +85,16 @@ const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
     ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
 ];
 
+/// One run of the whole client against the C++ client's: the oracle
+/// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
+/// judged and their masks.
+struct FlightRun {
+    script: &'static str,
+    run: &'static str,
+    windows: &'static [&'static str],
+    masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
+}
+
 fn outdir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
 }
@@ -287,14 +297,14 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
     &rest[..end]
 }
 
-/// Dump `dump`'s HUD windows among `lines` (masked tree lines).
-fn hud_windows(lines: &[String], dump: u32) -> Vec<(String, Vec<String>)> {
-    windows(lines, dump, |root| root.hud)
+/// Dump `dump`'s judged windows among `lines` (masked tree lines).
+fn judged_windows(lines: &[String], dump: u32, judged: &[&str]) -> Vec<(String, Vec<String>)> {
+    windows(lines, dump, judged, |root| root.hud)
 }
 
 /// One root of a dump, as [`windows`] offers it to its filter.
 struct Root {
-    /// One of [`HUD_WINDOWS`] (the receiver's is the unnamed root just
+    /// One of the judged windows (the receiver's is the unnamed root just
     /// before the waypoint's).
     hud: bool,
 }
@@ -304,6 +314,7 @@ struct Root {
 fn windows(
     lines: &[String],
     dump: u32,
+    judged: &[&str],
     wanted: impl Fn(&Root) -> bool,
 ) -> Vec<(String, Vec<String>)> {
     let prefix = format!("{{\"dump\":{dump},\"i\":");
@@ -318,9 +329,9 @@ fn windows(
             .get(k + 1)
             .is_some_and(|&n| field(nodes[n], "name") == "\"HUD_Waypoint\"");
         let hud = if name.is_empty() {
-            next_is_waypoint
+            next_is_waypoint && judged.contains(&"")
         } else {
-            HUD_WINDOWS.contains(&name.as_str())
+            judged.contains(&name.as_str())
         };
         if !wanted(&Root { hud }) {
             continue;
@@ -355,18 +366,94 @@ fn first_differences(ours: &[String], cpp: &[String], n: usize) -> String {
 
 #[test]
 fn hud_target_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_target.txt",
+        run: "t1",
+        windows: HUD_WINDOWS,
+        masks: HUD_MASKS,
+    });
+}
+
+/// The cargo scanner's run (n1, P5.11): the target panel's scan command
+/// opens `NN_Scanner` over the nearest parked ship's cargo, the same
+/// command closes it.
+#[test]
+fn hud_scanner_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_scanner.txt",
+        run: "n1",
+        windows: SCANNER_WINDOWS,
+        masks: SCANNER_MASKS,
+    });
+}
+
+/// The scanner run's masks. The C++ scanner's bind lists the player's own
+/// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
+/// the empty mounts and the dropper, with their hardpoint texts and icons)
+/// and the commodity filter then hides those rows; the port's inventory has
+/// no ship loadout rows yet (D1148), so the hidden rows' texts and icons
+/// are masked in the scanner's dump (counted).
+const SCANNER_MASKS: &[(&str, &str, &str, &str)] = &[
+    ("scanner", "ItemName01", "text", "D1148"),
+    ("scanner", "ItemName02", "text", "D1148"),
+    ("scanner", "ItemName03", "text", "D1148"),
+    ("scanner", "ItemName04", "text", "D1148"),
+    ("scanner", "ItemName05", "text", "D1148"),
+    ("scanner", "ItemQuantity01", "text", "D1148"),
+    ("scanner", "ItemQuantity02", "text", "D1148"),
+    ("scanner", "ItemQuantity03", "text", "D1148"),
+    ("scanner", "ItemQuantity04", "text", "D1148"),
+    ("scanner", "ItemQuantity05", "text", "D1148"),
+    ("scanner", "ItemPrice01", "text", "D1148"),
+    ("scanner", "ItemPrice02", "text", "D1148"),
+    ("scanner", "ItemPrice03", "text", "D1148"),
+    ("scanner", "ItemPrice04", "text", "D1148"),
+    ("scanner", "ItemPrice05", "text", "D1148"),
+    ("scanner", "ItemMesh1", "mesh", "D1148"),
+    ("scanner", "ItemMesh2", "mesh", "D1148"),
+    ("scanner", "ItemMesh5", "mesh", "D1148"),
+];
+
+/// The scanner run's judged windows: the scanner and the HUD's.
+const SCANNER_WINDOWS: &[&str] = &[
+    "NN_Scanner",
+    "",
+    "HUD_Waypoint",
+    "HUD_Status",
+    "HUD_Target",
+    "HUD_Core",
+    "HUD_ContactList",
+    "HUD_Maneuvers",
+    "Targetable_Objects",
+    "HUD_DamageIndicator",
+    "HUD_CruiseProgress",
+];
+
+#[allow(clippy::too_many_lines)]
+fn run_flight(spec: &FlightRun) {
     let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
         println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
         return;
     };
-    let run_dir = root.join("t1");
-    let user = std::env::temp_dir().join(format!("outpost-hud-flight-{}", std::process::id()));
+    let run_dir = root.join(spec.run);
+    assert!(
+        run_dir.join("tree.jsonl").exists(),
+        "{} has no run {}: nothing would be compared",
+        root.display(),
+        spec.run
+    );
+    let user = std::env::temp_dir().join(format!(
+        "outpost-hud-flight-{}-{}",
+        spec.run,
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&user);
     copy_dir(&run_dir.join("user"), &user);
 
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../CppSource/OutpostFrontier/oracle/hud_target.txt");
-    let script = fs::read_to_string(&script_path).expect("hud_target.txt");
+        .join("../../CppSource/OutpostFrontier/oracle")
+        .join(spec.script);
+    let script = fs::read_to_string(&script_path).expect("the oracle script");
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -379,7 +466,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
-        script: OracleScript::start(&script, "hud_target.txt", "out"),
+        script: OracleScript::start(&script, spec.script, "out"),
         out: "out".into(),
         keymap: Vec::new(),
         layout: Vec::new(),
@@ -404,6 +491,14 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
             t
         }),
     );
+    // The user folder's `PerfOptions.ini`, as `run` loads it (the tooltip's
+    // and the rollover's switches among them).
+    let mut perf = game_app::perf_options::PerfOptions::default();
+    let _ = perf.load(
+        fs::read(user.join(game_app::perf_options::FILE_NAME)).ok(),
+        None,
+    );
+    cx.set_perf_options(perf);
     // `SetHudIniPath` from the install's `[Data]`, as `run` sets it.
     let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
@@ -484,13 +579,21 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     let mut dumps = 0;
     for (&dump, label) in labels.range(FIRST_SPACE_DUMP..) {
         dumps += 1;
-        let (mut a, mut b) = (hud_windows(&ours, dump), hud_windows(&cpp, dump));
-        assert_eq!(
-            b.len(),
-            HUD_WINDOWS.len(),
+        let (mut a, mut b) = (
+            judged_windows(&ours, dump, spec.windows),
+            judged_windows(&cpp, dump, spec.windows),
+        );
+        assert!(
+            b.len() >= HUD_WINDOWS.len(),
             "the C++ dump {dump} has the HUD's windows"
         );
-        for &(mask_label, node, key, row) in HUD_MASKS {
+        // A judged window only the port has differs too.
+        for (name, _) in &a {
+            if !b.iter().any(|(n, _)| n == name) {
+                differing.push(format!("dump {dump} ({label}), {name}: only in the port"));
+            }
+        }
+        for &(mask_label, node, key, row) in spec.masks {
             if !mask_label.is_empty() && mask_label != label {
                 continue;
             }
@@ -532,9 +635,9 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     let mut other_equal = 0;
     let mut other_differing = std::collections::BTreeSet::new();
     for &dump in labels.range(FIRST_SPACE_DUMP..).map(|(d, _)| d) {
-        let mine = windows(&ours, dump, |_| true);
-        for (name, theirs) in windows(&cpp, dump, |_| true) {
-            if HUD_WINDOWS.contains(&name.as_str()) {
+        let mine = windows(&ours, dump, spec.windows, |_| true);
+        for (name, theirs) in windows(&cpp, dump, spec.windows, |_| true) {
+            if spec.windows.contains(&name.as_str()) {
                 continue;
             }
             if mine.iter().any(|(n, l)| *n == name && *l == theirs) {

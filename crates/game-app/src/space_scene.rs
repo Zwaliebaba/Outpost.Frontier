@@ -1,0 +1,787 @@
+//! The space camera's scene in the engine (P5.4c, first part): the
+//! system's star sphere (`FStarSphereBackground`, `star_sys.cpp`) and the
+//! client objects' models (`space_scene_obj_draw.cpp`'s object pass), kept
+//! as the engine's models from frame to frame.
+//!
+//! The reference enqueues each object it draws in the camera's
+//! `DrawScene` and renders its engine instance with its LOD, lights and
+//! fog. Here each ship and solar the client knows gets a model of its
+//! archetype's `DA_archetype` file the first frame it is seen, posed from
+//! the object's position and orientation every frame, hidden while the
+//! reference would not draw it and destroyed when the object goes. The
+//! LOD, the lights, the fog and the other object kinds are later parts of
+//! P5.4c (D1418).
+
+use std::collections::BTreeMap;
+
+use neuron_client::engine::light::ModelLighting;
+use neuron_core::graph::GraphLibrary;
+use neuron_core::math::{Transform, Vector};
+
+use crate::objects::{
+    ClientObjectKind, ClientObjects, GameobjKey, LARGE_SOLAR_RADIUS, ObjectView,
+    SPATIAL_UPDATE_RADIUS, TYPE_NOT_LARGE,
+};
+use crate::scene_lights::{LightingOptions, SceneLights};
+use crate::star_system::{Background, StarSystemFile};
+
+/// `kGameOptBackgroundGroup`, "[BACKGROUND]".
+pub const OPT_BACKGROUND: u32 = 0x19;
+/// `kGameOptStars`, "STARS".
+pub const OPT_STARS: u32 = 0x1a;
+/// `kGameOptObjectsGroup`, "[OBJECTS]".
+pub const OPT_OBJECTS: u32 = 0x1b;
+/// `kGameOptShips`, "SHIPS".
+pub const OPT_SHIPS: u32 = 0x1d;
+/// `kGameOptSolar`, "SOLAR".
+pub const OPT_SOLAR: u32 = 0x20;
+/// `kGameOptPlanets`, "PLANETS".
+pub const OPT_PLANETS: u32 = 0x23;
+
+/// `FStarSphereBackground::DesiredQuality` as constructed.
+const DEFAULT_QUALITY: i32 = 3;
+
+/// The engine calls the scene makes; the client's engine answers them.
+pub trait SceneModels {
+    /// `ClientMeshHolderLoad`: a model of a file of the data, at the
+    /// origin; `None` when the file does not load.
+    fn create_model(&mut self, path: &[u8]) -> Option<usize>;
+    /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
+    /// around the model.
+    fn model_extent(&mut self, model: usize) -> (f32, Vector);
+    /// `SetInstanceMatrix` and `UpdateInstance` on the model's root.
+    fn place_model(&mut self, model: usize, transform: &Transform);
+    /// Whether the frame draws the model.
+    fn set_model_visible(&mut self, model: usize, visible: bool);
+    /// `ClientMeshHolderRelease`.
+    fn destroy_model(&mut self, model: usize);
+    /// The star sphere's layers, in draw order (`DrawStarsphere` each).
+    fn set_starspheres(&mut self, models: &[usize]);
+    /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
+    /// result for its object).
+    fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
+}
+
+impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
+    for neuron_client::engine::Engine<B>
+{
+    fn create_model(&mut self, path: &[u8]) -> Option<usize> {
+        neuron_client::engine::Engine::create_model(self, path)
+            .ok()
+            .map(neuron_client::engine::ModelId::index)
+    }
+    fn model_extent(&mut self, model: usize) -> (f32, Vector) {
+        neuron_client::engine::Engine::model_extent(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+        )
+    }
+    fn place_model(&mut self, model: usize, transform: &Transform) {
+        self.set_model_transform(neuron_client::engine::ModelId::from_index(model), transform);
+    }
+    fn set_model_visible(&mut self, model: usize, visible: bool) {
+        neuron_client::engine::Engine::set_model_visible(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            visible,
+        );
+    }
+    fn destroy_model(&mut self, model: usize) {
+        neuron_client::engine::Engine::destroy_model(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+        );
+    }
+    fn set_starspheres(&mut self, models: &[usize]) {
+        let ids: Vec<_> = models
+            .iter()
+            .map(|&m| neuron_client::engine::ModelId::from_index(m))
+            .collect();
+        neuron_client::engine::Engine::set_starspheres(self, &ids);
+    }
+    fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
+        neuron_client::engine::Engine::set_model_lighting(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            lighting,
+        );
+    }
+}
+
+/// The game options the scene reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneOptions {
+    /// "[BACKGROUND]".
+    pub background: bool,
+    /// "STARS".
+    pub stars: bool,
+    /// "[OBJECTS]".
+    pub objects: bool,
+    /// "SHIPS".
+    pub ships: bool,
+    /// "SOLAR".
+    pub solar: bool,
+    /// "PLANETS".
+    pub planets: bool,
+}
+
+impl SceneOptions {
+    /// The options as `GetGameOption` answers them.
+    pub fn read(option: impl Fn(u32) -> i32) -> Self {
+        Self {
+            background: option(OPT_BACKGROUND) != 0,
+            stars: option(OPT_STARS) != 0,
+            objects: option(OPT_OBJECTS) != 0,
+            ships: option(OPT_SHIPS) != 0,
+            solar: option(OPT_SOLAR) != 0,
+            planets: option(OPT_PLANETS) != 0,
+        }
+    }
+}
+
+/// What one frame's scene reads.
+pub struct SceneFrame<'a> {
+    /// The options.
+    pub options: SceneOptions,
+    /// The client's objects.
+    pub objects: &'a ClientObjects,
+    /// Where their poses and model files are read.
+    pub view: &'a dyn ObjectView,
+    /// The player's ship (`GetPlayerObjRW`).
+    pub player: Option<GameobjKey>,
+    /// The cockpit camera is the active one (`IsFirstPersonCameraCurrent`).
+    pub first_person: bool,
+    /// The active camera's position; `None` without an active camera
+    /// (the scene is not drawn).
+    pub camera: Option<Vector>,
+    /// The `LIGHTING` and `AMBIENT` options.
+    pub lighting: LightingOptions,
+    /// The client's elapsed time (the lights' colour curves).
+    pub now: f32,
+}
+
+/// One star sphere layer (`FStarSphereLayer`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Layer {
+    /// `Name`: the model's file.
+    name: Vec<u8>,
+    /// `Holder`: the loaded model.
+    model: Option<usize>,
+}
+
+/// One object's model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ObjectModel {
+    /// The engine's model; `None` when the file did not load (not tried
+    /// again).
+    model: Option<usize>,
+    /// The model's extent radius (`GetInstanceExtent(root, 0)`).
+    extent: f32,
+    /// Drawn this frame.
+    visible: bool,
+}
+
+/// The scene's models, kept from frame to frame.
+#[derive(Debug)]
+pub struct SpaceScene {
+    /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
+    layers: [Layer; 3],
+    /// `CurrentQuality`.
+    current_quality: i32,
+    /// `DesiredQuality`.
+    desired_quality: i32,
+    /// The background was read from the system file.
+    background_read: bool,
+    /// The system's lights.
+    pub lights: SceneLights,
+    /// The system's `[Ambient]` (`G_StarSysAmbientRgb`).
+    base_ambient: [u8; 3],
+    /// The graph library the lights' curves come from.
+    pub graphs: GraphLibrary,
+    /// The star sphere layers last handed to the engine.
+    starspheres: Vec<usize>,
+    /// Each object's model.
+    objects: BTreeMap<GameobjKey, ObjectModel>,
+    /// The files that did not load, each reported once.
+    pub missing: Vec<Vec<u8>>,
+}
+
+impl Default for SpaceScene {
+    fn default() -> Self {
+        Self {
+            layers: Default::default(),
+            current_quality: 0,
+            desired_quality: DEFAULT_QUALITY,
+            background_read: false,
+            lights: SceneLights::default(),
+            base_ambient: [0; 3],
+            graphs: GraphLibrary::default(),
+            starspheres: Vec::new(),
+            objects: BTreeMap::new(),
+            missing: Vec::new(),
+        }
+    }
+}
+
+impl SpaceScene {
+    /// Whether the system's `[Background]` has been read
+    /// ([`Self::set_background`]).
+    #[must_use]
+    pub fn background_read(&self) -> bool {
+        self.background_read
+    }
+
+    /// `StarSysLoadIni`'s `[Background]`: the layers' names (all three
+    /// empty without a section).
+    pub fn set_background(&mut self, background: Option<&Background>) {
+        let bg = background.cloned().unwrap_or_default();
+        self.layers[0].name = bg.nebulae;
+        self.layers[1].name = bg.basic_stars;
+        self.layers[2].name = bg.complex_stars;
+        self.background_read = true;
+    }
+
+    /// `StarSysLoadIni`'s parts the scene keeps: the `[Background]`, the
+    /// `[Ambient]` and the `[LightSource]` lights (none without a file).
+    pub fn set_system(&mut self, file: Option<&StarSystemFile>, path: &[u8]) {
+        self.set_background(file.and_then(|f| f.background.as_ref()));
+        self.base_ambient = file.and_then(|f| f.ambient).unwrap_or([0; 3]);
+        self.lights.clear();
+        if let Some(file) = file {
+            self.lights.load(file, path, &mut self.graphs);
+        }
+    }
+
+    /// `StarSphereApplyDetail`: the `star_sphere` performance option's
+    /// value picks the layers drawn (3: nebulae and complex stars, 2:
+    /// nebulae and basic stars, 1: nebulae, 0: none).
+    pub fn apply_detail(&mut self, value: f32) {
+        let v = f64::from(value);
+        self.desired_quality = if v > 0.75 {
+            3
+        } else if v > 0.5 {
+            2
+        } else if v > 0.001 {
+            1
+        } else {
+            0
+        };
+    }
+
+    /// The frame's scene: the star sphere's layers, then each object's
+    /// model posed and shown or hidden.
+    pub fn update(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        // `LightGridRebuild`, each frame with `LIGHTING` on.
+        if frame.lighting.lighting {
+            self.lights.rebuild_grid();
+        }
+        self.update_star_sphere(models, frame);
+        self.update_objects(models, frame);
+    }
+
+    /// `StarSphereDraw` (both `[BACKGROUND]` and `STARS` on) and
+    /// `StarSphereRender`: the layers the quality wants loaded, the others
+    /// released, and the loaded ones drawn: basic stars, complex stars,
+    /// nebulae.
+    fn update_star_sphere(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        let drawn = frame.camera.is_some() && frame.options.background && frame.options.stars;
+        if drawn && self.desired_quality != self.current_quality {
+            let want: [bool; 3] = match self.desired_quality {
+                1 => [true, false, false],
+                2 => [true, true, false],
+                3 => [true, false, true],
+                _ => [false, false, false],
+            };
+            for (index, load) in want.into_iter().enumerate() {
+                if load {
+                    self.load_layer(models, index);
+                } else if let Some(m) = self.layers[index].model.take() {
+                    models.destroy_model(m);
+                }
+            }
+            self.current_quality = self.desired_quality;
+        }
+        let order: Vec<usize> = if drawn {
+            [1, 2, 0]
+                .into_iter()
+                .filter_map(|i| self.layers[i].model)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if order != self.starspheres {
+            models.set_starspheres(&order);
+            self.starspheres = order;
+        }
+    }
+
+    /// `StarSphereLoadLayer`: a layer without a model loads its file and
+    /// is placed at its own extent's centre. A layer without a name (the
+    /// system's `[Background]` leaves it out) is not tried: the reference's
+    /// load of the empty name fails and reports it.
+    fn load_layer(&mut self, models: &mut dyn SceneModels, index: usize) {
+        let layer = &mut self.layers[index];
+        if layer.model.is_some() || layer.name.is_empty() {
+            return;
+        }
+        match models.create_model(&layer.name) {
+            Some(m) => {
+                let (_, centre) = models.model_extent(m);
+                models.place_model(
+                    m,
+                    &Transform {
+                        translation: centre,
+                        ..Transform::IDENTITY
+                    },
+                );
+                layer.model = Some(m);
+            }
+            None => {
+                // "*** ERROR: couldnt create starsphere %s".
+                if !self.missing.contains(&layer.name) {
+                    eprintln!(
+                        "*** ERROR: couldnt create starsphere {}",
+                        String::from_utf8_lossy(&layer.name)
+                    );
+                    self.missing.push(layer.name.clone());
+                }
+            }
+        }
+    }
+
+    /// The object pass: ships (`[OBJECTS]` and `SHIPS`), the solars within
+    /// the spatial query's range of the camera and every large solar
+    /// (`[OBJECTS]` and `SOLAR`; with `PLANETS` off no large solar with
+    /// any of type bits 0..2); from the cockpit camera, not the player's
+    /// own ship.
+    ///
+    /// Every ship and solar gets its model the first frame it is seen,
+    /// drawn or not, as the reference's objects have their instances from
+    /// their creation. A solar's size is its model's extent where the
+    /// object's own radius is 0: the reference's engine writes each
+    /// instance's extent into the object (`set_centered_radius`), the shared
+    /// world does not yet (D1418).
+    fn update_objects(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        let options = frame.options;
+        let mut seen = Vec::new();
+        for (key, object) in frame.objects.iter() {
+            let ship = object.kind == ClientObjectKind::Ship;
+            if !ship && object.kind != ClientObjectKind::Solar {
+                continue;
+            }
+            let Some(pose) = frame.view.pose(object) else {
+                continue;
+            };
+            seen.push(key);
+            let entry = self.objects.entry(key).or_insert_with(|| {
+                let model = frame
+                    .view
+                    .model_file(object)
+                    .filter(|f| !f.is_empty())
+                    .and_then(|file| {
+                        let made = models.create_model(&file);
+                        if made.is_none() && !self.missing.contains(&file) {
+                            eprintln!(
+                                "WARNING: no model for object {} ({})",
+                                object.id,
+                                String::from_utf8_lossy(&file)
+                            );
+                            self.missing.push(file);
+                        }
+                        made
+                    });
+                let extent = model.map_or(0.0, |m| models.model_extent(m).0);
+                ObjectModel {
+                    model,
+                    extent,
+                    visible: true,
+                }
+            });
+            let Some(model) = entry.model else { continue };
+            let radius = if pose.radius > 0.0 {
+                pose.radius
+            } else {
+                entry.extent
+            };
+            let type_bits = pose.type_bits.unwrap_or(0);
+            let large = frame.objects.is_large_solar(key)
+                || (!ship && radius > LARGE_SOLAR_RADIUS && type_bits & TYPE_NOT_LARGE == 0);
+            let drawn = frame.camera.is_some_and(|camera| {
+                options.objects
+                    && if ship {
+                        options.ships && !(frame.first_person && frame.player == Some(key))
+                    } else if large {
+                        options.solar && (options.planets || type_bits & 7 == 0)
+                    } else {
+                        options.solar
+                            && distance(camera, pose.position) <= SPATIAL_UPDATE_RADIUS + radius
+                    }
+            });
+            if drawn {
+                models.place_model(model, &Transform::new(pose.orientation, pose.position));
+                // `GameobjUpdateDrawLighting`: the object's lights at its
+                // position and radius; the caller flag only matters for
+                // lights a caller flagged, which the system's are not.
+                let lighting = self.lights.object_lighting(
+                    pose.position.to_words(),
+                    radius,
+                    false,
+                    self.base_ambient,
+                    frame.lighting,
+                    frame.now,
+                );
+                models.set_model_lighting(model, Some(lighting));
+            }
+            if drawn != entry.visible {
+                models.set_model_visible(model, drawn);
+                entry.visible = drawn;
+            }
+        }
+        self.objects.retain(|key, entry| {
+            let keep = seen.contains(key);
+            if !keep && let Some(m) = entry.model {
+                models.destroy_model(m);
+            }
+            keep
+        });
+    }
+
+    /// The space state's end (`DestroySpaceState`, and the star sphere's
+    /// release when the system is left): every model destroyed.
+    pub fn release(&mut self, models: &mut dyn SceneModels) {
+        if !self.starspheres.is_empty() {
+            models.set_starspheres(&[]);
+            self.starspheres.clear();
+        }
+        for layer in &mut self.layers {
+            if let Some(m) = layer.model.take() {
+                models.destroy_model(m);
+            }
+        }
+        self.current_quality = 0;
+        for (_, entry) in std::mem::take(&mut self.objects) {
+            if let Some(m) = entry.model {
+                models.destroy_model(m);
+            }
+        }
+    }
+
+    /// Whether the frame draws the object's model.
+    #[must_use]
+    pub fn object_drawn(&self, key: GameobjKey) -> bool {
+        self.objects
+            .get(&key)
+            .is_some_and(|e| e.model.is_some() && e.visible)
+    }
+
+    /// The models of the objects (for tests and reports).
+    #[must_use]
+    pub fn object_model(&self, key: GameobjKey) -> Option<usize> {
+        self.objects.get(&key).and_then(|e| e.model)
+    }
+}
+
+fn distance(a: Vector, b: Vector) -> f32 {
+    let (x, y, z) = (
+        f64::from(a.x) - f64::from(b.x),
+        f64::from(a.y) - f64::from(b.y),
+        f64::from(a.z) - f64::from(b.z),
+    );
+    #[allow(clippy::cast_possible_truncation)]
+    let d = (x * x + y * y + z * z).sqrt() as f32;
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::objects::{ClientObject, ObjectPose};
+    use neuron_core::math::Matrix;
+
+    /// The engine calls, recorded; files named "missing*" do not load.
+    #[derive(Default)]
+    struct Models {
+        made: Vec<Vec<u8>>,
+        live: BTreeMap<usize, Transform>,
+        hidden: Vec<usize>,
+        starspheres: Vec<usize>,
+        destroyed: Vec<usize>,
+        lighting: BTreeMap<usize, Option<ModelLighting>>,
+    }
+
+    impl SceneModels for Models {
+        fn create_model(&mut self, path: &[u8]) -> Option<usize> {
+            if path.starts_with(b"missing") || path.is_empty() {
+                return None;
+            }
+            self.made.push(path.to_vec());
+            let id = self.made.len() - 1;
+            self.live.insert(id, Transform::IDENTITY);
+            Some(id)
+        }
+        fn model_extent(&mut self, model: usize) -> (f32, Vector) {
+            #[allow(clippy::cast_precision_loss)]
+            let x = model as f32 + 0.5;
+            (10.0, Vector { x, y: 0.0, z: 0.0 })
+        }
+        fn place_model(&mut self, model: usize, transform: &Transform) {
+            self.live.insert(model, *transform);
+        }
+        fn set_model_visible(&mut self, model: usize, visible: bool) {
+            self.hidden.retain(|&m| m != model);
+            if !visible {
+                self.hidden.push(model);
+            }
+        }
+        fn destroy_model(&mut self, model: usize) {
+            assert!(self.live.remove(&model).is_some(), "destroyed twice");
+            self.destroyed.push(model);
+        }
+        fn set_starspheres(&mut self, models: &[usize]) {
+            self.starspheres = models.to_vec();
+        }
+        fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
+            self.lighting.insert(model, lighting);
+        }
+    }
+
+    /// Poses and files by id.
+    struct View(Vec<(u32, ObjectPose, &'static [u8])>);
+
+    impl ObjectView for View {
+        fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+            self.0
+                .iter()
+                .find(|(id, ..)| *id == o.id)
+                .map(|(_, p, _)| *p)
+        }
+        fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+            self.0
+                .iter()
+                .find(|(id, ..)| *id == o.id)
+                .map(|(.., f)| f.to_vec())
+        }
+    }
+
+    fn pose(x: f32, radius: f32, type_bits: u32) -> ObjectPose {
+        ObjectPose {
+            position: Vector { x, y: 0.0, z: 0.0 },
+            orientation: Matrix::IDENTITY,
+            radius,
+            type_bits: Some(type_bits),
+            vibe: None,
+        }
+    }
+
+    fn object(id: u32, kind: ClientObjectKind) -> ClientObject {
+        ClientObject {
+            id,
+            kind,
+            archetype: id,
+            handle: None,
+            remote_physics: false,
+        }
+    }
+
+    const ALL: SceneOptions = SceneOptions {
+        background: true,
+        stars: true,
+        objects: true,
+        ships: true,
+        solar: true,
+        planets: true,
+    };
+
+    fn frame<'a>(
+        objects: &'a ClientObjects,
+        view: &'a View,
+        options: SceneOptions,
+    ) -> SceneFrame<'a> {
+        SceneFrame {
+            options,
+            objects,
+            view,
+            player: None,
+            first_person: false,
+            camera: Some(Vector::ZERO),
+            lighting: LightingOptions {
+                lighting: false,
+                ambient: 0,
+            },
+            now: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_star_sphere_loads_the_layers_its_quality_wants() {
+        let mut scene = SpaceScene::default();
+        scene.set_background(Some(&Background {
+            basic_stars: b"basic.cmp".to_vec(),
+            complex_stars: b"complex.cmp".to_vec(),
+            nebulae: b"nebulae.cmp".to_vec(),
+        }));
+        let (objects, view) = (ClientObjects::default(), View(Vec::new()));
+        let mut models = Models::default();
+
+        // Quality 3 as constructed: nebulae, then complex stars; drawn
+        // complex stars first, nebulae last.
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(
+            models.made,
+            [b"nebulae.cmp".to_vec(), b"complex.cmp".to_vec()]
+        );
+        assert_eq!(models.starspheres, [1, 0]);
+        // Each placed at its own extent's centre.
+        assert!((models.live[&1].translation.x - 1.5).abs() < f32::EPSILON);
+
+        // 0.6: quality 2, the complex stars released for the basic ones.
+        scene.apply_detail(0.6);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.destroyed, [1]);
+        assert_eq!(
+            models.made.last().map(Vec::as_slice),
+            Some(&b"basic.cmp"[..])
+        );
+        assert_eq!(models.starspheres, [2, 0]);
+
+        // STARS off: nothing drawn, nothing released.
+        let off = SceneOptions {
+            stars: false,
+            ..ALL
+        };
+        scene.update(&mut models, &frame(&objects, &view, off));
+        assert!(models.starspheres.is_empty());
+        assert_eq!(models.live.len(), 2);
+
+        scene.release(&mut models);
+        assert!(models.live.is_empty());
+    }
+
+    #[test]
+    fn a_solar_without_a_radius_is_sized_by_its_model() {
+        // The fake's extents are 10; a model of radius 10 is no large
+        // solar, so a solar 20000 away stays hidden, until its model is
+        // bigger than the threshold.
+        struct Big(Models);
+        impl SceneModels for Big {
+            fn create_model(&mut self, path: &[u8]) -> Option<usize> {
+                self.0.create_model(path)
+            }
+            fn model_extent(&mut self, _: usize) -> (f32, Vector) {
+                (LARGE_SOLAR_RADIUS + 1.0, Vector::ZERO)
+            }
+            fn place_model(&mut self, m: usize, t: &Transform) {
+                self.0.place_model(m, t);
+            }
+            fn set_model_visible(&mut self, m: usize, v: bool) {
+                self.0.set_model_visible(m, v);
+            }
+            fn destroy_model(&mut self, m: usize) {
+                self.0.destroy_model(m);
+            }
+            fn set_starspheres(&mut self, m: &[usize]) {
+                self.0.set_starspheres(m);
+            }
+            fn set_model_lighting(&mut self, m: usize, l: Option<ModelLighting>) {
+                self.0.set_model_lighting(m, l);
+            }
+        }
+        let view = View(vec![(1, pose(20_000.0, 0.0, 4), b"solar/sun.sph")]);
+        let mut objects = ClientObjects::default();
+        objects.register(object(1, ClientObjectKind::Solar), &view);
+        let mut small = Models::default();
+        SpaceScene::default().update(&mut small, &frame(&objects, &view, ALL));
+        assert_eq!(small.hidden, [0]);
+        let mut big = Big(Models::default());
+        SpaceScene::default().update(&mut big, &frame(&objects, &view, ALL));
+        assert!(big.0.hidden.is_empty());
+    }
+
+    #[test]
+    fn a_missing_layer_is_reported_once() {
+        let mut scene = SpaceScene::default();
+        scene.set_background(Some(&Background {
+            nebulae: b"missing.cmp".to_vec(),
+            ..Background::default()
+        }));
+        let (objects, view) = (ClientObjects::default(), View(Vec::new()));
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(scene.missing, [b"missing.cmp".to_vec()]);
+        assert!(models.starspheres.is_empty());
+    }
+
+    #[test]
+    fn ships_and_solars_get_models_posed_from_the_world() {
+        let view = View(vec![
+            (1, pose(100.0, 20.0, 0), b"ships/a.cmp"),
+            (2, pose(200.0, 20.0, 0), b"ships/player.cmp"),
+            (3, pose(50_000.0, 50.0, 0), b"solar/far_station.cmp"),
+            (4, pose(80_000.0, 5000.0, 1), b"solar/planet.cmp"),
+            (5, pose(300.0, 1.0, 0), b"missing/loot.cmp"),
+            (6, pose(400.0, 20.0, 0), b"missing/ship.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let player = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let far = objects.register(object(3, ClientObjectKind::Solar), &view);
+        let planet = objects.register(object(4, ClientObjectKind::Solar), &view);
+        objects.register(object(5, ClientObjectKind::Loot), &view);
+        let broken = objects.register(object(6, ClientObjectKind::Ship), &view);
+        assert!(objects.is_large_solar(planet));
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+
+        let mut f = frame(&objects, &view, ALL);
+        f.player = Some(player);
+        scene.update(&mut models, &f);
+        // Every ship and solar has its model (the ship without one is
+        // reported once); the small solar beyond the spatial range is
+        // hidden, the loot has none.
+        assert_eq!(
+            models.made,
+            [
+                b"ships/a.cmp".to_vec(),
+                b"ships/player.cmp".to_vec(),
+                b"solar/far_station.cmp".to_vec(),
+                b"solar/planet.cmp".to_vec()
+            ]
+        );
+        let far_model = scene.object_model(far).expect("far solar model");
+        assert_eq!(models.hidden, [far_model]);
+        assert_eq!(scene.object_model(broken), None);
+        assert_eq!(scene.missing, [b"missing/ship.cmp".to_vec()]);
+        // Lit with LIGHTING off in the test frame: a white ambient.
+        assert_eq!(
+            models
+                .lighting
+                .get(&0)
+                .cloned()
+                .flatten()
+                .map(|l| l.ambient),
+            Some(0xffff_ffff)
+        );
+        let a = scene.object_model(ship).expect("ship model");
+        assert!((models.live[&a].translation.x - 100.0).abs() < f32::EPSILON);
+
+        // From the cockpit the player's own ship is hidden; with PLANETS
+        // off, the planet (type bit 0).
+        f.first_person = true;
+        f.options.planets = false;
+        scene.update(&mut models, &f);
+        let own = scene.object_model(player).expect("player model");
+        let world = scene.object_model(planet).expect("planet model");
+        assert_eq!(models.hidden, [far_model, own, world]);
+        assert_eq!(models.made.len(), 4, "nothing made again");
+
+        // An object that goes takes its model with it.
+        objects.unregister(ship);
+        let f = frame(&objects, &view, ALL);
+        scene.update(&mut models, &f);
+        assert_eq!(models.destroyed, [a]);
+        assert_eq!(models.hidden, [far_model]);
+
+        scene.release(&mut models);
+        assert!(models.live.is_empty());
+    }
+}

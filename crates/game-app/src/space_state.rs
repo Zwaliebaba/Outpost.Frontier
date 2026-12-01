@@ -294,6 +294,41 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     });
 }
 
+/// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
+/// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
+/// sphere and the client objects' models updated for the active camera.
+pub fn update_scene<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    models: &mut dyn crate::space_scene::SceneModels,
+    options: crate::space_scene::SceneOptions,
+    lighting: crate::scene_lights::LightingOptions,
+    now: f32,
+) {
+    if !app.scene.background_read() {
+        let path = crate::star_system::system_file_path(world, app.system).unwrap_or_default();
+        let file = world
+            .data_source()
+            .and_then(|source| crate::star_system::StarSystemFile::load(source, &path));
+        app.scene.set_system(file.as_ref(), &path);
+    }
+    let objects = &link.receiver.objects;
+    let frame = crate::space_scene::SceneFrame {
+        options,
+        objects,
+        view: world,
+        player: objects
+            .find(link.receiver.player.character_id, 1)
+            .map(|(key, _)| key),
+        first_person: app.cameras.active() == Some(SpaceCameraMode::FirstPerson),
+        camera: app.cameras.active_camera().map(|c| c.camera.world_pos),
+        lighting,
+        now,
+    };
+    app.scene.update(models, &frame);
+}
+
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
 /// danger scan over the ship's scanner list, and the machine's change left
 /// in [`SpaceApp::music_change`].
@@ -450,6 +485,8 @@ pub struct SpaceApp {
     /// The HUD camera's event state, shared with the client's command
     /// dispatcher ([`crate::hud_camera`]).
     pub hud_camera: crate::hud_camera::SharedHudCamera,
+    /// The scene's models in the engine (P5.4c).
+    pub scene: crate::space_scene::SpaceScene,
 }
 
 impl SpaceApp {
@@ -513,6 +550,7 @@ impl SpaceApp {
             },
             draw_range: 20_000.0,
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
+            scene: crate::space_scene::SpaceScene::default(),
         }
     }
 
@@ -599,8 +637,10 @@ pub fn update<T, S>(
     flight_frame: &crate::player_behavior::FlightFrame,
     skip_local_server_tick: bool,
     dt: f32,
+    weapons: WeaponsFrame<'_>,
 ) -> i32
 where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
     if app.cameras.active().is_none() {
@@ -611,6 +651,7 @@ where
         app.refresh_effect_camera();
         return if app.leave_requested { 6 } else { 0 };
     };
+    let single_player = session.single_player();
     let world = session.world();
     let player = link.receiver.login.connection_id;
     if !skip_local_server_tick {
@@ -635,13 +676,54 @@ where
                 .active_camera()
                 .is_some_and(|c| !c.has_no_target());
         if hud {
-            let mut player_ship = crate::player_behavior::PlayerShip {
-                world: &mut *world,
-                ship,
-            };
-            crate::hud_camera::update(
+            let fire = crate::hud_camera::update_fire(
                 &mut app.hud_camera.borrow_mut(),
-                &mut player_ship,
+                &mut crate::player_behavior::PlayerShip {
+                    world: &mut *world,
+                    ship,
+                },
+                flight_frame.hud_camera,
+            );
+            let aim = app.hud_camera.borrow().aim_point;
+            if let Some(h) = ship
+                && fire != crate::hud_camera::HudFire::None
+            {
+                let ids = match &fire {
+                    crate::hud_camera::HudFire::Guns(ids) => ids.clone(),
+                    _ => Vec::new(),
+                };
+                let data = app.weapon_data.clone();
+                let player_id = link.receiver.login.connection_id;
+                let mut cx = crate::weapons_fx::FireCx {
+                    world: &mut *world,
+                    objects: &mut link.receiver.objects,
+                    effects: &mut app.effects,
+                    db: &data.effects,
+                    cli: &data.cli,
+                    fx: weapons.fx,
+                    options: weapons.options,
+                    player: Some(h),
+                    player_id,
+                    first_person: app.cameras.active()
+                        == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+                    single_player,
+                };
+                #[allow(clippy::cast_possible_wrap)]
+                let messages =
+                    app.weapons
+                        .fire_weapons(&mut cx, h, &ids, Some(aim), player_id as i32);
+                for m in messages {
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::FireWeapon(m),
+                    ));
+                }
+            }
+            crate::hud_camera::update_steering(
+                &mut app.hud_camera.borrow_mut(),
+                &mut crate::player_behavior::PlayerShip {
+                    world: &mut *world,
+                    ship,
+                },
                 flight_frame,
                 flight_frame.hud_camera,
                 dt,

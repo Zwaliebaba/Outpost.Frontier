@@ -84,6 +84,10 @@ pub struct RenderScene<'a> {
     pub world: &'a mut game_sim::object::World,
     pub ship: Option<game_sim::object::ObjHandle>,
     pub listener: neuron_client::ui::camera::Camera,
+    /// The active star system (`StarSysGetActiveSystemId`).
+    pub system: u32,
+    /// The client's object database (the lead markers' bucket).
+    pub objects: &'a crate::objects::ClientObjects,
 }
 
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
@@ -99,8 +103,22 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
         .find(|i| i.name() == target::SECTION)
         .and_then(|i| i.window());
     let surface = ui.camera.surface;
-    let targeting = scene.map(|s| {
-        targetable_objects::targeting::TargetingInput::read(s.world, s.ship, &s.listener, surface)
+    let targetable = hud
+        .items
+        .iter()
+        .find(|i| i.name() == targetable_objects::SECTION)
+        .and_then(|i| i.window());
+    let targeting = scene.map(|mut s| {
+        let input = targetable_objects::targeting::TargetingInput::read(
+            s.world,
+            s.ship,
+            &s.listener,
+            surface,
+        );
+        if let Some(window) = targetable {
+            targetable_objects::update_aim(ui, window, &mut s, input.player);
+        }
+        input
     });
     let cx = RenderCx {
         dt,
@@ -110,6 +128,19 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
     for item in &mut hud.items {
         item.render(ui, &cx);
     }
+}
+
+/// The Targetable_Objects element's aim point (`GetAimPoint`), which the
+/// HUD camera's next update fires at; `None` without the element.
+#[must_use]
+pub fn aim_point(ui: &Ui, hud: &HudElements) -> Option<neuron_core::math::Vector> {
+    let window = hud
+        .items
+        .iter()
+        .find(|i| i.name() == targetable_objects::SECTION)
+        .and_then(|i| i.window())?;
+    ui.widget::<targetable_objects::HudTargetableObjects>(window)
+        .map(|t| t.aim_point)
 }
 
 /// `HUDFACTORY<T>`: a section name and the element's constructor over the
@@ -586,7 +617,16 @@ pub fn apply_commands(
     fn common(out: &mut Vec<ToServer>, message: CommonMessage) {
         out.push(ToServer::Common(message));
     }
-    let PlayerCommandState { groups, equipment } = client;
+    fn common_client(out: &mut Vec<ToServer>, message: game_sim::protocol::ClientMessage) {
+        out.push(ToServer::Client(message));
+    }
+    let PlayerCommandState {
+        groups,
+        equipment,
+        ship_arch,
+        single_player,
+        credits,
+    } = client;
     let mut out = Vec::new();
     let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
         packets
@@ -783,6 +823,40 @@ pub fn apply_commands(
             ));
         }
     }
+    // The target panel's `USER_SCAN_CARGO` (`HudTarget::OpenScanner`): a
+    // ship-like target (type bits 0x7f0000) scanned by the player's ship
+    // (`IObjInspect::scan_cargo`, which tells the server,
+    // `SPScanCargo`), and the scanner opened over its cargo with its
+    // archetype.
+    let scan = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_scan));
+    if scan
+        && let Some(ship) = ship
+        && let Some(scanned) = crate::neuronet::scanner::scan_target(world, ship)
+    {
+        {
+            common_client(&mut out, scanned.message);
+            if let Some((cargo, archetype)) = scanned.cargo {
+                // Out of a base.
+                let inventory = crate::neuronet::inventory::InventoryInput {
+                    credits: credits.cast_signed(),
+                    ship_arch_id: ship_arch,
+                    single_player,
+                    max_player_ammo: world.data().constants.general.max_player_ammo,
+                    ..Default::default()
+                };
+                let input = crate::neuronet::scanner::scanner_input(
+                    world.data(),
+                    inventory,
+                    &cargo,
+                    archetype,
+                );
+                let _ = crate::neuronet::scanner::open(ui, &input);
+            }
+        }
+    }
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));
@@ -810,6 +884,12 @@ pub fn apply_commands(
 pub struct PlayerCommandState<'a> {
     pub groups: &'a mut weapon_groups::WeaponGroups,
     pub equipment: &'a [game_sim::protocol::records::EquipRecord],
+    /// `GetPlayerShipArchetypeId` (the scanner's inventory).
+    pub ship_arch: u32,
+    /// `SinglePlayer()`.
+    pub single_player: bool,
+    /// `GetPlayerCreditsbaseline`.
+    pub credits: u32,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with
