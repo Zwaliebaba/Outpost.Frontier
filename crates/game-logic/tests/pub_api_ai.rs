@@ -161,7 +161,7 @@ fn state_op(graph: i32) -> BaseOp {
 fn frames(cx: &mut Cx<'_>, n: usize) {
     for _ in 0..n {
         world::step_system(cx, he01(), 0.05);
-        cx.world.update_global_time(0.05);
+        cx.world.update_global_time(f64::from(0.05_f32));
     }
 }
 
