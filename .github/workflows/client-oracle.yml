@@ -684,6 +684,18 @@ jobs:
           cargo test --locked -p game-app --test port_runs_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Compare the mission runs with the C++ client
+        # Gate G5.3 (decision O62): each story mission's port run (port-m01a to port-m13) against
+        # its C++ run on the same start save, in game-app's tests/mission_runs_data.rs: the
+        # IClient calls and the sound records up to the run's last dump.
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
+        run: |
+          cargo test --locked -p game-app --test mission_runs_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Compare the runs
         if: ${{ always() }}
         # The figures of every run, a against the owner run's (section 8, "Owner run"); then

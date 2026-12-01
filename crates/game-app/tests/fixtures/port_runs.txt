@@ -18,3 +18,19 @@
 port-l1    load_game.txt          l1  loaded loaded
 port-e1    environment_visit.txt  e1  space  space,space-later
 port-t1    hud_target.txt         t1  maneuver-dock  space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock
+# The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
+# and audio records).
+port-m01a  mission_start.txt      m01a started started,later,last
+port-m01b  mission_start.txt      m01b started started,later,last
+port-m02   mission_start.txt      m02  started started,later,last
+port-m03   mission_start.txt      m03  started started,later,last
+port-m04   mission_start.txt      m04  started started,later,last
+port-m05   mission_start.txt      m05  started started,later,last
+port-m06   mission_start.txt      m06  started started,later,last
+port-m07   mission_start.txt      m07  started started,later,last
+port-m08   mission_start.txt      m08  started started,later,last
+port-m09   mission_start.txt      m09  started started,later,last
+port-m10   mission_start.txt      m10  started started,later,last
+port-m11   mission_start.txt      m11  started started,later,last
+port-m12   mission_start.txt      m12  started started,later,last
+port-m13   mission_start.txt      m13  started started,later,last
