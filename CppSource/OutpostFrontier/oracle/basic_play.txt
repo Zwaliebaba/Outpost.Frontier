@@ -29,6 +29,20 @@ waitscreen client 2 300
 wait 150
 dump opening
 
+# Stream D's segment: the opening's second and third comms (P5.7). In s1 and bp1 the comms
+# start at frames 270, 392, 604, 816, 1117 and 1270 (`SendServerSendComm`); `opening` is at
+# frame 269. Each comm gets two dumps at hud_comm.txt's offsets from its start (11 frames, the
+# window opening, and 31, the window playing): frames 403 and 423, then 615 and 635. The
+# segment ends long before the base (about frame 2206), so `first-base` keeps its frame.
+wait 134
+dump comm-2-open
+wait 20
+dump comm-2-later
+wait 192
+dump comm-3-open
+wait 20
+dump comm-3-later
+
 # The opening: its script camera holds the player's ship (the latch and the letterbox) for
 # about 2259 frames (75 s, stream B's figure) and its first comm plays under it; a flight
 # command must wait for the camera to finish (stream B). The skeleton only waits. The
