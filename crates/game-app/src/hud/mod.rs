@@ -586,6 +586,9 @@ pub fn apply_commands(
     fn common(out: &mut Vec<ToServer>, message: CommonMessage) {
         out.push(ToServer::Common(message));
     }
+    fn common_client(out: &mut Vec<ToServer>, message: game_sim::protocol::ClientMessage) {
+        out.push(ToServer::Client(message));
+    }
     let PlayerCommandState { groups, equipment } = client;
     let mut out = Vec::new();
     let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
@@ -781,6 +784,23 @@ pub fn apply_commands(
                 )
                 .packets,
             ));
+        }
+    }
+    // The target panel's `USER_SCAN_CARGO` (`HudTarget::OpenScanner`): a
+    // ship-like target (type bits 0x7f0000) scanned by the player's ship
+    // (`IObjInspect::scan_cargo`, which tells the server,
+    // `SPScanCargo`), and the scanner opened over its cargo with its
+    // archetype.
+    let scan = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_scan));
+    if scan && let Some(ship) = ship {
+        if let Some(scanned) = crate::neuronet::scanner::scan_target(world, ship) {
+            common_client(&mut out, scanned.message);
+            if let Some((cargo, archetype)) = scanned.cargo {
+                crate::neuronet::scanner::open(ui, &cargo, archetype);
+            }
         }
     }
     let selection = ui

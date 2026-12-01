@@ -37,6 +37,7 @@ pub mod pause;
 pub mod player_info;
 pub mod prompt;
 pub mod repair;
+pub mod scanner;
 pub mod ship_trader;
 pub mod ship_view;
 pub mod story_star;
