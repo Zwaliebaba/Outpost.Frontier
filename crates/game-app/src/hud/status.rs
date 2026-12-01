@@ -160,6 +160,10 @@ pub struct StatusInput {
     pub latches: StatusLatches,
 }
 
+/// The commands whose key the special mode's cancel caption names: the
+/// turret view's (0xbf), mouse flight's unlock (0xf) and its lock (0xc8).
+pub const CANCEL_COMMANDS: [u32; 3] = [0xbf, 0xf, 0xc8];
+
 /// A row of the weapon list (`FHudStatusWeapon`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusWeapon {
