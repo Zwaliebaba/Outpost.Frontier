@@ -2360,11 +2360,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 ));
             }
         }
-        // The HUD camera's draw (`HudCameraDraw`): with the camera
-        // watching an object and the interface and HUD options on, the
-        // elements' `Render` (`HudElementListRender`).
+        // The HUD camera's draw (`HudCameraDraw`), which only the HUD
+        // cameras' `DrawScene` runs (the script, death, static and docking
+        // cameras draw the scene alone, `FGameCamera::DrawScene`): with the
+        // camera watching an object and the interface and HUD options on,
+        // the elements' `Render` (`HudElementListRender`).
         let watched = app.cameras.active_camera().and_then(|c| c.watched);
-        let watching = watched.is_some();
+        let hud_camera = app
+            .cameras
+            .active()
+            .is_some_and(crate::space_camera::SpaceCameraMode::is_hud_camera);
+        let watching = watched.is_some() && hud_camera;
         core.sound_listener = app.cameras.active_camera().map(|c| {
             let mut view = [0.0; 12];
             view[..9].copy_from_slice(&c.camera.world.to_words());
