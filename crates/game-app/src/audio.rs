@@ -37,6 +37,10 @@ pub trait SoundCalls {
     /// `BindClientBackgroundMusic` and its source's `IsFinished`: false
     /// without a background music source.
     fn background_music_finished(&mut self) -> bool;
+    /// The calls a scene script's sounds make, when the client has sounds.
+    fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
+        None
+    }
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -331,7 +335,63 @@ pub struct SoundLayer<'a, 'b> {
     pub env: SoundEnv<'b>,
 }
 
+/// The calls a scene script's sounds make (`SceneScript_Sound`).
+pub trait ScriptSoundCalls {
+    /// `PlayClientSoundArch(arch, key, &handle, 0)` with the `[Sound]`
+    /// archetype of `sound_id`, the key's start offset and flags (bit 0
+    /// looping, bit 1 positioned, bit 2 streamed): its source, none for
+    /// an unknown archetype or one that does not play.
+    fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey>;
+    /// `Archetype::ISound::IsStreamer`.
+    fn is_streamer(&self, sound_id: u32) -> bool;
+    /// The handle stopped (slot 24) and released.
+    fn stop_release(&mut self, source: SourceKey);
+    /// `RefreshSound`'s slots 32, 33 and 35: the attenuation, the pan and
+    /// the world position.
+    fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]);
+    /// `GetClientAudioFade`: the master fade's current value.
+    fn audio_fade(&self) -> f32;
+}
+
+impl ScriptSoundCalls for SoundLayer<'_, '_> {
+    fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey> {
+        let arch = self.sound.sound_by_id(sound_id)?;
+        let key = neuron_client::audio::client::PlayKey {
+            start: offset,
+            flags,
+            position: [0.0; 3],
+            attenuation: 0.0,
+        };
+        self.sound.play(&mut self.env, arch, Some(&key), true).1
+    }
+    fn is_streamer(&self, sound_id: u32) -> bool {
+        matches!(self.sound.sound_by_id(sound_id), Some(ArchRef::Sound(id))
+            if self.sound.sounds.get(id).is_some_and(|a| a.is_streamer()))
+    }
+    fn stop_release(&mut self, source: SourceKey) {
+        if self.sound.source(source).is_some() {
+            self.sound.stop(&mut self.env, source);
+            self.sound.release(&mut self.env, source);
+        }
+    }
+    fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_attenuation(attenuation);
+            s.set_pan(pan);
+        }
+        if self.sound.source(source).is_some() {
+            self.sound.set_world_position(&self.env, source, position);
+        }
+    }
+    fn audio_fade(&self) -> f32 {
+        self.sound.fade.current
+    }
+}
+
 impl SoundCalls for SoundLayer<'_, '_> {
+    fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
+        Some(self)
+    }
     fn set_background_music(&mut self, nickname_id: u32, flags: u32, fade: f32) -> bool {
         self.sound
             .set_background(&mut self.env, Background::Music, nickname_id, flags, fade)

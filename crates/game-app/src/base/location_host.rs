@@ -33,7 +33,7 @@ use super::nav_bar;
 use super::room_data::RoomData;
 use super::room_runtime::{self, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{CameraWrite, SharedPool};
+use super::scene_components::{CameraWrite, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
 };
@@ -47,6 +47,7 @@ use crate::oracle::room::{
 };
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
+use neuron_client::audio::client::SourceKey;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
 const INVENTORY: &[u8] = b"NN_Inventory";
@@ -98,6 +99,8 @@ pub struct ClientLocationHost<'a> {
     pub surface: (u32, u32),
     /// The room runtimes made, by room.
     pub runtimes: &'a mut BTreeMap<u32, RoomRuntime>,
+    /// The scripts' sounds' sources, by their token.
+    pub script_sources: &'a mut BTreeMap<u32, SourceKey>,
     /// The Gf script manager (`G_GfScriptManager`), which plays the rooms'
     /// scenes.
     pub sequences: &'a mut ScriptManager,
@@ -131,6 +134,8 @@ pub struct LocationParts {
     pub rand: CrtRand,
     /// The room runtimes made, by room.
     pub runtimes: BTreeMap<u32, RoomRuntime>,
+    /// The scripts' sounds' sources, by their token.
+    pub script_sources: BTreeMap<u32, SourceKey>,
     /// The Gf script manager.
     pub sequences: ScriptManager,
     /// `G_RoomControlLandingPending`.
@@ -162,6 +167,7 @@ impl LocationParts {
             engine: None,
             surface: (1024, 768),
             runtimes: &mut self.runtimes,
+            script_sources: &mut self.script_sources,
             sequences: &mut self.sequences,
             landing_pending: &mut self.landing_pending,
             layout: None,
@@ -296,6 +302,54 @@ impl ClientLocationHost<'_> {
         let writes = self.sequences.pool.borrow_mut().take_writes();
         for (room, write) in writes {
             apply_camera_write(self.runtimes, room, write);
+        }
+    }
+
+    /// The scripts' sound commands, in order, made on the client's
+    /// sounds (`PlayClientSoundArch`, the handles' stop and release,
+    /// `RefreshSound`, `SnapClientAudioFade`).
+    fn apply_sound_commands(&mut self) {
+        let commands = std::mem::take(&mut self.sequences.sounds.borrow_mut().commands);
+        for command in commands {
+            match command {
+                SoundCommand::SnapFade(v) => self.sound.snap_audio_fade(v),
+                SoundCommand::Play {
+                    token,
+                    sound_id,
+                    flags,
+                    offset,
+                } => {
+                    let Some(s) = self.sound.script_sounds() else {
+                        continue;
+                    };
+                    let flags = flags | if s.is_streamer(sound_id) { 4 } else { 0 };
+                    if let Some(key) = s.play_keyed(sound_id, flags, offset) {
+                        self.script_sources.insert(token, key);
+                    }
+                }
+                SoundCommand::Stop { token } => {
+                    if let (Some(key), Some(s)) = (
+                        self.script_sources.remove(&token),
+                        self.sound.script_sounds(),
+                    ) {
+                        s.stop_release(key);
+                    }
+                }
+                SoundCommand::Refresh {
+                    token,
+                    attenuation,
+                    use_fade,
+                    pan,
+                    position,
+                } => {
+                    if let (Some(&key), Some(s)) =
+                        (self.script_sources.get(&token), self.sound.script_sounds())
+                    {
+                        let fade = if use_fade { s.audio_fade() } else { 0.0 };
+                        s.refresh(key, fade + attenuation, pan, position);
+                    }
+                }
+            }
         }
     }
 
@@ -456,6 +510,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 }
             }
             self.apply_camera_writes();
+            self.apply_sound_commands();
         }
         if let Some(ui) = self.ui.as_deref_mut()
             && let Some(bar) = nav_bar::ensure(ui)
@@ -554,6 +609,7 @@ impl LocationHost for ClientLocationHost<'_> {
             }
         }
         self.apply_camera_writes();
+        self.apply_sound_commands();
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the
@@ -616,6 +672,7 @@ impl LocationHost for ClientLocationHost<'_> {
             self.runtimes.insert(room, runtime);
         }
         self.apply_camera_writes();
+        self.apply_sound_commands();
     }
 }
 

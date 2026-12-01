@@ -33,8 +33,8 @@ use neuron_core::hash::eq_ignore_case;
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
-    Component, ComponentKind, Compound, Controls, Frame, SharedComponent, SharedPool, SpawnRecord,
-    entity,
+    Component, ComponentKind, Compound, Controls, Frame, ScriptSound, SharedComponent, SharedPool,
+    SharedSounds, SpawnRecord, entity,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -308,6 +308,7 @@ struct SpawnCx<'b, 'a> {
     frame: Frame,
     pool: &'b SharedPool,
     created: &'b SharedCreated,
+    sounds: &'b SharedSounds,
 }
 
 /// The script a slot runs (`FGfScript`); its engine is the slot's.
@@ -646,6 +647,46 @@ impl GfScript {
                         ))))
                     }
                 }
+                entity::SOUND if reference => {
+                    // `SceneScript_SoundReference` (D1711).
+                    make(ComponentKind::Reference { target: None })
+                }
+                entity::SOUND
+                    if eq_ignore_case(
+                        snap.template_name.unwrap_or_default(),
+                        b"PlayerShipSound",
+                    ) =>
+                {
+                    // `SceneScript_PlayerEngineSound`: the player ship's engine
+                    // sound is not the port's in the base (D1711).
+                    None
+                }
+                entity::SOUND => {
+                    let full = snap.template_name.unwrap_or_default();
+                    let prefix = b"VoiceProfile";
+                    let voice =
+                        full.len() >= prefix.len() && eq_ignore_case(&full[..prefix.len()], prefix);
+                    let template = if voice {
+                        full.get(prefix.len() + 1..).unwrap_or_default()
+                    } else {
+                        full
+                    };
+                    let mut sound = ScriptSound::new(template, voice, sc.sounds.clone());
+                    if voice && user(b"speaker").is_none() {
+                        sc.cx.reports.push(
+                            SCRIPT_FILE,
+                            0x21f,
+                            format!(
+                                "*** ERROR: Voice profile sound {} in script {} needs a speaker property",
+                                String::from_utf8_lossy(full),
+                                String::from_utf8_lossy(&file)
+                            ),
+                        );
+                    }
+                    sound.use_script_fade = self.sounds_use_fade;
+                    sound.spatial = (snap.flags >> 1) & 1 != 0;
+                    make(ComponentKind::Sound(Box::new(sound)))
+                }
                 entity::CAMERA => {
                     if let Some(target) = find_created(sc.created, entity::CAMERA, name.as_deref())
                     {
@@ -695,7 +736,15 @@ impl GfScript {
             let Some(snap) = engine.player.entity_snap(index as i32) else {
                 continue;
             };
-            if snap.flags & 1 != 0 || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND) {
+            if snap.flags & 1 != 0
+                || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND | entity::SOUND)
+            {
+                continue;
+            }
+            // A background sound takes no initial writes.
+            let background = matches!(&o.borrow().kind,
+                ComponentKind::Sound(s) if s.ambient || s.music);
+            if background {
                 continue;
             }
             let mut c = Controls {
@@ -706,6 +755,8 @@ impl GfScript {
                 c.set_fov(snap.camera[0]);
                 c.set_near(snap.camera[1]);
                 c.set_far(snap.camera[2]);
+            } else if snap.kind == entity::SOUND {
+                c.set_audio_props(snap.audio, -1);
             }
             if self.apply_spatial {
                 c.set_position(snap.pos);
@@ -905,6 +956,8 @@ pub struct ScriptSequence {
     pool: SharedPool,
     /// The manager's created objects of findable sequences.
     created: SharedCreated,
+    /// The manager's sound commands.
+    sounds: SharedSounds,
 }
 
 impl ScriptSequence {
@@ -917,6 +970,7 @@ impl ScriptSequence {
         created: SharedCreated,
     ) -> ScriptSequence {
         ScriptSequence {
+            sounds: SharedSounds::default(),
             id,
             pool,
             created,
@@ -1094,6 +1148,7 @@ impl ScriptSequence {
                 frame: entry.frame,
                 pool: &self.pool,
                 created: &self.created,
+                sounds: &self.sounds,
             };
             script.start(entry.engine.as_mut(), entry.file.as_deref(), flags, spawn);
             if self.findable {
@@ -1304,6 +1359,8 @@ pub struct ScriptManager {
     /// The Gf camera pool (`G_GfCameraPool`).
     pub pool: SharedPool,
     created: SharedCreated,
+    /// The scripts' sound commands, for the host.
+    pub sounds: SharedSounds,
 }
 
 impl ScriptManager {
@@ -1312,8 +1369,9 @@ impl ScriptManager {
     pub fn create_sequence(&mut self, room: Option<u32>, findable: bool) -> SequenceId {
         let id = SequenceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        let sequence =
+        let mut sequence =
             ScriptSequence::new(id, room, findable, self.pool.clone(), self.created.clone());
+        sequence.sounds = self.sounds.clone();
         self.sequences.push((id, sequence));
         id
     }
