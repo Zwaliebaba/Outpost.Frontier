@@ -205,6 +205,12 @@ pub struct CommChannel {
     pub window_open: bool,
     pub window_open_request: bool,
     pub window_close_request: bool,
+    /// `FCommWindow::OpenFraction` as the last tick left it (1 open, 0
+    /// closed).
+    pub window_fraction: f32,
+    /// The last tick ran past its open test, so the window's `Layout` (and
+    /// the camera's viewport) is due with [`Self::window_fraction`].
+    pub window_layout_due: bool,
 }
 
 /// `IServer::CommComplete`'s arguments: the sender, the receiver, the
@@ -430,19 +436,24 @@ impl CommChannel {
         self.window_open = true;
     }
 
-    /// `FCommChannel::WindowTick` without the layout, the viewport and
-    /// the body: an open window takes its open or close request, and one
-    /// whose watched speaker is gone starts closing.
+    /// `FCommChannel::WindowTick` without the body: an open window takes
+    /// its open request (fully open) or close request (shut), its layout is
+    /// due ([`Self::window_layout_due`], which the receiver's window runs),
+    /// and one whose watched speaker is gone starts closing.
     pub fn window_tick(&mut self, host: &dyn CommHost) {
+        self.window_layout_due = false;
         if !self.window_open {
             return;
         }
         if self.window_open_request {
+            self.window_fraction = 1.0;
             self.window_open_request = false;
         } else if self.window_close_request {
+            self.window_fraction = 0.0;
             self.window_close_request = false;
             self.window_open = false;
         }
+        self.window_layout_due = true;
         if !self.window_open {
             return;
         }

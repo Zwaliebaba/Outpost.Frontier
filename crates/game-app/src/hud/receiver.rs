@@ -17,7 +17,7 @@ use game_sim::data::zone::euler_matrix;
 use neuron_client::ui::children::{ButtonInit, create_button_control};
 use neuron_client::ui::tree::{ACTIVE, NodeId, UNREGISTERED, Ui, VISIBLE, Widget};
 use neuron_core::ini::IniReader;
-use neuron_core::math::{Matrix, Vector};
+use neuron_core::math::{Matrix, Transform, Vector};
 
 use super::HudItem;
 
@@ -56,6 +56,8 @@ pub struct CommWindow {
     /// `+0x50` "corner": the corner mesh's path (the mesh and its palette
     /// colour come with the comm's draw).
     pub corner: Option<Vec<u8>>,
+    /// `+0x54`: the four corners' transforms (`Layout`).
+    pub corners: [Transform; 4],
 }
 
 impl Default for CommWindow {
@@ -72,6 +74,7 @@ impl Default for CommWindow {
             close_request: false,
             static_noise: true,
             corner: None,
+            corners: [Transform::IDENTITY; 4],
         }
     }
 }
@@ -81,7 +84,72 @@ fn float(reader: &mut IniReader, index: u32) -> f32 {
     reader.value_float(index) as f32
 }
 
+/// `kCornerOpenRate`: the corners reach the window's spot at 0.4 open.
+const CORNER_OPEN_RATE: f64 = 2.5;
+
+/// A float expression stored as the reference stores it (T11).
+#[allow(clippy::cast_possible_truncation)]
+fn r(v: f64) -> f32 {
+    v as f32
+}
+
 impl CommWindow {
+    /// `FCommWindow::Layout(camera)`: the corners grow from the button's
+    /// spot to the window's (twice as fast as the window opens) and spread
+    /// to the window's size times the open fraction; corner 0 is upright at
+    /// the upper left, 1 turned about y at the upper right, 2 about x at the
+    /// lower left, 3 about both at the lower right. The screen rect is
+    /// corners 0 and 3 projected (`ICamera::ProjectVec`), truncated.
+    pub fn layout(&mut self, project: &mut dyn FnMut(Vector) -> [f32; 3]) {
+        let grow = r(f64::from(self.open_fraction) * CORNER_OPEN_RATE).clamp(0.0, 1.0);
+        let size = self.open_fraction.clamp(0.0, 1.0);
+        let delta = Vector::new(
+            r(f64::from(self.win_pos.x) - f64::from(self.btn_pos.x)),
+            r(f64::from(self.win_pos.y) - f64::from(self.btn_pos.y)),
+            r(f64::from(self.win_pos.z) - f64::from(self.btn_pos.z)),
+        );
+        let scaled = Vector::new(
+            r(f64::from(delta.x) * f64::from(grow)),
+            r(f64::from(delta.y) * f64::from(grow)),
+            r(f64::from(delta.z) * f64::from(grow)),
+        );
+        let centre = Vector::new(
+            r(f64::from(self.btn_pos.x) + f64::from(scaled.x)),
+            r(f64::from(self.btn_pos.y) + f64::from(scaled.y)),
+            r(f64::from(self.btn_pos.z) + f64::from(scaled.z)),
+        );
+        let half_w = r(f64::from(size) * f64::from(self.win_size.0) * 0.5);
+        let half_h = r(f64::from(size) * f64::from(self.win_size.1) * 0.5);
+        let add = |a: f32, b: f32| r(f64::from(a) + f64::from(b));
+        let turn = |x: f32, y: f32| euler_matrix(Vector::new(x, y, 0.0));
+        self.corners = [
+            Transform::new(
+                Matrix::IDENTITY,
+                Vector::new(
+                    add(centre.x, -half_w),
+                    add(centre.y, half_h),
+                    add(centre.z, 0.0),
+                ),
+            ),
+            Transform::new(
+                turn(0.0, 180.0),
+                Vector::new(add(centre.x, half_w), add(centre.y, half_h), centre.z),
+            ),
+            Transform::new(
+                turn(180.0, 0.0),
+                Vector::new(add(-half_w, centre.x), add(-half_h, centre.y), centre.z),
+            ),
+            Transform::new(
+                turn(180.0, 180.0),
+                Vector::new(add(centre.x, half_w), add(-half_h, centre.y), centre.z),
+            ),
+        ];
+        let upper = project(self.corners[0].translation);
+        let lower = project(self.corners[3].translation);
+        let t = |v: f32| neuron_core::num::trunc_to_i32(f64::from(v));
+        self.rect = [t(upper[0]), t(upper[1]), t(lower[0]), t(lower[1])];
+    }
+
     /// `FCommWindow::ReadIni`: whether the key is one of the window's.
     pub fn read_ini(&mut self, reader: &mut IniReader) -> bool {
         if reader.is_value(b"corner") {
@@ -335,6 +403,41 @@ mod tests {
         assert!(reader.open(b"hud.ini", text.as_bytes().to_vec()));
         assert!(reader.read_header());
         reader
+    }
+
+    /// `FCommWindow::Layout`: open, the corners frame the window's spot;
+    /// at 0.2 open they are halfway from the button (the corners move at
+    /// 2.5 times the fraction) and a fifth of the size; the rect is
+    /// corners 0 and 3 projected and truncated.
+    #[test]
+    fn the_layout_grows_the_corners_from_the_button() {
+        let mut w = CommWindow::default();
+        let mut project = |v: Vector| [v.x * 1000.0, v.y * 1000.0, v.z];
+        w.open_fraction = 1.0;
+        w.layout(&mut project);
+        let near = |a: Vector, b: Vector| {
+            (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6 && (a.z - b.z).abs() < 1e-6
+        };
+        let t: Vec<Vector> = w.corners.iter().map(|c| c.translation).collect();
+        assert!(near(t[0], Vector::new(0.2, 0.4, -1.0)), "{:?}", t[0]);
+        assert!(near(t[1], Vector::new(0.4, 0.4, -1.0)), "{:?}", t[1]);
+        assert!(near(t[2], Vector::new(0.2, 0.2, -1.0)), "{:?}", t[2]);
+        assert!(near(t[3], Vector::new(0.4, 0.2, -1.0)), "{:?}", t[3]);
+        assert_eq!(w.corners[0].rotation, Matrix::IDENTITY);
+        // 0.20000002 * 1000 truncates to 200; 0.4 to 400 (or 399 below it).
+        assert_eq!(w.rect[0], 200);
+        assert!((399..=400).contains(&w.rect[1]) && (399..=400).contains(&w.rect[2]));
+        w.open_fraction = 0.2;
+        w.layout(&mut project);
+        let c = w.corners[0].translation;
+        assert!((c.x - (0.15 - 0.02)).abs() < 1e-6 && (c.z + 1.5).abs() < 1e-6);
+        w.open_fraction = 0.0;
+        w.layout(&mut project);
+        assert_eq!(
+            w.corners[3].translation,
+            Vector::new(0.0, 0.0, -2.0),
+            "at the button"
+        );
     }
 
     #[test]

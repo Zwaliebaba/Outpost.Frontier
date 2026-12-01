@@ -798,8 +798,21 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             for slot in ui_sounds {
                 ui.services.play_or_rewind_ui_sound_slot(slot);
             }
+            // `FCommChannel::WindowTick`'s layout of channel A's window, over
+            // the interface's camera (`Win3DGetCamera`).
+            let channel = &slots.a.channel;
+            let window = channel
+                .window_layout_due
+                .then_some((channel.window_open, channel.window_fraction));
+            let camera = ui.camera;
             if let Some(r) = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node) {
                 r.slots = slots;
+                if let Some((open, fraction)) = window {
+                    r.window.open = open;
+                    r.window.open_fraction = fraction;
+                    r.window
+                        .layout(&mut |v| camera.project(v).map_or([0.0; 3], |(x, y, z)| [x, y, z]));
+                }
             }
         });
         for c in completed {
