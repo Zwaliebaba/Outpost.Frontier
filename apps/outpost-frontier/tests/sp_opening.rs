@@ -324,7 +324,7 @@ fn the_opening_reaches_the_first_base_on_the_cpp_clients_frames() {
             out: "out".into(),
             keymap: Vec::new(),
             layout: Vec::new(),
-            audio: Vec::new(),
+            audio: game_app::oracle::audio::AudioLog::new(),
             effects: Vec::new(),
             rand: Vec::new(),
         }),
