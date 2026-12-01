@@ -10,8 +10,8 @@
 //! neither has (the game's `Agency FB` and `Arial Unicode MS` come with
 //! Microsoft Office, not Windows; `FixedSys` is a bitmap font DirectWrite
 //! cannot use) is replaced by the face [`crate::text::font::substitute`]
-//! names, where GDI's mapper picked a substitute of its own (divergence
-//! D290).
+//! names: Arial, the face GDI's mapper picks for them on the reference
+//! runner (decision O59), and Consolas for `FixedSys` (divergence D290).
 //!
 //! The pixel em size (from the face's `VDMX` table where it has one), the
 //! text metrics and the rounding of advances follow GDI's mapping
@@ -646,11 +646,8 @@ mod tests {
             }
             let family = b.family(face).unwrap_or("").to_owned();
             let sub = String::from_utf8_lossy(sub);
-            // A variable face's named instance may report its typographic
-            // family (`Bahnschrift` for `Bahnschrift SemiCondensed`).
-            let first = sub.split(' ').next().unwrap_or("");
             assert!(
-                family.starts_with(first) || family == "Arial",
+                family == sub || family == "Arial",
                 "{} -> {family}, expected {sub} or Arial",
                 String::from_utf8_lossy(name)
             );

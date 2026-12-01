@@ -201,37 +201,12 @@ impl NodeTolerance {
     }
 }
 
-/// The port's own client's tolerances on `menu_walk.txt`. D290: the hosted
-/// runner has no `Agency FB`, GDI substitutes Arial and the port O29's
-/// Bahnschrift SemiCondensed, and the main menu column's "Normal" style
-/// autoscales one pixel apart (27 against 26); the column's five captions
-/// and its version text take that line height times 0.002 as their `h`
-/// (`FONT_LINE_SCALE`), so one pixel is 0.002. Owner, 2026-11-27: exactly
-/// one pixel on those six nodes, counted.
-pub const PORT_RUN_TOLERANCES: &[NodeTolerance] = &[
-    NodeTolerance {
-        row: "D290",
-        dumps: &[1, 2, 5, 6],
-        select: &[
-            ("text", "NEW GAME"),
-            ("text", "LOAD GAME"),
-            ("text", "MULTIPLAYER"),
-            ("text", "OPTIONS"),
-            ("text", "EXIT"),
-        ],
-        object: "tw",
-        field: "h",
-        bound: 0.002,
-    },
-    NodeTolerance {
-        row: "D290",
-        dumps: &[1, 2, 5, 6],
-        select: &[("name", "Version")],
-        object: "tc",
-        field: "h",
-        bound: 0.002,
-    },
-];
+/// The port's own client's tolerances on `menu_walk.txt`: none. D290's
+/// one pixel on the main menu column's six heights went when the port drew
+/// `Agency FB` in Arial, the face GDI substitutes on the runner, instead of
+/// Bahnschrift SemiCondensed (decision O29, as amended for decision O59):
+/// the "Normal" style autoscales to GDI's 26 pixels.
+pub const PORT_RUN_TOLERANCES: &[NodeTolerance] = &[];
 
 /// The hex `float` value of `field` in `object` of `line`, with its span.
 fn object_field(line: &str, object: &str, field: &str) -> Option<(f32, std::ops::Range<usize>)> {
@@ -491,8 +466,24 @@ mod tests {
         assert_eq!(m.summary(), "D1111 4, O53 (4) 4");
     }
 
+    /// A row of the shape D290's tolerance had: one pixel (0.002) on the
+    /// main menu column's caption heights.
+    const ONE_PIXEL: &[NodeTolerance] = &[NodeTolerance {
+        row: "D290",
+        dumps: &[1, 2, 5, 6],
+        select: &[("text", "NEW GAME"), ("text", "EXIT")],
+        object: "tw",
+        field: "h",
+        bound: 0.002,
+    }];
+
     #[test]
-    fn the_d290_tolerance_takes_one_pixel_on_its_nodes_only() {
+    fn the_port_run_has_no_tolerance() {
+        assert!(PORT_RUN_TOLERANCES.is_empty());
+    }
+
+    #[test]
+    fn a_tolerance_takes_one_pixel_on_its_nodes_only() {
         let line = |dump: u32, text: &str, h: &str, x: &str| {
             format!(
                 r#"{{"dump":{dump},"i":19,"p":13,"d":1,"class":null,"rtti":"*","name":"","flags":11,"pos":["{x}"],"text":"{text}","tw":{{"scale":"3f800000","w":"3e800000","h":"{h}"}}}}"#
@@ -523,7 +514,7 @@ mod tests {
             ],
             ..Masked::default()
         };
-        tolerate(&mut port, &cpp, PORT_RUN_TOLERANCES);
+        tolerate(&mut port, &cpp, ONE_PIXEL);
         let equal: Vec<bool> = port
             .lines
             .iter()
