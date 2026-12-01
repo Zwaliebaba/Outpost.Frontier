@@ -770,7 +770,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             let Some(ui) = ui else {
                 return;
             };
-            let Some(node) = ui.find_by_name(crate::hud::receiver::NAME) else {
+            let Some(node) = crate::hud::receiver::find(ui) else {
                 return;
             };
             let Some(mut slots) = ui

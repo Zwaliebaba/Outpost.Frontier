@@ -315,6 +315,14 @@ impl Widget for HudReceiver {
     }
 }
 
+/// The receiver's window: a nameless root (`Win3DFindByName` cannot find
+/// it), found by its widget.
+#[must_use]
+pub fn find(ui: &Ui) -> Option<NodeId> {
+    ui.registered()
+        .find(|&id| ui.widget::<HudReceiver>(id).is_some())
+}
+
 /// The element (`HUD_Receiver`'s `HUDItem` face).
 #[derive(Debug)]
 pub struct HudReceiverItem {
@@ -502,6 +510,9 @@ mod tests {
             (&b""[..], None, 0x0b)
         );
         assert!(ui.win_control(id).is_none());
+        // Nameless, so the client finds it by its widget.
+        assert_eq!(ui.find_by_name(NAME), None);
+        assert_eq!(find(&ui), Some(id));
         let button = ui.widget::<HudReceiver>(id).unwrap().low_end_comm_button;
         let button = button.expect("the button");
         assert_eq!(ui.children(id), [button]);
