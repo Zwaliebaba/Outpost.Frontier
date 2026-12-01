@@ -419,6 +419,12 @@ pub fn on_event(
     msg: u32,
     record: &neuron_client::ui::services::HudRecord,
 ) -> Option<bool> {
+    if ui
+        .widget::<targetable_objects::HudTargetableObjects>(node)
+        .is_some()
+    {
+        return Some(targetable_objects::on_event(ui, node, msg, record));
+    }
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
     let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
@@ -593,6 +599,15 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 }
                 None => contact_list::source::WorldContacts::default(),
             },
+        );
+    }
+    // The targetable objects' pick gate (`OnEvent` 6).
+    if let Some(window) = window(targetable_objects::SECTION) {
+        targetable_objects::set_mouse_flight(
+            ui,
+            window,
+            player.mouse_flight_unlocked,
+            player.mouse_flight_hold_reached,
         );
     }
 }
@@ -883,6 +898,19 @@ pub fn apply_commands(
                 crate::player_target::SUBOBJ_ID_NONE,
             )
             .packets,
+        ));
+    }
+    // A click's pick (`HudTargetableObjects::OnEvent` 6): the select-target
+    // command 0x1c with the picked object and its sub-object.
+    let picked = ui
+        .find_by_name(targetable_objects::SECTION)
+        .and_then(|w| targetable_objects::take_pending_select(ui, w));
+    if let (Some((id, sub)), Some(ship)) = (picked, ship)
+        && !paused
+        && let Some(target) = world.find(id)
+    {
+        out.extend(targets(
+            crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
         ));
     }
     out

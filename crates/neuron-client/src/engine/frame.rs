@@ -547,6 +547,7 @@ impl<B: Backend + 'static> Engine<B> {
             report.ui_montage_icons = host.montage_icons;
         }
         report.quad_lists = flush_quads(&mut self.quads, &mut side.stack.shading);
+        super::apply_cursor_requests(self.ui.as_mut(), &mut self.cursors);
         // MouseFrameUpdate: nothing at all until the cursors are loaded.
         let position = match frame_mouse {
             Some(mouse) => self.cursors.ready.then(|| {
@@ -558,7 +559,7 @@ impl<B: Backend + 'static> Engine<B> {
                 (x, y)
             }),
         };
-        report.cursor = draw_cursor(
+        let drawn = draw_cursor(
             &mut self.cursors,
             position,
             self.ui.as_ref(),
@@ -566,6 +567,10 @@ impl<B: Backend + 'static> Engine<B> {
             self.elapsed,
             &mut side.stack,
         );
+        report.cursor = drawn.is_ok();
+        if crate::input::mouse::trace_enabled() {
+            trace_cursor_draw(self.frames, &self.cursors, position, &drawn);
+        }
         let shading = &mut side.stack.shading;
         report.ui_draws = usize::try_from(shading.device.draw_count - ui_draws_before).unwrap_or(0);
 
@@ -659,9 +664,44 @@ fn apply_camera<B: Backend>(
     layer.apply_camera(pipe, fov, aspect, near, far, &view);
 }
 
+/// How many frames the trace describes the cursor draw of, one line each;
+/// after them only the changes of the outcome are printed.
+const TRACE_DRAW_FRAMES: u64 = 120;
+
+/// The trace's line on a frame's cursor: the cursor in use, its shape, the
+/// position and whether it was drawn or why not.
+fn trace_cursor_draw(
+    frame: u64,
+    cursors: &crate::ui::cursor::Cursors,
+    position: Option<(i32, i32)>,
+    drawn: &Result<String, String>,
+) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<bool>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else {
+        return;
+    };
+    if frame >= TRACE_DRAW_FRAMES && *last == Some(drawn.is_ok()) {
+        return;
+    }
+    *last = Some(drawn.is_ok());
+    let current = cursors.current();
+    println!(
+        "mouse-trace: frame {frame} cursor ready={} current={:?} shape={:?} position={position:?} {}",
+        cursors.ready,
+        current.map(|c| String::from_utf8_lossy(&c.name).into_owned()),
+        current.map(|c| String::from_utf8_lossy(&c.shape_name).into_owned()),
+        match drawn {
+            Ok(how) => format!("drawn: {how}"),
+            Err(why) => format!("not drawn: {why}"),
+        }
+    );
+}
+
 /// `DrawCursor` at the end of `MouseFrameUpdate`: the cursor in use
 /// animated on the client clock and drawn at the software cursor as one
-/// pre-transformed quad (divergence D346). Whether it was drawn.
+/// pre-transformed quad (divergence D346). Drawn, or why not (for the
+/// mouse trace).
 fn draw_cursor<B: Backend + 'static>(
     cursors: &mut crate::ui::cursor::Cursors,
     position: Option<(i32, i32)>,
@@ -669,24 +709,31 @@ fn draw_cursor<B: Backend + 'static>(
     data: Option<&neuron_core::vfs::Host>,
     elapsed: f64,
     stack: &mut crate::render::stack::RenderStack<B>,
-) -> bool {
-    let (Some((x, y)), Some(ui), Some(data)) = (position, ui, data) else {
-        return false;
+) -> Result<String, String> {
+    let Some((x, y)) = position else {
+        return Err("no position (cursors not ready or no mouse)".into());
+    };
+    let (Some(ui), Some(data)) = (ui, data) else {
+        return Err("no interface or no data".into());
     };
     if !cursors.ready {
-        return false;
+        return Err("cursors not ready".into());
+    }
+    if cursors.current().is_none() {
+        return Err("no cursor selected".into());
     }
     #[allow(clippy::cast_possible_truncation)]
     let Some(shape) = cursors.animate(elapsed as f32) else {
-        return false;
+        return Err("the cursor's shape was not found".into());
     };
     let Some(cursor) = cursors.current() else {
-        return false;
+        return Err("no cursor selected".into());
     };
     let handle = {
         let mut lib = super::StackShapes::new(stack, data);
         shape.gpu_handle(&mut lib, 0)
     };
+
     let surface = ui.camera.surface;
     let shading = &mut stack.shading;
     let mut device = FfQuadDevice {
@@ -694,7 +741,17 @@ fn draw_cursor<B: Backend + 'static>(
         handles: &shading.handles,
     };
     crate::ui::cursor::draw(&mut device, cursor, &shape, handle, (x, y), &surface);
-    true
+    Ok(format!(
+        "texture handle {handle}, surface {}x{}, uv ({}, {})-({}, {}), color {:?}, blend {}",
+        surface.width,
+        surface.height,
+        shape.u0,
+        shape.v0,
+        shape.u1,
+        shape.v1,
+        cursor.color,
+        cursor.blend
+    ))
 }
 
 /// Every screen-quad list the UI draw filled, flushed to the device in

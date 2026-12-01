@@ -142,6 +142,8 @@ jobs:
         #   a, b   menu_walk.txt again, twice: the runs compared with each other
         #   c      menu_walk.txt after removing the registry key only
         #   d      menu_walk.txt after removing the user folder only
+        #   m1     menu_flash.txt: the menu screens' creation frames shot, for the port run
+        #          port-m1 (P5.1)
         #   s1, s2 single_player.txt twice, with the in-process server on the oracle clock
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
@@ -292,6 +294,7 @@ jobs:
           $result += RunOracle 'b' 'menu_walk.txt' 'none'
           $result += RunOracle 'c' 'menu_walk.txt' 'registry'
           $result += RunOracle 'd' 'menu_walk.txt' 'files'
+          $result += RunOracle 'm1' 'menu_flash.txt' 'none'
           $result += RunOracle 's1' 'single_player.txt' 'none'
           $result += RunOracle 's2' 'single_player.txt' 'none'
           $result += RunOracle 'l1' 'load_game.txt' 'none'
@@ -555,6 +558,8 @@ jobs:
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $user | Out-Null
           "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
+          # The mouse chain's diagnostics on stdout (activation, the device, the cursor drawn).
+          $env:OUTPOST_MOUSE_TRACE = '1'
           $start = Get-Date
           $p = Start-Process -FilePath "$run\OutpostFrontierPort.exe" -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\port-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\port-stderr.txt"
           if (-not $p.WaitForExit(900000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
