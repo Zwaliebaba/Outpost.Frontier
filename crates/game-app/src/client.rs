@@ -1044,6 +1044,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 perf.clone_from(&self.core.preferences.perf);
             }
         }
+        // And the game options as the engine holds them (`GetGameOption`).
+        {
+            let options = neuron_client::engine::options::GameOptions {
+                values: std::array::from_fn(|i| self.interface.game_option(i as u32)),
+            };
+            let mut state = self.core.services.borrow_mut();
+            if state.game_options.as_ref() != Some(&options) {
+                state.game_options = Some(options);
+            }
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };
