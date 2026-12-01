@@ -243,6 +243,7 @@ fn the_shots_equal_the_cpp_clients() {
             },
             player: Some(ship),
             player_id: 1,
+            first_person: false,
             single_player: true,
         };
         let (lines, _) = weapons_fx::oracle_fire(&mut weapons, &mut cx, ship, distance, 0);

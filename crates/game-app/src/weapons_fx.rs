@@ -12,9 +12,12 @@
 //! pass and collisions move and end it; [`WeaponsFx::sweep`] lets go of the
 //! client object and its effects once the world has.
 //!
+//! The sounds: the dry-fire sound of the player's own launcher from the
+//! cockpit, and one fire sound per one-shot sound for the launchers that
+//! fired together (`FCliLauncherFx::PlayFireSound`).
+//!
 //! Not here yet:
-//! - the sound part (the fire and dry-fire sounds, the shared one-shot sound
-//!   of the launchers that fired together; D1406);
+//! - the gun's turret motion sound (`FCliGunFx`'s turret voice, D1406);
 //! - the muzzle's cockpit light (D1406);
 //! - the launcher's fire animation (`EvalPlayback`);
 //! - the player's ammunition baseline (`RemovePlayerEquipbaseline`), the
@@ -28,6 +31,7 @@ use game_sim::equip::{EquipKind, SubObjId};
 use game_sim::object::world::ProjectileSpawn;
 use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::common::FireWeapon;
+use neuron_client::audio::client::SourceKey;
 use neuron_client::render::effects::set::EffectId;
 use neuron_core::math::{Matrix, Transform, Vector};
 
@@ -69,11 +73,19 @@ pub struct BoltRecord {
 }
 
 /// One launcher's client state (`FCliLauncherFx`): the muzzle flash it
-/// keeps (+0x28).
+/// keeps (+0x28) and its sounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LauncherFx {
     /// `MuzzleEffect`.
     pub muzzle: Option<EffectId>,
+    /// +0x14 the launcher companion's `dry_fire_sound`, when the sounds
+    /// know it (acquired).
+    pub dry_fire_sound: Option<u32>,
+    /// +0x18 the munition companion's `one_shot_sound`, when the sounds
+    /// know it (acquired).
+    pub one_shot_sound: Option<u32>,
+    /// The fire voice (a 3D source), made on the first fire sound.
+    pub fire_voice: Option<SourceKey>,
 }
 
 /// One client bolt (`FClientBeamGameobj` over the world's bullet).
@@ -123,6 +135,8 @@ pub struct FireCx<'a> {
     pub player: Option<ObjHandle>,
     /// `GetPlayerConnectionId`.
     pub player_id: u32,
+    /// `IsFirstPersonCameraCurrent`: the cockpit camera is the active one.
+    pub first_person: bool,
     /// `SinglePlayer()`.
     pub single_player: bool,
 }
@@ -175,6 +189,38 @@ fn launcher_info(world: &World, h: ObjHandle, id: SubObjId) -> Option<LauncherIn
     })
 }
 
+/// The launcher's client state, made on its first use with its sounds
+/// (`CliLauncherFxBaseFill`): the launcher companion's `dry_fire_sound`,
+/// then the munition companion's `one_shot_sound`, each looked up and
+/// acquired when named.
+fn launcher_state<'s>(
+    launchers: &'s mut BTreeMap<(ObjHandle, SubObjId), LauncherFx>,
+    cx: &mut FireCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+) -> &'s mut LauncherFx {
+    launchers.entry((h, id)).or_insert_with(|| {
+        let info = launcher_info(cx.world, h, id);
+        let mut acquire = |sound: u32| (sound != 0 && cx.fx.preload(sound)).then_some(sound);
+        let dry = info
+            .as_ref()
+            .and_then(|i| cx.cli.launcher(i.arch))
+            .map_or(0, |c| c.dry_fire_sound);
+        let dry_fire_sound = acquire(dry);
+        let one_shot = info
+            .as_ref()
+            .and_then(|i| i.projectile)
+            .and_then(|(nickname, _, _)| cx.cli.projectile(nickname))
+            .map_or(0, |c| c.one_shot_sound);
+        let one_shot_sound = acquire(one_shot);
+        LauncherFx {
+            dry_fire_sound,
+            one_shot_sound,
+            ..LauncherFx::default()
+        }
+    })
+}
+
 /// The effects' host over the client's objects and the world.
 fn host<'b>(objects: &'b ClientObjects, world: &'b World) -> ObjectEffects<'b> {
     ObjectEffects {
@@ -218,6 +264,13 @@ impl WeaponsFx {
             return out;
         };
         let local = player_id == -1 || i64::from(player_id) == i64::from(cx.player_id);
+        // The launchers that fired, at most ten, for their fire sounds.
+        let mut fired: Vec<SubObjId> = Vec::new();
+        let mut remember = |id: SubObjId| {
+            if fired.len() < 10 {
+                fired.push(id);
+            }
+        };
         if local {
             let mut fired_ids = Vec::new();
             let list: Vec<(SubObjId, bool)> = if ids.is_empty() {
@@ -238,11 +291,13 @@ impl WeaponsFx {
                     Some(t) if !forced => {
                         if self.try_fire(cx, h, id, t) {
                             fired_ids.push(id);
+                            remember(id);
                         }
                     }
                     _ => {
                         if let Some(m) = self.fire_barrel_aim(cx, h, id) {
                             out.push(m);
+                            remember(id);
                         }
                     }
                 }
@@ -258,6 +313,7 @@ impl WeaponsFx {
                     },
                 );
             }
+            self.play_fire_sounds(cx, h, &fired);
             return out;
         }
         let Some(sent) = target else {
@@ -269,6 +325,7 @@ impl WeaponsFx {
             let Some(info) = launcher_info(cx.world, h, id) else {
                 continue;
             };
+            remember(id);
             if cx.single_player {
                 self.fire_direct(cx, h, id, if lead_aimed { aim } else { sent });
                 continue;
@@ -291,7 +348,104 @@ impl WeaponsFx {
                 self.fire_direct(cx, h, id, sent);
             }
         }
+        self.play_fire_sounds(cx, h, &fired);
         out
+    }
+
+    /// The fire sounds of `CliShipFireWeapons`: each remembered launcher,
+    /// in order, gathers the later ones with the same one-shot sound id
+    /// (`OneShotSoundId`: the link's id, 0 without a sound or link), whose
+    /// projectiles per fire and barrel-0 world positions add up and which
+    /// drop out; the summed position over the summed count is where it
+    /// plays the sound for all of them (`PlayFireSound`).
+    fn play_fire_sounds(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, fired: &[SubObjId]) {
+        let mut fired: Vec<Option<SubObjId>> = fired.iter().copied().map(Some).collect();
+        for i in 0..fired.len() {
+            let Some(id) = fired[i] else {
+                continue;
+            };
+            let per_fire = |world: &World, id| {
+                world
+                    .launcher_projectiles_per_fire(h, id)
+                    .map_or(0, |n| i32::try_from(n).unwrap_or(i32::MAX))
+            };
+            let barrel =
+                |world: &World, id| world.launcher_barrel_pos(h, id, 0).unwrap_or(Vector::ZERO);
+            let mut shots = per_fire(cx.world, id);
+            let mut pos = barrel(cx.world, id);
+            let sound = self.one_shot_sound_id(cx, h, id);
+            for slot in fired.iter_mut().skip(i + 1) {
+                let Some(other) = *slot else {
+                    continue;
+                };
+                if self.one_shot_sound_id(cx, h, other) != sound {
+                    continue;
+                }
+                shots += per_fire(cx.world, other);
+                let p = barrel(cx.world, other);
+                *slot = None;
+                pos = Vector::new(
+                    r(e(pos.x) + e(p.x)),
+                    r(e(pos.y) + e(p.y)),
+                    r(e(pos.z) + e(p.z)),
+                );
+            }
+            let scale = 1.0 / f64::from(shots);
+            let pos = Vector::new(
+                r(e(pos.x) * scale),
+                r(e(pos.y) * scale),
+                r(e(pos.z) * scale),
+            );
+            self.play_fire_sound(cx, h, id, pos, shots);
+        }
+    }
+
+    /// `FCliLauncherFx::OneShotSoundId`: the one-shot sound's link's id, 0
+    /// without a one-shot sound or a link.
+    fn one_shot_sound_id(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, id: SubObjId) -> u32 {
+        let state = launcher_state(&mut self.launchers, cx, h, id);
+        state
+            .one_shot_sound
+            .and_then(|s| cx.fx.linked_id(s))
+            .unwrap_or(0)
+    }
+
+    /// `FCliLauncherFx::PlayFireSound(pos, shots)`: with a one-shot sound,
+    /// the fire voice (made on first use) at `pos`, attenuated by the
+    /// archetype's attenuation times the extra shots, at the archetype's
+    /// random pitch; an idle voice starts, a playing one is rewound.
+    fn play_fire_sound(
+        &mut self,
+        cx: &mut FireCx<'_>,
+        h: ObjHandle,
+        id: SubObjId,
+        pos: Vector,
+        shots: i32,
+    ) {
+        let state = launcher_state(&mut self.launchers, cx, h, id);
+        let Some(sound) = state.one_shot_sound else {
+            return;
+        };
+        if state.fire_voice.is_none() {
+            state.fire_voice = cx.fx.create_source_3d();
+        }
+        let Some(voice) = state.fire_voice else {
+            return;
+        };
+        cx.fx.set_world_position(voice, pos.to_words());
+        let attenuation = cx
+            .fx
+            .arch_attenuation(sound)
+            .wrapping_mul(shots.wrapping_sub(1))
+            .wrapping_neg();
+        cx.fx.set_attenuation(voice, attenuation as f32);
+        let pitch = cx.fx.random_pitch(sound);
+        cx.fx.set_pitch(voice, pitch);
+        if cx.fx.is_active(voice) {
+            cx.fx.set_start_offset(voice, 0);
+        } else {
+            cx.fx.start(voice, sound, 0);
+        }
     }
 
     /// The object's launchers in equipment order (the equip-FX list).
@@ -327,9 +481,21 @@ impl WeaponsFx {
         let Some(result) = cx.world.launcher_fire(h, id, target) else {
             return false;
         };
+        if result == FireResult::NoAmmo {
+            // The player's own launcher seen from the cockpit plays its
+            // dry-fire sound (`PlayClientSoundArch`, no key, no handle).
+            let dry = launcher_state(&mut self.launchers, cx, h, id).dry_fire_sound;
+            if cx.player == Some(h)
+                && cx.first_person
+                && let Some(dry) = dry
+            {
+                cx.fx.play_2d(dry);
+            }
+            return false;
+        }
         if result != FireResult::Ok {
-            // `FireNoAmmo`'s dry-fire sound (D1406) and the ship's answer to
-            // a cruise, trade-lane or cloaked refusal (D1409) are not here.
+            // The ship's answer to a cruise, trade-lane or cloaked refusal
+            // (D1409) is not here.
             return false;
         }
         self.play_muzzle(cx, h, id);
@@ -430,7 +596,7 @@ impl WeaponsFx {
                 local: Transform::new(b.orientation, b.position),
             },
         );
-        let state = self.launchers.entry((h, id)).or_default();
+        let state = launcher_state(&mut self.launchers, cx, h, id);
         let host = host(cx.objects, cx.world);
         play_muzzle_flash(
             cx.effects,
