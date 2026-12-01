@@ -882,11 +882,15 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerSendComm` (slot 68): the comm into the
     /// player's inbox when the player's ship sends or receives it, else
     /// the others' (`ClientSendComm`; the mood is the play order's string
-    /// id, the duration the linger). The duration travels as a byte
-    /// (`RpcServerSendCommExpand`: the byte times 2/51, stored to a float).
+    /// id, the duration the linger). rpclocal's delivery (`caseD_4f`)
+    /// reads the packet's float, unquantised in process (the wire's byte
+    /// is expanded by `RpcServerSendCommExpand`: times 2/51, stored to a
+    /// float), and pushes 0 for the last argument: the client is never told
+    /// that the addressee is its own ship.
     fn send_comm(&mut self, client_id: u32, m: game_sim::protocol::to_client::SendComm) {
-        #[allow(clippy::cast_possible_truncation)]
-        let duration = (f64::from(m.duration) * (2.0 / 51.0)) as f32;
+        let duration = m
+            .local_duration
+            .unwrap_or_else(|| neuron_core::net::wire::quantise::expand_tenths(m.duration));
         let mut costume = [0u8; 52];
         for (i, part) in m.costume.parts.iter().enumerate() {
             costume[i * 4..i * 4 + 4].copy_from_slice(&part.to_le_bytes());
@@ -912,7 +916,7 @@ impl ClientReceiver {
                 .int("TextCount", text_count)
                 .uint("Mood", u32::from(m.mood))
                 .float("Duration", duration)
-                .bool("bReceiverIsOwnShip", m.costume_flag != 0);
+                .bool("bReceiverIsOwnShip", false);
         });
         let player = self
             .objects

@@ -1735,6 +1735,11 @@ pub struct SendComm {
     pub mood: u16,
     /// The duration byte (`RpcServerSendCommQuantize`: × 0.1 × 255).
     pub duration: u8,
+    /// The duration as the server gave it, which the in-process transport
+    /// hands over unquantised: rpclocal's delivery reads the packet's float
+    /// (`FLD [ECX+0x70]`), and only the wire's encoder quantises it. Not on
+    /// the wire; `None` after a decode.
+    pub local_duration: Option<f32>,
 }
 
 impl Body for SendComm {
@@ -1782,6 +1787,7 @@ impl Body for SendComm {
             text_ids,
             mood: reader.get_u16()?,
             duration: reader.get_u8()?,
+            local_duration: None,
         })
     }
 }

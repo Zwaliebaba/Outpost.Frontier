@@ -194,6 +194,11 @@ pub enum MeshPass {
         front_cull: bool,
         scale: f32,
     },
+    /// `ClientMeshHolderRender(holder, camera, flags)`
+    /// (`IRenderer::RenderInstance(camera, instance, 1.0, flags)`) with the
+    /// holder's colour (`ClientMeshHolderSetColor`, the bytes R, G, B, A),
+    /// the render states left as they are.
+    Holder { tint: [u8; 4], flags: u32 },
     /// `SubmitWin3DTintedEngineInstanceWrapped(camera, instance,
     /// front_cull, tint, lighting, scale, 0)`.
     TintedScaled {
