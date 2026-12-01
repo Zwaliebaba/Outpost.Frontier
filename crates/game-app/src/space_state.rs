@@ -118,8 +118,9 @@ where
 
 /// The jump part of each ship's update (`FClientShipGameobj::update`,
 /// [`crate::jump`]): the steps the jumps' state changes ask for, on the
-/// shared world.
-pub fn update_jumps<T>(link: &mut ClientLink<T>, world: &mut World, dt: f32) {
+/// shared world. The player camera is taken here; the fades and the
+/// arrival caption go to the client's frame ([`SpaceApp::jump_presentation`]).
+pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World, dt: f32) {
     let player = link.receiver.player.character_id;
     let objects = &link.receiver.objects;
     let steps = link.receiver.jumps.update(dt, player, &|id| {
@@ -142,6 +143,19 @@ pub fn update_jumps<T>(link: &mut ClientLink<T>, world: &mut World, dt: f32) {
                 orientation,
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+            crate::jump::JumpStep::PlayerCamera => {
+                let ship = link
+                    .receiver
+                    .objects
+                    .find(player, 1)
+                    .and_then(|(_, o)| o.handle);
+                app.cameras.switch_mode(b"player");
+                app.apply_camera_installs(world);
+                app.attach_camera(world, ship);
+            }
+            step @ (crate::jump::JumpStep::FadeOut
+            | crate::jump::JumpStep::FadeIn
+            | crate::jump::JumpStep::ArrivalCaption) => app.jump_presentation.push(step),
         }
     }
 }
@@ -590,6 +604,9 @@ pub struct SpaceApp {
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
     pub script_effects: crate::space_camera_script::ScriptEffects,
+    /// The jump's fades and arrival caption for the client's frame
+    /// ([`update_jumps`]).
+    pub jump_presentation: Vec<crate::jump::JumpStep>,
 }
 
 impl SpaceApp {
@@ -657,6 +674,7 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             script_latch: false,
             script_effects: Vec::new(),
+            jump_presentation: Vec::new(),
         }
     }
 
@@ -840,7 +858,7 @@ where
         for m in reports {
             link.send(ToServer::Client(m));
         }
-        update_jumps(link, world, dt);
+        update_jumps(app, link, world, dt);
         if let Some(system) = process_pending_system_switch(link, world) {
             app.system = system;
         }

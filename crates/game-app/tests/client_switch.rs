@@ -189,7 +189,15 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     for _ in 0..30 * 20 {
         steps.extend(r.jumps.update(1.0 / 30.0, id, &handle));
     }
-    assert_eq!(steps, [JumpStep::PendingSystem(dest)]);
+    assert_eq!(
+        steps,
+        [
+            JumpStep::PlayerCamera,
+            JumpStep::FadeOut,
+            JumpStep::PendingSystem(dest),
+            JumpStep::FadeIn
+        ]
+    );
     assert_eq!(
         r.jumps.ships[&id].state, 3,
         "it waits for the jump-in order"
