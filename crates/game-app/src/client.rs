@@ -296,6 +296,8 @@ pub struct ClientCore<'a, C: Clock> {
     pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The story star's data model (`nn_story_star.cpp`'s lists).
+    pub story_star: crate::story_star_model::StoryStar,
     /// The state's update asked for no frame this time: the intro menu
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
@@ -436,6 +438,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_screen_up: false,
                 sound_listener: None,
                 cursor_drawn: false,
+                story_star: crate::story_star_model::StoryStar::default(),
                 skip_frame_draw: false,
                 hud_ini: None,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
@@ -511,6 +514,7 @@ impl<C: Clock> ClientCore<'_, C> {
             source: world.and_then(|w| w.data_source()),
             server: self.server_count,
             player: self.link.as_ref().map(|l| &l.receiver.player),
+            story_star: Some(&self.story_star),
             base_id,
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
@@ -937,6 +941,92 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// The story star's calls the receiver queued, in order:
+    /// `StoryStarLoadHistory` for a mission-log block,
+    /// `StoryStarOnMissionMessage` for a mission message (its mission log
+    /// brought up for types 0 and 5).
+    fn apply_story_events(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let events = std::mem::take(&mut link.receiver.player.story_events);
+        for event in events {
+            match event {
+                crate::receiver::StoryEvent::LoadHistory(data) => {
+                    self.core.story_star.load_history(&data);
+                }
+                crate::receiver::StoryEvent::Message(text, kind) => {
+                    let single = !self.core.multiplayer;
+                    let (interface, core) = (&mut self.interface, &mut self.core);
+                    let mut host = ClientStoryHost {
+                        ui: interface.ui(),
+                        world: core.session.as_deref_mut().map(|s| s.world()),
+                        single,
+                        sends: Vec::new(),
+                    };
+                    let open = core.story_star.on_mission_message(&text, kind, &mut host);
+                    let sends = std::mem::take(&mut host.sends);
+                    drop(host);
+                    if let Some(link) = core.link.as_mut() {
+                        for data in sends {
+                            link.send(ToServer::Common(
+                                game_sim::protocol::CommonMessage::SetMissionLog(
+                                    game_sim::protocol::common::SetMissionLog { data },
+                                ),
+                            ));
+                        }
+                    }
+                    if open == crate::story_star_model::MissionLogOpen::Open {
+                        self.open_mission_log();
+                    }
+                }
+            }
+        }
+    }
+
+    /// `StoryStarOnMissionMessage`'s end for types 0 and 5: in multiplayer
+    /// with a control holding the mouse, the bar opens the log on its own
+    /// later (`SetForceMissionLog`) with the cursor drawn; otherwise the
+    /// letterbox goes (`SetLetterboxTarget(0, 3)`), the arrow cursor is
+    /// drawn, an open story star goes with the bar's panel reset, the bar
+    /// forces the mission log and the mission-log command is posted
+    /// (`HudPostCommand(0x67)`) with `G_bNnScreenUp` down around it and up
+    /// after.
+    fn open_mission_log(&mut self) {
+        let multiplayer = self.core.multiplayer;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+        let force = |ui: &mut Ui| {
+            if let Some(b) =
+                bar.and_then(|b| ui.widget_mut::<crate::neuronet::main_button::NnMainButton>(b))
+            {
+                b.force_mission_log = true;
+            }
+        };
+        if multiplayer && ui.any_captured() {
+            force(ui);
+            ui.cursor_drawn = true;
+            self.core.cursor_drawn = true;
+            return;
+        }
+        let opaque = self.core.cinema.fade.opaque();
+        self.core.cinema.letterbox.set_target(0.0, 3.0, opaque);
+        ui.cursor_drawn = true;
+        self.core.cursor_drawn = true;
+        ui.set_mouse_cursor(b"Arrow", false);
+        if let Some(star) = ui.find_by_name(crate::neuronet::story_star::CLASS) {
+            ui.reparent(star, None);
+            ui.delete_tree(star);
+            crate::neuronet::main_button::reset_panel(ui);
+        }
+        force(ui);
+        self.core.nn_screen_up = false;
+        ui.services.post_command(0x67);
+        self.core.nn_screen_up = true;
+    }
+
     /// The HUD's commands that reach the player's ship applied in single
     /// player's shared world, their packets sent (`hud::apply_commands`).
     fn apply_hud_commands(&mut self) {
@@ -1203,6 +1293,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
         }
+        self.apply_story_events();
     }
 }
 
@@ -2273,3 +2364,90 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
 
 #[cfg(test)]
 mod tests;
+
+/// The story star's data model over the client: the interface's text,
+/// knowledge map and banner, the shared world's names, and the mission-log
+/// blocks to send.
+struct ClientStoryHost<'a> {
+    ui: Option<&'a mut Ui>,
+    world: Option<&'a mut game_sim::object::World>,
+    single: bool,
+    sends: Vec<Vec<u8>>,
+}
+
+/// `G_NnTextScratchCapacity`.
+const STORY_SCRATCH_CHARS: usize = 0x1000;
+/// The banner's window (`MissionObjectiveWindow`).
+const MISSION_OBJECTIVE_WINDOW: &[u8] = b"MissionObjectiveWindow";
+
+impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
+    fn single_player(&self) -> bool {
+        self.single
+    }
+    fn letterbox_visible(&mut self) -> bool {
+        self.ui
+            .as_deref_mut()
+            .is_some_and(|ui| ui.services.letterbox_visible())
+    }
+    fn format(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) -> Vec<u16> {
+        self.ui.as_deref().map_or_else(Vec::new, |ui| {
+            crate::neuronet::news::fmt_sprintf(ui, text, STORY_SCRATCH_CHARS)
+        })
+    }
+    fn reveal(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            crate::neuronet::news::reveal(ui, text);
+        }
+    }
+    fn resolve(&mut self, tag: u16, id: u32) -> Option<u32> {
+        let Some(world) = self.world.as_deref_mut() else {
+            return Some(0);
+        };
+        let bits = |v: i32| v.cast_unsigned();
+        if tag == 0x52 {
+            #[allow(clippy::cast_possible_wrap)]
+            return Some(
+                world
+                    .vibes()
+                    .0
+                    .name(id as i32)
+                    .map_or(0, |(name1, _, _)| name1.mad_lib_id),
+            );
+        }
+        let data = world.data();
+        match tag {
+            0x53 => Some(
+                data.universe
+                    .systems
+                    .get(&id)
+                    .map_or(0, |s| bits(s.strid_name)),
+            ),
+            0x42 => Some(
+                data.universe
+                    .bases
+                    .get(&id)
+                    .map_or(0, |b| bits(b.strid_name)),
+            ),
+            0x47 => Some(data.goods.find_by_id(id).map_or(0, |g| bits(g.ids_name))),
+            0x46 => Some(data.reputation.get_name(id)),
+            0x5a => data.universe.zones.get(&id).map(|z| bits(z.ids_name)),
+            _ => None,
+        }
+    }
+    fn send_mission_log(&mut self, block: Vec<u8>) {
+        self.sends.push(block);
+    }
+    fn banner_up(&mut self) -> bool {
+        self.ui
+            .as_deref()
+            .is_some_and(|ui| ui.find_by_name(MISSION_OBJECTIVE_WINDOW).is_some())
+    }
+    fn close_banner(&mut self) {
+        if let Some(ui) = self.ui.as_deref_mut()
+            && let Some(id) = ui.find_by_name(MISSION_OBJECTIVE_WINDOW)
+        {
+            ui.reparent(id, None);
+            ui.delete_tree(id);
+        }
+    }
+}
