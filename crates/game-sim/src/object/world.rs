@@ -501,6 +501,9 @@ impl World {
         let reputation = data.reputation.clone();
         let mut scene = Engine::new();
         scene.add_component(Box::new(Hardpoints::new()));
+        scene.add_component(Box::new(
+            neuron_core::scene::mesh_sphere::MeshSpheres::default(),
+        ));
         let beam_arch = scene
             .create_compound_archetype(b"BEAM_ARCH", neuron_core::hash::name_crc32(b"BEAM_ARCH"));
         Self {
@@ -694,6 +697,24 @@ impl World {
     #[must_use]
     pub fn scene(&self) -> &Engine {
         &self.scene
+    }
+
+    /// `EngineObject::get_centered_radius`: the object's radius and its
+    /// centre (+0x38, +0x3c). The reference's object is its root instance's
+    /// transform, so the engine's `SetInstanceExtent(root, 1, ..)` (a mesh
+    /// part's sphere when the instance is set up, the physics' write-back,
+    /// a shield's sphere) lands in it through `set_centered_radius`; here
+    /// the root instance keeps that extent and the object reads it. An
+    /// object without an instance keeps its own fields.
+    #[must_use]
+    pub fn centered_radius(&self, h: ObjHandle) -> Option<(f32, Vector)> {
+        let o = self.get(h)?;
+        Some(
+            o.engine
+                .instance
+                .and_then(|root| self.scene.instance_own_extent(Some(root)))
+                .unwrap_or((o.engine.radius, o.engine.radius_center)),
+        )
     }
 
     /// An object.
@@ -1037,7 +1058,9 @@ impl World {
         // An archetype the scene already holds needs no file
         // (`CreateArchetypeHandle` finds it by name first).
         if let Ok(Some(archetype)) = self.scene.create_archetype_handle(path, None) {
-            return self.scene.create_instance(archetype);
+            let instance = self.scene.create_instance(archetype);
+            neuron_core::scene::mesh_sphere::apply_pending(&mut self.scene);
+            return instance;
         }
         let mut fs = UtfFileSystem::open(
             &assets.host,
@@ -1049,7 +1072,9 @@ impl World {
             .create_archetype_handle(path, Some(&mut fs))
             .ok()
             .flatten()?;
-        self.scene.create_instance(archetype)
+        let instance = self.scene.create_instance(archetype);
+        neuron_core::scene::mesh_sphere::apply_pending(&mut self.scene);
+        instance
     }
 
     /// The `.sur` parts of an archetype file (`PhyArch::LoadSurfaces` of the

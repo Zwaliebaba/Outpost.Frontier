@@ -76,6 +76,10 @@ use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 /// `D3DRS_DITHERENABLE`.
 /// `D3DRS_AMBIENT`.
 const RS_AMBIENT: u32 = 0x8B;
+/// `D3DRS_ZENABLE`.
+const RS_ZENABLE: u32 = 7;
+/// `D3DRS_ZWRITEENABLE`.
+const RS_ZWRITEENABLE: u32 = 14;
 const RS_DITHERENABLE: u32 = 26;
 /// `D3DTSS_MIPFILTER`.
 const TSS_MIPFILTER: u32 = 18;
@@ -355,23 +359,83 @@ impl<B: Backend + 'static> Engine<B> {
                     report.models += 1;
                 }
             }
+            // The models in their passes (`DrawScene`'s buckets): the far
+            // pass first, without depth, through the far plane its pass
+            // names; then the near pass with depth; each sorted far to near
+            // by its key. Models without a pass are drawn last, in model
+            // order, through the frame's camera as it is.
+            let mut far = Vec::new();
+            let mut near = Vec::new();
+            let mut plain = Vec::new();
             for (index, model) in self.models.iter().enumerate() {
                 let Some(model) = model else { continue };
                 let id = super::ModelId(index);
                 if model.hidden || self.backdrop == Some(id) || self.starspheres.contains(&id) {
                     continue;
                 }
-                if let Some(lighting) = &model.lighting {
-                    let pipe = &mut services.stack.shading.device.lights;
-                    self.lights.clear_registered(pipe);
-                    for (key, data) in &lighting.lights {
-                        pipe.set_light(*key, *data);
-                        self.lights.link(pipe, *key);
-                    }
-                    services.set_render_state(RS_AMBIENT, lighting.ambient);
+                match model.pass {
+                    Some((super::ModelPass::Far, key)) => far.push((key, index)),
+                    Some((super::ModelPass::Near, key)) => near.push((key, index)),
+                    None => plain.push(index),
                 }
-                services.render_instance(camera, model.root.index() as usize, 1.0, 0, None);
-                report.models += 1;
+            }
+            let descending = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0);
+            far.sort_by(descending);
+            near.sort_by(descending);
+            let planes = self.scene_planes;
+            let passes = [
+                (far, planes.map(|p| p.far_pass), false),
+                (near, planes.map(|p| p.near_pass), true),
+                (plain.into_iter().map(|i| (0.0, i)).collect(), None, true),
+            ];
+            for (list, plane, depth) in passes {
+                if list.is_empty() {
+                    continue;
+                }
+                let mut clipped = ClippedCamera {
+                    inner: &mut *camera,
+                    far: plane,
+                };
+                if plane.is_some() {
+                    let shading = &mut services.stack.shading;
+                    let mut pipe = FfPipeline {
+                        device: &mut shading.device,
+                        handles: &shading.handles,
+                    };
+                    apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
+                }
+                services.set_render_state(RS_ZENABLE, u32::from(depth));
+                services.set_render_state(RS_ZWRITEENABLE, u32::from(depth));
+                for (_, index) in list {
+                    let Some(model) = self.models[index].as_ref() else {
+                        continue;
+                    };
+                    if let Some(lighting) = &model.lighting {
+                        let pipe = &mut services.stack.shading.device.lights;
+                        self.lights.clear_registered(pipe);
+                        for (key, data) in &lighting.lights {
+                            pipe.set_light(*key, *data);
+                            self.lights.link(pipe, *key);
+                        }
+                        services.set_render_state(RS_AMBIENT, lighting.ambient);
+                    }
+                    services.render_instance(
+                        &mut clipped,
+                        model.root.index() as usize,
+                        1.0,
+                        0,
+                        None,
+                    );
+                    report.models += 1;
+                }
+            }
+            if planes.is_some() {
+                let shading = &mut services.stack.shading;
+                let mut pipe = FfPipeline {
+                    device: &mut shading.device,
+                    handles: &shading.handles,
+                };
+                apply_camera(&mut self.win3d, &mut pipe, camera);
             }
         }
         for instance in self.deformables.borrow_mut().iter_mut().flatten() {
@@ -536,6 +600,57 @@ impl<B: Backend + 'static> Engine<B> {
 /// layer's projection cache, then its view transform as the modelview;
 /// with the pipeline's view-space lights off, an identity view and the
 /// camera's view as the world.
+/// The frame's camera with another far plane (`CameraSetNearFar`).
+struct ClippedCamera<'c> {
+    inner: &'c mut dyn Camera,
+    far: Option<f32>,
+}
+
+impl Camera for ClippedCamera<'_> {
+    fn position(&mut self) -> [f32; 3] {
+        self.inner.position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        self.inner.orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        self.inner.viewport()
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        self.inner.half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        self.inner.fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        self.inner.z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        self.far.unwrap_or_else(|| self.inner.z_far())
+    }
+    fn aspect(&mut self) -> f32 {
+        self.inner.aspect()
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        self.inner.x_scale_over_near()
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        self.inner.y_scale_over_near()
+    }
+    fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
+        self.inner.project(world, out)
+    }
+    fn unproject(&mut self, out: &mut [f32; 3], x: f32, y: f32) {
+        self.inner.unproject(out, x, y);
+    }
+    fn classify_sphere(&mut self, centre: [f32; 3], radius: f32) -> i32 {
+        self.inner.classify_sphere(centre, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        self.inner.view_transform()
+    }
+}
+
 fn apply_camera<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
