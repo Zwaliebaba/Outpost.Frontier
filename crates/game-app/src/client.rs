@@ -269,6 +269,13 @@ pub struct ClientCore<'a, C: Clock> {
     /// What the preferences window reads of the client (its key map is the
     /// client's, copied when the window opens).
     pub preferences: PreferencesContext,
+    /// The per-user folder (`GetUserDataPath`), where the preferences
+    /// window's `UserKeyMap.ini` and `PerfOptions.ini` are; `None` writes
+    /// nothing.
+    pub user_dir: Option<std::path::PathBuf>,
+    /// The `[Display]` block `SavePerfOptions` writes: the mode the device
+    /// took at start-up.
+    pub perf_display: Option<crate::perf_options::PerfDisplay>,
     /// `GIntroModeRequest`.
     pub intro_mode_request: i32,
     /// `GIntroModeLatch`.
@@ -425,6 +432,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cinema: crate::cinema::Cinema::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
+                user_dir: None,
+                perf_display: None,
                 intro_mode_request: 0,
                 intro_mode_latch: 0,
                 quit_requested: false,
@@ -812,8 +821,43 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let mut context = self.preferences.clone();
         context.keymap = self.keymap.clone();
         context.single_player = !self.multiplayer;
+        context.user_keymap = self
+            .user_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
         options::enter_options_page(ui, page, context);
         page
+    }
+    /// The window's edits reach the client: its options and key bindings,
+    /// the files it writes, the difficulty scale it asks of the server.
+    /// The video modes it sets are not set on the renderer (D1106).
+    fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
+        let changes = std::mem::take(&mut state.changes);
+        if changes.client {
+            self.keymap.commands.clone_from(&state.ctx.keymap.commands);
+            self.preferences.perf = state.ctx.perf.clone();
+            self.services.borrow_mut().perf = Some(state.ctx.perf.clone());
+        }
+        if let Some(bytes) = changes.user_keymap {
+            self.preferences.user_keymap = Some(bytes.clone());
+            if let Some(dir) = self.user_dir.as_ref() {
+                let _ = std::fs::write(dir.join(crate::keymap::USER_KEY_MAP_FILE), bytes);
+            }
+        }
+        if let Some(value) = changes.difficulty_scale
+            && let Some(link) = self.link.as_mut()
+            && link.receiver.login.connection_id != 0
+        {
+            link.send(ToServer::Client(
+                game_sim::protocol::to_server::ReqDifficultyScale { value }.into(),
+            ));
+        }
+        if std::mem::take(&mut state.save_perf_options_requested)
+            && let (Some(dir), Some(display)) = (self.user_dir.as_ref(), self.perf_display)
+        {
+            let text = self.preferences.perf.save(&display);
+            let _ = std::fs::write(dir.join(crate::perf_options::FILE_NAME), text);
+        }
     }
     /// The intro base is not entered (D1107), so there is none to leave.
     fn leave_intro_base(&mut self) {}
