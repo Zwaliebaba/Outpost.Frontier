@@ -131,5 +131,5 @@ The owner reviews the register at every gate and signs it off at P7.1.
 | G3 | Headless server session over QUIC; saves interchange both ways; mission and random-mission vectors equal |
 | G4 | Viewer shows models, characters, particles, menu; trace replays match within the image threshold |
 | G5 | Campaign playable to the end; interface-tree dumps equal for every screen; saves interchange |
-| G6 | Multiplayer session with several clients; extras work and can be switched off |
-| G7 | `CppSource/` deleted; legacy scan in CI; committed vectors remain as regression tests |
+| G6 | Multiplayer session with several clients, scripted (four clients) and with the real executables; 128-client soak and client budgets within approved thresholds; extras work and can be switched off; no temporary row names a Phase 6 package (decision O65) |
+| G7 | `CppSource/` deleted; legacy scan in CI; committed vectors remain as regression tests; live-only comparisons run from the `cpp-reference-final` tag (decision O65) |
