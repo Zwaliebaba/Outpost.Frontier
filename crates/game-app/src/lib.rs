@@ -7,6 +7,7 @@ pub mod account_keys;
 pub mod arch_lod;
 pub mod audio;
 pub mod base;
+pub mod best_path;
 pub mod boot_interface;
 pub mod cameras;
 pub mod chat;
