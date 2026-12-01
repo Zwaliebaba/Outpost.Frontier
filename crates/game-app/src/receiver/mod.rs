@@ -34,13 +34,15 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateEquip, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
+    ActivateCruise, ActivateEquip, FireWeapon, SetInterfaceState, SetMissionLog, SetTarget,
+    SetVisitedState, SetWeaponGroup,
 };
+use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestSpaceScript, SetMissionMessage, SetMissionObjectiveState,
-    SetMissionObjectives, SetMusic, SetReputation,
+    BurnFuse, CharSelectVerified, CharacterInfo, CharacterRecord, DestroyObject, Land, Launch,
+    LoadHint, MiscObjUpdate, RequestCreateShipResp, RequestSpaceScript, SetMissionMessage,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -50,8 +52,18 @@ use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::json::OracleJson;
 
+/// `IClient` slot 0.
+pub const SLOT_FIRE_WEAPON: i32 = 0;
 /// `IClient` slot 1.
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
+/// `IClient` slot 2.
+pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 55.
+pub const SLOT_DESTROY_OBJECT: i32 = 55;
+/// `IClient` slot 63.
+pub const SLOT_DAMAGE_OBJECT: i32 = 63;
+/// `IClient` slot 87.
+pub const SLOT_BURN_FUSE: i32 = 87;
 /// `IClient` slot 4.
 pub const SLOT_SET_TARGET: i32 = 4;
 /// `IClient` slot 10.
@@ -315,6 +327,9 @@ impl ClientReceiver {
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
+                ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
+                ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
+                ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -335,7 +350,9 @@ impl ClientReceiver {
                 m => *self.unported.entry(m.name()).or_default() += 1,
             },
             ToClient::Common(m) => match m {
+                CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
+                CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
@@ -989,6 +1006,90 @@ impl ClientReceiver {
         });
         if !self.single_player && self.objects.find(info.object_id, 0).is_some() {
             self.unported_effect("SendCommonSetTarget");
+        }
+    }
+
+    /// `IClientImpl::SendCommonFireWeapon` (slot 0): the object's
+    /// `IObjAffect` slot 13 (`slot_34`) with the hardpoints and the target,
+    /// nothing without the object. The client's side of the shot (its
+    /// guns' effects and sounds) is not ported yet.
+    fn fire_weapon(&mut self, client_id: u32, info: &FireWeapon) {
+        self.call(SLOT_FIRE_WEAPON, "SendCommonFireWeapon", |a| {
+            a.uint("ClientId", client_id);
+            args::fire_weapon(a, "Info", info);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendCommonFireWeapon");
+        }
+    }
+
+    /// `IClientImpl::SendCommonActivateCruise` (slot 2): the ship's
+    /// `IObjAffect` slot 20 (`slot_50`) with the two bytes, nothing without
+    /// the ship. In single player the ship is the shared world's, whose
+    /// engine the server set before it sent this; the client's engine
+    /// effects are not ported yet.
+    fn activate_cruise(&mut self, client_id: u32, info: &ActivateCruise) {
+        let bytes = args::activate_cruise(info);
+        self.call(SLOT_ACTIVATE_CRUISE, "SendCommonActivateCruise", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 1).is_some() {
+            self.unported_effect("SendCommonActivateCruise");
+        }
+    }
+
+    /// `IClientImpl::SendServerDestroyObject` (slot 55): nothing without
+    /// the object. The player's ship asks for a zero hull on type 1 and
+    /// arms the death camera; any other object is taken over by the client
+    /// (`connect(GetClientObjDb())`): in single player its record follows
+    /// the world's hold (decision O64). Then its death (`Slot19c`), which is
+    /// not ported yet, and outside single player for type 0 the record
+    /// goes.
+    fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
+        let bytes = args::destroy_object(info);
+        self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some((key, _)) = self.objects.find(info.object_id, 0) else {
+            return;
+        };
+        if info.object_id == self.player.character_id {
+            self.unported_effect("SendServerDestroyObject(player)");
+        } else if self.single_player
+            && let Some(held) = world.and_then(|w| w.held_handle(info.object_id))
+            && let Some(o) = self.objects.get_mut(key)
+        {
+            o.handle = Some(held);
+        }
+        self.unported_effect("SendServerDestroyObject");
+        if !self.single_player && info.field_04 == 0 {
+            let _ = self.objects.unregister(key);
+        }
+    }
+
+    /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
+    /// the object. Its damage (`Slot198`) and, for the player's ship, the
+    /// HUD's equipment, collision groups and hull are not ported yet.
+    fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
+        self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
+            a.uint("ClientId", client_id).uint("ObjectId", object_id);
+            args::damage_list(a, "Damage", damage);
+        });
+        if self.objects.find(object_id, 0).is_some() {
+            self.unported_effect("SendServerDamageObject");
+        }
+    }
+
+    /// `IClientImpl::SendServerBurnFuse` (slot 87): nothing without the
+    /// object. A lit fuse starts (`Slot1c0`), any other burns at its time
+    /// (`Slot1c4`); the client's fuses are not ported yet.
+    fn burn_fuse(&mut self, client_id: u32, info: &BurnFuse) {
+        let bytes = args::burn_fuse(info);
+        self.call(SLOT_BURN_FUSE, "SendServerBurnFuse", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.object_id, 0).is_some() {
+            self.unported_effect("SendServerBurnFuse");
         }
     }
 
