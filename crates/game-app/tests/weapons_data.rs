@@ -398,3 +398,116 @@ fn the_launchers_that_fire_together_share_a_fire_sound() {
     );
     assert!(!calls.iter().any(|c| c.starts_with("start ")), "{calls:?}");
 }
+
+/// A gun with a `turret_sound` (none ships one, so the fighter's first
+/// gun's archetype gets a made-up one) has a turret voice once the launchers follow the
+/// equipment: a looping source on the gun's root. Each frame it starts
+/// while `IsJointInMotion` answers true and is stopped otherwise, and it
+/// ends with the ship.
+#[test]
+fn a_gun_with_a_turret_sound_has_a_turret_voice() {
+    let Some(Fixture {
+        mut world,
+        ship,
+        db: _,
+        mut cli,
+    }) = fixture()
+    else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let turret = create_id(b"made_up_turret_snd");
+    // The fighter's first gun's archetype.
+    let gun_arch = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| {
+            eq.equipment
+                .iter()
+                .find(|e| matches!(e.kind, EquipKind::Gun(_)))
+                .map(|e| e.arch_id)
+        })
+        .expect("a gun");
+    cli.launchers
+        .get_mut(&gun_arch)
+        .expect("the gun's companion")
+        .turret_sound = Some(turret);
+    let mut objects = ClientObjects::default();
+    let ship_id = world.get(ship).expect("ship").simple.id;
+    objects.register(
+        ClientObject {
+            id: ship_id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let guns: Vec<(u16, bool)> = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .map(|eq| {
+            eq.equipment
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EquipKind::Gun(g) if e.arch_id == gun_arch => {
+                        Some((e.id, g.is_joint_in_motion()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!guns.is_empty(), "the fighter carries the gun");
+    let mut fx = game_app::fx_host::Hosts {
+        particles: neuron_client::render::effects::host::NoParticles,
+        sounds: game_app::fx_host::RecordingSounds {
+            known: vec![turret],
+            ..Default::default()
+        },
+    };
+    let mut effects = SpaceEffects::default();
+    let mut weapons = WeaponsFx::default();
+    weapons.sync_launchers(&world, &objects, &mut effects, &cli, &mut fx);
+    let voices: Vec<_> = guns
+        .iter()
+        .map(|&(id, _)| {
+            let state = weapons.launchers.get(&(ship, id)).expect("the gun's state");
+            assert_eq!(state.turret_sound, Some(turret));
+            state.turret_voice.expect("a turret voice")
+        })
+        .collect();
+    for v in &voices {
+        let (refs, attach, _, looping) = fx.sounds.sources[v.0 as usize];
+        assert_eq!(refs, 1);
+        assert!(looping, "the voice loops");
+        assert_ne!(attach, -1, "posed on the gun's root");
+    }
+    fx.sounds.calls.clear();
+    weapons.update_launchers(&world, &mut fx);
+    for (&(_, moving), v) in guns.iter().zip(&voices) {
+        let started = fx
+            .sounds
+            .calls
+            .contains(&format!("start {} {turret:#x} 0", v.0));
+        let stopped = fx.sounds.calls.contains(&format!("stop {}", v.0));
+        assert_eq!(
+            (started, stopped),
+            (moving, !moving),
+            "{:?}",
+            fx.sounds.calls
+        );
+    }
+
+    // The ship goes: its launchers' states end, the voices with them.
+    world.destroy(ship, 0);
+    world.reap();
+    fx.sounds.calls.clear();
+    weapons.sync_launchers(&world, &objects, &mut effects, &cli, &mut fx);
+    assert!(weapons.launchers.is_empty());
+    for v in &voices {
+        assert_eq!(fx.sounds.sources[v.0 as usize].0, 0, "released");
+        assert!(fx.sounds.calls.contains(&format!("stop {}", v.0)));
+    }
+}
