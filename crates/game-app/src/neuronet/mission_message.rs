@@ -1,20 +1,25 @@
 //! The mission message (`nn_mission_message.cpp`, the factory class and
-//! window "NeuroNetMissionMessage"): the server's pop-up
-//! (`NnMissionMessagePopUp`, kind 6, from `IClient::SendCommonPopUpDialog`,
-//! slot 95), a title and a text with Yes, No, Later and Ok by the
-//! server's button bits, each answered back with `IServer::PopUpDialog`
-//! (1, 2, 4 and 8). In space the pop-up pauses the game until it closes.
+//! window "NeuroNetMissionMessage"):
+//! - the server's pop-up (`NnMissionMessagePopUp`, kind 6, from
+//!   `IClient::SendCommonPopUpDialog`, slot 95), a title and a text with
+//!   Yes, No, Later and Ok by the server's button bits, each answered back
+//!   with `IServer::PopUpDialog` (1, 2, 4 and 8). In space the pop-up
+//!   pauses the game until it closes;
+//! - the scan notice (`NnMissionMessageShowScanNotice`, kind 4, from
+//!   `IClient::SendServerScanNotify`, slot 109): another ship scanned the
+//!   player's cargo and found a good; Drop Cargo jettisons all of it,
+//!   Cancel and the close box close, and the notice closes itself after
+//!   20 seconds or at once when the scanner is gone or hostile.
 //!
-//! The port: the pop-up's construction (`Create` for kind 6), `Update`'s
-//! "later" when a NeuroNet bar panel opens, `Draw`'s cursor gate and
-//! `SetProperty`'s answers. The reference's window calls the server and
+//! The port: `Create` for both kinds, `Update`'s close when a NeuroNet bar
+//! panel opens (a pop-up answering "later") and the scan notice's count,
+//! `Draw`'s cursor gate and `SetProperty`'s answers. The reference's window calls the server and
 //! `G_bNnScreenUp`, the cursor flag and the server tick's pause from its
 //! own methods; the port's window keeps what it would have done
 //! ([`Outcome`]) for its owner, the client, which takes it after the
 //! interface's update ([`take_outcome`]), sends the answers, applies the
 //! flags and deletes the closed window then. A closed window is not drawn
-//! in between. Left for later (D2023): the scan notice (kind 4,
-//! `NnMissionMessageShowScanNotice`, with slot 109); the bar mover's
+//! in between. Left for later (D2023): the bar mover's
 //! `Finish` in `ResetPanel`; the navigation bar's `NavBarCloseService(true)`
 //! and `NavBarHasServiceWindow`; the paused sounds of the tick's pause.
 //! (`NnMainButtonOnModalOpen` after the builder's `ResetPanel` finds no
@@ -83,6 +88,10 @@ pub struct Outcome {
     pub screen_down: bool,
     /// `Win3DDeleteTree(this)`: the owner deletes the window.
     pub closed: bool,
+    /// Drop Cargo: the scanned good's first non-mission item, when it is
+    /// not mounted, jettisoned whole (`IObjAffect::slot_38` on the player,
+    /// `IServer::JettisonCargo`); the owner finds the item.
+    pub drop_cargo: bool,
 }
 
 /// The window (`NeuroNetMissionMessage`'s `WinControl` face and its
@@ -118,6 +127,21 @@ pub struct NeuroNetMissionMessage {
     pub later_button: Option<NodeId>,
     /// `+0x35c` "MMOkButton".
     pub ok_button: Option<NodeId>,
+    /// `+0x340`..`+0x34c` "DropCargoButton", "DropCargoText",
+    /// "DCCancelButton", "DCCancelText".
+    pub drop_cargo_button: Option<NodeId>,
+    pub drop_cargo_text: Option<NodeId>,
+    pub cancel_button: Option<NodeId>,
+    pub cancel_text: Option<NodeId>,
+    /// The scan notice's title: the scanner's pilot name when the scanner
+    /// is a ship with one (`GetShipPilotName`), given by the owner.
+    pub pilot_title: Option<Vec<u16>>,
+    /// `+0x364`, the scan notice's seconds.
+    pub elapsed: f32,
+    /// The scanner is still there, a simple object and not hostile to the
+    /// player (`GetAttitudeClass != -1`); the owner keeps it current
+    /// before each update.
+    pub scanner_ok: bool,
     /// What the owner has not taken yet.
     pub outcome: Outcome,
 }
@@ -131,6 +155,10 @@ struct Made {
     no_button: Option<NodeId>,
     later_button: Option<NodeId>,
     ok_button: Option<NodeId>,
+    drop_cargo_button: Option<NodeId>,
+    drop_cargo_text: Option<NodeId>,
+    cancel_button: Option<NodeId>,
+    cancel_text: Option<NodeId>,
 }
 
 fn close_button(ui: &mut Ui, id: NodeId) -> Option<NodeId> {
@@ -149,7 +177,14 @@ fn close_button(ui: &mut Ui, id: NodeId) -> Option<NodeId> {
     )
 }
 
-fn answer_button(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, tooltip: i32) -> Option<NodeId> {
+fn wire_button(
+    ui: &mut Ui,
+    id: NodeId,
+    name: &[u8],
+    x: f32,
+    half_width: u32,
+    tooltip: i32,
+) -> Option<NodeId> {
     create_wire_button_control(
         ui,
         id,
@@ -157,15 +192,19 @@ fn answer_button(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, tooltip: i32) -> 
         &WireButtonInit {
             sound: Some(SELECT_SOUND),
             position: v(x, bits(BUTTON_Y), 0.0),
-            half_extents: v(bits(0x3dcc_cccd), bits(0x3cd4_fdf4), 0.0),
+            half_extents: v(bits(half_width), bits(0x3cd4_fdf4), 0.0),
             tooltip,
             ..WireButtonInit::default()
         },
     )
 }
 
-fn caption(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, width: f32, ids: u32) {
-    let _ = create_text_control(
+fn answer_button(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, tooltip: i32) -> Option<NodeId> {
+    wire_button(ui, id, name, x, 0x3dcc_cccd, tooltip)
+}
+
+fn caption(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, width: f32, ids: u32) -> Option<NodeId> {
+    create_text_control(
         ui,
         id,
         name,
@@ -179,7 +218,7 @@ fn caption(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, width: f32, ids: u32) {
             corner_anchor: true,
             ..TextInit::default()
         },
-    );
+    )
 }
 
 impl NeuroNetMissionMessage {
@@ -196,15 +235,30 @@ impl NeuroNetMissionMessage {
         }
     }
 
+    /// The scan notice's window as its builder leaves the globals, with
+    /// the scanner's pilot name for its title.
+    #[must_use]
+    pub fn scan_notice(text: FmtStr, pilot_title: Option<Vec<u16>>) -> Self {
+        Self {
+            kind: KIND_SCAN_NOTICE,
+            body_text: text,
+            pilot_title,
+            scanner_ok: true,
+            ..Self::default()
+        }
+    }
+
     /// `Create`'s children: the close box (every kind but the pop-up), the
     /// title, the pop-up's upper-cased title and its answer buttons with
-    /// their captions, the message pane.
+    /// their captions, the scan notice's Drop Cargo and Cancel with theirs
+    /// and its pilot title, the message pane.
     fn build(
         ui: &mut Ui,
         id: NodeId,
         kind: i32,
         buttons: u32,
         title_text: &FmtStr,
+        pilot_title: Option<&[u16]>,
         body: &RenderDisplayList,
     ) -> Made {
         let mut made = Made::default();
@@ -239,21 +293,21 @@ impl NeuroNetMissionMessage {
             let width = bits(0x3e4a_c083);
             if buttons & BUTTON_YES != 0 {
                 made.yes_button = answer_button(ui, id, b"MMYesButton", bits(0xbe6b_851f), 0x335);
-                caption(ui, id, b"MMYesText", bits(0xbea8_f5c3), width, 0x4dc);
+                let _ = caption(ui, id, b"MMYesText", bits(0xbea8_f5c3), width, 0x4dc);
             }
             if buttons & BUTTON_NO != 0 {
                 made.no_button = answer_button(ui, id, b"MMNoButton", 0.0, 0x336);
-                caption(ui, id, b"MMNoText", bits(0xbdc8_b439), width, 0x4dd);
+                let _ = caption(ui, id, b"MMNoText", bits(0xbdc8_b439), width, 0x4dd);
             }
             if buttons & BUTTON_LATER != 0 {
                 made.later_button =
                     answer_button(ui, id, b"MMLaterButton", bits(0x3e6b_851f), 0x337);
-                caption(ui, id, b"MMLaterText", bits(0x3e07_2b02), width, 0x622);
+                let _ = caption(ui, id, b"MMLaterText", bits(0x3e07_2b02), width, 0x622);
             }
             if buttons & BUTTON_OK != 0 {
                 made.close_button = close_button(ui, id);
                 made.ok_button = answer_button(ui, id, b"MMOkButton", bits(0xbc44_9ba6), 0);
-                caption(
+                let _ = caption(
                     ui,
                     id,
                     b"MMOkText",
@@ -261,6 +315,20 @@ impl NeuroNetMissionMessage {
                     bits(0x3e47_ae14),
                     0x411,
                 );
+            }
+        }
+        if kind == KIND_SCAN_NOTICE {
+            let half = 0x3e08_3127;
+            let width = bits(0x3e85_1eb8);
+            made.drop_cargo_button =
+                wire_button(ui, id, b"DropCargoButton", bits(0xbe3c_6a7f), half, 0x338);
+            made.drop_cargo_text =
+                caption(ui, id, b"DropCargoText", bits(0xbea0_4189), width, 0x51f);
+            made.cancel_button =
+                wire_button(ui, id, b"DCCancelButton", bits(0x3e38_51ec), half, 0x63e);
+            made.cancel_text = caption(ui, id, b"DCCancelText", bits(0x3d4c_cccd), width, 0x63d);
+            if let (Some(t), Some(pilot)) = (made.title, pilot_title.filter(|p| !p.is_empty())) {
+                ui.property(t, Property::SetText(Some(pilot)));
             }
         }
         made.text = create_rich_text_win(
@@ -341,9 +409,10 @@ impl Widget for NeuroNetMissionMessage {
         body.push(RdlNode::Style(TEXT_STYLE));
         append_text_maybe_markup(&mut body, &text, false);
         let (kind, buttons, title_text) = (self.kind, self.buttons, self.title_text.clone());
+        let pilot = self.pilot_title.clone();
         let mut made = Made::default();
         ui.lend(id, self, |ui| {
-            made = Self::build(ui, id, kind, buttons, &title_text, &body);
+            made = Self::build(ui, id, kind, buttons, &title_text, pilot.as_deref(), &body);
         });
         self.close_button = made.close_button;
         self.title = made.title;
@@ -352,6 +421,10 @@ impl Widget for NeuroNetMissionMessage {
         self.no_button = made.no_button;
         self.later_button = made.later_button;
         self.ok_button = made.ok_button;
+        self.drop_cargo_button = made.drop_cargo_button;
+        self.drop_cargo_text = made.drop_cargo_text;
+        self.cancel_button = made.cancel_button;
+        self.cancel_text = made.cancel_text;
         base::set_offset(ui, id, self, v(0.0, bits(0x3d9b_a5e3), bits(0xbfa4_dd2f)));
         let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
         self.set_position(ui, id, position);
@@ -365,16 +438,34 @@ impl Widget for NeuroNetMissionMessage {
     }
     /// `Update`: the children's; then, unless this window paused the game,
     /// an open NeuroNet bar panel takes it down, a pop-up answering
-    /// "later" first. (The scan notice's count is D2023's.)
+    /// "later" first. The scan notice counts the frame's time to 20
+    /// seconds and then closes; a scanner that is gone, not a simple
+    /// object or hostile sets the count to 20 first, so any running time
+    /// closes it. The sum is kept in double for the compare, as the x87
+    /// does, and stored as a float.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
-        if self.outcome.closed || self.paused_game {
+        if self.outcome.closed {
             return;
         }
-        if super::main_button::has_active_panel(ui, ui.find_by_name(super::main_button::CLASS)) {
+        if !self.paused_game
+            && super::main_button::has_active_panel(ui, ui.find_by_name(super::main_button::CLASS))
+        {
             if self.kind == KIND_POP_UP {
                 self.outcome.answers.push(BUTTON_LATER);
             }
+            self.close();
+            return;
+        }
+        if self.kind != KIND_SCAN_NOTICE {
+            return;
+        }
+        if !self.scanner_ok {
+            self.elapsed = 20.0;
+        }
+        let sum = ui.frame_time + f64::from(self.elapsed);
+        self.elapsed = sum as f32;
+        if sum > 20.0 {
             self.close();
         }
     }
@@ -388,7 +479,8 @@ impl Widget for NeuroNetMissionMessage {
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
-    /// `SetProperty`: a click (0x26) on Yes, No or Later answers 1, 2 or 4
+    /// `SetProperty`: a click (0x26) on Drop Cargo drops the scanned good,
+    /// on Cancel nothing more; on Yes, No or Later it answers 1, 2 or 4
     /// with the screen flag down; on the close box or Ok the screen flag
     /// goes down and a pop-up answers 8. Each closes the window and
     /// returns 1; anything else returns 0 and nothing reaches
@@ -404,6 +496,11 @@ impl Widget for NeuroNetMissionMessage {
             return 0;
         }
         let from = Some(from);
+        if from == self.drop_cargo_button || from == self.cancel_button {
+            self.outcome.drop_cargo = from == self.drop_cargo_button;
+            self.close();
+            return 1;
+        }
         let answer = if from == self.yes_button {
             Some(BUTTON_YES)
         } else if from == self.no_button {

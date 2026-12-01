@@ -48,6 +48,7 @@ use neuron_client::ui::widescreen::Surface;
 use neuron_core::time::Clock;
 
 use game_sim::protocol::common::PopUpDialog;
+use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::to_server::SkipAutosave;
 use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
@@ -298,6 +299,10 @@ pub struct ClientCore<'a, C: Clock> {
     pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The open scan notice's scanner and good (`G_NnMissionMessageScanner`,
+    /// `G_NnMissionMessageGood`); `None` without a scan notice.
+    pub scan_notice: Option<u32>,
+    pub scan_notice_good: u32,
     /// The state's update asked for no frame this time: the intro menu
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
@@ -432,6 +437,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_screen_up: false,
                 sound_listener: None,
                 cursor_drawn: false,
+                scan_notice: None,
+                scan_notice_good: 0,
                 skip_frame_draw: false,
                 hud_ini: None,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
@@ -943,6 +950,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             return;
         };
         let pop_ups = std::mem::take(&mut link.receiver.player.pop_ups);
+        let scans = std::mem::take(&mut link.receiver.player.scan_notices);
+        for (scanner, good) in scans {
+            self.open_scan_notice(scanner, good);
+        }
         for (title, text, buttons) in pop_ups {
             if let Some(ui) = self.interface.ui() {
                 crate::neuronet::main_button::reset_panel(ui);
@@ -972,6 +983,91 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// `NnMissionMessageShowScanNotice(scanner, good)`: the count of the
+    /// good in the player's first item of it (`Arch2Good` of each item's
+    /// archetype, 0 without one) into mad-lib 0x51e {the good, ids 0x3ca,
+    /// the count, ids 0x3cb}; the open message deleted; the notice opened
+    /// with the scanner's pilot name for its title when the scanner is a
+    /// ship (`GetShipPilotName`, its vibe's display name).
+    fn open_scan_notice(&mut self, scanner: u32, good: u32) {
+        let core = &mut self.core;
+        let (Some(link), Some(session)) = (core.link.as_ref(), core.session.as_deref_mut()) else {
+            return;
+        };
+        let world = session.world();
+        let count = link
+            .receiver
+            .player
+            .equipment
+            .iter()
+            .find(|e| world.data().goods.arch_to_good(e.arch_id) == good)
+            .map_or(0, |e| e.count);
+        let mut text = FmtStr::new(0x51e);
+        text.append_good(good);
+        text.append_string(0x3ca);
+        text.append_int(count.cast_unsigned());
+        text.append_string(0x3cb);
+        let pilot = link
+            .receiver
+            .objects
+            .find(scanner, 0)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.get(h))
+            .filter(|o| o.is(game_sim::object::class::SHIP))
+            .and_then(|o| o.as_equipped().map(|e| e.vibe))
+            .and_then(|vibe| crate::hud::target_view::vibe_names(world, vibe))
+            .map(|n| n.display_name);
+        self.destroy_mission_message();
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let window = mission_message::NeuroNetMissionMessage::scan_notice(text, pilot);
+        if mission_message::open(ui, window).is_some() {
+            self.core.scan_notice = Some(scanner);
+            self.core.scan_notice_good = good;
+        }
+    }
+
+    /// The scan notice's scanner as its `Update` tests it, before the
+    /// interface's update: found, a simple object, the player's ship
+    /// there, and not hostile to the player (`GetAttitudeClass != -1`).
+    fn refresh_scan_notice(&mut self) {
+        let Some(scanner) = self.core.scan_notice else {
+            return;
+        };
+        let core = &mut self.core;
+        let ok = match (core.link.as_ref(), core.session.as_deref_mut()) {
+            (Some(link), Some(session)) => {
+                let world = session.world();
+                let objects = &link.receiver.objects;
+                let handle = |id: u32| objects.find(id, 0).and_then(|(_, o)| o.handle);
+                let player = handle(link.receiver.player.character_id);
+                handle(scanner)
+                    .filter(|&h| {
+                        world
+                            .get(h)
+                            .is_some_and(|o| o.is(game_sim::object::class::SIMPLE))
+                    })
+                    .is_some_and(|h| {
+                        player.is_some()
+                            && crate::hud::contact_list::source::attitude_class(world, h, player)
+                                != -1
+                    })
+            }
+            _ => false,
+        };
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let Some(id) = mission_message::find(ui) else {
+            self.core.scan_notice = None;
+            return;
+        };
+        if let Some(w) = ui.widget_mut::<mission_message::NeuroNetMissionMessage>(id) {
+            w.scanner_ok = ok;
+        }
+    }
+
     /// `NnMissionMessageDestroy`: with a window, `G_bNnScreenUp` down and
     /// the window deleted.
     fn destroy_mission_message(&mut self) {
@@ -995,6 +1091,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 (w.paused_game, w.saved_cursor_draw_flag)
             });
         ui.delete_tree(id);
+        self.core.scan_notice = None;
         if paused {
             ui.cursor_drawn = saved;
             self.core.cursor_drawn = saved;
@@ -1018,6 +1115,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let Some((outcome, _, _)) = mission_message::take_outcome(ui, id) else {
             return;
         };
+        if outcome.drop_cargo {
+            self.drop_scanned_cargo();
+        }
         if let Some(link) = self.core.link.as_mut() {
             for answer in outcome.answers {
                 link.send(ToServer::Common(CommonMessage::PopUpDialog(PopUpDialog {
@@ -1033,6 +1133,36 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         if outcome.closed {
             self.delete_mission_message(id);
         }
+    }
+
+    /// The scan notice's Drop Cargo: the scanned good's archetype
+    /// (`Good2Arch`, nothing for 0), the player's first non-mission item of
+    /// it (`FindPlayerNonMissionEquipbaseline`; the client's list holds no
+    /// mission items) when it is not mounted, with the player's ship:
+    /// `IServer::JettisonCargo` of the whole item.
+    fn drop_scanned_cargo(&mut self) {
+        let core = &mut self.core;
+        let (Some(link), Some(session)) = (core.link.as_mut(), core.session.as_deref_mut()) else {
+            return;
+        };
+        let good = core.scan_notice_good;
+        let arch = session.world().data().goods.good_to_arch(good);
+        if arch == 0 {
+            return;
+        }
+        let player = &link.receiver.player;
+        let Some(item) = player.equipment.iter().find(|e| e.arch_id == arch) else {
+            return;
+        };
+        if item.equipped != 0 || link.receiver.objects.find(player.character_id, 1).is_none() {
+            return;
+        }
+        let message = game_sim::protocol::common::JettisonCargo {
+            object_id: player.character_id,
+            item_id: item.id,
+            count: item.count.cast_unsigned(),
+        };
+        link.send(ToServer::Common(CommonMessage::JettisonCargo(message)));
     }
 
     /// The HUD's commands that reach the player's ship applied in single
@@ -1245,6 +1375,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             column.single_precision = single;
         }
         self.core.sync_bar(ui);
+        self.refresh_scan_notice();
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
         ui.update_all(dt);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The mission message's answers and its close.

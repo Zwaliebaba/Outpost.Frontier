@@ -100,6 +100,7 @@ fn each_button_answers_with_its_bit() {
                 answers: vec![answer],
                 screen_down: true,
                 closed: true,
+                drop_cargo: false,
             }
         );
         assert!(!paused);
@@ -128,8 +129,86 @@ fn an_open_bar_panel_takes_an_unpaused_pop_up_down_with_later() {
                 answers: vec![BUTTON_LATER],
                 screen_down: false,
                 closed: true,
+                drop_cargo: false,
             }
         };
         assert_eq!(outcome, expected);
     }
+}
+
+fn scan_notice(ui: &mut Ui, pilot: Option<&str>) -> NodeId {
+    let pilot = pilot.map(|p| p.encode_utf16().collect());
+    let w = NeuroNetMissionMessage::scan_notice(FmtStr::new(0x51e), pilot);
+    open(ui, w).expect("the window")
+}
+
+#[test]
+fn a_scan_notice_has_the_close_box_drop_cargo_and_cancel() {
+    let mut ui = ui();
+    ui.cursor_drawn = false;
+    let id = scan_notice(&mut ui, Some("Juni"));
+    assert_eq!(
+        names(&ui, id),
+        [
+            "MissionCloseButton",
+            "MissionMessageTitle",
+            "DropCargoButton",
+            "DropCargoText",
+            "DCCancelButton",
+            "DCCancelText",
+            "MissionMessageText",
+        ]
+    );
+    let w = window(&ui, id);
+    assert!(!w.paused_game);
+    // The notice leaves the cursor alone.
+    assert!(!ui.cursor_drawn);
+}
+
+#[test]
+fn the_scan_notice_buttons_drop_cancel_or_close() {
+    for pick in 0..3 {
+        let mut ui = ui();
+        let id = scan_notice(&mut ui, None);
+        let w = window(&ui, id);
+        let button = [w.drop_cargo_button, w.cancel_button, w.close_button][pick].expect("button");
+        assert!(click(&mut ui, id, button));
+        let (outcome, _, _) = take_outcome(&mut ui, id).expect("the window");
+        assert_eq!(
+            outcome,
+            Outcome {
+                answers: Vec::new(),
+                screen_down: pick == 2,
+                closed: true,
+                drop_cargo: pick == 0,
+            }
+        );
+    }
+}
+
+#[test]
+fn the_scan_notice_closes_after_twenty_seconds_or_at_once_without_its_scanner() {
+    let mut first = ui();
+    let ui = &mut first;
+    let id = scan_notice(ui, None);
+    for _ in 0..19 {
+        ui.update_all(1.0);
+    }
+    assert!(!window(ui, id).outcome.closed);
+    // 20 seconds is not past 20.
+    ui.update_all(1.0);
+    assert!(!window(ui, id).outcome.closed);
+    ui.update_all(0.001);
+    assert!(window(ui, id).outcome.closed);
+
+    let mut ui = super::tests::ui();
+    let id = scan_notice(&mut ui, None);
+    if let Some(w) = ui.widget_mut::<NeuroNetMissionMessage>(id) {
+        w.scanner_ok = false;
+    }
+    // A frame without time keeps it to the compare: 20 is not past 20.
+    ui.update_all(0.0);
+    assert!(!window(&ui, id).outcome.closed);
+    ui.update_all(0.016);
+    assert!(window(&ui, id).outcome.closed);
 }
