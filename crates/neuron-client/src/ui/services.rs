@@ -214,6 +214,10 @@ pub trait UiServices {
     fn player_ship(&mut self) -> bool {
         false
     }
+    /// `SetGameSessionFlags(mask, set)`: the bits of `mask` set or cleared
+    /// in the client's game session flags, the new word then sent to the
+    /// server (`IServer::SetInterfaceState`). Nothing without a client.
+    fn set_game_session_flags(&mut self, mask: u32, set: bool) {}
     /// `GetGameOption(index)`: the startup defaults without an engine.
     fn game_option(&mut self, index: u32) -> i32 {
         crate::engine::options::GameOptions::default().get(index)
