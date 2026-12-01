@@ -2320,6 +2320,46 @@ mod tests {
     }
 
     #[test]
+    fn the_objective_mark_and_voice_slots_are_logged_as_the_oracle_logs_them() {
+        use game_sim::protocol::to_client::SendNnMessage;
+        let mut r = ClientReceiver::new(true);
+        let replace = ReplaceMissionObjective {
+            field_00: 7,
+            state: 0x102,
+            text: game_sim::protocol::fmtstr::FmtStr::new(0x1234)
+                .flatten()
+                .expect("flattens"),
+            local_objective_type: Some(3),
+        };
+        r.deliver(None, 1, ToClient::Server(replace.into()));
+        let state = SetMissionObjectiveState {
+            field_00: 7,
+            field_04: 2,
+            field_08: 1,
+        };
+        r.deliver(None, 1, ToClient::Server(state.into()));
+        // No such object: logged, nothing marked.
+        let mark = MarkObj {
+            object_id: 0x55,
+            mark_type: 0xff,
+        };
+        r.deliver(None, 1, ToClient::Server(mark.into()));
+        r.deliver(None, 1, ToClient::Server(SendNnMessage { value: 9 }.into()));
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(r.player.nn_voice_requests, [(9, false)]);
+        assert!(r.objects.watch_list.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":71,"m":"SendServerReplaceMissionObjective","a":{"ClientId":1,"Info":{"Field_0x00":7,"Text":"present","ObjectiveType":3,"State":2}}}"#,
+                r#"{"frame":0,"seq":2,"slot":73,"m":"SendServerSetMissionObjectiveState","a":{"ClientId":1,"Info":"070000000200000001000000"}}"#,
+                r#"{"frame":0,"seq":3,"slot":75,"m":"SendServerMarkObj","a":{"ClientId":1,"ObjectId":85,"MarkType":-1}}"#,
+                r#"{"frame":0,"seq":4,"slot":69,"m":"SendServerSendNNMessage","a":{"ClientId":1,"MessageId":9}}"#,
+            ]
+        );
+    }
+
+    #[test]
     fn the_player_counts_are_stored_and_logged() {
         use game_sim::protocol::to_client::{SetMissionFailures, SetMissionSuccesses, SetNumKills};
         let mut r = ClientReceiver::new(true);
