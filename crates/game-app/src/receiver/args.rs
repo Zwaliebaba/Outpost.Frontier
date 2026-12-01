@@ -7,10 +7,11 @@
 //! (`rpc_iclient_args.h`, `common_server_types.h`); bytes the sender never
 //! sets are written as zeros where rpclocal zeroes them.
 
-use game_sim::protocol::common::{ActivateEquip, SetTarget};
+use game_sim::protocol::common::{ActivateEquip, GoTradeLane, SetTarget};
 use game_sim::protocol::records::EquipRecord;
 use game_sim::protocol::to_client::{
-    CharSelectVerified, Launch, RequestSpaceScript, SetMissionObjectives, SetReputation,
+    ActivateObject, CharSelectVerified, Launch, RequestSpaceScript, SetMissionObjectives,
+    SetReputation,
 };
 
 use crate::oracle::json::OracleJson;
@@ -68,6 +69,33 @@ pub fn set_target(info: &SetTarget) -> Vec<u8> {
     out.extend_from_slice(&info.target_id.to_le_bytes());
     out.extend_from_slice(&info.target_sub_obj_id.to_le_bytes());
     out.extend_from_slice(&[0; 2]);
+    out
+}
+
+/// `XGoTradelane` (0x10 bytes): the ship, the two rings, the byte
+/// (`Field_0x0c`, made a bool) and three bytes of padding, which rpclocal's
+/// receiver zeroes (`DeliverGoTradelane`).
+#[must_use]
+pub fn go_trade_lane(info: &GoTradeLane) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x10);
+    for word in [info.object_id, info.tradelane_ring1, info.tradelane_ring2] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.push(u8::from(info.field_0c != 0));
+    out.extend_from_slice(&[0; 3]);
+    out
+}
+
+/// `FPayloadServerActivateObject` (0x0c bytes): the object, the activate
+/// byte and three bytes of padding (zeroed by `DeliverActivateObject`),
+/// the state index.
+#[must_use]
+pub fn activate_object(info: &ActivateObject) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x0c);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.push(info.activate);
+    out.extend_from_slice(&[0; 3]);
+    out.extend_from_slice(&info.field_08.to_le_bytes());
     out
 }
 
@@ -223,6 +251,19 @@ mod tests {
         assert_eq!(script.len(), 0x118);
         assert_eq!(&script[4..7], b"ab\0");
         assert_eq!(&script[0x114..], 1u32.to_le_bytes());
+        let lane = go_trade_lane(&GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: 2,
+            tradelane_ring2: 3,
+            field_0c: 7,
+        });
+        assert_eq!(hex(&lane), "0b000000020000000300000001000000");
+        let activated = activate_object(&ActivateObject {
+            object_id: 5,
+            activate: 1,
+            field_08: 2,
+        });
+        assert_eq!(hex(&activated), "050000000100000002000000");
     }
 
     fn hex(bytes: &[u8]) -> String {

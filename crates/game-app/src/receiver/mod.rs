@@ -35,12 +35,13 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateEquip, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
+    ActivateEquip, GoTradeLane, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState,
+    SetWeaponGroup, StopTradeLane,
 };
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
-    RequestCreateShipResp, RequestSpaceScript, SetAddItem, SetMissionMessage,
+    ActivateObject, CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint,
+    MiscObjUpdate, RequestCreateShipResp, RequestSpaceScript, SetAddItem, SetMissionMessage,
     SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation,
 };
 use game_sim::protocol::{CommonMessage, ServerMessage, ToClient, ToServer};
@@ -322,6 +323,8 @@ impl ClientReceiver {
                 ServerMessage::SetAddItem(m) => self.set_add_item(world.as_deref(), c, &m),
                 ServerMessage::SetRemoveItem(m) => self.set_remove_item(c, &m),
                 ServerMessage::SetCash(m) => self.set_cash(c, m.value),
+                ServerMessage::ActivateObject(m) => self.activate_object(c, &m),
+                ServerMessage::CancelMusic(_) => self.cancel_music(c),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
@@ -346,6 +349,8 @@ impl ClientReceiver {
             ToClient::Common(m) => match m {
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
+                CommonMessage::GoTradeLane(m) => self.go_trade_lane(c, &m),
+                CommonMessage::StopTradeLane(m) => self.stop_trade_lane(c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
@@ -1037,6 +1042,51 @@ impl ClientReceiver {
         self.player.music_override = Some(m);
     }
 
+    /// `IClientImpl::SendServerCancelMusic` (slot 123):
+    /// `StarSysClearMusicOverride`, the receiver's override cleared (the
+    /// override does not reach the system's music yet, D1718).
+    fn cancel_music(&mut self, client_id: u32) {
+        self.call(123, "SendServerCancelMusic", |a| {
+            a.uint("ClientId", client_id);
+        });
+        self.player.music_override = None;
+    }
+
+    /// `IClientImpl::SendCommonGoTradeLane` (slot 6):
+    /// `TradeLaneIClientGoTradelane`, the player behaviour's lane event and
+    /// the ship's lane start, not ported yet (D1718).
+    fn go_trade_lane(&mut self, client_id: u32, info: &GoTradeLane) {
+        let bytes = args::go_trade_lane(info);
+        self.call(6, "SendCommonGoTradeLane", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.unported_effect("SendCommonGoTradeLane");
+    }
+
+    /// `IClientImpl::SendCommonStopTradeLane` (slot 7):
+    /// `TradeLaneIClientStopTradelane(ship, entrance)`, not ported yet
+    /// (D1718).
+    fn stop_trade_lane(&mut self, client_id: u32, info: &StopTradeLane) {
+        self.call(7, "SendCommonStopTradeLane", |a| {
+            a.uint("ClientId", client_id)
+                .uint("ShipId", info.ship_id)
+                .uint("TradelaneRing1", info.tradelane_ring1)
+                .uint("TradelaneRing2", info.tradelane_ring2);
+        });
+        self.unported_effect("SendCommonStopTradeLane");
+    }
+
+    /// `IClientImpl::SendServerActivateObject` (slot 56):
+    /// `TradeLaneSPObjActivate(object, activate, +0x08)`, a solar's
+    /// activation, not ported yet (D1718).
+    fn activate_object(&mut self, client_id: u32, info: &ActivateObject) {
+        let bytes = args::activate_object(info);
+        self.call(56, "SendServerActivateObject", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.unported_effect("SendServerActivateObject");
+    }
+
     /// `IClientImpl::SendServerPlaySoundEffect` (slot 124): the sound
     /// archetype played, queued for the sounds (P5.5).
     fn play_sound_effect(&mut self, client_id: u32, sound: u32) {
@@ -1372,6 +1422,38 @@ mod tests {
         assert_eq!(
             lines[4],
             r#"{"frame":0,"seq":5,"slot":77,"m":"SendServerSetCash","a":{"ClientId":1,"Cash":900}}"#
+        );
+    }
+
+    #[test]
+    fn the_lane_and_music_slots_are_logged() {
+        use game_sim::protocol::to_client::CancelMusic;
+        let mut r = ClientReceiver::new(true);
+        r.player.music_override = Some(SetMusic::default());
+        r.deliver(None, 1, ToClient::Server(CancelMusic::default().into()));
+        let go = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: 2,
+            tradelane_ring2: 3,
+            field_0c: 0,
+        };
+        let stop = StopTradeLane {
+            ship_id: 11,
+            tradelane_ring1: 3,
+            tradelane_ring2: 0,
+        };
+        r.deliver(None, 1, ToClient::Common(go.into()));
+        r.deliver(None, 1, ToClient::Common(stop.into()));
+        assert_eq!(r.player.music_override, None);
+        assert_eq!(r.unported_effects.get("SendCommonGoTradeLane"), Some(&1));
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(
+            lines,
+            [
+                r#"{"frame":0,"seq":1,"slot":123,"m":"SendServerCancelMusic","a":{"ClientId":1}}"#,
+                r#"{"frame":0,"seq":2,"slot":6,"m":"SendCommonGoTradeLane","a":{"ClientId":1,"Info":"0b000000020000000300000000000000"}}"#,
+                r#"{"frame":0,"seq":3,"slot":7,"m":"SendCommonStopTradeLane","a":{"ClientId":1,"ShipId":11,"TradelaneRing1":3,"TradelaneRing2":0}}"#,
+            ]
         );
     }
 
