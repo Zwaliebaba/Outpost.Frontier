@@ -327,7 +327,7 @@ impl ClientReceiver {
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
-                ServerMessage::DestroyObject(m) => self.destroy_object(world, c, &m),
+                ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
