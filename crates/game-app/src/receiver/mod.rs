@@ -33,8 +33,10 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateEquip, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
+    ActivateEquip, PopUpDialog, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState,
+    SetWeaponGroup,
 };
+use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     CharSelectVerified, CharacterInfo, CharacterRecord, Land, Launch, LoadHint, MiscObjUpdate,
@@ -185,6 +187,10 @@ pub struct PlayerState {
     /// ambient scripts, mission computers, the mission vendor, news), in
     /// order, for the bases (P5.9) to take.
     pub gameflow: Vec<ServerMessage>,
+    /// The server's pop-ups (`SendCommonPopUpDialog`), queued for the
+    /// client's mission message window: the title, the text and the
+    /// button bits.
+    pub pop_ups: Vec<(FmtStr, FmtStr, u32)>,
 }
 
 /// `IClientImpl`: the client's handlers of the server's calls.
@@ -316,6 +322,7 @@ impl ClientReceiver {
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
+                CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
                 m => *self.unported.entry(m.name()).or_default() += 1,
             },
         }
@@ -874,6 +881,22 @@ impl ClientReceiver {
         self.player.sound_effects.push(sound);
     }
 
+    /// `IClientImpl::SendCommonPopUpDialog` (slot 95):
+    /// `NnMissionMessagePopUp(title, text, buttons)`, queued for the
+    /// client. A block that does not read as a string is an empty one.
+    fn pop_up_dialog(&mut self, client_id: u32, m: &PopUpDialog) {
+        self.call(95, "SendCommonPopUpDialog", |a| {
+            a.uint("ClientId", client_id)
+                .str("Title", "present")
+                .str("Text", "present")
+                .uint("Buttons", m.field_10);
+        });
+        let read = |bytes: &[u8]| FmtStr::unflatten(bytes).map(|(f, _)| f).unwrap_or_default();
+        self.player
+            .pop_ups
+            .push((read(&m.data_a), read(&m.data_b), m.field_10));
+    }
+
     /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
     /// object. Outside single player its remote target first (`Slot1a8`);
     /// then the target goes to the object (`set_target` for the root,
@@ -1162,6 +1185,32 @@ mod tests {
             [
                 r#"{"frame":0,"seq":1,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"12000000ffff00000c000000ffff0000"}}"#,
             ]
+        );
+    }
+
+    #[test]
+    fn a_pop_up_is_logged_and_queued_for_the_mission_message() {
+        let mut r = ClientReceiver::new(true);
+        let title = FmtStr::new(0x1234);
+        let text = FmtStr::new(0x5678);
+        let pop_up = PopUpDialog {
+            data_a: title.flatten().expect("the title"),
+            data_b: text.flatten().expect("the text"),
+            field_10: 5,
+        };
+        r.deliver(None, 1, ToClient::Common(pop_up.into()));
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":95,"m":"SendCommonPopUpDialog","a":{"ClientId":1,"Title":"present","Text":"present","Buttons":5}}"#,
+            ]
+        );
+        let queued = &r.player.pop_ups;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            (queued[0].0.mad_lib_id, queued[0].1.mad_lib_id, queued[0].2),
+            (0x1234, 0x5678, 5)
         );
     }
 

@@ -1,0 +1,475 @@
+//! The mission message (`nn_mission_message.cpp`, the factory class and
+//! window "NeuroNetMissionMessage"): the server's pop-up
+//! (`NnMissionMessagePopUp`, kind 6, from `IClient::SendCommonPopUpDialog`,
+//! slot 95), a title and a text with Yes, No, Later and Ok by the
+//! server's button bits, each answered back with `IServer::PopUpDialog`
+//! (1, 2, 4 and 8). In space the pop-up pauses the game until it closes.
+//!
+//! The port: the pop-up's construction (`Create` for kind 6), `Update`'s
+//! "later" when a NeuroNet bar panel opens, `Draw`'s cursor gate and
+//! `SetProperty`'s answers. The reference's window calls the server and
+//! `G_bNnScreenUp`, the cursor flag and the server tick's pause from its
+//! own methods; the port's window keeps what it would have done
+//! ([`Outcome`]) for its owner, the client, which takes it after the
+//! interface's update ([`take_outcome`]), sends the answers, applies the
+//! flags and deletes the closed window then. A closed window is not drawn
+//! in between. Left for later (D2023): the scan notice (kind 4,
+//! `NnMissionMessageShowScanNotice`, with slot 109); the bar mover's
+//! `Finish` in `ResetPanel`; the navigation bar's `NavBarCloseService(true)`
+//! and `NavBarHasServiceWindow`; the paused sounds of the tick's pause.
+//! (`NnMainButtonOnModalOpen` after the builder's `ResetPanel` finds no
+//! open panel.)
+
+use game_sim::protocol::fmtstr::FmtStr;
+use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
+use neuron_client::ui::children::{
+    ButtonInit, TextInit, WireButtonInit, create_button_control, create_rich_text_win,
+    create_text_control, create_wire_button_control,
+};
+use neuron_client::ui::control::{WinControl, base};
+use neuron_client::ui::controls::rich_text_win::RichTextWin;
+use neuron_client::ui::factory::Factory;
+use neuron_client::ui::message::MouseButton;
+use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_core::math::Vector;
+
+use super::arrival_text::char_upper;
+use super::news::fmt_sprintf;
+
+/// The factory class and the window's name.
+pub const CLASS: &[u8] = b"NeuroNetMissionMessage";
+const CLASS_NAME: &str = "NeuroNetMissionMessage";
+
+const FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp";
+const CLOSE_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\x.3db";
+const SELECT_SOUND: &[u8] = b"ui_select_item";
+const BUTTON_TEXT: &[u8] = b"ButtonText";
+
+/// The scan notice.
+pub const KIND_SCAN_NOTICE: i32 = 4;
+/// The server's pop-up.
+pub const KIND_POP_UP: i32 = 6;
+
+/// The pop-up's button bits and the answers they give.
+pub const BUTTON_YES: u32 = 1;
+pub const BUTTON_NO: u32 = 2;
+pub const BUTTON_LATER: u32 = 4;
+pub const BUTTON_OK: u32 = 8;
+
+/// The text's style (`StyleNode(0x9ca4)`).
+const TEXT_STYLE: u16 = 0x9ca4;
+/// `G_NnTextScratchCapacity`.
+const SCRATCH_CHARS: usize = 0x1000;
+/// The answer buttons' row.
+const BUTTON_Y: u32 = 0xbe56_0419;
+/// The captions' row.
+const CAPTION_Y: u32 = 0xbe3f_7cee;
+
+fn bits(b: u32) -> f32 {
+    f32::from_bits(b)
+}
+
+fn v(x: f32, y: f32, z: f32) -> Vector {
+    Vector::new(x, y, z)
+}
+
+/// What the window would have done to the client and the server since
+/// the last take.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// `IServer::PopUpDialog(connection, answer)`, in order.
+    pub answers: Vec<u32>,
+    /// `G_bNnScreenUp = false`.
+    pub screen_down: bool,
+    /// `Win3DDeleteTree(this)`: the owner deletes the window.
+    pub closed: bool,
+}
+
+/// The window (`NeuroNetMissionMessage`'s `WinControl` face and its
+/// state).
+#[derive(Default)]
+pub struct NeuroNetMissionMessage {
+    pub control: WinControl,
+    /// `+0x360`, from `G_NnMissionMessageKind`.
+    pub kind: i32,
+    /// `G_NnMissionMessageTitle`.
+    pub title_text: FmtStr,
+    /// `G_NnMissionMessageText`.
+    pub body_text: FmtStr,
+    /// `G_NnMissionMessageButtons`.
+    pub buttons: u32,
+    /// `IsPlayerDockedbaseline()` at `Create`, given by the owner.
+    pub docked: bool,
+    /// `+0x32c`, what `NnModalPauseGame` returned.
+    pub saved_cursor_draw_flag: bool,
+    /// `+0x368`: this window paused the game.
+    pub paused_game: bool,
+    /// `+0x330` "MissionCloseButton".
+    pub close_button: Option<NodeId>,
+    /// `+0x334` "MissionMessageTitle".
+    pub title: Option<NodeId>,
+    /// `+0x338` "MissionMessageText".
+    pub text: Option<NodeId>,
+    /// `+0x350` "MMYesButton".
+    pub yes_button: Option<NodeId>,
+    /// `+0x354` "MMNoButton".
+    pub no_button: Option<NodeId>,
+    /// `+0x358` "MMLaterButton".
+    pub later_button: Option<NodeId>,
+    /// `+0x35c` "MMOkButton".
+    pub ok_button: Option<NodeId>,
+    /// What the owner has not taken yet.
+    pub outcome: Outcome,
+}
+
+#[derive(Default)]
+struct Made {
+    close_button: Option<NodeId>,
+    title: Option<NodeId>,
+    text: Option<NodeId>,
+    yes_button: Option<NodeId>,
+    no_button: Option<NodeId>,
+    later_button: Option<NodeId>,
+    ok_button: Option<NodeId>,
+}
+
+fn close_button(ui: &mut Ui, id: NodeId) -> Option<NodeId> {
+    create_button_control(
+        ui,
+        id,
+        b"MissionCloseButton",
+        Some(CLOSE_MESH),
+        &ButtonInit {
+            sound: Some(SELECT_SOUND),
+            position: v(bits(0x3ecd_4fdf), bits(0x3e72_b021), 0.0),
+            half_extents: v(bits(0x3c93_74bc), bits(0x3c93_74bc), 0.0),
+            tooltip: 0x409,
+            ..ButtonInit::default()
+        },
+    )
+}
+
+fn answer_button(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, tooltip: i32) -> Option<NodeId> {
+    create_wire_button_control(
+        ui,
+        id,
+        name,
+        &WireButtonInit {
+            sound: Some(SELECT_SOUND),
+            position: v(x, bits(BUTTON_Y), 0.0),
+            half_extents: v(bits(0x3dcc_cccd), bits(0x3cd4_fdf4), 0.0),
+            tooltip,
+            ..WireButtonInit::default()
+        },
+    )
+}
+
+fn caption(ui: &mut Ui, id: NodeId, name: &[u8], x: f32, width: f32, ids: u32) {
+    let _ = create_text_control(
+        ui,
+        id,
+        name,
+        &TextInit {
+            style: Some(BUTTON_TEXT),
+            position: v(x, bits(CAPTION_Y), 0.0),
+            width,
+            height: bits(0x3cf5_c28f),
+            ids,
+            justification: 1,
+            corner_anchor: true,
+            ..TextInit::default()
+        },
+    );
+}
+
+impl NeuroNetMissionMessage {
+    /// The pop-up's window as its builder leaves the globals.
+    #[must_use]
+    pub fn pop_up(title: FmtStr, text: FmtStr, buttons: u32, docked: bool) -> Self {
+        Self {
+            kind: KIND_POP_UP,
+            title_text: title,
+            body_text: text,
+            buttons,
+            docked,
+            ..Self::default()
+        }
+    }
+
+    /// `Create`'s children: the close box (every kind but the pop-up), the
+    /// title, the pop-up's upper-cased title and its answer buttons with
+    /// their captions, the message pane.
+    fn build(
+        ui: &mut Ui,
+        id: NodeId,
+        kind: i32,
+        buttons: u32,
+        title_text: &FmtStr,
+        body: &RenderDisplayList,
+    ) -> Made {
+        let mut made = Made::default();
+        if kind != KIND_POP_UP {
+            made.close_button = close_button(ui, id);
+        }
+        let title_ids = match kind {
+            1 | 3 => 0x4cf,
+            KIND_SCAN_NOTICE => 0,
+            _ => 0x412,
+        };
+        made.title = create_text_control(
+            ui,
+            id,
+            b"MissionMessageTitle",
+            &TextInit {
+                style: Some(b"PageHeader"),
+                position: v(bits(0xbed5_8106), bits(0x3e84_1893), 0.0),
+                width: bits(0x3f56_45a2),
+                height: bits(0x3d75_c28f),
+                ids: title_ids,
+                justification: 1,
+                corner_anchor: true,
+                ..TextInit::default()
+            },
+        );
+        if kind == KIND_POP_UP {
+            let title = char_upper(&fmt_sprintf(ui, title_text, SCRATCH_CHARS));
+            if let Some(t) = made.title {
+                ui.property(t, Property::SetText(Some(&title)));
+            }
+            let width = bits(0x3e4a_c083);
+            if buttons & BUTTON_YES != 0 {
+                made.yes_button = answer_button(ui, id, b"MMYesButton", bits(0xbe6b_851f), 0x335);
+                caption(ui, id, b"MMYesText", bits(0xbea8_f5c3), width, 0x4dc);
+            }
+            if buttons & BUTTON_NO != 0 {
+                made.no_button = answer_button(ui, id, b"MMNoButton", 0.0, 0x336);
+                caption(ui, id, b"MMNoText", bits(0xbdc8_b439), width, 0x4dd);
+            }
+            if buttons & BUTTON_LATER != 0 {
+                made.later_button =
+                    answer_button(ui, id, b"MMLaterButton", bits(0x3e6b_851f), 0x337);
+                caption(ui, id, b"MMLaterText", bits(0x3e07_2b02), width, 0x622);
+            }
+            if buttons & BUTTON_OK != 0 {
+                made.close_button = close_button(ui, id);
+                made.ok_button = answer_button(ui, id, b"MMOkButton", bits(0xbc44_9ba6), 0);
+                caption(
+                    ui,
+                    id,
+                    b"MMOkText",
+                    bits(0xbddf_3b64),
+                    bits(0x3e47_ae14),
+                    0x411,
+                );
+            }
+        }
+        made.text = create_rich_text_win(
+            ui,
+            id,
+            b"MissionMessageText",
+            bits(0x3f45_1eb8),
+            bits(0x3ebd_70a4),
+            v(bits(0xbec7_ae14), bits(0x3e8d_4fdf), bits(0xbfa4_dd2f)),
+            true,
+        );
+        if let Some(pane) = made.text {
+            ui.with_widget(pane, (), |w, ui| {
+                if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
+                    r.base.set_scroll_origin(ui, 0, 0);
+                    r.clear_content();
+                    r.append_content(body);
+                }
+            });
+        }
+        made
+    }
+
+    /// `Win3DDeleteTree(this)`, left to the owner.
+    fn close(&mut self) {
+        self.outcome.closed = true;
+    }
+}
+
+impl Widget for NeuroNetMissionMessage {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn win_control(&self) -> Option<&WinControl> {
+        Some(&self.control)
+    }
+    fn win_control_mut(&mut self) -> Option<&mut WinControl> {
+        Some(&mut self.control)
+    }
+    fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        base::hit_test(ui, id, &self.control, ray)
+    }
+    fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
+        base::set_position(ui, id, &mut self.control, position);
+    }
+    /// `NeuroNetMissionMessage::Create`: the frame mesh and its half
+    /// extents; for the pop-up, in space the game paused (the cursor flag
+    /// saved and forced on; the tick's pause is the owner's), the arrow
+    /// cursor drawn; layer 1, sub-layer 6; the children; the window offset
+    /// to `{0, 0.076, -1.288}` at its position; then `Win3D`'s.
+    fn create(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        parent: Option<NodeId>,
+        _payload: &mut Payload<'_>,
+    ) -> bool {
+        let _ = base::set_mesh(ui, id, &mut self.control, FRAME_MESH, b"");
+        let _ = self.control.half_extents_from_mesh();
+        if self.kind == KIND_POP_UP {
+            if !self.docked {
+                self.saved_cursor_draw_flag = ui.cursor_drawn;
+                ui.cursor_drawn = true;
+                self.paused_game = true;
+            }
+            ui.cursor_drawn = true;
+            ui.set_mouse_cursor(b"Arrow", false);
+        }
+        if let Some(n) = ui.node_mut(id) {
+            n.draw_sub_layer = 6;
+            n.draw_layer = 1;
+        }
+        let text = fmt_sprintf(ui, &self.body_text, SCRATCH_CHARS);
+        let mut body = RenderDisplayList::new();
+        body.push(RdlNode::Style(TEXT_STYLE));
+        append_text_maybe_markup(&mut body, &text, false);
+        let (kind, buttons, title_text) = (self.kind, self.buttons, self.title_text.clone());
+        let mut made = Made::default();
+        ui.lend(id, self, |ui| {
+            made = Self::build(ui, id, kind, buttons, &title_text, &body);
+        });
+        self.close_button = made.close_button;
+        self.title = made.title;
+        self.text = made.text;
+        self.yes_button = made.yes_button;
+        self.no_button = made.no_button;
+        self.later_button = made.later_button;
+        self.ok_button = made.ok_button;
+        base::set_offset(ui, id, self, v(0.0, bits(0x3d9b_a5e3), bits(0xbfa4_dd2f)));
+        let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
+        self.set_position(ui, id, position);
+        ui.base_create(id, parent)
+    }
+    fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
+        base::destroy(ui, id, &mut self.control);
+    }
+    fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        base::on_delete(ui, id, &mut self.control);
+    }
+    /// `Update`: the children's; then, unless this window paused the game,
+    /// an open NeuroNet bar panel takes it down, a pop-up answering
+    /// "later" first. (The scan notice's count is D2023's.)
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.base_update(id);
+        if self.outcome.closed || self.paused_game {
+            return;
+        }
+        if super::main_button::has_active_panel(ui, ui.find_by_name(super::main_button::CLASS)) {
+            if self.kind == KIND_POP_UP {
+                self.outcome.answers.push(BUTTON_LATER);
+            }
+            self.close();
+        }
+    }
+    /// `Draw`: only while the cursor is drawn (and, in the port, not once
+    /// closed).
+    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if ui.cursor_drawn && !self.outcome.closed {
+            ui.draw_children(id, host);
+        }
+    }
+    fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
+        base::mouse_event(ui, id, self, event)
+    }
+    /// `SetProperty`: a click (0x26) on Yes, No or Later answers 1, 2 or 4
+    /// with the screen flag down; on the close box or Ok the screen flag
+    /// goes down and a pop-up answers 8. Each closes the window and
+    /// returns 1; anything else returns 0 and nothing reaches
+    /// `WinControl`'s.
+    fn property(&mut self, _ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+        let Property::FromChild {
+            msg: 0x26, from, ..
+        } = property
+        else {
+            return 0;
+        };
+        if self.outcome.closed {
+            return 0;
+        }
+        let from = Some(from);
+        let answer = if from == self.yes_button {
+            Some(BUTTON_YES)
+        } else if from == self.no_button {
+            Some(BUTTON_NO)
+        } else if from == self.later_button {
+            Some(BUTTON_LATER)
+        } else if from == self.close_button || from == self.ok_button {
+            (self.kind == KIND_POP_UP).then_some(BUTTON_OK)
+        } else {
+            return 0;
+        };
+        if let Some(answer) = answer {
+            self.outcome.answers.push(answer);
+        }
+        self.outcome.screen_down = true;
+        self.close();
+        1
+    }
+}
+
+/// `WINFACTORY<NeuroNetMissionMessage>`.
+pub fn register(factory: &mut Factory) {
+    factory.register(CLASS_NAME, || Box::new(NeuroNetMissionMessage::default()));
+}
+
+/// `G_NnMissionMessage`: the open window.
+#[must_use]
+pub fn find(ui: &Ui) -> Option<NodeId> {
+    ui.find_by_name(CLASS)
+}
+
+/// `WinFactoryCreate("NeuroNetMissionMessage", ...)` over the builder's
+/// globals: the window made at the root. The owner deletes any open one
+/// first (`NnMissionMessageDestroy`).
+pub fn open(ui: &mut Ui, window: NeuroNetMissionMessage) -> Option<NodeId> {
+    let id = ui.create(Box::new(window), Some(CLASS_NAME), None, &mut Payload::None)?;
+    if let Some(n) = ui.node_mut(id) {
+        n.set_name(Some(CLASS));
+    }
+    Some(id)
+}
+
+/// What the window did since the last take, and whether it paused the
+/// game with which saved cursor flag.
+pub fn take_outcome(ui: &mut Ui, id: NodeId) -> Option<(Outcome, bool, bool)> {
+    ui.widget_mut::<NeuroNetMissionMessage>(id).map(|w| {
+        (
+            std::mem::take(&mut w.outcome),
+            w.paused_game,
+            w.saved_cursor_draw_flag,
+        )
+    })
+}
+
+/// A click on one of the window's buttons, as the button sends it
+/// (`SetProperty(0x26, button)`). Whether the window took it.
+pub fn click(ui: &mut Ui, id: NodeId, button: NodeId) -> bool {
+    ui.property(
+        id,
+        Property::FromChild {
+            msg: 0x26,
+            from: button,
+            value: 0,
+        },
+    ) != 0
+}
+
+#[cfg(test)]
+mod tests;

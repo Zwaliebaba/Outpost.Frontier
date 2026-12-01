@@ -47,8 +47,9 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::time::Clock;
 
+use game_sim::protocol::common::PopUpDialog;
 use game_sim::protocol::to_server::SkipAutosave;
-use game_sim::protocol::{ClientMessage, ToServer};
+use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
 use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::LocationController;
@@ -66,6 +67,7 @@ use crate::intro::type_select::TypeSelect;
 use crate::keymap::KeyMap;
 use crate::loading_screen::LoadingScreen;
 use crate::login::{self, LoginSettings};
+use crate::neuronet::mission_message;
 use crate::nn_preferences::PreferencesContext;
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::{ClientHost, OracleRun};
@@ -930,6 +932,109 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// `NnMissionMessagePopUp` for each pop-up the receiver queued: the
+    /// NeuroNet bar's panel reset, the open message deleted (`NnMissionMessageDestroy`), then the window
+    /// over the pop-up; its `Create` raises `G_bNnScreenUp` and the
+    /// cursor flag, and in space pauses the server's tick
+    /// (`NnModalPauseGame`). The player counts as docked while the client
+    /// is in a base (`IsPlayerDockedbaseline`).
+    fn open_pop_ups(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let pop_ups = std::mem::take(&mut link.receiver.player.pop_ups);
+        for (title, text, buttons) in pop_ups {
+            if let Some(ui) = self.interface.ui() {
+                crate::neuronet::main_button::reset_panel(ui);
+            }
+            self.destroy_mission_message();
+            let docked = self.core.location.current_base != 0;
+            let Some(ui) = self.interface.ui() else {
+                continue;
+            };
+            let window =
+                mission_message::NeuroNetMissionMessage::pop_up(title, text, buttons, docked);
+            let Some(id) = mission_message::open(ui, window) else {
+                continue;
+            };
+            let paused = ui
+                .widget::<mission_message::NeuroNetMissionMessage>(id)
+                .is_some_and(|w| w.paused_game);
+            self.core.nn_screen_up = true;
+            self.core.cursor_drawn = true;
+            if paused {
+                // The sounds' pause it asks for is D2023's.
+                let _ = self
+                    .core
+                    .clock
+                    .set_server_tick_pause(true, !self.core.multiplayer);
+            }
+        }
+    }
+
+    /// `NnMissionMessageDestroy`: with a window, `G_bNnScreenUp` down and
+    /// the window deleted.
+    fn destroy_mission_message(&mut self) {
+        let Some(id) = self.interface.ui().and_then(|ui| mission_message::find(ui)) else {
+            return;
+        };
+        self.core.nn_screen_up = false;
+        self.delete_mission_message(id);
+    }
+
+    /// `Win3DDeleteTree` of the mission message, with its destructor's
+    /// `NnModalResumeGame` when it paused the game: the tick resumed and
+    /// the cursor flag it saved put back.
+    fn delete_mission_message(&mut self, id: NodeId) {
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let (paused, saved) = ui
+            .widget::<mission_message::NeuroNetMissionMessage>(id)
+            .map_or((false, false), |w| {
+                (w.paused_game, w.saved_cursor_draw_flag)
+            });
+        ui.delete_tree(id);
+        if paused {
+            ui.cursor_drawn = saved;
+            self.core.cursor_drawn = saved;
+            let _ = self
+                .core
+                .clock
+                .set_server_tick_pause(false, !self.core.multiplayer);
+        }
+    }
+
+    /// What the mission message did in the interface's update: its answers
+    /// sent (`IServer::PopUpDialog`), `G_bNnScreenUp` down, and the window
+    /// deleted once it closed.
+    fn update_mission_message(&mut self) {
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let Some(id) = mission_message::find(ui) else {
+            return;
+        };
+        let Some((outcome, _, _)) = mission_message::take_outcome(ui, id) else {
+            return;
+        };
+        if let Some(link) = self.core.link.as_mut() {
+            for answer in outcome.answers {
+                link.send(ToServer::Common(CommonMessage::PopUpDialog(PopUpDialog {
+                    data_a: Vec::new(),
+                    data_b: Vec::new(),
+                    field_10: answer,
+                })));
+            }
+        }
+        if outcome.screen_down {
+            self.core.nn_screen_up = false;
+        }
+        if outcome.closed {
+            self.delete_mission_message(id);
+        }
+    }
+
     /// The HUD's commands that reach the player's ship applied in single
     /// player's shared world, their packets sent (`hud::apply_commands`).
     fn apply_hud_commands(&mut self) {
@@ -1142,6 +1247,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.sync_bar(ui);
         ui.update_all(dt);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The mission message's answers and its close.
+        self.update_mission_message();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
@@ -1174,6 +1281,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
         });
+        self.open_pop_ups();
     }
 }
 
@@ -1973,7 +2081,7 @@ impl crate::keymap::KeyMapFiles for LoadedKeyMap {
 }
 
 /// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
-/// without an interface).
+/// without an interface) and its mission message.
 fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
     if let Some(ui) = cx.interface.ui() {
         crate::neuronet::system_shutdown(
@@ -1984,6 +2092,8 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     }
     // `InfocardMapDestroy`.
     cx.core.panel_sources.free_infocard_map();
+    // `NnMissionMessageDestroy`, last.
+    cx.destroy_mission_message();
 }
 
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
