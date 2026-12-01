@@ -135,6 +135,8 @@ pub const SLOT_SEND_COMM: i32 = 68;
 pub const SLOT_SET_VISITED_STATE: i32 = 92;
 /// `IClient` slot 97.
 pub const SLOT_SET_MISSION_LOG: i32 = 97;
+/// `SendCommonRequestBestPath`.
+pub const SLOT_REQUEST_BEST_PATH: i32 = 93;
 /// `IClient` slot 98.
 pub const SLOT_SET_INTERFACE_STATE: i32 = 98;
 /// `IClient` slot 122.
@@ -233,6 +235,14 @@ pub struct PlayerState {
     pub equipment: Vec<EquipRecord>,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
+    /// The player's waypoints (`G_PlayerWaypoints`).
+    pub waypoints: crate::best_path::PlayerWaypoints,
+    /// The missions' objectives (`G_BestPaths`).
+    pub best_paths: crate::best_path::BestPaths,
+    /// `G_bNavMapNoBestPath`, the best-path answer's byte.
+    pub nav_map_no_best_path: u8,
+    /// The best path's base watch (`ResolveBaseObject`'s state).
+    pub base_resolver: crate::best_path::BaseResolver,
     /// `G_SpaceNextState` (`space_state.cpp`): the client state the space
     /// state's update returns (0 stays). The update resets it at the start
     /// of its simulation half and returns it at its end;
@@ -435,6 +445,7 @@ impl ClientReceiver {
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
+                CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
                 CommonMessage::TractorObjects(m) => self.tractor_objects(c, &m),
                 m => self.unported_message(m.name()),
@@ -697,7 +708,7 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerSetMissionObjectives` (slot 72):
-    /// `BestPathSetObjectives`, P5.7's.
+    /// `BestPathSetObjectives`.
     fn set_mission_objectives(&mut self, client_id: u32, info: &SetMissionObjectives) {
         self.call(
             SLOT_SET_MISSION_OBJECTIVES,
@@ -707,7 +718,8 @@ impl ClientReceiver {
                 args::set_mission_objectives(a, "Info", info);
             },
         );
-        self.unported_effect("SendServerSetMissionObjectives");
+        let p = &mut self.player;
+        p.best_paths.set_objectives(info, &mut p.waypoints);
     }
 
     /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
@@ -1498,6 +1510,19 @@ impl ClientReceiver {
                 .uint("Size", block_size(&m.data));
         });
         self.player.mission_log = m.data;
+    }
+
+    /// `IClientImpl::SendCommonRequestBestPath` (slot 93): the no-path byte
+    /// (`G_bNavMapNoBestPath`), then the route's records as the player's
+    /// waypoints (`ResetPlayerWaypointsbaseline`, `AddPlayerWaypointbaseline`).
+    fn request_best_path(&mut self, client_id: u32, data: &[u8]) {
+        self.call(SLOT_REQUEST_BEST_PATH, "SendCommonRequestBestPath", |a| {
+            a.uint("ClientId", client_id)
+                .bytes("Data", data)
+                .uint("Size", block_size(data));
+        });
+        let (no_path, _cleared) = self.player.waypoints.apply_best_path_block(data);
+        self.player.nav_map_no_best_path = no_path;
     }
 
     /// `IClientImpl::SendCommonSetInterfaceState` (slot 98):

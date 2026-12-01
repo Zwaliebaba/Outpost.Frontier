@@ -154,6 +154,9 @@ pub struct HudContactList {
     /// A row selected (`SendSelectTarget`'s object id), for the client to
     /// apply with the player's ship ([`take_selection`]).
     pub pending_select: Option<u32>,
+    /// The waypoint rows selected (their kind, 4 or 3, and index), for the
+    /// HUD's waypoint ([`take_waypoint_selections`]).
+    pub pending_waypoints: Vec<(i32, i32)>,
     /// The rows' objects as the draw reads them this frame, by id
     /// ([`set_looks`]); a gone object has none.
     pub looks: BTreeMap<u32, label::RowLook>,
@@ -223,14 +226,16 @@ impl HudContactList {
         })
     }
 
-    /// `SelectEntry(index)`: an object's row targets the object
-    /// (`SendSelectTarget`) unless it is the player; the waypoints' rows
-    /// are D2003's.
+    /// `SelectEntry(index)`: a player waypoint's row selects it
+    /// (`HudWaypointSelectPlayerWaypoint`), a best-path point's
+    /// (`HudWaypointSelectBestPath`), on the entry's index; an object's row
+    /// targets the object (`SendSelectTarget`) unless it is the player.
     fn select_entry(&mut self, index: usize) {
         let Some(entry) = self.entries.get(index) else {
             return;
         };
         if entry.kind == 4 || entry.kind == 3 {
+            self.pending_waypoints.push((entry.kind, entry.index));
             return;
         }
         if entry.id == self.player_id {
@@ -245,6 +250,13 @@ impl HudContactList {
 pub fn take_selection(ui: &mut Ui, window: NodeId) -> Option<u32> {
     ui.widget_mut::<HudContactList>(window)
         .and_then(|l| l.pending_select.take())
+}
+
+/// The waypoint rows selected since the last call, in order.
+pub fn take_waypoint_selections(ui: &mut Ui, window: NodeId) -> Vec<(i32, i32)> {
+    ui.widget_mut::<HudContactList>(window)
+        .map(|l| std::mem::take(&mut l.pending_waypoints))
+        .unwrap_or_default()
 }
 
 fn text_init(style: &'static [u8], position: Vector, width: f32, height: f32) -> TextInit<'static> {
@@ -1329,6 +1341,7 @@ mod tests {
             dt: 0.0,
             target_panel: Some(panel),
             targeting: None,
+            steer: Default::default(),
         };
         item.render(&mut ui, &cx);
         assert!(ui.node(id).unwrap().is(ACTIVE | VISIBLE));
