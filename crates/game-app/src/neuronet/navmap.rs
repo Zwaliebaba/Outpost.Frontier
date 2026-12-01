@@ -22,7 +22,6 @@
 //! route-changed refresh, the briefing's controls, the slide's sound and
 //! the multiplayer group positions.
 
-use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_rich_text_win,
@@ -40,6 +39,7 @@ use neuron_core::math::Vector;
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
 use super::news::fmt_sprintf;
+use crate::best_path::BestPath;
 use crate::hud::button_mover::ButtonMover;
 
 /// The factory class and the window's name.
@@ -223,7 +223,7 @@ pub fn objective_rows(
     // before the first row only advance the stop number. (The reference's
     // loop runs to five times the count; the records past the end are null
     // and skipped.)
-    let records = input.route.as_ref().map_or(&[][..], |r| &r.records[..]);
+    let records = input.route.as_ref().map_or(&[][..], |r| &r.waypoints[..]);
     let mut stop = 1;
     for (index, record) in records.iter().enumerate() {
         let kind = record.state & 0xf;
@@ -276,7 +276,7 @@ pub struct NavMapInput {
     pub waypoints: Vec<NavMapWaypoint>,
     /// The first route of `G_BestPaths` (`BestPathGetFirst`), `None` with
     /// an empty map.
-    pub route: Option<NavMapRoute>,
+    pub route: Option<BestPath>,
 }
 
 impl NavMapInput {
@@ -292,7 +292,7 @@ impl NavMapInput {
     pub fn best_path_count(&self) -> i32 {
         self.route
             .as_ref()
-            .map_or(0, |r| i32::try_from(r.records.len()).unwrap_or(i32::MAX))
+            .map_or(0, |r| i32::try_from(r.waypoints.len()).unwrap_or(i32::MAX))
     }
 
     /// `BestPathHasText()`: the first route has records and its text's
@@ -301,7 +301,7 @@ impl NavMapInput {
     pub fn best_path_has_text(&self) -> bool {
         self.route
             .as_ref()
-            .is_some_and(|r| !r.records.is_empty() && !matches!(r.text.mad_lib_id, 0 | 1))
+            .is_some_and(|r| !r.waypoints.is_empty() && !matches!(r.text.mad_lib_id, 0 | 1))
     }
 }
 
@@ -317,28 +317,6 @@ pub struct NavMapWaypoint {
     /// (`Universe::get_system(SystemId)`), `None` when there is no such
     /// system.
     pub system_name_ids: Option<i32>,
-}
-
-/// One record of the first route (`FBestPathWaypoint`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NavMapRouteRecord {
-    /// `Marker`.
-    pub marker: FmtStr,
-    /// `Field_0x18`: its low nibble is the record's kind (9 not listed,
-    /// 0xa a numbered stop).
-    pub state: u32,
-}
-
-/// The first route of `G_BestPaths` (`FBestPath`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NavMapRoute {
-    /// `Waypoints`.
-    pub records: Vec<NavMapRouteRecord>,
-    /// `Title`, `Text`: the info panel's title and text.
-    pub title: FmtStr,
-    pub text: FmtStr,
-    /// `Field_0x50`: 7 and 8 hide the abort button.
-    pub kind: u8,
 }
 
 /// The state the reference keeps in file statics (`G_NavMapFilterMode`,
@@ -1378,7 +1356,7 @@ impl NeuroNetNavMap {
             n.flags |= 2;
         }
         set_info_text(ui, c.info_text, &text);
-        let hide_abort = matches!(route.kind, 7 | 8);
+        let hide_abort = matches!(route.field_50, 7 | 8);
         hide(ui, c.abort_button, hide_abort);
         hide(ui, c.abort_text, hide_abort);
     }
@@ -1869,6 +1847,9 @@ pub const HIDDEN_SYSTEMS: [&[u8]; 4] = [b"Ep02", b"Ep03", b"Ep03b", b"Ep02c"];
 mod tests {
     use super::*;
 
+    use crate::best_path::BestPathWaypoint;
+    use game_sim::protocol::fmtstr::FmtStr;
+
     #[test]
     fn the_grid_steps_round_as_the_reference_stores_them() {
         // x = i * 0.07f - 0.279f in double, stored as a float.
@@ -1928,16 +1909,16 @@ mod tests {
         f
     }
 
-    fn record(mad_lib: u32, state: u32) -> NavMapRouteRecord {
-        NavMapRouteRecord {
+    fn record(mad_lib: u32, state: u32) -> BestPathWaypoint {
+        BestPathWaypoint {
             marker: marker(mad_lib, if mad_lib == STOP_MARKER { 10 } else { 11 }),
             state,
         }
     }
 
-    fn route(states: &[u32], text: u32) -> NavMapRoute {
-        NavMapRoute {
-            records: states
+    fn route(states: &[u32], text: u32) -> BestPath {
+        BestPath {
+            waypoints: states
                 .iter()
                 .map(|&s| {
                     record(
@@ -1952,7 +1933,7 @@ mod tests {
                 .collect(),
             title: marker(TITLE, 10),
             text: marker(text, 10),
-            kind: 3,
+            field_50: 3,
         }
     }
 
@@ -2137,7 +2118,7 @@ mod tests {
         for (kind, hidden) in [(7, true), (8, true), (9, false)] {
             let mut ui = strings_ui();
             let mut r = route(&[], TEXT);
-            r.kind = kind;
+            r.field_50 = kind;
             let id = window(
                 &mut ui,
                 NavMapInput {
