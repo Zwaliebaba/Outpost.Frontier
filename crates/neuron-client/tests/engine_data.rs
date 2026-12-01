@@ -1346,3 +1346,65 @@ fn the_effect_shapes_give_the_beam_texture() {
     assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
     assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
 }
+
+/// The owner's glass domes (2026-12-01): `freeport7_space_dome`'s glass
+/// (`space_girder01_op`, `DcDtOcOtTwo`, a batched material) draws right
+/// after its model, as `DrawSpaceObject` flushes the batcher when the
+/// render manager drew the object: through the model pass's depth test
+/// and under its lights. The frame's last flush, after the interface with
+/// depth off, drew it before, over everything and unlit.
+#[test]
+fn a_models_batched_glass_draws_with_the_model() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("SOLAR").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Far);
+    let (count, glass): (usize, Vec<_>) = {
+        let device = engine.device();
+        let draws = &device.backend.draws[before..];
+        let glass = draws
+            .iter()
+            .filter(|d| d.key.blend.is_some() && !d.constants.pretransformed)
+            .map(|d| d.key)
+            .collect();
+        (draws.len(), glass)
+    };
+    println!("{count} draws, {} blended", glass.len());
+    assert!(!glass.is_empty(), "the dome's glass and trees blend");
+    for key in &glass {
+        assert!(
+            key.depth.is_some(),
+            "a blended face of the dome is depth tested: {key:?}"
+        );
+    }
+    engine.destroy_model(dome);
+}
