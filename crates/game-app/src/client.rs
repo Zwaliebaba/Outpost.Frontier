@@ -2120,6 +2120,7 @@ impl Gameflow {
             host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
             host.layout = layout;
             host.cinema = Some(&mut core.cinema);
+            host.skip_latch = core.preferences.perf.skip_transition_latch();
             out = Some(f(
                 &mut self.state,
                 &mut core.location,

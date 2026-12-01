@@ -159,6 +159,9 @@ pub struct ClientLocationHost<'a> {
     pub rtc_done: Vec<u32>,
     /// The client's fade and letterbox, when the client keeps them.
     pub cinema: Option<&'a mut Cinema>,
+    /// `GfScriptSequenceSkipLatch`: the sequences that may be skipped run
+    /// their scripts out (the `skip_transition_scripts` option).
+    pub skip_latch: bool,
     /// What the sequences asked of the gameflow.
     pub effects: GameflowEffects,
     /// The characters whose start behaviour ran (`RoomControlRunStartScript`'s
@@ -227,6 +230,7 @@ impl LocationParts {
             base_change: None,
             rtc_done: Vec::new(),
             cinema: None,
+            skip_latch: false,
             effects: GameflowEffects::default(),
             obj_selects: Vec::new(),
             mission_responses: Vec::new(),
@@ -258,6 +262,8 @@ struct RoomCameras<'b> {
     /// The rooms whose characters' start script a stopped sequence asked
     /// for (`RoomControlRequestCharacterScripts`).
     character_scripts: Vec<u32>,
+    /// `GfScriptSequenceSkipLatch`.
+    skip_latch: bool,
 }
 
 /// `kSequenceDuckDb`, `kSequenceDuckRate`: a slow duck's level and rate.
@@ -267,6 +273,9 @@ const SEQUENCE_DUCK_RATE: f32 = 2.5;
 const USE_DUCKING_CONFIG: f32 = 1.0e10;
 
 impl SequenceHost for RoomCameras<'_> {
+    fn skip_latch(&self) -> bool {
+        self.skip_latch
+    }
     fn duck_ambient(&mut self, slow: bool) {
         if slow {
             self.sound
@@ -518,6 +527,7 @@ impl ClientLocationHost<'_> {
         };
         let snapshot = runtime.clone();
         let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
             sound: &mut *self.sound,
             cinema: self.cinema.as_deref_mut(),
             effects: &mut self.effects,
@@ -934,6 +944,7 @@ impl LocationHost for ClientLocationHost<'_> {
             };
             let snapshot = runtime.clone();
             let mut host = RoomCameras {
+                skip_latch: self.skip_latch,
                 sound: &mut *self.sound,
                 cinema: self.cinema.as_deref_mut(),
                 effects: &mut self.effects,
@@ -1062,6 +1073,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// client is not the host's yet (divergence D1705).
     fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
         let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
             sound: &mut *self.sound,
             cinema: self.cinema.as_deref_mut(),
             effects: &mut self.effects,
@@ -1192,6 +1204,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 {
                     let snapshot = runtime.clone();
                     let mut host = RoomCameras {
+                        skip_latch: self.skip_latch,
                         sound: &mut *self.sound,
                         cinema: self.cinema.as_deref_mut(),
                         effects: &mut self.effects,
@@ -1252,6 +1265,7 @@ impl LocationHost for ClientLocationHost<'_> {
             .collect();
         if !characters.is_empty() {
             let mut host = RoomCameras {
+                skip_latch: self.skip_latch,
                 sound: &mut *self.sound,
                 cinema: self.cinema.as_deref_mut(),
                 effects: &mut self.effects,

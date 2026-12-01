@@ -144,6 +144,15 @@ impl PerfOptions {
         Self::find(name).map(|i| self.options[i].applied)
     }
 
+    /// `GfScriptSequenceSkipLatch` (`gf_script_object.cpp:45-62`): set
+    /// when `skip_transition_scripts` was applied with a value not at
+    /// least 0.5 (NaN included); clear before it is applied.
+    #[must_use]
+    pub fn skip_transition_latch(&self) -> bool {
+        self.applied(b"skip_transition_scripts")
+            .is_some_and(|v| v.to_bits() != (-1.0f32).to_bits() && !(v >= 0.5 && !v.is_nan()))
+    }
+
     /// `ApplyChangedPerfOptions`: every option whose value differs from
     /// its applied value is applied, in registry order; returns them.
     pub fn apply_changed(&mut self) -> Vec<usize> {
@@ -314,6 +323,22 @@ impl PerfOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_skip_latch_is_set_by_an_applied_value_below_a_half() {
+        let mut options = PerfOptions::default();
+        assert!(!options.skip_transition_latch(), "never applied");
+        // The defaults applied at the start: 0 sets the latch.
+        options.apply_changed();
+        assert!(options.skip_transition_latch());
+        let at = PerfOptions::find(b"skip_transition_scripts").unwrap();
+        options.options[at].value = 1.0;
+        options.apply_changed();
+        assert!(!options.skip_transition_latch());
+        options.options[at].value = f32::NAN;
+        options.apply_changed();
+        assert!(options.skip_transition_latch());
+    }
 
     #[test]
     fn a_saved_file_loads_back() {
