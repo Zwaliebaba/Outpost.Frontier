@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use game_sim::equip::{EquipKind, types};
 use game_sim::object::{KindData, ObjHandle, World, class};
 
-use super::caption::{CaptionObject, CaptionSystem};
+use super::caption::{CaptionObject, CaptionSystem, VibeNames};
 use super::target::TargetView;
 
 /// The solars' `ids_name` of a system (`CSimple::get_name`, read from the
@@ -80,6 +80,18 @@ pub fn read(
         })
     };
     let short_name = affiliation.map_or(0, |g| world.reputation().get_short_name(g));
+    let vibe = world.get(target)?.as_equipped().map(|e| e.vibe);
+    let pilot_names = vibe.and_then(|v| vibe_names(world, v));
+    // `CShip::get_group_name`: the group name, else the faction's name
+    // when `GetAffiliation` answers (an unknown group's is 0).
+    let group_name = match world.get(target)?.as_ship().map(|s| s.group_name_id) {
+        Some(0) => vibe.map_or(0, |v| match world.vibes().0.affiliation(v, false) {
+            (0, g) => world.reputation().get_name(g),
+            _ => 0,
+        }),
+        Some(id) => id,
+        None => 0,
+    };
     let o = world.get(target)?;
     let id = o.simple.id;
     let ship_view = o.is(class::SHIP);
@@ -145,6 +157,12 @@ pub fn read(
         tradelane: None,
         loot_units: None,
         position: p,
+        names: if o.is(class::EQ_OBJ) {
+            pilot_names
+        } else {
+            None
+        },
+        owner_player: o.simple.owner_player,
     };
     let caption = CaptionObject {
         tradelane: tradelane_names(world, target, me),
@@ -159,6 +177,7 @@ pub fn read(
             strid_name: s.strid_name.cast_unsigned(),
             nav_map_scale: s.nav_map_scale,
         });
+    let reputation = super::reputation::hud_reputation_colour(world, Some(ship), Some(target));
     let o = world.get(target)?;
     Some(TargetView {
         id,
@@ -171,11 +190,26 @@ pub fn read(
         sub_target,
         sub_targets,
         sub_target_name,
+        reputation,
+        group_name,
         #[allow(clippy::cast_precision_loss)]
         toughness: toughness as f32,
         distance,
         cargo_scan_range,
     })
+}
+
+/// `Reputation::Vibe::GetName(vibe)`: `None` when the vibe has no record.
+pub fn vibe_names(world: &mut World, vibe: i32) -> Option<VibeNames> {
+    world
+        .vibes()
+        .0
+        .name(vibe)
+        .map(|(name1, name2, display_name)| VibeNames {
+            name1,
+            name2,
+            display_name,
+        })
 }
 
 /// `GetSubTargetName`'s text id: the sub-target's collision group's type
