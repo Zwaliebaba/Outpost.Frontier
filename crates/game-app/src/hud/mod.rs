@@ -22,6 +22,7 @@
 
 pub mod button_mover;
 pub mod caption;
+pub mod comm;
 pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
@@ -31,6 +32,7 @@ pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
 pub mod reputation;
+pub mod shield;
 pub mod status;
 pub mod steer;
 pub mod target;

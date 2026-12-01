@@ -94,8 +94,7 @@ pub struct ManeuverFlight {
     pub skipped: Vec<i32>,
     /// `GetPlayerEngineCruiseActive`.
     pub cruise_active: bool,
-    /// `IsTargetTradeLaneDisrupted`: false until the HUD reads the
-    /// player's target (D2000).
+    /// `IsTargetTradeLaneDisrupted` ([`target_lane_disrupted`]).
     pub target_lane_disrupted: bool,
     /// `HudIsMousePickBlocked`.
     pub mouse_pick_blocked: bool,
@@ -129,14 +128,43 @@ impl ManeuverFlight {
                 skipped.push(id);
             }
         }
+        let target_lane_disrupted = target_lane_disrupted(world, h);
         Some(Self {
             behavior,
             skipped,
             cruise_active: ship.engine_cruise_active(),
-            target_lane_disrupted: false,
+            target_lane_disrupted,
             mouse_pick_blocked,
         })
     }
+}
+
+/// `IsTargetTradeLaneDisrupted`: the player ship's target is a trade-lane
+/// ring (type bit 0x80) and an equipped object whose shields
+/// (`HudSampleShieldHitPoints`) are at or below zero, or not a number.
+#[must_use]
+pub fn target_lane_disrupted(
+    world: &mut game_sim::object::World,
+    ship: game_sim::object::ObjHandle,
+) -> bool {
+    let Some(target) = world
+        .inspect(ship)
+        .and_then(|i| i.ship)
+        .and_then(|s| s.target)
+    else {
+        return false;
+    };
+    let Some(o) = world.get(target) else {
+        return false;
+    };
+    if o.simple.type_bits & 0x80 == 0 || !o.is(game_sim::object::class::EQ_OBJ) {
+        return false;
+    }
+    let Some(e) = o.as_equipped() else {
+        return false;
+    };
+    let (_, cur) = super::shield::sample(o.simple.id, e);
+    cur.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
 }
 
 /// The behaviour ids of the bar's `maneuver` lines, in order.
@@ -747,8 +775,8 @@ impl Widget for HudManeuvers {
     /// `HUD_Maneuvers::Update`: with the cursor, the interface and HUD
     /// options and the player and without the letterbox, the bar laid out
     /// (`UpdateButtons`), else hidden with its children; then
-    /// `Win3D::Update`. The throttle ramp waits for the commands that set
-    /// its rate (D1131).
+    /// `Win3D::Update`. The throttle ramp runs with the bar's commands
+    /// (`hud::apply_commands`).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         let shown = ui.services.game_option(OPT_INTERFACE_GROUP) != 0
             && ui.services.game_option(OPT_HUD) != 0

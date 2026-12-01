@@ -51,7 +51,7 @@ pub struct HudWaypoint {
 }
 
 /// `GetClientMouseCursorDrawFlag() != 0 && GetPlayerObjRW() != nullptr`
-/// (the ship through [`UiServices::player_ship`], divergence D1116).
+/// (the ship through [`UiServices::player_ship`]).
 ///
 /// [`UiServices::player_ship`]: neuron_client::ui::services::UiServices::player_ship
 pub(crate) fn cursor_and_player(ui: &mut Ui) -> bool {
