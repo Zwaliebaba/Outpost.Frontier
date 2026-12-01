@@ -7,10 +7,13 @@
 //! (`rpc_iclient_args.h`, `common_server_types.h`); bytes the sender never
 //! sets are written as zeros where rpclocal zeroes them.
 
-use game_sim::protocol::common::{ActivateEquip, SetTarget};
-use game_sim::protocol::records::EquipRecord;
+use game_sim::protocol::common::{
+    ActivateCruise, ActivateEquip, FireWeapon, SetTarget, TractorObjects,
+};
+use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
-    CharSelectVerified, Launch, RequestSpaceScript, SetMissionObjectives, SetReputation,
+    BurnFuse, CharSelectVerified, DestroyObject, ItemTractored, Launch, RequestSpaceScript,
+    SetMissionObjectives, SetReputation, UseItem,
 };
 
 use crate::oracle::json::OracleJson;
@@ -69,6 +72,42 @@ pub fn set_target(info: &SetTarget) -> Vec<u8> {
     out.extend_from_slice(&info.target_sub_obj_id.to_le_bytes());
     out.extend_from_slice(&[0; 2]);
     out
+}
+
+/// `FPayloadServerItemTractored` (0x0c bytes): the loot, the tractoring
+/// ship, the tractor's equipment id and the units taken.
+#[must_use]
+pub fn item_tractored(info: &ItemTractored) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x0c);
+    out.extend_from_slice(&info.loot_id.to_le_bytes());
+    out.extend_from_slice(&info.ship_id.to_le_bytes());
+    out.extend_from_slice(&info.tractor_id.to_le_bytes());
+    out.extend_from_slice(&info.units.to_le_bytes());
+    out
+}
+
+/// `FPayloadServerUseItem` (8 bytes): the object, the equipment id and the
+/// count.
+#[must_use]
+pub fn use_item(info: &UseItem) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.extend_from_slice(&info.equip_id.to_le_bytes());
+    out.extend_from_slice(&info.count.to_le_bytes());
+    out
+}
+
+/// `OracleArg(XTractorObjects)`: the ship, the tractor's equipment id and
+/// the target ids.
+pub fn tractor_objects(j: &mut OracleJson, name: &str, info: &TractorObjects) {
+    j.begin_object(name)
+        .uint("ObjectId", info.object_id)
+        .uint("TractorEquipId", u32::from(info.tractor_equip_id))
+        .begin_array("TargetIds");
+    for &id in &info.target_ids {
+        j.item_uint(id);
+    }
+    j.end_array().end_object();
 }
 
 /// `FServerRequestSpaceScriptInfo` (0x118 bytes): the object, the name in
@@ -175,6 +214,81 @@ pub fn equip_desc_vector(j: &mut OracleJson, name: &str, records: &[EquipRecord]
     j.end_array();
 }
 
+/// `XActivateCruise` (8 bytes): the object, the active byte, the second
+/// byte (`Field_0x05`) and two zero padding bytes.
+#[must_use]
+pub fn activate_cruise(info: &ActivateCruise) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.push(info.active);
+    out.push(info.field_05);
+    out.extend_from_slice(&[0; 2]);
+    out
+}
+
+/// `FServerDestroyObjectInfo` (8 bytes): the object, the destroy type's
+/// byte and three zero padding bytes.
+#[must_use]
+pub fn destroy_object(info: &DestroyObject) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.push(info.field_04);
+    out.extend_from_slice(&[0; 3]);
+    out
+}
+
+/// `FServerBurnFuseInfo` (0x1c bytes): the source, the object, the fuse,
+/// the sub-object and a zero padding word, the start time, the lifetime,
+/// the lit byte and three zero padding bytes.
+#[must_use]
+pub fn burn_fuse(info: &BurnFuse) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x1c);
+    out.extend_from_slice(&info.source_id.to_le_bytes());
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.extend_from_slice(&info.fuse_id.to_le_bytes());
+    out.extend_from_slice(&info.sub_obj_id.to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out.extend_from_slice(&info.at_t.to_le_bytes());
+    out.extend_from_slice(&info.lifetime.to_le_bytes());
+    out.push(info.lit);
+    out.extend_from_slice(&[0; 3]);
+    out
+}
+
+/// `XFireWeaponInfo`: the object, the target position and the hardpoints.
+pub fn fire_weapon(j: &mut OracleJson, name: &str, info: &FireWeapon) {
+    j.begin_object(name).uint("ObjectId", info.object_id);
+    j.float_array("TargetPos", &info.target.map(|c| c.value()));
+    j.begin_array("Hardpoints");
+    for &h in &info.hardpoints {
+        j.item_uint(u32::from(h));
+    }
+    j.end_array().end_object();
+}
+
+/// `DamageList` as rpclocal's receiver rebuilds it: the entries' count,
+/// the destroyed flag, the cause, the inflictor, the inflictor's owner
+/// (not on the wire, 0 from the constructor) and the entries (sub-object,
+/// hit points, fate).
+pub fn damage_list(j: &mut OracleJson, name: &str, damage: &DamageList) {
+    let count = i32::try_from(damage.entries.len()).unwrap_or(i32::MAX);
+    j.begin_object(name)
+        .int("Count", count)
+        .bool("bDestroyed", damage.destroyed != 0)
+        .int("Cause", i32::from_ne_bytes(damage.cause.to_ne_bytes()))
+        .uint("InflictorId", damage.inflictor_id)
+        .uint("InflictorOwner", 0);
+    j.begin_array("Entries");
+    for e in &damage.entries {
+        j.begin_array_item()
+            .item_uint(u32::from(e.sub_obj_id))
+            .item_float(e.hit_points)
+            .item_int(i32::from(e.fate))
+            .end_array();
+    }
+    j.end_array().end_object();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,9 +324,85 @@ mod tests {
         assert_eq!(script.len(), 0x118);
         assert_eq!(&script[4..7], b"ab\0");
         assert_eq!(&script[0x114..], 1u32.to_le_bytes());
+        let tractored = item_tractored(&ItemTractored {
+            loot_id: 0x4c,
+            ship_id: 0xb,
+            tractor_id: 0x22,
+            units: 3,
+        });
+        assert_eq!(hex(&tractored), "4c0000000b00000022000300");
+        let used = use_item(&UseItem {
+            object_id: 0xb,
+            equip_id: 0x13,
+            count: 1,
+        });
+        assert_eq!(hex(&used), "0b00000013000100");
     }
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn the_fight_slots_lay_out_as_bp1_records_them() {
+        use game_sim::protocol::common::{ActivateCruise, FireComponent, FireWeapon};
+        use game_sim::protocol::records::{DamageEntry, DamageList};
+        use game_sim::protocol::to_client::{BurnFuse, DestroyObject};
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let cruise = ActivateCruise {
+            object_id: 0xc,
+            active: 1,
+            field_05: 0,
+        };
+        assert_eq!(hex(&activate_cruise(&cruise)), "0c00000001000000");
+        let destroy = DestroyObject {
+            object_id: 0xd,
+            field_04: 0,
+        };
+        assert_eq!(hex(&destroy_object(&destroy)), "0d00000000000000");
+        let fuse = BurnFuse {
+            source_id: 0,
+            object_id: 0xb7dd_4e8c,
+            fuse_id: 0xa57f_ad4c,
+            sub_obj_id: 0,
+            at_t: 1.0,
+            lifetime: -1.0,
+            lit: 1,
+        };
+        assert_eq!(
+            hex(&burn_fuse(&fuse)),
+            "000000008c4eddb74cad7fa5000000000000803f000080bf01000000"
+        );
+        let fire = FireWeapon {
+            object_id: 18,
+            target: [
+                FireComponent::Full(f32::from_bits(0x4560_7c73)),
+                FireComponent::Full(f32::from_bits(0x4478_f1d9)),
+                FireComponent::Full(f32::from_bits(0xc6a4_19fa)),
+            ],
+            hardpoints: vec![37],
+        };
+        let mut j = OracleJson::new();
+        fire_weapon(&mut j, "Info", &fire);
+        assert_eq!(
+            j.finish(),
+            r#"{"Info":{"ObjectId":18,"TargetPos":["45607c73","4478f1d9","c6a419fa"],"Hardpoints":[37]}}"#
+        );
+        let damage = DamageList {
+            destroyed: 0,
+            cause: 2,
+            inflictor_id: 18,
+            entries: vec![DamageEntry {
+                sub_obj_id: 1,
+                fate: 0,
+                hit_points: f32::from_bits(0x456f_d000),
+            }],
+        };
+        let mut j = OracleJson::new();
+        damage_list(&mut j, "Damage", &damage);
+        assert_eq!(
+            j.finish(),
+            r#"{"Damage":{"Count":1,"bDestroyed":false,"Cause":2,"InflictorId":18,"InflictorOwner":0,"Entries":[[1,"456fd000",0]]}}"#
+        );
     }
 }
