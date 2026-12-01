@@ -35,6 +35,7 @@ pub mod mission_vendor;
 pub mod navmap;
 pub mod news;
 pub mod offer_dialog;
+pub mod panel_sources;
 pub mod pause;
 pub mod player_info;
 pub mod prompt;

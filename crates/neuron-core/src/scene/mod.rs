@@ -42,6 +42,7 @@ pub mod animation;
 pub mod engine;
 pub mod hardpoint;
 pub mod joint;
+pub mod mesh_sphere;
 pub mod mixer;
 pub mod sample;
 pub mod typed;
