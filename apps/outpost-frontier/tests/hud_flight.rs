@@ -386,19 +386,22 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
     });
 }
 
-/// The comm run's judged window: the receiver's (nameless). In the opening
-/// the C++ client hides the waypoint, the maneuvers, the damage indicator
-/// and the contact list's filter buttons and shows the cruise caption,
-/// where the port shows them all (not yet traced; the opening plays a space
-/// script from frame 118, `SendServerRequestSpaceScript`, whose camera the
-/// port does not set up); those windows are reported, not judged.
+/// The comm run's judged windows: the receiver's (nameless), and the
+/// waypoint, the damage indicator and the cruise progress, which the C++
+/// client hides in the opening (the script camera's switch leaves the
+/// software cursor undrawn, `SwitchSpaceCameraMode`; the waypoint and the
+/// damage indicator inactive and hidden, the cruise progress inactive and
+/// shown). The status panel differs and is reported, not judged.
 ///
 /// What the receiver's equality shows is limited: the C++ client plays the
 /// first comm without a portrait, its letterbox being up under the space
-/// script (no `CommText`); the port loads no voice profiles
-/// (`Engine::load_sound_tables` is not called at the client's start), so
-/// its comm is not dispatched at all.
-const COMM_WINDOWS: &[&str] = &[""];
+/// script (no `CommText`).
+const COMM_WINDOWS: &[&str] = &[
+    "",
+    "HUD_Waypoint",
+    "HUD_DamageIndicator",
+    "HUD_CruiseProgress",
+];
 
 /// The scanner run's masks. The C++ scanner's bind lists the player's own
 /// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
