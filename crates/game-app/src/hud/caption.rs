@@ -212,43 +212,33 @@ impl Builder<'_> {
     }
 }
 
-/// `NavMapSectorName`: ids 0x54d's format with the row letter and the
-/// column number of the position's band.
+/// The band [`sector_name`] gives a coordinate: the first of eight bounds
+/// from -99999 in steps of 33333 that the coordinate is below, 8 past them.
+pub(crate) fn sector_band(coord: f32) -> u32 {
+    let mut bound = -99_999.0_f32;
+    for band in 0..8 {
+        if coord < bound {
+            return band;
+        }
+        bound += 33_333.0;
+    }
+    8
+}
+
+/// `NavMapSectorName(pos, out)` (`hud_target.cpp:811-859`): ids 0x54d's
+/// format ("Sector %s%s") with the caption of the row band of
+/// `z * scale + 2700` (ids 0x515 + band) and of the column band of
+/// `x * scale` (ids 0x506 + band), in buffers of 0x40 and 0x10 characters.
 fn sector_name(pos: Vector, scale: f32, text: &mut dyn CaptionText) -> Vec<u16> {
     let row_coord = (f64::from(scale) * f64::from(pos.z) + 2700.0) as f32;
     let column_coord = (f64::from(scale) * f64::from(pos.x)) as f32;
-    let band = |coord: f32| {
-        let mut index = 0;
-        let mut bound = -99_999.0_f32;
-        while index < 8 {
-            if coord < bound {
-                break;
-            }
-            bound += 33_333.0;
-            index += 1;
-        }
-        index
-    };
-    let (row, column) = (band(row_coord), band(column_coord));
-    let format = text.ids(0x54d);
-    // The format's `%c` takes the row letter, `%d` the column number.
-    let mut out = Vec::new();
-    let mut chars = format.iter().copied().peekable();
-    while let Some(c) = chars.next() {
-        if c == u16::from(b'%') {
-            match chars.next() {
-                Some(x) if x == u16::from(b'c') => {
-                    out.push(u16::from(b'A') + u16::try_from(row).unwrap_or(0).saturating_sub(1));
-                }
-                Some(x) if x == u16::from(b'd') => out.extend(wide(&column.to_string())),
-                Some(x) => out.push(x),
-                None => {}
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    let mut format = text.ids(0x54d);
+    format.truncate(0x3f);
+    let mut row = text.ids(0x515 + sector_band(row_coord));
+    let mut column = text.ids(0x506 + sector_band(column_coord));
+    row.truncate(0x0f);
+    column.truncate(0x0f);
+    crate::neuronet::arrival_text::format_strings(&format, &[&row, &column])
 }
 
 /// `HudBuildObjectCaption(object, out, mode, faction_short_name)`: `None`
@@ -430,6 +420,13 @@ mod tests {
                 41 => "Hatcher",
                 42 => "Alpha",
                 50 => "Defender",
+                0x54d => "Sector %s%s",
+                0x506..=0x50e => {
+                    return wide(
+                        &char::from(b'A' + u8::try_from(ids - 0x506).unwrap()).to_string(),
+                    );
+                }
+                0x515..=0x51d => return wide(&(ids - 0x515 + 1).to_string()),
                 _ => "",
             };
             wide(text)
@@ -613,5 +610,20 @@ mod tests {
             s(&build(&ship, 0, true, None, &mut t).unwrap()),
             "Police Defender"
         );
+    }
+
+    /// `NavMapSectorName` fills "Sector %s%s" with the row band's caption
+    /// (ids 0x515 + band, the numbers) and then the column band's (ids
+    /// 0x506 + band, the letters), the row from `z * scale + 2700`.
+    #[test]
+    fn the_sector_name_takes_the_row_then_the_column_caption() {
+        let name = |x: f32, z: f32, scale: f32| {
+            String::from_utf16(&sector_name(Vector::new(x, 0.0, z), scale, &mut Table)).unwrap()
+        };
+        assert_eq!(name(0.0, 0.0, 1.0), "Sector 5E");
+        assert_eq!(name(-150_000.0, -150_000.0, 1.0), "Sector 1A");
+        assert_eq!(name(-40_000.0, 31_000.0, 1.0), "Sector 6C");
+        assert_eq!(name(-40_000.0, 31_000.0, 0.5), "Sector 5D");
+        assert_eq!(name(f32::MAX, f32::MAX, 1.0), "Sector 9I");
     }
 }

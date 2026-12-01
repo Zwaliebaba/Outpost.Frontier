@@ -123,20 +123,6 @@ fn format_number(format: &[u16], n: i32) -> Vec<u16> {
     out
 }
 
-/// The band (0 to 8) of a sector coordinate: the first of the bounds from
-/// -99999 in steps of 33333 the coordinate lies below (only "below" stops;
-/// equal and unordered step on), 8 past the last.
-fn sector_band(coord: f32) -> u32 {
-    let mut bound = -99_999.0_f32;
-    for band in 0..8 {
-        if coord < bound {
-            return band;
-        }
-        bound += 33_333.0;
-    }
-    8
-}
-
 /// `NavMapSectorName(pos, out)` (`hud_target.cpp:811-859`): the position
 /// scaled by the player's system's `NavMapScale` (1 without a system), the
 /// row band of `z * scale + 2700` and the column band of `x * scale`, and
@@ -148,10 +134,14 @@ fn sector_name(ui: &Ui, pos: Vector, scale: Option<f32>) -> Vec<u16> {
     let column_coord = (scale * f64::from(pos.x)) as f32;
     let catalogs = ui.catalogs.as_deref();
     let format = ids_text(catalogs, IDS_SECTOR, 0x40);
-    let row = ids_text(catalogs, IDS_SECTOR_ROW + sector_band(row_coord), 0x10);
+    let row = ids_text(
+        catalogs,
+        IDS_SECTOR_ROW + crate::hud::caption::sector_band(row_coord),
+        0x10,
+    );
     let column = ids_text(
         catalogs,
-        IDS_SECTOR_COLUMN + sector_band(column_coord),
+        IDS_SECTOR_COLUMN + crate::hud::caption::sector_band(column_coord),
         0x10,
     );
     format_strings(&format, &[&row, &column])
@@ -2000,12 +1990,12 @@ mod tests {
 
     #[test]
     fn the_sector_bands_stop_only_below_a_bound() {
-        assert_eq!(sector_band(-100_000.0), 0);
-        assert_eq!(sector_band(-99_999.0), 1);
-        assert_eq!(sector_band(0.0), 4);
-        assert_eq!(sector_band(33_335.0), 5);
-        assert_eq!(sector_band(1.0e9), 8);
-        assert_eq!(sector_band(f32::NAN), 8);
+        assert_eq!(crate::hud::caption::sector_band(-100_000.0), 0);
+        assert_eq!(crate::hud::caption::sector_band(-99_999.0), 1);
+        assert_eq!(crate::hud::caption::sector_band(0.0), 4);
+        assert_eq!(crate::hud::caption::sector_band(33_335.0), 5);
+        assert_eq!(crate::hud::caption::sector_band(1.0e9), 8);
+        assert_eq!(crate::hud::caption::sector_band(f32::NAN), 8);
     }
 
     #[test]
