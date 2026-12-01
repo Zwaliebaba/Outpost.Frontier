@@ -229,7 +229,6 @@ pub fn load_client_intro_config(
 /// `INI_Reader::open`'s file read for a path the C++ opens with
 /// `CreateFileA` from the working directory: `host` stands for that
 /// directory.
-#[must_use]
 pub fn host_open(host: &Host) -> impl FnMut(&[u8]) -> Option<Vec<u8>> + '_ {
     move |path| host.read_file(path).ok().map(|file| file.data)
 }
