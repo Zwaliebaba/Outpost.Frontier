@@ -150,6 +150,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
             ambient: 0,
         },
         now: 0.0,
+        draw_range: 20_000.0,
     };
     scene.update(&mut engine, &frame);
     assert!(

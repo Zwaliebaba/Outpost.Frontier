@@ -192,6 +192,9 @@ pub struct SceneFrame<'a> {
     pub lighting: LightingOptions,
     /// The client's elapsed time (the lights' colour curves).
     pub now: f32,
+    /// `G_SpaceDrawRange`: the system's draw range; past it only solars are
+    /// enqueued.
+    pub draw_range: f32,
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -477,6 +480,14 @@ impl SpaceScene {
                             && distance(camera, pose.position) <= SPATIAL_UPDATE_RADIUS + radius
                     }
             });
+            // `EnqueueObject`: at or past the draw range only a solar is
+            // enqueued (in the far bucket).
+            let drawn = drawn
+                && (!ship
+                    || frame.camera.is_none_or(|camera| {
+                        let d = distance_sq(camera, pose.position);
+                        d < f64::from(frame.draw_range) * f64::from(frame.draw_range)
+                    }));
             // `GameobjPickLod`: beyond the companion's `LodPick` the high
             // word is 2 and the object is not enqueued.
             let drawn = drawn
@@ -548,6 +559,19 @@ impl SpaceScene {
     pub fn object_model(&self, key: GameobjKey) -> Option<usize> {
         self.objects.get(&key).and_then(|e| e.model)
     }
+}
+
+/// `EnqueueObject`'s squared distance: each difference rounded to a float,
+/// the sum `y*y + z*z + x*x` kept unrounded for the range test.
+fn distance_sq(camera: Vector, at: Vector) -> f64 {
+    let d = |o: f32, c: f32| f64::from(narrow_f32(f64::from(o) - f64::from(c)));
+    let (dz, dy, dx) = (d(at.z, camera.z), d(at.y, camera.y), d(at.x, camera.x));
+    dy * dy + dz * dz + dx * dx
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn narrow_f32(v: f64) -> f32 {
+    v as f32
 }
 
 fn distance(a: Vector, b: Vector) -> f32 {
@@ -694,6 +718,7 @@ mod tests {
                 ambient: 0,
             },
             now: 0.0,
+            draw_range: 20_000.0,
         }
     }
 
@@ -809,6 +834,25 @@ mod tests {
         assert_eq!(models.lod_ranges.len(), 4);
         assert_eq!(models.lod_ranges[0].1, 0);
         assert!((models.lod_ranges[1].3 - 2100.62).abs() < 0.01);
+    }
+
+    #[test]
+    fn past_the_draw_range_only_solars_are_drawn() {
+        let view = View(vec![
+            (1, pose(25_000.0, 20.0, 0), b"ships/far.cmp"),
+            (2, pose(25_000.0, 300.0, 4), b"solar/planet.sph"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let planet = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(
+            !scene.object_drawn(ship),
+            "25000 is past the 20000 draw range"
+        );
+        assert!(scene.object_drawn(planet), "a large solar is still drawn");
     }
 
     #[test]
