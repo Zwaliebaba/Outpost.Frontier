@@ -298,7 +298,8 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         return crate::neuronet::pause::on_event(ui, node, msg);
     }
     if ui.widget::<NnExit>(node).is_some() {
-        // A quit's `DestroyWindow` is the owner's (D1191).
+        // Either answer closes it; a quit asks the client to destroy
+        // the game window.
         return crate::neuronet::exit::on_event(ui, node, msg).is_some();
     }
     if ui.widget::<NnError>(node).is_some() {
@@ -539,6 +540,9 @@ impl UiServices for EventServices {
     }
     fn clear_ime_focus(&mut self) {
         self.inner.clear_ime_focus();
+    }
+    fn destroy_window(&mut self) {
+        self.inner.destroy_window();
     }
 }
 
