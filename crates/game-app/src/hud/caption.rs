@@ -3,9 +3,52 @@
 //! `HudCaptionAppendLocation`, `HudCaptionAppendLootCount`,
 //! `NavMapSectorName`): an object's caption, its name line (mode 0), its
 //! location line (mode 1) or both (mode 2), over a [`CaptionObject`] the
-//! caller reads from the client's objects and the world.
+//! caller reads from the client's objects and the world, with the text
+//! lookups of a [`CaptionText`].
 
+use game_sim::protocol::fmtstr::FmtStr;
+use neuron_client::ui::tree::Ui;
 use neuron_core::math::Vector;
+
+/// `G_NnTextScratchCapacity`: the caption's scratch lines, in characters.
+pub const SCRATCH_CAPACITY: usize = 0x1000;
+
+/// The text lookups the caption makes.
+pub trait CaptionText {
+    /// `GetIdsStringWWithRawFallback(ids)`.
+    fn ids(&mut self, ids: u32) -> Vec<u16>;
+    /// `FmtStrSprintf(fmt, buffer, chars)`.
+    fn fmt(&mut self, fmt: &FmtStr, chars: usize) -> Vec<u16>;
+}
+
+/// [`CaptionText`] over the interface's string table.
+pub struct UiText<'a>(pub &'a Ui);
+
+impl CaptionText for UiText<'_> {
+    fn ids(&mut self, ids: u32) -> Vec<u16> {
+        self.0.ids_string(ids)
+    }
+    fn fmt(&mut self, fmt: &FmtStr, chars: usize) -> Vec<u16> {
+        crate::neuronet::news::fmt_sprintf(self.0, fmt, chars)
+    }
+}
+
+/// `Reputation::Vibe::GetName` of an object's vibe: the two names and the
+/// display name (empty for an NPC).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VibeNames {
+    pub name1: FmtStr,
+    pub name2: FmtStr,
+    pub display_name: Vec<u16>,
+}
+
+/// `GetIdsStringWWithRawFallback` into a buffer of `chars` characters:
+/// the text cut one short of it.
+pub fn ids_into(text: &mut dyn CaptionText, ids: u32, chars: usize) -> Vec<u16> {
+    let mut out = text.ids(ids);
+    out.truncate(chars.saturating_sub(1));
+    out
+}
 
 /// What the caption reads of an object.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,6 +79,11 @@ pub struct CaptionObject {
     pub loot_units: Option<u32>,
     /// The object's position (`WorldPosition`), for the sector.
     pub position: Vector,
+    /// `Vibe::GetName` of a `CEqObj`'s vibe (`VibeId`, +0x104), `None`
+    /// when it fails.
+    pub names: Option<VibeNames>,
+    /// `CEqObj::OwnerPlayer`: the player who flies it, 0 for an NPC.
+    pub owner_player: u32,
 }
 
 /// The system the location names: its `strid_name` and nav map scale
@@ -101,14 +149,14 @@ fn wide(text: &str) -> Vec<u16> {
 /// The builder's two scratch lines and the string table.
 struct Builder<'a> {
     line: Vec<u16>,
-    ids: &'a mut dyn FnMut(u32) -> Vec<u16>,
+    text: &'a mut dyn CaptionText,
     system: Option<CaptionSystem>,
 }
 
 impl Builder<'_> {
     /// `GetIdsStringWWithRawFallback` appended.
     fn push_ids(&mut self, ids: u32) {
-        let text = (self.ids)(ids);
+        let text = self.text.ids(ids);
         self.line.extend(text);
     }
 
@@ -123,7 +171,7 @@ impl Builder<'_> {
             }
             None => 1.0,
         };
-        let sector = sector_name(o.position, scale, self.ids);
+        let sector = sector_name(o.position, scale, self.text);
         self.line.extend(sector);
     }
 
@@ -166,7 +214,7 @@ impl Builder<'_> {
 
 /// `NavMapSectorName`: ids 0x54d's format with the row letter and the
 /// column number of the position's band.
-fn sector_name(pos: Vector, scale: f32, ids: &mut dyn FnMut(u32) -> Vec<u16>) -> Vec<u16> {
+fn sector_name(pos: Vector, scale: f32, text: &mut dyn CaptionText) -> Vec<u16> {
     let row_coord = (f64::from(scale) * f64::from(pos.z) + 2700.0) as f32;
     let column_coord = (f64::from(scale) * f64::from(pos.x)) as f32;
     let band = |coord: f32| {
@@ -182,7 +230,7 @@ fn sector_name(pos: Vector, scale: f32, ids: &mut dyn FnMut(u32) -> Vec<u16>) ->
         index
     };
     let (row, column) = (band(row_coord), band(column_coord));
-    let format = ids(0x54d);
+    let format = text.ids(0x54d);
     // The format's `%c` takes the row letter, `%d` the column number.
     let mut out = Vec::new();
     let mut chars = format.iter().copied().peekable();
@@ -204,21 +252,21 @@ fn sector_name(pos: Vector, scale: f32, ids: &mut dyn FnMut(u32) -> Vec<u16>) ->
 }
 
 /// `HudBuildObjectCaption(object, out, mode, faction_short_name)`: `None`
-/// where the reference answers false. A ship with ship type bits
-/// (0x7f0000) is named by its reputation instance's names (`Vibe::GetName`,
-/// the pilot's), which the caption does not read yet: it answers `None`
-/// for them (D2004).
+/// where the reference answers false. A `CEqObj` with ship type bits
+/// (0x7f0000) is named by its reputation instance's names
+/// (`Vibe::GetName`): the first name as the name line, the second (after
+/// the faction's short name when there is no first name) or the player's
+/// display name as the location line.
 pub fn build(
     o: &CaptionObject,
     mode: i32,
     faction_short_name: bool,
     system: Option<CaptionSystem>,
-    ids: &mut dyn FnMut(u32) -> Vec<u16>,
+    text: &mut dyn CaptionText,
 ) -> Option<Vec<u16>> {
-    let _ = faction_short_name;
     let mut b = Builder {
         line: Vec::new(),
-        ids,
+        text,
         system,
     };
     let bits = o.type_bits;
@@ -243,15 +291,49 @@ pub fn build(
         if bits & 0x7f_0000 == 0 {
             return b.plain(o, mode);
         }
-        // A player's display name (D2004).
-        return None;
+        if mode != 1 && mode != 2 {
+            return None;
+        }
+        // A player's display name, when the instance has one, is the whole
+        // caption (`GetName`'s display name is never null on success).
+        return match &o.names {
+            Some(names) if o.owner_player != 0 => Some(names.display_name.clone()),
+            _ => None,
+        };
     };
     let short = o.short_name;
-    if bits & 0x7f_0000 != 0 {
-        // The reputation instance's names (D2004); the reference falls
-        // through to the base captions only when `GetName` fails.
-        return None;
+    if bits & 0x7f_0000 != 0
+        && let Some(names) = &o.names
+    {
+        let no_name1 = names.name1.mad_lib_id == 0;
+        if mode == 0 || mode == 2 {
+            if !no_name1 {
+                b.line = b.text.fmt(&names.name1, SCRATCH_CAPACITY);
+            }
+            if mode == 2 && !no_name1 {
+                b.line.extend(wide("\n"));
+            }
+        }
+        if mode == 1 || mode == 2 {
+            if o.owner_player != 0 {
+                b.line.extend_from_slice(&names.display_name);
+            } else {
+                if no_name1 && short != 0 && short != u32::MAX && faction_short_name {
+                    let short_text = ids_into(b.text, short, 0x80);
+                    // JA on length > 1, else a first character other than
+                    // ' ' (an empty text is appended too).
+                    if short_text.len() > 1 || short_text.first() != Some(&u16::from(b' ')) {
+                        b.line.extend(short_text);
+                        b.line.extend(wide(" - "));
+                    }
+                }
+                let second = b.text.fmt(&names.name2, SCRATCH_CAPACITY);
+                b.line.extend(second);
+            }
+        }
+        return Some(b.line);
     }
+    // Without the instance's names the base captions follow.
     if o.docking_base != 0 && short != 0 {
         if mode == 0 || mode == 2 {
             b.push_ids(short);
@@ -292,7 +374,7 @@ pub fn build(
     }
     if bits & 0x80 != 0
         && let Some((first, second)) = o.tradelane
-        && let Some(caption) = tradelane_caption(first, second, b.ids)
+        && let Some(caption) = tradelane_caption(first, second, b.text)
     {
         b.line.extend(caption);
         return Some(b.line);
@@ -308,19 +390,15 @@ pub fn build(
 /// `HudTradelaneCaption`'s text: the first space name, "->", the second,
 /// each read through 0xff characters; `None` when either is 0 or the
 /// text would reach the scratch's capacity.
-fn tradelane_caption(
-    first: u32,
-    second: u32,
-    ids: &mut dyn FnMut(u32) -> Vec<u16>,
-) -> Option<Vec<u16>> {
+fn tradelane_caption(first: u32, second: u32, text: &mut dyn CaptionText) -> Option<Vec<u16>> {
     if first == 0 || second == 0 {
         return None;
     }
-    let mut a = ids(first);
+    let mut a = text.ids(first);
     a.truncate(0xfe);
     let mut out = a;
     out.extend(wide("->"));
-    let mut c = ids(second);
+    let mut c = text.ids(second);
     c.truncate(0xfe);
     out.extend(c);
     Some(out)
@@ -330,18 +408,60 @@ fn tradelane_caption(
 mod tests {
     use super::*;
 
-    fn table(ids: u32) -> Vec<u16> {
-        let text = match ids {
-            0x4fa => "Trade Lane Ring",
-            0x562 => " Base",
-            10 => "Police",
-            11 => "Interspace",
-            20 => "Planet Whiteharbor",
-            21 => "West Point",
-            30 => "Newark Station",
-            _ => "",
-        };
-        wide(text)
+    use game_sim::protocol::fmtstr::FmtValue;
+
+    /// A string table, with `FmtStrSprintf`'s `%s<n>` escapes.
+    pub(crate) struct Table;
+
+    impl CaptionText for Table {
+        fn ids(&mut self, ids: u32) -> Vec<u16> {
+            let text = match ids {
+                0x4fa => "Trade Lane Ring",
+                0x562 => " Base",
+                0x3f23 => "%s0 %s1",
+                0x3f24 => "%s0 %s1-%d0",
+                10 => "Police",
+                11 => "Interspace",
+                12 => " ",
+                20 => "Planet Whiteharbor",
+                21 => "West Point",
+                30 => "Newark Station",
+                40 => "Juni",
+                41 => "Hatcher",
+                42 => "Alpha",
+                50 => "Defender",
+                _ => "",
+            };
+            wide(text)
+        }
+        fn fmt(&mut self, fmt: &FmtStr, chars: usize) -> Vec<u16> {
+            let template = String::from_utf16_lossy(&self.ids(fmt.mad_lib_id));
+            let mut out = String::new();
+            let mut it = template.chars();
+            while let Some(c) = it.next() {
+                if c != '%' {
+                    out.push(c);
+                    continue;
+                }
+                let code = it.next().unwrap_or(' ');
+                let index = it.next().and_then(|d| d.to_digit(10)).unwrap_or(0);
+                for v in &fmt.values {
+                    if let FmtValue::Value { tag, flags, value } = v
+                        && u32::from(*flags) == index
+                        && *tag == code as u16
+                    {
+                        out.push_str(&if code == 's' {
+                            String::from_utf16_lossy(&self.ids(*value))
+                        } else {
+                            value.to_string()
+                        });
+                    }
+                }
+            }
+            let mut units = wide(&out);
+            units.truncate(chars - 1);
+            units
+        }
     }
 
     fn s(text: &[u16]) -> String {
@@ -359,7 +479,7 @@ mod tests {
             tradelane: Some((20, 21)),
             ..CaptionObject::default()
         };
-        let mut ids = table;
+        let mut ids = Table;
         assert_eq!(
             s(&build(&ring, 0, true, None, &mut ids).unwrap()),
             "Police Trade Lane Ring"
@@ -381,7 +501,7 @@ mod tests {
             docking_base: 5,
             ..CaptionObject::default()
         };
-        let mut ids = table;
+        let mut ids = Table;
         assert_eq!(
             s(&build(&station, 0, true, None, &mut ids).unwrap()),
             "Interspace Base"
@@ -389,6 +509,109 @@ mod tests {
         assert_eq!(
             s(&build(&station, 1, true, None, &mut ids).unwrap()),
             "Newark Station"
+        );
+    }
+
+    /// An NPC fighter's names as `BuildNpcName` makes them: a named
+    /// leader's designation first, the pilot's first and last name second.
+    fn pilot(first: Option<u32>) -> CaptionObject {
+        let mut name1 = FmtStr::new(0);
+        if let Some(desig) = first {
+            name1 = FmtStr::new(0x3f24);
+            name1.append_string(10);
+            name1.append_string(desig);
+            name1.append_int(3);
+        }
+        let mut name2 = FmtStr::new(0x3f23);
+        name2.append_string(40);
+        name2.append_string(41);
+        CaptionObject {
+            type_bits: 0x1_0000,
+            ids_name: 50,
+            eq_obj: true,
+            affiliation: Some(1),
+            short_name: 10,
+            names: Some(VibeNames {
+                name1,
+                name2,
+                display_name: Vec::new(),
+            }),
+            ..CaptionObject::default()
+        }
+    }
+
+    #[test]
+    fn an_npc_ship_is_named_by_its_reputation_instance() {
+        let mut t = Table;
+        // No first name: an empty name line, the faction's short name and
+        // the pilot as the location line.
+        let ship = pilot(None);
+        assert_eq!(s(&build(&ship, 0, true, None, &mut t).unwrap()), "");
+        assert_eq!(
+            s(&build(&ship, 1, true, None, &mut t).unwrap()),
+            "Police - Juni Hatcher"
+        );
+        assert_eq!(
+            s(&build(&ship, 1, false, None, &mut t).unwrap()),
+            "Juni Hatcher"
+        );
+        assert_eq!(
+            s(&build(&ship, 2, true, None, &mut t).unwrap()),
+            "Police - Juni Hatcher"
+        );
+        // A one-space short name is left out.
+        let spaced = CaptionObject {
+            short_name: 12,
+            ..pilot(None)
+        };
+        assert_eq!(
+            s(&build(&spaced, 1, true, None, &mut t).unwrap()),
+            "Juni Hatcher"
+        );
+        // A leader: the designation, then the pilot without the faction.
+        let leader = pilot(Some(42));
+        assert_eq!(
+            s(&build(&leader, 0, true, None, &mut t).unwrap()),
+            "Police Alpha-3"
+        );
+        assert_eq!(
+            s(&build(&leader, 1, true, None, &mut t).unwrap()),
+            "Juni Hatcher"
+        );
+        assert_eq!(
+            s(&build(&leader, 2, true, None, &mut t).unwrap()),
+            "Police Alpha-3\nJuni Hatcher"
+        );
+    }
+
+    #[test]
+    fn a_player_ship_is_named_by_its_display_name() {
+        let mut t = Table;
+        let mut ship = pilot(None);
+        ship.owner_player = 1;
+        ship.names.as_mut().unwrap().display_name = wide("Trent");
+        assert_eq!(s(&build(&ship, 1, true, None, &mut t).unwrap()), "Trent");
+        // Without a faction only the display name answers, and only for
+        // the location line.
+        ship.affiliation = None;
+        assert_eq!(build(&ship, 0, true, None, &mut t), None);
+        assert_eq!(s(&build(&ship, 1, true, None, &mut t).unwrap()), "Trent");
+        ship.owner_player = 0;
+        assert_eq!(build(&ship, 1, true, None, &mut t), None);
+    }
+
+    #[test]
+    fn a_ship_without_names_takes_the_base_captions() {
+        let mut t = Table;
+        let ship = CaptionObject {
+            names: None,
+            ..pilot(None)
+        };
+        // `HudObjectKindIds` has no ship kind: the faction and the
+        // archetype's name.
+        assert_eq!(
+            s(&build(&ship, 0, true, None, &mut t).unwrap()),
+            "Police Defender"
         );
     }
 }

@@ -27,9 +27,12 @@ pub mod contact_list;
 pub mod core;
 pub mod cruise_progress;
 pub mod damage_indicator;
+pub mod fire;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
+pub mod reputation;
+pub mod shield;
 pub mod status;
 pub mod steer;
 pub mod target;
@@ -578,10 +581,28 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         maneuvers::set_flight(ui, window, flight);
     }
     if let Some(window) = window(status::ITEM_NAME) {
-        let ship = match (player.world.as_deref_mut(), ship) {
+        let mut ship = match (player.world.as_deref_mut(), ship) {
             (Some(world), Some(h)) => status::live::ship_from_world(world, h),
             _ => None,
         };
+        // The docking hold's caption of the ship's target and the loot in
+        // reach (`HudBuildObjectCaption`, `IsLootInReach`).
+        let mut loot_in_reach = false;
+        if let (Some(world), Some(h)) = (player.world.as_deref_mut(), player.ship) {
+            if let Some(behavior) = ship.as_mut().and_then(|s| {
+                let tradelane = s.tradelane;
+                s.behavior
+                    .as_mut()
+                    .filter(|b| b.opaque_168 == 0 && !tradelane && b.docking_port_status != 0)
+            }) {
+                let mut names = hud.solar_names.borrow_mut();
+                behavior.target_caption =
+                    status::live::docking_target_caption(world, h, &mut names, ui);
+            }
+            if let Some(objects) = player.objects {
+                loot_in_reach = crate::player_tractor::loot_in_reach(world, h, objects);
+            }
+        }
         let count = |arch: &[u8]| {
             status::live::non_mission_count(player.equipment, neuron_core::id::create_id(arch))
         };
@@ -596,6 +617,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             repair_count: count(status::NANOBOT_ARCH),
             battery_count: count(status::SHIELD_BATTERY_ARCH),
             ..status::StatusInput::default()
+        };
+        let input = status::StatusInput {
+            loot_in_reach,
+            ..input
         };
         status::update_input(ui, window, input);
     }
@@ -679,6 +704,22 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 None => contact_list::source::WorldContacts::default(),
             },
         );
+        // What the draw reads of the rows' objects this frame.
+        if let (Some(rows), Some(world)) = (
+            contact_list::drawn_ids(ui, window),
+            player.world.as_deref_mut(),
+        ) {
+            let system = ship
+                .and_then(|h| world.get(h))
+                .and_then(|o| o.simple.system)
+                .unwrap_or(0);
+            let mut names = hud.solar_names.borrow_mut();
+            let looks =
+                contact_list::source::read_looks(world, ship, &rows, visited, system, &mut names);
+            let system = target_view::caption_system(world, system);
+            contact_list::set_looks(ui, window, looks, system);
+            contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
+        }
     }
     // The targetable objects' waypoints: the player's and the best path's
     // records, resolved.
@@ -737,8 +778,15 @@ pub fn apply_commands(
         ship_arch,
         single_player,
         credits,
+        objects,
+        fires,
     } = client;
     let mut out = Vec::new();
+    // `GetAimPoint` of the targetable objects, where the fire commands aim.
+    let aim = ui
+        .find_by_name(targetable_objects::SECTION)
+        .and_then(|w| ui.widget::<targetable_objects::HudTargetableObjects>(w))
+        .map(|t| t.aim_point);
     let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
         packets
             .into_iter()
@@ -855,6 +903,26 @@ pub fn apply_commands(
                     }
                     weapon_groups::aim_toggled_gun(world, ship, equip);
                     toggles.text = Some(groups.store_active(world, Some(ship), groups.current));
+                }
+            }
+            // `TractorInAllLoot`: the loot near the ship to its tractor.
+            status::ShipCommand::TractorAllLoot => {
+                if let (Some(ship), Some(objects)) = (ship, objects)
+                    && let Some(p) =
+                        crate::player_tractor::tractor_in_all_loot(world, ship, objects)
+                {
+                    common(&mut out, CommonMessage::TractorObjects(p));
+                }
+            }
+            // The fire commands, fired by the space state (D1287).
+            status::ShipCommand::FireLauncher(_)
+            | status::ShipCommand::FireGroup { .. }
+            | status::ShipCommand::FireSeekers(_)
+            | status::ShipCommand::FireDroppers(_) => {
+                if let Some(ship) = ship
+                    && let Some(fire) = fire::status_fire(command, world, ship, groups, aim)
+                {
+                    fires.push(fire);
                 }
             }
         }
@@ -978,6 +1046,30 @@ pub fn apply_commands(
             }
         }
     }
+    // The target panel's `USER_TRACTOR_BEAM` (`RequestTractor` of the
+    // ship's target).
+    let tractor = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_tractor));
+    if tractor && let Some(ship) = ship {
+        let target = world
+            .inspect(ship)
+            .and_then(|i| i.ship)
+            .and_then(|s| s.target);
+        for message in crate::player_tractor::request_tractor(world, ship, target) {
+            common(&mut out, message);
+        }
+    }
+    // The target panel's `USER_FIRE_FORWARD`: every active launcher along
+    // its barrels, fired by the space state (D1287).
+    let forward = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_fire_forward));
+    if forward && ship.is_some() {
+        fires.push(fire::FireRequest::default());
+    }
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));
@@ -1024,6 +1116,11 @@ pub struct PlayerCommandState<'a> {
     pub single_player: bool,
     /// `GetPlayerCreditsbaseline`.
     pub credits: u32,
+    /// The client's objects (`TractorInAllLoot`'s loot bucket).
+    pub objects: Option<&'a crate::objects::ClientObjects>,
+    /// The fire commands taken, for the space state to fire
+    /// (`CliShipFireWeapons`, D1287).
+    pub fires: &'a mut Vec<fire::FireRequest>,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

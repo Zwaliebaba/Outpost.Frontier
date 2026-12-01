@@ -12,8 +12,10 @@
 //! layout pass, the filters' and the scroll bar's messages
 //! (`SetProperty`), and the next and previous row's commands (`OnEvent`,
 //! `SelectEntry`), whose selection the client applies
-//! ([`take_selection`]). The labels, the colours, the rows' clicks and
-//! `UpdateInactive` are D1126's; the data the client does not keep yet
+//! ([`take_selection`]), the rows' clicks, `UpdateInactive`, and the
+//! draw's names, labels and colours over the rows' objects as the client
+//! reads them each frame ([`label`], [`source::read_looks`]). The comm's
+//! chat icon is D1126's; the data the client does not keep yet
 //! (waypoints, the watch list, the formation) D2003's.
 //!
 use neuron_client::ui::children::{
@@ -28,8 +30,14 @@ use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, V
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
+use std::collections::BTreeMap;
+
+use neuron_client::text::font::FontId;
+use neuron_client::ui::pulse::palette;
+
 use super::HudItem;
 
+pub mod label;
 pub mod rebuild;
 pub mod source;
 
@@ -149,6 +157,21 @@ pub struct HudContactList {
     /// The waypoint rows selected (their kind, 4 or 3, and index), for the
     /// HUD's waypoint ([`take_waypoint_selections`]).
     pub pending_waypoints: Vec<(i32, i32)>,
+    /// The rows' objects as the draw reads them this frame, by id
+    /// ([`set_looks`]); a gone object has none.
+    pub looks: BTreeMap<u32, label::RowLook>,
+    /// The player's system, for a ring's location line.
+    pub system: Option<crate::hud::caption::CaptionSystem>,
+    /// The client objects' labels (`Font::String` +0x48), by object id.
+    pub labels: BTreeMap<u32, label::ObjectLabel>,
+    /// `RowLabels`: the object whose label each row lends its name text
+    /// in the draw.
+    pub row_labels: [Option<u32>; ROWS],
+    /// `HudSmallFont` and `PlayerNameFont` (`FindMenuFontImp`).
+    pub fonts: (Option<FontId>, Option<FontId>),
+    /// `GetPlayerCharacterNamebaseline`, the player's own row's name (the
+    /// formation list's; the character's name is D1126's).
+    pub own_name: Vec<u16>,
 }
 
 impl HudContactList {
@@ -474,21 +497,47 @@ impl Widget for HudContactList {
             ui.base_update(id);
         }
     }
+    /// `HUD_ContactList::UpdateInactive`: shown again, every child with
+    /// it, while the target panel's mode is 0 or 2 with the cursor, the
+    /// player and no letterbox; then `Win3D::UpdateInactive`.
+    fn update_inactive(&mut self, ui: &mut Ui, id: NodeId) {
+        let mode = ui
+            .find_by_name(super::target::NAME)
+            .and_then(|t| ui.widget::<super::target::HudTarget>(t))
+            .map_or(3, |t| t.get_mode(false));
+        if (mode == 0 || mode == 2)
+            && ui.cursor_drawn
+            && ui.services.player_ship()
+            && !ui.services.letterbox_visible()
+        {
+            base::set_hidden_with_children(ui, id, false);
+        }
+        ui.base_update_inactive(id);
+    }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `HUD_ContactList::Draw`: with the gate [`prepare`] took, the rows
-    /// laid out again after a rebuild or a scroll, then the children.
+    /// `HUD_ContactList::Draw`: with the gate [`prepare`] took, the rows'
+    /// labels dropped, the selected filter button highlighted, the rows
+    /// laid out again after a rebuild or a scroll or else refreshed, then
+    /// the children with the labels lent to the rows ([`Self::draw_rows`]).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if !std::mem::take(&mut self.drawn) {
             return;
         }
+        self.row_labels = [None; ROWS];
+        // The reference's order: important, ships, solar, all, loot.
+        for (slot, mode) in [(0, 0), (1, 1), (2, 2), (4, 4), (3, 3)] {
+            if let Some(button) = self.c.filters[slot] {
+                let on = usize::from(self.filter_mode == mode);
+                ui.property(button, Property::Other(0xc, on, 0));
+            }
+        }
         let rebuilt = std::mem::take(&mut self.rebuilt);
-        self.layout(ui, rebuilt);
-        ui.draw_children(id, host);
+        self.draw_rows(ui, id, host, rebuilt);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -657,34 +706,173 @@ fn set_flags(ui: &mut Ui, node: Option<NodeId>, on: bool) {
 }
 
 impl HudContactList {
-    /// `Draw`'s layout pass, after a rebuild or a scroll: each row from
-    /// the first visible one shown with its range, name offset and icon,
-    /// the rows past the end hidden, the scroll bar's range. Without a
-    /// rebuild or a scroll the reference only refreshes the labels and the
-    /// colours, which the tree does not hold (D2003). The names' labels
-    /// (`ApplyRowLabel`) and the colours are D2003's: a labelled row's
-    /// name text keeps its own text, as the reference's does after the
-    /// draw.
-    fn layout(&mut self, ui: &mut Ui, rebuilt: bool) {
+    /// `Draw`'s rows: after a rebuild or a scroll the layout pass, else the
+    /// refresh pass; then the rows' labels lent to their name texts for
+    /// the children's draw (`SwapRowLabels` around `WinControl::Draw`).
+    fn draw_rows(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost, rebuilt: bool) {
         let count = self.entries.len();
         let max_top = count.saturating_sub(ROWS);
         if self.scroll_pos as usize > max_top {
             self.scroll_pos = u32::try_from(max_top).unwrap_or(u32::MAX);
         }
         if self.last_scroll == i64::from(self.scroll_pos) && !rebuilt {
-            return;
+            self.refresh(ui);
+        } else {
+            self.layout(ui);
         }
+        self.swap_row_labels(ui);
+        ui.draw_children(id, host);
+        self.swap_row_labels(ui);
+    }
+
+    /// `SwapRowLabels`: each row with a label swaps it with its name
+    /// text's own string; the second call puts them back.
+    fn swap_row_labels(&mut self, ui: &mut Ui) {
+        for row in 0..ROWS {
+            let (Some(object), Some(node)) = (self.row_labels[row], self.c.name_texts[row]) else {
+                continue;
+            };
+            let Some(label) = self.labels.get_mut(&object) else {
+                continue;
+            };
+            if let Some(t) = ui.widget_mut::<TextControlWidget>(node) {
+                std::mem::swap(&mut t.text.text, &mut label.text);
+            }
+        }
+    }
+
+    /// The row's object's label, when it is still good
+    /// (`GetFlag3IfSurfaceWidthUnchanged`).
+    fn valid_label(&self, ui: &Ui, object: u32) -> bool {
+        self.labels.get(&object).is_some_and(|l| l.valid(ui))
+    }
+
+    /// `IsEntryTarget(entry, player's target, by object)` for an object's
+    /// row; a waypoint's rows are D2003's.
+    fn is_target(&self, entry: &rebuild::ContactEntry) -> bool {
+        self.looks.contains_key(&entry.id) && self.target_id == Some(entry.id)
+    }
+
+    /// The row's colour: violet for a waypoint, else the object's
+    /// reputation colour; the target's amber, else pulsed under the
+    /// cursor (`ContactCursorRay` on the icon, range or name, the pick not
+    /// blocked); set on the three controls.
+    fn colour_row(&self, ui: &mut Ui, row: usize, entry: &rebuild::ContactEntry, base: u32) {
+        let c = self.c;
+        let mut colour = base;
+        if self.is_target(entry) {
+            colour = palette::AMBER;
+        } else {
+            let ray =
+                neuron_client::ui::widescreen::cursor_ray(&ui.camera, ui.cursor.0, ui.cursor.1);
+            let hot = [c.icons[row], c.range_texts[row], c.name_texts[row]]
+                .into_iter()
+                .flatten()
+                .any(|node| ui.with_widget(node, false, |w, ui| w.hit_test(ui, node, ray)));
+            if hot && !mouse_pick_blocked(ui) {
+                colour = ui.pulse.blend_from(colour);
+            }
+        }
+        let rgba = colour.to_le_bytes();
+        for node in [c.icons[row], c.range_texts[row], c.name_texts[row]]
+            .into_iter()
+            .flatten()
+        {
+            ui.property(node, Property::Colour(rgba, true));
+        }
+    }
+
+    /// The row's icon mesh and montage tile, set when the mesh differs.
+    /// The comm's watched object's chat icon is D1126's.
+    fn set_icon(&self, ui: &mut Ui, row: usize, kind: usize) {
+        let Some(icon) = self.c.icons[row] else {
+            return;
+        };
+        let mut current = Vec::new();
+        ui.property(icon, Property::GetMeshPath(&mut current, 0x100));
+        if current != ICON_PATHS[kind] {
+            ui.property(icon, Property::Mesh(ICON_PATHS[kind], b""));
+            let tile = ui.montage_tile(ICON_PATHS[kind]);
+            if let Some(b) =
+                ui.widget_mut::<neuron_client::ui::controls::button::ButtonWidget>(icon)
+            {
+                b.button.montage_tile = tile;
+            }
+        }
+    }
+
+    /// `Draw`'s refresh pass, the same rows as last time: each row's
+    /// object lends its label when it is still good, the icon and the
+    /// colour are set again. A gone object's row and a white ship no
+    /// player flies without a faction mark the list dirty and give their
+    /// row to the next.
+    fn refresh(&mut self, ui: &mut Ui) {
+        let mut row = 0;
+        let entries = std::mem::take(&mut self.entries);
+        for entry in entries.iter().skip(self.scroll_pos as usize) {
+            let waypoint = entry.kind == 4 || entry.kind == 3;
+            let look = self.looks.get(&entry.id).cloned();
+            match &look {
+                None if !waypoint => {
+                    self.dirty = true;
+                    continue;
+                }
+                Some(_) if self.valid_label(ui, entry.id) => {
+                    self.row_labels[row] = Some(entry.id);
+                }
+                _ => {}
+            }
+            let kind = usize::try_from(entry.kind).unwrap_or(0).min(15);
+            self.set_icon(ui, row, kind);
+            let colour = match &look {
+                _ if waypoint => palette::ORANGE,
+                Some(look) => {
+                    let ship_npc = matches!(&look.name, label::NameSource::Ship(s) if !s.is_player);
+                    if look.colour & 0xff_ffff == palette::WHITE & 0xff_ffff
+                        && ship_npc
+                        && look.unaffiliated_npc
+                    {
+                        self.dirty = true;
+                        continue;
+                    }
+                    look.colour
+                }
+                None => palette::WHITE,
+            };
+            self.colour_row(ui, row, entry, colour);
+            row += 1;
+            if row >= ROWS {
+                break;
+            }
+        }
+        self.entries = entries;
+    }
+
+    /// `Draw`'s layout pass, after a rebuild or a scroll: each row from
+    /// the first visible one shown with its range and name, its name
+    /// text's font, offset and (without a label) text, its icon, colour
+    /// and tool tip; the rows past the end hidden; the scroll bar's range.
+    /// A row's name ([`label::row_name`]) is its object's label when that
+    /// is still good (a trade lane's is made again every 30 seconds);
+    /// the rows the naming leaves out give their place to the next.
+    fn layout(&mut self, ui: &mut Ui) {
+        let count = self.entries.len();
         self.last_scroll = i64::from(self.scroll_pos);
+        let mut refresh_names = false;
         if self.name_refresh_timer > NAME_REFRESH_SECONDS {
             self.name_refresh_timer = 0.0;
+            refresh_names = true;
         }
         let c = self.c;
         let mut row = 0;
-        for entry in self.entries.iter().skip(self.scroll_pos as usize) {
+        let entries = std::mem::take(&mut self.entries);
+        for entry in entries.iter().skip(self.scroll_pos as usize) {
             set_flags(ui, c.icons[row], true);
             set_flags(ui, c.range_texts[row], true);
             set_flags(ui, c.name_texts[row], true);
-            if entry.object.is_none() && entry.kind != 4 && entry.kind != 3 {
+            let waypoint = entry.kind == 4 || entry.kind == 3;
+            let look = self.looks.get(&entry.id).cloned();
+            if look.is_none() && !waypoint {
                 self.dirty = true;
                 continue;
             }
@@ -696,36 +884,78 @@ impl HudContactList {
                     }
                 }
             }
-            // The rows the reference's naming skips: an unnamed ship
-            // (every ship listed is named here, D2003) and a nomad with
-            // ship type bits.
-            let skip = entry.object.as_ref().is_some_and(|o| {
-                !o.ship && entry.kind == 0xa && o.type_bits.is_some_and(|b| b & 0x7f_0000 != 0)
-            });
-            if skip {
-                continue;
+            let name = if look.is_some()
+                && self.valid_label(ui, entry.id)
+                && !(refresh_names && entry.kind == 7)
+            {
+                // The object's label is still good.
+                self.row_labels[row] = Some(entry.id);
+                None
+            } else {
+                Some(label::row_name(
+                    entry,
+                    look.as_ref(),
+                    self.player_id,
+                    &self.own_name,
+                    self.system,
+                    &mut crate::hud::caption::UiText(ui),
+                ))
+            };
+            let mut text = None;
+            match name {
+                Some(label::RowName::Skip) => continue,
+                Some(label::RowName::Label {
+                    text: name,
+                    player_font,
+                }) => {
+                    let font = if player_font {
+                        self.fonts.1
+                    } else {
+                        self.fonts.0
+                    };
+                    let mut object_label = self.labels.remove(&entry.id).unwrap_or_default();
+                    label::apply_row_label(ui, &mut object_label, font, &name);
+                    self.labels.insert(entry.id, object_label);
+                    self.row_labels[row] = Some(entry.id);
+                }
+                Some(label::RowName::Text(name)) => text = Some(name),
+                None => {}
             }
             if let Some(name) = c.name_texts[row] {
+                let labelled = self.row_labels[row].is_some();
+                let other_player = entry.kind == 0xe || entry.kind == 0xf;
+                if !labelled {
+                    let font: &[u8] = if other_player {
+                        b"PlayerName"
+                    } else {
+                        b"HudSmall"
+                    };
+                    ui.with_widget(name, (), |w, ui| {
+                        if let Some(t) = w.as_any_mut().downcast_mut::<TextControlWidget>() {
+                            t.text.set_font_by_name(ui, font);
+                        }
+                    });
+                }
                 let home = ui.win_control(name).map_or(Vector::ZERO, |w| w.home_offset);
                 let mut offset = home;
-                if entry.kind == 0xe || entry.kind == 0xf {
+                if other_player {
                     offset.y = r(f64::from(offset.y) - GROUP_NAME_DROP);
                 }
                 ui.property(name, Property::Offset(offset));
+                if !labelled {
+                    let text = text.unwrap_or_default();
+                    ui.property(name, Property::SetText(Some(&text)));
+                }
             }
             let kind = usize::try_from(entry.kind).unwrap_or(0).min(15);
+            self.set_icon(ui, row, kind);
+            let colour = match &look {
+                _ if waypoint => palette::ORANGE,
+                Some(look) => look.colour,
+                None => palette::WHITE,
+            };
+            self.colour_row(ui, row, entry, colour);
             if let Some(icon) = c.icons[row] {
-                let mut current = Vec::new();
-                ui.property(icon, Property::GetMeshPath(&mut current, 0x100));
-                if current != ICON_PATHS[kind] {
-                    ui.property(icon, Property::Mesh(ICON_PATHS[kind], b""));
-                    let tile = ui.montage_tile(ICON_PATHS[kind]);
-                    if let Some(b) =
-                        ui.widget_mut::<neuron_client::ui::controls::button::ButtonWidget>(icon)
-                    {
-                        b.button.montage_tile = tile;
-                    }
-                }
                 ui.property(icon, Property::ToolTip(TOOLTIP_IDS[kind]));
             }
             row += 1;
@@ -733,6 +963,7 @@ impl HudContactList {
                 break;
             }
         }
+        self.entries = entries;
         for hidden in row..ROWS {
             set_flags(ui, c.range_texts[hidden], false);
             set_flags(ui, c.name_texts[hidden], false);
@@ -745,12 +976,65 @@ impl HudContactList {
     }
 }
 
-/// `HudIsMousePickBlocked`: blocked without the cursor, while the local
-/// server's tick is paused, and without the player's ship. The NeuroNet
-/// screen's test, the location's transition and the docked player's
-/// answer are D2000's.
+/// Hands the list what its draw reads this frame: the rows' objects'
+/// looks ([`source::read_looks`]) and the player's system for a ring's
+/// location line.
+pub fn set_looks(
+    ui: &mut Ui,
+    window: NodeId,
+    looks: BTreeMap<u32, label::RowLook>,
+    system: Option<crate::hud::caption::CaptionSystem>,
+) {
+    if let Some(list) = ui.widget_mut::<HudContactList>(window) {
+        list.looks = looks;
+        list.system = system;
+    }
+}
+
+/// The labels of the client objects that are gone (`alive` answers
+/// false) given back, as the objects' destruction frees theirs.
+pub fn prune_labels(ui: &mut Ui, window: NodeId, alive: impl Fn(u32) -> bool) {
+    let Some(list) = ui.widget_mut::<HudContactList>(window) else {
+        return;
+    };
+    let mut labels = std::mem::take(&mut list.labels);
+    labels.retain(|&id, label| {
+        let keep = alive(id);
+        if !keep {
+            label.text.clear_contents(ui);
+        }
+        keep
+    });
+    if let Some(list) = ui.widget_mut::<HudContactList>(window) {
+        list.labels = labels;
+    }
+}
+
+/// The rows' object ids, when the list draws this frame (what
+/// [`source::read_looks`] reads).
+#[must_use]
+pub fn drawn_ids(ui: &Ui, window: NodeId) -> Option<Vec<u32>> {
+    let list = ui.widget::<HudContactList>(window)?;
+    list.drawn
+        .then(|| list.entries.iter().map(|e| e.id).collect())
+}
+
+/// `HudIsMousePickBlocked` (`hud_target.cpp:413-438`): blocked while a
+/// NeuroNet screen is up, without the cursor, while the local server's
+/// tick is paused and while the location is in transition; not blocked when
+/// docked; otherwise blocked without the player's ship.
 pub fn mouse_pick_blocked(ui: &mut Ui) -> bool {
-    !ui.cursor_drawn || ui.services.skip_local_server_tick() || !ui.services.player_ship()
+    if ui.services.nn_screen_up()
+        || !ui.cursor_drawn
+        || ui.services.skip_local_server_tick()
+        || ui.services.location_in_transition()
+    {
+        return true;
+    }
+    if ui.services.docked() {
+        return false;
+    }
+    !ui.services.player_ship()
 }
 
 /// The element (`HUD_ContactList`'s `HUDItem` face).
@@ -840,6 +1124,11 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         list.name_refresh_timer = 0.0;
         list.last_scroll = -1;
     }
+    let find = |name: &[u8]| ui.fonts.as_ref().and_then(|f| f.find_font(name));
+    let fonts = (find(b"HudSmall"), find(b"PlayerName"));
+    if let Some(list) = ui.widget_mut::<HudContactList>(id) {
+        list.fonts = fonts;
+    }
     Some(Box::new(HudContactListItem { window: id }))
 }
 
@@ -848,6 +1137,78 @@ mod tests {
     use neuron_client::ui::widescreen::Surface;
 
     use super::*;
+
+    /// `HudIsMousePickBlocked`'s order: the NeuroNet screen, the cursor,
+    /// the paused tick and the transition block; docked does not; else the
+    /// player's ship decides.
+    #[test]
+    fn the_pick_is_blocked_in_the_references_order() {
+        #[derive(Clone, Copy, Default)]
+        struct State {
+            screen: bool,
+            paused: bool,
+            transition: bool,
+            docked: bool,
+            ship: bool,
+        }
+        struct Services(State);
+        impl neuron_client::ui::services::UiServices for Services {
+            fn nn_screen_up(&mut self) -> bool {
+                self.0.screen
+            }
+            fn skip_local_server_tick(&mut self) -> bool {
+                self.0.paused
+            }
+            fn location_in_transition(&mut self) -> bool {
+                self.0.transition
+            }
+            fn docked(&mut self) -> bool {
+                self.0.docked
+            }
+            fn player_ship(&mut self) -> bool {
+                self.0.ship
+            }
+        }
+        let blocked = |cursor: bool, state: State| {
+            let mut ui = Ui::new(Surface::new(1024, 768));
+            ui.cursor_drawn = cursor;
+            ui.services = Box::new(Services(state));
+            mouse_pick_blocked(&mut ui)
+        };
+        let flying = State {
+            ship: true,
+            ..State::default()
+        };
+        assert!(!blocked(true, flying));
+        assert!(blocked(false, flying), "no cursor");
+        for state in [
+            State {
+                screen: true,
+                ..flying
+            },
+            State {
+                paused: true,
+                ..flying
+            },
+            State {
+                transition: true,
+                ..flying
+            },
+            State {
+                screen: true,
+                docked: true,
+                ..flying
+            },
+        ] {
+            assert!(blocked(true, state));
+        }
+        let docked = State {
+            docked: true,
+            ..State::default()
+        };
+        assert!(!blocked(true, docked), "docked without a ship");
+        assert!(blocked(true, State::default()), "in space without a ship");
+    }
 
     #[test]
     fn the_window_is_shown_with_every_child_hidden() {
@@ -996,5 +1357,220 @@ mod tests {
         item.render(&mut ui, &cx);
         assert!(filters.iter().all(|&f| !shown(&ui, f)));
         assert!(shown(&ui, title));
+    }
+
+    /// A list in flight with `entries` and `looks`, drawn once after a
+    /// rebuild, with the player's target `target`.
+    fn drawn_list(
+        entries: Vec<rebuild::ContactEntry>,
+        looks: BTreeMap<u32, label::RowLook>,
+        target: Option<u32>,
+        hover: Option<usize>,
+    ) -> (Ui, NodeId) {
+        use neuron_core::catalog::{TextCatalog, TextCatalogs};
+        struct InFlight;
+        impl neuron_client::ui::services::UiServices for InFlight {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.services = Box::new(InFlight);
+        ui.cursor_drawn = true;
+        let mut catalog = TextCatalog::new();
+        for (ids, text) in [
+            (0x4a2_u16, "Unknown Station"),
+            (10, "Police"),
+            (50, "Defender"),
+            (60, "Newark Station"),
+        ] {
+            catalog
+                .add_string(ids, text.encode_utf16().collect())
+                .unwrap();
+        }
+        let mut catalogs = TextCatalogs::new();
+        catalogs.register(Some(catalog));
+        ui.catalogs = Some(std::rc::Rc::new(catalogs));
+        let mut reader = IniReader::new();
+        let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+        {
+            let list = ui.widget_mut::<HudContactList>(id).unwrap();
+            list.entries = entries;
+            list.target_id = target;
+            list.player_id = 1;
+            list.drawn = true;
+            list.rebuilt = true;
+        }
+        set_looks(&mut ui, id, looks, None);
+        let mut host = neuron_client::ui::tree::QuadHost::default();
+        ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+        if let Some(row) = hover {
+            // The cursor on the row's icon, then the refresh pass.
+            let icon = ui.widget::<HudContactList>(id).unwrap().c.icons[row].unwrap();
+            let at = ui.node(icon).unwrap().position;
+            let (x, y, _) = ui.camera.project(at).expect("on screen");
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                ui.cursor = (x.round() as i32, y.round() as i32);
+            }
+            ui.widget_mut::<HudContactList>(id).unwrap().drawn = true;
+            ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+        }
+        (ui, id)
+    }
+
+    fn entry(kind: i32, id: u32) -> rebuild::ContactEntry {
+        rebuild::ContactEntry {
+            kind,
+            object: Some(rebuild::ContactObject::default()),
+            id,
+            ..rebuild::ContactEntry::default()
+        }
+    }
+
+    fn npc(colour: u32, short_name: u32) -> label::RowLook {
+        label::RowLook {
+            colour,
+            name: label::NameSource::Ship(label::ShipName {
+                short_name,
+                ids_name: 50,
+                type_bits: 0x1_0000,
+                ..label::ShipName::default()
+            }),
+            ..label::RowLook::default()
+        }
+    }
+
+    fn solar(unvisited: bool) -> label::RowLook {
+        label::RowLook {
+            colour: palette::GREEN,
+            name: label::NameSource::Simple(label::SimpleName {
+                type_bits: 0x4,
+                unvisited,
+                ids_name: 60,
+                caption: None,
+            }),
+            ..label::RowLook::default()
+        }
+    }
+
+    fn name_text(ui: &Ui, id: NodeId, row: usize) -> (Option<String>, [u8; 4]) {
+        let node = ui.widget::<HudContactList>(id).unwrap().c.name_texts[row].unwrap();
+        let t = &ui.widget::<TextControlWidget>(node).unwrap().text;
+        (
+            t.text.text().map(String::from_utf16_lossy),
+            t.override_colour,
+        )
+    }
+
+    fn label_text(ui: &Ui, id: NodeId, object: u32) -> Option<String> {
+        let list = ui.widget::<HudContactList>(id).unwrap();
+        list.labels
+            .get(&object)
+            .and_then(|l| l.text.text().map(String::from_utf16_lossy))
+    }
+
+    #[test]
+    fn the_rows_are_labelled_by_their_names_and_coloured_by_reputation() {
+        let entries = vec![
+            entry(5, 10),
+            // An unnamed fighter (no pilot, no short name shown): left
+            // out, the next object takes its row.
+            entry(0, 11),
+            entry(2, 12),
+            entry(2, 13),
+            entry(5, 14),
+        ];
+        let mut looks = BTreeMap::new();
+        looks.insert(10, npc(palette::RED, 10));
+        looks.insert(11, npc(palette::WHITE, 0));
+        looks.insert(12, solar(false));
+        looks.insert(13, solar(true));
+        // 14 is gone: the list is dirty and its row stays empty.
+        let (ui, id) = drawn_list(entries, looks, Some(12), None);
+        let list = ui.widget::<HudContactList>(id).unwrap();
+        assert!(list.dirty);
+        // The rows lent their objects' labels (kept until the next draw).
+        assert_eq!(list.row_labels[..3], [Some(10), Some(12), None]);
+        // The labels hold the names; the labelled rows' name texts keep no
+        // text after the draw, as the reference's.
+        assert_eq!(
+            label_text(&ui, id, 10).as_deref(),
+            Some("Police - Defender")
+        );
+        assert_eq!(label_text(&ui, id, 12).as_deref(), Some("Newark Station"));
+        assert_eq!(label_text(&ui, id, 11), None);
+        assert_eq!(name_text(&ui, id, 0), (None, palette::RED.to_le_bytes()));
+        // The target's row is amber.
+        assert_eq!(name_text(&ui, id, 1), (None, palette::AMBER.to_le_bytes()));
+        // An unvisited solar's type is its name text's own.
+        assert_eq!(
+            name_text(&ui, id, 2),
+            (Some("Unknown Station".into()), palette::GREEN.to_le_bytes())
+        );
+        let shown = |row: usize| {
+            let n = list.c.name_texts[row].unwrap();
+            ui.node(n).unwrap().is(ACTIVE | VISIBLE)
+        };
+        assert!(shown(2));
+        assert!(!shown(3), "the rows past the end hidden");
+    }
+
+    #[test]
+    fn the_refresh_pass_lends_the_labels_and_pulses_the_hovered_row() {
+        let entries = vec![entry(5, 10), entry(5, 11)];
+        let mut looks = BTreeMap::new();
+        looks.insert(10, npc(palette::RED, 10));
+        looks.insert(11, npc(palette::GREEN, 10));
+        let (ui, id) = drawn_list(entries, looks, None, Some(1));
+        let (_, colour) = name_text(&ui, id, 1);
+        let pulsed = ui.pulse.blend_from(palette::GREEN).to_le_bytes();
+        assert_eq!(colour, pulsed);
+        assert_eq!(name_text(&ui, id, 0).1, palette::RED.to_le_bytes());
+        assert_eq!(name_text(&ui, id, 1).0, None);
+        // A white ship no player flies without a faction gives its row up
+        // in the refresh pass and marks the list dirty.
+        let entries = vec![entry(5, 10), entry(5, 11)];
+        let mut looks = BTreeMap::new();
+        looks.insert(10, npc(palette::RED, 10));
+        looks.insert(
+            11,
+            label::RowLook {
+                unaffiliated_npc: true,
+                ..npc(palette::WHITE, 10)
+            },
+        );
+        let (ui, id) = drawn_list(entries, looks, None, Some(0));
+        assert!(ui.widget::<HudContactList>(id).unwrap().dirty);
+    }
+
+    #[test]
+    fn update_inactive_shows_the_list_in_the_contact_modes() {
+        struct InFlight;
+        impl neuron_client::ui::services::UiServices for InFlight {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.services = Box::new(InFlight);
+        let mut reader = IniReader::new();
+        let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+        let panel = ui.alloc(Some(Box::new(crate::hud::target::HudTarget {
+            expanded: true,
+            ..crate::hud::target::HudTarget::default()
+        })));
+        ui.node_mut(panel)
+            .unwrap()
+            .set_name(Some(crate::hud::target::NAME));
+        ui.register(panel);
+        let shown = |ui: &Ui| ui.node(id).unwrap().is(ACTIVE | VISIBLE);
+        base::set_hidden_with_children(&mut ui, id, true);
+        ui.cursor_drawn = false;
+        ui.with_widget(id, (), |w, ui| w.update_inactive(ui, id));
+        assert!(!shown(&ui), "without the cursor");
+        ui.cursor_drawn = true;
+        ui.with_widget(id, (), |w, ui| w.update_inactive(ui, id));
+        assert!(shown(&ui));
     }
 }
