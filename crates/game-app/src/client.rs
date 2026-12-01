@@ -175,6 +175,10 @@ impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
     fn post_key(&mut self, _: u32) -> bool {
         false
     }
+    #[cfg(windows)]
+    fn set_software_cursor(&mut self, x: i32, y: i32) -> bool {
+        neuron_client::platform::window::set_software_cursor(x, y)
+    }
 }
 
 impl Interface for Ui {
