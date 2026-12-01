@@ -561,6 +561,23 @@ pub fn script_spawn_lines(
         return Vec::new();
     };
     let mut out = Vec::new();
+    for (object, pose) in &script.made_characters {
+        let pose = pose.map(|f| neuron_core::math::Transform {
+            rotation: neuron_core::math::Matrix {
+                m: [
+                    [f.orient[0], f.orient[1], f.orient[2]],
+                    [f.orient[3], f.orient[4], f.orient[5]],
+                    [f.orient[6], f.orient[7], f.orient[8]],
+                ],
+            },
+            translation: neuron_core::math::Vector {
+                x: f.pos[0],
+                y: f.pos[1],
+                z: f.pos[2],
+            },
+        });
+        out.push(char_object_line(frame, object, pose.as_ref()));
+    }
     for r in &script.spawn_records {
         let mut j = head(frame, "gfspawn");
         j.str_bytes("file", script.script_file.as_deref().unwrap_or_default())
@@ -604,6 +621,9 @@ pub fn script_spawn_lines(
             }
             SpawnDetail::Scene(ambient) => {
                 j.float_array("ambient", ambient);
+            }
+            SpawnDetail::Deformable { key, placement } => {
+                j.uint("key", *key).int("placement", *placement);
             }
             SpawnDetail::None => {}
         }

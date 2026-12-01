@@ -19,6 +19,9 @@
 //! and the per-frame update are the next increments (D1712).
 
 use game_sim::data::Reports;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use game_sim::data::config::GameData;
 use game_sim::data::costume::Bodypart;
 use game_sim::object::bounds::HardpointSummary;
@@ -33,6 +36,10 @@ use super::room_runtime::RoomPlacement;
 use super::room_scenes::character_role;
 use super::script_sequence::{SceneProgram, ScriptCx, ScriptManager, SequenceId};
 use crate::engine_instance::InstanceEngine;
+
+/// A character as its room, the sequences and the scripts' DEFORMABLE
+/// entities share it.
+pub type SharedCharacter = Rc<RefCell<CharacterObject>>;
 
 /// A character's body and its level tables (`FCharacterLodSet`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -154,6 +161,15 @@ pub struct CharacterObject {
     pub script_state: i32,
     /// `RoomObject +0x04`: no self-update.
     pub no_update: bool,
+    /// The body's root bone instance (`GetEngineInstance`), -1 (`None`)
+    /// for none.
+    pub root: Option<InstanceId>,
+    /// `RoomObject +0x1c` (`SetFloat1C`): the height the body was given.
+    pub height: f32,
+    /// `RoomObject`'s light group, layer and render mode.
+    pub light_group: u8,
+    pub layer: u8,
+    pub render_mode: i32,
 }
 
 /// The shared parts a character is made with.
@@ -214,14 +230,21 @@ impl CharacterObject {
             own_script_playing: false,
             script_state: 0,
             no_update: true,
+            root: None,
+            height: 0.0,
+            light_group: 0,
+            layer: 0,
+            render_mode: 0,
             props,
         };
         let root = object.root(cx.engine.as_deref());
+        object.root = root;
         if let (Some(engine), Some(body), Some(_)) =
             (cx.engine.as_deref_mut(), object.lod.body, root)
         {
             engine.set_character_pose(body, Some(&desc.frame.pos), None, None);
             engine.set_character_pose(body, None, None, Some(desc.frame.pos[1]));
+            object.height = desc.frame.pos[1];
             engine.set_character_pose(body, None, Some(&desc.frame.orient), None);
         }
         if let Some(engine) = cx.engine.as_deref_mut() {
@@ -291,100 +314,36 @@ impl CharacterObject {
         self.hotspot_enabled = self.props.behavior_id != u32::MAX || self.role != 0;
     }
 
-    /// The rest of `Load`: no self-update; the idle script made the own
-    /// one unless it already is (`SetOwnScript` with the description's
-    /// spatial flag); then the own script run on by one full step and, when
-    /// above 0, by a random fraction (`rand() / 32768`).
-    pub fn start_own_script(
-        &mut self,
-        spatial: bool,
-        sequences: &mut ScriptManager,
-        rand: &mut CrtRand,
-        cx: &mut ScriptCx<'_>,
-    ) {
+    /// `TakeOverForScript(keep_own)`: a script takes the character over
+    /// (no more self-update); without `keep_own` the own script is let go
+    /// (its sequence, returned, is for the manager to destroy) and the
+    /// state is 1.
+    pub fn take_over_for_script(&mut self, keep_own: bool) -> Option<SequenceId> {
+        let mut doomed = None;
+        if !keep_own {
+            if let Some(id) = self.own_script.take() {
+                doomed = Some(id);
+                self.own_script_playing = false;
+                self.own_script_name = None;
+            }
+            self.script_state = 1;
+        }
         self.no_update = true;
-        let idle = self.props.script.clone();
-        self.set_own_script(idle.as_deref(), spatial, sequences, cx);
-        if let Some(id) = self.own_script
-            && let Some(sequence) = sequences.sequence_mut(id)
-        {
-            sequence.advance_current(1.0, cx.host);
-        }
-        let random = (f64::from(rand.rand()) * 3.051_757_812_5e-5) as f32;
-        if let Some(id) = self.own_script
-            && random > 0.0
-            && let Some(sequence) = sequences.sequence_mut(id)
-        {
-            sequence.advance_current(random, cx.host);
-        }
+        doomed
     }
 
-    /// `SetOwnScript(name, spatial)`: nothing when it already is the own
-    /// script; otherwise the old one destroyed and the new one made and,
-    /// unless a script has taken the character over, played.
-    pub fn set_own_script(
-        &mut self,
-        name: Option<&[u8]>,
-        spatial: bool,
-        sequences: &mut ScriptManager,
-        cx: &mut ScriptCx<'_>,
-    ) {
-        if let (Some(n), Some(own)) = (name, self.own_script_name.as_deref())
-            && eq_ignore_case(c_text(n), c_text(own))
-        {
+    /// `ResetScriptState(release)`: self-update again; with `release` the
+    /// own script forgotten (its sequence left to run), otherwise the
+    /// state is 2 (the next update restarts the own script).
+    pub fn reset_script_state(&mut self, release: bool) {
+        self.no_update = false;
+        if !release {
+            self.script_state = 2;
             return;
         }
-        if let Some(id) = self.own_script.take() {
-            sequences.destroy_sequence(id, cx.host);
-            self.own_script_playing = false;
-            self.own_script_name = None;
-        }
-        self.own_script_name = name.map(<[u8]>::to_vec);
-        self.own_script = self.create_own_script(name, spatial, sequences, cx);
-        if self.script_state != 0 {
-            return;
-        }
-        if let Some(id) = self.own_script
-            && let Some(sequence) = sequences.sequence_mut(id)
-        {
-            sequence.play(cx);
-            self.own_script_playing = true;
-        }
-    }
-
-    /// `CreateOwnScript(name, spatial)`: none for no name; otherwise a
-    /// sequence of the room playing the script, framed by the placement's
-    /// frame taken back through the script's own (`SceneProgramGetCsys`),
-    /// looping, without letterbox, camera restore or held time, and named
-    /// after the placement.
-    pub fn create_own_script(
-        &self,
-        name: Option<&[u8]>,
-        spatial: bool,
-        sequences: &mut ScriptManager,
-        cx: &mut ScriptCx<'_>,
-    ) -> Option<SequenceId> {
-        let name = name.filter(|n| !c_text(n).is_empty())?;
-        let id = sequences.create_sequence(Some(self.room), false);
-        let engine = SceneProgram::load(cx.source, name, cx.module, cx.reports);
-        let script_frame = engine.as_ref().map_or(Frame::IDENTITY, |e| e.csys(None));
-        let frame = self
-            .placement_frame
-            .map_or(Frame::IDENTITY, |p| p.from_frame(&script_frame.inverse()));
-        let sequence = sequences.sequence_mut(id)?;
-        sequence.add_script(name, 0, frame, engine, cx);
-        sequence.bind_mode = 1;
-        sequence.field_05 = true;
-        sequence.looping = true;
-        sequence.letterbox = false;
-        sequence.apply_spatial = spatial;
-        sequence.restore_camera = false;
-        sequence.hold_time = false;
-        sequence.priority = 0;
-        if let Some(n) = self.placement_name.as_deref() {
-            sequence.set_name(Some(n));
-        }
-        Some(id)
+        self.own_script = None;
+        self.own_script_playing = false;
+        self.own_script_name = None;
     }
 
     /// `~FCharacterObject`'s engine side: the accessories' instances
@@ -405,6 +364,121 @@ impl CharacterObject {
             engine.destroy_character(body);
         }
     }
+}
+
+/// The rest of `Load`: no self-update; the idle script made the own one
+/// unless it already is (`SetOwnScript` with the description's spatial
+/// flag); then the own script run on by one full step and, when above 0,
+/// by a random fraction (`rand() / 32768`).
+pub fn start_own_script(
+    character: &SharedCharacter,
+    spatial: bool,
+    sequences: &mut ScriptManager,
+    rand: &mut CrtRand,
+    cx: &mut ScriptCx<'_>,
+) {
+    character.borrow_mut().no_update = true;
+    let idle = character.borrow().props.script.clone();
+    set_own_script(character, idle.as_deref(), spatial, sequences, cx);
+    let own = character.borrow().own_script;
+    if let Some(id) = own
+        && let Some(sequence) = sequences.sequence_mut(id)
+    {
+        sequence.advance_current(1.0, cx.host);
+    }
+    let random = (f64::from(rand.rand()) * 3.051_757_812_5e-5) as f32;
+    let own = character.borrow().own_script;
+    if let Some(id) = own
+        && random > 0.0
+        && let Some(sequence) = sequences.sequence_mut(id)
+    {
+        sequence.advance_current(random, cx.host);
+    }
+    sequences.reap(cx.host);
+}
+
+/// `SetOwnScript(name, spatial)`: nothing when it already is the own
+/// script; otherwise the old one destroyed and the new one made and, unless
+/// a script has taken the character over, played.
+pub fn set_own_script(
+    character: &SharedCharacter,
+    name: Option<&[u8]>,
+    spatial: bool,
+    sequences: &mut ScriptManager,
+    cx: &mut ScriptCx<'_>,
+) {
+    let old = {
+        let mut c = character.borrow_mut();
+        if let (Some(n), Some(own)) = (name, c.own_script_name.as_deref())
+            && eq_ignore_case(c_text(n), c_text(own))
+        {
+            return;
+        }
+        let old = c.own_script.take();
+        if old.is_some() {
+            c.own_script_playing = false;
+            c.own_script_name = None;
+        }
+        c.own_script_name = name.map(<[u8]>::to_vec);
+        old
+    };
+    if let Some(id) = old {
+        sequences.destroy_sequence(id, cx.host);
+    }
+    let made = create_own_script(character, name, spatial, sequences, cx);
+    character.borrow_mut().own_script = made;
+    if character.borrow().script_state != 0 {
+        return;
+    }
+    if let Some(id) = made
+        && let Some(sequence) = sequences.sequence_mut(id)
+    {
+        sequence.play(cx);
+        character.borrow_mut().own_script_playing = true;
+    }
+    sequences.reap(cx.host);
+}
+
+/// `CreateOwnScript(name, spatial)`: none for no name; otherwise a sequence
+/// of the room playing the script, framed by the placement's frame taken
+/// back through the script's own (`SceneProgramGetCsys`), binding this
+/// character as its mirror's first, looping, without letterbox, camera
+/// restore or held time, and named after the placement.
+pub fn create_own_script(
+    character: &SharedCharacter,
+    name: Option<&[u8]>,
+    spatial: bool,
+    sequences: &mut ScriptManager,
+    cx: &mut ScriptCx<'_>,
+) -> Option<SequenceId> {
+    let name = name.filter(|n| !c_text(n).is_empty())?;
+    let (room, placement_frame, placement_name) = {
+        let c = character.borrow();
+        (c.room, c.placement_frame, c.placement_name.clone())
+    };
+    let id = sequences.create_sequence(Some(room), false);
+    let engine = SceneProgram::load(cx.source, name, cx.module, cx.reports);
+    let script_frame = engine.as_ref().map_or(Frame::IDENTITY, |e| e.csys(None));
+    let frame = placement_frame.map_or(Frame::IDENTITY, |p| p.from_frame(&script_frame.inverse()));
+    let sequence = sequences.sequence_mut(id)?;
+    sequence.add_script(name, 0, frame, engine, cx);
+    sequence
+        .characters
+        .borrow_mut()
+        .mirror
+        .push((Some(character.clone()), Vec::new()));
+    sequence.bind_mode = 1;
+    sequence.field_05 = true;
+    sequence.looping = true;
+    sequence.letterbox = false;
+    sequence.apply_spatial = spatial;
+    sequence.restore_camera = false;
+    sequence.hold_time = false;
+    sequence.priority = 0;
+    if let Some(n) = placement_name.as_deref() {
+        sequence.set_name(Some(n));
+    }
+    Some(id)
 }
 
 /// The bytes before a terminator.
@@ -481,5 +555,41 @@ mod tests {
         idle.props.behavior_id = 4;
         idle.update_hotspot_enabled();
         assert!(idle.hotspot_enabled);
+    }
+
+    #[test]
+    fn a_script_takes_a_character_over_and_lets_it_go() {
+        let game = GameData::default();
+        let mut reports = Reports::default();
+        let mut shared = CharacterLod::default();
+        let props = CharacterProperties::default();
+        let desc = CharacterDesc {
+            props: &props,
+            placement: None,
+            script_spatial: true,
+            frame: Frame::IDENTITY,
+        };
+        let mut cx = CharacterCx {
+            game: &game,
+            engine: None,
+            reports: &mut reports,
+            shared: &mut shared,
+        };
+        let mut c = CharacterObject::load(1, &desc, &mut cx);
+        let mut manager = ScriptManager::default();
+        let own = manager.create_sequence(Some(1), false);
+        c.own_script = Some(own);
+        c.own_script_name = Some(b"idle.thn".to_vec());
+        // Keeping the own script: only the self-update stops.
+        c.no_update = false;
+        assert_eq!(c.take_over_for_script(true), None);
+        assert!(c.no_update);
+        assert_eq!(c.script_state, 0);
+        // Otherwise the own script is handed back to be destroyed.
+        assert_eq!(c.take_over_for_script(false), Some(own));
+        assert_eq!((c.own_script, c.script_state), (None, 1));
+        // Released without the flag, the next update restarts it.
+        c.reset_script_state(false);
+        assert_eq!((c.no_update, c.script_state), (false, 2));
     }
 }

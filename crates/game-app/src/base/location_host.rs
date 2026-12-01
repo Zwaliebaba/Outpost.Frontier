@@ -18,7 +18,9 @@
 //! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
 //! until then those calls do nothing.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use game_sim::data::config::GameData;
 use game_sim::data::{DataSource, Reports};
@@ -27,12 +29,15 @@ use neuron_client::scene_script::ScriptModule;
 use neuron_client::ui::tree::{NodeId, Property, Ui};
 use neuron_core::rng::CrtRand;
 
-use super::character_object::{CharacterCx, CharacterDesc, CharacterLod, CharacterObject};
+use super::character_object::{
+    CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter, set_own_script,
+    start_own_script,
+};
 use super::location_controller::LocationHost;
 use super::market::ClientMarket;
 use super::nav_bar;
 use super::room_data::{Frame, RoomData};
-use super::room_runtime::{self, CharacterUpdate, RoomRuntime, RuntimeInputs};
+use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, SharedPool, SoundCommand};
 use super::script_sequence::{
@@ -265,6 +270,16 @@ impl RoomSource for EnteringRoom<'_> {
             .then(|| find_room_prop(self.runtime, name))
             .flatten()
     }
+    fn room_character(
+        &self,
+        room: u32,
+        find: CharacterFind<'_>,
+        reports: &mut Reports,
+    ) -> Option<SharedCharacter> {
+        (room == self.room)
+            .then(|| self.runtime.find_character(find, reports))
+            .flatten()
+    }
 }
 
 /// The controller's rooms with the host's runtimes (their bases and
@@ -283,6 +298,14 @@ impl RoomSource for HostRooms<'_> {
     }
     fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
         find_room_prop(self.runtimes.get(&room)?, name)
+    }
+    fn room_character(
+        &self,
+        room: u32,
+        find: CharacterFind<'_>,
+        reports: &mut Reports,
+    ) -> Option<SharedCharacter> {
+        self.runtimes.get(&room)?.find_character(find, reports)
     }
 }
 
@@ -338,11 +361,14 @@ impl ClientLocationHost<'_> {
         };
         match update {
             CharacterUpdate::Updated { slot } => {
-                let Some(object) = runtime.character_objects[slot].as_mut() else {
+                let Some(shared) = runtime.character_objects[slot].clone() else {
                     return;
                 };
-                object.props = props.clone();
-                object.update_hotspot_enabled();
+                {
+                    let mut object = shared.borrow_mut();
+                    object.props = props.clone();
+                    object.update_hotspot_enabled();
+                }
                 let mut cx = ScriptCx {
                     source: self.source,
                     module: self.scripts,
@@ -355,7 +381,13 @@ impl ClientLocationHost<'_> {
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                 };
-                object.set_own_script(props.script.as_deref(), false, self.sequences, &mut cx);
+                set_own_script(
+                    &shared,
+                    props.script.as_deref(),
+                    false,
+                    self.sequences,
+                    &mut cx,
+                );
             }
             CharacterUpdate::New {
                 slot,
@@ -369,7 +401,7 @@ impl ClientLocationHost<'_> {
                     script_spatial: placed.is_none(),
                     frame: placed.map_or(Frame::IDENTITY, |(_, p)| p.frame),
                 };
-                let mut object = CharacterObject::load(
+                let object = CharacterObject::load(
                     room,
                     &desc,
                     &mut CharacterCx {
@@ -402,12 +434,19 @@ impl ClientLocationHost<'_> {
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                 };
-                object.start_own_script(desc.script_spatial, self.sequences, self.rand, &mut cx);
+                let shared = Rc::new(RefCell::new(object));
+                start_own_script(
+                    &shared,
+                    desc.script_spatial,
+                    self.sequences,
+                    self.rand,
+                    &mut cx,
+                );
                 match slot {
-                    Some(s) => runtime.character_objects[s] = Some(object),
+                    Some(s) => runtime.character_objects[s] = Some(shared),
                     None => {
                         if let Some(engine) = self.engine.as_deref_mut() {
-                            object.destroy(engine);
+                            shared.borrow_mut().destroy(engine);
                         }
                     }
                 }
@@ -435,6 +474,22 @@ impl ClientLocationHost<'_> {
     /// The scripts' sound commands, in order, made on the client's
     /// sounds (`PlayClientSoundArch`, the handles' stop and release,
     /// `RefreshSound`, `SnapClientAudioFade`).
+    /// The scripts' characters' pose writes made on their bodies, in
+    /// order, and the characters deleted with their sequences destroyed.
+    fn apply_deform_commands(&mut self) {
+        let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
+        let dead = self.sequences.take_dead_characters();
+        let Some(engine) = self.engine.as_deref_mut() else {
+            return;
+        };
+        for c in commands {
+            engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
+        }
+        for character in dead {
+            character.borrow_mut().destroy(engine);
+        }
+    }
+
     fn apply_sound_commands(&mut self) {
         let commands = std::mem::take(&mut self.sequences.sounds.borrow_mut().commands);
         for command in commands {
@@ -586,6 +641,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
+        self.apply_deform_commands();
     }
     /// `RoomControlPlayScenes` on the room's runtime, in the oracle mode
     /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`:
@@ -630,6 +686,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .map(|e| -> &mut dyn InstanceEngine { e }),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
+            self.sequences.reap(cx.host);
             self.runtimes.insert(room, runtime);
             // `RoomControlStartScenes` ends, either way, with the landing
             // no longer pending.
@@ -650,6 +707,7 @@ impl LocationHost for ClientLocationHost<'_> {
             }
             self.apply_camera_writes();
             self.apply_sound_commands();
+            self.apply_deform_commands();
         }
         if let Some(ui) = self.ui.as_deref_mut()
             && let Some(bar) = nav_bar::ensure(ui)
@@ -749,6 +807,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
+        self.apply_deform_commands();
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the
@@ -803,6 +862,7 @@ impl LocationHost for ClientLocationHost<'_> {
                         self.sequences,
                         &mut cx,
                     );
+                    self.sequences.reap(cx.host);
                     runtime.scene_flags[3] = true;
                 }
                 runtime.scene_flags[0] = true;
@@ -812,6 +872,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
+        self.apply_deform_commands();
     }
 }
 

@@ -22,7 +22,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_sim::object::bounds::HardpointSummary;
-use neuron_client::engine::SceneHandle;
+use neuron_client::engine::{DeformableId, SceneHandle};
+
+use super::character_object::SharedCharacter;
 use neuron_client::scene_script::playback::{EntityControls, EventRef, interface};
 use neuron_core::anim::AnimScript;
 use neuron_core::math::{Matrix, Vector, mul_matrix, transform_matrix, transpose_transform};
@@ -315,6 +317,162 @@ pub enum ComponentKind {
     Compound(Box<Compound>),
     /// `SceneScript_Sound`.
     Sound(Box<ScriptSound>),
+    /// `SceneScript_Deformable`: a character the script drives.
+    Deformable(Box<Deformable>),
+}
+
+/// A pose write of a script's character to its body
+/// (`IDeformable::SetPosePos`, `SetPoseOri`, `SetHeight`), which the host
+/// makes after each step, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeformCommand {
+    pub body: DeformableId,
+    pub pos: Option<[f32; 3]>,
+    pub orient: Option<[f32; 9]>,
+    pub height: Option<f32>,
+}
+
+/// The scripts' deformable commands, for the host.
+pub type SharedDeforms = Rc<RefCell<Vec<DeformCommand>>>;
+
+/// `SceneScript_Deformable` (`gf_scenescript_deformable.cpp`): the
+/// character a DEFORMABLE entity is bound to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Deformable {
+    /// `+0x6c`.
+    pub character: SharedCharacter,
+    /// `+0x70`: the entity's name.
+    pub actor_name: Option<Vec<u8>>,
+    /// `+0x74`.
+    pub floor_height: f32,
+    /// The owning script's `+0x55`, which `Stop` hands the character.
+    pub release: bool,
+    scene: Option<SceneHandle>,
+    deforms: SharedDeforms,
+}
+
+impl Deformable {
+    /// The constructor: the character, the entity's name, the script's
+    /// release flag.
+    #[must_use]
+    pub fn new(
+        character: SharedCharacter,
+        actor_name: Option<Vec<u8>>,
+        release: bool,
+        scene: Option<SceneHandle>,
+        deforms: SharedDeforms,
+    ) -> Deformable {
+        Deformable {
+            character,
+            actor_name,
+            floor_height: 0.0,
+            release,
+            scene,
+            deforms,
+        }
+    }
+
+    /// The character's root bone's world pose (`GetCharacterCsys`).
+    #[must_use]
+    pub fn character_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+        let root = self.character.borrow().root?;
+        let scene = self.scene.as_ref()?;
+        let p = scene.instance_position(Some(root));
+        Some((
+            [p.x, p.y, p.z],
+            words(&scene.instance_orientation(Some(root))),
+        ))
+    }
+
+    fn pose(&self, pos: Option<[f32; 3]>, orient: Option<[f32; 9]>, height: Option<f32>) {
+        if let Some(body) = self.character.borrow().lod.body {
+            self.deforms.borrow_mut().push(DeformCommand {
+                body,
+                pos,
+                orient,
+                height,
+            });
+        }
+    }
+
+    /// `SetFloorHeight(height)`: kept, and the character given the world
+    /// y of the script-frame point (0, height, 0).
+    fn set_floor_height(&mut self, frame: &Frame, height: f32) {
+        self.floor_height = height;
+        let y = frame.pos_from_frame([0.0, height, 0.0])[1];
+        self.character.borrow_mut().height = y;
+        self.pose(None, None, Some(y));
+    }
+
+    /// `GetHardpointXform(type, name)`: the world pose of the root (0) or
+    /// of the named hardpoint of the body (1), into the script frame; a
+    /// part (2) is not found (D1713), any other type is the identity.
+    fn hardpoint_xform(&self, frame: &Frame, target_type: i32, name: &[u8], xform: &mut [f32; 12]) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let c = self.character.borrow();
+        let (pos, orient) = match target_type {
+            0 => {
+                let Some(root) = c.root else {
+                    return;
+                };
+                let p = scene.instance_position(Some(root));
+                (
+                    [p.x, p.y, p.z],
+                    words(&scene.instance_orientation(Some(root))),
+                )
+            }
+            1 => {
+                let Some(i) = c.hardpoints.find_name(name) else {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        &format!(
+                            "{SCRIPT_DEFORMABLE}(613) : *** ERROR: Invalid hardpoint name {} in get_sub_part_transform()",
+                            String::from_utf8_lossy(name)
+                        ),
+                    );
+                    return;
+                };
+                let entry = &c.hardpoints.entries[i];
+                let p = scene.instance_position(entry.instance);
+                let instance = Frame {
+                    pos: [p.x, p.y, p.z],
+                    orient: words(&scene.instance_orientation(entry.instance)),
+                };
+                let hp = entry.info.position();
+                (
+                    instance.pos_from_frame([hp.x, hp.y, hp.z]),
+                    instance.orient_from_frame(&words(&entry.info.orientation())),
+                )
+            }
+            2 => {
+                neuron_core::diag::dump(
+                    neuron_core::diag::DumpFlags::WARNING,
+                    &format!(
+                        "{SCRIPT_DEFORMABLE}(597) : *** WARNING: Invalid part name {} in get_sub_part_transform()",
+                        String::from_utf8_lossy(name)
+                    ),
+                );
+                return;
+            }
+            _ => ([0.0; 3], Frame::IDENTITY.orient),
+        };
+        xform[..9].copy_from_slice(&frame.orient_to_frame(&orient));
+        xform[9..].copy_from_slice(&frame.pos_to_frame(pos));
+    }
+
+    /// `Stop` (slot 14): the actor name freed, the character's light
+    /// group, layer and render mode cleared, and its script state reset
+    /// with the owning script's flag.
+    pub fn stop(&mut self) {
+        self.actor_name = None;
+        let mut c = self.character.borrow_mut();
+        c.light_group = 0;
+        c.layer = 0;
+        c.render_mode = 0;
+        c.reset_script_state(self.release);
+    }
 }
 
 /// A command of a script's sounds to the client's sounds, which the host
@@ -742,6 +900,12 @@ pub enum SpawnDetail {
     Marker(Frame),
     /// A created scene's ambient colour.
     Scene([f32; 3]),
+    /// A DEFORMABLE's character: its record key and placement (-1 for
+    /// none).
+    Deformable {
+        key: u32,
+        placement: i32,
+    },
 }
 
 impl SpawnRecord {
@@ -775,6 +939,13 @@ impl SpawnRecord {
                 },
                 ComponentKind::Marker { world } => SpawnDetail::Marker(*world),
                 ComponentKind::Scene { ambient } => SpawnDetail::Scene(*ambient),
+                ComponentKind::Deformable(d) => {
+                    let c = d.character.borrow();
+                    SpawnDetail::Deformable {
+                        key: c.props.key,
+                        placement: c.placement.map_or(-1, |p| i32::try_from(p).unwrap_or(-1)),
+                    }
+                }
                 ComponentKind::Reference { .. } | ComponentKind::Sound(_) => SpawnDetail::None,
             },
             None => SpawnDetail::None,
@@ -826,6 +997,7 @@ impl Component {
             ComponentKind::Camera { slot } => pool.free(*slot),
             ComponentKind::Compound(c) => c.stop(),
             ComponentKind::Sound(s) => s.stop_sound(),
+            ComponentKind::Deformable(d) => d.stop(),
             _ => {}
         }
     }
@@ -864,6 +1036,7 @@ impl EntityControls for Controls {
             entity::MARKER => interface::GEO,
             entity::COMPOUND => interface::GEO | interface::COMPOUND,
             entity::SOUND => interface::GEO | interface::SOUND,
+            entity::DEFORMABLE => interface::GEO | interface::COMPOUND | interface::IK,
             _ => 0,
         }
     }
@@ -879,6 +1052,7 @@ impl EntityControls for Controls {
                     s.local.pos = position;
                     s.refresh();
                 }
+                ComponentKind::Deformable(d) => d.pose(Some(world), None, None),
                 ComponentKind::Compound(k) => {
                     // `Local.Pos`, then the instance at
                     // from_frame(Local.Orient * Offset.Pos + Local.Pos).
@@ -909,6 +1083,7 @@ impl EntityControls for Controls {
                 }
                 ComponentKind::Marker { world: w } => w.orient = world,
                 ComponentKind::Sound(s) => s.local.orient = orientation,
+                ComponentKind::Deformable(d) => d.pose(None, Some(world), None),
                 ComponentKind::Compound(k) => {
                     k.local.orient = orientation;
                     let inst = words(&mul_matrix(&mat(&k.local.orient), &mat(&k.offset.orient)));
@@ -943,6 +1118,12 @@ impl EntityControls for Controls {
                 *out = snd.local.pos;
                 return;
             }
+            if let ComponentKind::Deformable(d) = &c.kind {
+                if let Some((pos, _)) = d.character_pose() {
+                    *out = c.frame.pos_to_frame(pos);
+                }
+                return;
+            }
             let world = match &c.kind {
                 ComponentKind::Camera { slot } => pool.slot_mut(*slot).map(|s| s.pos),
                 ComponentKind::Marker { world } => Some(world.pos),
@@ -964,6 +1145,12 @@ impl EntityControls for Controls {
             }
             if let ComponentKind::Sound(snd) = &c.kind {
                 *out = snd.local.orient;
+                return;
+            }
+            if let ComponentKind::Deformable(d) = &c.kind {
+                if let Some((_, orient)) = d.character_pose() {
+                    *out = c.frame.orient_to_frame(&orient);
+                }
                 return;
             }
             let world = match &c.kind {
@@ -1125,6 +1312,23 @@ impl EntityControls for Controls {
     /// instance's transform (unchanged for -1); HARDPOINT: the named
     /// hardpoint's frame on its instance (unchanged when unknown); any
     /// other part or type: reported, unchanged.
+    fn set_floor_height(&mut self, height: f32) {
+        self.with(|c, _| {
+            let frame = c.frame;
+            if let ComponentKind::Deformable(d) = &mut c.kind {
+                d.set_floor_height(&frame, height);
+            }
+        });
+    }
+
+    fn get_floor_height(&mut self, out: &mut f32) {
+        self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &c.kind {
+                *out = d.floor_height;
+            }
+        });
+    }
+
     fn get_hardpoint_xform(
         &mut self,
         target_type: i32,
@@ -1132,6 +1336,10 @@ impl EntityControls for Controls {
         xform: &mut [f32; 12],
     ) {
         self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &c.kind {
+                d.hardpoint_xform(&c.frame, target_type, name.unwrap_or_default(), xform);
+                return;
+            }
             let ComponentKind::Compound(k) = &c.kind else {
                 return;
             };
@@ -1185,6 +1393,9 @@ impl EntityControls for Controls {
 
 /// `GScriptCompoundFile`.
 const SCRIPT_COMPOUND: &str = "Client\\Gf\\ScriptCompound.cpp";
+
+/// `GScriptDeformableFile`.
+const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
 
 impl Controls {
     fn camera_set(&self, write: CameraWrite) {

@@ -22,10 +22,10 @@
 use game_sim::data::Reports;
 use game_sim::data::config::GameData;
 use game_sim::data::room::SetpointProps;
-use neuron_core::hash::eq_ignore_case;
+use neuron_core::hash::{c_str, eq_ignore_case};
 
 use super::room_data::{Frame, RoomData};
-use super::room_runtime::RoomRuntime;
+use super::room_runtime::{CharacterFind, RoomRuntime};
 use super::script_sequence::{ScriptCx, ScriptManager, SequenceId, kind};
 use crate::receiver::location::RoomMirror;
 
@@ -355,6 +355,21 @@ impl RoomRuntime {
             &behavior.name,
             &behavior.description,
         );
+        // `+0x14` set: this character alone, bound as the mirror's first;
+        // clear: the listed characters by key under their names.
+        {
+            let mut characters = s.characters.borrow_mut();
+            if behavior.flag_14 {
+                let own = self.find_character(CharacterFind::Key(character_key), cx.reports);
+                characters.mirror.push((own, Vec::new()));
+            } else {
+                for (key, name) in &behavior.ids {
+                    let listed = self.find_character(CharacterFind::Key(*key), cx.reports);
+                    let name = name.as_deref().map(c_str).unwrap_or_default().to_vec();
+                    characters.mirror.push((listed, name));
+                }
+            }
+        }
         s.bind_mode = if behavior.flag_14 { 1 } else { 2 };
         s.letterbox = true;
         s.apply_spatial = behavior.flag_08;

@@ -42,7 +42,7 @@ use neuron_client::engine::camera::ViewCamera;
 use neuron_core::math::{Transform, Vector, mul_transform};
 use neuron_core::scene::InstanceId;
 
-use super::character_object::CharacterObject;
+use super::character_object::SharedCharacter;
 use super::market::{ClientMarket, collect_category};
 use super::room_data::{Frame, RoomCamera, RoomData};
 use crate::engine_instance::{InstanceEngine, LoadedInstance, ScriptSet, instance_matrix};
@@ -166,7 +166,7 @@ pub struct RoomRuntime {
     /// `+0x518`: the room's characters, 0x40 slots.
     pub characters: [Option<RoomCharacter>; CHARACTER_SLOTS],
     /// The character objects of those slots.
-    pub character_objects: Vec<Option<CharacterObject>>,
+    pub character_objects: Vec<Option<SharedCharacter>>,
     /// The main prop's instance (`MainInstance`), -1 for none.
     pub main_instance: Option<InstanceId>,
     /// `+0x81c`: the room's flashlights, each set's lights in order.
@@ -313,6 +313,46 @@ impl RoomRuntime {
             slot: free,
             created: character.is_some(),
             placement: character.and_then(|c| c.placement),
+        })
+    }
+}
+
+/// Which of a room's characters to find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterFind<'a> {
+    /// `RoomControlPlayerCharacter`: the first on a placement of type 1.
+    Player,
+    /// `RoomControlFindCharacterByName`: the first on a placement whose
+    /// setpoint segment is the name (any case).
+    Name(&'a [u8]),
+    /// `RoomControlFindCharacterByKey`: the first with the record key.
+    Key(u32),
+}
+
+impl RoomRuntime {
+    /// The first character of the slots that `find` names.
+    #[must_use]
+    pub fn find_character(
+        &self,
+        find: CharacterFind<'_>,
+        reports: &mut Reports,
+    ) -> Option<SharedCharacter> {
+        self.character_objects.iter().flatten().find_map(|shared| {
+            let c = shared.borrow();
+            let placement = c.placement.and_then(|i| self.placements.get(i));
+            let hit = match find {
+                CharacterFind::Player => placement.is_some_and(|p| p.char_type == 1),
+                CharacterFind::Name(name) => placement.is_some_and(|p| {
+                    let segment = game_sim::data::room::SetpointProps::from_name(
+                        p.name.as_deref().unwrap_or_default(),
+                        reports,
+                    )
+                    .segment;
+                    neuron_core::hash::eq_ignore_case(&segment, neuron_core::hash::c_str(name))
+                }),
+                CharacterFind::Key(key) => c.props.key == key,
+            };
+            hit.then(|| shared.clone())
         })
     }
 }
@@ -923,8 +963,7 @@ impl RoomRuntime {
     /// prop's instance destroyed, then its material entries released.
     pub fn destroy(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
         for object in self.character_objects.iter_mut().filter_map(Option::take) {
-            let mut object = object;
-            object.destroy(engine);
+            object.borrow_mut().destroy(engine);
         }
         for prop in &mut self.props {
             if let Some(instance) = prop.instance() {
