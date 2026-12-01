@@ -269,6 +269,40 @@ impl Letterbox {
     }
 }
 
+impl Letterbox {
+    /// `UpdateLetterbox(camera, dt)` for a space camera: the amount
+    /// stepped; with a camera (`key` names it in the slot the room camera
+    /// shares), when the amount moved or the camera changed, its viewport
+    /// set between the bars (`SpaceCameraSetViewportEx`).
+    pub fn update_space(
+        &mut self,
+        camera: Option<(u32, &mut neuron_client::ui::camera::Camera)>,
+        surface: (i32, i32),
+        dt: f32,
+    ) {
+        let stepped = self.step(dt);
+        let Some((key, camera)) = camera else {
+            return;
+        };
+        let changed = self.last_camera != Some(key);
+        self.last_camera = Some(key);
+        if !stepped && !changed {
+            return;
+        }
+        let bars = Letterbox::bar_height(self.amount, surface);
+        // `Rect_to_ViewRect`: inclusive edges.
+        let (width, height) = (surface.0, surface.1 - bars * 2);
+        camera.set_viewport([0, bars, width - 1, bars + height - 1]);
+    }
+}
+
+/// The key of a space camera in the letterbox's camera slot (room ids
+/// stay below it).
+#[must_use]
+pub fn space_camera_key(mode: crate::space_camera::SpaceCameraMode) -> u32 {
+    0xffff_ff00 | mode as u32
+}
+
 /// The fade and the letterbox the client keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cinema {
