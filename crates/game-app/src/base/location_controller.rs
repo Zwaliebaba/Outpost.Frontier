@@ -72,6 +72,9 @@ pub trait LocationHost {
     fn read_room(&mut self, file: &[u8]) -> RoomData;
     /// The client's sound calls (`ApplyLocationAudio`).
     fn sound(&mut self) -> &mut dyn SoundCalls;
+    /// The oracle mode's `locaudio` record at the start of
+    /// `ApplyLocationAudio` (the location and the keep-audio flag).
+    fn location_audio_record(&mut self, _location: u32, _keep_audio: bool) {}
     /// The C runtime's `rand` (the base's news item).
     fn rand(&mut self) -> i32;
     /// After a base's rooms, mirrors and market: the base's solar and its
@@ -114,6 +117,10 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// What `RoomControlDraw` draws of `room` from the next frame on: its
+    /// props' engine instances by layer (none for a room without a
+    /// runtime, 0 included).
+    fn publish_room_scene(&mut self, _room: u32) {}
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
@@ -658,6 +665,7 @@ impl LocationController {
 
     /// `ApplyLocationAudio` on a location's room.
     pub fn apply_audio(&mut self, location: u32, host: &mut dyn LocationHost) {
+        host.location_audio_record(location, self.keep_audio);
         let Some(room) = self.rooms.get(&location).and_then(|r| r.data.clone()) else {
             Self::missing_room(location);
             return;
@@ -742,6 +750,8 @@ impl LocationController {
         if base & ID_MASK == 0 {
             return;
         }
+        // The frames after this one draw no room of the base.
+        host.publish_room_scene(0);
         if self.current_room & ID_MASK != 0 {
             self.leave_current_room(server, host);
         }
@@ -884,6 +894,9 @@ mod tests {
         fn nav_bar_destroy(&mut self) {
             self.events.push("navbar destroy".to_owned());
         }
+        fn publish_room_scene(&mut self, room: u32) {
+            self.events.push(format!("room scene {room}"));
+        }
         fn arrival_text_destroy(&mut self) {}
         fn inventory_location_left(&mut self) {}
         fn base_changed(&mut self, base: u32, location: u32) {
@@ -997,9 +1010,14 @@ mod tests {
         assert_eq!(c.ref_counts(10, 12), (0, 0));
         assert!(c.room(11).is_none(), "the old base's rooms unloaded");
 
-        // Leaving the base.
+        // Leaving the base: no room of it is drawn from the next frame.
         server.sent.clear();
+        host.events.clear();
         c.leave_base(&mut server, &mut host);
+        assert_eq!(
+            host.events.first().map(String::as_str),
+            Some("room scene 0")
+        );
         assert_eq!(
             server.sent,
             [

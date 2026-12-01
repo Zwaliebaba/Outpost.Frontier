@@ -1,0 +1,57 @@
+# Oracle script (P5, Gate check of basic play): a scripted basic play, run by the C++ client
+# (run bp1) and the port (port-bp1, crates/game-app/tests/fixtures/port_runs.txt) and compared.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\basic_play.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# The run covers a new game, the opening mission's first objectives, docking at a base, buying
+# one item and launching. Phase 5 stream A owns the run; this is its skeleton: new game, the
+# opening, and the first base the opening docks at by itself. The other streams add their
+# segments in this order, each between the dumps named:
+#   1. stream D: the opening's waypoints and comms (after `opening`);
+#   2. stream B: flying to the base, docking, and later the launch (after D's segment; the
+#      launch after C's);
+#   3. stream C: entering the base, the dealer through NavBar clicks, buying one item (after
+#      `first-base`, before B's launch).
+# A segment keeps the frames and labels before it unchanged, so the earlier dumps stay
+# comparable, and gives each new dump its own label.
+#
+# The opening's frames follow single_player.txt (runs s1 and s2): `opening` is its
+# `space-start` and `first-base` its `first-base`, at the same frames.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+# New Game: menu states 16, 12 and 20 follow in one frame, and the client leaves the menu for
+# space (client state 2, 26 frames after the click in s1); the wait is over ten times that.
+click text:NEW GAME
+waitscreen client 2 300
+wait 150
+dump opening
+
+# Stream D's segment: the opening's second and third comms (P5.7). In s1 and bp1 the comms
+# start at frames 270, 392, 604, 816, 1117 and 1270 (`SendServerSendComm`); `opening` is at
+# frame 269. Each comm gets two dumps at hud_comm.txt's offsets from its start (11 frames, the
+# window opening, and 31, the window playing): frames 403 and 423, then 615 and 635. The
+# segment ends long before the base (about frame 2206), so `first-base` keeps its frame.
+wait 134
+dump comm-2-open
+wait 20
+dump comm-2-later
+wait 192
+dump comm-3-open
+wait 20
+dump comm-3-later
+
+# The opening: its script camera holds the player's ship (the latch and the letterbox) for
+# about 2259 frames (75 s, stream B's figure) and its first comm plays under it; a flight
+# command must wait for the camera to finish (stream B). The skeleton only waits. The
+# opening's scene docks at the first base by itself: client state 3, about 2056 frames after
+# entering space (1906 frames into this wait in s1), a margin of about 1100 frames. Without a
+# new game (the port before its NEW GAME) both waits time out and the script still ends, at
+# about frame 3700.
+waitscreen client 3 3000
+wait 150
+dump first-base
+
+quit

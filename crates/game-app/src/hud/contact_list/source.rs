@@ -33,12 +33,14 @@ pub struct WorldContacts {
     waypoints: Vec<NavWaypoint>,
     best_path: Option<NavPoint>,
     hud_waypoint: Option<Vector>,
+    /// The client objects' attitude caches.
+    cache: crate::objects::AttitudeCache,
 }
 
 /// `GetAttitudeClass(player, object)`: the object's attitude toward the
 /// player, -1 at or below -0.6, 1 at or above 0.6, else (or failed) 0.
-/// The client object's eight-frame cache (`GetCachedAttitude`) is not
-/// kept (D2003).
+/// The contact list reads it through the client object's cache
+/// ([`crate::objects::AttitudeCache`]).
 pub(crate) fn attitude_class(world: &World, object: ObjHandle, player: Option<ObjHandle>) -> i32 {
     let Some(player) = player else {
         return 0;
@@ -124,6 +126,7 @@ fn contact_object(
         other_player_kind,
         unvisited,
         large_solar,
+        client_key: None,
     })
 }
 
@@ -139,6 +142,7 @@ impl WorldContacts {
     ) -> Self {
         let mut out = Self {
             paused,
+            cache: objects.attitude_cache.share(),
             ..Self::default()
         };
         let player_group = ship
@@ -147,14 +151,16 @@ impl WorldContacts {
             .map_or(0, |s| s.group_id);
         let read = |world: &mut World, key: GameobjKey| -> Option<ContactObject> {
             let h = objects.get(key)?.handle?;
-            contact_object(
+            let mut c = contact_object(
                 world,
                 h,
                 ship,
                 player_group,
                 visited,
                 objects.is_large_solar(key),
-            )
+            )?;
+            c.client_key = Some(key);
+            Some(c)
         };
         for (key, o) in objects.iter() {
             if let Some(c) = read(world, key) {
@@ -196,15 +202,26 @@ impl WorldContacts {
                 .and_then(|e| e.equipment.first(types::SCANNER))
                 .map(|s| s.id)
                 .and_then(|id| world.radar_range(h, id));
+            // The formation list's ships (single player's): the leader,
+            // then its followers, each with its client object (`AddShipEntry`
+            // of `ClientObjDb_FindObject(id, 1)`) and a ship.
+            let members = crate::player_behavior::formation_members(world, Some(h));
+            let formation = members
+                .into_iter()
+                .filter_map(|m| {
+                    let id = world.get(m)?.simple.id;
+                    let (key, _) = objects.find(id, 1)?;
+                    read(world, key)
+                })
+                .filter(|c| c.ship)
+                .collect();
             if let Some(o) = world.get(h) {
                 out.player = Some(ContactPlayer {
                     id: o.simple.id,
                     position: o.engine.position,
                     target,
                     scanner_range,
-                    // The formation list's ships are the target
-                    // increment's (D2003).
-                    formation: Vec::new(),
+                    formation,
                 });
             }
         }
@@ -312,6 +329,14 @@ impl ContactSource for WorldContacts {
     fn watch_list(&self) -> Vec<ContactObject> {
         self.watch.clone()
     }
+    /// The object's client cache (`GetCachedAttitude`), refreshed from the
+    /// attitude read this rebuild.
+    fn cached_attitude(&self, o: &ContactObject) -> i32 {
+        match o.client_key {
+            Some(key) => self.cache.get(key, o.attitude),
+            None => o.attitude,
+        }
+    }
 }
 
 /// What the draw reads of the rows' objects (by id, [`ContactEntry`]'s
@@ -395,4 +420,76 @@ pub fn read_looks(
         );
     }
     looks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::objects::{ClientObject, ObjectPose, ObjectView};
+    use crate::player_behavior::formation_tests::{formation, ship, world};
+
+    struct NoPose;
+    impl ObjectView for NoPose {
+        fn pose(&self, _: &ClientObject) -> Option<ObjectPose> {
+            None
+        }
+    }
+
+    fn register(objects: &mut ClientObjects, world: &World, h: ObjHandle) {
+        let id = world.get(h).unwrap().simple.id;
+        let _ = objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &NoPose,
+        );
+    }
+
+    fn formation_ids(world: &mut World, objects: &ClientObjects, me: ObjHandle) -> Vec<u32> {
+        let contacts = WorldContacts::read(world, objects, &BTreeMap::new(), Some(me), false);
+        contacts
+            .player()
+            .unwrap()
+            .formation
+            .iter()
+            .map(|c| c.id)
+            .collect()
+    }
+
+    #[test]
+    fn the_formation_rows_are_the_leader_then_its_followers_with_client_objects() {
+        let mut world = world();
+        let lead = ship(&mut world, 1);
+        let me = ship(&mut world, 2);
+        let wing = ship(&mut world, 3);
+        let unseen = ship(&mut world, 4);
+        let mut objects = ClientObjects::default();
+        // Without a formation there are no rows.
+        for h in [lead, me, wing] {
+            register(&mut objects, &world, h);
+        }
+        assert!(formation_ids(&mut world, &objects, me).is_empty());
+        // The leader, then the followers in slot order; one without a
+        // client object (`ClientObjDb_FindObject` null) is left out.
+        formation(&mut world, lead, &[wing, unseen, me]);
+        assert_eq!(formation_ids(&mut world, &objects, me), vec![1, 3, 2]);
+        // A leader without a client object leaves its followers listed.
+        let mut no_leader = ClientObjects::default();
+        for h in [me, wing] {
+            register(&mut no_leader, &world, h);
+        }
+        assert_eq!(formation_ids(&mut world, &no_leader, me), vec![3, 2]);
+
+        // The rebuild lists them only on the formation list, in single
+        // player.
+        let contacts = WorldContacts::read(&mut world, &objects, &BTreeMap::new(), Some(me), false);
+        let rows = super::super::rebuild::rebuild(&contacts, 0, 2, true).unwrap();
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 3, 2]);
+        let rows = super::super::rebuild::rebuild(&contacts, 0, 2, false).unwrap();
+        assert!(rows.is_empty());
+    }
 }

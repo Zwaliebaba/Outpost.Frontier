@@ -129,7 +129,9 @@ pub struct StatusShip {
 }
 
 /// The last mouse-flight states `Update` saw: process statics in the
-/// reference, so the owner keeps them from one HUD to the next.
+/// reference, so the client keeps them from one HUD to the next (read back
+/// after each interface update, `hud::status_latches`, and handed to the
+/// panel, `PlayerView::status_latches`, `hud::hand_client_state`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatusLatches {
     pub mouse_flight_unlocked: bool,
@@ -162,6 +164,10 @@ pub struct StatusInput {
     pub bindings: Vec<(u32, Vec<u16>)>,
     pub latches: StatusLatches,
 }
+
+/// The commands whose key the special mode's cancel caption names: the
+/// turret view's (0xbf), mouse flight's unlock (0xf) and its lock (0xc8).
+pub const CANCEL_COMMANDS: [u32; 3] = [0xbf, 0xf, 0xc8];
 
 /// A row of the weapon list (`FHudStatusWeapon`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -234,7 +240,8 @@ pub struct Status {
     pub loot_button: Option<NodeId>,
     pub hp_row_cache: Vec<(Vec<u8>, i32)>,
     /// The last `SetGameSessionFlags(2, ..)` the panel made (open or
-    /// closed), for its owner to apply to the client's flags.
+    /// closed), which its update writes into its copy of the flags; the
+    /// call itself reaches the client through the interface's services.
     pub session_flag_2: Option<bool>,
 }
 
@@ -726,6 +733,7 @@ impl Status {
         }
         self.expanded = false;
         self.session_flag_2 = Some(false);
+        ui.services.set_game_session_flags(2, false);
         minimized_hit_box(ui, id);
     }
 
@@ -734,6 +742,7 @@ impl Status {
         if !self.expanded {
             self.expanded = true;
             self.session_flag_2 = Some(true);
+            ui.services.set_game_session_flags(2, true);
             self.slot13(ui, false);
             offset(ui, self.repair_button, v(0.3, -0.171, 0.0));
             offset(ui, self.repair_count_text, v(0.306, -0.16, 0.0));
@@ -883,6 +892,7 @@ impl HudStatus {
                     }
                     s.rows_on = i32::from(show);
                     input.session_flags = (input.session_flags & !4) | if show { 4 } else { 0 };
+                    ui.services.set_game_session_flags(4, show);
                 });
                 true
             }

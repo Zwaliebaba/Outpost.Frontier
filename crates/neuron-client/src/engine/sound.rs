@@ -89,6 +89,44 @@ impl SoundDevice for SilentDevice {
     fn remove_samples(&mut self, _: ArchetypeId) {}
 }
 
+/// The device of a manager whose audio device did not start. The C++
+/// sound manager's `Init` returns `GR_GENERIC` when DirectSound does not
+/// start (`SoundManager.cpp:3083-3090`; the CI runners' "Couldn't
+/// initialize default DSound device"), so it makes no voice: no source
+/// starts, and a comm's line takes its start failure's retry. This device
+/// makes no voice either, and no source starts on it
+/// ([`SoundDevice::started`]). A manager that was never asked for a device (the
+/// headless tests) keeps [`SilentDevice`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AbsentDevice;
+
+impl VoiceBackend for AbsentDevice {
+    fn create(&mut self, _: VoiceId, _: ArchetypeId, _: &Archetype) -> bool {
+        false
+    }
+    fn release(&mut self, _: VoiceId) {}
+    fn set_pan(&mut self, _: VoiceId, _: i32) {}
+    fn set_volume(&mut self, _: VoiceId, _: i32) {}
+    fn set_frequency(&mut self, _: VoiceId, _: u32) {}
+    fn set_position(&mut self, _: VoiceId, _: u32) {}
+    fn is_playing(&mut self, _: VoiceId) -> bool {
+        false
+    }
+    fn play(&mut self, _: VoiceId, _: bool) -> bool {
+        false
+    }
+    fn set_emitter(&mut self, _: VoiceId, _: &Listener, _: &Emitter) {}
+}
+
+impl SoundDevice for AbsentDevice {
+    fn set_samples(&mut self, _: ArchetypeId, _: Arc<[u8]>) {}
+    fn remove_samples(&mut self, _: ArchetypeId) {}
+    /// `Source::Start` fails on a manager whose `Init` did not.
+    fn started(&self) -> bool {
+        false
+    }
+}
+
 #[cfg(windows)]
 impl SoundDevice for crate::platform::audio::AudioDevice {
     fn set_samples(&mut self, archetype: ArchetypeId, samples: Arc<[u8]>) {
@@ -213,6 +251,10 @@ pub struct EngineSound {
     /// D520).
     pub clock_ms: f64,
     pub(super) silent: SilentDevice,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) absent: AbsentDevice,
+    /// A device was asked for and did not start ([`AbsentDevice`]).
+    pub device_failed: bool,
     pub(super) sound_files: Vec<Vec<u8>>,
     pub(super) voice_files: Vec<Vec<u8>>,
 }
@@ -241,6 +283,8 @@ impl EngineSound {
             }),
             clock_ms: 0.0,
             silent: SilentDevice,
+            absent: AbsentDevice,
+            device_failed: false,
             sound_files,
             voice_files,
         }
@@ -257,6 +301,7 @@ macro_rules! sound_env {
         #[cfg(windows)]
         let device: &mut dyn SoundDevice = match $engine.audio_device.as_mut() {
             Some(d) => d,
+            None if $engine.sound.device_failed => &mut $engine.sound.absent,
             None => &mut $engine.sound.silent,
         };
         #[cfg(not(windows))]
@@ -502,6 +547,7 @@ impl<B: Backend + 'static> Engine<B> {
             registry: &self.registry,
             data: self.data.as_ref(),
             material_cache: &mut self.material_cache,
+            room_scene: &self.room_scene,
         };
         f(ui, client, env, instances)
     }
@@ -648,6 +694,19 @@ impl<B: Backend + 'static> Engine<B> {
 mod tests {
     use super::*;
     use crate::audio::config::ReverbSettings;
+
+    /// A device that did not start plays nothing, as the reference's
+    /// manager without DirectSound; the silent device of a manager never
+    /// asked for one plays every voice.
+    #[test]
+    fn an_absent_device_plays_nothing() {
+        let mut absent = AbsentDevice;
+        assert!(!absent.play(1, false));
+        assert!(!absent.is_playing(1));
+        let mut silent = SilentDevice;
+        assert!(silent.play(1, false));
+        assert!(silent.is_playing(1));
+    }
 
     #[test]
     fn the_scene_reverb_is_the_managers_preview() {

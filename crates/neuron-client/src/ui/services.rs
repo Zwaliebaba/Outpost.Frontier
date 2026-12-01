@@ -214,12 +214,24 @@ pub trait UiServices {
     fn player_ship(&mut self) -> bool {
         false
     }
+    /// `SetGameSessionFlags(mask, set)`: the bits of `mask` set or cleared
+    /// in the client's game session flags, the new word then sent to the
+    /// server (`IServer::SetInterfaceState`). Nothing without a client.
+    fn set_game_session_flags(&mut self, mask: u32, set: bool) {}
     /// `GetGameOption(index)`: the startup defaults without an engine.
     fn game_option(&mut self, index: u32) -> i32 {
         crate::engine::options::GameOptions::default().get(index)
     }
     /// `KnowledgeMapReveal`.
     fn knowledge_map_reveal(&mut self, ids: u32) {}
+    /// The text id a format string's value names (`FmtStrSprintf`,
+    /// `KnowledgeMapRevealFmtStr`): a system's or a base's `strid_name`
+    /// (tags `'S'`, `'B'`), a good's `ids_name` (`'G'`), a faction's name
+    /// (`'F'`), a zone's name (`'Z'`); `None` for an unknown one, another
+    /// tag, or without the game's data.
+    fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
+        None
+    }
     /// A file of the data tree (`GetFileSysPath` and `INI_Reader::open`).
     fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
         None

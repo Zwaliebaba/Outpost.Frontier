@@ -16,6 +16,7 @@ use game_sim::protocol::{ClientMessage, ToClient, ToServer};
 use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+use crate::environment::gate_tunnel::GateTunnels;
 use crate::login::wait_for_server_response;
 use crate::objects::{ClientObject, ClientObjectKind};
 use crate::receiver::ClientLink;
@@ -43,6 +44,7 @@ pub enum SpaceEntry {
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
+    tunnels: &mut GateTunnels,
     now: &mut dyn FnMut() -> f64,
 ) -> SpaceEntry
 where
@@ -65,6 +67,13 @@ where
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
     }
+
+    // GateTunnelIniLoad of `[Data] gate_tunnels`: the tunnels' curves are
+    // built from the shared rand before the system is entered (D1421).
+    tunnels.load(
+        session.as_deref_mut().and_then(|s| s.world().data_source()),
+        &mut link.receiver.objects.rand,
+    );
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -139,6 +148,8 @@ where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
+    // `new FClientShipGameobj()` first.
+    let _ = link.receiver.objects.construct_ship();
     let id = link.receiver.player.character_id;
     let archetype = link
         .receiver
@@ -159,9 +170,17 @@ where
         handle: handle.as_ref().and_then(|(h, _)| *h),
         remote_physics: true,
     };
+    let ship = object.handle;
     match handle {
-        Some((_, world)) => link.receiver.objects.register(object, world),
-        None => link.receiver.objects.register(object, &()),
+        Some((_, world)) => {
+            link.receiver.objects.register(object, world);
+            if let Some(h) = ship {
+                let _ = link.receiver.objects.activate_ship_lights(world, h);
+            }
+        }
+        None => {
+            link.receiver.objects.register(object, &());
+        }
     };
     link.receiver.player.launch_acknowledged = false;
     link.send(ToServer::Client(ClientMessage::RequestLaunch(
@@ -470,6 +489,8 @@ pub struct SpaceApp {
     pub effects: crate::space_effects::SpaceEffects,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
+    /// The objects' voices for the munitions' hits (P5.6).
+    pub hit_effects: crate::hit_effects::HitEffects,
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
@@ -498,6 +519,9 @@ pub struct SpaceApp {
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
     pub script_effects: crate::space_camera_script::ScriptEffects,
+    /// `HudCameraUpdate`'s cursor and letterbox latch this frame, for the
+    /// client to apply after the update (D2019).
+    pub hud_latch: Option<crate::hud_camera::CinematicLatch>,
 }
 
 impl SpaceApp {
@@ -551,6 +575,7 @@ impl SpaceApp {
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
+            hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -565,6 +590,7 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             script_latch: false,
             script_effects: Vec::new(),
+            hud_latch: None,
         }
     }
 
@@ -691,21 +717,26 @@ impl SpaceApp {
     }
 }
 
-/// `UpdateSpaceState(dt)`: the in-space frame; the next client state (0
-/// stays, 6 leaves space).
+/// `UpdateSpaceState(dt)`: the in-space frame; the next client state
+/// (`G_SpaceNextState`, the receiver's [`PlayerState::space_next_state`]:
+/// 0 stays, 3 enters the base, 6 leaves space).
 ///
 /// - No installed camera: 6 at once.
 /// - Unless the local server's tick is held (`ShouldSkipLocalServerTick`):
-///   the simulation half ([`crate::space_frame::simulate`]; single player).
+///   the next state reset to 0, then the simulation half
+///   ([`crate::space_frame::simulate`]; single player).
 /// - In the scene bracket: `UpdateMouseFlightDirection` on the player's
 ///   ship with `flight_frame`.
+/// - The pending landing ([`process_pending_land`]): 3.
 /// - A requested leave: 6.
 ///
 /// The active camera's update is the chase camera's own solve when it is
 /// `third_person`, the cockpit camera's when it is `first_person`; the other cameras' motion, and every camera's draw,
 /// are not here yet (P5.4b), nor the docking and lights passes, the sound
-/// mixer, the fade, the reap, the pending system switch and the player's
-/// last position.
+/// mixer, the fade, the reap, the pending system switch's jump and the
+/// player's last position.
+///
+/// [`PlayerState::space_next_state`]: crate::receiver::PlayerState::space_next_state
 pub fn update<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -713,7 +744,7 @@ pub fn update<T, S>(
     flight_frame: &crate::player_behavior::FlightFrame,
     skip_local_server_tick: bool,
     dt: f32,
-    weapons: WeaponsFrame<'_>,
+    mut weapons: WeaponsFrame<'_>,
 ) -> i32
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -722,17 +753,39 @@ where
     if app.cameras.active().is_none() {
         return 6;
     }
+    // `G_SpaceNextState = 0` at the start of the simulation half: a 4 that
+    // `EnterBaseFromDock` wrote in this frame's delivery is dropped here.
+    if !skip_local_server_tick {
+        link.receiver.player.space_next_state = 0;
+    }
     let Some(session) = session else {
         // Multiplayer's own world comes with P5.10.
         app.refresh_effect_camera();
-        return if app.leave_requested { 6 } else { 0 };
+        process_pending_land(link);
+        return next_state(app, link);
     };
     let single_player = session.single_player();
     let world = session.world();
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
-        crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
+        // The shots this frame's delivery queued (`slot_34`).
+        remote_fire(app, link, world, &mut weapons, single_player);
+    }
+    if !skip_local_server_tick {
+        let mut hits = Vec::new();
+        let reports = crate::space_frame::simulate(
+            world,
+            &link.receiver.objects,
+            app.system,
+            player,
+            dt,
+            &mut hits,
+        );
+        munition_hits(app, link, world, &mut weapons, &hits);
+        for m in reports {
+            link.send(ToServer::Client(m));
+        }
     }
     let ship = link
         .receiver
@@ -753,6 +806,13 @@ where
                 .active_camera()
                 .is_some_and(|c| !c.has_no_target());
         if hud {
+            // The head: the cursor and letterbox latch under control
+            // exclusion 4.
+            app.hud_latch = crate::hud_camera::cinematic_latch(
+                world,
+                app.cameras.active_camera().and_then(|c| c.watched),
+                skip_local_server_tick,
+            );
             let fire = crate::hud_camera::update_fire(
                 &mut app.hud_camera.borrow_mut(),
                 &mut crate::player_behavior::PlayerShip {
@@ -817,6 +877,9 @@ where
     };
     app.flight
         .update_mouse_flight(&mut player_ship, flight_frame);
+    // `ProcessPendingSystemSwitch`'s landing (the pending system switch
+    // before it is not ported).
+    process_pending_land(link);
     // A finished camera (slot 0x60, no object watched): without a player
     // ship the ship-lost message once (`NnExitPostShipLostMessage`: the
     // caller posts it on `post_ship_lost`); otherwise back to `player`,
@@ -844,7 +907,28 @@ where
         ship.and_then(|h| world.get(h)).map(|o| o.simple.id),
     );
     app.refresh_effect_camera();
-    if app.leave_requested { 6 } else { 0 }
+    next_state(app, link)
+}
+
+/// `ProcessPendingSystemSwitch`'s landing (`space_state.cpp:829-838`): a
+/// base the player's ship asked for (`G_PendingLandBase`) becomes the
+/// player's base, location 0, the next state 3 (the base) and the request
+/// is consumed.
+pub fn process_pending_land<T>(link: &mut ClientLink<T>) {
+    let base = std::mem::take(&mut link.receiver.player.pending_land_base);
+    if base != 0 {
+        link.receiver.set_player_base(base);
+        link.receiver.player.space_next_state = 3;
+    }
+}
+
+/// The end of `UpdateSpaceState`: a requested leave makes the next state
+/// 6; the next state is returned.
+fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
+    if app.leave_requested {
+        link.receiver.player.space_next_state = 6;
+    }
+    link.receiver.player.space_next_state
 }
 
 /// The script camera's requests the receiver queued, each set up in
@@ -946,6 +1030,98 @@ where
         ));
     }
     lines
+}
+
+/// The shots of other sources the delivery queued
+/// (`IClientImpl::SendCommonFireWeapon`, [`ClientReceiver::remote_fires`]):
+/// each object's `slot_34` (`CliShipFireWeapons` with source 0, not the
+/// player's connection) with its hardpoints and its target, the launchers
+/// firing directly with their effects and fire sounds; a shot of an
+/// object the client no longer has is dropped. Nothing goes to the server.
+///
+/// [`ClientReceiver::remote_fires`]: crate::receiver::ClientReceiver::remote_fires
+pub fn remote_fire<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+) {
+    let fires = std::mem::take(&mut link.receiver.remote_fires);
+    if fires.is_empty() {
+        return;
+    }
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let data = app.weapon_data.clone();
+    let player_id = link.receiver.login.connection_id;
+    for fire in fires {
+        let Some(h) = link
+            .receiver
+            .objects
+            .find(fire.object_id, 0)
+            .and_then(|(_, o)| o.handle)
+        else {
+            continue;
+        };
+        let target = neuron_core::math::Vector::new(
+            fire.target[0].value(),
+            fire.target[1].value(),
+            fire.target[2].value(),
+        );
+        let mut cx = crate::weapons_fx::FireCx {
+            world: &mut *world,
+            objects: &mut link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            fx: &mut *weapons.fx,
+            options: weapons.options,
+            player: ship,
+            player_id,
+            first_person: app.cameras.active()
+                == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+            single_player,
+        };
+        let _ = app
+            .weapons
+            .fire_weapons(&mut cx, h, &fire.hardpoints, Some(target), 0);
+    }
+}
+
+/// The effects of the collision pass's munition hits
+/// ([`crate::hit_effects::HitEffects::slot_1a4`]), in their order.
+fn munition_hits<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    weapons: &mut WeaponsFrame<'_>,
+    hits: &[crate::hit_effects::MunitionHit],
+) {
+    app.hit_effects
+        .prune(&link.receiver.objects, &mut *weapons.fx);
+    if hits.is_empty() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut rng = link.receiver.objects.rand.clone();
+    let mut cx = crate::hit_effects::HitCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        rng: &mut rng,
+    };
+    for hit in hits {
+        app.hit_effects.slot_1a4(hit, &mut cx);
+    }
+    link.receiver.objects.rand = rng;
 }
 
 /// The HUD's fire commands at the start of the space update, before the

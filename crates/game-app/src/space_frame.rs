@@ -12,16 +12,29 @@
 //! `FClientShipGameobj::update`, `GameobjOwnerUpdate`), every beam's always
 //! (`FClientBeamGameobj::update`), and nothing for solars and asteroids
 //! (theirs runs in multiplayer only). The game objects' own parts (actions,
-//! effects, the jump, the bay countdown) and the collision pass
-//! (`ClientObjDb_ProcessCollisions`, P5.6) are not here yet.
+//! effects, the jump, the bay countdown) are not here yet.
+//!
+//! After the beams the collision pass (`ClientObjDb_ProcessCollisions`,
+//! [`process_collisions`]): every live bullet's ray, then each collision
+//! event to both sides' `Slot194`. What the sides report to the local
+//! server (`SPMunitionCollision`, `SPObjCollision`) is returned for the
+//! frame to send; their effects (the hit and splash effects, the shields'
+//! hits, the HUD's damage arrows, the dynamic asteroids' loot) are not
+//! ported yet (D1423).
 //!
 //! The render half (`UpdateMouseFlightDirection` after the scene begins,
 //! [`crate::player_behavior::PlayerFlight::update_mouse_flight`], the
 //! camera's update and draw) is the frame's caller's.
 
-use game_sim::object::World;
-use game_sim::object::update_flags;
+use game_sim::equip::SubObjId;
+use game_sim::object::world::Contact;
+use game_sim::object::{KindData, update_flags};
+use game_sim::object::{ObjHandle, ObjectKind, World};
+use game_sim::protocol::ClientMessage;
+use game_sim::protocol::to_server::{MunCollision, ObjCollision};
+use neuron_core::math::Vector;
 
+use crate::hit_effects::MunitionHit;
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// `CObject::UPDATE_DEFAULT`.
@@ -87,13 +100,175 @@ pub fn update_all(world: &mut World, objects: &ClientObjects, player: u32, dt: f
 }
 
 /// The simulation half of `UpdateSpaceState` in single player: the object
-/// updates, `AnimDB::Update`, `PhySys::Update` of the active system and
-/// `ClientObjDb_MoveBeams`, in that order.
-pub fn simulate(world: &mut World, objects: &ClientObjects, system: u32, player: u32, dt: f32) {
+/// updates, `AnimDB::Update`, `PhySys::Update` of the active system,
+/// `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
+/// order. The collision reports for the local server are returned.
+pub fn simulate(
+    world: &mut World,
+    objects: &ClientObjects,
+    system: u32,
+    player: u32,
+    dt: f32,
+    hits: &mut Vec<MunitionHit>,
+) -> Vec<ClientMessage> {
     update_all(world, objects, player, dt);
     world.update_anim(dt);
     world.step_physics(system, dt);
     world.move_beams(system, dt);
+    process_collisions(world, system, hits)
+}
+
+/// `ClientObjDb_ProcessCollisions` in single player: the system's contacts
+/// ([`World::client_contacts`]), each to side `a`'s `Slot194` with `b`, then
+/// to side `b`'s with `a`. Every object of the shared world counts as a
+/// client object (the server's bullets too, D651). The reports for the
+/// local server come back in order, the munitions' hits for their
+/// effects ([`crate::hit_effects`]) in `hits`. Side `a`'s record carries
+/// the contact's normal negated, side `b`'s as it is.
+pub fn process_collisions(
+    world: &mut World,
+    system: u32,
+    hits: &mut Vec<MunitionHit>,
+) -> Vec<ClientMessage> {
+    let mut out = Vec::new();
+    for c in world.client_contacts(system) {
+        let n = c.normal;
+        let negated = Vector::new(-n.x, -n.y, -n.z);
+        let sides = [
+            ((c.a, c.sub_a), (c.b, c.sub_b), negated),
+            ((c.b, c.sub_b), (c.a, c.sub_a), n),
+        ];
+        for (own, other, normal) in sides {
+            slot_194(world, own, other, &c, normal, &mut out, hits);
+        }
+    }
+    out
+}
+
+/// One side's `Slot194(record, own sub-object, other, other's
+/// sub-object)` by its kind:
+/// - a bullet (`FClientBeamGameobj`): the other's munition hit
+///   (`Slot1a4`, effects only), its own report (`Slot1ac`:
+///   `SPMunitionCollision` with its munition, its owner, the other's id and
+///   sub-object and the point), then it stops and ends (`Slot1b0`);
+/// - a missile (`FClientMunitionGameobj` with `FClientGuidedGameobj::
+///   Slot1ac`): the other's munition hit, then the same report;
+/// - a mine or a counter-measure: the other's munition hit, then the
+///   collision report of any object (`FClientGameobj::Slot1ac`);
+/// - a dynamic asteroid: the other's collision (`Slot1a0`, effects only)
+///   and, for a player's shot, its loot roll, which is not ported (D1423);
+/// - anything else (`FClientGameobj::Slot194`): the other's collision
+///   (`Slot1a0`), then the collision report.
+fn slot_194(
+    world: &mut World,
+    (own, own_sub): (ObjHandle, SubObjId),
+    (other, other_sub): (ObjHandle, SubObjId),
+    contact: &Contact,
+    normal: Vector,
+    out: &mut Vec<ClientMessage>,
+    hits: &mut Vec<MunitionHit>,
+) {
+    let Some(kind) = world.get(own).map(|o| o.kind) else {
+        return;
+    };
+    match kind {
+        ObjectKind::Beam => {
+            munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
+            munition_report(world, own, other, other_sub, contact.point, out);
+            let _ = world.end_bullet(own);
+        }
+        ObjectKind::Guided => {
+            munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
+            munition_report(world, own, other, other_sub, contact.point, out);
+        }
+        ObjectKind::DynamicAsteroid => {}
+        _ => collision_report(world, (own, own_sub), (other, other_sub), out),
+    }
+}
+
+/// The other's `Slot1a4(record, its sub-object, munition)`: the hit
+/// recorded for its effects, which the space frame shows after the pass.
+fn munition_hit(
+    world: &World,
+    munition: ObjHandle,
+    (target, target_sub): (ObjHandle, SubObjId),
+    point: Vector,
+    normal: Vector,
+    hits: &mut Vec<MunitionHit>,
+) {
+    let Some(o) = world.get(munition) else {
+        return;
+    };
+    let (arch, owner) = match &o.data {
+        KindData::Beam(b) => (b.munition, b.projectile.owner_id),
+        KindData::Guided(g) => (g.munition, g.projectile.owner_id),
+        _ => return,
+    };
+    hits.push(MunitionHit {
+        target,
+        target_sub,
+        munition: arch,
+        owner,
+        beam: o.kind == ObjectKind::Beam,
+        point,
+        normal,
+        velocity: world.velocity(munition),
+    });
+}
+
+/// `SSPMunitionCollisionInfo` of a munition's hit (`FClientBeamGameobj::
+/// Slot1ac`, `FClientGuidedGameobj::Slot1ac`; single player reports every
+/// shot): the munition's archetype, its owner, the object hit, its
+/// sub-object and the point.
+fn munition_report(
+    world: &World,
+    munition: ObjHandle,
+    other: ObjHandle,
+    other_sub: SubObjId,
+    point: Vector,
+    out: &mut Vec<ClientMessage>,
+) {
+    let Some(o) = world.get(munition) else {
+        return;
+    };
+    let (arch, owner) = match &o.data {
+        KindData::Beam(b) => (b.munition, b.projectile.owner_id),
+        KindData::Guided(g) => (g.munition, g.projectile.owner_id),
+        _ => return,
+    };
+    let object_id = world.get(other).map_or(0, |o| o.simple.id);
+    out.push(ClientMessage::MunCollision(MunCollision {
+        field_00: arch,
+        field_04: owner,
+        object_id,
+        field_0c: other_sub,
+        hit_position: [point.x, point.y, point.z],
+    }));
+}
+
+/// `FClientGameobj::Slot1ac`: nothing when the other has no id (a
+/// bullet); otherwise `SSPObjCollisionInfo` with this object and its
+/// sub-object as the source, the other and its sub-object as the target,
+/// and the collision damage of their relative speed
+/// ([`World::contact_damage`]).
+fn collision_report(
+    world: &World,
+    (own, own_sub): (ObjHandle, SubObjId),
+    (other, other_sub): (ObjHandle, SubObjId),
+    out: &mut Vec<ClientMessage>,
+) {
+    let other_id = world.get(other).map_or(0, |o| o.simple.id);
+    if other_id == 0 {
+        return;
+    }
+    let own_id = world.get(own).map_or(0, |o| o.simple.id);
+    out.push(ClientMessage::ObjCollision(ObjCollision {
+        object_id: other_id,
+        sub_obj_id: other_sub,
+        target_object_id: own_id,
+        target_sub_obj_id: own_sub,
+        field_10: world.contact_damage(own, other),
+    }));
 }
 
 /// [`update_flags::UPDATE_DUMB`], the multiplayer update of foreign

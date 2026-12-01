@@ -123,8 +123,13 @@
 #include <string.h>
 #include <string>
 #include <typeinfo>
+#include <map>
 #include <vector>
 #include <windows.h>
+#include <intrin.h>
+#include <tlhelp32.h>
+
+#pragma intrinsic(_ReturnAddress)
 
 namespace
 {
@@ -167,7 +172,7 @@ namespace
 
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
-        "server.jsonl", "audio.jsonl", "effects.jsonl"};
+        "server.jsonl", "audio.jsonl", "effects.jsonl", "rand.jsonl"};
 
     struct FOracleState
     {
@@ -1141,11 +1146,224 @@ void OracleForceDisplayMode(DisplaySettings* Mode)
     Session(J);
 }
 
+namespace
+{
+    // ---- rand.jsonl (P5.3, divergence D1421) ---------------------------------------------
+    // Every rand() the main thread makes, logged after the CRT's own rand returns: the frame,
+    // the draw's number, its value and the caller (its module, the return address's RVA, and
+    // the function DbgHelp names when the module's PDB is found). The hook only forwards: it
+    // draws nothing itself and changes no order. It is installed when the seed is set: each
+    // loaded module's import of rand points at the hook, and so does the CRT's export, which
+    // the DLLs loaded later (Server.dll and its kin) bind to.
+
+    typedef int(__cdecl* FRand)();
+    FRand G_RealRand = nullptr;
+    DWORD G_RandThread = 0;
+    unsigned G_RandCount = 0;
+
+    typedef DWORD(WINAPI* FSymSetOptions)(DWORD);
+    typedef BOOL(WINAPI* FSymInitialize)(HANDLE, PCSTR, BOOL);
+    typedef BOOL(WINAPI* FSymFromAddr)(HANDLE, DWORD64, PDWORD64, void*);
+    FSymFromAddr G_SymFromAddr = nullptr;
+    std::map<void*, std::pair<std::string, unsigned>> G_RandCallers;
+
+    // The SYMBOL_INFO head DbgHelp fills (dbghelp.h's layout), with room for the name.
+    struct FOracleSymbol
+    {
+        ULONG SizeOfStruct;
+        ULONG TypeIndex;
+        ULONG64 Reserved[2];
+        ULONG Index;
+        ULONG Size;
+        ULONG64 ModBase;
+        ULONG Flags;
+        ULONG64 Value;
+        ULONG64 Address;
+        ULONG Register;
+        ULONG Scope;
+        ULONG Tag;
+        ULONG NameLen;
+        ULONG MaxNameLen;
+        CHAR Name[512];
+    };
+
+    void OracleRandSymbols()
+    {
+        HMODULE const DbgHelp = LoadLibraryA("dbghelp.dll");
+        if (DbgHelp == nullptr)
+            return;
+        FSymSetOptions const SetOptions =
+            reinterpret_cast<FSymSetOptions>(GetProcAddress(DbgHelp, "SymSetOptions"));
+        FSymInitialize const Initialize =
+            reinterpret_cast<FSymInitialize>(GetProcAddress(DbgHelp, "SymInitialize"));
+        FSymFromAddr const FromAddr =
+            reinterpret_cast<FSymFromAddr>(GetProcAddress(DbgHelp, "SymFromAddr"));
+        if (SetOptions == nullptr || Initialize == nullptr || FromAddr == nullptr)
+            return;
+        // SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS
+        SetOptions(0x00000002 | 0x00000004);
+        if (Initialize(GetCurrentProcess(), nullptr, TRUE))
+            G_SymFromAddr = FromAddr;
+    }
+
+    // The caller's function and the return address's offset in it; "" and 0 when unknown.
+    std::pair<std::string, unsigned> const& OracleRandCaller(void* Caller)
+    {
+        std::map<void*, std::pair<std::string, unsigned>>::iterator const Found =
+            G_RandCallers.find(Caller);
+        if (Found != G_RandCallers.end())
+            return Found->second;
+        std::pair<std::string, unsigned> Name("", 0u);
+        if (G_SymFromAddr != nullptr)
+        {
+            FOracleSymbol Symbol;
+            memset(&Symbol, 0, sizeof(Symbol));
+            Symbol.SizeOfStruct = 88; // sizeof(SYMBOL_INFO) without the name's tail
+            Symbol.MaxNameLen = sizeof(Symbol.Name);
+            DWORD64 Offset = 0;
+            if (G_SymFromAddr(GetCurrentProcess(), reinterpret_cast<DWORD64>(Caller), &Offset,
+                              &Symbol))
+            {
+                Name.first.assign(Symbol.Name);
+                Name.second = static_cast<unsigned>(Offset);
+            }
+        }
+        return G_RandCallers.insert(std::make_pair(Caller, Name)).first->second;
+    }
+
+    void OracleRandRecord(void* Caller, int Value)
+    {
+        G_RandCount += 1;
+        HMODULE Module = nullptr;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCSTR>(Caller), &Module);
+        char Path[MAX_PATH] = "";
+        if (Module != nullptr)
+            GetModuleFileNameA(Module, Path, MAX_PATH);
+        char const* Base = strrchr(Path, '\\');
+        Base = Base != nullptr ? Base + 1 : Path;
+        std::pair<std::string, unsigned> const& Function = OracleRandCaller(Caller);
+        FOracleJson J;
+        Head(J, "rand");
+        J.Uint("i", G_RandCount);
+        J.Int("v", Value);
+        J.Str("mod", Base);
+        J.Uint("rva", static_cast<unsigned>(reinterpret_cast<UINT_PTR>(Caller) -
+                                            reinterpret_cast<UINT_PTR>(Module)));
+        J.Str("fn", Function.first.c_str());
+        J.Uint("off", Function.second);
+        OracleWriteRecord(kOracleRand, J.Finish());
+    }
+
+    int __cdecl OracleRand()
+    {
+        int const Value = G_RealRand();
+        if (GetCurrentThreadId() == G_RandThread)
+            OracleRandRecord(_ReturnAddress(), Value);
+        return Value;
+    }
+
+    // Each import slot of a loaded module that holds the CRT's rand gets the hook.
+    void OracleRandPatchImports(HMODULE Module)
+    {
+        unsigned char* const Image = reinterpret_cast<unsigned char*>(Module);
+        IMAGE_DOS_HEADER const* const Dos = reinterpret_cast<IMAGE_DOS_HEADER const*>(Image);
+        if (Dos->e_magic != IMAGE_DOS_SIGNATURE)
+            return;
+        IMAGE_NT_HEADERS const* const Nt =
+            reinterpret_cast<IMAGE_NT_HEADERS const*>(Image + Dos->e_lfanew);
+        IMAGE_DATA_DIRECTORY const& Dir =
+            Nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (Dir.VirtualAddress == 0)
+            return;
+        IMAGE_IMPORT_DESCRIPTOR const* Desc =
+            reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR const*>(Image + Dir.VirtualAddress);
+        for (; Desc->Name != 0; ++Desc)
+        {
+            IMAGE_THUNK_DATA* Thunk =
+                reinterpret_cast<IMAGE_THUNK_DATA*>(Image + Desc->FirstThunk);
+            for (; Thunk->u1.Function != 0; ++Thunk)
+            {
+                if (Thunk->u1.Function != reinterpret_cast<UINT_PTR>(G_RealRand))
+                    continue;
+                DWORD Old = 0;
+                if (VirtualProtect(&Thunk->u1.Function, sizeof(Thunk->u1.Function),
+                                   PAGE_READWRITE, &Old))
+                {
+                    Thunk->u1.Function = reinterpret_cast<UINT_PTR>(&OracleRand);
+                    VirtualProtect(&Thunk->u1.Function, sizeof(Thunk->u1.Function), Old, &Old);
+                }
+            }
+        }
+    }
+
+    // The CRT's export of rand points at the hook, so modules bound later get it.
+    void OracleRandPatchExport()
+    {
+        HMODULE Crt = nullptr;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCSTR>(G_RealRand), &Crt))
+            return;
+        unsigned char* const Image = reinterpret_cast<unsigned char*>(Crt);
+        IMAGE_DOS_HEADER const* const Dos = reinterpret_cast<IMAGE_DOS_HEADER const*>(Image);
+        IMAGE_NT_HEADERS const* const Nt =
+            reinterpret_cast<IMAGE_NT_HEADERS const*>(Image + Dos->e_lfanew);
+        IMAGE_DATA_DIRECTORY const& Dir =
+            Nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+        if (Dir.VirtualAddress == 0)
+            return;
+        IMAGE_EXPORT_DIRECTORY const* const Exports =
+            reinterpret_cast<IMAGE_EXPORT_DIRECTORY const*>(Image + Dir.VirtualAddress);
+        DWORD* const Functions = reinterpret_cast<DWORD*>(Image + Exports->AddressOfFunctions);
+        DWORD const Target = static_cast<DWORD>(reinterpret_cast<UINT_PTR>(G_RealRand) -
+                                                reinterpret_cast<UINT_PTR>(Image));
+        // Win32: the hook's RVA from the CRT's base wraps modulo 2^32, as the loader adds it.
+        DWORD const Hook = static_cast<DWORD>(reinterpret_cast<UINT_PTR>(&OracleRand) -
+                                              reinterpret_cast<UINT_PTR>(Image));
+        for (DWORD Index = 0; Index < Exports->NumberOfFunctions; ++Index)
+        {
+            if (Functions[Index] != Target)
+                continue;
+            DWORD Old = 0;
+            if (VirtualProtect(&Functions[Index], sizeof(DWORD), PAGE_READWRITE, &Old))
+            {
+                Functions[Index] = Hook;
+                VirtualProtect(&Functions[Index], sizeof(DWORD), Old, &Old);
+            }
+        }
+    }
+
+    void OracleRandInstall()
+    {
+        if (G_RealRand != nullptr)
+            return;
+        // &rand is the CRT's own function under /MD (the import slot's value).
+        G_RealRand = &rand;
+        G_RandThread = GetCurrentThreadId();
+        OracleRandSymbols();
+        HANDLE const Snapshot =
+            CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+        if (Snapshot != INVALID_HANDLE_VALUE)
+        {
+            MODULEENTRY32 Entry;
+            Entry.dwSize = sizeof(Entry);
+            for (BOOL More = Module32First(Snapshot, &Entry); More;
+                 More = Module32Next(Snapshot, &Entry))
+                OracleRandPatchImports(Entry.hModule);
+            CloseHandle(Snapshot);
+        }
+        OracleRandPatchExport();
+    }
+}
+
 void OracleSeedRandom()
 {
     if (!G.bActive)
         return;
     srand(kOracleRandSeed);
+    OracleRandInstall();
     // The in-process server on the oracle's clock (Phase 5, design/adr/0009-game-client.md
     // question 3): the scenario oracle's hooks in Common.dll (include/oracle_sim_hooks.h),
     // which only Oracle.exe sim set until now. Under them IServerImpl::ElapseTime adds the

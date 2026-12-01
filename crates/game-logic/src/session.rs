@@ -436,8 +436,10 @@ pub fn base_exit(cx: &mut Cx<'_>, base: u32, session: u32) {
 }
 
 /// `IServerImpl::LocationEnter`: for a session in a base and in no room,
-/// and a room the base database knows. The room becomes the slot's,
-/// `LocationEnter` goes to the bus and the player's character enters it.
+/// and a room the base database knows. The room becomes the slot's, the
+/// player's character enters it (taking the room's next character handle
+/// before anything the bus's handlers create), then `LocationEnter` goes to
+/// the bus (`IServerImpl.cpp:1085-1088`).
 pub fn location_enter(cx: &mut Cx<'_>, location: u32, session: u32) {
     let Some(slot) = cx
         .logic
@@ -456,6 +458,7 @@ pub fn location_enter(cx: &mut Cx<'_>, location: u32, session: u32) {
     if let Some(slot) = cx.logic.players.get_mut(session) {
         slot.current_location = location;
     }
+    crate::bases::enter_location(cx, session, location);
     broadcast(
         cx,
         &mut ControllerMessage::LocationEnter {
@@ -463,7 +466,6 @@ pub fn location_enter(cx: &mut Cx<'_>, location: u32, session: u32) {
             player: session,
         },
     );
-    crate::bases::enter_location(cx, session, location);
 }
 
 /// `IServerImpl::LocationExit`: for the room the session is in, inside a

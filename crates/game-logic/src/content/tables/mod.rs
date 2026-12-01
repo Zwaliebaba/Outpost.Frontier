@@ -322,7 +322,21 @@ impl DataSource for Preread {
 /// `OpenContentDataIni`: the reader on the file, or a closed one, which
 /// reads nothing.
 pub(crate) fn open(source: &dyn DataSource, path: &[u8]) -> IniReader {
-    open_ini(source, path).unwrap_or_default()
+    open_ini(source, content_data_path(path)).unwrap_or_default()
+}
+
+/// The path `OpenContentDataIni` opens: `_makepath(DataDir, path)` puts the
+/// data folder in front of whatever the data names, so separators at the
+/// start of `path` (the missions' `Act_AddRTC = //missions//m03//...`)
+/// only double the one after the folder. The data source's paths start at
+/// the data folder, so they are left out.
+pub(crate) fn content_data_path(path: &[u8]) -> &[u8] {
+    let path = c_str(path);
+    let start = path
+        .iter()
+        .position(|&b| b != b'\\' && b != b'/')
+        .unwrap_or(path.len());
+    &path[start..]
 }
 
 /// `pub::GetVoiceID` into a slot: `CreateID` of a non-empty name; an empty

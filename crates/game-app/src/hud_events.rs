@@ -526,6 +526,12 @@ impl UiServices for EventServices {
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.inner.knowledge_map_reveal(ids);
     }
+    fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
+        self.inner.fmt_name_ids(tag, id)
+    }
+    fn set_game_session_flags(&mut self, mask: u32, set: bool) {
+        self.inner.set_game_session_flags(mask, set);
+    }
     fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
         self.inner.data_file(path)
     }

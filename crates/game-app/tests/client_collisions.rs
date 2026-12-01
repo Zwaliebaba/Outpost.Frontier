@@ -1,0 +1,185 @@
+//! The single-player client's collision pass over the original data
+//! (`outdir/`, decision O15; work package P5.6, D1423):
+//! `ClientObjDb_ProcessCollisions` and the sides' `Slot194`
+//! ([`game_app::space_frame::process_collisions`], run by
+//! [`game_app::space_frame::simulate`]).
+//!
+//! - `a_bullet_reports_its_hit_and_ends`: a bullet fired at a ship of
+//!   Cinderwell (`he01`) hits it within a few frames; the hit goes to the
+//!   local server as `SPMunitionCollision` (the munition, its owner, the
+//!   ship's id, the sub-object hit and the point), the hull's side reports
+//!   nothing (a bullet has no id), and the bullet is dead and stopped, so
+//!   it reports once.
+//! - `two_ships_report_each_other`: two ships that close on each other
+//!   each report the other (`SPObjCollision`: the reporter as the source,
+//!   the other as the target, the collision damage of their relative
+//!   speed).
+//!
+//! Without the data it prints a notice.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use game_app::hit_effects::MunitionHit;
+use game_app::objects::ClientObjects;
+use game_app::space_frame::simulate;
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
+use game_sim::object::{KindData, ObjHandle, World};
+use game_sim::protocol::ClientMessage;
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::vfs::Host;
+
+fn outdir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+/// A single-player world on the data with Cinderwell loaded, as the client
+/// steps it (no server physics); `None` without the data.
+fn world() -> Option<(World, u32)> {
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    world.load_system(system);
+    Some((world, system))
+}
+
+fn ship(world: &mut World, system: u32, at: Vector) -> ObjHandle {
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        at,
+        Matrix::IDENTITY,
+    );
+    world.spawn_ship(system, &spawn).expect("the ship")
+}
+
+/// The client's frames until a report comes back, at most `frames`.
+fn run(world: &mut World, system: u32, frames: u32) -> Vec<ClientMessage> {
+    run_hits(world, system, frames).0
+}
+
+/// [`run`] with the munitions' hits of the collision pass.
+fn run_hits(world: &mut World, system: u32, frames: u32) -> (Vec<ClientMessage>, Vec<MunitionHit>) {
+    let objects = ClientObjects::default();
+    let mut all = Vec::new();
+    let mut hits = Vec::new();
+    for _ in 0..frames {
+        all.extend(simulate(world, &objects, system, 1, 1.0 / 30.0, &mut hits));
+        if !all.is_empty() {
+            break;
+        }
+    }
+    (all, hits)
+}
+
+#[test]
+fn a_bullet_reports_its_hit_and_ends() {
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let shooter = ship(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let target = ship(&mut world, system, Vector::new(0.0, 0.0, -200.0));
+    let shooter_id = world.get(shooter).expect("shooter").simple.id;
+    let target_id = world.get(target).expect("target").simple.id;
+    let munition = create_id(b"veilborn_torpedo01_rtc_ammo");
+    let bullet = world
+        .create_bullet(
+            system,
+            &ProjectileSpawn {
+                archetype: munition,
+                owner: shooter_id,
+                position: Vector::new(0.0, 0.0, -30.0),
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(0.0, 0.0, -600.0),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the bullet");
+
+    let (reports, hits) = run_hits(&mut world, system, 30);
+    let [ClientMessage::MunCollision(hit)] = reports.as_slice() else {
+        panic!("one munition report: {reports:?}");
+    };
+    // The target's `Slot1a4`: the bullet's record, its velocity before the
+    // hit stops it, the normal facing the bullet (+Z, back toward it).
+    let [effects] = hits.as_slice() else {
+        panic!("one munition hit: {hits:?}");
+    };
+    assert_eq!(
+        (
+            effects.target,
+            effects.munition,
+            effects.owner,
+            effects.beam
+        ),
+        (target, munition, shooter_id, true)
+    );
+    assert_eq!(effects.target_sub, hit.field_0c);
+    assert_eq!(effects.velocity, Vector::new(0.0, 0.0, -600.0));
+    assert!(
+        effects.normal.z > 0.0,
+        "facing the bullet: {:?}",
+        effects.normal
+    );
+    assert_eq!(
+        (hit.field_00, hit.field_04, hit.object_id),
+        (munition, shooter_id, target_id)
+    );
+    println!("hit sub-object {} at {:?}", hit.field_0c, hit.hit_position);
+    assert!(
+        (hit.hit_position[2] + 200.0).abs() < 50.0,
+        "on the target's hull: {:?}",
+        hit.hit_position
+    );
+    let Some(KindData::Beam(b)) = world.get(bullet).map(|o| &o.data) else {
+        panic!("the bullet stays until the beam list lets it go");
+    };
+    assert!(!b.projectile.is_alive());
+    assert_eq!(b.velocity, Vector::ZERO);
+    assert!(
+        run(&mut world, system, 5).is_empty(),
+        "a dead bullet reports nothing"
+    );
+}
+
+#[test]
+fn two_ships_report_each_other() {
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let a = ship(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let b = ship(&mut world, system, Vector::new(0.0, 0.0, -40.0));
+    // Closing at 100 m/s.
+    world.add_to_velocity(a, Vector::new(0.0, 0.0, -50.0));
+    world.add_to_velocity(b, Vector::new(0.0, 0.0, 50.0));
+    let a_id = world.get(a).expect("a").simple.id;
+    let b_id = world.get(b).expect("b").simple.id;
+    let reports = run(&mut world, system, 30);
+    let pairs: Vec<(u32, u32)> = reports
+        .iter()
+        .map(|m| match m {
+            ClientMessage::ObjCollision(c) => {
+                assert!(c.field_10.is_finite());
+                (c.target_object_id, c.object_id)
+            }
+            other => panic!("only collision reports: {other:?}"),
+        })
+        .collect();
+    assert!(
+        pairs.contains(&(a_id, b_id)) && pairs.contains(&(b_id, a_id)),
+        "{pairs:?}"
+    );
+}

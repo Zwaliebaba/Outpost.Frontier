@@ -11,12 +11,39 @@
 #           waitscreen and script records up to it (compare::session_records, its masks)
 #   trees   comma-separated dump labels whose window trees are compared (compare::tree_records
 #           with compare::PORT_RUN's masks and tolerances), or - for none
+#   streams optional: comma-separated streams compared record by record up to the frame of the
+#           until dump, inclusive: iclient (iclient.jsonl) and audio (audio.jsonl), or - for
+#           none; a line without the field compares none. Their masks are port_run_masks.txt's
+#           lines with the stream's file in the dump field
 #
 # A run is added by a line here and nothing else; a comparison that judges nothing fails.
 #
-# name     script                 cpp until  trees
+# port-bp1 is the basic play (basic_play.txt, Phase 5's gate check of basic play). The port
+# does not start a new game yet (menu state 16, NEW GAME, is stream D's open PR #308), so it is
+# judged to the main menu only, with iclient.jsonl (the port's executable writes no audio.jsonl
+# records yet). Once #308 merges the line extends to until first-base, trees
+# main-menu,opening,first-base and streams iclient,audio.
+#
+# name     script                 cpp until  trees  streams
 port-l1    load_game.txt          l1  loaded loaded
 port-e1    environment_visit.txt  e1  space  space,space-later
 port-t1    hud_target.txt         t1  maneuver-dock  space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed
 port-m1    menu_flash.txt         m1  options  -
+port-bp1   basic_play.txt         bp1 main-menu  main-menu  iclient
+# The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
+# and audio records).
+port-m01a  mission_start.txt      m01a started started,later,last
+port-m01b  mission_start.txt      m01b started started,later,last
+port-m02   mission_start.txt      m02  started started,later,last
+port-m03   mission_start.txt      m03  started started,later,last
+port-m04   mission_start.txt      m04  started started,later,last
+port-m05   mission_start.txt      m05  started started,later,last
+port-m06   mission_start.txt      m06  started started,later,last
+port-m07   mission_start.txt      m07  started started,later,last
+port-m08   mission_start.txt      m08  started started,later,last
+port-m09   mission_start.txt      m09  started started,later,last
+port-m10   mission_start.txt      m10  started started,later,last
+port-m11   mission_start.txt      m11  started started,later,last
+port-m12   mission_start.txt      m12  started started,later,last
+port-m13   mission_start.txt      m13  started started,later,last
