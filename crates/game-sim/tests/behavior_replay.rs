@@ -128,6 +128,7 @@ impl MotionWorld {
             step_mode: StepMode::Multiplayer,
             server_physics: true,
             seed: 1,
+            client_hand_over: false,
         })?;
         let mut system = None;
         let mut ships = BTreeMap::new();

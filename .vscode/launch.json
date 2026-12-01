@@ -9,7 +9,7 @@
       "args": ["-W"],
       "cwd": "${workspaceFolder}/outdir",
       "console": "integratedTerminal",
-      "preLaunchTask": "cargo build OutpostFrontier"
+      "preLaunchTask": "Build OutpostFrontier with assets (Debug)"
     }
   ]
 }

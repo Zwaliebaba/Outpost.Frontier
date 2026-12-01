@@ -1603,7 +1603,8 @@ fn gun_target(world: &World, gun: &game_sim::equip::launcher::Gun) -> Option<u32
 /// and the kind's low byte. An object the observer does not track is
 /// announced when it is the player's own or a solar of the system file
 /// ([`SOLAR_TYPE_BITS`]); a tracked one when the client was told of it,
-/// and its record goes.
+/// and its record goes. An announced object is held for a single-player
+/// client (`World::hold_for_client`, decision O64).
 pub fn observer_object_destroyed(
     cx: &mut Cx<'_>,
     system: u32,
@@ -1628,6 +1629,9 @@ pub fn observer_object_destroyed(
     };
     if send {
         send_destroy(cx.logic, player, id, kind);
+        // Single player's client takes the announced object over
+        // (`SendServerDestroyObject`'s `connect(GetClientObjDb())`, O64).
+        cx.world.hold_for_client(h);
     }
 }
 
