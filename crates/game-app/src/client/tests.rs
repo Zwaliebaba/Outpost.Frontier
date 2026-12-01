@@ -97,6 +97,7 @@ fn oracle(script: &str) -> OracleRun {
         layout: Vec::new(),
         audio: crate::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
+        rand: Vec::new(),
     }
 }
 

@@ -91,6 +91,10 @@ const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
 struct FlightRun {
     script: &'static str,
     run: &'static str,
+    /// The run's user folder to start from: `user`, as the run left it
+    /// (the save loads, which do not save), or `user-start`, as it began
+    /// (a new game, which does).
+    user: &'static str,
     windows: &'static [&'static str],
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
 }
@@ -348,6 +352,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
     run_flight(&FlightRun {
         script: "hud_target.txt",
         run: "t1",
+        user: "user",
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
     });
@@ -361,10 +366,39 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
     run_flight(&FlightRun {
         script: "hud_scanner.txt",
         run: "n1",
+        user: "user",
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
     });
 }
+
+/// The comm run (c1, P5.7): a new game's opening, from the fresh user
+/// folder the run began with, to the first comm's window opening and
+/// playing.
+#[test]
+fn hud_comm_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_comm.txt",
+        run: "c1",
+        user: "user-start",
+        windows: COMM_WINDOWS,
+        masks: &[],
+    });
+}
+
+/// The comm run's judged window: the receiver's (nameless). In the opening
+/// the C++ client hides the waypoint, the maneuvers, the damage indicator
+/// and the contact list's filter buttons and shows the cruise caption,
+/// where the port shows them all (not yet traced; the opening plays a space
+/// script from frame 118, `SendServerRequestSpaceScript`, whose camera the
+/// port does not set up); those windows are reported, not judged.
+///
+/// What the receiver's equality shows is limited: the C++ client plays the
+/// first comm without a portrait, its letterbox being up under the space
+/// script (no `CommText`); the port loads no voice profiles
+/// (`Engine::load_sound_tables` is not called at the client's start), so
+/// its comm is not dispatched at all.
+const COMM_WINDOWS: &[&str] = &[""];
 
 /// The scanner run's masks. The C++ scanner's bind lists the player's own
 /// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
@@ -427,7 +461,7 @@ fn run_flight(spec: &FlightRun) {
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&user);
-    copy_dir(&run_dir.join("user"), &user);
+    copy_dir(&run_dir.join(spec.user), &user);
 
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../CppSource/OutpostFrontier/oracle")
@@ -451,6 +485,7 @@ fn run_flight(spec: &FlightRun) {
         layout: Vec::new(),
         audio: game_app::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
+        rand: Vec::new(),
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
@@ -560,9 +595,16 @@ fn run_flight(spec: &FlightRun) {
             judged_windows(&ours, dump, spec.windows),
             judged_windows(&cpp, dump, spec.windows),
         );
+        // Every dump has the judged HUD windows (a screen's, such as the
+        // scanner's, only while it is open).
+        let hud_judged = spec
+            .windows
+            .iter()
+            .filter(|w| HUD_WINDOWS.contains(w))
+            .count();
         assert!(
-            b.len() >= HUD_WINDOWS.len(),
-            "the C++ dump {dump} has the HUD's windows"
+            b.len() >= hud_judged,
+            "the C++ dump {dump} has the judged HUD windows"
         );
         // A judged window only the port has differs too.
         for (name, _) in &a {
