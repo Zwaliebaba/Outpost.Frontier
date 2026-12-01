@@ -325,6 +325,8 @@ pub fn update_scene<T>(
         camera: app.cameras.active_camera().map(|c| c.camera.world_pos),
         lighting,
         now,
+        draw_range: app.draw_range,
+        fields: app.effects.field_frame.as_ref(),
     };
     app.scene.update(models, &frame);
 }

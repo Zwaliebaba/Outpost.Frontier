@@ -258,6 +258,9 @@ pub trait UiServices {
     }
     /// `IMEFocus::SetFocus(nullptr, false)`, when there is an IME focus.
     fn clear_ime_focus(&mut self) {}
+    /// `DestroyWindow(g_client.window)`: the client destroys its game
+    /// window, so the message pump sees `WM_QUIT` and the client ends.
+    fn destroy_window(&mut self) {}
 }
 
 /// [`UiServices`] with every default.

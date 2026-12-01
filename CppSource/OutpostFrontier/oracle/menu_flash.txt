@@ -1,0 +1,42 @@
+# Oracle script (P5.1): the menu screens' creation frames, for the port run port-m1.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\menu_flash.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# The script runs at the start of a frame, and a screen change is noted inside the frame's
+# update, so `waitscreen` goes on at the start of the frame after the change. A screenshot
+# reads the front buffer, so the `shot` right after `waitscreen` holds the frame that made
+# the screen (its creation frame) and the next `shot`, a frame later, the frame after it.
+
+# The main menu: IntroFocus (client state 6), TypeSelect column (menu state 1).
+waitscreen menu 1 900
+shot main-menu-created
+wait 1
+shot main-menu-next
+wait 90
+
+# Load Game: menu state 18, PAGE_CharSelectSingle.
+click text:LOAD GAME
+waitscreen menu 18 300
+shot load-game-created
+wait 1
+shot load-game-next
+wait 60
+
+# Back to the main menu through the page's "Main Menu" message button.
+click MainMenu
+waitscreen menu 1 300
+shot main-menu-again-created
+wait 1
+shot main-menu-again-next
+wait 60
+
+# Options: menu state 10, PageOptions with NN_Preferences.
+click text:OPTIONS
+waitscreen menu 10 300
+shot options-created
+wait 1
+shot options-next
+wait 60
+dump options
+
+quit

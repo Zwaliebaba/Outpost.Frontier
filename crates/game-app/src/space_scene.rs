@@ -19,8 +19,7 @@ use neuron_core::graph::GraphLibrary;
 use neuron_core::math::{Transform, Vector};
 
 use crate::objects::{
-    ClientObjectKind, ClientObjects, GameobjKey, LARGE_SOLAR_RADIUS, ObjectView,
-    SPATIAL_UPDATE_RADIUS, TYPE_NOT_LARGE,
+    ClientObjectKind, ClientObjects, GameobjKey, ObjectView, SPATIAL_UPDATE_RADIUS,
 };
 use crate::scene_lights::{LightingOptions, SceneLights};
 use crate::star_system::{Background, StarSystemFile};
@@ -37,6 +36,9 @@ pub const OPT_SHIPS: u32 = 0x1d;
 pub const OPT_SOLAR: u32 = 0x20;
 /// `kGameOptPlanets`, "PLANETS".
 pub const OPT_PLANETS: u32 = 0x23;
+
+/// `kDefaultZFar`: the far solars' pass's far plane.
+const FAR_PASS_Z: f32 = 250_000.0;
 
 /// `FStarSphereBackground::DesiredQuality` as constructed.
 const DEFAULT_QUALITY: i32 = 3;
@@ -57,6 +59,34 @@ pub trait SceneModels {
     fn destroy_model(&mut self, model: usize);
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
+    /// The model's pass and sort key (`DrawScene`'s buckets).
+    fn set_model_pass(
+        &mut self,
+        model: usize,
+        pass: Option<(neuron_client::engine::ModelPass, f32)>,
+    ) {
+        let _ = (model, pass);
+    }
+    /// The passes' far planes.
+    fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
+        let _ = planes;
+    }
+    /// The model's mesh parts: name, render archetype and level count.
+    fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
+        let _ = model;
+        Vec::new()
+    }
+    /// `SetArchetypeLodRange` and `SetArchetypeRootLodSelection` on a part.
+    fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        let _ = (handle, level, near, far, flags);
+    }
     /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
     /// result for its object).
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
@@ -98,6 +128,38 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             .map(|&m| neuron_client::engine::ModelId::from_index(m))
             .collect();
         neuron_client::engine::Engine::set_starspheres(self, &ids);
+    }
+    fn set_model_pass(
+        &mut self,
+        model: usize,
+        pass: Option<(neuron_client::engine::ModelPass, f32)>,
+    ) {
+        neuron_client::engine::Engine::set_model_pass(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            pass,
+        );
+    }
+    fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
+        neuron_client::engine::Engine::set_scene_planes(self, planes);
+    }
+    fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
+        neuron_client::engine::Engine::model_lod_parts(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+        )
+    }
+    fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        neuron_client::engine::Engine::set_archetype_lod_range(
+            self, handle, level, near, far, flags,
+        );
     }
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
         neuron_client::engine::Engine::set_model_lighting(
@@ -158,6 +220,12 @@ pub struct SceneFrame<'a> {
     pub lighting: LightingOptions,
     /// The client's elapsed time (the lights' colour curves).
     pub now: f32,
+    /// `G_SpaceDrawRange`: the system's draw range; past it only solars are
+    /// enqueued.
+    pub draw_range: f32,
+    /// The frame's nebulae and field controller (`SelectFieldControllers`);
+    /// `None` without nebulae.
+    pub fields: Option<&'a crate::space_effects::FieldFrame>,
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -177,6 +245,9 @@ struct ObjectModel {
     model: Option<usize>,
     /// The model's extent radius (`GetInstanceExtent(root, 0)`).
     extent: f32,
+    /// The companion's `LodPick`: beyond it the object is not drawn (-1
+    /// for none).
+    lod_pick: f32,
     /// Drawn this frame.
     visible: bool,
 }
@@ -198,6 +269,10 @@ pub struct SpaceScene {
     base_ambient: [u8; 3],
     /// The graph library the lights' curves come from.
     pub graphs: GraphLibrary,
+    /// The archetypes' LOD companions.
+    pub lods: crate::arch_lod::ArchLodDb,
+    /// `SetArchLodGlobals`: the low setting and the distance scale.
+    pub lod_globals: (bool, f32),
     /// The star sphere layers last handed to the engine.
     starspheres: Vec<usize>,
     /// Each object's model.
@@ -216,6 +291,8 @@ impl Default for SpaceScene {
             lights: SceneLights::default(),
             base_ambient: [0; 3],
             graphs: GraphLibrary::default(),
+            lods: crate::arch_lod::ArchLodDb::default(),
+            lod_globals: (false, 1.0),
             starspheres: Vec::new(),
             objects: BTreeMap::new(),
             missing: Vec::new(),
@@ -275,6 +352,12 @@ impl SpaceScene {
         if frame.lighting.lighting {
             self.lights.rebuild_grid();
         }
+        // `DrawScene`'s far planes: 250000 for the far solars, the system's
+        // draw far (its range plus 1000) for the near pass.
+        models.set_scene_planes(frame.camera.map(|_| neuron_client::engine::ScenePlanes {
+            far_pass: FAR_PASS_Z,
+            near_pass: frame.draw_range + 1000.0,
+        }));
         self.update_star_sphere(models, frame);
         self.update_objects(models, frame);
     }
@@ -284,7 +367,10 @@ impl SpaceScene {
     /// released, and the loaded ones drawn: basic stars, complex stars,
     /// nebulae.
     fn update_star_sphere(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
-        let drawn = frame.camera.is_some() && frame.options.background && frame.options.stars;
+        // Not from fully inside a nebula's core (`G_FieldEnclosure == 2`).
+        let enclosed = frame.fields.is_some_and(|f| f.fields.enclosure == 2);
+        let drawn =
+            frame.camera.is_some() && frame.options.background && frame.options.stars && !enclosed;
         if drawn && self.desired_quality != self.current_quality {
             let want: [bool; 3] = match self.desired_quality {
                 1 => [true, false, false],
@@ -357,10 +443,11 @@ impl SpaceScene {
     ///
     /// Every ship and solar gets its model the first frame it is seen,
     /// drawn or not, as the reference's objects have their instances from
-    /// their creation. A solar's size is its model's extent where the
-    /// object's own radius is 0: the reference's engine writes each
-    /// instance's extent into the object (`set_centered_radius`), the shared
-    /// world does not yet (D1418).
+    /// their creation. A solar is large as the object database filed it at
+    /// registration (its centred radius, `World::centered_radius`); a small
+    /// one is found within the spatial query's range plus that radius. Its
+    /// lights are found with its model's extent for the physical radius the
+    /// reference reads (`Slot178`), which the client has no body for (D1418).
     fn update_objects(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
         let options = frame.options;
         let mut seen = Vec::new();
@@ -391,21 +478,33 @@ impl SpaceScene {
                         made
                     });
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
+                // `RecomputeLodPick`: the archetype's ranges onto the model's
+                // parts, the largest the object's cull distance.
+                let mut lod_pick = -1.0;
+                if let (Some(m), Some(lod)) = (model, self.lods.archetypes.get(&object.archetype))
+                    && !lod.nodes.is_empty()
+                {
+                    let context = lod.context(self.lod_globals);
+                    for (part, handle, count) in models.model_lod_parts(m) {
+                        if let Some(applied) = lod.apply_part(&part, count, context, &mut lod_pick)
+                        {
+                            for (level, near, far) in applied.ranges {
+                                models.set_archetype_lod_range(handle, level, near, far, 1);
+                            }
+                        }
+                    }
+                }
                 ObjectModel {
                     model,
                     extent,
+                    lod_pick,
                     visible: true,
                 }
             });
             let Some(model) = entry.model else { continue };
-            let radius = if pose.radius > 0.0 {
-                pose.radius
-            } else {
-                entry.extent
-            };
+            let radius = pose.radius;
             let type_bits = pose.type_bits.unwrap_or(0);
-            let large = frame.objects.is_large_solar(key)
-                || (!ship && radius > LARGE_SOLAR_RADIUS && type_bits & TYPE_NOT_LARGE == 0);
+            let large = frame.objects.is_large_solar(key);
             let drawn = frame.camera.is_some_and(|camera| {
                 options.objects
                     && if ship {
@@ -417,14 +516,49 @@ impl SpaceScene {
                             && distance(camera, pose.position) <= SPATIAL_UPDATE_RADIUS + radius
                     }
             });
+            // `EnqueueObject`: at or past the draw range only a solar is
+            // enqueued (in the far bucket).
+            let drawn = drawn
+                && (!ship
+                    || frame.camera.is_none_or(|camera| {
+                        let d = distance_sq(camera, pose.position);
+                        d < f64::from(frame.draw_range) * f64::from(frame.draw_range)
+                    }));
+            // `GameobjPickLod`: beyond the companion's `LodPick` the high
+            // word is 2 and the object is not enqueued.
+            let drawn = drawn
+                && (entry.lod_pick <= 0.0
+                    || frame.camera.is_none_or(|camera| {
+                        let d = distance(camera, pose.position);
+                        f64::from(d) * f64::from(d)
+                            <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
+                    }));
+            let drawn = drawn && field_keeps(frame, &pose, ship);
             if drawn {
+                // `EnqueueObject`'s bucket: at or past the draw range the far
+                // bucket, else a near one; the key is the squared distance,
+                // less a planet's squared radius in the near pass.
+                let pass = frame.camera.map(|camera| {
+                    let raw = distance_sq(camera, pose.position);
+                    let mut key = narrow_f32(raw);
+                    if raw >= f64::from(frame.draw_range) * f64::from(frame.draw_range) {
+                        (neuron_client::engine::ModelPass::Far, key)
+                    } else {
+                        if !ship && type_bits & 7 != 0 {
+                            key =
+                                narrow_f32(f64::from(key) - f64::from(radius) * f64::from(radius));
+                        }
+                        (neuron_client::engine::ModelPass::Near, key)
+                    }
+                });
+                models.set_model_pass(model, pass);
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
                 let lighting = self.lights.object_lighting(
                     pose.position.to_words(),
-                    radius,
+                    entry.extent,
                     false,
                     self.base_ambient,
                     frame.lighting,
@@ -449,6 +583,7 @@ impl SpaceScene {
     /// The space state's end (`DestroySpaceState`, and the star sphere's
     /// release when the system is left): every model destroyed.
     pub fn release(&mut self, models: &mut dyn SceneModels) {
+        models.set_scene_planes(None);
         if !self.starspheres.is_empty() {
             models.set_starspheres(&[]);
             self.starspheres.clear();
@@ -481,6 +616,64 @@ impl SpaceScene {
     }
 }
 
+/// `EnqueueObject`'s field rules for an object the other tests keep: past
+/// the draw range a solar is dropped inside a field's core or inside a
+/// nebula of its own; nearer, with a field controller, the object's own
+/// nebula and its depth in it (`Slot18c`, `StarSysFindNebula` at its
+/// position) decide: in another nebula deeper than 0.25 it is dropped (and
+/// otherwise counts as outside); fully inside the controller's core only
+/// objects in it are kept, outside it only those not fully in it, and
+/// partly inside those not fully in it or within the field's radius.
+fn field_keeps(frame: &SceneFrame<'_>, pose: &crate::objects::ObjectPose, ship: bool) -> bool {
+    let Some(fields) = frame.fields else {
+        return true;
+    };
+    let Some(camera) = frame.camera else {
+        return true;
+    };
+    let p = pose.position;
+    let (nebula, depth) = crate::environment::fields::find_nebula(
+        &fields.nebulae,
+        fields.options,
+        [p.x, p.y, p.z],
+        None,
+    );
+    let dist_sq = distance_sq(camera, p);
+    let range = f64::from(frame.draw_range);
+    if dist_sq >= range * range {
+        return !ship && fields.fields.enclosure != 2 && nebula.is_none();
+    }
+    let Some(controller) = fields.fields.controller else {
+        return true;
+    };
+    let e = if nebula == Some(controller) {
+        depth
+    } else {
+        if f64::from(depth) > 0.25 {
+            return false;
+        }
+        0.0
+    };
+    match fields.fields.enclosure {
+        2 => e > 0.0,
+        0 => e < 1.0,
+        _ => e < 1.0 || narrow_f32(dist_sq) <= fields.fields.radius_sq,
+    }
+}
+
+/// `EnqueueObject`'s squared distance: each difference rounded to a float,
+/// the sum `y*y + z*z + x*x` kept unrounded for the range test.
+fn distance_sq(camera: Vector, at: Vector) -> f64 {
+    let d = |o: f32, c: f32| f64::from(narrow_f32(f64::from(o) - f64::from(c)));
+    let (dz, dy, dx) = (d(at.z, camera.z), d(at.y, camera.y), d(at.x, camera.x));
+    dy * dy + dz * dz + dx * dx
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn narrow_f32(v: f64) -> f32 {
+    v as f32
+}
+
 fn distance(a: Vector, b: Vector) -> f32 {
     let (x, y, z) = (
         f64::from(a.x) - f64::from(b.x),
@@ -507,6 +700,8 @@ mod tests {
         starspheres: Vec<usize>,
         destroyed: Vec<usize>,
         lighting: BTreeMap<usize, Option<ModelLighting>>,
+        lod_ranges: Vec<(i32, i32, f32, f32)>,
+        passes: BTreeMap<usize, (neuron_client::engine::ModelPass, f32)>,
     }
 
     impl SceneModels for Models {
@@ -542,6 +737,31 @@ mod tests {
         }
         fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
             self.lighting.insert(model, lighting);
+        }
+        fn set_model_pass(
+            &mut self,
+            model: usize,
+            pass: Option<(neuron_client::engine::ModelPass, f32)>,
+        ) {
+            match pass {
+                Some(p) => self.passes.insert(model, p),
+                None => self.passes.remove(&model),
+            };
+        }
+        fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
+            #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+            let handle = model as i32 + 100;
+            vec![(b"Root".to_vec(), handle, 2)]
+        }
+        fn set_archetype_lod_range(
+            &mut self,
+            handle: i32,
+            level: i32,
+            near: f32,
+            far: f32,
+            _: u32,
+        ) {
+            self.lod_ranges.push((handle, level, near, far));
         }
     }
 
@@ -609,6 +829,8 @@ mod tests {
                 ambient: 0,
             },
             now: 0.0,
+            draw_range: 20_000.0,
+            fields: None,
         }
     }
 
@@ -658,43 +880,125 @@ mod tests {
     }
 
     #[test]
-    fn a_solar_without_a_radius_is_sized_by_its_model() {
-        // The fake's extents are 10; a model of radius 10 is no large
-        // solar, so a solar 20000 away stays hidden, until its model is
-        // bigger than the threshold.
-        struct Big(Models);
-        impl SceneModels for Big {
-            fn create_model(&mut self, path: &[u8]) -> Option<usize> {
-                self.0.create_model(path)
-            }
-            fn model_extent(&mut self, _: usize) -> (f32, Vector) {
-                (LARGE_SOLAR_RADIUS + 1.0, Vector::ZERO)
-            }
-            fn place_model(&mut self, m: usize, t: &Transform) {
-                self.0.place_model(m, t);
-            }
-            fn set_model_visible(&mut self, m: usize, v: bool) {
-                self.0.set_model_visible(m, v);
-            }
-            fn destroy_model(&mut self, m: usize) {
-                self.0.destroy_model(m);
-            }
-            fn set_starspheres(&mut self, m: &[usize]) {
-                self.0.set_starspheres(m);
-            }
-            fn set_model_lighting(&mut self, m: usize, l: Option<ModelLighting>) {
-                self.0.set_model_lighting(m, l);
-            }
-        }
-        let view = View(vec![(1, pose(20_000.0, 0.0, 4), b"solar/sun.sph")]);
+    fn a_solar_is_large_by_its_object_radius() {
+        // 20000 away: a solar of radius 0 is beyond the spatial range, one
+        // of radius 300 was filed as a large solar and is drawn from anywhere.
+        let view = View(vec![
+            (1, pose(20_000.0, 0.0, 4), b"solar/station.cmp"),
+            (2, pose(20_000.0, 300.0, 4), b"solar/sun.sph"),
+        ]);
         let mut objects = ClientObjects::default();
-        objects.register(object(1, ClientObjectKind::Solar), &view);
-        let mut small = Models::default();
-        SpaceScene::default().update(&mut small, &frame(&objects, &view, ALL));
-        assert_eq!(small.hidden, [0]);
-        let mut big = Big(Models::default());
-        SpaceScene::default().update(&mut big, &frame(&objects, &view, ALL));
-        assert!(big.0.hidden.is_empty());
+        let station = objects.register(object(1, ClientObjectKind::Solar), &view);
+        let sun = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(!scene.object_drawn(station));
+        assert!(scene.object_drawn(sun));
+    }
+
+    #[test]
+    fn an_object_beyond_its_lod_ranges_is_not_drawn() {
+        let view = View(vec![
+            (1, pose(1000.0, 20.0, 0), b"ships/near.cmp"),
+            (2, pose(5000.0, 20.0, 0), b"ships/far.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let near = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let far = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        // Both archetypes (the fake's ids are the object ids) end at 3000.
+        let mut reader = neuron_core::ini::IniReader::new();
+        let text = b"[Ship]\nnickname = a\nLODranges = 0, 1500, 3000\n".to_vec();
+        assert!(reader.open(b"shiparch.ini", text));
+        let mut db = crate::arch_lod::ArchLodDb::default();
+        db.read(&mut reader);
+        let lod = db.archetypes.values().next().cloned().expect("lod");
+        scene.lods.archetypes.insert(1, lod.clone());
+        scene.lods.archetypes.insert(2, lod);
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(scene.object_drawn(near));
+        assert!(!scene.object_drawn(far), "5000 is past the last range");
+        // Each model's two levels got their scaled switch distances.
+        assert_eq!(models.lod_ranges.len(), 4);
+        assert_eq!(models.lod_ranges[0].1, 0);
+        assert!((models.lod_ranges[1].3 - 2100.62).abs() < 0.01);
+    }
+
+    #[test]
+    fn past_the_draw_range_only_solars_are_drawn() {
+        let view = View(vec![
+            (1, pose(25_000.0, 20.0, 0), b"ships/far.cmp"),
+            (2, pose(25_000.0, 300.0, 4), b"solar/planet.sph"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let planet = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(
+            !scene.object_drawn(ship),
+            "25000 is past the 20000 draw range"
+        );
+        assert!(scene.object_drawn(planet), "a large solar is still drawn");
+        // In the far pass, keyed by its squared distance.
+        let model = scene.object_model(planet).expect("planet model");
+        assert_eq!(
+            models.passes.get(&model),
+            Some(&(neuron_client::engine::ModelPass::Far, 625_000_000.0))
+        );
+    }
+
+    #[test]
+    fn from_inside_a_nebula_only_what_is_in_it_is_drawn() {
+        use crate::environment::fields::{FieldOptions, SpaceNebula, select_field_controllers};
+        use game_sim::data::zone::{Zone, ZoneShape};
+        let mut zone = Zone::new(0);
+        zone.shape = ZoneShape::Sphere;
+        zone.size = Vector {
+            x: 3000.0,
+            y: 3000.0,
+            z: 3000.0,
+        };
+        let mut nebula = SpaceNebula::new(zone, 100.0, 0.0);
+        nebula.fog_far = 50.0;
+        let nebulae = vec![nebula];
+        let options = FieldOptions {
+            effects: true,
+            nebula: true,
+        };
+        let (fields, _) = select_field_controllers(&nebulae, options, [0.0; 3], 20_000.0);
+        assert_eq!(fields.enclosure, 2, "the camera is in the core");
+        let field_frame = crate::space_effects::FieldFrame {
+            nebulae,
+            fields,
+            options,
+            camera: Vector::ZERO,
+        };
+        let view = View(vec![
+            (1, pose(1000.0, 20.0, 0), b"ships/in.cmp"),
+            (2, pose(8000.0, 20.0, 0), b"ships/out.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let inside = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let outside = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        scene.set_background(Some(&Background {
+            nebulae: b"nebulae.cmp".to_vec(),
+            ..Background::default()
+        }));
+        let mut models = Models::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.fields = Some(&field_frame);
+        scene.update(&mut models, &f);
+        assert!(scene.object_drawn(inside));
+        assert!(!scene.object_drawn(outside), "outside the core");
+        assert!(
+            models.starspheres.is_empty(),
+            "no star sphere from the core"
+        );
     }
 
     #[test]

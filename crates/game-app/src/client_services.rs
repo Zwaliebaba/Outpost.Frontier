@@ -30,6 +30,10 @@ pub struct ClientServiceState {
     /// the start-up loaded them; `None` leaves the question to the given
     /// services.
     pub perf: Option<crate::perf_options::PerfOptions>,
+    /// `DestroyWindow(g_client.window)` was asked for (`NN_Exit`'s quit):
+    /// the main loop destroys the window after the frame's tick, as it does
+    /// for a close request.
+    pub destroy_window: bool,
 }
 
 /// The given services, but the client's state.
@@ -146,6 +150,10 @@ impl UiServices for ClientServices {
     fn clear_ime_focus(&mut self) {
         self.inner.clear_ime_focus();
     }
+    /// The request kept for the main loop.
+    fn destroy_window(&mut self) {
+        self.state.borrow_mut().destroy_window = true;
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +181,18 @@ mod tests {
         services.state.borrow_mut().player_ship = true;
         assert!(services.player_ship());
         assert_eq!(services.game_option(7), 0x107);
+    }
+
+    #[test]
+    fn a_destroy_request_sets_the_clients_flag() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = ClientServices {
+            inner: Box::new(Given),
+            state: Rc::clone(&state),
+        };
+        assert!(!state.borrow().destroy_window);
+        services.destroy_window();
+        assert!(state.borrow().destroy_window);
     }
 
     /// Given services that answer every option with 1, as the default does.

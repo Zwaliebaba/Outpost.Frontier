@@ -43,11 +43,13 @@ fn e(v: f32) -> f64 {
     f64::from(v)
 }
 
-/// `FCameraRayHit`: the root object hit, the point and its distance from
-/// the camera; no object for no hit.
+/// `FCameraRayHit`: the root object hit, the hit part's engine instance
+/// (`part_to_inst`, the object's own instance for an unmapped part), the
+/// point and its distance from the camera; no object for no hit.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CameraRayHit {
     pub object: Option<ObjHandle>,
+    pub instance: Option<neuron_core::scene::InstanceId>,
     pub point: Vector,
     pub distance: f32,
 }
@@ -88,8 +90,10 @@ pub fn camera_ray_pick_to(
         let dx = e(hit.point.x) - e(from.x);
         let dy = e(hit.point.y) - e(from.y);
         let dz = e(hit.point.z) - e(from.z);
+        let instance = o.part_to_inst(hit.part_id).or(o.engine.instance);
         return CameraRayHit {
             object: Some(h),
+            instance,
             point: hit.point,
             distance: r((dz * dz + dy * dy + dx * dx).sqrt()),
         };
