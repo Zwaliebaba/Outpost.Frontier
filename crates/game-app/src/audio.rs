@@ -378,6 +378,16 @@ pub trait ScriptSoundCalls {
         flags: u8,
         offset: u32,
     ) -> Result<Option<SourceKey>, Option<Vec<u8>>>;
+    /// `PlayClientSoundArch(arch, key, &handle, 1)`: a streamed sound's
+    /// source with its stream opened (`AltStart`), not playing.
+    fn prestart(&mut self, sound_id: u32, flags: u8) -> Option<SourceKey>;
+    /// `RestartClientStreamedSound(source, arch, offset)`.
+    fn restart_streamed(&mut self, source: SourceKey, sound_id: u32, offset: u32);
+    /// `Archetype::ISound::Acquire` of a `[Sound]` archetype or a voice
+    /// line (true for a voice line).
+    fn acquire_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>);
+    /// `Archetype::ISound::Release`.
+    fn release_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>);
 }
 
 impl ScriptSoundCalls for SoundLayer<'_, '_> {
@@ -390,6 +400,43 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
             attenuation: 0.0,
         };
         self.sound.play(&mut self.env, arch, Some(&key), true).1
+    }
+    fn prestart(&mut self, sound_id: u32, flags: u8) -> Option<SourceKey> {
+        let arch = self.sound.sound_by_id(sound_id)?;
+        let key = neuron_client::audio::client::PlayKey {
+            start: 0,
+            flags,
+            position: [0.0; 3],
+            attenuation: 0.0,
+        };
+        self.sound.play_alt(&mut self.env, arch, Some(&key)).1
+    }
+    fn restart_streamed(&mut self, source: SourceKey, sound_id: u32, offset: u32) {
+        if let Some(arch) = self.sound.sound_by_id(sound_id) {
+            let _ = self
+                .sound
+                .restart_streamed(&mut self.env, source, arch, offset.cast_signed());
+        }
+    }
+    fn acquire_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>) {
+        let arch = match (sound_id, voice) {
+            (_, Some((profile, msg))) => self.sound.voice_line(profile, msg),
+            (Some(id), None) => self.sound.sound_by_id(id),
+            _ => None,
+        };
+        if let Some(arch) = arch {
+            let _ = self.sound.acquire(&mut self.env, arch);
+        }
+    }
+    fn release_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>) {
+        let arch = match (sound_id, voice) {
+            (_, Some((profile, msg))) => self.sound.voice_line(profile, msg),
+            (Some(id), None) => self.sound.sound_by_id(id),
+            _ => None,
+        };
+        if let Some(arch) = arch {
+            let _ = self.sound.release_arch(&mut self.env, arch);
+        }
     }
     fn play_voice(
         &mut self,

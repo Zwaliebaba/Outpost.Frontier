@@ -39,8 +39,9 @@ use super::character_object::{
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
-    Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptSound,
-    SharedComponent, SharedDeforms, SharedPool, SharedSounds, SpawnRecord, entity,
+    Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
+    ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents, SharedSounds,
+    SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -367,6 +368,10 @@ pub trait SequenceHost {
     fn request_character_scripts(&mut self, _room: u32) {}
     /// `IServer::RTCDone(session, id)`.
     fn rtc_done(&mut self, _id: u32) {}
+    /// `Archetype::ISound::IsStreamer` of a `[Sound]` archetype.
+    fn sound_is_streamer(&mut self, _sound_id: u32) -> bool {
+        false
+    }
     /// The Gf audio fade stepped (`TickClientAudioFade`); whether it
     /// moved.
     fn tick_audio_fade(&mut self, _seconds: f32) -> bool {
@@ -589,6 +594,8 @@ pub struct GfScript {
     pub made_characters: Vec<(CharacterObject, Option<Frame>)>,
     /// `+0x61`, `+0x64`..`+0x9c`: the player character it binds.
     pub player: Option<PlayerSave>,
+    /// `+0x34`'s list: its START_SOUND events (`FGfScriptSoundEvent`).
+    pub sound_events: SharedSoundEvents,
 }
 
 /// `FGfScript::Start`'s flags.
@@ -638,9 +645,10 @@ impl GfScript {
             return;
         };
         self.duration = engine.duration();
+        let sounds = spawn.sounds.clone();
         self.spawn(engine, spawn);
-        // `CollectSoundEvents` and `StartScriptSounds`: no sound is
-        // spawned yet (D1705).
+        self.collect_sound_events(engine);
+        self.start_script_sounds(&sounds);
         engine.player.set_loop(self.looping);
         engine.player.start(0);
         engine.player.tick(0);
@@ -733,12 +741,119 @@ impl GfScript {
         self.finished
     }
 
+    /// `CollectSoundEvents`: one node per START_SOUND event whose entity is
+    /// a spawned SOUND (not a reference, not the player's engine): its
+    /// archetype, times, loop and spatial flags.
+    fn collect_sound_events(&mut self, engine: &SceneProgram) {
+        let mut nodes = Vec::new();
+        for (id, desc) in engine.player.events() {
+            let c = &desc.common;
+            if c.kind != neuron_core::scene_script::event::kind::START_SOUND {
+                continue;
+            }
+            let Some(snap) = engine.player.entity_snap(c.primary) else {
+                continue;
+            };
+            if snap.kind != entity::SOUND || snap.flags & 1 != 0 {
+                continue;
+            }
+            if eq_ignore_case(snap.template_name.unwrap_or_default(), b"PlayerShipSound") {
+                continue;
+            }
+            let Some(sound) = usize::try_from(c.primary)
+                .ok()
+                .and_then(|i| self.spawned.get(i).cloned().flatten())
+            else {
+                continue;
+            };
+            let (arch, streamer) = match &sound.borrow().kind {
+                ComponentKind::Sound(snd) => (
+                    snd.voice_line
+                        .as_ref()
+                        .map(|(p, m, _)| ScriptArch::Voice(*p, *m))
+                        .or(snd.sound_id.map(ScriptArch::Sound)),
+                    snd.streamer && snd.voice_line.is_none(),
+                ),
+                _ => continue,
+            };
+            nodes.push(SoundEventNode {
+                event_id: id,
+                arch,
+                streamer,
+                sound,
+                start_ms: c.start_ms,
+                end_ms: c.start_ms.wrapping_add(c.duration_ms),
+                looping: (c.flags >> 3) & 1 != 0,
+                spatial: (snap.flags >> 1) & 1 != 0,
+                token: None,
+                started: false,
+            });
+        }
+        self.sound_events.borrow_mut().extend(nodes);
+    }
+
+    /// `StartScriptSounds`: each node not started: a sound that is not
+    /// streamed preloaded, a streamed one started paused (`AltStart`) for
+    /// its event to restart; started either way.
+    fn start_script_sounds(&mut self, sounds: &SharedSounds) {
+        let mut queue = sounds.borrow_mut();
+        for node in self.sound_events.borrow_mut().iter_mut() {
+            if node.started {
+                continue;
+            }
+            match node.arch {
+                Some(ScriptArch::Sound(sound_id)) if node.streamer => {
+                    let token = queue.token();
+                    queue.commands.push(SoundCommand::Prestart {
+                        token,
+                        sound_id,
+                        flags: key_flags(true, node.spatial, node.looping),
+                    });
+                    node.token = Some(token);
+                }
+                Some(arch) => queue.commands.push(SoundCommand::Acquire(arch)),
+                None => {}
+            }
+            node.started = true;
+        }
+    }
+
+    /// `StopScriptSounds`: each started node: a preloaded sound released, a
+    /// prestarted source stopped and released; not started.
+    fn stop_script_sounds(&mut self, sounds: Option<&SharedSounds>) {
+        let Some(sounds) = sounds else {
+            return;
+        };
+        let mut queue = sounds.borrow_mut();
+        for node in self.sound_events.borrow_mut().iter_mut() {
+            if !node.started {
+                continue;
+            }
+            match node.arch {
+                Some(ScriptArch::Sound(_)) if node.streamer => {
+                    if let Some(token) = node.token.take() {
+                        queue.commands.push(SoundCommand::Stop { token });
+                    }
+                }
+                Some(arch) => queue.commands.push(SoundCommand::ReleaseArch(arch)),
+                None => {}
+            }
+            node.started = false;
+        }
+    }
+
     /// `Teardown`, once: every spawned object stopped and detached from
     /// the engine, both names freed.
-    fn teardown(&mut self, engine: Option<&mut SceneProgram>, pool: &SharedPool) {
+    fn teardown(
+        &mut self,
+        engine: Option<&mut SceneProgram>,
+        pool: &SharedPool,
+        sounds: &SharedSounds,
+    ) {
         if self.torn_down {
             return;
         }
+        self.stop_script_sounds(Some(sounds));
         self.torn_down = true;
         let mut engine = engine;
         for (index, object) in self.spawned.iter().enumerate() {
@@ -1008,6 +1123,10 @@ impl GfScript {
                         );
                     }
                     sound.speaker = user(b"speaker").map(|v| c_str(v).to_vec());
+                    sound.events = Some(self.sound_events.clone());
+                    sound.streamer = sound
+                        .sound_id
+                        .is_some_and(|id| sc.cx.host.sound_is_streamer(id));
                     sound.use_script_fade = self.sounds_use_fade;
                     sound.spatial = (snap.flags >> 1) & 1 != 0;
                     make(ComponentKind::Sound(Box::new(sound)))
@@ -1652,11 +1771,12 @@ impl ScriptSequence {
         let mut done = false;
         while self.skip && !done {
             let pool = self.pool.clone();
+            let sounds = self.sounds.clone();
             let (script, engine) = self.current_parts();
             script.paused = true;
             let mut engine = engine;
             script.update(engine.as_deref_mut(), 0, cx.host);
-            script.teardown(engine, &pool);
+            script.teardown(engine, &pool, &sounds);
             self.created.borrow_mut().remove(&self.id);
             self.current = self.next_entry_index();
             if self.current >= self.count() {
@@ -1672,12 +1792,13 @@ impl ScriptSequence {
         }
         if !done {
             let pool = self.pool.clone();
+            let sounds = self.sounds.clone();
             let (script, engine) = self.current_parts();
             let mut engine = engine;
             if !script.update(engine.as_deref_mut(), ms, cx.host) {
                 return !self.active;
             }
-            script.teardown(engine, &pool);
+            script.teardown(engine, &pool, &sounds);
             self.created.borrow_mut().remove(&self.id);
             let next = self.next_entry_index();
             self.current = next;
@@ -1760,7 +1881,7 @@ impl ScriptSequence {
         self.stop_playback(host);
         for entry in &mut self.entries {
             if let Some(script) = entry.script.as_mut() {
-                script.teardown(entry.engine.as_mut(), &self.pool);
+                script.teardown(entry.engine.as_mut(), &self.pool, &self.sounds);
             }
         }
         self.created.borrow_mut().remove(&self.id);

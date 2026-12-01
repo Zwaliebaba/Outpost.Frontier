@@ -39,7 +39,7 @@ use super::nav_bar;
 use super::room_data::{Frame, RoomData};
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{CameraWrite, SharedPool, SoundCommand};
+use super::scene_components::{CameraWrite, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
 };
@@ -303,6 +303,11 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn tick_audio_fade(&mut self, seconds: f32) -> bool {
         self.sound.tick_audio_fade(seconds)
+    }
+    fn sound_is_streamer(&mut self, sound_id: u32) -> bool {
+        self.sound
+            .script_sounds()
+            .is_some_and(|s| s.is_streamer(sound_id))
     }
     fn fade_duration(&self) -> f32 {
         self.cinema.as_deref().map_or(0.0, |c| c.fade.duration)
@@ -675,6 +680,40 @@ impl ClientLocationHost<'_> {
                                 String::from_utf8_lossy(&name)
                             ),
                         ),
+                    }
+                }
+                SoundCommand::Prestart {
+                    token,
+                    sound_id,
+                    flags,
+                } => {
+                    if let Some(s) = self.sound.script_sounds()
+                        && let Some(key) = s.prestart(sound_id, flags)
+                    {
+                        self.script_sources.insert(token, key);
+                    }
+                }
+                SoundCommand::RestartStreamed {
+                    token,
+                    sound_id,
+                    offset,
+                } => {
+                    if let (Some(&key), Some(s)) =
+                        (self.script_sources.get(&token), self.sound.script_sounds())
+                    {
+                        s.restart_streamed(key, sound_id, offset);
+                    }
+                }
+                SoundCommand::Acquire(arch) => {
+                    let (id, voice) = arch_parts(arch);
+                    if let Some(s) = self.sound.script_sounds() {
+                        s.acquire_arch(id, voice);
+                    }
+                }
+                SoundCommand::ReleaseArch(arch) => {
+                    let (id, voice) = arch_parts(arch);
+                    if let Some(s) = self.sound.script_sounds() {
+                        s.release_arch(id, voice);
                     }
                 }
                 SoundCommand::Stop { token } => {
@@ -1136,6 +1175,14 @@ impl LocationHost for ClientLocationHost<'_> {
         self.apply_camera_writes();
         self.apply_sound_commands();
         self.apply_deform_commands();
+    }
+}
+
+/// A script sound's archetype as the sound calls take it.
+fn arch_parts(arch: ScriptArch) -> (Option<u32>, Option<(u32, u32)>) {
+    match arch {
+        ScriptArch::Sound(id) => (Some(id), None),
+        ScriptArch::Voice(p, m) => (None, Some((p, m))),
     }
 }
 

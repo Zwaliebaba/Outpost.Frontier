@@ -497,6 +497,26 @@ pub enum SoundCommand {
         flags: u8,
         offset: u32,
     },
+    /// `StartScriptSounds`' start of a streamed sound
+    /// (`PlayClientSoundArch(…, 1)`, `AltStart`): its stream opened, not
+    /// played; the token's source.
+    Prestart {
+        token: u32,
+        sound_id: u32,
+        flags: u8,
+    },
+    /// `PlayStreamedSoundEvent`'s `RestartClientStreamedSound` on a
+    /// prestarted source, from the offset.
+    RestartStreamed {
+        token: u32,
+        sound_id: u32,
+        offset: u32,
+    },
+    /// `StartScriptSounds`' preload of a sound that is not streamed
+    /// (`Acquire`).
+    Acquire(ScriptArch),
+    /// `StopScriptSounds`' release of it.
+    ReleaseArch(ScriptArch),
     /// `StopSound`: the token's source stopped and released.
     Stop { token: u32 },
     /// `RefreshSound`: the attenuation (the script fade added when
@@ -529,6 +549,45 @@ impl SoundQueue {
 
 /// The queue, shared.
 pub type SharedSounds = Rc<RefCell<SoundQueue>>;
+
+/// The archetype a script sound plays: a `[Sound]` archetype or a voice
+/// line (a profile and a message).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptArch {
+    Sound(u32),
+    Voice(u32, u32),
+}
+
+/// One START_SOUND event of a script (`FGfScriptSoundEvent`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundEventNode {
+    /// The event.
+    pub event_id: i32,
+    /// `+0x00`: the sound's archetype, none when it has none.
+    pub arch: Option<ScriptArch>,
+    /// The archetype is streamed.
+    pub streamer: bool,
+    /// `+0x04`: the sound.
+    pub sound: SharedComponent,
+    /// `+0x08`, `+0x0c`.
+    pub start_ms: i32,
+    pub end_ms: i32,
+    /// `+0x10`, `+0x11`.
+    pub looping: bool,
+    pub spatial: bool,
+    /// The prestarted source's token (`Handle`).
+    pub token: Option<u32>,
+    pub started: bool,
+}
+
+/// A script's sound events, which its sounds' starts and stops reach.
+pub type SharedSoundEvents = Rc<RefCell<Vec<SoundEventNode>>>;
+
+/// `MakeKeyFlags(streamer, spatial, loop)`.
+#[must_use]
+pub fn key_flags(streamer: bool, spatial: bool, looping: bool) -> u8 {
+    (u8::from(streamer) << 2) | (u8::from(spatial) << 1) | u8::from(looping)
+}
 
 /// `SceneScript_Sound`: its template and kind, the archetype it plays,
 /// its audio words and its pose.
@@ -566,6 +625,10 @@ pub struct ScriptSound {
     /// `+0x78`: the line holds the script while it plays (the voice tail,
     /// D1711).
     pub holds: bool,
+    /// The `[Sound]` archetype is streamed (`IsStreamer`).
+    pub streamer: bool,
+    /// The owning script's sound events.
+    pub events: Option<SharedSoundEvents>,
 }
 
 impl ScriptSound {
@@ -595,6 +658,8 @@ impl ScriptSound {
             speaker: None,
             voice_line: None,
             holds: false,
+            streamer: false,
+            events: None,
         }
     }
 
@@ -624,6 +689,17 @@ impl ScriptSound {
 
     /// `StopSound`: a foreground sound's source stopped and released.
     pub fn stop_sound(&mut self) {
+        // `RemoveSoundEvent(Handle)`: the node holding this source leaves
+        // the script's list.
+        if !self.background()
+            && self.playing
+            && let Some(events) = &self.events
+        {
+            let mut list = events.borrow_mut();
+            if let Some(at) = list.iter().position(|n| n.token == Some(self.token)) {
+                list.remove(at);
+            }
+        }
         if !self.background() && self.playing {
             self.playing = false;
             self.sounds
@@ -636,9 +712,48 @@ impl ScriptSound {
     /// `StartSound(desc, time)`: the sound stopped, then (unless the script
     /// is paused) its archetype played from the event's offset, looping by
     /// the event's flag bit 3; then refreshed.
-    pub fn start_sound(&mut self, paused: bool, offset: i32, looping: bool) {
+    pub fn start_sound(&mut self, paused: bool, offset: i32, looping: bool, event_id: i32) {
         self.stop_sound();
         if paused {
+            return;
+        }
+        if self.voice_line.is_none()
+            && self.streamer
+            && let Some(sound_id) = self.sound_id
+        {
+            // `PlayStreamedSoundEvent(event, offset)`: the event's
+            // prestarted source restarted from the offset (and this sound's
+            // handle), else a new streamed play the list does not keep.
+            let held = self.events.as_ref().and_then(|events| {
+                let mut list = events.borrow_mut();
+                let node = list.iter_mut().find(|n| n.event_id == event_id)?;
+                let token = node.token?;
+                node.started = false;
+                Some(token)
+            });
+            let mut queue = self.sounds.borrow_mut();
+            match held {
+                Some(token) => {
+                    self.token = token;
+                    queue.commands.push(SoundCommand::RestartStreamed {
+                        token,
+                        sound_id,
+                        offset: offset.cast_unsigned(),
+                    });
+                }
+                None => {
+                    self.token = queue.token();
+                    queue.commands.push(SoundCommand::Play {
+                        token: self.token,
+                        sound_id,
+                        flags: key_flags(true, self.spatial, looping),
+                        offset: offset.cast_unsigned(),
+                    });
+                }
+            }
+            drop(queue);
+            self.playing = true;
+            self.refresh();
             return;
         }
         if let Some((profile, msg, name)) = self.voice_line.clone() {
@@ -1295,7 +1410,7 @@ impl EntityControls for Controls {
         let looping = event.desc.common.flags & 8 != 0;
         self.with(|c, _| {
             if let ComponentKind::Sound(s) = &mut c.kind {
-                s.start_sound(false, offset, looping);
+                s.start_sound(false, offset, looping, event.id);
             }
         });
         0
@@ -1608,6 +1723,59 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_sound_restarts_its_prestarted_source_and_leaves_the_list() {
+        let sounds = SharedSounds::default();
+        let events = SharedSoundEvents::default();
+        let mut s = ScriptSound::new(b"music_sting", false, sounds.clone());
+        s.streamer = true;
+        s.events = Some(events.clone());
+        let component = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: None,
+            entity_type: entity::SOUND,
+            reference: false,
+            kind: ComponentKind::Scene { ambient: [0.0; 3] },
+        }));
+        events.borrow_mut().push(SoundEventNode {
+            event_id: 4,
+            arch: s.sound_id.map(ScriptArch::Sound),
+            streamer: true,
+            sound: component,
+            start_ms: 0,
+            end_ms: 1000,
+            looping: false,
+            spatial: false,
+            token: Some(77),
+            started: true,
+        });
+        // The event's prestarted source is restarted and becomes the
+        // sound's.
+        s.start_sound(false, 30, false, 4);
+        assert_eq!(s.token, 77);
+        let commands = std::mem::take(&mut sounds.borrow_mut().commands);
+        assert!(matches!(
+            commands[0],
+            SoundCommand::RestartStreamed {
+                token: 77,
+                offset: 30,
+                ..
+            }
+        ));
+        assert!(!events.borrow()[0].started);
+        // Stopped, its node leaves the script's list.
+        s.stop_sound();
+        assert!(events.borrow().is_empty());
+        // Another event without a prestarted source plays a new stream.
+        s.start_sound(false, 0, true, 9);
+        let commands = std::mem::take(&mut sounds.borrow_mut().commands);
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, SoundCommand::Play { flags: 5, .. }))
+        );
+    }
+
+    #[test]
     fn a_voice_line_resolves_its_message_and_plays_it() {
         let sounds = SharedSounds::default();
         let mut bgcs = |_: &crate::base::character_object::CharacterObject, t: &[u8]| t.to_vec();
@@ -1625,7 +1793,7 @@ mod tests {
         // A plain line keeps its template; it plays as a voice line.
         let mut line = ScriptSound::new(b"DX_M01_0100_KING", true, sounds.clone());
         line.resolve_voice(9, None, &mut bgcs, &mut || 0);
-        line.start_sound(false, 25, false);
+        line.start_sound(false, 25, false, 1);
         let commands = std::mem::take(&mut sounds.borrow_mut().commands);
         assert!(matches!(
             &commands[0],
@@ -1657,7 +1825,7 @@ mod tests {
             sounds.borrow().commands.is_empty(),
             "no source yet: no refresh"
         );
-        s.start_sound(false, 120, true);
+        s.start_sound(false, 120, true, 1);
         s.stop_sound();
         let token = s.token;
         assert_eq!(
