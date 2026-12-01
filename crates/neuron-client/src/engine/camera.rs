@@ -235,6 +235,35 @@ impl ViewCamera {
         self.position.copy_from_slice(&transform[9..]);
     }
 
+    /// `UpdateRoomLetterbox`'s camera part: the viewport of the rectangle
+    /// (`Rect_to_ViewRect` of its extents), the half extents and scales,
+    /// then both tangents rebuilt from the half angle the camera had (the
+    /// widescreen factor of the rectangle's width on the X tangent) with
+    /// the rectangle's aspect, and both side planes.
+    pub fn apply_letterbox_rect(&mut self, left: i32, top: i32, width: i32, height: i32) {
+        let half_fov_x = self.half_fov_x_deg;
+        self.viewport = [left, top, left + width - 1, top + height - 1];
+        self.half_width = f(f64::from(self.viewport[2] - self.viewport[0]) * 0.5);
+        self.half_height = f(f64::from(self.viewport[3] - self.viewport[1]) * 0.5);
+        self.x_scale = f(f64::from(self.half_width) / f64::from(self.tan_half_fov_x));
+        self.y_scale = f(-(f64::from(self.half_height) / f64::from(self.tan_half_fov_y)));
+        let tan_x = tan_of_doubled(half_fov_x);
+        let tan_x_wide = tan_x * hor_plus_scale(&self.surface, i64::from(width));
+        self.tan_half_fov_x = f(tan_x_wide);
+        self.half_fov_x_deg = atan_deg(tan_x);
+        self.plane_x = [1.0, 0.0, f(tan_x_wide)];
+        normalize_xyz(&mut self.plane_x);
+        self.x_scale = f(f64::from(self.half_width) / f64::from(self.tan_half_fov_x));
+        let aspect = f64::from(width) / f64::from(height);
+        self.aspect = f(aspect);
+        let tan_y = f64::from(self.tan_half_fov_x) / aspect;
+        self.tan_half_fov_y = f(tan_y);
+        self.half_fov_y_deg = atan_deg(tan_y);
+        self.plane_y = [0.0, 1.0, f(tan_y)];
+        normalize_xyz(&mut self.plane_y);
+        self.y_scale = f(-(f64::from(self.half_height) / f64::from(self.tan_half_fov_y)));
+    }
+
     /// `RoomCameraSetHalfFovX`: the horizontal half angle; the aspect comes
     /// from the viewport's inclusive edges.
     pub fn set_half_fov_x(&mut self, half_fov_x_deg: f32) {

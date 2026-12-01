@@ -287,8 +287,9 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     );
 
     // The room runtimes the base entry made (P5.9): their props' loads,
-    // animations, pads, runtimes, flashlights, characters and scenes (the
-    // scene lists and the sequences they play), against l1's
+    // animations, pads, runtimes, flashlights, characters (the records
+    // placed and the character objects made) and scenes (the scene lists
+    // and the sequences they play), against l1's
     // layout.jsonl (the engine instances are judged by room_runtime_data:
     // the C++ run also loads its characters' meshes here). Frame 0's
     // records are the oracle mode's own room probe, before the game.
@@ -301,11 +302,12 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
         "\"rec\":\"roomflashlights\"",
         "\"rec\":\"roomscenes\"",
         "\"rec\":\"roomseq\"",
+        "\"rec\":\"charobj\"",
     ];
     let text = std::fs::read_to_string(root.join("l1").join("layout.jsonl")).expect("layout.jsonl");
     // The spawns of the room's scene scripts: the `gfspawn` records of the
     // files a `roomseq` record names (the characters' own scripts spawn
-    // too, but the port has no character objects yet, D1706).
+    // too; their spawns are the next increment's, D1712).
     let file_of = |l: &str| -> Option<String> {
         let at = l.find("\"file\":\"")? + 8;
         let end = l[at..].find('"')?;
@@ -365,6 +367,10 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     assert!(
         cpp.iter().any(|l| l.contains(recs[6])),
         "the base entry wrote no scene lists"
+    );
+    assert!(
+        cpp.iter().any(|l| l.contains(recs[8])),
+        "the base entry made no character object"
     );
     println!(
         "the {} room runtime records up to frame {BASE_FRAMES_END} equal the C++ client's",

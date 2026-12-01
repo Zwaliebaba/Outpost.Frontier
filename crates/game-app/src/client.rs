@@ -257,6 +257,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's host's own parts (the rooms' scene-script
     /// module, the reads' reports, `rand`).
     pub location_parts: crate::base::location_host::LocationParts,
+    /// The fade to black and the letterbox (`fade_to_black.cpp`,
+    /// `space_letterbox.cpp`).
+    pub cinema: crate::cinema::Cinema,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -385,6 +388,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
+                cinema: crate::cinema::Cinema::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 intro_mode_request: 0,
@@ -1643,6 +1647,7 @@ impl Gameflow {
         let mut out = None;
         let mut change = None;
         let mut failed = false;
+        let mut effects = crate::base::location_host::GameflowEffects::default();
         interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
             let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
                 return;
@@ -1670,6 +1675,7 @@ impl Gameflow {
             host.player_connection = player_connection;
             host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
             host.layout = layout;
+            host.cinema = Some(&mut core.cinema);
             out = Some(f(
                 &mut self.state,
                 &mut core.location,
@@ -1678,7 +1684,19 @@ impl Gameflow {
             ));
             change = host.base_change;
             failed = host.sync_failed;
+            effects = host.effects;
         });
+        // What the sequences asked of the gameflow (`HoldGameflowTime`:
+        // two frames on from this one).
+        if effects.hold {
+            self.state.hold_until_frame = frame.wrapping_add(2);
+        }
+        if let Some(ms) = effects.arrival_delay_ms {
+            self.state.arrival_delay_ms = ms;
+        }
+        if let Some(locked) = effects.hotspot_lock {
+            self.state.hotspot_lock = locked;
+        }
         if let Some(c) = change
             && let Some(r) = core
                 .link

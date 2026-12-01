@@ -124,24 +124,7 @@ pub fn read(
         );
         keys.into_iter().collect()
     });
-    // `GetSubTargetName`: the flashing sub-target's collision group's type
-    // name, else its connected part's name.
-    let sub_target_name = match eq {
-        Some(e) if sub_target != crate::player_target::SUBOBJ_ID_NONE => {
-            match e.arch_groups.iter().find(|g| g.id == sub_target) {
-                Some(g) => collision_group_type_ids(g.group_type),
-                None => e
-                    .equipment
-                    .traverse(u32::MAX, true)
-                    .into_iter()
-                    .filter_map(|s| e.equipment.get(s))
-                    .find(|q| q.id == sub_target)
-                    .filter(|q| q.mount.as_ref().is_some_and(|m| m.connected))
-                    .map_or(0, |q| q.arch.ids_name.cast_unsigned()),
-            }
-        }
-        _ => 0,
-    };
+    let sub_target_name = eq.map_or(0, |e| sub_target_ids(e, sub_target));
     let unvisited = o.is(class::SOLAR)
         && solar.is_some_and(|s| (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0);
     // The owner of a type 0x20 object's docking point: the solar whose base
@@ -193,6 +176,49 @@ pub fn read(
         distance,
         cargo_scan_range,
     })
+}
+
+/// `GetSubTargetName`'s text id: the sub-target's collision group's type
+/// name, else its connected part's name; 0 for none.
+fn sub_target_ids(e: &game_sim::object::Equipped, sub_target: u16) -> u32 {
+    if sub_target == crate::player_target::SUBOBJ_ID_NONE {
+        return 0;
+    }
+    match e.arch_groups.iter().find(|g| g.id == sub_target) {
+        Some(g) => collision_group_type_ids(g.group_type),
+        None => e
+            .equipment
+            .traverse(u32::MAX, true)
+            .into_iter()
+            .filter_map(|s| e.equipment.get(s))
+            .find(|q| q.id == sub_target)
+            .filter(|q| q.mount.as_ref().is_some_and(|m| m.connected))
+            .map_or(0, |q| q.arch.ids_name.cast_unsigned()),
+    }
+}
+
+/// The view's sub-target brought up to the ship's (`get_sub_target`) after
+/// a command changed it: the reference's `HudTarget::Update` reads the
+/// player's ship live, and `SpaceSendCommand` sets the sub-target before
+/// the frame's interface update. Nothing when the view is of another
+/// object than the ship's target.
+pub fn refresh_sub_target(world: &mut World, ship: ObjHandle, view: &mut TargetView) {
+    let Some(inspect) = world.inspect(ship).and_then(|i| i.ship) else {
+        return;
+    };
+    let Some(target) = inspect.target else {
+        return;
+    };
+    let Some(o) = world.get(target) else {
+        return;
+    };
+    if o.simple.id != view.id {
+        return;
+    }
+    view.sub_target = inspect.sub_target;
+    view.sub_target_name = o
+        .as_equipped()
+        .map_or(0, |e| sub_target_ids(e, inspect.sub_target));
 }
 
 /// `HudTradelaneCaption`'s space names: the first and last rings of the

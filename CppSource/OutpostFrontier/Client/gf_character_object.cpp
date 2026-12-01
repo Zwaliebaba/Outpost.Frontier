@@ -17,6 +17,8 @@
 #include "misc_util.h"         // MiscUtilLoadEngineInstance, MiscUtilLoadIdsCopy, MiscUtilSphereInView
 #include "nav_bar.h"           // NavBarCharacterClicked (the routine), NavBarOpenButton (the routine)
 #include "nn_tooltip.h"        // NnToolTipHideGlobal (the routine)
+#include "oracle_json.h"        // Oracle instrumentation (P0.5)
+#include "oracle_mode.h"        // Oracle instrumentation (P0.5)
 #include "player_spawn.h"      // GetPlayerConnectionId (the field)
 #include "server_connect.h"    // GetLocalServerInterface (the field)
 #include "space_camera.h"      // FSpaceCamera (the field)
@@ -40,8 +42,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <new>
+#include <string>
 
 namespace
 {
@@ -421,6 +425,60 @@ FCharacterObject::~FCharacterObject()
     // ~CharacterProperties) and the routine.
 }
 
+// Oracle instrumentation (P0.5): a character as Load built it, before its own script starts --
+// the room, the record's key, the role, the shared body, each part's LOD count and switch
+// distances, the root bone's pose, the body's hardpoints, each accessory (made, and its
+// hardpoint count), the hotspot and the idle script.
+static void OracleOnCharacterObject(FCharacterObject const* Character, unsigned RoomId)
+{
+    if (!OracleModeActive())
+        return;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "charobj");
+    J.Uint("room", RoomId);
+    J.Uint("key", Character->Props.Key);
+    J.Int("role", Character->Role);
+    J.Bool("shared", Character->bSharedDeform != 0);
+    char Name[16];
+    for (int Part = 0; Part < 4; ++Part)
+    {
+        sprintf(Name, "switch%d", Part);
+        J.FloatArray(Name, Character->Lod.Switch[Part],
+                     static_cast<unsigned>(Character->Lod.Counts[Part]));
+    }
+    int Bone = -1;
+    NeuronRuntime::Deform->GetFirstBone(Character->Lod.Instance, &Bone);
+    J.Bool("bone", Bone != -1);
+    if (Bone != -1)
+    {
+        void* const Instance = reinterpret_cast<void*>(static_cast<intptr_t>(Bone));
+        J.FloatArray("pos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+        J.FloatArray("orient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+    }
+    std::string Hardpoints;
+    for (int Index = 0; Index < Character->Hardpoints.get_count(); ++Index)
+    {
+        if (Index > 0)
+            Hardpoints += ";";
+        Hardpoints += Character->Hardpoints.get_name(Index);
+    }
+    J.Str("hardpoints", Hardpoints.c_str());
+    std::string Accessories;
+    for (int Index = 0; Index < Character->AccessoryCount; ++Index)
+    {
+        char Item[32];
+        sprintf(Item, "%s%d:%d", Index > 0 ? ";" : "",
+                Character->AccessoryInstances[Index] != -1 ? 1 : 0,
+                Character->AccessoryHardpoints[Index].get_count());
+        Accessories += Item;
+    }
+    J.Str("accessories", Accessories.c_str());
+    J.Bool("hotspot", Character->Hotspot->bEnabled != 0);
+    J.Str("script", Character->Props.Script != nullptr ? Character->Props.Script : "");
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 void FCharacterObject::Load(FCharacterDesc const& Desc)
 {
 #ifdef OUTPOST_FRONTIER_WALK_MODE
@@ -574,6 +632,8 @@ void FCharacterObject::Load(FCharacterDesc const& Desc)
         MiscUtilLoadIdsCopy(&DisplayName, Props.NameIds);
     else
         malloc_wstrcpy(&DisplayName, Props.NameWide);
+
+    OracleOnCharacterObject(this, GetRoomRuntimeRoomId(Owner)); // Oracle instrumentation (P0.5)
 
     // no self-update until the room starts it; the idle script
     // (+0x1ac) becomes the own script unless it already is.
