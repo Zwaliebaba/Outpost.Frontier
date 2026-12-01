@@ -294,6 +294,36 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     });
 }
 
+/// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
+/// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
+/// sphere and the client objects' models updated for the active camera.
+pub fn update_scene<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    models: &mut dyn crate::space_scene::SceneModels,
+    options: crate::space_scene::SceneOptions,
+) {
+    if !app.scene.background_read() {
+        let file = crate::star_system::system_file_path(world, app.system)
+            .and_then(|path| crate::star_system::StarSystemFile::load(world.data_source()?, &path));
+        app.scene
+            .set_background(file.as_ref().and_then(|f| f.background.as_ref()));
+    }
+    let objects = &link.receiver.objects;
+    let frame = crate::space_scene::SceneFrame {
+        options,
+        objects,
+        view: world,
+        player: objects
+            .find(link.receiver.player.character_id, 1)
+            .map(|(key, _)| key),
+        first_person: app.cameras.active() == Some(SpaceCameraMode::FirstPerson),
+        camera: app.cameras.active_camera().map(|c| c.camera.world_pos),
+    };
+    app.scene.update(models, &frame);
+}
+
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
 /// danger scan over the ship's scanner list, and the machine's change left
 /// in [`SpaceApp::music_change`].
@@ -450,6 +480,8 @@ pub struct SpaceApp {
     /// The HUD camera's event state, shared with the client's command
     /// dispatcher ([`crate::hud_camera`]).
     pub hud_camera: crate::hud_camera::SharedHudCamera,
+    /// The scene's models in the engine (P5.4c).
+    pub scene: crate::space_scene::SpaceScene,
 }
 
 impl SpaceApp {
@@ -513,6 +545,7 @@ impl SpaceApp {
             },
             draw_range: 20_000.0,
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
+            scene: crate::space_scene::SpaceScene::default(),
         }
     }
 

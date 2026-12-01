@@ -210,6 +210,21 @@ impl std::error::Error for EngineError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModelId(usize);
 
+impl ModelId {
+    /// The id at `index` of the engine's model table, for a host that
+    /// keeps its models in a table of its own.
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+
+    /// The id's index in the engine's model table.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// A live particle effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EffectId(usize);
@@ -243,6 +258,8 @@ pub struct ArchiveLoad {
 struct Model {
     root: InstanceId,
     archetype: ArchetypeId,
+    /// Left out of the frame's draw ([`Engine::set_model_visible`]).
+    hidden: bool,
 }
 
 struct LiveEffect {
@@ -439,7 +456,11 @@ pub struct Engine<B: Backend + 'static> {
     models: Vec<Option<Model>>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
-    starsphere: Option<ModelId>,
+    /// The star sphere's layers, drawn in order.
+    starspheres: Vec<ModelId>,
+    /// The `AMBIENT` render state the models are drawn with
+    /// ([`Engine::set_model_ambient`]); `None` leaves the state as it is.
+    model_ambient: Option<u32>,
     loaded: Rc<RefCell<Loaded>>,
     material_cache: instances::MaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
@@ -892,7 +913,8 @@ impl<B: Backend + 'static> Engine<B> {
             models: Vec::new(),
             deformables,
             backdrop: None,
-            starsphere: None,
+            starspheres: Vec::new(),
+            model_ambient: None,
             loaded,
             material_cache: instances::MaterialCache::default(),
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
@@ -1149,7 +1171,11 @@ impl<B: Backend + 'static> Engine<B> {
             self.scene.borrow_mut().release_handle(archetype);
             return Err(EngineError::Scene(lossy(path)));
         };
-        self.models.push(Some(Model { root, archetype }));
+        self.models.push(Some(Model {
+            root,
+            archetype,
+            hidden: false,
+        }));
         Ok(ModelId(self.models.len() - 1))
     }
 
@@ -1170,25 +1196,54 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// Draws `model` as the backdrop (`DrawBackdrop`) or the star sphere
     /// (`DrawStarsphere`) of each frame instead of with the models; `None`
-    /// clears the slot.
+    /// clears the slot. A star sphere set here replaces every layer
+    /// [`Engine::set_starspheres`] set.
     pub fn set_backdrop(&mut self, model: Option<ModelId>, starsphere: bool) {
         if starsphere {
-            self.starsphere = model;
+            self.starspheres = model.into_iter().collect();
         } else {
             self.backdrop = model;
         }
     }
 
-    /// Destroys a model: its instance tree, then its archetype's reference.
+    /// The star sphere's layers, each drawn with `DrawStarsphere` in this
+    /// order after the backdrop and before the models (`StarSphereRender`
+    /// draws up to three).
+    pub fn set_starspheres(&mut self, models: &[ModelId]) {
+        self.starspheres = models.to_vec();
+    }
+
+    /// The `AMBIENT` render state (ARGB) the frame draws the models with,
+    /// restored after them; `None` draws them with the state as it is.
+    pub fn set_model_ambient(&mut self, ambient: Option<u32>) {
+        self.model_ambient = ambient;
+    }
+
+    /// Whether the frame draws `model` (a hidden model keeps its instance
+    /// tree and its place).
+    pub fn set_model_visible(&mut self, model: ModelId, visible: bool) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.hidden = !visible;
+        }
+    }
+
+    /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
+    /// around the model's instance tree; -1 and the origin for a model
+    /// that is gone.
+    pub fn model_extent(&mut self, model: ModelId) -> (f32, neuron_core::math::Vector) {
+        let root = self.model_root(model);
+        self.scene.borrow_mut().instance_extent(root, 0)
+    }
+
+    /// Destroys a model: its instance tree and its archetype reference.
     pub fn destroy_model(&mut self, model: ModelId) {
         let Some(m) = self.models.get_mut(model.0).and_then(Option::take) else {
             return;
         };
-        for slot in [&mut self.backdrop, &mut self.starsphere] {
-            if *slot == Some(model) {
-                *slot = None;
-            }
+        if self.backdrop == Some(model) {
+            self.backdrop = None;
         }
+        self.starspheres.retain(|&m| m != model);
         let mut scene = self.scene.borrow_mut();
         scene.destroy_instance(m.root);
         scene.release_handle(m.archetype);

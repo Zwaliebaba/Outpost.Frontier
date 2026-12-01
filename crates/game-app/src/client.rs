@@ -121,6 +121,11 @@ pub trait Interface {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
     }
+    /// `f` on the engine's models of the space scene (P5.4c: the star
+    /// sphere and the objects' models); nothing without an engine.
+    fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
+        let _ = f;
+    }
     /// `WarmUpEffectShapes`: the `[Data] effect_shapes` files loaded into
     /// the effects' shape database; the files that do not open. Nothing
     /// without an engine.
@@ -165,6 +170,9 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         let mut fx = crate::fx_host::EngineHosts(self.effects_host());
         f(&mut fx);
+    }
+    fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
+        f(self);
     }
     fn warm_up_effect_shapes(&mut self, files: &[Vec<u8>]) -> Vec<String> {
         Engine::warm_up_effect_shapes(self, files)
@@ -1107,6 +1115,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app.as_mut().map(|app| &mut app.effects)
     }
 
+    /// The active space camera, which the frame's scene draws through.
+    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+        self.app
+            .as_ref()
+            .and_then(|app| app.cameras.active_camera())
+            .map(|c| c.camera)
+    }
+
     /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
     /// NeuroNet bar, the dialogue with the server, true once the ship
     /// launched (no answer in single player asks the client to quit); then
@@ -1150,6 +1166,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.weapon_data = cx.core.weapon_data();
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
+        if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
+            && value >= 0.0
+        {
+            app.scene.apply_detail(value);
+        }
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
         if let Some(ui) = cx.interface.ui() {
@@ -1176,6 +1197,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .core
             .keymap
             .unregister_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
+        // The scene's models go with the space state.
+        if let Some(app) = self.app.as_mut() {
+            cx.interface
+                .with_scene(&mut |models| app.scene.release(models));
+        }
         // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
         self.app = None;
         sync_hud_camera(
@@ -1352,6 +1378,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 #[allow(clippy::cast_possible_truncation)]
                 crate::hud::render(ui, hud, frame.frame_time as f32, scene);
             }
+        }
+        // The space camera's scene (P5.4c): the star sphere and the
+        // objects' models, posed after the frame's simulation.
+        if let Some(session) = core.session.as_deref_mut() {
+            let options = crate::space_scene::SceneOptions::read(|i| interface.game_option(i));
+            let world = session.world();
+            interface.with_scene(&mut |models| {
+                space_state::update_scene(app, link, world, models, options);
+            });
         }
         if let Some(change) = app.music_change.take() {
             interface.with_sound(&mut |s| {
