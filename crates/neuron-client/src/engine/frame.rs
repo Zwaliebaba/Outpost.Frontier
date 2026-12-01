@@ -355,22 +355,23 @@ impl<B: Backend + 'static> Engine<B> {
                     report.models += 1;
                 }
             }
-            let saved_ambient = self.model_ambient.map(|ambient| {
-                let saved = services.render_state(RS_AMBIENT);
-                services.set_render_state(RS_AMBIENT, ambient);
-                saved
-            });
             for (index, model) in self.models.iter().enumerate() {
                 let Some(model) = model else { continue };
                 let id = super::ModelId(index);
                 if model.hidden || self.backdrop == Some(id) || self.starspheres.contains(&id) {
                     continue;
                 }
+                if let Some(lighting) = &model.lighting {
+                    let pipe = &mut services.stack.shading.device.lights;
+                    self.lights.clear_registered(pipe);
+                    for (key, data) in &lighting.lights {
+                        pipe.set_light(*key, *data);
+                        self.lights.link(pipe, *key);
+                    }
+                    services.set_render_state(RS_AMBIENT, lighting.ambient);
+                }
                 services.render_instance(camera, model.root.index() as usize, 1.0, 0, None);
                 report.models += 1;
-            }
-            if let Some(saved) = saved_ambient {
-                services.set_render_state(RS_AMBIENT, saved);
             }
         }
         for instance in self.deformables.borrow_mut().iter_mut().flatten() {

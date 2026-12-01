@@ -9,7 +9,8 @@
 //!   file loads, the ships are posed where the world has them, the sun
 //!   (a large solar by its model's extent) is drawn from anywhere, and a
 //!   frame through a space camera draws the two layers and every model the
-//!   scene shows.
+//!   scene shows. Its `[LightSource]` lights load with their curves from
+//!   `igraph.ini`, and the cruiser is lit by one.
 //!
 //! Without the data it prints a notice.
 
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+use game_app::scene_lights::LightingOptions;
 use game_app::space_scene::{SceneFrame, SceneOptions, SpaceScene};
 use game_app::star_system::{StarSystemFile, system_file_path};
 use game_sim::data::config::{DataConfig, GameData};
@@ -102,11 +104,20 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
     }
 
     let mut scene = SpaceScene::default();
-    let file = system_file_path(&world, system)
-        .and_then(|p| StarSystemFile::load(world.data_source()?, &p))
+    let igraph = std::fs::read(root.join("data/igraph.ini")).expect("igraph.ini");
+    assert!(scene.graphs.load(b"igraph.ini", igraph) > 0);
+    let path = system_file_path(&world, system).expect("he01's path");
+    let file = StarSystemFile::load(world.data_source().expect("data"), &path)
         .expect("he01's system file");
-    let background = file.background.as_ref().expect("he01 has a [Background]");
-    scene.set_background(Some(background));
+    assert!(file.background.is_some(), "he01 has a [Background]");
+    scene.set_system(Some(&file), &path);
+    assert!(
+        scene.graphs.reports.is_empty(),
+        "every light's curve is known: {:?}",
+        scene.graphs.reports
+    );
+    assert_eq!(scene.lights.lights.len(), file.light_sources.len());
+    assert!(scene.lights.lights.iter().all(|l| l.enabled()));
 
     let mut engine = engine(&root);
     let options = SceneOptions {
@@ -124,6 +135,11 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         player: None,
         first_person: false,
         camera: Some(Vector::new(0.0, 0.0, -500.0)),
+        lighting: LightingOptions {
+            lighting: true,
+            ambient: 0,
+        },
+        now: 0.0,
     };
     scene.update(&mut engine, &frame);
     assert!(
@@ -171,6 +187,22 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         scene.object_drawn(keys[keys.len() - 1].1),
         "the cruiser is drawn"
     );
+
+    // The cruiser is lit by the system's light (its sun's directional
+    // light reaches everywhere in he01) over the system's ambient.
+    let at = world.get(cruiser).expect("cruiser").engine.position;
+    let lit = scene.lights.object_lighting(
+        at.to_words(),
+        50.0,
+        false,
+        file.ambient.unwrap_or([0; 3]),
+        LightingOptions {
+            lighting: true,
+            ambient: 0,
+        },
+        0.0,
+    );
+    assert!(!lit.lights.is_empty(), "the cruiser has a light");
 
     // A frame through a space camera draws the two layers and the models.
     let mut camera = Camera::new(Surface::default());
