@@ -444,6 +444,9 @@ pub struct SpaceApp {
     /// The system's draw range (`G_SpaceDrawRange`: its `space_farclip`
     /// less 1000, at least 0; 20000 without one).
     pub draw_range: f32,
+    /// The HUD camera's event state, shared with the client's command
+    /// dispatcher ([`crate::hud_camera`]).
+    pub hud_camera: crate::hud_camera::SharedHudCamera,
 }
 
 impl SpaceApp {
@@ -505,6 +508,7 @@ impl SpaceApp {
                 nebula: true,
             },
             draw_range: 20_000.0,
+            hud_camera: crate::hud_camera::SharedHudCamera::default(),
         }
     }
 
@@ -614,8 +618,31 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
-        // The active camera's update (slot 0x6c).
+        // The active camera's update (slot 0x6c), and for a HUD camera
+        // watching an object its fire latch and key steering
+        // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
         app.update_camera(world, dt);
+        let hud = app
+            .cameras
+            .active()
+            .is_some_and(crate::hud_camera::is_hud_camera)
+            && app
+                .cameras
+                .active_camera()
+                .is_some_and(|c| !c.has_no_target());
+        if hud {
+            let mut player_ship = crate::player_behavior::PlayerShip {
+                world: &mut *world,
+                ship,
+            };
+            crate::hud_camera::update(
+                &mut app.hud_camera.borrow_mut(),
+                &mut player_ship,
+                flight_frame,
+                flight_frame.hud_camera,
+                dt,
+            );
+        }
         // StarSysUpdate's music part (its dust, nebulae, panels and
         // asteroids are the environment's, P5.8).
         star_sys_music(app, world, ship, dt);
