@@ -46,6 +46,7 @@ pub mod deform_anim;
 mod effects;
 mod frame;
 mod instances;
+pub mod light;
 pub mod lights;
 pub mod options;
 pub mod order;
