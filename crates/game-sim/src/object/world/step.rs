@@ -46,7 +46,8 @@ pub(crate) fn run_controller(
         | ControllerRef::Mine
         | ControllerRef::JumpIn
         | ControllerRef::Launch
-        | ControllerRef::Lane => {}
+        | ControllerRef::Lane
+        | ControllerRef::JumpOut => {}
         ControllerRef::Steering => {
             steering_controller(&flight.steering, &flight.arch, &orientation, dt, pusher);
         }
@@ -137,6 +138,10 @@ impl ControllerHost for Host<'_> {
         }
         if which == ControllerRef::Lane {
             super::lane_action::lane_controller(obj, dt, context);
+            return;
+        }
+        if which == ControllerRef::JumpOut {
+            super::jump::jump_out_controller(obj, dt, context);
             return;
         }
         run_controller(obj, which, self.consts, dt, context);

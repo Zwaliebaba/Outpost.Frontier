@@ -111,6 +111,8 @@ pub enum ControllerRef {
     Launch,
     /// A ship's `LaneAction` (the transit of a trade lane).
     Lane,
+    /// The client's `Action_JumpOut` (the move into the gate).
+    JumpOut,
 }
 
 /// The behaviour manager's tick (`IBehaviorManager::UpdateBehaviorTick`),

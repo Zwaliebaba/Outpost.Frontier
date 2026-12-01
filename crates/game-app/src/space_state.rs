@@ -143,6 +143,7 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
                 orientation,
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+            crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
             crate::jump::JumpStep::PlayerCamera => {
                 let ship = link
                     .receiver

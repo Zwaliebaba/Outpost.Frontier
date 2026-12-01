@@ -1174,10 +1174,19 @@ impl ClientReceiver {
             let player = info.field_00 == self.player.character_id;
             self.jumps
                 .begin_out(info.field_00, player, jump_effect, gate_type, dest_system);
-            if info.field_00 == self.player.character_id
-                && let (Some(world), Some(h)) = (world, ship)
-            {
-                world.set_control_exclusion(h, crate::jump::JUMP_EXCLUSION);
+            let jump_out_time = self
+                .jumps
+                .ships
+                .get(&info.field_00)
+                .map_or(0.0, |j| j.jump_out_time);
+            if let (Some(world), Some(h)) = (world, ship) {
+                if player {
+                    world.set_control_exclusion(h, crate::jump::JUMP_EXCLUSION);
+                }
+                // `Action_JumpOut(ship, JumpOutTime, gate type)` toward the
+                // gate's jump-out frame (`FJumpShipEffect`'s `+0xa8`).
+                let end = gate_handle.and_then(|g| world.jump_out_frame(g));
+                world.jump_out(h, jump_out_time, gate_type, end);
             }
         } else {
             self.player.pending_jump_system = dest_system;
