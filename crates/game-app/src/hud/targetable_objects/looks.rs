@@ -11,8 +11,9 @@ use neuron_client::ui::camera::Camera;
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::math::{Vector, inverse_transform};
 
-use super::draw::{Bars, r, reputation_colour, target_marker_colour};
+use super::draw::{Bars, r, target_marker_colour};
 use super::targeting::{Projection, project_contact_writes};
+use crate::hud::reputation::hud_reputation_colour;
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// `G_ShieldlessShipId`: the ship whose shields the HUD never samples.
@@ -189,10 +190,6 @@ impl LookReader<'_> {
         let player_pos = player
             .and_then(|p| world.get(p))
             .map_or(Vector::ZERO, |p| p.engine.position);
-        let player_group = player
-            .and_then(|p| world.get(p))
-            .and_then(Object::as_ship)
-            .map_or(0, |s| s.group_id);
         // `ManagerKind == 1`: the player's object is in the client's ship
         // bucket.
         let in_ships = player.is_some()
@@ -207,7 +204,6 @@ impl LookReader<'_> {
         let position = o.engine.position;
         let ship_data = o.as_ship();
         let player_ship = ship && ship_data.is_some_and(|s| s.is_player);
-        let group = ship_data.map_or(0, |s| s.group_id);
         let vibe = o.as_equipped().map(|q| q.vibe);
         let bars = bars_of(world, o);
         let target = match &o.data {
@@ -217,15 +213,7 @@ impl LookReader<'_> {
         let targets_player = target.is_some_and(|t| Some(t) == player);
         let attitude = player.and_then(|p| world.attitude(h, p));
         let hostile = crate::hud::contact_list::source::attitude_class(world, h, player) == -1;
-        // `HudReputationColor`: a player's ship of the player's own
-        // non-zero group is pink.
-        let same_group = player_ship && group != 0 && group == player_group;
-        let reputation = in_ships.then(|| {
-            if player.is_none() {
-                return neuron_client::ui::pulse::palette::WHITE;
-            }
-            reputation_colour(attitude, same_group)
-        });
+        let reputation = in_ships.then(|| hud_reputation_colour(world, player, Some(h)));
         let center = world.center_of_mass(h);
         let world = &mut *self.world;
         let affiliated = ship && vibe.is_some_and(|v| world.vibes().0.affiliation(v, false).0 == 0);

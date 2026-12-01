@@ -17,7 +17,7 @@
 //! (`FGfScript::Spawn` and the `SceneScript_*` components, divergence
 //! D1705), so they play no sounds and no player pose is saved. The offer
 //! and info entries open the offer box (`NN_OfferDialog`) through the host
-//! and read its answer at the sequence's next update (D2014).
+//! and read its answer at the sequence's next update (D2016).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
