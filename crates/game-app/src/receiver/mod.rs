@@ -409,6 +409,10 @@ impl ClientReceiver {
         if !self.objects.physics_active {
             return;
         }
+        // `new FClientShipGameobj()`, before the object is looked up.
+        if kind == ClientObjectKind::Ship {
+            let _ = self.objects.construct_ship();
+        }
         let handle = world.and_then(|w| w.find(object.obj_id));
         if self.single_player && handle.is_none() {
             diag::dump(
@@ -427,10 +431,17 @@ impl ClientReceiver {
             handle,
             remote_physics: false,
         };
+        let ship = (kind == ClientObjectKind::Ship)
+            .then_some(object.handle)
+            .flatten();
         match world {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
         };
+        // The ship's equipment wrappers: its active lights' blink init.
+        if let (Some(world), Some(h)) = (world, ship) {
+            let _ = self.objects.activate_ship_lights(world, h);
+        }
         self.unported_effect(method);
     }
 
