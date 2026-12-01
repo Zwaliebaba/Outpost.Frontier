@@ -71,6 +71,9 @@ pub struct BaseChange {
     pub location: u32,
 }
 
+/// The source file the scripts' voice reports name (`GScriptSoundFile`).
+const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
+
 /// The controller's host over the client's parts.
 pub struct ClientLocationHost<'a> {
     /// The data the rooms' files are read from.
@@ -380,6 +383,7 @@ impl ClientLocationHost<'_> {
                         .engine
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
+                    rand: Some(self.rand),
                 };
                 set_own_script(
                     &shared,
@@ -433,15 +437,10 @@ impl ClientLocationHost<'_> {
                         .engine
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
+                    rand: Some(self.rand),
                 };
                 let shared = Rc::new(RefCell::new(object));
-                start_own_script(
-                    &shared,
-                    desc.script_spatial,
-                    self.sequences,
-                    self.rand,
-                    &mut cx,
-                );
+                start_own_script(&shared, desc.script_spatial, self.sequences, &mut cx);
                 match slot {
                     Some(s) => runtime.character_objects[s] = Some(shared),
                     None => {
@@ -507,6 +506,38 @@ impl ClientLocationHost<'_> {
                     let flags = flags | if s.is_streamer(sound_id) { 4 } else { 0 };
                     if let Some(key) = s.play_keyed(sound_id, flags, offset) {
                         self.script_sources.insert(token, key);
+                    }
+                }
+                SoundCommand::PlayVoice {
+                    token,
+                    profile,
+                    msg,
+                    name,
+                    flags,
+                    offset,
+                } => {
+                    let Some(s) = self.sound.script_sounds() else {
+                        continue;
+                    };
+                    match s.play_voice(profile, msg, flags, offset) {
+                        Ok(Some(key)) => {
+                            self.script_sources.insert(token, key);
+                        }
+                        Ok(None) => {}
+                        Err(None) => self.reports.push(
+                            SCRIPT_SOUND_FILE,
+                            0xe8,
+                            format!("*** ERROR: Voice profile {profile} does not exist"),
+                        ),
+                        Err(Some(profile_name)) => self.reports.push(
+                            SCRIPT_SOUND_FILE,
+                            0xe3,
+                            format!(
+                                "*** ERROR: Voice profile {} ({profile:x}) does not support message {}",
+                                String::from_utf8_lossy(&profile_name),
+                                String::from_utf8_lossy(&name)
+                            ),
+                        ),
                     }
                 }
                 SoundCommand::Stop { token } => {
@@ -684,6 +715,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .engine
                     .as_deref_mut()
                     .map(|e| -> &mut dyn InstanceEngine { e }),
+                rand: Some(self.rand),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.sequences.reap(cx.host);
@@ -797,6 +829,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .engine
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
+            rand: Some(self.rand),
         };
         self.sequences.update(ms, &mut cx);
         // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
@@ -854,6 +887,7 @@ impl LocationHost for ClientLocationHost<'_> {
                             .engine
                             .as_deref_mut()
                             .map(|e| -> &mut dyn InstanceEngine { e }),
+                        rand: Some(self.rand),
                     };
                     let _ = runtime.start_behavior_script(
                         character,

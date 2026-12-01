@@ -314,6 +314,85 @@ impl CharacterObject {
         self.hotspot_enabled = self.props.behavior_id != u32::MAX || self.role != 0;
     }
 
+    /// `ResolveBgcsContextToken(template)`: one of the six `$BGCS_*`
+    /// context tokens as the voice-message name `voices.ini` carries: the
+    /// costume's gender prefix (`gcs_ml_`, `gcs_fm_`, or none, reported),
+    /// then for the base name `W02aF_` and the base's nickname without a
+    /// trailing `_base`, for the run-by the base's `BGCS_base_run_by`
+    /// (reported when empty), for the faction lines `D06aG_` or `A03aG_`
+    /// and the faction's nickname; any other token is reported.
+    #[must_use]
+    pub fn resolve_bgcs_token(
+        &self,
+        template: &[u8],
+        base: u32,
+        game: &GameData,
+        reports: &mut Reports,
+    ) -> Vec<u8> {
+        let mut out = match costume_gender(game, &self.props.costume.parts, reports) {
+            1 => b"gcs_ml_".to_vec(),
+            2 => b"gcs_fm_".to_vec(),
+            _ => {
+                reports.push(
+                    OBJECT_DEFORMABLE,
+                    0x51f,
+                    "*** ERROR: Invalid gender for character, cannot find GCS voice profile message name",
+                );
+                Vec::new()
+            }
+        };
+        let is = |name: &[u8]| eq_ignore_case(template, name);
+        let record = game.universe.bases.get(&base);
+        let nickname = record.map_or(&[][..], |b| game.strings.get(b.nickname));
+        if is(b"$BGCS_Base_Name") {
+            out.extend_from_slice(b"W02aF_");
+            out.extend_from_slice(nickname);
+            let suffix = b"_base".len();
+            if out.len() > suffix && eq_ignore_case(&out[out.len() - suffix..], b"_base") {
+                out.truncate(out.len() - suffix);
+            }
+            return out;
+        }
+        if is(b"$BGCS_Base_Run_By") {
+            let run_by = record.map_or(&[][..], |b| b.bgcs_base_run_by.as_slice());
+            out.extend_from_slice(run_by);
+            if run_by.is_empty() {
+                reports.push(
+                    OBJECT_DEFORMABLE,
+                    0x54a,
+                    format!(
+                        "*** ERROR: No BGCS_base_run_by specified for base {}, cannot resolve voice profile message {}",
+                        String::from_utf8_lossy(nickname),
+                        String::from_utf8_lossy(template)
+                    ),
+                );
+            }
+            return out;
+        }
+        let prefix: &[u8] = if is(b"$BGCS_My_Faction_ML") || is(b"$BGCS_My_Faction_FM") {
+            b"D06aG_"
+        } else if is(b"$BGCS_Faction_Rebuff_ML") || is(b"$BGCS_Faction_Rebuff_FM") {
+            b"A03aG_"
+        } else {
+            reports.push(
+                OBJECT_DEFORMABLE,
+                0x571,
+                format!(
+                    "*** ERROR: Unknown GCS generic voice profile message {}",
+                    String::from_utf8_lossy(template)
+                ),
+            );
+            return out;
+        };
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(
+            game.reputation
+                .get_nickname(self.props.faction_id)
+                .unwrap_or_default(),
+        );
+        out
+    }
+
     /// `TakeOverForScript(keep_own)`: a script takes the character over
     /// (no more self-update); without `keep_own` the own script is let go
     /// (its sequence, returned, is for the manager to destroy) and the
@@ -374,7 +453,6 @@ pub fn start_own_script(
     character: &SharedCharacter,
     spatial: bool,
     sequences: &mut ScriptManager,
-    rand: &mut CrtRand,
     cx: &mut ScriptCx<'_>,
 ) {
     character.borrow_mut().no_update = true;
@@ -386,7 +464,8 @@ pub fn start_own_script(
     {
         sequence.advance_current(1.0, cx.host);
     }
-    let random = (f64::from(rand.rand()) * 3.051_757_812_5e-5) as f32;
+    let drawn = cx.rand.as_deref_mut().map_or(0, CrtRand::rand);
+    let random = (f64::from(drawn) * 3.051_757_812_5e-5) as f32;
     let own = character.borrow().own_script;
     if let Some(id) = own
         && random > 0.0
@@ -479,6 +558,43 @@ pub fn create_own_script(
         sequence.set_name(Some(n));
     }
     Some(id)
+}
+
+/// The source file the character's reports name (`kObjectDeformableCpp`).
+const OBJECT_DEFORMABLE: &str = "Client\\gf\\ObjectDeformable.cpp";
+
+/// `CostumeDescriptions::get_costume_gender(costume)`: the first non-zero
+/// sex of the parts (body, head, left hand, right hand), a part of
+/// another sex reported.
+fn costume_gender(game: &GameData, parts: &[u32; 4], reports: &mut Reports) -> i32 {
+    let ids = [parts[1], parts[0], parts[2], parts[3]];
+    let mut gender = 0;
+    for (slot, &id) in ids.iter().enumerate() {
+        if id == 0 {
+            continue;
+        }
+        let Some(part) = game.costumes.find_bodypart(slot, id) else {
+            continue;
+        };
+        if part.sex == 0 {
+            continue;
+        }
+        if gender == 0 {
+            gender = part.sex;
+            continue;
+        }
+        if gender != part.sex {
+            reports.push(
+                "Common\\CharDescrip.cpp",
+                0x2a1,
+                format!(
+                    "*** ERROR: Costume body/head/lhand/rhand values {}/{}/{}/{} have inconsistent gender",
+                    ids[0], ids[1], ids[2], ids[3]
+                ),
+            );
+        }
+    }
+    gender
 }
 
 /// The bytes before a terminator.

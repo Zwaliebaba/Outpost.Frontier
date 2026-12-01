@@ -31,6 +31,7 @@ use neuron_client::scene_script::playback::{EntityControls, Player};
 use neuron_client::scene_script::{ScriptModule, build, load};
 use neuron_core::hash::{c_str, eq_ignore_case};
 use neuron_core::num::trunc_to_i32;
+use neuron_core::rng::CrtRand;
 
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
@@ -303,6 +304,9 @@ fn resolve_character(
     found.and_then(take)
 }
 
+/// The source file the scripts' sounds' reports name (`GScriptSoundFile`).
+const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
+
 /// The room camera a sequence saves at its setup and restores at its stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SavedCamera {
@@ -390,6 +394,8 @@ pub struct ScriptCx<'a> {
     /// The engine the scripts' props are made in; without it they have no
     /// instance.
     pub engine: Option<&'a mut dyn InstanceEngine>,
+    /// The C runtime's `rand`, when the caller has it.
+    pub rand: Option<&'a mut CrtRand>,
 }
 
 /// The rooms' data by id (`GetRoomRuntimeRoomData`).
@@ -1001,6 +1007,7 @@ impl GfScript {
                             ),
                         );
                     }
+                    sound.speaker = user(b"speaker").map(|v| c_str(v).to_vec());
                     sound.use_script_fade = self.sounds_use_fade;
                     sound.spatial = (snap.flags >> 1) & 1 != 0;
                     make(ComponentKind::Sound(Box::new(sound)))
@@ -1035,6 +1042,56 @@ impl GfScript {
                 _ => None,
             };
             spawned[index as usize] = object;
+        }
+        // `SetSpawnTable`: each voice line finds its speaker's character
+        // among the spawned DEFORMABLE entities and resolves its message.
+        let base = sc.room.map_or(0, |r| sc.cx.rooms.room_base(r));
+        for object in spawned.iter().flatten() {
+            let (speaker, template) = match &object.borrow().kind {
+                ComponentKind::Sound(snd) if snd.voice => {
+                    (snd.speaker.clone(), snd.template.clone())
+                }
+                _ => continue,
+            };
+            let actor = speaker.as_deref().and_then(|sp| {
+                spawned
+                    .iter()
+                    .flatten()
+                    .find_map(|e| match &e.try_borrow().ok()?.kind {
+                        ComponentKind::Deformable(d)
+                            if d.actor_name
+                                .as_deref()
+                                .is_some_and(|n| eq_ignore_case(c_str(n), c_str(sp))) =>
+                        {
+                            Some(d.character.clone())
+                        }
+                        _ => None,
+                    })
+            });
+            if actor.is_none() {
+                sc.cx.reports.push(
+                    SCRIPT_SOUND_FILE,
+                    0x123,
+                    format!(
+                        "*** ERROR: Speaker name {} for sound {} in script {} does not match any entity names, sound cannot play",
+                        speaker.as_deref().map_or("(null)".into(), String::from_utf8_lossy),
+                        String::from_utf8_lossy(&template),
+                        String::from_utf8_lossy(&file)
+                    ),
+                );
+            }
+            let voice = actor.as_ref().map_or(0, |c| c.borrow().props.voice_id);
+            let talker = actor.as_ref().map(|c| c.borrow());
+            let game = sc.cx.game;
+            let reports = &mut *sc.cx.reports;
+            let mut rand = sc.cx.rand.as_deref_mut();
+            let mut bgcs = |c: &CharacterObject, t: &[u8]| {
+                game.map_or_else(|| t.to_vec(), |g| c.resolve_bgcs_token(t, base, g, reports))
+            };
+            let mut draw = || rand.as_deref_mut().map_or(0, CrtRand::rand);
+            if let ComponentKind::Sound(snd) = &mut object.borrow_mut().kind {
+                snd.resolve_voice(voice, talker.as_deref(), &mut bgcs, &mut draw);
+            }
         }
         for (index, object) in spawned.iter().enumerate() {
             if let Some(o) = object {
@@ -1959,6 +2016,7 @@ mod tests {
                 game: None,
                 rooms: &NoRooms,
                 engine: None,
+                rand: None,
             };
             let s = manager.sequence_mut(id).expect("listed");
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);

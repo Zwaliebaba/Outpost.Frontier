@@ -351,6 +351,21 @@ pub trait ScriptSoundCalls {
     fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]);
     /// `GetClientAudioFade`: the master fade's current value.
     fn audio_fade(&self) -> f32;
+    /// A voice line's `PlayClientSoundArch` with the key's start offset
+    /// and flags: its source (none when it does not play); `Err(None)` for
+    /// a profile that does not exist, `Err(Some(name))` for one (of that
+    /// nickname) without the message (`ResolveVoice`'s reports).
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn play_voice(
+        &mut self,
+        profile: u32,
+        msg: u32,
+        flags: u8,
+        offset: u32,
+    ) -> Result<Option<SourceKey>, Option<Vec<u8>>>;
 }
 
 impl ScriptSoundCalls for SoundLayer<'_, '_> {
@@ -363,6 +378,27 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
             attenuation: 0.0,
         };
         self.sound.play(&mut self.env, arch, Some(&key), true).1
+    }
+    fn play_voice(
+        &mut self,
+        profile: u32,
+        msg: u32,
+        flags: u8,
+        offset: u32,
+    ) -> Result<Option<SourceKey>, Option<Vec<u8>>> {
+        let Some(p) = self.sound.voices.get(profile) else {
+            return Err(None);
+        };
+        let Some(arch) = self.sound.voice_line(profile, msg) else {
+            return Err(Some(p.name.clone()));
+        };
+        let key = neuron_client::audio::client::PlayKey {
+            start: offset,
+            flags,
+            position: [0.0; 3],
+            attenuation: 0.0,
+        };
+        Ok(self.sound.play(&mut self.env, arch, Some(&key), true).1)
     }
     fn is_streamer(&self, sound_id: u32) -> bool {
         matches!(self.sound.sound_by_id(sound_id), Some(ArchRef::Sound(id))

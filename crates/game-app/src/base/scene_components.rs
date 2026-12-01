@@ -487,6 +487,16 @@ pub enum SoundCommand {
         flags: u8,
         offset: u32,
     },
+    /// `StartSound`'s play of a voice line: the token, the voice
+    /// profile, the message (its id and name), the flags and the offset.
+    PlayVoice {
+        token: u32,
+        profile: u32,
+        msg: u32,
+        name: Vec<u8>,
+        flags: u8,
+        offset: u32,
+    },
     /// `StopSound`: the token's source stopped and released.
     Stop { token: u32 },
     /// `RefreshSound`: the attenuation (the script fade added when
@@ -548,6 +558,14 @@ pub struct ScriptSound {
     /// `+0xa8`, `+0xb4`.
     pub local: Frame,
     pub sounds: SharedSounds,
+    /// `+0x70`: a voice line's speaker.
+    pub speaker: Option<Vec<u8>>,
+    /// `+0x7c` of a voice line (`ResolveVoice`): the speaker's voice
+    /// profile, the message id and its name.
+    pub voice_line: Option<(u32, u32, Vec<u8>)>,
+    /// `+0x78`: the line holds the script while it plays (the voice tail,
+    /// D1711).
+    pub holds: bool,
 }
 
 impl ScriptSound {
@@ -574,6 +592,9 @@ impl ScriptSound {
             props: [0, 0, 0x4e6e_6b28, 0x4e6e_6b28, 0x168, 0x168, 0, 0],
             local: Frame::IDENTITY,
             sounds,
+            speaker: None,
+            voice_line: None,
+            holds: false,
         }
     }
 
@@ -620,7 +641,21 @@ impl ScriptSound {
         if paused {
             return;
         }
-        if let Some(sound_id) = self.sound_id {
+        if let Some((profile, msg, name)) = self.voice_line.clone() {
+            let flags = u8::from(looping) | (u8::from(self.spatial) << 1);
+            self.sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::PlayVoice {
+                    token: self.token,
+                    profile,
+                    msg,
+                    name,
+                    flags,
+                    offset: offset.cast_unsigned(),
+                });
+            self.playing = true;
+        } else if let Some(sound_id) = self.sound_id {
             let flags = u8::from(looping) | (u8::from(self.spatial) << 1);
             self.sounds.borrow_mut().commands.push(SoundCommand::Play {
                 token: self.token,
@@ -631,6 +666,58 @@ impl ScriptSound {
             self.playing = true;
         }
         self.refresh();
+    }
+
+    /// `ResolveVoice(voice, actor)`: a voice line's message, the template,
+    /// with the six `$BGCS_*` context tokens resolved through the speaking
+    /// character (the faction rebuffs hold the script) and a
+    /// `$BGCS_Rellan_<name>_<n>` template given a random index (`rand() *
+    /// n >> 15`) over its last underscore, losing its leading `$B`; in the
+    /// speaker's voice profile. Without a speaker the tokens stay (the
+    /// reference reads through null there, D1711).
+    pub fn resolve_voice(
+        &mut self,
+        voice: u32,
+        talker: Option<&super::character_object::CharacterObject>,
+        bgcs: &mut dyn FnMut(&super::character_object::CharacterObject, &[u8]) -> Vec<u8>,
+        rand: &mut dyn FnMut() -> i32,
+    ) {
+        if !self.voice || self.template.is_empty() {
+            return;
+        }
+        let t = self.template.clone();
+        let is = |name: &[u8]| neuron_core::hash::eq_ignore_case(&t, name);
+        let mut name = t.clone();
+        if is(b"$BGCS_Base_Name")
+            || is(b"$BGCS_Base_Run_By")
+            || is(b"$BGCS_My_Faction_ML")
+            || is(b"$BGCS_My_Faction_FM")
+        {
+            if let Some(c) = talker {
+                name = bgcs(c, &t);
+            }
+            self.holds = false;
+        }
+        if is(b"$BGCS_Faction_Rebuff_ML") || is(b"$BGCS_Faction_Rebuff_FM") {
+            if let Some(c) = talker {
+                name = bgcs(c, &t);
+            }
+            self.holds = true;
+        }
+        let prefix = b"$BGCS_Rellan_";
+        if t.len() >= prefix.len() && neuron_core::hash::eq_ignore_case(&t[..prefix.len()], prefix)
+        {
+            let at = t.iter().rposition(|&b| b == b'_').unwrap_or(0);
+            let count = neuron_core::msvcrt::atoi(&t[at + 1..]);
+            let product = rand().wrapping_mul(count);
+            let pick = (product.wrapping_add((product >> 31) & 0x7fff)) >> 15;
+            let mut scratch = t[..at].to_vec();
+            scratch.extend_from_slice(pick.to_string().as_bytes());
+            name = scratch[2..].to_vec();
+            self.holds = false;
+        }
+        let msg = neuron_core::id::create_id(&name);
+        self.voice_line = Some((voice, msg, name));
     }
 
     /// `SetAudioProps(props, mask)`: each masked word set; the
@@ -1518,6 +1605,42 @@ mod tests {
         k.stop();
         assert_eq!(k.playing, [false; MOTION_SLOTS]);
         assert_eq!(k.event, [-1; MOTION_SLOTS]);
+    }
+
+    #[test]
+    fn a_voice_line_resolves_its_message_and_plays_it() {
+        let sounds = SharedSounds::default();
+        let mut bgcs = |_: &crate::base::character_object::CharacterObject, t: &[u8]| t.to_vec();
+        // A Rellan line: rand() * n >> 15 over its last underscore, the `$B`
+        // dropped.
+        let mut rellan = ScriptSound::new(b"$BGCS_Rellan_greet_4", true, sounds.clone());
+        let mut draw = || 0x6000;
+        rellan.resolve_voice(7, None, &mut bgcs, &mut draw);
+        let name = b"GCS_Rellan_greet3".to_vec();
+        assert_eq!(
+            rellan.voice_line,
+            Some((7, neuron_core::id::create_id(&name), name))
+        );
+        assert!(!rellan.holds);
+        // A plain line keeps its template; it plays as a voice line.
+        let mut line = ScriptSound::new(b"DX_M01_0100_KING", true, sounds.clone());
+        line.resolve_voice(9, None, &mut bgcs, &mut || 0);
+        line.start_sound(false, 25, false);
+        let commands = std::mem::take(&mut sounds.borrow_mut().commands);
+        assert!(matches!(
+            &commands[0],
+            SoundCommand::Play { .. }
+                | SoundCommand::PlayVoice {
+                    profile: 9,
+                    offset: 25,
+                    ..
+                }
+        ));
+        assert!(matches!(&commands[0], SoundCommand::PlayVoice { .. }));
+        // Not a voice line: nothing to resolve.
+        let mut plain = ScriptSound::new(b"amb_bar", false, sounds);
+        plain.resolve_voice(9, None, &mut bgcs, &mut || 0);
+        assert_eq!(plain.voice_line, None);
     }
 
     #[test]

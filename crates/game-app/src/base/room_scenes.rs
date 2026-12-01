@@ -486,6 +486,7 @@ mod tests {
             game: None,
             rooms: &NoRooms,
             engine: None,
+            rand: None,
         };
         let mut manager = ScriptManager::default();
         let played = r.play_scenes(&room, &scene_inputs, &mut manager, &mut cx);
@@ -590,6 +591,7 @@ mod tests {
             game: None,
             rooms: &NoRooms,
             engine: None,
+            rand: None,
         };
         let mut manager = ScriptManager::default();
         assert!(
