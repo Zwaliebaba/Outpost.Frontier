@@ -165,3 +165,15 @@ fn the_fire_step_fires_the_first_frame_without_a_list_and_counts_the_broadcasts(
     assert!(!cam.fire_held);
     assert_eq!(cam.fire_broadcasts, 2);
 }
+
+#[test]
+fn the_fire_command_is_ignored_while_the_cursor_is_the_arrow() {
+    let mut ui = ui();
+    let mut cam = HudCameraEvents::default();
+    ui.current_cursor = Some(b"ARROW".to_vec());
+    assert!(!on_event(&mut ui, &mut cam, EVENT_FIRE, &record(true)));
+    assert!(!cam.fire_held && !cam.fire_changed, "the arrow ignores it");
+    ui.current_cursor = Some(b"Cross".to_vec());
+    assert!(!on_event(&mut ui, &mut cam, EVENT_FIRE, &record(true)));
+    assert!(cam.fire_held && cam.fire_changed);
+}
