@@ -433,6 +433,9 @@ pub struct SpaceApp {
     pub effects: crate::space_effects::SpaceEffects,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
+    /// The equipment items' effects (the equip-FX wrappers but the
+    /// launchers').
+    pub equip_fx: crate::equip_fx::EquipFx,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
@@ -500,6 +503,7 @@ impl SpaceApp {
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
+            equip_fx: crate::equip_fx::EquipFx::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             fields: SpaceFields::default(),
@@ -806,6 +810,37 @@ pub fn sweep_weapons<T, S>(
         weapons.fx,
         dt,
     );
+    {
+        // The other items' equip-FX wrappers follow the equipment and
+        // update (`FClientEquippedObj::update`'s list walk).
+        let mut cx = crate::equip_fx::EquipFxCx {
+            world: session.world_ref(),
+            objects: &link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+        };
+        app.equip_fx.sync(&mut cx);
+        app.equip_fx.update(&mut cx);
+    }
+    {
+        // `~FClientGameobj`: a gone object's effect list is cleared.
+        let objects = &link.receiver.objects;
+        let world = session.world_ref();
+        let host = crate::space_effects::ObjectEffects {
+            objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        app.effects.prune_object_lists(
+            &|w| objects.iter().any(|(k, _)| k.watch() == w),
+            &host,
+            weapons.fx,
+        );
+    }
     follow_sounds(
         &mut app.effects.sound_frames,
         &link.receiver.objects,

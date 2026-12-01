@@ -289,7 +289,7 @@ fn float(ini: &mut IniReader, index: u32) -> f32 {
 
 /// `PetalInterfaceDatabase::get_category`: -1 for an empty or unknown name
 /// (the unknown one reported).
-fn petal_category(name: &[u8], reports: &mut Reports) -> i32 {
+pub(crate) fn petal_category(name: &[u8], reports: &mut Reports) -> i32 {
     const NAMES: [&[u8]; 7] = [
         b"Room",
         b"Spaceship",
