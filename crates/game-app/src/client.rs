@@ -290,6 +290,10 @@ pub struct ClientCore<'a, C: Clock> {
     pub multiplayer: bool,
     /// `G_bNnScreenUp`.
     pub nn_screen_up: bool,
+    /// The sound listener (`GetClientSoundListenerObject`, the active
+    /// space camera) as the last space frame left it: its orientation's
+    /// nine floats, then its position. The comm's voices pan by it.
+    pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
@@ -408,6 +412,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 mouse_buttons: 0,
                 multiplayer: false,
                 nn_screen_up: false,
+                sound_listener: None,
                 cursor_drawn: false,
                 hud_ini: None,
                 nn_main_button: None,
@@ -822,6 +827,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             return;
         }
         let single_player = !self.core.multiplayer;
+        let listener = self.core.sound_listener;
         let (interface, core) = (&mut self.interface, &mut self.core);
         let Some(link) = core.link.as_mut() else {
             return;
@@ -863,6 +869,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     ui_sounds: Vec::new(),
                     ids: &catalog,
                     dynamic_comm_head,
+                    listener,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 std::mem::take(&mut host.ui_sounds)
@@ -1694,6 +1701,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // elements' `Render` (`HudElementListRender`).
         let watched = app.cameras.active_camera().and_then(|c| c.watched);
         let watching = watched.is_some();
+        core.sound_listener = app.cameras.active_camera().map(|c| {
+            let mut view = [0.0; 12];
+            view[..9].copy_from_slice(&c.camera.world.to_words());
+            view[9..].copy_from_slice(&c.camera.world_pos.to_words());
+            view
+        });
         // `HudElementListSetTarget`: the watched object when it is a
         // client ship.
         let camera_ship = watched.is_some_and(|w| {

@@ -16,6 +16,8 @@ struct Host {
     player: Option<(u32, Vector)>,
     sounds: Vec<u32>,
     ducks: i32,
+    pans: Vec<(SourceId, f32)>,
+    listener: Option<[f32; 12]>,
 }
 
 impl Host {
@@ -60,6 +62,12 @@ impl CommHost for Host {
         self.playing.get(&source).is_none_or(|v| v.1 == 0)
     }
     fn set_attenuation(&mut self, _source: SourceId, _attenuation: f32) {}
+    fn set_pan(&mut self, source: SourceId, pan: f32) {
+        self.pans.push((source, pan));
+    }
+    fn listener(&self) -> Option<[f32; 12]> {
+        self.listener
+    }
     fn stop(&mut self, source: SourceId) {
         self.playing.remove(&source);
         self.stopped.push(source);
@@ -228,4 +236,102 @@ fn a_gone_speaker_stops_the_voice() {
     assert_eq!(done[0].result, CommResult::Success);
     assert_eq!(host.played, [10]);
     assert_eq!(host.stopped, [1]);
+}
+
+#[test]
+fn the_fade_moves_in_power_ratio_and_ends_on_its_target() {
+    // No fade.
+    let (mut remaining, mut out) = (-1.0, 5.0);
+    assert!(!fade_db(0.0, -6.0, 0.1, &mut remaining, &mut out));
+    assert_eq!(out, 5.0);
+    // Half the time left: half way in power ratio.
+    let (mut remaining, mut out) = (0.2, 0.0);
+    assert!(fade_db(0.0, -6.0, 0.1, &mut remaining, &mut out));
+    let half = 10.0 * ((1.0 + 10f64.powf(-0.6)) / 2.0).log10();
+    assert!((f64::from(out) - half).abs() < 1e-4, "{out} against {half}");
+    assert!((remaining - 0.1).abs() < 1e-6);
+    // The last step lands on the target.
+    assert!(fade_db(out, -6.0, 0.1, &mut remaining, &mut out));
+    assert_eq!((out, remaining), (-6.0, -1.0));
+    // Toward silence: -96.
+    let (mut remaining, mut out) = (0.2, 0.0);
+    assert!(fade_db(-300.0, -300.0, 0.1, &mut remaining, &mut out));
+    assert_eq!(out, -96.0);
+}
+
+#[test]
+fn the_pan_follows_the_bearing_and_skips_steep_or_near_speakers() {
+    let sound = CommSound::default();
+    // Straight ahead (along y): no pan.
+    assert_eq!(pan(0.0, 100.0, 0.0, &sound), 0.0);
+    // Within 0.1 of the axis, or steeply above: none.
+    assert_eq!(pan(0.05, 0.0, 0.0, &sound), 0.0);
+    assert_eq!(pan(1.0, 0.0, 100.0, &sound), 0.0);
+    // To the left (x < 0) pans negative, to the right positive, the same
+    // size: 45 degrees over the range of 90 is 22.5 degrees.
+    let right = pan(100.0, 100.0, 0.0, &sound);
+    let left = pan(-100.0, 100.0, 0.0, &sound);
+    let a = 45f64.to_radians() * 0.5;
+    let expected = 20.0 * (-a.sin()) * 100.0 / a.cos();
+    assert!((f64::from(left) - expected).abs() < 1e-3, "{left} against {expected}");
+    assert_eq!(right, -left);
+    // Behind counts as in front (|y|).
+    assert_eq!(pan(100.0, -100.0, 0.0, &sound), right);
+}
+
+#[test]
+fn a_ducking_head_fades_channel_b_down_then_back_up() {
+    let mut host = Host::new();
+    let mut inboxes = CommInboxes::default();
+    let mut slots = CommSlots::default();
+    assert!(inboxes.send(Some(1), msg(50, 1, &[10, 11])));
+    let dt = 1.0 / 30.0;
+    slots.update(&mut host, &mut inboxes, dt, true);
+    // The talking head ducks: the first push fades down over 0.25 s.
+    assert_eq!(slots.duck.ref_count, 1);
+    assert_eq!(slots.duck.target_db, -6.0);
+    assert!(slots.duck.current_db < 0.0 && slots.duck.current_db > -6.0);
+    assert_eq!(slots.b.channel.duck_db, slots.duck.current_db);
+    for _ in 0..20 {
+        host.advance();
+        slots.update(&mut host, &mut inboxes, dt, true);
+        if slots.duck.ref_count == 0 {
+            break;
+        }
+    }
+    // Released: back up toward 0 over 0.25 s.
+    assert_eq!((slots.duck.ref_count, slots.duck.target_db), (0, 0.0));
+    for _ in 0..10 {
+        slots.update(&mut host, &mut inboxes, dt, true);
+    }
+    assert_eq!(slots.duck.current_db, 0.0);
+    assert_eq!(slots.duck.fade_remaining, -1.0);
+    assert_eq!(slots.b.channel.duck_db, 0.0);
+}
+
+#[test]
+fn a_positional_line_pans_by_its_speaker_in_the_listeners_frame() {
+    let mut host = Host::new();
+    // The listener at the origin with the identity orientation; the
+    // chatter's speaker 50 at (1000, 0, 0).
+    let mut view = [0.0; 12];
+    view[0] = 1.0;
+    view[4] = 1.0;
+    view[8] = 1.0;
+    host.listener = Some(view);
+    host.objects.insert(60, (Vector::new(-200.0, 0.0, 0.0), 10.0));
+    let mut inboxes = CommInboxes::default();
+    let mut slots = CommSlots::default();
+    // Chatter between two others: channel B, positional.
+    assert!(inboxes.send(Some(1), msg(50, 60, &[10])));
+    let dt = 1.0 / 30.0;
+    slots.update(&mut host, &mut inboxes, dt, true);
+    slots.update(&mut host, &mut inboxes, dt, true);
+    let sound = CommSound::default();
+    let expected = pan(1000.0, 0.0, 0.0, &sound);
+    assert!(
+        host.pans.iter().any(|&(_, p)| p == expected && p != 0.0),
+        "{:?} against {expected}",
+        host.pans
+    );
 }
