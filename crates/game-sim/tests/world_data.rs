@@ -1455,3 +1455,32 @@ fn a_destroyed_object_is_held_for_the_single_player_client() {
         assert_eq!(world.held_handle(id), None, "{config:?}");
     }
 }
+
+#[test]
+fn an_object_reads_its_radius_from_its_root_instance() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to spawn");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let solars = world.load_system_solars(system);
+    let ship = fighter(&mut world, system, Vector::new(0.0, 0.0, 5000.0));
+    let radius = |h| world.centered_radius(h).expect("an object").0;
+    // The server's render manager has no VMesh plugin: a ship's root
+    // instance gets no sphere.
+    assert_eq!(radius(ship), 0.0);
+    // The sun at the origin is a Sphere mesh, and large.
+    let sun = solars
+        .iter()
+        .copied()
+        .find(|&h| {
+            world
+                .get(h)
+                .is_some_and(|o| o.engine.position == Vector::ZERO)
+        })
+        .expect("he01's sun");
+    assert!(radius(sun) > 200.0, "the sun's radius: {}", radius(sun));
+    let sized = solars.iter().filter(|&&h| radius(h) > 0.0).count();
+    println!("{sized} of {} solars have a radius", solars.len());
+}

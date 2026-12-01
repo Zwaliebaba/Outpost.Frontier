@@ -19,8 +19,7 @@ use neuron_core::graph::GraphLibrary;
 use neuron_core::math::{Transform, Vector};
 
 use crate::objects::{
-    ClientObjectKind, ClientObjects, GameobjKey, LARGE_SOLAR_RADIUS, ObjectView,
-    SPATIAL_UPDATE_RADIUS, TYPE_NOT_LARGE,
+    ClientObjectKind, ClientObjects, GameobjKey, ObjectView, SPATIAL_UPDATE_RADIUS,
 };
 use crate::scene_lights::{LightingOptions, SceneLights};
 use crate::star_system::{Background, StarSystemFile};
@@ -37,6 +36,9 @@ pub const OPT_SHIPS: u32 = 0x1d;
 pub const OPT_SOLAR: u32 = 0x20;
 /// `kGameOptPlanets`, "PLANETS".
 pub const OPT_PLANETS: u32 = 0x23;
+
+/// `kDefaultZFar`: the far solars' pass's far plane.
+const FAR_PASS_Z: f32 = 250_000.0;
 
 /// `FStarSphereBackground::DesiredQuality` as constructed.
 const DEFAULT_QUALITY: i32 = 3;
@@ -57,6 +59,18 @@ pub trait SceneModels {
     fn destroy_model(&mut self, model: usize);
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
+    /// The model's pass and sort key (`DrawScene`'s buckets).
+    fn set_model_pass(
+        &mut self,
+        model: usize,
+        pass: Option<(neuron_client::engine::ModelPass, f32)>,
+    ) {
+        let _ = (model, pass);
+    }
+    /// The passes' far planes.
+    fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
+        let _ = planes;
+    }
     /// The model's mesh parts: name, render archetype and level count.
     fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
         let _ = model;
@@ -114,6 +128,20 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             .map(|&m| neuron_client::engine::ModelId::from_index(m))
             .collect();
         neuron_client::engine::Engine::set_starspheres(self, &ids);
+    }
+    fn set_model_pass(
+        &mut self,
+        model: usize,
+        pass: Option<(neuron_client::engine::ModelPass, f32)>,
+    ) {
+        neuron_client::engine::Engine::set_model_pass(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            pass,
+        );
+    }
+    fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
+        neuron_client::engine::Engine::set_scene_planes(self, planes);
     }
     fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
         neuron_client::engine::Engine::model_lod_parts(
@@ -321,6 +349,12 @@ impl SpaceScene {
         if frame.lighting.lighting {
             self.lights.rebuild_grid();
         }
+        // `DrawScene`'s far planes: 250000 for the far solars, the system's
+        // draw far (its range plus 1000) for the near pass.
+        models.set_scene_planes(frame.camera.map(|_| neuron_client::engine::ScenePlanes {
+            far_pass: FAR_PASS_Z,
+            near_pass: frame.draw_range + 1000.0,
+        }));
         self.update_star_sphere(models, frame);
         self.update_objects(models, frame);
     }
@@ -403,10 +437,11 @@ impl SpaceScene {
     ///
     /// Every ship and solar gets its model the first frame it is seen,
     /// drawn or not, as the reference's objects have their instances from
-    /// their creation. A solar's size is its model's extent where the
-    /// object's own radius is 0: the reference's engine writes each
-    /// instance's extent into the object (`set_centered_radius`), the shared
-    /// world does not yet (D1418).
+    /// their creation. A solar is large as the object database filed it at
+    /// registration (its centred radius, `World::centered_radius`); a small
+    /// one is found within the spatial query's range plus that radius. Its
+    /// lights are found with its model's extent for the physical radius the
+    /// reference reads (`Slot178`), which the client has no body for (D1418).
     fn update_objects(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
         let options = frame.options;
         let mut seen = Vec::new();
@@ -461,14 +496,9 @@ impl SpaceScene {
                 }
             });
             let Some(model) = entry.model else { continue };
-            let radius = if pose.radius > 0.0 {
-                pose.radius
-            } else {
-                entry.extent
-            };
+            let radius = pose.radius;
             let type_bits = pose.type_bits.unwrap_or(0);
-            let large = frame.objects.is_large_solar(key)
-                || (!ship && radius > LARGE_SOLAR_RADIUS && type_bits & TYPE_NOT_LARGE == 0);
+            let large = frame.objects.is_large_solar(key);
             let drawn = frame.camera.is_some_and(|camera| {
                 options.objects
                     && if ship {
@@ -498,13 +528,30 @@ impl SpaceScene {
                             <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
                     }));
             if drawn {
+                // `EnqueueObject`'s bucket: at or past the draw range the far
+                // bucket, else a near one; the key is the squared distance,
+                // less a planet's squared radius in the near pass.
+                let pass = frame.camera.map(|camera| {
+                    let raw = distance_sq(camera, pose.position);
+                    let mut key = narrow_f32(raw);
+                    if raw >= f64::from(frame.draw_range) * f64::from(frame.draw_range) {
+                        (neuron_client::engine::ModelPass::Far, key)
+                    } else {
+                        if !ship && type_bits & 7 != 0 {
+                            key =
+                                narrow_f32(f64::from(key) - f64::from(radius) * f64::from(radius));
+                        }
+                        (neuron_client::engine::ModelPass::Near, key)
+                    }
+                });
+                models.set_model_pass(model, pass);
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
                 let lighting = self.lights.object_lighting(
                     pose.position.to_words(),
-                    radius,
+                    entry.extent,
                     false,
                     self.base_ambient,
                     frame.lighting,
@@ -529,6 +576,7 @@ impl SpaceScene {
     /// The space state's end (`DestroySpaceState`, and the star sphere's
     /// release when the system is left): every model destroyed.
     pub fn release(&mut self, models: &mut dyn SceneModels) {
+        models.set_scene_planes(None);
         if !self.starspheres.is_empty() {
             models.set_starspheres(&[]);
             self.starspheres.clear();
@@ -601,6 +649,7 @@ mod tests {
         destroyed: Vec<usize>,
         lighting: BTreeMap<usize, Option<ModelLighting>>,
         lod_ranges: Vec<(i32, i32, f32, f32)>,
+        passes: BTreeMap<usize, (neuron_client::engine::ModelPass, f32)>,
     }
 
     impl SceneModels for Models {
@@ -636,6 +685,16 @@ mod tests {
         }
         fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
             self.lighting.insert(model, lighting);
+        }
+        fn set_model_pass(
+            &mut self,
+            model: usize,
+            pass: Option<(neuron_client::engine::ModelPass, f32)>,
+        ) {
+            match pass {
+                Some(p) => self.passes.insert(model, p),
+                None => self.passes.remove(&model),
+            };
         }
         fn model_lod_parts(&mut self, model: usize) -> Vec<(Vec<u8>, i32, i32)> {
             #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
@@ -768,43 +827,21 @@ mod tests {
     }
 
     #[test]
-    fn a_solar_without_a_radius_is_sized_by_its_model() {
-        // The fake's extents are 10; a model of radius 10 is no large
-        // solar, so a solar 20000 away stays hidden, until its model is
-        // bigger than the threshold.
-        struct Big(Models);
-        impl SceneModels for Big {
-            fn create_model(&mut self, path: &[u8]) -> Option<usize> {
-                self.0.create_model(path)
-            }
-            fn model_extent(&mut self, _: usize) -> (f32, Vector) {
-                (LARGE_SOLAR_RADIUS + 1.0, Vector::ZERO)
-            }
-            fn place_model(&mut self, m: usize, t: &Transform) {
-                self.0.place_model(m, t);
-            }
-            fn set_model_visible(&mut self, m: usize, v: bool) {
-                self.0.set_model_visible(m, v);
-            }
-            fn destroy_model(&mut self, m: usize) {
-                self.0.destroy_model(m);
-            }
-            fn set_starspheres(&mut self, m: &[usize]) {
-                self.0.set_starspheres(m);
-            }
-            fn set_model_lighting(&mut self, m: usize, l: Option<ModelLighting>) {
-                self.0.set_model_lighting(m, l);
-            }
-        }
-        let view = View(vec![(1, pose(20_000.0, 0.0, 4), b"solar/sun.sph")]);
+    fn a_solar_is_large_by_its_object_radius() {
+        // 20000 away: a solar of radius 0 is beyond the spatial range, one
+        // of radius 300 was filed as a large solar and is drawn from anywhere.
+        let view = View(vec![
+            (1, pose(20_000.0, 0.0, 4), b"solar/station.cmp"),
+            (2, pose(20_000.0, 300.0, 4), b"solar/sun.sph"),
+        ]);
         let mut objects = ClientObjects::default();
-        objects.register(object(1, ClientObjectKind::Solar), &view);
-        let mut small = Models::default();
-        SpaceScene::default().update(&mut small, &frame(&objects, &view, ALL));
-        assert_eq!(small.hidden, [0]);
-        let mut big = Big(Models::default());
-        SpaceScene::default().update(&mut big, &frame(&objects, &view, ALL));
-        assert!(big.0.hidden.is_empty());
+        let station = objects.register(object(1, ClientObjectKind::Solar), &view);
+        let sun = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(!scene.object_drawn(station));
+        assert!(scene.object_drawn(sun));
     }
 
     #[test]
@@ -853,6 +890,12 @@ mod tests {
             "25000 is past the 20000 draw range"
         );
         assert!(scene.object_drawn(planet), "a large solar is still drawn");
+        // In the far pass, keyed by its squared distance.
+        let model = scene.object_model(planet).expect("planet model");
+        assert_eq!(
+            models.passes.get(&model),
+            Some(&(neuron_client::engine::ModelPass::Far, 625_000_000.0))
+        );
     }
 
     #[test]
