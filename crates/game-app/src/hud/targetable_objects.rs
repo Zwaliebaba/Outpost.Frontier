@@ -23,6 +23,7 @@ use neuron_core::math::{Matrix, Vector};
 
 use super::{HudItem, RenderCx};
 
+pub mod aim;
 pub mod targeting;
 
 /// The factory's section, the element's name and the window's name and
@@ -88,6 +89,66 @@ pub struct HudTargetableObjects {
     pub pick_id: u32,
     /// The targeting's state ([`targeting::Targeting`]).
     pub targeting: targeting::Targeting,
+    /// `RayHit`: the camera ray under the cursor this frame.
+    pub ray_hit: aim::CameraRayHit,
+    /// `LeadMarkers`.
+    pub lead_markers: Vec<aim::LeadMarker>,
+    /// `AimPoint`.
+    pub aim_point: Vector,
+}
+
+/// `kGameOptPlayerGroup` and `kGameOptAutoAim`.
+const OPT_PLAYER_GROUP: u32 = 0x35;
+const OPT_AUTO_AIM: u32 = 0x36;
+
+/// `Render`'s aim, under the same gate as its draw (the interface and HUD
+/// options on, the cursor drawn, a player): the camera ray under the
+/// cursor past the player's object ([`aim::camera_ray_pick`]), the lead
+/// markers rebuilt ([`aim::collect_lead_markers`]) and the aim point
+/// ([`aim::update_aim_point`]).
+pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_>, player: bool) {
+    let options = ui
+        .services
+        .game_option(super::maneuvers::OPT_INTERFACE_GROUP)
+        != 0
+        && ui.services.game_option(super::maneuvers::OPT_HUD) != 0;
+    if !(options && ui.cursor_drawn && player) {
+        return;
+    }
+    let auto_aim_5 =
+        ui.services.game_option(OPT_PLAYER_GROUP) > 0 && ui.services.game_option(OPT_AUTO_AIM) == 5;
+    let (cx, cy) = ui.cursor;
+    let surface = ui.camera.surface;
+    let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
+        return;
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let at = (cx as f32, cy as f32);
+    t.ray_hit = aim::camera_ray_pick(
+        scene.world,
+        &scene.listener,
+        scene.system,
+        at,
+        scene.ship,
+        true,
+    );
+    t.lead_markers = aim::collect_lead_markers(
+        scene.world,
+        scene.ship,
+        &scene.listener,
+        surface,
+        scene.objects,
+    );
+    let frame = aim::AimFrame {
+        player: scene.ship,
+        camera: &scene.listener,
+        surface,
+        cursor: (cx, cy),
+        auto_aim_5,
+    };
+    if let Some(point) = aim::update_aim_point(scene.world, &frame, &t.lead_markers, &t.ray_hit) {
+        t.aim_point = point;
+    }
 }
 
 /// `SUBOBJ_ID_NONE`.

@@ -284,6 +284,14 @@ pub struct ClientContext<'a, I, C: Clock> {
 }
 
 impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
+    /// The performance options the start-up loaded (`PerfOptions.ini`):
+    /// the preferences' copy, and the one the interface's services answer
+    /// `FindPerfOption` from (the tooltip's and the rollover's switches).
+    pub fn set_perf_options(&mut self, perf: crate::perf_options::PerfOptions) {
+        self.core.services.borrow_mut().perf = Some(perf.clone());
+        self.core.preferences.perf = perf;
+    }
+
     /// The context before `EnterClientState`: no server yet, the
     /// interface's services wrapped so that the screens' event
     /// registrations reach [`ClientCore::events`]; `start_server`
@@ -297,7 +305,9 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         request: LocalServerRequest,
         now: Box<dyn FnMut() -> f64 + 'a>,
     ) -> Self {
-        let events = Rc::new(RefCell::new(HudEvents::default()));
+        // The registry starts with the static constructors' handlers (the
+        // main command handler; the Win3D input handler is D1113's).
+        let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
         let services = Rc::new(RefCell::new(ClientServiceState::default()));
         if let Some(ui) = interface.ui() {
             let given = std::mem::replace(
@@ -717,6 +727,29 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // What the main command handler reads when the script's commands
+        // reach it: `NnPauseOpen`'s gates and the pause menu's input.
+        {
+            let ui = self.interface.ui();
+            let (paused, cursor_drawn, player_ship) = ui.map_or((false, false, false), |ui| {
+                (
+                    ui.services.skip_local_server_tick(),
+                    ui.cursor_drawn,
+                    ui.services.player_ship(),
+                )
+            });
+            let docked = core.location.current_base != 0;
+            let mut events = core.events.borrow_mut();
+            events.main.pause_gates_open = !core.nn_screen_up
+                && !paused
+                && !core.location.in_transition
+                && (!cursor_drawn || docked || player_ship);
+            events.main.pause = crate::neuronet::pause::PauseInput {
+                single_player: !core.multiplayer,
+                docked,
+                ..crate::neuronet::pause::PauseInput::default()
+            };
+        }
         run.script.frame_tick(&mut ClientHost {
             ui: self.interface.ui(),
             pending_state: &mut core.pending_state,
@@ -728,6 +761,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             gates: None,
         });
         let frame = run.script.frame();
+        // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
+        if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
+            self.core.quit_requested = true;
+        }
         // The HUD's commands the script's lines gave, where the
         // reference's handlers act on them.
         self.apply_hud_commands();
@@ -789,6 +826,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// intro's column first.
     fn update_interface(&mut self, dt: f64) {
         let single = self.core.single_precision();
+        // The services answer the options as the preferences left them.
+        {
+            let mut state = self.core.services.borrow_mut();
+            if let Some(perf) = state.perf.as_mut()
+                && *perf != self.core.preferences.perf
+            {
+                perf.clone_from(&self.core.preferences.perf);
+            }
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };
@@ -1254,7 +1300,26 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
-        let next = space_state::update(app, link, core.session.as_deref_mut(), &frame, skip, dt);
+        // The frame, with the engine's particle system for the HUD camera's
+        // fire step; its 0x3006 broadcasts go to the interface after it.
+        let mut next = 0;
+        interface.with_fx(&mut |fx| {
+            next = space_state::update(
+                app,
+                link,
+                core.session.as_deref_mut(),
+                &frame,
+                skip,
+                dt,
+                space_state::WeaponsFrame { options, fx },
+            );
+        });
+        let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
+        if let Some(ui) = interface.ui() {
+            for _ in 0..broadcasts {
+                ui.broadcast(0x3006, 0, 0);
+            }
+        }
         sync_hud_camera(
             &mut self.hud_camera_active,
             Some(&*app),
@@ -1346,11 +1411,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         world: session.world(),
                         ship,
                         listener,
+                        system: app.system,
+                        objects: &link.receiver.objects,
                     }),
                     _ => None,
                 };
                 #[allow(clippy::cast_possible_truncation)]
                 crate::hud::render(ui, hud, frame.frame_time as f32, scene);
+                // `GetAimPoint`, read at the HUD camera's next update.
+                if let Some(aim) = crate::hud::aim_point(ui, hud) {
+                    app.hud_camera.borrow_mut().aim_point = aim;
+                }
             }
         }
         if let Some(change) = app.music_change.take() {
