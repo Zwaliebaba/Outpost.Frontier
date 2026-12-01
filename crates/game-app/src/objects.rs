@@ -38,7 +38,7 @@ pub const SPATIAL_UPDATE_RADIUS: f32 = 10000.0;
 const ID_MASK: u32 = 0x3fff_ffff;
 
 /// The type bit that keeps a big solar out of the large-solar list.
-const TYPE_NOT_LARGE: u32 = 0x80;
+pub(crate) const TYPE_NOT_LARGE: u32 = 0x80;
 
 /// The type bits that put a solar in the spatial partition.
 const TYPE_SPATIAL: u32 = 0xfdff;
@@ -111,6 +111,7 @@ impl ClientObjectKind {
             ObjectKind::Loot => Self::Loot,
             ObjectKind::Asteroid => Self::Asteroid,
             ObjectKind::DynamicAsteroid => Self::DynamicAsteroid,
+            ObjectKind::Object => Self::Object,
             ObjectKind::EquipmentObject => return None,
         })
     }
@@ -189,6 +190,12 @@ pub trait ObjectView {
         None
     }
 
+    /// The object's model: its archetype's `DA_archetype` file; `None`
+    /// for an object without one.
+    fn model_file(&self, _object: &ClientObject) -> Option<Vec<u8>> {
+        None
+    }
+
     /// `CEqObj` +0x140, the cloak percentage; `None` for an object that is
     /// no `CEqObj` (class `& 0x103` is not 0x103).
     fn cloak_percent(&self, _object: &ClientObject) -> Option<f32> {
@@ -201,7 +208,7 @@ impl ObjectView for World {
         let o = self.get(object.handle?)?;
         let simple = !matches!(
             o.kind,
-            ObjectKind::EquipmentObject | ObjectKind::DynamicAsteroid
+            ObjectKind::EquipmentObject | ObjectKind::DynamicAsteroid | ObjectKind::Object
         );
         Some(ObjectPose {
             position: o.engine.position,
@@ -213,9 +220,9 @@ impl ObjectView for World {
     }
 
     /// In single player the shared world's scene holds the objects' engine
-    /// instances: the client draws no space object of its own yet (the
-    /// space camera's scene draw is P5.4's, D1405), so an effect attached
-    /// to an object's instance is attached to this scene's instance.
+    /// instances, and an effect attached to an object's instance is
+    /// attached to this scene's instance; the client's own models of the
+    /// objects ([`crate::space_scene`], D1418) are posed from it.
     fn instance_transform(&self, instance: InstanceId) -> Option<Transform> {
         self.scene()
             .instance(instance)
@@ -224,6 +231,19 @@ impl ObjectView for World {
 
     fn instance_object_velocity(&self, instance: InstanceId) -> Option<Vector> {
         self.object_of_instance(instance).map(|h| self.velocity(h))
+    }
+
+    fn model_file(&self, object: &ClientObject) -> Option<Vec<u8>> {
+        let o = self.get(object.handle?)?;
+        let a = &self.data().archetypes;
+        let root = match o.kind {
+            ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
+            ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
+            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+            _ => a.equipment.get(&o.archetype).map(|e| &e.root),
+        }?;
+        Some(self.strings().get(root.da_archetype).to_vec())
     }
 
     fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {

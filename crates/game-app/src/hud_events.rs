@@ -14,27 +14,37 @@
 //! holds the windows that close on a `USER_CANCEL` no handler takes: mode 1
 //! pops the newest and sends it 0x10.
 //!
-//! Not here yet (D1113): the two handlers the C++ registers from static
-//! constructors, the Win3D input handler (`win3d.cpp`, events 1, 2
-//! and 4 to 13) and the main command handler (`main_command_handler.cpp`,
-//! `USER_EXIT_GAME`, `USER_PAUSE`, `USER_RESET`, `USER_FULLSCREEN`,
-//! `USER_SCREEN_SHOT`).
+//! The main command handler (`main_command_handler.cpp`,
+//! `FMainCommandHandler`), which a static constructor registers before
+//! anything else, is [`Handler::MainCommand`]: [`HudEvents::with_static_handlers`]
+//! registers its five events, and its `OnEvent` reads and writes the
+//! client's state through [`MainCommandState`]. The other static handler,
+//! the Win3D input handler (`win3d.cpp`, `FWin3DInputHandler`), is
+//! [`Handler::Win3DInput`]: events 1 (a key), 2 (a character), 4 (the
+//! wheel), 5 (a move) and 6 to 13 (the buttons) go to the interface
+//! ([`Ui::handle`]) with the record and the mouse state the router left in
+//! [`Win3DInputState`]. GameApp's router ([`crate::input_router`]) posts
+//! them as the key map does (`KeyMapRouteInputMessage`,
+//! `MouseDispatchEvents`, `KeyMapRouteMouseEvent`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use neuron_client::ui::controls::rich_text_edit::RichTextEditWin;
+use neuron_client::ui::message::{ButtonAction, Input, KeyMods, MouseButton};
 use neuron_client::ui::services::{HudRecord, ImeBox, MontageTile, SystemCursor, UiServices};
 use neuron_client::ui::tree::{NodeId, Ui};
 
 use crate::intro::char_select_single::PageCharacterSelectSingle;
 use crate::intro::options::PageOptions;
 use crate::intro::type_select::TypeSelect;
+use crate::neuronet::commodity_by_base::NnCommodityByBase;
 use crate::neuronet::confirm::NnConfirm;
+use crate::neuronet::error::NnError;
 use crate::neuronet::exit::NnExit;
 use crate::neuronet::mission_vendor::NnMissionVendor;
 use crate::neuronet::news::NnNews;
-use crate::neuronet::pause::NnPause;
+use crate::neuronet::pause::{NnPause, PauseInput};
 use crate::neuronet::prompt::NnPrompt;
 use crate::neuronet::repair::NnRepair;
 
@@ -44,6 +54,60 @@ pub const EVENT_CANCEL: u32 = 0xf;
 /// What the cancel stack's window is sent when a `USER_CANCEL` pops it.
 pub const EVENT_CANCEL_CLOSE: u32 = 0x10;
 
+/// `USER_PAUSE`.
+pub const USER_PAUSE: u32 = 0x14;
+/// `USER_RESET`.
+pub const USER_RESET: u32 = 0x15;
+/// `USER_FULLSCREEN`.
+pub const USER_FULLSCREEN: u32 = 0x17;
+/// `USER_EXIT_GAME`.
+pub const USER_EXIT_GAME: u32 = 0xc5;
+/// `USER_SCREEN_SHOT`.
+pub const USER_SCREEN_SHOT: u32 = 0xcb;
+
+/// The main command handler's events, in the order its constructor
+/// registers them.
+pub const MAIN_COMMAND_EVENTS: [u32; 5] = [
+    USER_EXIT_GAME,
+    USER_PAUSE,
+    USER_RESET,
+    USER_FULLSCREEN,
+    USER_SCREEN_SHOT,
+];
+
+/// The Win3D input handler's events, in the order its constructor
+/// registers them.
+pub const WIN3D_INPUT_EVENTS: [u32; 12] = [5, 4, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2];
+
+/// What the Win3D input handler reads beside the record: the software
+/// cursor (`GetClientSoftwareCursor`) for a move, the frame's wheel delta
+/// (`GetClientMouseWheel`) for event 4, and a button event's second flag
+/// (record +0x1a, the double click), which the port's record does not
+/// carry. The router sets them before it posts the event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Win3DInputState {
+    pub cursor: (i32, i32),
+    pub wheel: i32,
+    pub double_click: bool,
+}
+
+/// What the main command handler reads of the client and writes back: the
+/// client sets the pause's gates and input before it dispatches, and takes
+/// the quit request after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MainCommandState {
+    /// `NnPauseOpen`'s gates are open: no NeuroNet screen, the server tick
+    /// not held, no location in transition, and with the cursor drawn a
+    /// docked player or a player object.
+    pub pause_gates_open: bool,
+    /// What the pause menu's `Create` reads.
+    pub pause: PauseInput,
+    /// `G_bClientQuitRequested` set by `USER_EXIT_GAME`.
+    pub quit_requested: bool,
+    /// `USER_SCREEN_SHOT`s taken, which take no screenshot (D1250).
+    pub screen_shots: u32,
+}
+
 /// `WM_KEYDOWN`.
 pub const WM_KEYDOWN: u32 = 0x100;
 /// `WM_KEYUP`.
@@ -52,11 +116,11 @@ pub const WM_KEYUP: u32 = 0x101;
 /// The registry (`G_HudCmdRegistryPtr`), the input focus
 /// (`G_HudCmdMode1Filter`, `G_HudCmdFocusStack`) and the event record
 /// (`G_HudCmdRecord`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct HudEvents {
     /// `(event id, handler)`, ordered by the id as a signed number, equal
     /// ids in registration order (the C++'s multimap).
-    registry: Vec<(u32, NodeId)>,
+    registry: Vec<(u32, Handler)>,
     /// The handler that alone receives mode-1 events.
     focus: Option<NodeId>,
     /// The foci pushed aside, oldest first.
@@ -65,12 +129,58 @@ pub struct HudEvents {
     cancel: Vec<NodeId>,
     /// `HudCommandRecord()`: what the handler of an event reads.
     pub record: HudRecord,
+    /// The HUD camera's event face's state, shared with the space state's
+    /// controller ([`crate::hud_camera`]).
+    pub camera: crate::hud_camera::SharedHudCamera,
+    /// The main command handler's state.
+    pub main: MainCommandState,
+    /// The Win3D input handler's mouse state.
+    pub win3d: Win3DInputState,
+}
+
+/// A registered `Event::Handler` face: a window's, or the HUD camera's
+/// (`FHudCamera`'s face at +0xf8), which is no window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handler {
+    Node(NodeId),
+    HudCamera,
+    /// `FMainCommandHandler` (`main_command_handler.cpp`).
+    MainCommand,
+    /// `FWin3DInputHandler` (`win3d.cpp`).
+    Win3DInput,
+}
+
+impl PartialEq<NodeId> for Handler {
+    fn eq(&self, other: &NodeId) -> bool {
+        *self == Handler::Node(*other)
+    }
 }
 
 impl HudEvents {
+    /// The registry as the C++ client starts: the two static constructors
+    /// register their events, the Win3D input handler's (`win3d.cpp`) and
+    /// the main command handler's. Their events are disjoint, so the order
+    /// of the two constructors changes no dispatch.
+    #[must_use]
+    pub fn with_static_handlers() -> Self {
+        let mut events = Self::default();
+        for msg in WIN3D_INPUT_EVENTS {
+            events.register_handler(Handler::Win3DInput, msg);
+        }
+        for msg in MAIN_COMMAND_EVENTS {
+            events.register_handler(Handler::MainCommand, msg);
+        }
+        events
+    }
+
     /// `HudRegisterCommandHandler(handler, msg)`: after every entry whose id
     /// is not above `msg` (signed); the same pair may be registered twice.
     pub fn register(&mut self, handler: NodeId, msg: u32) {
+        self.register_handler(Handler::Node(handler), msg);
+    }
+
+    /// [`Self::register`] for any face.
+    pub fn register_handler(&mut self, handler: Handler, msg: u32) {
         let at = self
             .registry
             .iter()
@@ -81,11 +191,17 @@ impl HudEvents {
 
     /// `HudUnregisterCommand(handler, msg)`: every entry of the pair.
     pub fn unregister(&mut self, handler: NodeId, msg: u32) {
-        self.registry.retain(|&(m, h)| m != msg || h != handler);
+        self.registry
+            .retain(|&(m, h)| m != msg || h != Handler::Node(handler));
     }
 
     /// `HudUnregisterCommandHandler(handler)`: every entry of the handler.
     pub fn unregister_all(&mut self, handler: NodeId) {
+        self.unregister_handler(Handler::Node(handler));
+    }
+
+    /// [`Self::unregister_all`] for any face.
+    pub fn unregister_handler(&mut self, handler: Handler) {
         self.registry.retain(|&(_, h)| h != handler);
     }
 
@@ -147,10 +263,12 @@ impl HudEvents {
     /// order (it calls them last first); in mode 1 only the input focus,
     /// when there is one.
     #[must_use]
-    pub fn handlers(&self, msg: u32, mode: i32) -> Vec<NodeId> {
+    pub fn handlers(&self, msg: u32, mode: i32) -> Vec<Handler> {
         self.registry
             .iter()
-            .filter(|&&(m, h)| m == msg && (mode != 1 || self.focus.is_none_or(|f| f == h)))
+            .filter(|&&(m, h)| {
+                m == msg && (mode != 1 || self.focus.is_none_or(|f| Handler::Node(f) == h))
+            })
             .map(|&(_, h)| h)
             .collect()
     }
@@ -183,6 +301,15 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         // A quit's `DestroyWindow` is the owner's (D1191).
         return crate::neuronet::exit::on_event(ui, node, msg).is_some();
     }
+    if ui.widget::<NnError>(node).is_some() {
+        return crate::neuronet::error::on_event(ui, node, msg);
+    }
+    if ui
+        .widget::<crate::neuronet::offer_dialog::NnOfferDialog>(node)
+        .is_some()
+    {
+        return crate::neuronet::offer_dialog::on_event(ui, node, msg);
+    }
     if ui.widget::<NnPrompt>(node).is_some() {
         return crate::neuronet::prompt::on_event(ui, node, msg).is_some();
     }
@@ -201,11 +328,83 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
     if ui.widget::<NnMissionVendor>(node).is_some() {
         return crate::neuronet::mission_vendor::on_event(ui, node, msg);
     }
+    if ui
+        .widget::<crate::neuronet::scanner::NnScanner>(node)
+        .is_some()
+    {
+        let blocked = crate::hud::contact_list::mouse_pick_blocked(ui);
+        return crate::neuronet::scanner::on_event(ui, node, msg, blocked);
+    }
+    if ui.widget::<NnCommodityByBase>(node).is_some() {
+        let blocked = crate::neuronet::commodity_by_base::mouse_pick_blocked(ui, node);
+        return crate::neuronet::commodity_by_base::on_event(ui, node, msg, blocked);
+    }
     ui.with_widget(node, false, |w, ui| {
         w.as_any_mut()
             .downcast_mut::<RichTextEditWin>()
             .is_some_and(|edit| edit.on_event(ui, node, msg, record))
     })
+}
+
+/// `FMainCommandHandler::OnEvent`: `USER_PAUSE` opens the pause menu
+/// (`NnPauseOpen`, behind its gates) and is taken either way; `USER_RESET`
+/// is taken; `USER_EXIT_GAME` requests the client's quit; `USER_SCREEN_SHOT`
+/// is taken (no screenshot, D1250); `USER_FULLSCREEN` and anything else are
+/// not.
+fn main_command_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32) -> bool {
+    match msg {
+        USER_PAUSE => {
+            let main = events.borrow().main;
+            if main.pause_gates_open {
+                let _ = crate::neuronet::pause::open(ui, main.pause);
+            }
+            true
+        }
+        USER_RESET => true,
+        USER_EXIT_GAME => {
+            events.borrow_mut().main.quit_requested = true;
+            true
+        }
+        USER_SCREEN_SHOT => {
+            events.borrow_mut().main.screen_shots += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `FWin3DInputHandler::OnEvent`: the event to the interface. 1 is
+/// `Win3DDispatchKey(record)`, 2 the character (`Slot22` to the key focus,
+/// else the registered objects), 4 the wheel at the frame's delta, 5 the
+/// software cursor's ray with the pick and the hover, and 6 to 13 button
+/// `msg - 6` (down, a double click with the record's second flag, or up)
+/// through the capture chain and the pick. Any other event is not taken.
+fn win3d_input_on_event(ui: &mut Ui, msg: u32, record: &HudRecord, state: Win3DInputState) -> bool {
+    let input = match msg {
+        1 => Input::Key {
+            key: record.key,
+            mods: KeyMods::from_record(record.down, record.modifiers),
+        },
+        2 => Input::Char {
+            wparam: record.wparam,
+            lparam: record.lparam,
+        },
+        4 => Input::Wheel(state.wheel),
+        5 => Input::Move {
+            x: state.cursor.0,
+            y: state.cursor.1,
+        },
+        6..=13 => Input::Button(MouseButton {
+            index: msg - 6,
+            action: match (record.down, state.double_click) {
+                (false, _) => ButtonAction::Up,
+                (true, false) => ButtonAction::Down,
+                (true, true) => ButtonAction::DoubleClick,
+            },
+        }),
+        _ => return false,
+    };
+    ui.handle(input)
 }
 
 /// `HudDispatchCommand(msg, mode)`: false without a registered handler;
@@ -214,18 +413,23 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
 /// the cancel stack, pops the newest and sends it 0x10 (`OnEvent`, its
 /// answer ignored), and counts as taken.
 pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -> bool {
-    let (handlers, record) = {
+    let (handlers, record, win3d) = {
         let events = events.borrow();
         if events.is_empty() {
             return false;
         }
-        (events.handlers(msg, mode), events.record)
+        (events.handlers(msg, mode), events.record, events.win3d)
     };
-    if handlers
-        .into_iter()
-        .rev()
-        .any(|handler| on_event(ui, handler, msg, &record))
-    {
+    if handlers.into_iter().rev().any(|handler| match handler {
+        Handler::Node(node) => on_event(ui, node, msg, &record),
+        Handler::HudCamera => {
+            let camera = std::rc::Rc::clone(&events.borrow().camera);
+            let mut camera = camera.borrow_mut();
+            crate::hud_camera::on_event(ui, &mut camera, msg, &record)
+        }
+        Handler::MainCommand => main_command_on_event(ui, events, msg),
+        Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
+    }) {
         return true;
     }
     if mode != 1 || msg != EVENT_CANCEL || !record.down {
@@ -360,7 +564,7 @@ mod tests {
         events.register(b, 0xffff_ffff);
         assert_eq!(
             events.registry,
-            [(0xffff_ffff, b), (1, b), (15, a), (15, c)]
+            [(0xffff_ffff, b), (1, b), (15, a), (15, c)].map(|(m, h)| (m, Handler::Node(h)))
         );
         assert_eq!(events.handlers(EVENT_CANCEL, 1), [a, c]);
         events.push_input_focus(c);
@@ -372,7 +576,7 @@ mod tests {
         assert_eq!(events.input_focus(), None);
         events.unregister(c, EVENT_CANCEL);
         events.unregister_all(b);
-        assert_eq!(events.registry, [(15, a)]);
+        assert_eq!(events.registry, [(15, Handler::Node(a))]);
     }
 
     #[test]
@@ -463,5 +667,121 @@ mod tests {
         let node = ui.alloc(None);
         events.borrow_mut().register(node, EVENT_CANCEL);
         assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+    }
+
+    #[test]
+    fn the_win3d_input_handler_takes_its_twelve_events_to_the_interface() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        // Registered by id: 1, 2, 4 to 13, each the handler alone.
+        let win3d: Vec<u32> = events
+            .borrow()
+            .registry
+            .iter()
+            .filter(|&&(_, h)| h == Handler::Win3DInput)
+            .map(|&(m, _)| m)
+            .collect();
+        assert_eq!(win3d, [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+        assert_eq!(WIN3D_INPUT_EVENTS, [5, 4, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2]);
+        // A move sets the interface's cursor and ray from the router's
+        // cursor; nothing is picked on an empty interface.
+        events.borrow_mut().win3d.cursor = (100, 200);
+        assert!(!dispatch(&mut ui, &events, 5, 0));
+        assert_eq!(ui.cursor, (100, 200));
+        // A button down is a button 0 down; event 3 and 14 are not the
+        // handler's.
+        events.borrow_mut().record.down = true;
+        assert!(!dispatch(&mut ui, &events, 6, 2));
+        assert!(!dispatch(&mut ui, &events, 3, 2));
+        assert!(events.borrow().handlers(3, 2).is_empty());
+        assert!(events.borrow().handlers(14, 2).is_empty());
+        // A key in mode 1 reaches the handler without an input focus, and
+        // only the focus with one.
+        assert_eq!(events.borrow().handlers(1, 1), [Handler::Win3DInput]);
+        let focus = ui.alloc(None);
+        events.borrow_mut().push_input_focus(focus);
+        assert!(events.borrow().handlers(1, 1).is_empty());
+        assert_eq!(events.borrow().handlers(1, 2), [Handler::Win3DInput]);
+    }
+
+    #[test]
+    fn the_main_command_handler_is_registered_first_and_answers_as_the_cpp() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+        // The five events, each with the handler alone, ordered by id
+        // after the Win3D input handler's (1 to 13).
+        let main: Vec<_> = events
+            .borrow()
+            .registry
+            .iter()
+            .copied()
+            .filter(|&(_, h)| h == Handler::MainCommand)
+            .collect();
+        assert_eq!(
+            main,
+            [
+                USER_PAUSE,
+                USER_RESET,
+                USER_FULLSCREEN,
+                USER_EXIT_GAME,
+                USER_SCREEN_SHOT
+            ]
+            .map(|m| (m, Handler::MainCommand))
+        );
+        assert_eq!(events.borrow().registry.len(), 17);
+        assert_eq!(MAIN_COMMAND_EVENTS, [0xc5, 0x14, 0x15, 0x17, 0xcb]);
+        // A screen registered later is called first for the same event.
+        let screen = ui.alloc(None);
+        events.borrow_mut().register(screen, USER_PAUSE);
+        assert_eq!(
+            events.borrow().handlers(USER_PAUSE, 0),
+            [Handler::MainCommand, Handler::Node(screen)]
+        );
+        events.borrow_mut().unregister_all(screen);
+
+        // USER_FULLSCREEN is registered but not taken; RESET and the
+        // screenshot are taken.
+        assert!(!dispatch(&mut ui, &events, USER_FULLSCREEN, 0));
+        assert!(dispatch(&mut ui, &events, USER_RESET, 0));
+        assert!(dispatch(&mut ui, &events, USER_SCREEN_SHOT, 0));
+        assert_eq!(events.borrow().main.screen_shots, 1);
+
+        // USER_PAUSE is taken either way; the menu opens only behind open
+        // gates, once.
+        assert!(dispatch(&mut ui, &events, USER_PAUSE, 1));
+        assert_eq!(
+            crate::neuronet::pause::find(&ui),
+            None,
+            "closed gates open nothing"
+        );
+        events.borrow_mut().main.pause_gates_open = true;
+        assert!(dispatch(&mut ui, &events, USER_PAUSE, 1));
+        let menu = crate::neuronet::pause::find(&ui).expect("NN_Pause");
+        assert!(ui.widget::<NnPause>(menu).is_some());
+        // With the menu up the handler opens no second one.
+        assert!(main_command_on_event(&mut ui, &events, USER_PAUSE));
+        assert_eq!(
+            crate::neuronet::pause::find(&ui),
+            Some(menu),
+            "one NN_Pause at most"
+        );
+        // A second USER_PAUSE reaches the menu first (registered later, and
+        // the input focus): its OnEvent 0x14 resumes, closing it.
+        assert!(dispatch(&mut ui, &events, USER_PAUSE, 1));
+        assert_eq!(crate::neuronet::pause::find(&ui), None);
+
+        // USER_EXIT_GAME requests the quit.
+        assert!(!events.borrow().main.quit_requested);
+        assert!(dispatch(&mut ui, &events, USER_EXIT_GAME, 0));
+        assert!(events.borrow().main.quit_requested);
     }
 }

@@ -4,4 +4,5 @@
 pub mod asteroid_field;
 pub mod dust;
 pub mod fields;
+pub mod gate_tunnel;
 pub mod nebula;

@@ -29,7 +29,6 @@ use game_sim::data::config::{DataConfig, GameData};
 use game_sim::equip::EquipKind;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
-use neuron_client::render::effects::host::NoParticles;
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -124,7 +123,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         beam_texture: Some(0),
         ..SpaceEffects::default()
     };
-    let mut fx = NoParticles;
+    let mut fx = game_app::fx_host::no_fx();
     let options = SpawnOptions {
         effects: true,
         particles: true,
@@ -164,6 +163,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
             options,
             player: Some(ship),
             player_id: 1,
+            first_person: false,
             single_player: true,
         };
         weapons.fire_weapons(&mut cx, ship, &[], Some(aim), 1)
@@ -240,4 +240,274 @@ fn a_shot_makes_bolts_that_fly_and_end() {
     }
     assert!(weapons.bolts.is_empty(), "the bolts ended");
     assert_eq!(objects.bucket(ClientObjectKind::Beam).count(), 0);
+}
+
+/// The launchers that fire together play one fire sound per one-shot
+/// sound (`PlayFireSound`): a voice placed at their barrels' average,
+/// attenuated by the archetype's attenuation times the extra shots, and
+/// started; a second volley rewinds the voice that still plays.
+#[test]
+fn the_launchers_that_fire_together_share_a_fire_sound() {
+    let Some(Fixture {
+        mut world,
+        ship,
+        db,
+        cli,
+    }) = fixture()
+    else {
+        println!("notice: outdir/ has no data; nothing was fired");
+        return;
+    };
+    let he01 = create_id(b"he01");
+    let mut objects = ClientObjects::default();
+    let ship_id = world.get(ship).expect("ship").simple.id;
+    objects.register(
+        ClientObject {
+            id: ship_id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    // Each launcher's one-shot sound, from its munition's companion.
+    let launchers: Vec<(u16, u32)> = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .map(|eq| {
+            eq.equipment
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EquipKind::Gun(g) => g.launcher.projectile.map(|p| (e.id, p.nickname)),
+                    _ => None,
+                })
+                .map(|(id, munition)| {
+                    let sound = cli.projectile(munition).map_or(0, |c| c.one_shot_sound);
+                    (id, sound)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let sounds: std::collections::BTreeSet<u32> = launchers
+        .iter()
+        .map(|&(_, s)| s)
+        .filter(|&s| s != 0)
+        .collect();
+    assert!(
+        !sounds.is_empty(),
+        "the guns name one-shot sounds: {launchers:?}"
+    );
+    let mut fx = game_app::fx_host::Hosts {
+        particles: neuron_client::render::effects::host::NoParticles,
+        sounds: game_app::fx_host::RecordingSounds {
+            known: sounds.iter().copied().collect(),
+            attenuation: sounds.iter().map(|&s| (s, 3)).collect(),
+            ..Default::default()
+        },
+    };
+    let mut effects = SpaceEffects {
+        beam_texture: Some(0),
+        ..SpaceEffects::default()
+    };
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let objects_now = objects.clone();
+    for _ in 0..30 {
+        space_frame::simulate(&mut world, &objects_now, he01, 1, 1.0 / 30.0);
+    }
+    let mut weapons = WeaponsFx::default();
+    type Fx = game_app::fx_host::Hosts<
+        neuron_client::render::effects::host::NoParticles,
+        game_app::fx_host::RecordingSounds,
+    >;
+    let mut volley = |world: &mut World, weapons: &mut WeaponsFx, fx: &mut Fx| {
+        let at = world.get(ship).expect("ship").engine.position;
+        let aim = Vector::new(at.x, at.y, at.z - 1000.0);
+        let mut cx = FireCx {
+            world,
+            objects: &mut objects,
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            fx,
+            options,
+            player: Some(ship),
+            player_id: 1,
+            first_person: false,
+            single_player: true,
+        };
+        weapons.fire_weapons(&mut cx, ship, &[], Some(aim), 1)
+    };
+    let messages = volley(&mut world, &mut weapons, &mut fx);
+    let fired = messages.first().map_or(0, |m| m.hardpoints.len());
+    assert!(fired >= 3, "{messages:?}");
+    let calls = fx.sounds.calls.clone();
+    let mut played = 0;
+    for &sound in &sounds {
+        // The barrels of the guns that fired with this sound.
+        let shots: i32 = launchers
+            .iter()
+            .filter(|&&(id, s)| s == sound && messages[0].hardpoints.contains(&id))
+            .map(|&(id, _)| {
+                i32::try_from(
+                    world
+                        .launcher_projectiles_per_fire(ship, id)
+                        .expect("a launcher"),
+                )
+                .expect("few")
+            })
+            .sum();
+        if shots == 0 {
+            continue;
+        }
+        played += 1;
+        let start = calls
+            .iter()
+            .position(|c| c.starts_with("start ") && c.contains(&format!("{sound:#x}")))
+            .unwrap_or_else(|| panic!("the sound {sound:#x} starts: {calls:?}"));
+        let voice = calls[start].split(' ').nth(1).expect("the voice");
+        let expected = format!("attenuation {voice} {}", -(3 * (shots - 1)));
+        assert!(calls.contains(&expected), "{expected} in {calls:?}");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.starts_with(&format!("world {voice} ")))
+                .count(),
+            1,
+            "one position for the voice: {calls:?}"
+        );
+    }
+    let voices = calls.iter().filter(|c| c.starts_with("start ")).count();
+    assert!(played > 0);
+    assert_eq!(voices, played, "one voice per sound that fired: {calls:?}");
+
+    // The refire clocks run out; the voices still play and are rewound.
+    for _ in 0..30 {
+        space_frame::simulate(&mut world, &objects_now, he01, 1, 1.0 / 30.0);
+    }
+    fx.sounds.calls.clear();
+    let again = volley(&mut world, &mut weapons, &mut fx);
+    assert!(!again.is_empty(), "a second volley");
+    let calls = &fx.sounds.calls;
+    assert!(
+        calls.iter().any(|c| c.starts_with("rewind ")),
+        "a playing voice is rewound: {calls:?}"
+    );
+    assert!(!calls.iter().any(|c| c.starts_with("start ")), "{calls:?}");
+}
+
+/// A gun with a `turret_sound` (none ships one, so the fighter's first
+/// gun's archetype gets a made-up one) has a turret voice once the launchers follow the
+/// equipment: a looping source on the gun's root. Each frame it starts
+/// while `IsJointInMotion` answers true and is stopped otherwise, and it
+/// ends with the ship.
+#[test]
+fn a_gun_with_a_turret_sound_has_a_turret_voice() {
+    let Some(Fixture {
+        mut world,
+        ship,
+        db: _,
+        mut cli,
+    }) = fixture()
+    else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let turret = create_id(b"made_up_turret_snd");
+    // The fighter's first gun's archetype.
+    let gun_arch = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| {
+            eq.equipment
+                .iter()
+                .find(|e| matches!(e.kind, EquipKind::Gun(_)))
+                .map(|e| e.arch_id)
+        })
+        .expect("a gun");
+    cli.launchers
+        .get_mut(&gun_arch)
+        .expect("the gun's companion")
+        .turret_sound = Some(turret);
+    let mut objects = ClientObjects::default();
+    let ship_id = world.get(ship).expect("ship").simple.id;
+    objects.register(
+        ClientObject {
+            id: ship_id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let guns: Vec<(u16, bool)> = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .map(|eq| {
+            eq.equipment
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EquipKind::Gun(g) if e.arch_id == gun_arch => {
+                        Some((e.id, g.is_joint_in_motion()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!guns.is_empty(), "the fighter carries the gun");
+    let mut fx = game_app::fx_host::Hosts {
+        particles: neuron_client::render::effects::host::NoParticles,
+        sounds: game_app::fx_host::RecordingSounds {
+            known: vec![turret],
+            ..Default::default()
+        },
+    };
+    let mut effects = SpaceEffects::default();
+    let mut weapons = WeaponsFx::default();
+    weapons.sync_launchers(&world, &objects, &mut effects, &cli, &mut fx);
+    let voices: Vec<_> = guns
+        .iter()
+        .map(|&(id, _)| {
+            let state = weapons.launchers.get(&(ship, id)).expect("the gun's state");
+            assert_eq!(state.turret_sound, Some(turret));
+            state.turret_voice.expect("a turret voice")
+        })
+        .collect();
+    for v in &voices {
+        let (refs, attach, _, looping) = fx.sounds.sources[v.0 as usize];
+        assert_eq!(refs, 1);
+        assert!(looping, "the voice loops");
+        assert_ne!(attach, -1, "posed on the gun's root");
+    }
+    fx.sounds.calls.clear();
+    weapons.update_launchers(&world, &mut fx);
+    for (&(_, moving), v) in guns.iter().zip(&voices) {
+        let started = fx
+            .sounds
+            .calls
+            .contains(&format!("start {} {turret:#x} 0", v.0));
+        let stopped = fx.sounds.calls.contains(&format!("stop {}", v.0));
+        assert_eq!(
+            (started, stopped),
+            (moving, !moving),
+            "{:?}",
+            fx.sounds.calls
+        );
+    }
+
+    // The ship goes: its launchers' states end, the voices with them.
+    world.destroy(ship, 0);
+    world.reap();
+    fx.sounds.calls.clear();
+    weapons.sync_launchers(&world, &objects, &mut effects, &cli, &mut fx);
+    assert!(weapons.launchers.is_empty());
+    for v in &voices {
+        assert_eq!(fx.sounds.sources[v.0 as usize].0, 0, "released");
+        assert!(fx.sounds.calls.contains(&format!("stop {}", v.0)));
+    }
 }

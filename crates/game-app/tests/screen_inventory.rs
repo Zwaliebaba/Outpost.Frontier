@@ -27,9 +27,10 @@
 //!   inventory does not list, or the inventory lists one no source has.
 //! - `compared_screens_name_their_comparison` fails when a compared
 //!   screen's test file is missing or does not name the screen.
-//! - `screens_without_a_comparison` prints the planned screens. It is a
-//!   report for now (O62: "the test can start as a report"). It becomes
-//!   failing once the list is down to the screens already planned.
+//! - `screens_without_a_comparison` prints the planned screens and fails
+//!   when one is planned under anything but [`ALLOWED_PLANS`] (O62: the
+//!   report became failing once the list was down to the screens already
+//!   planned), so a new screen without a comparison fails CI.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -97,7 +98,7 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NN_CommodityByBase",
-        Planned("P5.10: the inventory's commodity-by-base view"),
+        Compared("cargo_data.rs", "NN_CommodityByBase"),
     ),
     // The base screens.
     (Factory, "NavBar", Compared("navbar_data.rs", "NavBar")),
@@ -159,11 +160,7 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NN_Confirm",
         Compared("nn_panels_data.rs", "NN_Confirm"),
     ),
-    (
-        Factory,
-        "NN_Error",
-        Planned("P5.1: the connection and login errors (D1109)"),
-    ),
+    (Factory, "NN_Error", Compared("cargo_data.rs", "NN_Error")),
     (
         Factory,
         "NN_Prompt",
@@ -196,8 +193,19 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NeuroNetMissionMessage",
         Planned("P5.11 (stream D)"),
     ),
+    // Ported and checked against the C++ source's construction
+    // (`nn_offer_dialog_data.rs`); no oracle run reaches an offer before a
+    // story mission's start save (M01A) exists.
     (Factory, "NN_OfferDialog", Planned("P5.11 (stream D)")),
-    (Factory, "NN_Scanner", Planned("P5.11 (stream D)")),
+    // The whole client's scanner run (n1) against the C++ client's.
+    (
+        Factory,
+        "NN_Scanner",
+        Compared(
+            "../../../apps/outpost-frontier/tests/hud_flight.rs",
+            "NN_Scanner",
+        ),
+    ),
     // Multiplayer.
     (Factory, "ChatControl", Multiplayer),
     (Factory, "ChatTextInputDisplay", Multiplayer),
@@ -221,6 +229,11 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (Page, "page_serverselect.page", Multiplayer),
     (Page, "page_shipcreate.page", NotLoaded),
 ];
+
+/// The only plans a screen without a comparison may name: stream D's
+/// P5.11 windows (owner, 2026-11-30). Every other screen has its
+/// comparison.
+const ALLOWED_PLANS: &[&str] = &["P5.11 (stream D)"];
 
 /// The HUD's elements: `hud_data.rs` compares all of them with the C++
 /// client's first dump in space.
@@ -299,11 +312,15 @@ fn compared_screens_name_their_comparison() {
 #[test]
 fn screens_without_a_comparison() {
     let mut planned = 0;
+    let mut unplanned = Vec::new();
     for (source, name, status) in INVENTORY {
         match status {
             Planned(why) => {
                 println!("no comparison yet: {name} ({source:?}): {why}");
                 planned += 1;
+                if !ALLOWED_PLANS.contains(why) {
+                    unplanned.push(*name);
+                }
             }
             PartOf(screens) => println!("part of {screens}: {name}"),
             NotLoaded => println!("never loaded by the client: {name} ({source:?})"),
@@ -319,5 +336,9 @@ fn screens_without_a_comparison() {
         count(|s| matches!(s, PartOf(_))),
         count(|s| matches!(s, Multiplayer)),
         count(|s| matches!(s, NotLoaded)),
+    );
+    assert!(
+        unplanned.is_empty(),
+        "screens without a comparison outside {ALLOWED_PLANS:?}: {unplanned:?}"
     );
 }

@@ -60,6 +60,22 @@ pub trait SoundCalls {
     fn set_source_attenuation(&mut self, _key: SourceKey, _db: f32) {}
     /// The source's `Stop` and `Release`.
     fn release_source(&mut self, _key: SourceKey) {}
+    /// The calls a scene script's sounds make, when the client has sounds.
+    fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
+        None
+    }
+    /// `SetClientAudioFadeTargetRate`.
+    fn set_audio_fade_target_rate(&mut self, _target: f32, _rate: f32) {}
+    /// `TickClientAudioFade`: whether the master fade moved or was snapped
+    /// since the last tick.
+    fn tick_audio_fade(&mut self, _dt: f32) -> bool {
+        false
+    }
+    /// `GetClientDuckingConfig`'s down-by and down-time for the audio
+    /// mode.
+    fn ducking(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -129,6 +145,42 @@ pub trait SoundSources {
     fn set_instance_frame(&mut self, instance: InstanceId, frame: Option<([f32; 12], [f32; 3])>);
     /// `Release`: the references left (at 0 the source is gone).
     fn release(&mut self, source: SourceKey) -> i32;
+    /// Slot 39 (`GetAttachHandle`): the instance `SetPose` attached the
+    /// source to, -1 for none (a source that is gone answers -1).
+    fn attach_handle(&self, source: SourceKey) -> i32;
+    /// `SetAttenuation` (vtable +0x80): the source's own attenuation in
+    /// decibels.
+    fn set_attenuation(&mut self, source: SourceKey, db: f32);
+    /// `SetPitch` (vtable +0x98).
+    fn set_pitch(&mut self, source: SourceKey, pitch: f32);
+    /// `SetStartOffset` (vtable +0x64): a playing source rewound to
+    /// `offset` milliseconds.
+    fn set_start_offset(&mut self, source: SourceKey, offset: i32);
+}
+
+/// The client's sound archetypes the game asks about and plays without a
+/// source of its own (`menu_sound_arch.cpp`'s archetype calls), by the
+/// `[Sound]` nickname id.
+pub trait SoundArchetypes {
+    /// Slot 6 (`GetAttenuation`); 0 for an unknown archetype.
+    fn arch_attenuation(&self, sound_id: u32) -> i32;
+    /// Slot 11 (`GetRandomPitch`), from the client's sound generator; 0
+    /// for an unknown archetype.
+    fn random_pitch(&mut self, sound_id: u32) -> f32;
+    /// Slot 12 (`GetClientSoundArchLinked`): the level-of-detail link's id;
+    /// none for an unknown archetype or no link.
+    fn linked_id(&mut self, sound_id: u32) -> Option<u32>;
+    /// `LookupClientSoundArch` then, when found, `AcquireClientSoundArch`
+    /// (`PreloadClientSoundArch`): whether the archetype is known.
+    fn preload(&mut self, sound_id: u32) -> bool;
+    /// `ReleaseClientSoundArch` (slot 4) of a known archetype.
+    fn release_arch(&mut self, sound_id: u32);
+    /// `PlayClientSoundArch(arch, no key, no handle, 0)`: a plain source
+    /// started on the archetype; false for an unknown one or one that does
+    /// not start.
+    fn play_2d(&mut self, sound_id: u32) -> bool;
+    /// `LookupClientSoundArch`: the archetype is known (nothing acquired).
+    fn is_known(&self, sound_id: u32) -> bool;
 }
 
 impl SoundSources for Silent {
@@ -150,6 +202,34 @@ impl SoundSources for Silent {
     fn stop(&mut self, _: SourceKey) {}
     fn release(&mut self, _: SourceKey) -> i32 {
         0
+    }
+    fn attach_handle(&self, _: SourceKey) -> i32 {
+        -1
+    }
+    fn set_attenuation(&mut self, _: SourceKey, _: f32) {}
+    fn set_pitch(&mut self, _: SourceKey, _: f32) {}
+    fn set_start_offset(&mut self, _: SourceKey, _: i32) {}
+}
+
+impl SoundArchetypes for Silent {
+    fn arch_attenuation(&self, _: u32) -> i32 {
+        0
+    }
+    fn random_pitch(&mut self, _: u32) -> f32 {
+        0.0
+    }
+    fn linked_id(&mut self, _: u32) -> Option<u32> {
+        None
+    }
+    fn preload(&mut self, _: u32) -> bool {
+        false
+    }
+    fn release_arch(&mut self, _: u32) {}
+    fn play_2d(&mut self, _: u32) -> bool {
+        false
+    }
+    fn is_known(&self, _: u32) -> bool {
+        false
     }
 }
 
@@ -199,7 +279,7 @@ impl SoundSources for SoundLayer<'_, '_> {
         self.sound.source(source).is_some() && self.sound.start(&mut self.env, source, arch, extra)
     }
     fn is_active(&self, source: SourceKey) -> bool {
-        self.sound.source(source).is_some_and(|s| s.is_playing())
+        source_active(self.sound, source)
     }
     fn stop(&mut self, source: SourceKey) {
         if self.sound.source(source).is_some() {
@@ -212,6 +292,74 @@ impl SoundSources for SoundLayer<'_, '_> {
         }
         self.sound.release(&mut self.env, source)
     }
+    fn attach_handle(&self, source: SourceKey) -> i32 {
+        source_attach(self.sound, source)
+    }
+    fn set_attenuation(&mut self, source: SourceKey, db: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_attenuation(db);
+        }
+    }
+    fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_pitch(pitch);
+        }
+    }
+    fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
+        if self.sound.source(source).is_some() {
+            self.sound.set_start_offset(&self.env, source, offset);
+        }
+    }
+}
+
+impl SoundArchetypes for SoundLayer<'_, '_> {
+    fn arch_attenuation(&self, sound_id: u32) -> i32 {
+        self.sound.sound_attenuation(sound_id)
+    }
+    fn random_pitch(&mut self, sound_id: u32) -> f32 {
+        self.sound.sound_random_pitch(&mut self.env, sound_id)
+    }
+    fn linked_id(&mut self, sound_id: u32) -> Option<u32> {
+        self.sound.sound_linked(&mut self.env, sound_id)
+    }
+    fn preload(&mut self, sound_id: u32) -> bool {
+        let Some(arch) = self.sound.sound_by_id(sound_id) else {
+            return false;
+        };
+        self.sound.acquire(&mut self.env, arch);
+        true
+    }
+    fn release_arch(&mut self, sound_id: u32) {
+        if let Some(arch) = self.sound.sound_by_id(sound_id) {
+            self.sound.release_arch(&mut self.env, arch);
+        }
+    }
+    fn play_2d(&mut self, sound_id: u32) -> bool {
+        let Some(arch) = self.sound.sound_by_id(sound_id) else {
+            return false;
+        };
+        self.sound.play(&mut self.env, arch, None, false).0
+    }
+    fn is_known(&self, sound_id: u32) -> bool {
+        self.sound.sound_by_id(sound_id).is_some()
+    }
+}
+
+/// Slot 5 of `source`: in the playing list (false for a source that is
+/// gone).
+#[must_use]
+pub fn source_active(sound: &ClientSound, source: SourceKey) -> bool {
+    sound.source(source).is_some_and(|s| s.is_playing())
+}
+
+/// Slot 39 of `source`: its attached instance, -1 for none or a source
+/// that is gone.
+#[must_use]
+pub fn source_attach(sound: &ClientSound, source: SourceKey) -> i32 {
+    sound
+        .source(source)
+        .and_then(|s| s.spatial)
+        .map_or(-1, |s| s.attach)
 }
 
 /// The client's sound layer for one call.
@@ -222,7 +370,151 @@ pub struct SoundLayer<'a, 'b> {
     pub env: SoundEnv<'b>,
 }
 
+/// The calls a scene script's sounds make (`SceneScript_Sound`).
+pub trait ScriptSoundCalls {
+    /// `PlayClientSoundArch(arch, key, &handle, 0)` with the `[Sound]`
+    /// archetype of `sound_id`, the key's start offset and flags (bit 0
+    /// looping, bit 1 positioned, bit 2 streamed): its source, none for
+    /// an unknown archetype or one that does not play.
+    fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey>;
+    /// `Archetype::ISound::IsStreamer`.
+    fn is_streamer(&self, sound_id: u32) -> bool;
+    /// The handle stopped (slot 24) and released.
+    fn stop_release(&mut self, source: SourceKey);
+    /// `RefreshSound`'s slots 32, 33 and 35: the attenuation, the pan and
+    /// the world position.
+    fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]);
+    /// `GetClientAudioFade`: the master fade's current value.
+    fn audio_fade(&self) -> f32;
+    /// A voice line's `PlayClientSoundArch` with the key's start offset
+    /// and flags: its source (none when it does not play); `Err(None)` for
+    /// a profile that does not exist, `Err(Some(name))` for one (of that
+    /// nickname) without the message (`ResolveVoice`'s reports).
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn play_voice(
+        &mut self,
+        profile: u32,
+        msg: u32,
+        flags: u8,
+        offset: u32,
+    ) -> Result<Option<SourceKey>, Option<Vec<u8>>>;
+    /// `PlayClientSoundArch(arch, key, &handle, 1)`: a streamed sound's
+    /// source with its stream opened (`AltStart`), not playing.
+    fn prestart(&mut self, sound_id: u32, flags: u8) -> Option<SourceKey>;
+    /// `RestartClientStreamedSound(source, arch, offset)`.
+    fn restart_streamed(&mut self, source: SourceKey, sound_id: u32, offset: u32);
+    /// `Archetype::ISound::Acquire` of a `[Sound]` archetype or a voice
+    /// line (true for a voice line).
+    fn acquire_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>);
+    /// `Archetype::ISound::Release`.
+    fn release_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>);
+    /// Slot 29 (`IsFinished`) of a source.
+    fn is_finished(&self, source: SourceKey) -> bool;
+}
+
+impl ScriptSoundCalls for SoundLayer<'_, '_> {
+    fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey> {
+        let arch = self.sound.sound_by_id(sound_id)?;
+        let key = neuron_client::audio::client::PlayKey {
+            start: offset,
+            flags,
+            position: [0.0; 3],
+            attenuation: 0.0,
+        };
+        self.sound.play(&mut self.env, arch, Some(&key), true).1
+    }
+    fn prestart(&mut self, sound_id: u32, flags: u8) -> Option<SourceKey> {
+        let arch = self.sound.sound_by_id(sound_id)?;
+        let key = neuron_client::audio::client::PlayKey {
+            start: 0,
+            flags,
+            position: [0.0; 3],
+            attenuation: 0.0,
+        };
+        self.sound.play_alt(&mut self.env, arch, Some(&key)).1
+    }
+    fn restart_streamed(&mut self, source: SourceKey, sound_id: u32, offset: u32) {
+        if let Some(arch) = self.sound.sound_by_id(sound_id) {
+            let _ = self
+                .sound
+                .restart_streamed(&mut self.env, source, arch, offset.cast_signed());
+        }
+    }
+    fn acquire_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>) {
+        let arch = match (sound_id, voice) {
+            (_, Some((profile, msg))) => self.sound.voice_line(profile, msg),
+            (Some(id), None) => self.sound.sound_by_id(id),
+            _ => None,
+        };
+        if let Some(arch) = arch {
+            let _ = self.sound.acquire(&mut self.env, arch);
+        }
+    }
+    fn is_finished(&self, source: SourceKey) -> bool {
+        self.sound.source(source).is_some_and(|s| s.is_finished())
+    }
+    fn release_arch(&mut self, sound_id: Option<u32>, voice: Option<(u32, u32)>) {
+        let arch = match (sound_id, voice) {
+            (_, Some((profile, msg))) => self.sound.voice_line(profile, msg),
+            (Some(id), None) => self.sound.sound_by_id(id),
+            _ => None,
+        };
+        if let Some(arch) = arch {
+            let _ = self.sound.release_arch(&mut self.env, arch);
+        }
+    }
+    fn play_voice(
+        &mut self,
+        profile: u32,
+        msg: u32,
+        flags: u8,
+        offset: u32,
+    ) -> Result<Option<SourceKey>, Option<Vec<u8>>> {
+        let Some(p) = self.sound.voices.get(profile) else {
+            return Err(None);
+        };
+        let Some(arch) = self.sound.voice_line(profile, msg) else {
+            return Err(Some(p.name.clone()));
+        };
+        let key = neuron_client::audio::client::PlayKey {
+            start: offset,
+            flags,
+            position: [0.0; 3],
+            attenuation: 0.0,
+        };
+        Ok(self.sound.play(&mut self.env, arch, Some(&key), true).1)
+    }
+    fn is_streamer(&self, sound_id: u32) -> bool {
+        matches!(self.sound.sound_by_id(sound_id), Some(ArchRef::Sound(id))
+            if self.sound.sounds.get(id).is_some_and(|a| a.is_streamer()))
+    }
+    fn stop_release(&mut self, source: SourceKey) {
+        if self.sound.source(source).is_some() {
+            self.sound.stop(&mut self.env, source);
+            self.sound.release(&mut self.env, source);
+        }
+    }
+    fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_attenuation(attenuation);
+            s.set_pan(pan);
+        }
+        if self.sound.source(source).is_some() {
+            self.sound.set_world_position(&self.env, source, position);
+        }
+    }
+    fn audio_fade(&self) -> f32 {
+        self.sound.fade.current
+    }
+}
+
 impl SoundCalls for SoundLayer<'_, '_> {
+    fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
+        Some(self)
+    }
     fn set_background_music(&mut self, nickname_id: u32, flags: u32, fade: f32) -> bool {
         self.sound
             .set_background(&mut self.env, Background::Music, nickname_id, flags, fade)
@@ -301,6 +593,15 @@ impl SoundCalls for SoundLayer<'_, '_> {
             self.sound.stop(&mut self.env, key);
             self.sound.release(&mut self.env, key);
         }
+    }
+    fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
+        self.sound.fade.set_target_rate(target, rate);
+    }
+    fn tick_audio_fade(&mut self, dt: f32) -> bool {
+        self.sound.fade.tick(dt)
+    }
+    fn ducking(&self) -> (f32, f32) {
+        self.sound.config.ducking()
     }
 }
 
@@ -399,6 +700,20 @@ impl SoundCalls for Logged<'_> {
     }
     fn release_source(&mut self, key: SourceKey) {
         self.inner.release_source(key);
+    }
+    fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
+        self.inner.script_sounds()
+    }
+    fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
+        self.inner.set_audio_fade_target_rate(target, rate);
+        let m = "SetClientAudioFadeTargetRate";
+        self.log.call(self.frame, m, &[], &[target, rate], None);
+    }
+    fn tick_audio_fade(&mut self, dt: f32) -> bool {
+        self.inner.tick_audio_fade(dt)
+    }
+    fn ducking(&self) -> (f32, f32) {
+        self.inner.ducking()
     }
 }
 

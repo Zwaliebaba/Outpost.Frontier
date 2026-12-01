@@ -1,0 +1,9 @@
+# Masks of the port runs' tree comparisons (tests/port_runs_data.rs; the format is in
+# game_app::oracle::port_runs). One per line: run dump node key row. dump is a dump label or *
+# for every dump; the node's key is replaced by "*" on both sides and counted under the row,
+# which must be an open temporary divergence row (decision O53 (4)).
+#
+# run      dump           node                key   row
+port-t1    maneuver-dock  ReticleRangeText    pos   D2007
+port-t1    maneuver-dock  ReticleRangeText    text  D2007
+port-t1    maneuver-dock  CruiseProgressText  text  D2008

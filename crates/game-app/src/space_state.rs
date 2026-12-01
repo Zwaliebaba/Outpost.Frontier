@@ -294,6 +294,41 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     });
 }
 
+/// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
+/// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
+/// sphere and the client objects' models updated for the active camera.
+pub fn update_scene<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    models: &mut dyn crate::space_scene::SceneModels,
+    options: crate::space_scene::SceneOptions,
+    lighting: crate::scene_lights::LightingOptions,
+    now: f32,
+) {
+    if !app.scene.background_read() {
+        let path = crate::star_system::system_file_path(world, app.system).unwrap_or_default();
+        let file = world
+            .data_source()
+            .and_then(|source| crate::star_system::StarSystemFile::load(source, &path));
+        app.scene.set_system(file.as_ref(), &path);
+    }
+    let objects = &link.receiver.objects;
+    let frame = crate::space_scene::SceneFrame {
+        options,
+        objects,
+        view: world,
+        player: objects
+            .find(link.receiver.player.character_id, 1)
+            .map(|(key, _)| key),
+        first_person: app.cameras.active() == Some(SpaceCameraMode::FirstPerson),
+        camera: app.cameras.active_camera().map(|c| c.camera.world_pos),
+        lighting,
+        now,
+    };
+    app.scene.update(models, &frame);
+}
+
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
 /// danger scan over the ship's scanner list, and the machine's change left
 /// in [`SpaceApp::music_change`].
@@ -433,6 +468,9 @@ pub struct SpaceApp {
     pub effects: crate::space_effects::SpaceEffects,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
+    /// The equipment items' effects (the equip-FX wrappers but the
+    /// launchers').
+    pub equip_fx: crate::equip_fx::EquipFx,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
@@ -444,6 +482,11 @@ pub struct SpaceApp {
     /// The system's draw range (`G_SpaceDrawRange`: its `space_farclip`
     /// less 1000, at least 0; 20000 without one).
     pub draw_range: f32,
+    /// The HUD camera's event state, shared with the client's command
+    /// dispatcher ([`crate::hud_camera`]).
+    pub hud_camera: crate::hud_camera::SharedHudCamera,
+    /// The scene's models in the engine (P5.4c).
+    pub scene: crate::space_scene::SpaceScene,
 }
 
 impl SpaceApp {
@@ -497,6 +540,7 @@ impl SpaceApp {
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
+            equip_fx: crate::equip_fx::EquipFx::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             fields: SpaceFields::default(),
@@ -505,6 +549,8 @@ impl SpaceApp {
                 nebula: true,
             },
             draw_range: 20_000.0,
+            hud_camera: crate::hud_camera::SharedHudCamera::default(),
+            scene: crate::space_scene::SpaceScene::default(),
         }
     }
 
@@ -591,8 +637,10 @@ pub fn update<T, S>(
     flight_frame: &crate::player_behavior::FlightFrame,
     skip_local_server_tick: bool,
     dt: f32,
+    weapons: WeaponsFrame<'_>,
 ) -> i32
 where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
     if app.cameras.active().is_none() {
@@ -603,6 +651,7 @@ where
         app.refresh_effect_camera();
         return if app.leave_requested { 6 } else { 0 };
     };
+    let single_player = session.single_player();
     let world = session.world();
     let player = link.receiver.login.connection_id;
     if !skip_local_server_tick {
@@ -614,8 +663,72 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
-        // The active camera's update (slot 0x6c).
+        // The active camera's update (slot 0x6c), and for a HUD camera
+        // watching an object its fire latch and key steering
+        // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
         app.update_camera(world, dt);
+        let hud = app
+            .cameras
+            .active()
+            .is_some_and(crate::hud_camera::is_hud_camera)
+            && app
+                .cameras
+                .active_camera()
+                .is_some_and(|c| !c.has_no_target());
+        if hud {
+            let fire = crate::hud_camera::update_fire(
+                &mut app.hud_camera.borrow_mut(),
+                &mut crate::player_behavior::PlayerShip {
+                    world: &mut *world,
+                    ship,
+                },
+                flight_frame.hud_camera,
+            );
+            let aim = app.hud_camera.borrow().aim_point;
+            if let Some(h) = ship
+                && fire != crate::hud_camera::HudFire::None
+            {
+                let ids = match &fire {
+                    crate::hud_camera::HudFire::Guns(ids) => ids.clone(),
+                    _ => Vec::new(),
+                };
+                let data = app.weapon_data.clone();
+                let player_id = link.receiver.login.connection_id;
+                let mut cx = crate::weapons_fx::FireCx {
+                    world: &mut *world,
+                    objects: &mut link.receiver.objects,
+                    effects: &mut app.effects,
+                    db: &data.effects,
+                    cli: &data.cli,
+                    fx: weapons.fx,
+                    options: weapons.options,
+                    player: Some(h),
+                    player_id,
+                    first_person: app.cameras.active()
+                        == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+                    single_player,
+                };
+                #[allow(clippy::cast_possible_wrap)]
+                let messages =
+                    app.weapons
+                        .fire_weapons(&mut cx, h, &ids, Some(aim), player_id as i32);
+                for m in messages {
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::FireWeapon(m),
+                    ));
+                }
+            }
+            crate::hud_camera::update_steering(
+                &mut app.hud_camera.borrow_mut(),
+                &mut crate::player_behavior::PlayerShip {
+                    world: &mut *world,
+                    ship,
+                },
+                flight_frame,
+                flight_frame.hud_camera,
+                dt,
+            );
+        }
         // StarSysUpdate's music part (its dust, nebulae, panels and
         // asteroids are the environment's, P5.8).
         star_sys_music(app, world, ship, dt);
@@ -659,7 +772,7 @@ pub struct WeaponsFrame<'a> {
     /// The `[EFFECTS]` and `PARTICLES` options.
     pub options: crate::effect_spawn::SpawnOptions,
     /// The engine's particle system.
-    pub fx: &'a mut dyn neuron_client::render::effects::host::ParticleHost,
+    pub fx: &'a mut dyn crate::fx_host::FxHost,
 }
 
 /// The oracle's `fire` command at the start of the space update, before
@@ -698,6 +811,8 @@ where
         options: weapons.options,
         player: Some(ship),
         player_id: link.receiver.login.connection_id,
+        first_person: app.cameras.active()
+            == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
     };
     let (lines, messages) =
@@ -711,7 +826,8 @@ where
 }
 
 /// After the frame's simulation: the bolts' pending effects and the bolts
-/// the world ended ([`crate::weapons_fx::WeaponsFx::sweep`]).
+/// the world ended ([`crate::weapons_fx::WeaponsFx::sweep`]), then the
+/// frames the effects' attached sounds follow ([`follow_sounds`]).
 pub fn sweep_weapons<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -732,4 +848,69 @@ pub fn sweep_weapons<T, S>(
         weapons.fx,
         dt,
     );
+    {
+        // The other items' equip-FX wrappers follow the equipment and
+        // update (`FClientEquippedObj::update`'s list walk).
+        let mut cx = crate::equip_fx::EquipFxCx {
+            world: session.world_ref(),
+            objects: &link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+        };
+        app.equip_fx.sync(&mut cx);
+        app.equip_fx.update(&mut cx);
+    }
+    {
+        // `~FClientGameobj`: a gone object's effect list is cleared.
+        let objects = &link.receiver.objects;
+        let world = session.world_ref();
+        let host = crate::space_effects::ObjectEffects {
+            objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        app.effects.prune_object_lists(
+            &|w| objects.iter().any(|(k, _)| k.watch() == w),
+            &host,
+            weapons.fx,
+        );
+    }
+    follow_sounds(
+        &mut app.effects.sound_frames,
+        &link.receiver.objects,
+        session.world_ref(),
+        weapons.fx,
+    );
+}
+
+/// The frames of the instances the effects' sounds are attached to, for
+/// the client's sounds (`SoundFrames::update`): an instance's world
+/// transform and its object's velocity, while its owner is a client object
+/// the world still has.
+pub fn follow_sounds(
+    frames: &mut crate::space_effects::SoundFrames,
+    objects: &crate::objects::ClientObjects,
+    view: &dyn crate::objects::ObjectView,
+    sounds: &mut dyn crate::audio::SoundSources,
+) {
+    use neuron_core::scene::InstanceId;
+    frames.update(sounds, &|instance, owner| {
+        if let Some(watch) = owner
+            && !objects
+                .iter()
+                .any(|(k, o)| k.watch() == watch && view.pose(o).is_some())
+        {
+            return None;
+        }
+        let id = InstanceId::from_index(instance);
+        let transform = view.instance_transform(id)?;
+        let velocity = view
+            .instance_object_velocity(id)
+            .unwrap_or(neuron_core::math::Vector::ZERO);
+        Some((transform.to_words(), velocity.to_words()))
+    });
 }

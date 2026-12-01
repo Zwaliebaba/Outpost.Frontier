@@ -748,7 +748,7 @@ fn the_elements_equal_the_cpp_clients_dumps_in_flight() {
                 },
             );
             ui.update_all(step);
-            hud::render(&mut ui, &mut elements, step as f32);
+            hud::render(&mut ui, &mut elements, step as f32, None);
             frame += 1;
         }
         let nodes = compare_windows(&ui, &elements, &text, dump);
@@ -849,7 +849,7 @@ fn the_panels_follow_their_commands_in_flight() {
                 },
             );
             ui.update_all(step);
-            hud::render(&mut ui, &mut elements, step as f32);
+            hud::render(&mut ui, &mut elements, step as f32, None);
             frame += 1;
         }
         let nodes = compare_windows(&ui, &elements, &text, dump);
@@ -1021,6 +1021,9 @@ fn the_contact_list_and_the_target_in_flight() {
                 hud::PlayerCommandState {
                     groups: &mut groups,
                     equipment: &equipment,
+                    ship_arch: 0,
+                    single_player: true,
+                    credits: 0,
                 },
             );
             // The client's order: the interface's update, then the space
@@ -1047,7 +1050,7 @@ fn the_contact_list_and_the_target_in_flight() {
                     ..hud::PlayerView::default()
                 },
             );
-            hud::render(&mut ui, &mut elements, step as f32);
+            hud::render(&mut ui, &mut elements, step as f32, None);
             ui.draw_all(&mut host);
             typewriters += whole_typewriter_text(&mut ui, &elements);
             frame += 1;

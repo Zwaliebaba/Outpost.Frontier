@@ -9,11 +9,14 @@
 //!
 //! - `session.jsonl`: the `screen`, `dump` and `waitscreen` records and
 //!   the script lines' results (`script`), without the `start` record (its
-//!   paths). Masked: the `dump` records' `shot` (D1114: the port takes no
-//!   screenshot); removed: the intro base's `room` screen line (D1107: not
-//!   entered yet).
+//!   paths). Masked for a client without a renderer (the headless tests'
+//!   recording backend, which reads no scene): the `dump` records' `shot`
+//!   ("no renderer"); the real executable's runs keep it
+//!   ([`exe_session_records`]). Removed: the intro base's `room` screen
+//!   line (D1107: not entered yet).
 //! - `tree.jsonl`: every line of every dump, `rtti` masked (the C++ type
-//!   names, O53 (4)); the dump heads' `shot` (D1114) and `room` (D1107);
+//!   names, O53 (4)); the dump heads' `room` (D1107) and, without a
+//!   renderer, `shot` ([`exe_tree_records`] keeps it);
 //!   for the port's own client, [`PORT_RUN`]'s nodes (D1111). The text
 //!   windows' font-dependent heights (the `h` of `tw` and `tc`) are masked
 //!   only for a test run without the client's fonts, never in CI.
@@ -288,7 +291,8 @@ impl Masked {
         }
     }
 
-    /// `"D1107 1, D1114 9"`: the counts, for the comparison's summary.
+    /// `"D1107 1, no renderer 9"`: the counts, for the comparison's
+    /// summary.
     #[must_use]
     pub fn summary(&self) -> String {
         if self.hidden.is_empty() && self.tolerated.is_empty() {
@@ -307,9 +311,22 @@ impl Masked {
     }
 }
 
-/// The comparable records of `session.jsonl`.
+/// The comparable records of `session.jsonl` of a client without a
+/// renderer: the screenshots' names masked ("no renderer").
 #[must_use]
 pub fn session_records(lines: &[String]) -> Masked {
+    session_records_from(lines, true)
+}
+
+/// The comparable records of `session.jsonl` of the real executable,
+/// which takes the screenshots (`PrintScreen`) and names them as the C++
+/// does.
+#[must_use]
+pub fn exe_session_records(lines: &[String]) -> Masked {
+    session_records_from(lines, false)
+}
+
+fn session_records_from(lines: &[String], mask_shots: bool) -> Masked {
     let mut out = Masked::default();
     for l in lines {
         if !["screen", "dump", "waitscreen", "script"]
@@ -324,27 +341,46 @@ pub fn session_records(lines: &[String]) -> Masked {
             continue;
         }
         let mut line = l.clone();
-        if l.contains("\"rec\":\"dump\"") {
-            // D1114: no screenshot.
+        if mask_shots && l.contains("\"rec\":\"dump\"") {
             let n = usize::from(mask_from(&mut line, 0, "shot"));
-            out.count("D1114", n);
+            out.count("no renderer", n);
         }
         out.lines.push(line);
     }
     out
 }
 
-/// The comparable lines of `tree.jsonl`, with `nodes`' masks; `heights`
-/// keeps the text windows' heights.
+/// The comparable lines of `tree.jsonl` of a client without a renderer
+/// (the dump heads' `shot` masked, "no renderer"), with `nodes`' masks;
+/// `heights` keeps the text windows' heights.
 #[must_use]
 pub fn tree_records(lines: &[String], heights: bool, nodes: &[NodeMask]) -> Masked {
+    tree_records_from(lines, heights, nodes, true)
+}
+
+/// [`tree_records`] of the real executable, which takes the screenshots:
+/// the dump heads' `shot` kept.
+#[must_use]
+pub fn exe_tree_records(lines: &[String], heights: bool, nodes: &[NodeMask]) -> Masked {
+    tree_records_from(lines, heights, nodes, false)
+}
+
+fn tree_records_from(
+    lines: &[String],
+    heights: bool,
+    nodes: &[NodeMask],
+    mask_shots: bool,
+) -> Masked {
     let mut out = Masked::default();
     for l in lines.iter().filter(|l| !l.is_empty()) {
         let mut line = l.clone();
         if l.contains("\"rec\":\"dump\"") {
-            // D1114: no screenshot; D1107: the intro base's room.
-            let n = usize::from(mask_from(&mut line, 0, "shot"));
-            out.count("D1114", n);
+            // Without a renderer, no screenshot; D1107: the intro base's
+            // room.
+            if mask_shots {
+                let n = usize::from(mask_from(&mut line, 0, "shot"));
+                out.count("no renderer", n);
+            }
             let n = usize::from(mask_from(&mut line, 0, "room"));
             out.count("D1107", n);
             out.lines.push(line);
@@ -414,7 +450,22 @@ mod tests {
                 r#"{"frame":31,"rec":"dump","dump":1,"cause":"screen","label":"menu-1","tree":true,"shot":"*"}"#,
             ]
         );
-        assert_eq!(session_records(&session).summary(), "D1107 1, D1114 1");
+        assert_eq!(
+            session_records(&session).summary(),
+            "D1107 1, no renderer 1"
+        );
+        // The real executable's records keep the screenshot's name.
+        assert_eq!(
+            exe_session_records(&session).lines[1],
+            r#"{"frame":31,"rec":"dump","dump":1,"cause":"screen","label":"menu-1","tree":true,"shot":""}"#
+        );
+        assert_eq!(exe_session_records(&session).summary(), "D1107 1");
+        assert_eq!(
+            exe_tree_records(&[head.to_owned()], true, &[]).lines,
+            [
+                r#"{"frame":31,"rec":"dump","dump":1,"label":"menu-1","client":6,"menu":1,"room":"*","shot":"shot_0001_menu-1.bmp","roots":6,"nodes":28}"#
+            ]
+        );
     }
 
     #[test]

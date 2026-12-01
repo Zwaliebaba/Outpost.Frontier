@@ -1,0 +1,642 @@
+//! The port's whole client in flight against the C++ client's run of
+//! `hud_target.txt` (P5.7, run t1 of the client-oracle job): the client's
+//! context (`game_app::client`) driven through `TickClientFrame` by the
+//! script, over this package's in-process server (`LocalSession`) on the
+//! original data in `outdir/` and a copy of the user folder the run
+//! started from. The script loads the space save from the menu, so the
+//! space state's frame is the real one: stream B's controller with its
+//! cameras, `space_state::update` with the shared world's simulation, the
+//! HUD camera's visit scan and draw, and the HUD's elements read and
+//! rendered in the client's order.
+//!
+//! What is compared is `game_app::oracle::compare`'s: `session.jsonl`'s
+//! screen changes, dumps, waits and script lines, and every node of every
+//! tree dump from the first in space. Left out: what this interface cannot
+//! give (the text windows' heights: no fonts) and the masks named at
+//! [`HUD_MASKS`], each counted by its divergence row. The fake font
+//! backend gives the typewriter labels the glyph slots they type into, so
+//! they type at the C++ client's pace.
+//!
+//! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder, whose `t1`
+//! holds the run and `t1/user` the user folder (the run does not save).
+//! Without the variable the test prints a notice and returns, as the
+//! oracle data tests do.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use game_app::client::{ClientContext, client_states};
+use game_app::client_state::ClientStateId;
+use game_app::frame::{FrameState, tick_client_frame};
+use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
+use game_app::oracle::OracleRun;
+use game_app::oracle::compare;
+use game_app::oracle::script::{FRAME_SECONDS, OracleScript, RAND_SEED};
+use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
+use game_app::timing::ClientTiming;
+use game_logic::startup::LocalStartupInfo;
+use neuron_client::engine::{Engine, EngineConfig, FrameInput};
+use neuron_client::render::appearance::Camera;
+use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::text::font::fake::FakeBackend;
+use neuron_client::ui::services::UiServices;
+use neuron_client::ui::tree::Ui;
+use neuron_client::window::DisplayMode;
+use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
+use neuron_core::time::ManualClock;
+use neuron_core::vfs::Host;
+use outpost_frontier::local_server::{RealClock, start_local_server};
+
+/// The byte-order mark the catalog build puts before a card.
+const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
+
+/// More frames than the script takes (the C++ run quits at frame 912).
+const MAX_FRAMES: u32 = 1200;
+
+/// The HUD's windows (`G_HudItemHead`'s with one; `HUD_Steer` has none):
+/// the receiver's has no name and is the root just before the waypoint's.
+const HUD_WINDOWS: &[&str] = &[
+    "",
+    "HUD_Waypoint",
+    "HUD_Status",
+    "HUD_Target",
+    "HUD_Core",
+    "HUD_ContactList",
+    "HUD_Maneuvers",
+    "Targetable_Objects",
+    "HUD_DamageIndicator",
+    "HUD_CruiseProgress",
+];
+
+/// The first tree dump in space (`dump space`).
+const FIRST_SPACE_DUMP: u32 = 4;
+
+/// The masks of the comparison: `(dump label, node name, key, row)`, the
+/// key's value left out of both sides wherever the node is (each counted
+/// by its row, decision O53 (4)). An empty label masks every dump.
+///
+/// The dock maneuver turns the ship towards the ring and runs ahead of the
+/// reference's: the reticle's labels follow the target on screen a little
+/// ahead (D2007) and the cruise engine starts charging one frame early
+/// (D2008).
+const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
+    ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
+    ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
+];
+
+/// One run of the whole client against the C++ client's: the oracle
+/// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
+/// judged and their masks.
+struct FlightRun {
+    script: &'static str,
+    run: &'static str,
+    windows: &'static [&'static str],
+    masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
+}
+
+fn outdir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("the user folder copy");
+    for entry in fs::read_dir(from).expect("the user folder") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("its type").is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("a file copy");
+        }
+    }
+}
+
+struct DataFiles(PathBuf);
+
+impl UiServices for DataFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        let rel: Vec<u8> = path
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        let found = Host::new(self.0.clone()).locate(&rel).ok().flatten()?;
+        fs::read(found.path).ok()
+    }
+}
+
+/// A module's catalog built from its TOML source as `cargo xtask catalog`
+/// builds it.
+fn catalog(text: &str) -> TextCatalog {
+    let module: toml::Table = text.parse().expect("the module's TOML");
+    let mut catalog = TextCatalog::new();
+    let table = |name: &str| {
+        module
+            .get(name)
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (id, value) in table("strings") {
+        let units = value.as_str().unwrap_or_default().encode_utf16().collect();
+        catalog.add_string(id.parse().unwrap(), units).unwrap();
+    }
+    for (id, value) in table("cards") {
+        let mut bytes = CARD_BOM.to_vec();
+        bytes.extend(
+            value
+                .as_str()
+                .unwrap_or_default()
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        catalog.add_card(id.parse().unwrap(), bytes).unwrap();
+    }
+    catalog
+}
+
+/// The start-up's interface as `run` makes it: the client's catalogs, the
+/// data files, the boot windows' and the NeuroNet windows' factories, and
+/// the boot windows.
+fn engine() -> Engine<RecordingBackend> {
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(outdir().join("data"), mode);
+    config.engine_ini = fs::read(outdir().join("NeuronComponents.ini")).ok();
+    config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+    setup_ui(engine.ui_mut().expect("the engine's interface"));
+    engine
+}
+
+fn setup_ui(ui: &mut Ui) {
+    let dir = outdir().join("data/text");
+    let mut catalogs = TextCatalogs::new();
+    for module in CLIENT_MODULES {
+        let text = fs::read_to_string(dir.join(format!("{module}.toml"))).ok();
+        catalogs.register(text.as_deref().map(catalog));
+    }
+    ui.catalogs = Some(Rc::new(catalogs));
+    ui.services = Box::new(DataFiles(outdir().join("data")));
+    game_app::boot_interface::register(&mut ui.factory);
+    game_app::neuronet::register(&mut ui.factory);
+    game_app::boot_interface::create(ui);
+}
+
+/// The camera the engine's frame draws its empty scene with; the interface
+/// is drawn over it.
+struct Viewer;
+
+impl Camera for Viewer {
+    fn position(&mut self) -> [f32; 3] {
+        [0.0; 3]
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        [0, 0, 1023, 767]
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        35.0
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        50.0
+    }
+    fn z_near(&mut self) -> f32 {
+        1.0
+    }
+    fn z_far(&mut self) -> f32 {
+        10_000.0
+    }
+    fn aspect(&mut self) -> f32 {
+        4.0 / 3.0
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn project(&mut self, _: [f32; 3], _: &mut [f32; 3]) -> i32 {
+        0
+    }
+    fn unproject(&mut self, _: &mut [f32; 3], _: f32, _: f32) {}
+    fn classify_sphere(&mut self, _: [f32; 3], _: f32) -> i32 {
+        4
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// The key map's two files: the base map from the data, no player's map.
+struct KeyMapData<'a>(&'a mut dyn UiServices);
+
+impl KeyMapFiles for KeyMapData<'_> {
+    fn base(&mut self) -> (Option<Vec<u8>>, String) {
+        (
+            self.0.data_file(KEY_MAP_PATH.as_bytes()),
+            KEY_MAP_PATH.to_string(),
+        )
+    }
+    fn user(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+fn lines(dir: &Path, file: &str) -> Vec<String> {
+    let path = dir.join(file);
+    fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// A dump's number from its head or node line.
+fn dump_of(line: &str) -> Option<u32> {
+    let at = line.find("\"dump\":")? + 7;
+    let end = line[at..].find(|c: char| !c.is_ascii_digit())? + at;
+    line[at..end].parse().ok()
+}
+
+/// A field's text (a number, or a quoted string with its quotes).
+fn field<'a>(line: &'a str, key: &str) -> &'a str {
+    let at = line.find(&format!("\"{key}\":")).expect(key) + key.len() + 3;
+    let rest = &line[at..];
+    let end = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.find('"').map_or(rest.len(), |e| e + 2),
+        None => rest.find([',', '}']).unwrap_or(rest.len()),
+    };
+    &rest[..end]
+}
+
+/// Dump `dump`'s judged windows among `lines` (masked tree lines).
+fn judged_windows(lines: &[String], dump: u32, judged: &[&str]) -> Vec<(String, Vec<String>)> {
+    windows(lines, dump, judged, |root| root.hud)
+}
+
+/// One root of a dump, as [`windows`] offers it to its filter.
+struct Root {
+    /// One of the judged windows (the receiver's is the unnamed root just
+    /// before the waypoint's).
+    hud: bool,
+}
+
+/// Dump `dump`'s roots among `lines` that `wanted` keeps: each root's name
+/// and its subtree's lines, `i` and `p` counted from its root.
+fn windows(
+    lines: &[String],
+    dump: u32,
+    judged: &[&str],
+    wanted: impl Fn(&Root) -> bool,
+) -> Vec<(String, Vec<String>)> {
+    let prefix = format!("{{\"dump\":{dump},\"i\":");
+    let nodes: Vec<&String> = lines.iter().filter(|l| l.starts_with(&prefix)).collect();
+    let roots: Vec<usize> = (0..nodes.len())
+        .filter(|&n| field(nodes[n], "d") == "0")
+        .collect();
+    let mut out = Vec::new();
+    for (k, &start) in roots.iter().enumerate() {
+        let name = field(nodes[start], "name").trim_matches('"').to_owned();
+        let next_is_waypoint = roots
+            .get(k + 1)
+            .is_some_and(|&n| field(nodes[n], "name") == "\"HUD_Waypoint\"");
+        let hud = if name.is_empty() {
+            next_is_waypoint && judged.contains(&"")
+        } else {
+            judged.contains(&name.as_str())
+        };
+        if !wanted(&Root { hud }) {
+            continue;
+        }
+        let end = roots.get(k + 1).copied().unwrap_or(nodes.len());
+        let root: i64 = field(nodes[start], "i").parse().unwrap();
+        let subtree = nodes[start..end]
+            .iter()
+            .map(|line| {
+                let i: i64 = field(line, "i").parse().unwrap();
+                let p: i64 = field(line, "p").parse().unwrap();
+                let rebased_p = if p < 0 { p } else { p - root };
+                line.replacen(&format!("\"i\":{i},"), &format!("\"i\":{},", i - root), 1)
+                    .replacen(&format!("\"p\":{p},"), &format!("\"p\":{rebased_p},"), 1)
+            })
+            .collect();
+        out.push((name, subtree));
+    }
+    out
+}
+
+/// The first `n` differing lines, for the failure's message.
+fn first_differences(ours: &[String], cpp: &[String], n: usize) -> String {
+    ours.iter()
+        .zip(cpp)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .take(n)
+        .map(|(i, (a, b))| format!("line {i}:\n  port: {a}\n  C++:  {b}\n"))
+        .collect()
+}
+
+#[test]
+fn hud_target_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_target.txt",
+        run: "t1",
+        windows: HUD_WINDOWS,
+        masks: HUD_MASKS,
+    });
+}
+
+/// The cargo scanner's run (n1, P5.11): the target panel's scan command
+/// opens `NN_Scanner` over the nearest parked ship's cargo, the same
+/// command closes it.
+#[test]
+fn hud_scanner_runs_through_the_whole_client_in_flight() {
+    run_flight(&FlightRun {
+        script: "hud_scanner.txt",
+        run: "n1",
+        windows: SCANNER_WINDOWS,
+        masks: SCANNER_MASKS,
+    });
+}
+
+/// The scanner run's masks. The C++ scanner's bind lists the player's own
+/// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
+/// the empty mounts and the dropper, with their hardpoint texts and icons)
+/// and the commodity filter then hides those rows; the port's inventory has
+/// no ship loadout rows yet (D1148), so the hidden rows' texts and icons
+/// are masked in the scanner's dump (counted).
+const SCANNER_MASKS: &[(&str, &str, &str, &str)] = &[
+    ("scanner", "ItemName01", "text", "D1148"),
+    ("scanner", "ItemName02", "text", "D1148"),
+    ("scanner", "ItemName03", "text", "D1148"),
+    ("scanner", "ItemName04", "text", "D1148"),
+    ("scanner", "ItemName05", "text", "D1148"),
+    ("scanner", "ItemQuantity01", "text", "D1148"),
+    ("scanner", "ItemQuantity02", "text", "D1148"),
+    ("scanner", "ItemQuantity03", "text", "D1148"),
+    ("scanner", "ItemQuantity04", "text", "D1148"),
+    ("scanner", "ItemQuantity05", "text", "D1148"),
+    ("scanner", "ItemPrice01", "text", "D1148"),
+    ("scanner", "ItemPrice02", "text", "D1148"),
+    ("scanner", "ItemPrice03", "text", "D1148"),
+    ("scanner", "ItemPrice04", "text", "D1148"),
+    ("scanner", "ItemPrice05", "text", "D1148"),
+    ("scanner", "ItemMesh1", "mesh", "D1148"),
+    ("scanner", "ItemMesh2", "mesh", "D1148"),
+    ("scanner", "ItemMesh5", "mesh", "D1148"),
+];
+
+/// The scanner run's judged windows: the scanner and the HUD's.
+const SCANNER_WINDOWS: &[&str] = &[
+    "NN_Scanner",
+    "",
+    "HUD_Waypoint",
+    "HUD_Status",
+    "HUD_Target",
+    "HUD_Core",
+    "HUD_ContactList",
+    "HUD_Maneuvers",
+    "Targetable_Objects",
+    "HUD_DamageIndicator",
+    "HUD_CruiseProgress",
+];
+
+#[allow(clippy::too_many_lines)]
+fn run_flight(spec: &FlightRun) {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
+        return;
+    };
+    let run_dir = root.join(spec.run);
+    assert!(
+        run_dir.join("tree.jsonl").exists(),
+        "{} has no run {}: nothing would be compared",
+        root.display(),
+        spec.run
+    );
+    let user = std::env::temp_dir().join(format!(
+        "outpost-hud-flight-{}-{}",
+        spec.run,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&user);
+    copy_dir(&run_dir.join("user"), &user);
+
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../CppSource/OutpostFrontier/oracle")
+        .join(spec.script);
+    let script = fs::read_to_string(&script_path).expect("the oracle script");
+    let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
+        let info = LocalStartupInfo {
+            install_dir: request.install_dir.clone(),
+            user_data: request.user_data.clone(),
+            seed: request.seed,
+        };
+        let (session, client) =
+            start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
+        Some((Box::new(session), client))
+    };
+    let mut t = 0.0;
+    let mut oracle = OracleRun {
+        script: OracleScript::start(&script, spec.script, "out"),
+        out: "out".into(),
+        keymap: Vec::new(),
+        layout: Vec::new(),
+        audio: Vec::new(),
+        effects: Vec::new(),
+    };
+    // `OracleSeedRandom`, as `run` notes it.
+    oracle.script.note_seed(RAND_SEED, 1000.0);
+    let mut cx = ClientContext::new(
+        engine(),
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        Some(oracle),
+        &mut start,
+        LocalServerRequest {
+            install_dir: outdir(),
+            user_data: user.clone(),
+            seed: RAND_SEED,
+            oracle: true,
+        },
+        Box::new(move || {
+            t += 0.001;
+            t
+        }),
+    );
+    // The user folder's `PerfOptions.ini`, as `run` loads it (the tooltip's
+    // and the rollover's switches among them).
+    let mut perf = game_app::perf_options::PerfOptions::default();
+    let _ = perf.load(
+        fs::read(user.join(game_app::perf_options::FILE_NAME)).ok(),
+        None,
+    );
+    cx.set_perf_options(perf);
+    // `SetHudIniPath` from the install's `[Data]`, as `run` sets it.
+    let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
+    cx.core.hud_ini = ini
+        .as_deref()
+        .and_then(|ini| game_app::hud::hud_ini(ini, &config.data_path));
+    assert!(
+        cx.core.hud_ini.is_some(),
+        "OutpostFrontier.ini names the HUD"
+    );
+
+    let mut states = client_states();
+    states.enter(&mut cx, ClientStateId::Intro.raw());
+    let group = cx.core.keymap.register_group(
+        b"IDR_ALWAYS_PRESENT",
+        &mut KeyMapData(
+            cx.interface
+                .ui_mut()
+                .expect("the interface")
+                .services
+                .as_mut(),
+        ),
+        &mut |_, _, _| {},
+    );
+    assert_eq!(group, GroupResult::Done);
+    let mut frame = FrameState::default();
+    while !cx.core.quit_posted && cx.core.frame < MAX_FRAMES {
+        tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        // The engine's frame after the client's: `Win3DDrawAll` inside
+        // the render pass, as the client's run draws the interface (its
+        // update was the client frame's).
+        let _ = cx.interface.frame(
+            FrameInput {
+                ui_updated: true,
+                ..FrameInput::idle(FRAME_SECONDS)
+            },
+            &mut Viewer,
+        );
+    }
+    let _ = fs::remove_dir_all(&user);
+    let run = cx.core.oracle.as_ref().expect("the run");
+    assert!(
+        cx.core.quit_posted,
+        "the script ends: frame {}, {:#?}",
+        cx.core.frame,
+        run.script.session()
+    );
+
+    // session.jsonl.
+    let ours = compare::session_records(run.script.session()).lines;
+    let cpp = compare::session_records(&lines(&run_dir, "session.jsonl")).lines;
+    println!("session.jsonl: {} records", cpp.len());
+    let session_equal = ours == cpp;
+    if !session_equal {
+        println!(
+            "session.jsonl differs:\n{}",
+            first_differences(&ours, &cpp, 8)
+        );
+    }
+
+    // tree.jsonl: the HUD's windows in every dump from the first in space.
+    let ours = compare::tree_records(run.script.tree(), false, &[]).lines;
+    let cpp = compare::tree_records(&lines(&run_dir, "tree.jsonl"), false, &[]).lines;
+    let labels: std::collections::BTreeMap<u32, String> = lines(&run_dir, "session.jsonl")
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"dump\""))
+        .filter_map(|l| {
+            let at = l.find("\"label\":\"")? + 9;
+            let label = l[at..at + l[at..].find('"')?].to_owned();
+            Some((dump_of(l)?, label))
+        })
+        .collect();
+    let mut masked = std::collections::BTreeMap::<&str, usize>::new();
+    let mut compared = 0;
+    let mut differing = Vec::new();
+    let mut dumps = 0;
+    for (&dump, label) in labels.range(FIRST_SPACE_DUMP..) {
+        dumps += 1;
+        let (mut a, mut b) = (
+            judged_windows(&ours, dump, spec.windows),
+            judged_windows(&cpp, dump, spec.windows),
+        );
+        assert!(
+            b.len() >= HUD_WINDOWS.len(),
+            "the C++ dump {dump} has the HUD's windows"
+        );
+        // A judged window only the port has differs too.
+        for (name, _) in &a {
+            if !b.iter().any(|(n, _)| n == name) {
+                differing.push(format!("dump {dump} ({label}), {name}: only in the port"));
+            }
+        }
+        for &(mask_label, node, key, row) in spec.masks {
+            if !mask_label.is_empty() && mask_label != label {
+                continue;
+            }
+            for window in a.iter_mut().chain(b.iter_mut()) {
+                for line in &mut window.1 {
+                    if line.contains(&format!("\"name\":\"{node}\"")) {
+                        *line = compare::mask(line, key);
+                        *masked.entry(row).or_default() += 1;
+                    }
+                }
+            }
+        }
+        for (name, theirs) in &b {
+            let mine = a
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, l)| l.as_slice())
+                .unwrap_or_default();
+            compared += theirs.len();
+            if mine != theirs.as_slice() {
+                differing.push(format!(
+                    "dump {dump} ({label}), {name}:\n{}",
+                    first_differences(mine, theirs, 60)
+                ));
+                if mine.len() != theirs.len() {
+                    differing.push(format!("  {} nodes against {}", mine.len(), theirs.len()));
+                }
+            }
+        }
+    }
+    // A comparison that judges nothing fails (the conductor's rule).
+    assert!(dumps > 0 && compared > 0, "no HUD node was compared");
+    println!(
+        "tree.jsonl: {compared} nodes of the HUD's windows in {dumps} dumps; masks {masked:?}"
+    );
+    // The other windows of the same dumps, reported, not judged: they are
+    // the other packages' (the NeuroNet bar, the loading screen, P5.10).
+    let mut other_equal = 0;
+    let mut other_differing = std::collections::BTreeSet::new();
+    for &dump in labels.range(FIRST_SPACE_DUMP..).map(|(d, _)| d) {
+        let mine = windows(&ours, dump, spec.windows, |_| true);
+        for (name, theirs) in windows(&cpp, dump, spec.windows, |_| true) {
+            if spec.windows.contains(&name.as_str()) {
+                continue;
+            }
+            if mine.iter().any(|(n, l)| *n == name && *l == theirs) {
+                other_equal += 1;
+            } else {
+                other_differing.insert(if name.is_empty() {
+                    "(unnamed)".into()
+                } else {
+                    name
+                });
+            }
+        }
+    }
+    println!(
+        "tree.jsonl, the other windows (not judged): {other_equal} subtrees equal; differing: {}",
+        other_differing.into_iter().collect::<Vec<_>>().join(", ")
+    );
+    let tree_equal = differing.is_empty();
+    for d in &differing {
+        println!("{d}");
+    }
+    assert!(
+        session_equal && tree_equal,
+        "the port's client differs from the C++ client's in flight"
+    );
+}

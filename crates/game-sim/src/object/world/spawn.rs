@@ -306,7 +306,7 @@ fn hp_name(
 }
 
 impl World {
-    fn require_system(&self, system: u32) -> Result<(), SpawnError> {
+    pub(crate) fn require_system(&self, system: u32) -> Result<(), SpawnError> {
         if self.physics.world(system).is_none() {
             return Err(SpawnError::UnknownSystem(system));
         }
@@ -375,7 +375,13 @@ impl World {
     /// `PhySys::BuildIVP_Real` (or `BuildIVP_Sphere` with `sphere`): the
     /// body from the root part's surface (the default part when the
     /// archetype has none), at the object's frame.
-    fn build_body(&mut self, h: ObjHandle, parms: CreateParms, sphere: Option<f32>, fixed: bool) {
+    pub(crate) fn build_body(
+        &mut self,
+        h: ObjHandle,
+        parms: CreateParms,
+        sphere: Option<f32>,
+        fixed: bool,
+    ) {
         let Some(obj) = self.objects.get(h) else {
             return;
         };

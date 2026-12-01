@@ -34,6 +34,7 @@ mod ambient;
 mod animate;
 mod cargo;
 mod combat;
+mod debris;
 mod descs;
 mod fields;
 mod guided;
@@ -255,6 +256,12 @@ pub struct WorldConfig {
     pub server_physics: bool,
     /// The seed of the CRT random generator (`srand`).
     pub seed: u32,
+    /// Single player's hand-over of destroyed objects to the client
+    /// (decision O64): an object the server announces as destroyed
+    /// ([`World::hold_for_client`]) is not freed by the reap but held for
+    /// the client under a new handle until it releases it. Off by default;
+    /// the single-player client turns it on.
+    pub client_hand_over: bool,
 }
 
 impl Default for WorldConfig {
@@ -264,6 +271,7 @@ impl Default for WorldConfig {
             step_mode: StepMode::Multiplayer,
             server_physics: true,
             seed: 1,
+            client_hand_over: false,
         }
     }
 }
@@ -308,7 +316,7 @@ impl TickList {
             K::Mine => Self::Mines,
             K::CounterMeasure => Self::CounterMeasures,
             K::Asteroid => Self::Asteroids,
-            K::DynamicAsteroid | K::EquipmentObject => Self::Other,
+            K::DynamicAsteroid | K::EquipmentObject | K::Object => Self::Other,
         }
     }
 }
@@ -393,6 +401,11 @@ pub struct World {
     /// feelings replace its faction feelings (`Reputation::LoadFeelings`).
     reputation: crate::data::reputation::Reputation,
     always_update: Vec<ObjHandle>,
+    /// The destroyed objects the server announced to the single-player
+    /// client this tick, which the reap hands over (O64).
+    hand_over: std::collections::BTreeSet<ObjHandle>,
+    /// The objects held for the client, by id, under their new handles.
+    held: BTreeMap<u32, ObjHandle>,
     /// The requests the AI made of the server since they were last handed
     /// to it ([`ServerHooks::server_requests`]), oldest first.
     server_requests: Vec<ServerRequest>,
@@ -518,6 +531,8 @@ impl World {
             strings,
             reputation,
             always_update: Vec::new(),
+            hand_over: std::collections::BTreeSet::new(),
+            held: BTreeMap::new(),
             server_requests: Vec::new(),
             anim_channels: Vec::new(),
             anim_playbacks: Vec::new(),
@@ -852,15 +867,111 @@ impl World {
     /// The end-of-tick reap: dead objects leave the lists, the id map, the
     /// physics and the instance tree; their handles read as gone.
     pub fn reap(&mut self) {
+        let held: std::collections::BTreeSet<ObjHandle> = self.held.values().copied().collect();
         let dead: Vec<ObjHandle> = self
             .objects
             .iter()
-            .filter(|(_, o)| o.dead)
+            .filter(|(h, o)| o.dead && !held.contains(h))
             .map(|(h, _)| h)
             .collect();
         for h in dead {
-            self.remove_now(h);
+            if self.hand_over.remove(&h) {
+                self.hand_over_now(h);
+            } else {
+                self.remove_now(h);
+            }
         }
+        self.hand_over.clear();
+    }
+
+    /// The server announced `h`'s destruction to the single-player client
+    /// (`SendServerDestroyObject`, whose `connect(GetClientObjDb())` keeps
+    /// the object for the client): with [`WorldConfig::client_hand_over`]
+    /// in single player, the reap hands it over instead of freeing it
+    /// (decision O64).
+    pub fn hold_for_client(&mut self, h: ObjHandle) {
+        if self.config.single_player
+            && self.config.client_hand_over
+            && self.objects.get(h).is_some()
+        {
+            self.hand_over.insert(h);
+        }
+    }
+
+    /// The new handle of the object held for the client with id `id`
+    /// (O64); none for an object not held.
+    #[must_use]
+    pub fn held_handle(&self, id: u32) -> Option<ObjHandle> {
+        self.held.get(&id).copied()
+    }
+
+    /// The client lets go of a held object: it is freed as the reap frees
+    /// any other (its body, its instance tree). False for a handle not
+    /// held.
+    pub fn release_held(&mut self, h: ObjHandle) -> bool {
+        let Some(id) = self
+            .held
+            .iter()
+            .find_map(|(id, held)| (*held == h).then_some(*id))
+        else {
+            return false;
+        };
+        self.held.remove(&id);
+        self.remove_now(h);
+        true
+    }
+
+    /// The reap's hand-over (O64): the object leaves the server as
+    /// [`World::remove_now`] takes it out (its id, controllers, phantom,
+    /// ambient, lists and behaviour manager), but its body and instance tree
+    /// stay, and it goes back into the arena under a new handle, so every
+    /// handle the server kept reads as gone. Its instances and bodies are
+    /// pointed at the new handle.
+    fn hand_over_now(&mut self, h: ObjHandle) {
+        let Some(mut obj) = self.objects.remove(h) else {
+            return;
+        };
+        let id = obj.simple.id;
+        if self.ids.get(&id) == Some(&h) {
+            self.ids.remove(&id);
+        }
+        let system = obj.physical.system;
+        for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
+            if let Some(world) = self.physics.world_mut(system) {
+                world.unregister_controller(handle);
+            }
+            self.controllers.remove(&key);
+        }
+        let phantom = match &mut obj.data {
+            super::KindData::Guided(g) => g.phantom.take(),
+            super::KindData::Mine(m) => m.phantom.take(),
+            _ => None,
+        };
+        if let (Some(phantom), Some(world)) = (phantom, self.physics.world_mut(system)) {
+            world.destroy_phantom(phantom);
+        }
+        self.end_ambient(h);
+        for sys in self.systems.values_mut() {
+            for list in sys.lists.values_mut() {
+                list.retain(|x| *x != h);
+            }
+        }
+        self.always_update.retain(|x| *x != h);
+        self.behavior_managers.remove(&h);
+        let body = obj.physical.body;
+        let parts: Vec<_> = obj.physical.free_parts.iter().map(|p| p.body).collect();
+        let new = self.objects.insert(obj);
+        for owner in self.instances.values_mut() {
+            if *owner == h {
+                *owner = new;
+            }
+        }
+        if let Some(world) = self.physics.world_mut(system) {
+            for b in body.into_iter().chain(parts) {
+                world.set_user_key(b, new.to_key());
+            }
+        }
+        self.held.insert(id, new);
     }
 
     /// Removes an object at once, as the reap does.

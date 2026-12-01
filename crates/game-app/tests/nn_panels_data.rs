@@ -45,7 +45,7 @@ use std::rc::Rc;
 
 use game_app::base::market::ClientMarket;
 use game_app::cameras::StillCamera;
-use game_app::hud_events::{EVENT_CANCEL, EventServices, HudEvents, dispatch};
+use game_app::hud_events::{self, EVENT_CANCEL, EventServices, HudEvents, dispatch};
 use game_app::intro::char_select_single::{Roster, RosterRow};
 use game_app::neuronet::help::{self, HelpInput};
 use game_app::neuronet::inventory::{self, InventoryInput};
@@ -669,8 +669,8 @@ fn run_roster(dir: &Path, catalogs: &TextCatalogs) -> Roster {
 /// `USER_PAUSE`, then `clickat PauseButtonBox<row>`): the menu compared with
 /// the dump labelled `pause_label` when there is one, then the load and
 /// save window the row opens, compared with `label`'s dump, and cancelled.
-/// The main command handler is not in the port's registry (D1113), so the
-/// test calls `NnPauseOpen`'s make itself; docked in single player, with no
+/// The test calls `NnPauseOpen`'s make itself (`confirm_quit` opens the
+/// menu through the main command handler's `USER_PAUSE`); docked in single player, with no
 /// letterboxed sequence running (the scripts can be skipped).
 #[allow(clippy::too_many_arguments)]
 fn pause_and_load_save(
@@ -851,7 +851,7 @@ fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
     };
     // The client's HUD command registry over the engine's services, so the
     // menu's input focus and events route the cancel as in the client.
-    let events = Rc::new(RefCell::new(HudEvents::default()));
+    let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
     {
         let ui = engine.ui_mut().unwrap();
         let inner = std::mem::replace(
@@ -863,7 +863,22 @@ fn confirm_quit(engine: &mut Engine<RecordingBackend>, text: &str) {
             events: Rc::clone(&events),
         });
     }
-    let menu = pause::open(engine.ui_mut().unwrap(), input).expect("NN_Pause");
+    // The script's `command USER_PAUSE`: a mode-1 key down the main command
+    // handler takes, opening the menu behind its gates (docked, no NeuroNet
+    // screen, the tick running, no transition).
+    {
+        let mut e = events.borrow_mut();
+        e.main.pause_gates_open = true;
+        e.main.pause = input;
+        e.record.down = true;
+    }
+    assert!(hud_events::dispatch(
+        engine.ui_mut().unwrap(),
+        &events,
+        hud_events::USER_PAUSE,
+        1
+    ));
+    let menu = pause::find(engine.ui_mut().unwrap()).expect("NN_Pause");
     for _ in 0..2 {
         frame(engine);
     }
@@ -1239,4 +1254,102 @@ fn the_multiplayer_prompts_equal_the_cpp_clients_dumps() {
     let answer = prompt::click(ui, entry, PromptBox::Yes).unwrap();
     assert_eq!(answer.result, 1);
     assert_eq!(answer.text.as_deref(), Some(&seed[..]));
+}
+
+/// The data files with a letterbox the test raises and lowers.
+struct LetterboxFiles {
+    files: DataFiles,
+    letterbox: Rc<std::cell::Cell<bool>>,
+}
+
+impl UiServices for LetterboxFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        self.files.data_file(path)
+    }
+    fn letterbox_visible(&mut self) -> bool {
+        self.letterbox.get()
+    }
+}
+
+/// The arrival caption's `Update` (`NnArrivalText::Update`): hidden while
+/// the letterbox is up; once it is down, the delay (2 s after
+/// `ShowSystemArrival`) runs out and the caption shows and starts typing;
+/// typed out, the hold time (2 s) runs out and the window tears itself
+/// down. The start system's caption (Omicron Major, no region).
+#[test]
+fn the_arrival_caption_waits_types_holds_and_goes() {
+    use game_app::neuronet::arrival_text::{self, NnArrivalText};
+    use neuron_client::ui::tree::VISIBLE;
+    let Some(mut engine) = bar_engine() else {
+        return;
+    };
+    let letterbox = Rc::new(std::cell::Cell::new(true));
+    let ui = engine.ui_mut().unwrap();
+    ui.services = Box::new(LetterboxFiles {
+        files: DataFiles(data_dir()),
+        letterbox: letterbox.clone(),
+    });
+    let mut window = None;
+    arrival_text::show_system_now(ui, &mut window, 0x30031);
+    let id = window.expect("the arrival caption");
+    let caption = ui.widget::<NnArrivalText>(id).unwrap().caption.unwrap();
+    let visible = |engine: &mut Engine<RecordingBackend>| {
+        let ui = engine.ui_mut().unwrap();
+        ui.node(caption).is_some_and(|n| n.flags & VISIBLE != 0)
+    };
+    let typing = |engine: &mut Engine<RecordingBackend>| {
+        let ui = engine.ui_mut().unwrap();
+        ui.node(caption)
+            .and_then(|n| n.widget())
+            .and_then(|w| w.text_control())
+            .is_some_and(|t| t.typewriter)
+    };
+    // Hidden, and the delay does not run, while the letterbox is up.
+    for _ in 0..90 {
+        frame(&mut engine);
+    }
+    assert!(!visible(&mut engine), "hidden under the letterbox");
+    let ui = engine.ui_mut().unwrap();
+    assert_eq!(
+        ui.widget::<NnArrivalText>(id).unwrap().delay.to_bits(),
+        2.0f32.to_bits()
+    );
+    // The letterbox down: the delay runs out after 2 s (61 frames of 1/30).
+    letterbox.set(false);
+    let mut shown_at = None;
+    for n in 1..=90 {
+        frame(&mut engine);
+        if visible(&mut engine) {
+            shown_at = Some(n);
+            break;
+        }
+    }
+    let shown_at = shown_at.expect("the caption shows once the delay runs out");
+    assert!((60..=62).contains(&shown_at), "shown at frame {shown_at}");
+    assert!(typing(&mut engine), "it starts typing as it shows");
+    // Typed out, then held 2 s, then torn down.
+    let mut typed_at = None;
+    let mut gone_at = None;
+    for n in 1..=400 {
+        frame(&mut engine);
+        let ui = engine.ui_mut().unwrap();
+        if ui.widget::<NnArrivalText>(id).is_none() {
+            gone_at = Some(n);
+            break;
+        }
+        if typed_at.is_none() && !typing(&mut engine) {
+            typed_at = Some(n);
+        }
+    }
+    let typed_at = typed_at.expect("the caption finishes typing");
+    let gone_at = gone_at.expect("the window tears itself down");
+    let held = gone_at - typed_at;
+    assert!((59..=62).contains(&held), "held {held} frames after typing");
+    let ui = engine.ui_mut().unwrap();
+    assert!(ui.node(caption).is_none(), "its caption went with it");
+    // The client's handle is dead: a new show makes a new window.
+    let mut again = window;
+    arrival_text::show_system_now(ui, &mut again, 0x30031);
+    assert_ne!(again, window);
+    assert!(ui.widget::<NnArrivalText>(again.unwrap()).is_some());
 }

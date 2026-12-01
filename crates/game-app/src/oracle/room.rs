@@ -414,3 +414,220 @@ pub fn room_char_line(
     }
     j.finish()
 }
+
+/// The `charobj` record `FCharacterObject::Load` writes before its own
+/// script starts: the role, the shared body, each part's switch
+/// distances, the root bone's pose (`pose`, none without one), the body's
+/// hardpoints, each accessory (made, and its hardpoint count), the hotspot
+/// and the idle script.
+#[must_use]
+pub fn char_object_line(
+    frame: u32,
+    object: &crate::base::character_object::CharacterObject,
+    pose: Option<&neuron_core::math::Transform>,
+) -> String {
+    let mut j = head(frame, "charobj");
+    j.uint("room", object.room)
+        .uint("key", object.props.key)
+        .int("role", object.role)
+        .bool("shared", object.shared);
+    for part in 0..4 {
+        let count = usize::try_from(object.lod.counts[part])
+            .unwrap_or(0)
+            .min(16);
+        floats(
+            &mut j,
+            &format!("switch{part}"),
+            &object.lod.switch[part][..count],
+        );
+    }
+    j.bool("bone", pose.is_some());
+    if let Some(t) = pose {
+        let m = &t.rotation.m;
+        floats(
+            &mut j,
+            "pos",
+            &[t.translation.x, t.translation.y, t.translation.z],
+        );
+        floats(
+            &mut j,
+            "orient",
+            &[
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ],
+        );
+    }
+    let names: Vec<&[u8]> = object
+        .hardpoints
+        .entries
+        .iter()
+        .map(|h| h.name.as_slice())
+        .collect();
+    j.str_bytes("hardpoints", &names.join(&b';'));
+    let accessories: Vec<String> = object
+        .accessories
+        .iter()
+        .map(|a| {
+            format!(
+                "{}:{}",
+                u8::from(a.instance.is_some()),
+                a.hardpoints.entries.len()
+            )
+        })
+        .collect();
+    j.str("accessories", &accessories.join(";"))
+        .bool("hotspot", object.hotspot_enabled)
+        .str_bytes(
+            "script",
+            neuron_core::hash::c_str(object.props.script.as_deref().unwrap_or_default()),
+        );
+    j.finish()
+}
+
+/// The `roomscenes` record `RoomControlStartScenes` writes: the three
+/// scene lists, each path with its flag.
+#[must_use]
+pub fn room_scenes_line(
+    frame: u32,
+    room: u32,
+    lists: &crate::base::room_scenes::SceneLists,
+) -> String {
+    let mut j = head(frame, "roomscenes");
+    j.uint("room", room);
+    for (name, list) in [
+        ("ambient", &lists.ambient),
+        ("traffic", &lists.traffic),
+        ("once", &lists.once),
+    ] {
+        j.begin_array(name);
+        for (path, flag) in list {
+            j.begin_object_item()
+                .str_bytes("path", path)
+                .uint("flag", u32::from(*flag))
+                .end_object();
+        }
+        j.end_array();
+    }
+    j.finish()
+}
+
+/// The `roomseq` record of a sequence `RoomControlStartScenes` made and
+/// played: its list, its current entry and its flags.
+#[must_use]
+pub fn room_sequence_line(
+    frame: u32,
+    room: u32,
+    list: &str,
+    s: &crate::base::script_sequence::ScriptSequence,
+) -> String {
+    let mut j = head(frame, "roomseq");
+    j.uint("room", room)
+        .str("list", list)
+        .int("count", s.count())
+        .int("current", s.current);
+    if let Some(entry) = s.current_entry() {
+        j.str_bytes("file", entry.file.as_deref().unwrap_or_default())
+            .int("kind", entry.kind)
+            .bool("engine", entry.engine.is_some())
+            .int("duration", entry.script.as_ref().map_or(-1, |x| x.duration))
+            .bool("fade", entry.script.as_ref().is_some_and(|x| x.fade));
+    }
+    j.bool("findable", s.findable)
+        .int("bind", s.bind_mode)
+        .bool("loop", s.looping)
+        .bool("letterbox", s.letterbox)
+        .bool("spatial", s.apply_spatial)
+        .bool("camera", s.restore_camera)
+        .bool("player", s.restore_player)
+        .int("priority", s.priority)
+        .bool("propsroom", s.props_to_room)
+        .bool("soundfade", s.sounds_use_fade)
+        .bool("active", s.active)
+        .bool("skip", s.skip);
+    j.finish()
+}
+
+/// The `gfspawn` records `FGfScript::Spawn` writes for its SCENE, MARKER,
+/// CAMERA, MONITOR and COMPOUND entities, from the state the spawn left
+/// (before the script starts).
+#[must_use]
+pub fn script_spawn_lines(
+    frame: u32,
+    entry: &crate::base::script_sequence::ScriptEntry,
+    _pool: &crate::base::scene_components::CameraPool,
+) -> Vec<String> {
+    use crate::base::scene_components::SpawnDetail;
+    let Some(script) = entry.script.as_ref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (object, pose) in &script.made_characters {
+        let pose = pose.map(|f| neuron_core::math::Transform {
+            rotation: neuron_core::math::Matrix {
+                m: [
+                    [f.orient[0], f.orient[1], f.orient[2]],
+                    [f.orient[3], f.orient[4], f.orient[5]],
+                    [f.orient[6], f.orient[7], f.orient[8]],
+                ],
+            },
+            translation: neuron_core::math::Vector {
+                x: f.pos[0],
+                y: f.pos[1],
+                z: f.pos[2],
+            },
+        });
+        out.push(char_object_line(frame, object, pose.as_ref()));
+    }
+    for r in &script.spawn_records {
+        let mut j = head(frame, "gfspawn");
+        j.str_bytes("file", script.script_file.as_deref().unwrap_or_default())
+            .int("index", r.index)
+            .int("type", r.entity_type)
+            .str_bytes("name", &r.name)
+            .bool("ref", r.reference)
+            .bool("made", r.made);
+        match &r.detail {
+            SpawnDetail::Compound {
+                instance,
+                script,
+                category,
+                use_scene,
+                local,
+                instance_pose,
+            } => {
+                j.bool("instance", *instance)
+                    .bool("script", *script)
+                    .int("category", *category)
+                    .bool("usescene", *use_scene)
+                    .float_array("lpos", &local.pos)
+                    .float_array("lorient", &local.orient);
+                if let Some((p, o)) = instance_pose {
+                    j.float_array("ipos", p).float_array("iorient", o);
+                }
+            }
+            SpawnDetail::Camera { slot, state } => {
+                j.int("slot", *slot);
+                if let Some(s) = state {
+                    j.float_array("pos", &s.pos)
+                        .float_array("orient", &s.orient)
+                        .float("fov", s.half_fov_x)
+                        .float("near", s.z_near)
+                        .float("far", s.z_far);
+                }
+            }
+            SpawnDetail::Marker(world) => {
+                j.float_array("pos", &world.pos)
+                    .float_array("orient", &world.orient);
+            }
+            SpawnDetail::Scene(ambient) => {
+                j.float_array("ambient", ambient);
+            }
+            SpawnDetail::Deformable { key, placement } => {
+                j.uint("key", *key).int("placement", *placement);
+            }
+            SpawnDetail::None => {}
+        }
+        out.push(j.finish());
+    }
+    out
+}

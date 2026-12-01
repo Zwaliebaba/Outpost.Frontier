@@ -30,6 +30,10 @@
 #include "object_prop.h"
 #include "room_control.h"
 #include "scenescript_iface.h"
+#include "gf_script.h" // Oracle instrumentation (P0.5): G_GfCameraPool
+#include "NeuronRuntime.h" // Oracle instrumentation (P0.5): the compounds' instance poses
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -53,6 +57,90 @@ namespace
         Object->SetOrientation(const_cast<float*>(Orient9));
     }
 
+}
+
+// Oracle instrumentation (P0.5): each SCENE, MARKER, CAMERA, MONITOR, COMPOUND and DEFORMABLE
+// entity Spawn handled -- whether an object was made and, for a created (not reference) one, its
+// state after the initial writes: a camera's pool slot and that slot's pose and planes, a marker's
+// world pose, a scene's ambient colour, a DEFORMABLE's character.
+static void OracleOnScriptSpawn(FGfScript const* Script, IScriptEngine* Engine)
+{
+    if (!OracleModeActive())
+        return;
+    for (int Index = 0; Index < Script->SpawnedCount; ++Index)
+    {
+        FSceneScriptEntitySnap const* const Snap = EntitySnap(Engine, Index);
+        int const Type = Snap->Type;
+        if (Type != kSceneScriptEntityScene && Type != kSceneScriptEntityMarker &&
+            Type != kSceneScriptEntityCamera && Type != kSceneScriptEntityMonitor &&
+            Type != kSceneScriptEntityCompound && Type != kSceneScriptEntityDeformable)
+            continue;
+        FSceneScriptComponent* const Object = Script->Spawned[Index];
+        bool const bReference = (Snap->Flags & 1) != 0;
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "gfspawn");
+        J.Str("file", Script->ScriptFile != nullptr ? Script->ScriptFile : "");
+        J.Int("index", Index);
+        J.Int("type", Type);
+        J.Str("name", Snap->Name != nullptr ? Snap->Name : "");
+        J.Bool("ref", bReference);
+        J.Bool("made", Object != nullptr);
+        if (Object != nullptr && Type == kSceneScriptEntityCompound)
+        {
+            // A compound, reference or not: its instance, script, category, scene use, the
+            // local pose the initial writes left, and the instance's world pose.
+            FSceneScriptCompound const* const Compound = static_cast<FSceneScriptCompound const*>(Object);
+            J.Bool("instance", Compound->Instance != -1);
+            J.Bool("script", Compound->AnimScript != reinterpret_cast<void*>(static_cast<intptr_t>(-1)));
+            J.Int("category", Compound->Category);
+            J.Bool("usescene", Compound->bUseScene != 0);
+            J.FloatArray("lpos", &Compound->Local.Pos.x, 3);
+            J.FloatArray("lorient", &Compound->Local.Orient.E[0][0], 9);
+            if (Compound->Instance != -1)
+            {
+                void* const Instance = reinterpret_cast<void*>(static_cast<intptr_t>(Compound->Instance));
+                J.FloatArray("ipos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+                J.FloatArray("iorient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+            }
+        }
+        else if (Object != nullptr && !bReference)
+        {
+            if (Type == kSceneScriptEntityCamera || Type == kSceneScriptEntityMonitor)
+            {
+                int const Slot = static_cast<FSceneScriptCamera const*>(Object)->PoolSlot;
+                J.Int("slot", Slot);
+                if (Slot >= 0)
+                {
+                    FGfCameraSlot const& S = G_GfCameraPool.Slots[Slot];
+                    J.FloatArray("pos", S.Pos, 3);
+                    J.FloatArray("orient", S.Orient, 9);
+                    J.Float("fov", S.HalfFovXDeg);
+                    J.Float("near", S.ZNear);
+                    J.Float("far", S.ZFar);
+                }
+            }
+            else if (Type == kSceneScriptEntityMarker)
+            {
+                Csys const& W = static_cast<FSceneScriptMarker const*>(Object)->World;
+                J.FloatArray("pos", &W.Pos.x, 3);
+                J.FloatArray("orient", &W.Orient.E[0][0], 9);
+            }
+            else if (Type == kSceneScriptEntityDeformable)
+            {
+                // A DEFORMABLE: its character's record key and placement (-1 for none).
+                FCharacterObject const* const Character =
+                    static_cast<FSceneScriptDeformable const*>(Object)->Character;
+                J.Uint("key", Character->Props.Key);
+                J.Int("placement", Character->PlacementIndex);
+            }
+            else
+            {
+                J.FloatArray("ambient", static_cast<FSceneScript_Scene const*>(Object)->Ambient, 3);
+            }
+        }
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
 }
 
 // (thiscall, no arguments).
@@ -237,6 +325,7 @@ void FGfScript::Spawn()
             ApplySpecialCamera(Snap, Object, CameraProps);
         }
     }
+    OracleOnScriptSpawn(this, Engine); // Oracle instrumentation (P0.5)
 }
 
 // (thiscall, RET 8) -- operator new(0x78), SceneScript_Scene ctor the routine. The index

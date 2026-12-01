@@ -25,7 +25,10 @@ on:
 
 concurrency:
   group: client-oracle-${{ github.ref }}
-  cancel-in-progress: true
+  # A branch's newer push replaces its run. A run on main finishes, queued behind the
+  # one before it (as Rust CI and the data run do): with merges every few minutes and a
+  # run of 45 minutes, cancelling on main left no merge commit judged (O60, 2026-11-30).
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -123,7 +126,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v1-${{ hashFiles('CppSource/**') }}
+          key: client-oracle-runs-v2-${{ hashFiles('CppSource/**') }}
           path: ${{ runner.temp }}/oracle-out
 
       - name: Run the oracle scripts
@@ -147,6 +150,10 @@ jobs:
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
         #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
+        #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
+        #          the new player's ship and five units of commodity_water: the inventory's
+        #          commodities and a commodity's trade routes, then a save the account
+        #          folder's deny ACE makes fail (NN_Error 0x5cd) (P5.10)
         # Each run's user folder afterwards is copied to its out\user (the saves, for the port's
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
@@ -233,6 +240,10 @@ jobs:
             $diag = "$env:RUNNER_TEMP\oracle-out\diag-$name"
             New-Item -ItemType Directory -Force (Split-Path $out), $diag | Out-Null
             Reset $reset
+            # The user folder as the run starts (after any save recipe), where a port run of
+            # tests/fixtures/port_runs.txt judged against this run starts from.
+            New-Item -ItemType Directory -Force $out | Out-Null
+            Copy-Item $user "$out\user-start" -Recurse -Force
             Remove-Item $spew -ErrorAction SilentlyContinue
             [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
             $start = Get-Date
@@ -288,7 +299,7 @@ jobs:
           # player docked without a ship (the save has no ship_archetype), so the new player's
           # ship and equipment from the run folder's newplayer.fl go in with the position.
           # Only the runner's user folder changes; no save is committed (decision O15).
-          function SpaceSave {
+          function SpaceSave([string]$Pos = '-33267,0,-26300') {
             $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
             if (-not $save) { Write-Host 'SpaceSave: no AutoSave.fl'; return }
             # Only the [Player] section's keys; other sections keep theirs.
@@ -303,7 +314,7 @@ jobs:
               if ($l -match '^\s*\[(.+)\]') { $section = $Matches[1] }
               if ($section -ne 'Player') { $l; continue }
               if ($l -match '^\s*(base|last_base|location|pos|rotate|ship_archetype|equip|cargo)\s*=') { continue }
-              if ($l -match '^\s*system\s*=') { 'system = he01'; 'pos = -33267,0,-26300'; 'rotate = 0,0,0'; $ship; continue }
+              if ($l -match '^\s*system\s*=') { 'system = he01'; "pos = $Pos"; 'rotate = 0,0,0'; $ship; continue }
               $l
             }
             $lines | Set-Content -Encoding ascii $save.FullName
@@ -312,6 +323,9 @@ jobs:
             Get-Content $save.FullName | Where-Object { $_ -match '^\s*(system|base|last_base|location|pos|rotate|ship_archetype)\s*=' } | Write-Host
             Write-Host "SpaceSave: $($ship.Count) ship lines from newplayer.fl"
           }
+          # CargoSave (k1) starts from the base's save as v1 left it.
+          Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1 |
+            Copy-Item -Destination "$env:RUNNER_TEMP\base_autosave.fl"
           SpaceSave
           $result += RunOracle 'e1' 'environment_visit.txt' 'none'
           $result += RunOracle 'e2' 'environment_visit.txt' 'none'
@@ -321,6 +335,51 @@ jobs:
           $result += RunOracle 't1' 'hud_target.txt' 'none'
           SpaceSave
           $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
+          # The cargo scanner in flight (P5.11): SpaceSave with the player about 1 km from he01's
+          # parked ships (4495,709..723,-21608..-21633), inside the new player's scanner's cargo
+          # scan range of 2000.
+          SpaceSave '4495,700,-22600'
+          $result += RunOracle 'n1' 'hud_scanner.txt' 'none'
+          # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
+          # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
+          # them, and five units of commodity_water (in he01_01_Base's market); the base stays.
+          # Run last (after f1), so the earlier runs' saves are unchanged. No save is committed (O15).
+          function CargoSave {
+            $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
+            if (-not $save -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host 'CargoSave: no AutoSave.fl'; return }
+            $ship = @()
+            $template = ''
+            foreach ($l in Get-Content "$run\newplayer.fl") {
+              if ($l -match '^\s*\[(.+)\]') { $template = $Matches[1] }
+              if ($template -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { $ship += $l.Trim() }
+            }
+            $ship += 'cargo = commodity_water, 5'
+            $section = ''
+            $lines = foreach ($l in Get-Content "$env:RUNNER_TEMP\base_autosave.fl") {
+              if ($l -match '^\s*\[(.+)\]') {
+                if ($section -eq 'Player') { $ship }
+                $section = $Matches[1]
+              }
+              if ($section -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { continue }
+              $l
+            }
+            $lines | Set-Content -Encoding ascii $save.FullName
+            $save.LastWriteTime = Get-Date
+            Write-Host "CargoSave: $($save.FullName)"
+            Get-Content $save.FullName | Where-Object { $_ -match '^\s*(system|base|ship_archetype|cargo)\s*=' } | Write-Host
+          }
+          CargoSave
+          # k1's failed save (NN_Error 0x5cd): the user may not add files to the account folder
+          # during the run, so a new save's file cannot be created; the existing saves stay
+          # writable (a deny ACE on the folder alone, not inherited). Removed after the run.
+          $acct = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
+          if ($acct) {
+            icacls "$acct" /deny "${env:USERNAME}:(WD)" | Write-Host
+          } else {
+            Write-Host 'k1: no account folder; the failed save will not fail'
+          }
+          $result += RunOracle 'k1' 'cargo_screens.txt' 'none'
+          if ($acct) { icacls "$acct" /remove:d "${env:USERNAME}" | Write-Host }
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
@@ -400,6 +459,11 @@ jobs:
           # tree dumps labelled bar-news, bar-missions and their closes.
           cargo test --locked -p game-app --test bar_vendors_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A commodity's trade routes (P5.10) against run k1's tree dumps labelled
+          # commodity-by-base and its close, then the failed save's error box (error-save-failed,
+          # error-closed).
+          cargo test --locked -p game-app --test cargo_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface windows of the start-up, the loading screen's bar and the main menu's column (P5.1) against
           # the first tree dump.
           cargo test --locked -p game-app --test boot_interface_data --test loading_screen_data --test intro_menu_data --test char_select_single_data --test options_data -- --nocapture
@@ -451,6 +515,11 @@ jobs:
           # The load game (P5.3): s2's saves loaded as l1 loads them, then the base entered through client state 3's flow (P5.9), up to frame 221.
           cargo test --locked -p outpost-frontier --test load_game -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The HUD in flight through the whole client (P5.7): hud_target.txt run by the
+          # client's context over the in-process server from t1's user folder, against run t1;
+          # and the cargo scanner (P5.11): hud_scanner.txt from n1's user folder against run n1.
+          cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run the port's client
         # The Rust OutpostFrontier.exe in its +oracle mode (decision O53 (2)) on menu_walk.txt
@@ -481,6 +550,43 @@ jobs:
           Write-Host "The port's client: exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
           Get-Content "$env:RUNNER_TEMP\port-stdout.txt", "$env:RUNNER_TEMP\port-stderr.txt" -ErrorAction SilentlyContinue | Write-Host
 
+      - name: Run the port's scripts
+        # The port runs of crates/game-app/tests/fixtures/port_runs.txt (P5.1, the port's
+        # +oracle beyond the menu): for each line, the port's executable that the step above
+        # built, on the line's script, from the user folder its C++ run started with
+        # (oracle-out\<cpp>\user-start, written by RunOracle after any save recipe), into
+        # oracle-out\<name>. The registry key is left as the earlier runs left it. A missing
+        # executable or user folder is reported and the run skipped; the comparison below then
+        # fails for want of the port's files.
+        if: ${{ always() }}
+        timeout-minutes: 60
+        shell: pwsh
+        run: |
+          $run = "$env:RUNNER_TEMP\run"
+          $exe = "$run\OutpostFrontierPort.exe"
+          if (-not (Test-Path $exe)) { Write-Host "port runs: no port executable"; exit 0 }
+          $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
+          # A panic's backtrace in the run's stderr, which the step prints.
+          $env:RUST_BACKTRACE = '1'
+          $list = Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') }
+          foreach ($line in $list) {
+            $f = $line.Trim() -split '\s+'
+            $name = $f[0]; $script = "$PWD\CppSource\OutpostFrontier\oracle\$($f[1])"; $cpp = $f[2]
+            $from = "$env:RUNNER_TEMP\oracle-out\$cpp\user-start"
+            if (-not (Test-Path $from)) { Write-Host "${name}: no starting user folder of run $cpp"; continue }
+            $out = "$env:RUNNER_TEMP\oracle-out\$name"
+            Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force (Split-Path $user) | Out-Null
+            Copy-Item $from $user -Recurse -Force
+            Get-ChildItem $user -Recurse -Filter '*.fl' | ForEach-Object { Write-Host "${name} save: $($_.FullName) $($_.LastWriteTime)" }
+            $start = Get-Date
+            $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\$name-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\$name-stderr.txt"
+            if (-not $p.WaitForExit(600000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
+            Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
+            Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
+            if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
+          }
+
       - name: Compare the port's client with the C++ client
         # Run port against run w (both on a fresh user folder): keymap.jsonl whole, the IClient
         # lines of frame 0 (the single-player login), and session.jsonl's display and seed records.
@@ -510,7 +616,7 @@ jobs:
         # Run port against run w (both on a fresh user folder), in game-app's
         # tests/client_run_data.rs: session.jsonl's screen, dump and waitscreen records and the
         # script lines' results, and every tree.jsonl dump without rtti; the screenshots' names
-        # are masked (the port takes none yet, D1114). The intro base's room screen line is
+        # are compared (the port's PrintScreen). The intro base's room screen line is
         # removed from both session.jsonl files before they are compared, and the dump heads'
         # room is masked: the port does not enter the intro base yet (D1107). The Options page's
         # key names, gamma row and video mode text are masked (D1111, compare::PORT_RUN). Each
@@ -524,6 +630,19 @@ jobs:
           OUTPOST_CLIENT_ORACLE_PORT_DIR: ${{ runner.temp }}\oracle-out\port
         run: |
           cargo test --locked -p game-app --test client_run_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compare the port's scripts with the C++ client
+        # Each port run of tests/fixtures/port_runs.txt against its C++ run, in game-app's
+        # tests/port_runs_data.rs: session.jsonl's screen, dump, waitscreen and script records up
+        # to the line's until dump, and the listed dumps' window trees, with the menu run's masks
+        # and tolerances, each counted by its divergence row (decision O53 (4)).
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
+        run: |
+          cargo test --locked -p game-app --test port_runs_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compare the runs

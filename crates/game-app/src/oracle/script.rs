@@ -48,6 +48,24 @@ pub trait OracleHost {
     ///
     /// The note when the line did not run.
     fn click(&mut self, spec: &str) -> Result<String, String>;
+    /// `DoClickAt(spec)`: the cursor put over the target, then a click.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn click_at(&mut self, spec: &str) -> Result<String, String> {
+        let _ = spec;
+        Err("not ported yet".into())
+    }
+    /// `DoRow(rest)`: a list's row pressed.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn row(&mut self, rest: &str) -> Result<String, String> {
+        let _ = rest;
+        Err("not ported yet".into())
+    }
     /// `G_PendingClientStateId = id`.
     fn set_pending_state(&mut self, id: u32);
     /// `DoFire(arg)`: the player's ship fires (P5.6). The note either way.
@@ -59,6 +77,31 @@ pub trait OracleHost {
         let _ = arg;
         Err("not ported yet".into())
     }
+    /// The gates the last successful `command` left (`DoCommand`'s
+    /// `cmdgates` record, written after its dispatches), taken once.
+    fn take_cmd_gates(&mut self) -> Option<CmdGates> {
+        None
+    }
+}
+
+/// `DoCommand`'s `cmdgates` record: the command's id and, after its
+/// dispatches, the gates `NN_MainButton::OnEvent` and the HUD's handlers
+/// test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CmdGates {
+    pub id: u32,
+    /// `G_bNnScreenUp`.
+    pub nn_screen: bool,
+    /// `GetClientMouseCursorDrawFlag()`.
+    pub cursor: i32,
+    /// `IsClientServerTickPaused()`.
+    pub paused: bool,
+    /// `IsClientLocationInTransition()`.
+    pub transition: bool,
+    /// `HudIsMousePickBlocked()`.
+    pub pick_blocked: bool,
+    /// `HudGetInputFocus() != nullptr`.
+    pub focus: bool,
 }
 
 /// `isspace` in the "C" locale.
@@ -72,7 +115,7 @@ fn trim(text: &str) -> &str {
 }
 
 /// `FirstWord`: the first blank-separated word and the trimmed rest.
-fn first_word(text: &str) -> (&str, &str) {
+pub(crate) fn first_word(text: &str) -> (&str, &str) {
     let end = text.find(is_space).unwrap_or(text.len());
     (&text[..end], trim(&text[end..]))
 }
@@ -364,9 +407,29 @@ impl OracleScript {
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
-            "command" => return host.command(rest),
+            "command" => {
+                let result = host.command(rest);
+                // `DoCommand` writes its gates before the command's script
+                // record.
+                if result.is_ok()
+                    && let Some(g) = host.take_cmd_gates()
+                {
+                    let mut j = self.head("cmdgates");
+                    j.uint("id", g.id)
+                        .bool("nnscreen", g.nn_screen)
+                        .int("cursor", g.cursor)
+                        .bool("paused", g.paused)
+                        .bool("transition", g.transition)
+                        .bool("pickblocked", g.pick_blocked)
+                        .bool("focus", g.focus);
+                    self.session.push(j.finish());
+                }
+                return result;
+            }
             "key" => return host.key(rest),
             "click" => return host.click(rest),
+            "clickat" => return host.click_at(rest),
+            "row" => return host.row(rest),
             "fire" => return host.fire(rest),
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
@@ -485,6 +548,37 @@ mod tests {
         fn set_pending_state(&mut self, id: u32) {
             self.pending = Some(id);
         }
+        fn take_cmd_gates(&mut self) -> Option<CmdGates> {
+            Some(CmdGates {
+                id: 15,
+                cursor: 1,
+                pick_blocked: true,
+                ..CmdGates::default()
+            })
+        }
+    }
+
+    #[test]
+    fn command_gates_read_as_the_cpp_ones() {
+        let script = "command USER_CANCEL\ncommand USER_NOPE\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        let lines = &s.session()[1..];
+        // The gates come before the command's own record, and only for a
+        // command that ran.
+        assert_eq!(
+            lines[0],
+            r#"{"frame":1,"rec":"cmdgates","id":15,"nnscreen":false,"cursor":1,"paused":false,"transition":false,"pickblocked":true,"focus":false}"#
+        );
+        assert_eq!(
+            lines[1],
+            r#"{"frame":1,"rec":"script","line":1,"text":"command USER_CANCEL","ok":true}"#
+        );
+        assert_eq!(
+            lines[2],
+            r#"{"frame":1,"rec":"script","line":2,"text":"command USER_NOPE","ok":false,"note":"no such command"}"#
+        );
     }
 
     #[test]

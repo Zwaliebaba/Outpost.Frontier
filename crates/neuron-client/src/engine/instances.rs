@@ -69,7 +69,148 @@ pub struct EngineInstances<'a, B: Backend + 'static> {
     pub(super) material_cache: &'a mut MaterialCache,
 }
 
+/// The scene engine and its animation system, shared (`NeuronRuntime::Engine`
+/// and `NeuronRuntime::Anim` as a scene script's objects call them): a
+/// clone stays valid while the engine lives, so an object attached to a
+/// script's entity can hold one.
+#[derive(Clone)]
+pub struct SceneHandle {
+    scene: SharedScene,
+    animation: SharedAnimation,
+}
+
+impl std::fmt::Debug for SceneHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SceneHandle")
+    }
+}
+
+impl PartialEq for SceneHandle {
+    /// The same engine.
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.scene, &other.scene)
+    }
+}
+
+impl SceneHandle {
+    /// `f` on the scene engine (a hardpoint summary's walk).
+    pub fn with_scene<R>(&self, f: impl FnOnce(&neuron_core::scene::Engine) -> R) -> R {
+        f(&self.scene.borrow())
+    }
+
+    /// `IHardpoint::ConnectHardpoints(a, key_a, b, key_b)`: `b` joined to
+    /// `a` at the hardpoints of those name CRCs; 0 on success (see
+    /// [`neuron_core::scene::connect_hardpoints`]).
+    pub fn connect_hardpoints(
+        &self,
+        a: Option<InstanceId>,
+        crc_a: u32,
+        b: Option<InstanceId>,
+        crc_b: u32,
+    ) -> u32 {
+        neuron_core::scene::connect_hardpoints(&mut self.scene.borrow_mut(), a, crc_a, b, crc_b)
+    }
+
+    /// `IEngine::DestroyInstance`.
+    pub fn destroy_instance(&self, instance: InstanceId) {
+        self.scene.borrow_mut().destroy_instance(instance);
+    }
+
+    /// `IEngine::GetInstancePosition` (the origin for -1).
+    #[must_use]
+    pub fn instance_position(&self, instance: Option<InstanceId>) -> neuron_core::math::Vector {
+        self.scene.borrow().instance_position(instance)
+    }
+
+    /// `IEngine::GetInstanceOrientation` (the identity for -1).
+    #[must_use]
+    pub fn instance_orientation(&self, instance: Option<InstanceId>) -> neuron_core::math::Matrix {
+        self.scene.borrow().instance_orientation(instance)
+    }
+
+    /// `IEngine::SetInstancePosition`.
+    pub fn set_instance_position(
+        &self,
+        instance: Option<InstanceId>,
+        position: neuron_core::math::Vector,
+    ) {
+        self.scene
+            .borrow_mut()
+            .set_instance_position(instance, position);
+    }
+
+    /// `IEngine::SetInstanceOrientation`.
+    pub fn set_instance_orientation(
+        &self,
+        instance: Option<InstanceId>,
+        rows: &neuron_core::math::Matrix,
+    ) {
+        self.scene
+            .borrow_mut()
+            .set_instance_orientation(instance, rows);
+    }
+
+    /// `IEngine::UpdateInstance(instance, flags, 0)`.
+    pub fn update_instance(&self, instance: Option<InstanceId>, flags: u32) {
+        self.scene.borrow_mut().update_instance(instance, flags);
+    }
+
+    /// `IAnimation2::PlayScript(script, root, name, 0, 0)`: the playback,
+    /// `None` (-1) when the script has no such animation.
+    pub fn play_script(
+        &self,
+        script: &std::sync::Arc<AnimScript>,
+        root: Option<InstanceId>,
+        name: &[u8],
+    ) -> Option<u32> {
+        let scene = self.scene.borrow();
+        self.animation
+            .borrow_mut()
+            .play_script(&scene, script, root, name, 0, 0)
+    }
+
+    /// `IAnimation2::EvalPlayback(id, flags, start, speed, blend, scale,
+    /// factor, 0)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_playback(
+        &self,
+        id: u32,
+        flags: u32,
+        start: f32,
+        speed: f32,
+        blend: f32,
+        scale: f32,
+        factor: f32,
+    ) -> u32 {
+        let scene = self.scene.borrow();
+        self.animation
+            .borrow_mut()
+            .eval_playback(&scene, id, flags, start, speed, blend, scale, factor, None)
+    }
+
+    /// `IAnimation2::StopPlayback`.
+    pub fn stop_playback(&self, id: u32) {
+        let scene = self.scene.borrow();
+        self.animation.borrow_mut().stop_playback(&scene, id);
+    }
+
+    /// `IAnimation2::DestroyScript` on a playback.
+    pub fn destroy_playback(&self, id: u32) {
+        let scene = self.scene.borrow();
+        self.animation.borrow_mut().destroy_script(&scene, id);
+    }
+}
+
 impl<B: Backend + 'static> Engine<B> {
+    /// The shared scene and animation (`SceneHandle`).
+    #[must_use]
+    pub fn scene_handle(&self) -> SceneHandle {
+        SceneHandle {
+            scene: self.scene.clone(),
+            animation: self.animation.clone(),
+        }
+    }
+
     /// The instance calls' parts of the engine.
     pub fn instances(&mut self) -> EngineInstances<'_, B> {
         EngineInstances {
@@ -104,6 +245,15 @@ impl<B: Backend + 'static> Engine<B> {
 }
 
 impl<B: Backend + 'static> EngineInstances<'_, B> {
+    /// The shared scene and animation (`SceneHandle`).
+    #[must_use]
+    pub fn scene_handle(&self) -> SceneHandle {
+        SceneHandle {
+            scene: self.scene.clone(),
+            animation: self.animation.clone(),
+        }
+    }
+
     /// An archive of the data opened by its path
     /// (`DAEngine_create_filesystem`), if it opens.
     #[must_use]

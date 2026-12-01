@@ -9,18 +9,25 @@ pub mod base;
 pub mod boot_interface;
 pub mod cameras;
 pub mod chat;
+pub mod cinema;
 pub mod cli_arch;
 pub mod client;
 pub mod client_services;
 pub mod client_state;
+pub mod debris;
+pub mod debris_arch;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
 pub mod environment;
+pub mod equip_fx;
+pub mod explosion;
 pub mod flash_light;
 pub mod frame;
+pub mod fx_host;
 pub mod gf_light;
 pub mod hud;
+pub mod hud_camera;
 pub mod hud_events;
 pub mod input_router;
 pub mod intro;
@@ -42,12 +49,14 @@ pub mod preferences;
 pub mod profile;
 pub mod receiver;
 pub mod render_mode;
+pub mod scene_lights;
 pub mod session;
 pub mod space_camera;
 pub mod space_camera_first;
 pub mod space_camera_third;
 pub mod space_effects;
 pub mod space_frame;
+pub mod space_scene;
 pub mod space_state;
 pub mod star_system;
 pub mod startup_config;
@@ -89,8 +98,8 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// the display is forced, the in-process server starts on the oracle's
 /// clock, and the script runs at the start of each frame on the fixed step
 /// until it ends; its files are written then. Key-map commands go to the
-/// screens' event handlers; no screenshot is taken and keys answer "not
-/// ported yet" (D1114).
+/// screens' event handlers; dumps take the renderer's screenshot and `key`
+/// posts to the window.
 #[cfg(windows)]
 pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::engine::{EngineConfig, FrameInput, windows::create_engine};
@@ -235,6 +244,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         });
         boot_interface::register(&mut ui.factory);
         neuronet::register(&mut ui.factory);
+        // `WINFACTORY<NavBar>`: the base's navigation bar (`NavBarEnsure`
+        // makes it on entering a room).
+        base::nav_bar::register(&mut ui.factory);
         boot_interface::create(ui);
     }
     // SavePerfOptions with the mode the device took.
@@ -281,7 +293,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.hud_ini = hud_ini;
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
-    cx.core.preferences.perf = perf.clone();
+    cx.set_perf_options(perf.clone());
     cx.core.preferences.display = nn_preferences::DisplayMode {
         width: taken.width.cast_signed(),
         height: taken.height.cast_signed(),
@@ -381,8 +393,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             cx.core.mouse_buttons = buttons;
             let mut ime = w.ime();
             let pumped = {
-                let mut router =
-                    input_router::GameRouter::new(&mut cx.interface, &mut ime, cursor, wheel);
+                let route = input_router::KeyRoute {
+                    events: &cx.core.events,
+                    keymap: &cx.core.keymap,
+                    held: &mut cx.core.held_keys,
+                };
+                let mut router = input_router::GameRouter::new(
+                    &mut cx.interface,
+                    &mut ime,
+                    route,
+                    cursor,
+                    wheel,
+                );
                 let pumped = w.pump_routed(&mut router);
                 let events = match &pumped {
                     Pump::Events(events) | Pump::Quit(_, events) => events,
@@ -428,6 +450,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
+        // The space state's active camera, else the still one.
+        let mut scene_camera = states.scene_camera();
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
@@ -452,7 +476,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         let mouse = window
             .as_mut()
             .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
-        let report = cx.interface.frame_scene(input, &mut camera, mouse, scene);
+        let frame_camera: &mut dyn neuron_client::render::appearance::Camera =
+            match scene_camera.as_mut() {
+                Some(c) => c,
+                None => &mut camera,
+            };
+        let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run

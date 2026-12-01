@@ -12,13 +12,14 @@ pub mod iclient;
 pub mod json;
 pub mod keymap;
 pub mod layout;
+pub mod port_runs;
 pub mod room;
 pub mod script;
 pub mod tree;
 
 use std::cell::RefCell;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use neuron_client::ui::services::HudRecord;
 use neuron_client::ui::tree::Ui;
@@ -134,10 +135,39 @@ impl OracleRun {
     }
 }
 
+/// What the oracle mode needs of the engine beside the interface: the
+/// renderer's screenshot and the window's posted keys.
+pub trait OracleDevice {
+    /// `IRPTexture::PrintScreen(nullptr, name)`: the file's bytes of the
+    /// scene the last frame presented; none when the renderer has no scene
+    /// or `name` names no format it writes.
+    fn screenshot(&mut self, name: &str) -> Option<Vec<u8>>;
+    /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
+    /// ...)`: false when either post failed (or there is no window).
+    fn post_key(&mut self, vk: u32) -> bool;
+}
+
+/// The device of a client without an engine or a window: no scene to
+/// read, no window to post to.
+pub struct NoDevice;
+
+impl OracleDevice for NoDevice {
+    fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn post_key(&mut self, _: u32) -> bool {
+        false
+    }
+}
+
 /// The client's answers to the script for one frame: the tree of its
-/// interface, clicks on it and the key map's commands; no screenshot or key
-/// yet (D1114); the pending state it takes.
+/// interface, its screenshot, clicks on it, the key map's commands and the
+/// posted keys; the pending state it takes.
 pub struct ClientHost<'a> {
+    /// The renderer's screenshot and the window's keys.
+    pub device: &'a mut dyn OracleDevice,
+    /// The output folder the screenshots go to.
+    pub out: &'a Path,
     /// The engine's interface (the `Win3D` registry), when it has one.
     pub ui: Option<&'a mut Ui>,
     /// The state the script asked for (`state`, or 1 at its end).
@@ -148,6 +178,12 @@ pub struct ClientHost<'a> {
     pub events: &'a RefCell<HudEvents>,
     /// The `fire` command's distance, for the space state's next update.
     pub fire: &'a mut Option<u32>,
+    /// `G_bNnScreenUp`, for the `cmdgates` record.
+    pub nn_screen_up: bool,
+    /// `IsClientLocationInTransition()`, for the `cmdgates` record.
+    pub in_transition: bool,
+    /// The gates the last `command` left.
+    pub gates: Option<script::CmdGates>,
 }
 
 impl ClientHost<'_> {
@@ -197,6 +233,7 @@ impl ClientHost<'_> {
         } else {
             -1
         };
+        self.gates = Some(self.cmd_gates(id));
         Ok(format!(
             "id={id} active={} vk={} mods={} down={down} up={up}",
             i32::from(active.is_some()),
@@ -206,10 +243,41 @@ impl ClientHost<'_> {
     }
 }
 
+impl ClientHost<'_> {
+    /// `DoCommand`'s gates after its dispatches. The pause reads
+    /// `ShouldSkipLocalServerTick`, which is `IsClientServerTickPaused` in
+    /// single player, and the pick blocking is the port's
+    /// `HudIsMousePickBlocked` (D1230). Without an interface: no cursor,
+    /// no pause, blocked, no focus.
+    fn cmd_gates(&mut self, id: u32) -> script::CmdGates {
+        let focus = self.events.borrow().input_focus().is_some();
+        let (cursor, paused, pick_blocked) = match self.ui.as_deref_mut() {
+            Some(ui) => (
+                i32::from(ui.cursor_drawn),
+                ui.services.skip_local_server_tick(),
+                crate::hud::contact_list::mouse_pick_blocked(ui),
+            ),
+            None => (0, false, true),
+        };
+        script::CmdGates {
+            id,
+            nn_screen: self.nn_screen_up,
+            cursor,
+            paused,
+            transition: self.in_transition,
+            pick_blocked,
+            focus,
+        }
+    }
+}
+
 impl script::OracleHost for ClientHost<'_> {
-    /// Not ported yet (D1114): no screenshot is taken.
-    fn take_shot(&mut self, _: &str) -> bool {
-        false
+    /// `TakeShot`: `PrintScreen` into `<out>\\<name>`; false when the
+    /// renderer made no file or it could not be written.
+    fn take_shot(&mut self, name: &str) -> bool {
+        self.device
+            .screenshot(name)
+            .is_some_and(|bytes| std::fs::write(self.out.join(name), bytes).is_ok())
     }
     fn tree(&mut self, dump: u32) -> tree::TreeDump {
         self.ui
@@ -220,10 +288,17 @@ impl script::OracleHost for ClientHost<'_> {
     fn command(&mut self, nickname: &str) -> Result<String, String> {
         self.do_command(nickname)
     }
-    /// Not ported yet (D1114): posting `WM_KEYDOWN` and `WM_KEYUP` to the
-    /// window needs the window and the key map's routing of key messages.
-    fn key(&mut self, _: &str) -> Result<String, String> {
-        Err("not ported yet".into())
+    /// `DoKey(arg)`: a virtual key from 1 to 0xff, its key down and key up
+    /// posted to the window ("posted", else "post failed").
+    fn key(&mut self, arg: &str) -> Result<String, String> {
+        let vk = script::parse_unsigned(arg)
+            .filter(|vk| (1..=0xff).contains(vk))
+            .ok_or("bad virtual key")?;
+        if self.device.post_key(vk) {
+            Ok("posted".into())
+        } else {
+            Err("post failed".into())
+        }
     }
     fn click(&mut self, spec: &str) -> Result<String, String> {
         match self.ui.as_deref_mut() {
@@ -231,8 +306,23 @@ impl script::OracleHost for ClientHost<'_> {
             None => Err("not found".into()),
         }
     }
+    fn click_at(&mut self, spec: &str) -> Result<String, String> {
+        match self.ui.as_deref_mut() {
+            Some(ui) => tree::click_at(ui, spec),
+            None => Err("not found".into()),
+        }
+    }
+    fn row(&mut self, rest: &str) -> Result<String, String> {
+        match self.ui.as_deref_mut() {
+            Some(ui) => tree::row(ui, rest),
+            None => Err("not found".into()),
+        }
+    }
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
+    }
+    fn take_cmd_gates(&mut self) -> Option<script::CmdGates> {
+        self.gates.take()
     }
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
@@ -245,5 +335,109 @@ impl script::OracleHost for ClientHost<'_> {
         };
         *self.fire = Some(distance);
         Ok(String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use script::OracleHost as _;
+
+    /// A device that gives `bytes` as every screenshot (none without) and
+    /// answers `posted` to every key, recording the keys.
+    struct FakeDevice {
+        bytes: Option<Vec<u8>>,
+        posted: bool,
+        keys: Vec<u32>,
+    }
+
+    impl OracleDevice for FakeDevice {
+        fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
+            self.bytes.clone()
+        }
+        fn post_key(&mut self, vk: u32) -> bool {
+            self.keys.push(vk);
+            self.posted
+        }
+    }
+
+    fn with_host<R>(
+        device: &mut dyn OracleDevice,
+        out: &Path,
+        f: impl FnOnce(&mut ClientHost<'_>) -> R,
+    ) -> R {
+        let keymap = key_map::KeyMap::default();
+        let events = RefCell::new(HudEvents::default());
+        let (mut pending, mut fire) = (None, None);
+        f(&mut ClientHost {
+            device,
+            out,
+            ui: None,
+            pending_state: &mut pending,
+            keymap: &keymap,
+            events: &events,
+            fire: &mut fire,
+            nn_screen_up: false,
+            in_transition: false,
+            gates: None,
+        })
+    }
+
+    #[test]
+    fn a_shot_is_the_devices_file_in_the_output_folder() {
+        let out = std::env::temp_dir().join(format!("oracle-shot-{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        let name = "shot_0001_menu-1.bmp";
+        let mut device = FakeDevice {
+            bytes: Some(b"BM-scene".to_vec()),
+            posted: true,
+            keys: Vec::new(),
+        };
+        assert!(with_host(&mut device, &out, |h| h.take_shot(name)));
+        assert_eq!(std::fs::read(out.join(name)).unwrap(), b"BM-scene");
+        // No scene (a recording backend, no engine): no file, and the
+        // script records the shot's name as "".
+        assert!(!with_host(&mut NoDevice, &out, |h| h.take_shot("shot_0002_x.bmp")));
+        assert!(!out.join("shot_0002_x.bmp").exists());
+        // An output folder that cannot take the file.
+        let missing = out.join("missing");
+        assert!(!with_host(&mut device, &missing, |h| h.take_shot(name)));
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn key_posts_a_virtual_key_and_notes_as_the_cpp_does() {
+        let out = std::env::temp_dir();
+        let mut device = FakeDevice {
+            bytes: None,
+            posted: true,
+            keys: Vec::new(),
+        };
+        assert_eq!(
+            with_host(&mut device, &out, |h| h.key("27")),
+            Ok("posted".into())
+        );
+        assert_eq!(
+            with_host(&mut device, &out, |h| h.key("0x70")),
+            Ok("posted".into())
+        );
+        assert_eq!(device.keys, [27, 0x70]);
+        for bad in ["", "0", "256", "x", "27 ", "-1"] {
+            assert_eq!(
+                with_host(&mut device, &out, |h| h.key(bad)),
+                Err("bad virtual key".into()),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(device.keys.len(), 2, "a bad key posts nothing");
+        device.posted = false;
+        assert_eq!(
+            with_host(&mut device, &out, |h| h.key("13")),
+            Err("post failed".into())
+        );
+        assert_eq!(
+            with_host(&mut NoDevice, &out, |h| h.key("13")),
+            Err("post failed".into())
+        );
     }
 }

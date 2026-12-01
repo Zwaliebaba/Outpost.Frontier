@@ -15,6 +15,7 @@ use neuron_client::engine::{
 use neuron_client::render::appearance::Camera;
 use neuron_client::render::deformable::AimDesc;
 use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::render::ff::screenshot::ScreenshotError;
 use neuron_client::render::particles::PoolKind;
 use neuron_client::render::stack::StackEngine;
 use neuron_client::text::font::fake::FakeBackend;
@@ -121,6 +122,15 @@ fn the_engine_draws_frames_of_the_original_data() {
     let mut engine: Engine<RecordingBackend> =
         Engine::new(config, RecordingBackend::default()).expect("the engine");
     let lifecycle = engine.lifecycle();
+
+    // `PrintScreen` beside the interface (the oracle's dump): the name's
+    // format checked first, then the scene, which a recording backend
+    // cannot read.
+    engine.with_ui_and_screenshot(|ui, shot| {
+        assert!(ui.is_some(), "the interface beside the screenshot");
+        assert_eq!(shot("shot_0001_menu-1.bmp"), Err(ScreenshotError::NoScene));
+        assert_eq!(shot("shot_0001_menu-1"), Err(ScreenshotError::NoExtension));
+    });
 
     // What construction loaded from the data.
     let fonts = engine.fonts().map_or(0, |f| f.fonts.len());
@@ -1209,4 +1219,44 @@ fn the_space_effects_drive_an_engine_effect() {
     assert!(set.get(id).is_none(), "the effect ended after its second");
     assert_eq!(engine.fx_double_calls(), doubled, "one owner per effect");
     assert_eq!(engine.fx_mesh_count(), (0, 0), "its meshes were released");
+}
+
+/// `WarmUpEffectShapes` over the shipped `[Data] effect_shapes` file:
+/// the beams' `code_beam` shape is found with a texture handle, a name the
+/// file does not hold is not, and a file that does not open is named.
+#[test]
+fn the_effect_shapes_give_the_beam_texture() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    assert_eq!(
+        engine.effect_shape_handle(b"code_beam", 0),
+        None,
+        "not warmed up"
+    );
+    let notices = engine.warm_up_effect_shapes(&[
+        b"fx\\effect_shapes.ini".to_vec(),
+        b"fx\\no_such_shapes.ini".to_vec(),
+    ]);
+    assert_eq!(notices, ["fx\\no_such_shapes.ini: not loaded"]);
+    let handle = engine.effect_shape_handle(b"code_beam", 0);
+    assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
+    assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
 }

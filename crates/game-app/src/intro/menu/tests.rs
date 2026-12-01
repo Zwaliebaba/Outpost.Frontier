@@ -10,6 +10,12 @@ struct Host {
     page: bool,
     left_base: u32,
     loading_screens: u32,
+    /// What `select_character` and `select_auto_save` answer, and the
+    /// selections asked (the row data word, -1 for the autosave).
+    selects: bool,
+    selected: Vec<i32>,
+    base: u32,
+    latch: i32,
 }
 
 impl MenuHost for Host {
@@ -40,6 +46,20 @@ impl MenuHost for Host {
     }
     fn first_settled_frame(&mut self, _: &mut Ui) {
         self.settled += 1;
+    }
+    fn intro_mode_latch(&self) -> i32 {
+        self.latch
+    }
+    fn select_character(&mut self, data: i32) -> bool {
+        self.selected.push(data);
+        self.selects
+    }
+    fn select_auto_save(&mut self) -> bool {
+        self.selected.push(-1);
+        self.selects
+    }
+    fn player_base_id(&self) -> u32 {
+        self.base
     }
 }
 
@@ -136,4 +156,34 @@ fn a_poll_that_moves_the_state_does_not_run_the_next_states_poll() {
     assert_eq!(nav.current, 10);
     nav.driver_update(&mut ui, &mut host);
     assert_eq!(host.screens, [1, 10]);
+}
+
+#[test]
+fn state_twelve_selects_the_chosen_character_and_enters_space_in_the_same_frame() {
+    let (mut ui, mut nav, mut host) = start();
+    nav.driver_update(&mut ui, &mut host);
+    host.selects = true;
+    nav.current = 12;
+    nav.character = 1;
+    nav.flag_20c = true;
+    // Entered 12, then 20, whose poll answers space (no base).
+    assert_eq!(nav.driver_update(&mut ui, &mut host), 2);
+    assert_eq!(host.screens, [1, 12, 20]);
+    assert_eq!(host.selected, [1]);
+    assert_eq!((host.loading_screens, host.left_base), (1, 1));
+    // A base's character enters the base's state.
+    host.base = 0x4000_0000 | 7;
+    assert_eq!(nav.driver_update(&mut ui, &mut host), 3);
+}
+
+#[test]
+fn state_twelve_without_a_chosen_character_takes_the_autosave_or_goes_to_five() {
+    let (mut ui, mut nav, mut host) = start();
+    nav.driver_update(&mut ui, &mut host);
+    host.latch = 4;
+    nav.current = 12;
+    assert_eq!(nav.driver_update(&mut ui, &mut host), 0);
+    assert_eq!(host.selected, [-1]);
+    assert_eq!(host.left_base, 0, "latch 4 keeps the intro base");
+    assert_eq!(nav.current, 5, "nothing was selected");
 }

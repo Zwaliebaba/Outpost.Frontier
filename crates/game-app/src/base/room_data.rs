@@ -289,7 +289,7 @@ fn float(ini: &mut IniReader, index: u32) -> f32 {
 
 /// `PetalInterfaceDatabase::get_category`: -1 for an empty or unknown name
 /// (the unknown one reported).
-fn petal_category(name: &[u8], reports: &mut Reports) -> i32 {
+pub(crate) fn petal_category(name: &[u8], reports: &mut Reports) -> i32 {
     const NAMES: [&[u8]; 7] = [
         b"Room",
         b"Spaceship",
@@ -478,6 +478,35 @@ impl RoomData {
                     "*** ERROR: script {} calls for setpoint {} which does not exist in room .ini",
                     lossy(script),
                     lossy(name)
+                ),
+            );
+        }
+        found
+    }
+
+    /// `find_camera`: the last camera of that name (`stricmp`), the miss
+    /// reported.
+    #[must_use]
+    pub fn find_camera(
+        &self,
+        name: &[u8],
+        script: &[u8],
+        reports: &mut Reports,
+    ) -> Option<&RoomCamera> {
+        let found = self
+            .cameras
+            .iter()
+            .rev()
+            .find(|c| c.name.as_deref().is_some_and(|n| eq_ignore_case(name, n)));
+        if found.is_none() {
+            reports.push(
+                ROOM_DATA,
+                0x557,
+                format!(
+                    "*** WARNING: script {} calls for camera {} which does not exist in room .ini = {}",
+                    lossy(script),
+                    lossy(name),
+                    lossy(&self.file)
                 ),
             );
         }

@@ -9,15 +9,18 @@
 //! (`{arch, sound, particle, light}`) holds a reference to each part; an
 //! owner's list holds companions for the effects attached to it.
 //!
-//! The particle part is ported. The sound and light parts are not yet: a
-//! spawn whose only parts would be those makes nothing (D1406).
+//! The particle and sound parts are ported. The light part is not yet: a
+//! spawn whose only part would be the light makes nothing (D1406).
 
+use neuron_client::audio::client::SourceKey;
 use neuron_client::render::effects::host::{ParticleHost, ParticleVis};
 use neuron_client::render::effects::particle::{ParticleArch, ParticleEffect, start_particle};
 use neuron_client::render::effects::set::{EffectHost, EffectId};
 use neuron_core::math::{Transform, Vector};
 
+use crate::audio::SoundSources;
 use crate::effect_arch::{EffectArch, EffectArchDb, VisEffectArch};
+use crate::fx_host::FxHost;
 use crate::space_effects::{SpaceEffects, walk_frame};
 
 /// The game options a spawn reads.
@@ -35,6 +38,8 @@ pub struct SpawnOptions {
 pub struct Companion {
     /// +0x00 the archetype's nickname id; `None` once cleared.
     pub arch: Option<u32>,
+    /// +0x04 the sound (a 3D source of the client's sounds).
+    pub sound: Option<SourceKey>,
     /// +0x08 the particle effect.
     pub particle: Option<EffectId>,
     /// +0x08 when the slot holds a beam instead (the beam weapons'
@@ -43,10 +48,10 @@ pub struct Companion {
 }
 
 impl Companion {
-    /// `CreateEffectCompanionAlive`: a particle that is not dead (the sound
-    /// and light parts are not ported, D1406).
+    /// `CreateEffectCompanionAlive`: a particle that is not dead, or a
+    /// sound that is playing (the light part is not ported, D1406).
     #[must_use]
-    pub fn alive(&self, effects: &SpaceEffects) -> bool {
+    pub fn alive(&self, effects: &SpaceEffects, sounds: &dyn SoundSources) -> bool {
         let particle = self
             .particle
             .and_then(|id| effects.particles.get(id))
@@ -56,28 +61,28 @@ impl Companion {
             .and_then(|id| effects.beams.get(id))
             .map(|b| b.base.flags);
         particle.or(beam).is_some_and(|flags| flags & 2 == 0)
+            || self.sound.is_some_and(|s| sounds.is_active(s))
     }
 
     /// A copy with its own references (`CliEffectListCopyPayload`).
     #[must_use]
-    pub fn copy(&self, effects: &mut SpaceEffects) -> Self {
+    pub fn copy(&self, effects: &mut SpaceEffects, sounds: &mut dyn SoundSources) -> Self {
         if let Some(id) = self.particle {
             effects.particles.add_ref(id);
         }
         if let Some(id) = self.beam {
             effects.beams.add_ref(id);
         }
+        if let Some(s) = self.sound {
+            sounds.add_ref(s);
+        }
         *self
     }
 
     /// `CliEffectCompanionArmStop`: the effect killed (its slot 1, a
-    /// particle's or a beam's).
-    pub fn arm_stop(
-        &self,
-        effects: &mut SpaceEffects,
-        host: &dyn EffectHost,
-        fx: &mut dyn ParticleHost,
-    ) {
+    /// particle's or a beam's), and the sound detached
+    /// (`SetPose(-1, identity)`) and stopped.
+    pub fn arm_stop(&self, effects: &mut SpaceEffects, host: &dyn EffectHost, fx: &mut dyn FxHost) {
         if let Some(id) = self.particle {
             let SpaceEffects {
                 particles,
@@ -100,16 +105,23 @@ impl Companion {
             let frame = walk_frame(types, *walk, beam_texture.is_some(), true, host);
             beams.kill(id, &frame, fx);
         }
+        if let Some(s) = self.sound {
+            fx.set_pose(s, None, &Transform::IDENTITY.to_words());
+            fx.stop(s);
+        }
     }
 
     /// `CliEffectCompanionClear`: each reference released, the companion
     /// emptied.
-    pub fn clear(&mut self, effects: &mut SpaceEffects, fx: &mut dyn ParticleHost) {
+    pub fn clear(&mut self, effects: &mut SpaceEffects, fx: &mut dyn FxHost) {
         if let Some(id) = self.particle.take() {
             effects.particles.release(id, fx);
         }
         if let Some(id) = self.beam.take() {
             effects.beams.release(id, fx);
+        }
+        if let Some(s) = self.sound.take() {
+            fx.release(s);
         }
         self.arch = None;
     }
@@ -126,8 +138,13 @@ pub struct EffectList {
 impl EffectList {
     /// `CliEffectListInsert`: a copy of `companion`, with its references,
     /// at the tail.
-    pub fn insert(&mut self, companion: &Companion, effects: &mut SpaceEffects) {
-        let copy = companion.copy(effects);
+    pub fn insert(
+        &mut self,
+        companion: &Companion,
+        effects: &mut SpaceEffects,
+        sounds: &mut dyn SoundSources,
+    ) {
+        let copy = companion.copy(effects, sounds);
         self.nodes.push(copy);
     }
 
@@ -139,13 +156,13 @@ impl EffectList {
         companion: &mut Companion,
         effects: &mut SpaceEffects,
         host: &dyn EffectHost,
-        fx: &mut dyn ParticleHost,
+        fx: &mut dyn FxHost,
     ) -> bool {
-        let Some(node) = self
-            .nodes
-            .iter_mut()
-            .find(|n| n.particle == companion.particle && n.beam == companion.beam)
-        else {
+        let Some(node) = self.nodes.iter_mut().find(|n| {
+            n.particle == companion.particle
+                && n.beam == companion.beam
+                && n.sound == companion.sound
+        }) else {
             return false;
         };
         node.clear(effects, fx);
@@ -161,7 +178,7 @@ impl EffectList {
         filter: Option<u32>,
         effects: &mut SpaceEffects,
         host: &dyn EffectHost,
-        fx: &mut dyn ParticleHost,
+        fx: &mut dyn FxHost,
     ) {
         for node in &mut self.nodes {
             if filter.is_some() && (node.arch.is_none() || node.arch != filter) {
@@ -190,9 +207,10 @@ impl EffectList {
     /// `part` or one of its descendants (`is_descendant(part, instance)`)
     /// leaves the list. With a new owner, one still alive (not dead) goes
     /// to the end of the new owner's list and follows the new owner;
-    /// every other is stopped and released. A node attached to no instance
-    /// (-1) stays. (The sound and light parts are not ported, D1406: a
-    /// node holds a particle or nothing.)
+    /// every other is stopped and released. The node's instance is its
+    /// particle's, else its sound's attach handle; a node with neither, or
+    /// attached to no instance (-1), stays. (The light part is not ported,
+    /// D1406.)
     pub fn detach_part(
         &mut self,
         part: i32,
@@ -200,15 +218,15 @@ impl EffectList {
         is_descendant: &dyn Fn(i32, i32) -> bool,
         effects: &mut SpaceEffects,
         host: &dyn EffectHost,
-        fx: &mut dyn ParticleHost,
+        fx: &mut dyn FxHost,
     ) {
         let mut kept = Vec::with_capacity(self.nodes.len());
         for mut node in std::mem::take(&mut self.nodes) {
-            let Some(instance) = node
-                .particle
-                .and_then(|id| effects.particles.get(id))
-                .map(|p| p.base.instance)
-            else {
+            let instance = match node.particle {
+                Some(id) => effects.particles.get(id).map(|p| p.base.instance),
+                None => node.sound.map(|s| fx.attach_handle(s)),
+            };
+            let Some(instance) = instance else {
                 kept.push(node);
                 continue;
             };
@@ -217,8 +235,8 @@ impl EffectList {
                 continue;
             }
             let moved = match new_owner.as_mut() {
-                Some(owner) if node.alive(effects) => {
-                    owner.list.insert(&node, effects);
+                Some(owner) if node.alive(effects, fx) => {
+                    owner.list.insert(&node, effects, fx);
                     if let Some(p) = node.particle.and_then(|id| effects.particles.get_mut(id)) {
                         p.base.watch = Some(owner.watch);
                     }
@@ -275,7 +293,7 @@ pub fn activate_beam(
     place: BeamActivation,
     list: &mut EffectList,
     host: &dyn EffectHost,
-    fx: &mut dyn ParticleHost,
+    fx: &mut dyn FxHost,
 ) -> BeamActivated {
     use neuron_client::render::effects::beam::{BeamEffect, BeamStart, start_beam};
     use neuron_core::math::{Matrix, look_matrix, mul_matrix};
@@ -327,7 +345,7 @@ pub fn activate_beam(
             out.companion.beam = None;
         }
     }
-    list.insert(&out.companion, effects);
+    list.insert(&out.companion, effects, fx);
     out
 }
 
@@ -453,7 +471,7 @@ fn wants_particle(db: &EffectArchDb, arch: &EffectArch, options: SpawnOptions) -
             .is_some_and(|v| !v.nickname.is_empty())
 }
 
-/// Where a spawn's particle goes.
+/// Where a spawn's particle and sound go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Placement {
     /// `CliCreateEffectOneShot`: attached to an owner's engine instance
@@ -468,7 +486,8 @@ pub enum Placement {
         local: Transform,
     },
     /// `CliCreateEffectWorldOneShot`: free in the world at `local`, with a
-    /// velocity for its sound.
+    /// velocity for its sound (and, in the reference, its particle's
+    /// `Pad4C`, which nothing ported reads).
     World {
         /// The world transform.
         local: Transform,
@@ -482,6 +501,12 @@ pub enum Placement {
 /// `[EFFECTS]` option is off, or when no part is alive after the start.
 /// Otherwise the answer is the companion (with its references) when
 /// `want_companion`, and the owner's list gets one too.
+///
+/// The sound part, for an archetype whose `snd_effect` the sounds know: a
+/// 3D source, attached with `SetPose(engine_index, local)` or placed in the
+/// world (slot 35 at the translation, then `SetVelocity`), set looping by
+/// the archetype's flag bit 0 and started; one that does not start is
+/// released.
 #[allow(clippy::too_many_arguments)]
 pub fn create_one_shot(
     effects: &mut SpaceEffects,
@@ -492,13 +517,33 @@ pub fn create_one_shot(
     options: SpawnOptions,
     want_companion: bool,
     host: &dyn EffectHost,
-    fx: &mut dyn ParticleHost,
+    fx: &mut dyn FxHost,
 ) -> Option<Option<Companion>> {
     if !options.effects {
         return None;
     }
     let mut particle = None;
-    if wants_particle(db, arch, options) {
+    let make_particle = wants_particle(db, arch, options);
+    let mut sound = arch.snd_effect.and_then(|_| fx.create_source_3d());
+    if let Some(s) = sound {
+        match placement {
+            Placement::Attached {
+                engine_index,
+                local,
+                ..
+            } => {
+                let attach = u32::try_from(engine_index)
+                    .ok()
+                    .map(neuron_core::scene::InstanceId::from_index);
+                fx.set_pose(s, attach, &local.to_words());
+            }
+            Placement::World { local, velocity } => {
+                fx.set_world_position(s, local.translation.to_words());
+                fx.set_velocity(s, velocity.to_words());
+            }
+        }
+    }
+    if make_particle {
         let mut effect = ParticleEffect::new(0);
         match placement {
             Placement::Attached {
@@ -533,18 +578,38 @@ pub fn create_one_shot(
             effects.particles.release(id, fx);
         }
     }
+    if let Some(s) = sound {
+        fx.set_looping(s, arch.flags & 1 != 0);
+        if !arch.snd_effect.is_some_and(|id| fx.start(s, id, 0)) {
+            fx.release(s);
+            sound = None;
+        }
+    }
+    if let (
+        Some(s),
+        Placement::Attached {
+            owner,
+            engine_index,
+            ..
+        },
+    ) = (sound, placement)
+        && let Ok(instance) = u32::try_from(engine_index)
+    {
+        effects.sound_frames.note(instance, owner, s);
+    }
     let mut local = Companion {
         arch: Some(arch.nickname_id),
+        sound,
         particle,
         beam: None,
     };
-    if !local.alive(effects) {
+    if !local.alive(effects, fx) {
         local.clear(effects, fx);
         return None;
     }
-    let out = want_companion.then(|| local.copy(effects));
+    let out = want_companion.then(|| local.copy(effects, fx));
     if let Some(list) = list {
-        list.insert(&local, effects);
+        list.insert(&local, effects, fx);
     }
     local.clear(effects, fx);
     Some(out)
@@ -553,6 +618,7 @@ pub fn create_one_shot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fx_host::no_fx;
     use neuron_client::render::effects::host::NoParticles;
 
     fn db() -> (EffectArchDb, EffectArch) {
@@ -608,7 +674,7 @@ mod tests {
             ON,
             true,
             &Alive,
-            &mut NoParticles,
+            &mut no_fx(),
         )
         .expect("made");
         let companion = out.expect("the companion");
@@ -644,7 +710,7 @@ mod tests {
                 off,
                 true,
                 &Alive,
-                &mut NoParticles,
+                &mut no_fx(),
             )
             .is_none()
         );
@@ -662,7 +728,7 @@ mod tests {
                 no_particles,
                 true,
                 &Alive,
-                &mut NoParticles,
+                &mut no_fx(),
             )
             .is_none(),
             "no part would live (sound and light not ported, D1406)"
@@ -679,7 +745,7 @@ mod tests {
                 ON,
                 true,
                 &Alive,
-                &mut NoParticles,
+                &mut no_fx(),
             )
             .is_none()
         );
@@ -705,17 +771,17 @@ mod tests {
             ON,
             true,
             &Alive,
-            &mut NoParticles,
+            &mut no_fx(),
         )
         .flatten()
         .expect("the companion");
         let id = companion.particle.expect("a particle");
-        assert!(list.remove(&mut companion, &mut effects, &Alive, &mut NoParticles));
+        assert!(list.remove(&mut companion, &mut effects, &Alive, &mut no_fx()));
         assert_eq!(companion, Companion::default());
         // Killed (dead, frozen); only the bucket's link holds it now.
         let p = effects.particles.get(id).expect("still linked");
         assert_eq!(p.base.ref_count, 1);
-        list.clear(None, &mut effects, &Alive, &mut NoParticles);
+        list.clear(None, &mut effects, &Alive, &mut no_fx());
         assert!(list.nodes.is_empty());
     }
     #[test]
@@ -737,7 +803,7 @@ mod tests {
                 ON,
                 false,
                 &Alive,
-                &mut NoParticles,
+                &mut no_fx(),
             )
             .expect("made");
         };
@@ -756,7 +822,7 @@ mod tests {
             &under,
             &mut effects,
             &Alive,
-            &mut NoParticles,
+            &mut no_fx(),
         );
         assert_eq!(list.nodes.len(), 1, "the effect elsewhere stays");
         assert_eq!(debris.nodes.len(), 2);
@@ -772,7 +838,7 @@ mod tests {
         // Without a new owner the part's effects are stopped and released.
         let mut other = EffectList::default();
         make(&mut effects, &mut other, 5);
-        other.detach_part(5, None, &under, &mut effects, &Alive, &mut NoParticles);
+        other.detach_part(5, None, &under, &mut effects, &Alive, &mut no_fx());
         assert!(other.nodes.is_empty());
     }
 
@@ -783,17 +849,281 @@ mod tests {
         let id = effects.beams.insert(BeamEffect::new(BEAM_EFFECT_TYPE));
         let companion = Companion {
             arch: Some(1),
+            sound: None,
             particle: None,
             beam: Some(id),
         };
-        assert!(companion.alive(&effects));
-        let mut copy = companion.copy(&mut effects);
+        assert!(companion.alive(&effects, &no_fx()));
+        let mut copy = companion.copy(&mut effects, &mut no_fx());
         assert_eq!(effects.beams.get(id).map(|b| b.base.ref_count), Some(2));
-        copy.arm_stop(&mut effects, &Alive, &mut NoParticles);
-        copy.clear(&mut effects, &mut NoParticles);
+        copy.arm_stop(&mut effects, &Alive, &mut no_fx());
+        copy.clear(&mut effects, &mut no_fx());
         assert_eq!(copy, Companion::default());
         // The caller's reference and the kill's link remain.
         assert!(effects.beams.get(id).is_some());
+    }
+
+    use crate::fx_host::RecordingSounds as Sounds;
+
+    fn sound_arch(looping: bool) -> EffectArch {
+        EffectArch {
+            nickname_id: 9,
+            snd_effect: Some(neuron_core::id::create_id(b"boom_snd")),
+            flags: u8::from(looping),
+            ..EffectArch::default()
+        }
+    }
+
+    fn hosts(known: bool) -> crate::fx_host::Hosts<NoParticles, Sounds> {
+        crate::fx_host::Hosts {
+            particles: NoParticles,
+            sounds: Sounds {
+                known: if known {
+                    vec![neuron_core::id::create_id(b"boom_snd")]
+                } else {
+                    Vec::new()
+                },
+                ..Sounds::default()
+            },
+        }
+    }
+
+    const OPTIONS: SpawnOptions = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+
+    #[test]
+    fn an_attached_sound_lives_in_the_companion_and_the_list() {
+        let db = EffectArchDb::default();
+        let arch = sound_arch(true);
+        let mut effects = SpaceEffects::default();
+        let mut fx = hosts(true);
+        let mut list = EffectList::default();
+        let local = Transform::new(
+            neuron_core::math::Matrix::IDENTITY,
+            Vector::new(1.0, 2.0, 3.0),
+        );
+        let companion = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            Placement::Attached {
+                owner: Some(4),
+                engine_index: 6,
+                local,
+            },
+            Some(&mut list),
+            OPTIONS,
+            true,
+            &Alive,
+            &mut fx,
+        )
+        .expect("a sound-only spawn lives")
+        .expect("the companion");
+        assert!(companion.sound.is_some(), "the sound part");
+        assert_eq!(companion.particle, None);
+        assert_eq!(
+            effects.sound_frames.attached.get(&6),
+            Some(&(Some(4), vec![SourceKey(0)])),
+            "instance 6 is followed"
+        );
+        // The spawn's own reference went; the companion's and the list's
+        // remain. Looping by the flag, attached to instance 6.
+        assert_eq!(fx.sounds.sources[0], (2, 6, true, true));
+        assert_eq!(
+            fx.sounds.calls,
+            ["pose 0 6 [1.0, 2.0, 3.0]", "start 0 0xa2cb7c4a 0"]
+        );
+        assert_eq!(list.nodes.len(), 1);
+        assert!(companion.alive(&effects, &fx));
+
+        // Detaching part 6's subtree from the list finds the node by the
+        // sound's attach handle; without a new owner it is stopped.
+        list.detach_part(6, None, &|p, i| p == i, &mut effects, &Alive, &mut fx);
+        assert!(list.nodes.is_empty());
+        assert_eq!(
+            fx.sounds.calls[2..],
+            ["pose 0 -1 [0.0, 0.0, 0.0]", "stop 0"]
+        );
+        assert_eq!(fx.sounds.sources[0].0, 1, "the companion's reference");
+        assert!(!companion.alive(&effects, &fx));
+        let mut companion = companion;
+        companion.clear(&mut effects, &mut fx);
+        assert_eq!(fx.sounds.sources[0].0, 0);
+        assert_eq!(companion, Companion::default());
+    }
+
+    #[test]
+    fn an_attached_sound_follows_its_instance_while_it_plays() {
+        let db = EffectArchDb::default();
+        let arch = sound_arch(false);
+        let mut effects = SpaceEffects::default();
+        let mut fx = hosts(true);
+        let place = Placement::Attached {
+            owner: Some(4),
+            engine_index: 6,
+            local: Transform::IDENTITY,
+        };
+        let companion = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            place,
+            None,
+            OPTIONS,
+            true,
+            &Alive,
+            &mut fx,
+        )
+        .flatten()
+        .expect("the companion");
+        fx.sounds.calls.clear();
+        let frame = |i: u32, owner: Option<u32>| {
+            assert_eq!((i, owner), (6, Some(4)));
+            Some((
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ))
+        };
+        effects.sound_frames.update(&mut fx, &frame);
+        assert_eq!(fx.sounds.calls, ["frame 6 Some((8.0, 2.0))"]);
+        // The owner gone: the instance is forgotten.
+        effects.sound_frames.update(&mut fx, &|_, _| None);
+        assert_eq!(fx.sounds.calls[1], "frame 6 None");
+        assert!(effects.sound_frames.attached.is_empty());
+        // Noted again, then stopped: no source plays, it is forgotten.
+        effects
+            .sound_frames
+            .note(6, Some(4), companion.sound.expect("the sound"));
+        companion.arm_stop(&mut effects, &Alive, &mut fx);
+        effects.sound_frames.update(&mut fx, &frame);
+        assert_eq!(
+            fx.sounds.calls.last().map(String::as_str),
+            Some("frame 6 None")
+        );
+        assert!(effects.sound_frames.attached.is_empty());
+    }
+
+    #[test]
+    fn a_gone_objects_effect_list_is_cleared() {
+        let db = EffectArchDb::default();
+        let arch = sound_arch(true);
+        let mut effects = SpaceEffects::default();
+        let mut fx = hosts(true);
+        let place = Placement::Attached {
+            owner: Some(4),
+            engine_index: 6,
+            local: Transform::IDENTITY,
+        };
+        let made = effects.with_object_list(4, |effects, list| {
+            create_one_shot(
+                effects,
+                &db,
+                &arch,
+                place,
+                Some(list),
+                OPTIONS,
+                false,
+                &Alive,
+                &mut fx,
+            )
+        });
+        assert_eq!(made, Some(None));
+        assert_eq!(effects.object_lists.get(&4).map(|l| l.nodes.len()), Some(1));
+        // The list's reference keeps the looping sound.
+        assert_eq!(fx.sounds.sources[0].0, 1);
+        // A live object keeps its list.
+        effects.prune_object_lists(&|w| w == 4, &Alive, &mut fx);
+        assert!(effects.object_lists.contains_key(&4));
+        // Once it is gone the list is cleared: the sound stopped and released.
+        effects.prune_object_lists(&|_| false, &Alive, &mut fx);
+        assert!(effects.object_lists.is_empty());
+        assert_eq!(fx.sounds.sources[0].0, 0);
+        assert!(fx.sounds.calls.contains(&"stop 0".to_string()));
+    }
+
+    #[test]
+    fn a_world_sound_takes_the_position_and_velocity() {
+        let db = EffectArchDb::default();
+        let arch = sound_arch(false);
+        let mut effects = SpaceEffects::default();
+        let mut fx = hosts(true);
+        let made = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            Placement::World {
+                local: Transform::new(
+                    neuron_core::math::Matrix::IDENTITY,
+                    Vector::new(5.0, 6.0, 7.0),
+                ),
+                velocity: Vector::new(0.0, 0.0, -9.0),
+            },
+            None,
+            OPTIONS,
+            false,
+            &Alive,
+            &mut fx,
+        );
+        assert_eq!(made, Some(None), "made, no companion asked for");
+        assert_eq!(
+            fx.sounds.calls,
+            [
+                "world 0 [5.0, 6.0, 7.0]",
+                "velocity 0 [0.0, 0.0, -9.0]",
+                "start 0 0xa2cb7c4a 0"
+            ]
+        );
+        // Not looping; the spawn's reference released, nothing holds it.
+        assert_eq!(fx.sounds.sources[0], (0, -1, true, false));
+    }
+
+    #[test]
+    fn a_sound_that_does_not_start_is_released() {
+        let db = EffectArchDb::default();
+        let arch = sound_arch(false);
+        let mut effects = SpaceEffects::default();
+        let mut fx = hosts(false);
+        let made = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            Placement::World {
+                local: Transform::IDENTITY,
+                velocity: Vector::ZERO,
+            },
+            None,
+            OPTIONS,
+            true,
+            &Alive,
+            &mut fx,
+        );
+        assert_eq!(made, None, "no part lives");
+        assert_eq!(fx.sounds.sources[0].0, 0);
+        // The effects option off makes no source at all.
+        let mut fx = hosts(true);
+        let off = SpawnOptions {
+            effects: false,
+            particles: true,
+        };
+        let placement = Placement::World {
+            local: Transform::IDENTITY,
+            velocity: Vector::ZERO,
+        };
+        let made = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            placement,
+            None,
+            off,
+            true,
+            &Alive,
+            &mut fx,
+        );
+        assert_eq!(made, None);
+        assert!(fx.sounds.sources.is_empty());
     }
 
     #[test]
@@ -827,7 +1157,7 @@ mod tests {
             place,
             &mut list,
             &Alive,
-            &mut NoParticles,
+            &mut no_fx(),
         );
         let id = out.companion.beam.expect("started");
         assert_eq!(out.beam_alloc, Some(id));
@@ -850,7 +1180,7 @@ mod tests {
             place,
             &mut list,
             &Alive,
-            &mut NoParticles,
+            &mut no_fx(),
         );
         assert_eq!(out.companion.beam, None);
         let id = out.beam_alloc.expect("made");
@@ -878,7 +1208,7 @@ mod tests {
                 b,
                 ON,
                 &Alive,
-                &mut NoParticles,
+                &mut no_fx(),
             );
         };
         fire(&mut effects, &mut muzzle, barrel);

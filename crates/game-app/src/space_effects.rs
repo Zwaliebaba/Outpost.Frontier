@@ -29,6 +29,9 @@ use crate::effect_arch::{
 use crate::objects::{ClientObjects, ObjectView};
 use neuron_core::scene::InstanceId;
 
+use crate::audio::SoundSources;
+use neuron_client::audio::client::SourceKey;
+
 /// `kGameOptEffectsGroup` (`[EFFECTS]`).
 pub const OPT_EFFECTS: u32 = 0x25;
 /// `kGameOptParticles` (`PARTICLES`).
@@ -65,6 +68,118 @@ pub struct SpaceEffects {
     /// (P5.8's nebulae and `SelectFieldControllers`); `None` before the
     /// first or without an active camera, when no field rule applies.
     pub field_frame: Option<FieldFrame>,
+    /// The instances the effects' attached sounds follow.
+    pub sound_frames: SoundFrames,
+    /// Each client object's effect list (`FClientGameobj` +0x28), by the
+    /// object's watch: the effects spawned on it that it owns.
+    pub object_lists: std::collections::BTreeMap<u32, crate::effect_spawn::EffectList>,
+}
+
+impl SpaceEffects {
+    /// `f` on the effects and the effect list of the object `watch` (made
+    /// empty on first use), the list taken out while `f` runs.
+    pub fn with_object_list<R>(
+        &mut self,
+        watch: u32,
+        f: impl FnOnce(&mut SpaceEffects, &mut crate::effect_spawn::EffectList) -> R,
+    ) -> R {
+        let mut list = self.object_lists.remove(&watch).unwrap_or_default();
+        let out = f(self, &mut list);
+        self.object_lists.insert(watch, list);
+        out
+    }
+
+    /// The lists of objects that are gone (`live` answers false) are
+    /// cleared (`~FClientGameobj`'s `CliEffectListClear(list, none)`: every
+    /// node stopped and released) and dropped. An effect on an instance of
+    /// an object the world no longer has is detached first (D1416).
+    pub fn prune_object_lists(
+        &mut self,
+        live: &dyn Fn(u32) -> bool,
+        host: &dyn EffectHost,
+        fx: &mut dyn crate::fx_host::FxHost,
+    ) {
+        let gone: Vec<u32> = self
+            .object_lists
+            .keys()
+            .copied()
+            .filter(|&w| !live(w))
+            .collect();
+        for watch in gone {
+            if let Some(mut list) = self.object_lists.remove(&watch) {
+                // The world removed the object first: its effects leave its
+                // instances where they are attached, keeping their local
+                // frames (D1416), which spares the stop's freeze the gone
+                // object (D1404).
+                for node in &list.nodes {
+                    if let Some(p) = node.particle.and_then(|id| self.particles.get_mut(id))
+                        && !host.watched(watch)
+                    {
+                        let local = p.base.local;
+                        p.base.attach(None, -1, local);
+                    }
+                    if let Some(b) = node.beam.and_then(|id| self.beams.get_mut(id))
+                        && !host.watched(watch)
+                    {
+                        let local = b.base.local;
+                        b.base.attach(None, -1, local);
+                    }
+                }
+                list.clear(None, self, host, fx);
+            }
+        }
+    }
+}
+
+/// An instance's frame for its sounds: its world transform (the 3x3 row
+/// by row, then the translation) and its object's velocity.
+pub type SoundFrame = ([f32; 12], [f32; 3]);
+
+/// The engine instances the effects' sounds are attached to
+/// (`SetPose(engine_index, ..)`), which are the world's: the client's
+/// sounds follow each one's frame as the game sets it every frame
+/// ([`SoundSources::set_instance_frame`]), where the reference's sound
+/// manager asks the engine (`GetInstanceTransform` and the instance's game
+/// object's velocity).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SoundFrames {
+    /// Each instance's owner (the watched object, whose velocity the
+    /// sounds take) and the sources attached to it.
+    pub attached: std::collections::BTreeMap<u32, (Option<u32>, Vec<SourceKey>)>,
+}
+
+impl SoundFrames {
+    /// `source` was attached to `instance` of `owner`.
+    pub fn note(&mut self, instance: u32, owner: Option<u32>, source: SourceKey) {
+        let entry = self.attached.entry(instance).or_insert((owner, Vec::new()));
+        entry.0 = owner;
+        if !entry.1.contains(&source) {
+            entry.1.push(source);
+        }
+    }
+
+    /// The frame's update: each instance's sources that still play and are
+    /// still attached to it are kept; an instance with none left, or whose
+    /// frame `frame` no longer answers (its owner gone), is forgotten
+    /// (`set_instance_frame(.., None)`); every other gets its frame.
+    pub fn update(
+        &mut self,
+        sounds: &mut dyn SoundSources,
+        frame: &dyn Fn(u32, Option<u32>) -> Option<SoundFrame>,
+    ) {
+        let i32_of = |i: u32| i32::try_from(i).unwrap_or(-1);
+        self.attached.retain(|&instance, (owner, sources)| {
+            sources.retain(|&s| sounds.is_active(s) && sounds.attach_handle(s) == i32_of(instance));
+            let now = if sources.is_empty() {
+                None
+            } else {
+                frame(instance, *owner)
+            };
+            let keep = now.is_some();
+            sounds.set_instance_frame(InstanceId::from_index(instance), now);
+            keep
+        });
+    }
 }
 
 /// The space fields of one frame, for the particle effects' field rules:
@@ -185,6 +300,8 @@ impl Default for SpaceEffects {
             walk: WalkState::default(),
             lod: None,
             field_frame: None,
+            sound_frames: SoundFrames::default(),
+            object_lists: std::collections::BTreeMap::new(),
         }
     }
 }

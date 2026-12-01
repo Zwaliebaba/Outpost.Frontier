@@ -46,6 +46,7 @@ pub mod deform_anim;
 mod effects;
 mod frame;
 mod instances;
+pub mod light;
 pub mod lights;
 pub mod options;
 pub mod order;
@@ -56,7 +57,7 @@ pub mod sound;
 mod space_fx;
 pub mod ui_host;
 pub mod ui_meshes;
-pub use instances::{EngineInstances, MaterialEntry};
+pub use instances::{EngineInstances, MaterialEntry, SceneHandle};
 #[cfg(windows)]
 pub mod windows;
 
@@ -210,6 +211,21 @@ impl std::error::Error for EngineError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModelId(usize);
 
+impl ModelId {
+    /// The id at `index` of the engine's model table, for a host that
+    /// keeps its models in a table of its own.
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+
+    /// The id's index in the engine's model table.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// A live particle effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EffectId(usize);
@@ -217,6 +233,18 @@ pub struct EffectId(usize);
 /// A deformable model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeformableId(usize);
+
+/// What [`Engine::create_character_deformable`] made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterBody {
+    /// The model.
+    pub id: DeformableId,
+    /// Per body part (body, head, left hand, right hand), the levels
+    /// loaded; 0 for a part without a mesh.
+    pub counts: [i32; 4],
+    /// Per body part, each level's `Fractions` value.
+    pub fractions: [[f32; 16]; 4],
+}
 
 /// A loaded scene script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -239,10 +267,14 @@ pub struct ArchiveLoad {
     pub meshes: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Model {
     root: InstanceId,
     archetype: ArchetypeId,
+    /// Left out of the frame's draw ([`Engine::set_model_visible`]).
+    hidden: bool,
+    /// The lights it is drawn with ([`Engine::set_model_lighting`]).
+    lighting: Option<light::ModelLighting>,
 }
 
 struct LiveEffect {
@@ -427,6 +459,9 @@ pub struct Engine<B: Backend + 'static> {
     ui: Option<Ui>,
     cursors: Cursors,
     ui_shape_db: ShapeDb,
+    /// `G_EffectShapeDB`: the `[Data] effect_shapes` files' shapes
+    /// (`WarmUpEffectShapes`), which the beams' texture comes from.
+    effect_shape_db: ShapeDb,
     ime: Option<ImeBoxes>,
     /// The game options the draw reads, at the reference's defaults until
     /// the game sets them (P5).
@@ -436,7 +471,8 @@ pub struct Engine<B: Backend + 'static> {
     models: Vec<Option<Model>>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
-    starsphere: Option<ModelId>,
+    /// The star sphere's layers, drawn in order.
+    starspheres: Vec<ModelId>,
     loaded: Rc<RefCell<Loaded>>,
     material_cache: instances::MaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
@@ -839,6 +875,8 @@ impl<B: Backend + 'static> Engine<B> {
             links: Rc::clone(&links),
             loaded: Rc::clone(&loaded),
             made: Rc::clone(&ui_meshes),
+            user_floats: render.borrow().stack.user_floats.clone(),
+            cache: Vec::new(),
         }));
 
         let sound = sound::EngineSound::new(
@@ -880,13 +918,14 @@ impl<B: Backend + 'static> Engine<B> {
             ui: Some(ui),
             cursors,
             ui_shape_db,
+            effect_shape_db: ShapeDb::new(),
             ime: Some(ime),
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
             models: Vec::new(),
             deformables,
             backdrop: None,
-            starsphere: None,
+            starspheres: Vec::new(),
             loaded,
             material_cache: instances::MaterialCache::default(),
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
@@ -951,6 +990,22 @@ impl<B: Backend + 'static> Engine<B> {
     /// The UI manager (which holds the fonts).
     pub fn ui_mut(&mut self) -> Option<&mut Ui> {
         self.ui.as_mut()
+    }
+
+    /// `f` on the UI manager beside `PrintScreen` on the render device
+    /// ([`Device::screenshot`]): the oracle mode's dump walks the interface
+    /// and takes its screenshot in the same step. Between frames the
+    /// device's target still holds the scene the last frame presented.
+    pub fn with_ui_and_screenshot<R>(
+        &mut self,
+        f: impl FnOnce(
+            Option<&mut Ui>,
+            &mut dyn FnMut(&str) -> Result<Vec<u8>, crate::render::ff::screenshot::ScreenshotError>,
+        ) -> R,
+    ) -> R {
+        let render = Rc::clone(&self.render);
+        let mut shot = |name: &str| render.borrow_mut().stack.shading.device.screenshot(name);
+        f(self.ui.as_mut(), &mut shot)
     }
 
     /// The UI manager.
@@ -1143,7 +1198,12 @@ impl<B: Backend + 'static> Engine<B> {
             self.scene.borrow_mut().release_handle(archetype);
             return Err(EngineError::Scene(lossy(path)));
         };
-        self.models.push(Some(Model { root, archetype }));
+        self.models.push(Some(Model {
+            root,
+            archetype,
+            hidden: false,
+            lighting: None,
+        }));
         Ok(ModelId(self.models.len() - 1))
     }
 
@@ -1159,30 +1219,67 @@ impl<B: Backend + 'static> Engine<B> {
     /// The scene instance at a model's root.
     #[must_use]
     pub fn model_root(&self, model: ModelId) -> Option<InstanceId> {
-        self.models.get(model.0).copied().flatten().map(|m| m.root)
+        self.models
+            .get(model.0)
+            .and_then(Option::as_ref)
+            .map(|m| m.root)
     }
 
     /// Draws `model` as the backdrop (`DrawBackdrop`) or the star sphere
     /// (`DrawStarsphere`) of each frame instead of with the models; `None`
-    /// clears the slot.
+    /// clears the slot. A star sphere set here replaces every layer
+    /// [`Engine::set_starspheres`] set.
     pub fn set_backdrop(&mut self, model: Option<ModelId>, starsphere: bool) {
         if starsphere {
-            self.starsphere = model;
+            self.starspheres = model.into_iter().collect();
         } else {
             self.backdrop = model;
         }
     }
 
-    /// Destroys a model: its instance tree, then its archetype's reference.
+    /// The star sphere's layers, each drawn with `DrawStarsphere` in this
+    /// order after the backdrop and before the models (`StarSphereRender`
+    /// draws up to three).
+    pub fn set_starspheres(&mut self, models: &[ModelId]) {
+        self.starspheres = models.to_vec();
+    }
+
+    /// The lights the frame draws `model` with: before its draw the
+    /// registered list is cleared, the `AMBIENT` state set and each light
+    /// set on the pipeline and linked (`StarSysApplyObjectLighting`'s
+    /// `EngineLightSetAmbientRgbBytes` and `EngineLightApplyList`); `None`
+    /// draws it with the state the models before it left.
+    pub fn set_model_lighting(&mut self, model: ModelId, lighting: Option<light::ModelLighting>) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.lighting = lighting;
+        }
+    }
+
+    /// Whether the frame draws `model` (a hidden model keeps its instance
+    /// tree and its place).
+    pub fn set_model_visible(&mut self, model: ModelId, visible: bool) {
+        if let Some(Some(m)) = self.models.get_mut(model.0) {
+            m.hidden = !visible;
+        }
+    }
+
+    /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
+    /// around the model's instance tree; -1 and the origin for a model
+    /// that is gone.
+    pub fn model_extent(&mut self, model: ModelId) -> (f32, neuron_core::math::Vector) {
+        let root = self.model_root(model);
+        self.scene.borrow_mut().instance_extent(root, 0)
+    }
+
+    /// Destroys a model: its instance tree and its archetype reference.
     pub fn destroy_model(&mut self, model: ModelId) {
         let Some(m) = self.models.get_mut(model.0).and_then(Option::take) else {
             return;
         };
-        for slot in [&mut self.backdrop, &mut self.starsphere] {
-            if *slot == Some(model) {
-                *slot = None;
-            }
+        if self.backdrop == Some(model) {
+            self.backdrop = None;
         }
+        self.starspheres.retain(|&m| m != model);
         let mut scene = self.scene.borrow_mut();
         scene.destroy_instance(m.root);
         scene.release_handle(m.archetype);
@@ -1372,6 +1469,104 @@ impl<B: Backend + 'static> Engine<B> {
         Ok(DeformableId(index))
     }
 
+    /// A character's body (`BuildCharacterDeformable` through
+    /// `IDeformable::Create`): one part per body part with a mesh (body,
+    /// head, left hand, right hand, in that order, the absent ones left
+    /// out), each of sixteen levels opened by its file; `low_lod`
+    /// (`low_character_lod`) skips level 0 and lets the parts after the
+    /// body compose three levels' bones instead of two. The model and, per
+    /// body part, the levels loaded and each one's `Fractions` value.
+    ///
+    /// # Errors
+    ///
+    /// The deformable component could not make it.
+    pub fn create_character_deformable(
+        &mut self,
+        meshes: &[Option<Vec<u8>>; 4],
+        low_lod: bool,
+    ) -> Result<CharacterBody, EngineError> {
+        let data = self
+            .data
+            .clone()
+            .ok_or_else(|| EngineError::Open(String::new()))?;
+        let (flags, child_limit) = if low_lod { (2, 3) } else { (0, 2) };
+        let mut desc: Vec<PartDesc> = Vec::new();
+        let mut owner = Vec::new();
+        for (index, mesh) in meshes.iter().enumerate() {
+            let Some(path) = mesh.as_ref().filter(|m| !m.is_empty()) else {
+                continue;
+            };
+            desc.push(PartDesc {
+                lod_count: 16,
+                lods: vec![LodDesc::default(); 16],
+                path: Some(path.clone()),
+                flags,
+                lod_limit: if index == 0 { u32::MAX } else { child_limit },
+            });
+            owner.push(index);
+        }
+        let mut open = |d: &PartDesc| -> Option<Box<dyn FileSystem>> {
+            let p = d.path.clone()?;
+            UtfFileSystem::open(&data, &FsDesc::read(&p).with_implementation(b"UTF"))
+                .ok()
+                .map(|fs| Box::new(fs) as Box<dyn FileSystem>)
+        };
+        let index = self.deformables.borrow().len();
+        let made = {
+            let mut side = self.render.borrow_mut();
+            self.deform_host.set_current(Some(index));
+            let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
+            self.deform
+                .create(&mut desc, 0, 0, &mut open, &mut services)
+        };
+        self.deform_host.set_current(None);
+        self.links.borrow_mut().take_made();
+        apply_extents(&self.scene, &self.links);
+        let instance = made.map_err(|_| EngineError::Deformable(String::new()))?;
+        self.deformables.borrow_mut().push(Some(instance));
+        let mut body = CharacterBody {
+            id: DeformableId(index),
+            counts: [0; 4],
+            fractions: [[0.0; 16]; 4],
+        };
+        for (d, &part) in desc.iter().zip(&owner) {
+            body.counts[part] = d.lod_count;
+            for (slot, lod) in d.lods.iter().enumerate().take(16) {
+                body.fractions[part][slot] = lod.fraction;
+            }
+        }
+        Ok(body)
+    }
+
+    /// `IDeformable::SetPosePos` (slot 19), `SetPoseOri` (slot 20) and
+    /// `SetHeight` (slot 24) on a model, those given, in that order.
+    pub fn set_deformable_pose(
+        &mut self,
+        id: DeformableId,
+        pos: Option<&[f32; 3]>,
+        orient: Option<&[f32; 9]>,
+        height: Option<f32>,
+    ) {
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.0) else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.0));
+        let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
+        if let Some(p) = pos {
+            instance.set_pose_pos(p, &mut services);
+        }
+        if let Some(o) = orient {
+            instance.set_pose_ori(o, &mut services);
+        }
+        if let Some(h) = height {
+            instance.set_height(h, &mut services);
+        }
+        drop(services);
+        self.deform_host.set_current(None);
+    }
+
     /// A deformable model, for its `IDeformable` calls.
     pub fn deformable_mut(&mut self, id: DeformableId) -> Option<RefMut<'_, DeformInstance>> {
         RefMut::filter_map(self.deformables.borrow_mut(), |models| {
@@ -1522,6 +1717,7 @@ impl<B: Backend + 'static> Engine<B> {
             // `ClearButtonMontage`.
             montage.clear(&mut lib);
             self.ui_shape_db.clear(&mut lib);
+            self.effect_shape_db.clear(&mut lib);
             self.cursors.shapes.clear(&mut lib);
         }
         log(Stage::Ui);

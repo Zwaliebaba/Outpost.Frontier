@@ -1,0 +1,220 @@
+//! The space camera's scene over the original data (`outdir/`, decision
+//! O15; work package P5.4c).
+//!
+//! - `he01_draws_its_star_sphere_ships_and_solars`: the client's engine
+//!   (over the recording backend) is handed Cinderwell's (`he01`) scene:
+//!   the star sphere of its `[Background]` at the constructed quality 3
+//!   (nebulae and complex stars), every solar of its system file and two
+//!   ships, each as a model of its archetype's `DA_archetype` file. Every
+//!   file loads, the ships are posed where the world has them, the sun
+//!   (a large solar by its model's extent) is drawn from anywhere, and a
+//!   frame through a space camera draws the two layers and every model the
+//!   scene shows. Its `[LightSource]` lights load with their curves from
+//!   `igraph.ini`, and the cruiser is lit by one.
+//!
+//! Without the data it prints a notice.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+use game_app::scene_lights::LightingOptions;
+use game_app::space_scene::{SceneFrame, SceneOptions, SpaceScene};
+use game_app::star_system::{StarSystemFile, system_file_path};
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
+use game_sim::object::{ObjHandle, ObjectKind, World};
+use neuron_client::engine::{Engine, EngineConfig, FrameInput};
+use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::ui::camera::Camera;
+use neuron_client::ui::widescreen::Surface;
+use neuron_client::window::DisplayMode;
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::vfs::Host;
+
+fn outdir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+fn engine(root: &Path) -> Engine<RecordingBackend> {
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(root.join("data"), mode);
+    config.engine_ini = std::fs::read(root.join("NeuronComponents.ini")).ok();
+    config.client_ini = std::fs::read(root.join("OutpostFrontier.ini")).ok();
+    config.audio_device = false;
+    Engine::new(config, RecordingBackend::default()).expect("the engine")
+}
+
+fn ship(world: &mut World, arch: &[u8], loadout: &[u8], x: f32) -> ObjHandle {
+    let spawn = ShipSpawn::new(
+        create_id(arch),
+        create_id(loadout),
+        Vector::new(x, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    world
+        .spawn_ship(create_id(b"he01"), &spawn)
+        .expect("the ship")
+}
+
+#[test]
+fn he01_draws_its_star_sphere_ships_and_solars() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was drawn");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let solars = world.load_system_solars(system);
+    assert!(!solars.is_empty(), "he01 has solars");
+    let fighter = ship(&mut world, b"ge_fighter", b"msn_playerloadout", 0.0);
+    let cruiser = ship(&mut world, b"li_cruiser", b"li_n_li_cruiser", 2000.0);
+
+    let mut objects = ClientObjects::default();
+    let mut keys = Vec::new();
+    for &h in solars.iter().chain([fighter, cruiser].iter()) {
+        let o = world.get(h).expect("object");
+        let kind = if o.kind == ObjectKind::Ship {
+            ClientObjectKind::Ship
+        } else {
+            ClientObjectKind::Solar
+        };
+        let object = ClientObject {
+            id: o.simple.id,
+            kind,
+            archetype: o.archetype,
+            handle: Some(h),
+            remote_physics: false,
+        };
+        keys.push((h, objects.register(object, &world)));
+    }
+
+    let mut scene = SpaceScene::default();
+    let igraph = std::fs::read(root.join("data/igraph.ini")).expect("igraph.ini");
+    assert!(scene.graphs.load(b"igraph.ini", igraph) > 0);
+    let path = system_file_path(&world, system).expect("he01's path");
+    let file = StarSystemFile::load(world.data_source().expect("data"), &path)
+        .expect("he01's system file");
+    assert!(file.background.is_some(), "he01 has a [Background]");
+    scene.set_system(Some(&file), &path);
+    assert!(
+        scene.graphs.reports.is_empty(),
+        "every light's curve is known: {:?}",
+        scene.graphs.reports
+    );
+    assert_eq!(scene.lights.lights.len(), file.light_sources.len());
+    assert!(scene.lights.lights.iter().all(|l| l.enabled()));
+
+    let mut engine = engine(&root);
+    let options = SceneOptions {
+        background: true,
+        stars: true,
+        objects: true,
+        ships: true,
+        solar: true,
+        planets: true,
+    };
+    let frame = SceneFrame {
+        options,
+        objects: &objects,
+        view: &world,
+        player: None,
+        first_person: false,
+        camera: Some(Vector::new(0.0, 0.0, -500.0)),
+        lighting: LightingOptions {
+            lighting: true,
+            ambient: 0,
+        },
+        now: 0.0,
+    };
+    scene.update(&mut engine, &frame);
+    assert!(
+        scene.missing.is_empty(),
+        "every model loads: {:?}",
+        scene
+            .missing
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect::<Vec<_>>()
+    );
+
+    // The ships stand where the world has them.
+    for (h, key) in [&keys[keys.len() - 2], &keys[keys.len() - 1]] {
+        let model = scene.object_model(*key).expect("a ship's model");
+        let root_instance = engine
+            .model_root(neuron_client::engine::ModelId::from_index(model))
+            .expect("the model's root");
+        let at = engine
+            .scene()
+            .borrow_mut()
+            .instance_transform(Some(root_instance))
+            .translation;
+        let want = world.get(*h).expect("ship").engine.position;
+        assert!((at.x - want.x).abs() < 1e-3 && (at.z - want.z).abs() < 1e-3);
+    }
+    assert!(
+        keys.iter().all(|(_, k)| scene.object_model(*k).is_some()),
+        "every ship and solar has its model"
+    );
+    let drawn = keys.iter().filter(|(_, k)| scene.object_drawn(*k)).count();
+    println!("{drawn} of {} objects drawn", keys.len());
+    // The sun at the origin is a large solar, drawn from anywhere.
+    let sun = keys
+        .iter()
+        .find(|(h, _)| {
+            world
+                .get(*h)
+                .is_some_and(|o| o.engine.position == Vector::ZERO)
+        })
+        .map(|(_, k)| *k)
+        .expect("he01's sun");
+    assert!(scene.object_drawn(sun), "the sun is drawn");
+    assert!(
+        scene.object_drawn(keys[keys.len() - 1].1),
+        "the cruiser is drawn"
+    );
+
+    // The cruiser is lit by the system's light (its sun's directional
+    // light reaches everywhere in he01) over the system's ambient.
+    let at = world.get(cruiser).expect("cruiser").engine.position;
+    let lit = scene.lights.object_lighting(
+        at.to_words(),
+        50.0,
+        false,
+        file.ambient.unwrap_or([0; 3]),
+        LightingOptions {
+            lighting: true,
+            ambient: 0,
+        },
+        0.0,
+    );
+    assert!(!lit.lights.is_empty(), "the cruiser has a light");
+
+    // A frame through a space camera draws the two layers and the models.
+    let mut camera = Camera::new(Surface::default());
+    camera.world_pos = Vector::new(0.0, 0.0, -500.0);
+    let report = engine.frame(FrameInput::idle(0.016), &mut camera);
+    assert_eq!(
+        report.models,
+        2 + drawn,
+        "two star sphere layers and the drawn models"
+    );
+
+    scene.release(&mut engine);
+    let report = engine.frame(FrameInput::idle(0.016), &mut camera);
+    assert_eq!(report.models, 0, "everything released");
+}

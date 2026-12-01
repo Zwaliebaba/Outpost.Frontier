@@ -74,6 +74,8 @@ use super::ui_host::UiHost;
 use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 
 /// `D3DRS_DITHERENABLE`.
+/// `D3DRS_AMBIENT`.
+const RS_AMBIENT: u32 = 0x8B;
 const RS_DITHERENABLE: u32 = 26;
 /// `D3DTSS_MIPFILTER`.
 const TSS_MIPFILTER: u32 = 18;
@@ -334,8 +336,13 @@ impl<B: Backend + 'static> Engine<B> {
         {
             let RenderSide { stack, manager } = &mut *side;
             let mut services = StackAppearance { stack, manager };
-            for (slot, starsphere) in [(self.backdrop, false), (self.starsphere, true)] {
-                let Some(root) = slot.and_then(|m| self.model_root(m)) else {
+            let slots = self
+                .backdrop
+                .map(|m| (m, false))
+                .into_iter()
+                .chain(self.starspheres.iter().map(|&m| (m, true)));
+            for (slot, starsphere) in slots {
+                let Some(root) = self.model_root(slot) else {
                     continue;
                 };
                 let instance = root.index() as usize;
@@ -351,8 +358,17 @@ impl<B: Backend + 'static> Engine<B> {
             for (index, model) in self.models.iter().enumerate() {
                 let Some(model) = model else { continue };
                 let id = super::ModelId(index);
-                if self.backdrop == Some(id) || self.starsphere == Some(id) {
+                if model.hidden || self.backdrop == Some(id) || self.starspheres.contains(&id) {
                     continue;
+                }
+                if let Some(lighting) = &model.lighting {
+                    let pipe = &mut services.stack.shading.device.lights;
+                    self.lights.clear_registered(pipe);
+                    for (key, data) in &lighting.lights {
+                        pipe.set_light(*key, *data);
+                        self.lights.link(pipe, *key);
+                    }
+                    services.set_render_state(RS_AMBIENT, lighting.ambient);
                 }
                 services.render_instance(camera, model.root.index() as usize, 1.0, 0, None);
                 report.models += 1;
