@@ -281,6 +281,14 @@ pick reads the last `Render`'s scene), D1287 (the HUD's fire after the
 server tick) and D1103 (Delete Game finished after `Win3DUpdateAll`).
 With the shared CRT `rand` state (#310), D1287's order changes what the
 single-player AI draws.
+Stream D named rows of the same shape, which the mechanism serves too:
+the contact list's row selection (`SelectEntry`, kept as `pending_select`
+and applied by `hud::apply_commands`; D2003, with the waypoint rows'
+`HudWaypointSelect*` of decision O66), and the target and status panels'
+pending sub-target, clear, enemy and ship commands (D2002's applied-later
+part). D2018's `HudWaypointOnPlayerWaypointsCleared` comes from the event
+receiver, not a window; it is served only if the receiver's handlers get
+the same channel, which the first code increment decides and records.
 
 **Decision (proposed).** A scoped request channel, served in place:
 
