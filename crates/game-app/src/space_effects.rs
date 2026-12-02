@@ -77,6 +77,42 @@ pub struct SpaceEffects {
     /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn in the
     /// engine's backdrop pass.
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
+    /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
+    /// by their solar's id, with the state they keep between frames.
+    pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
+    /// The suns this frame (the star list's order), for their draw.
+    pub sun_frame: Vec<SunFrame>,
+    /// The sun effects' frame-wide inputs.
+    pub sun_inputs: SunInputs,
+}
+
+/// One sun of the frame: where its solar is and what its draw reads
+/// besides its kept state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunFrame {
+    /// The solar's id.
+    pub id: u32,
+    /// The solar's position.
+    pub position: [f32; 3],
+    /// The star's radius.
+    pub radius: f32,
+    /// `StarZoneOcclusionFactor` this frame.
+    pub zone_target: f32,
+    /// The corona's shape.
+    pub corona_shape: Option<neuron_client::engine::StarShape>,
+}
+
+/// The sun effects' frame-wide inputs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SunInputs {
+    /// `G_SunEffectQuality`.
+    pub quality: f32,
+    /// The physics system the rays are cast in.
+    pub system: u32,
+    /// From the cockpit, the player's ship, which the rays pass through.
+    pub cockpit_player: Option<u32>,
+    /// `G_FieldEnclosure` is 2: the camera is fully inside a field.
+    pub enclosed: bool,
 }
 
 impl SpaceEffects {
@@ -307,6 +343,9 @@ impl Default for SpaceEffects {
             sound_frames: SoundFrames::default(),
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
+            suns: std::collections::BTreeMap::new(),
+            sun_frame: Vec::new(),
+            sun_inputs: SunInputs::default(),
         }
     }
 }
@@ -541,6 +580,55 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         };
         self.effects.draw_frame(scene, &host);
         self.effects.field_frame = frame;
+        self.effects.draw_suns(scene, self.view);
+    }
+}
+
+impl SpaceEffects {
+    /// `GameCamera::ScaleEnvironmentEffects`' first half
+    /// (`SpaceEnvFxBeginCockpitPass`): with the options 0x25, 0x24 and
+    /// 0x28 on, every sun's `Draw`, or fully inside a field its zone
+    /// occlusion set to 1; each `Draw` returns at once without a positive
+    /// sun-effect quality. The batches go through the engine's screen
+    /// pass. The flare's half (`SpaceEnvFxEndCockpitPass`, `DrawFlare`) is
+    /// not drawn yet (D1427).
+    pub fn draw_suns<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        view: &dyn ObjectView,
+    ) {
+        use crate::sun_effect::{OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS, SunWorld};
+        if scene.game_option(OPT_EFFECTS_GROUP) == 0
+            || scene.game_option(OPT_SUN) == 0
+            || scene.game_option(OPT_SUN_EFFECTS) == 0
+        {
+            return;
+        }
+        let inputs = self.sun_inputs;
+        let mut batches = Vec::new();
+        for sun in &self.sun_frame {
+            let Some(effect) = self.suns.get_mut(&sun.id) else {
+                continue;
+            };
+            if inputs.enclosed {
+                effect.zone_occlusion = 1.0;
+                continue;
+            }
+            if inputs.quality <= 0.0 {
+                continue;
+            }
+            let mut rays = |from: Vector, to: Vector| view.sun_ray_hits(inputs.system, from, to);
+            let mut world = SunWorld {
+                position: sun.position,
+                radius: sun.radius,
+                zone_target: sun.zone_target,
+                rays: &mut rays,
+                excluded: [Some(sun.id), inputs.cockpit_player],
+                corona_shape: sun.corona_shape,
+            };
+            batches.extend(effect.draw(scene.camera(), &mut world));
+        }
+        scene.draw_screen_batches(&batches);
     }
 }
 

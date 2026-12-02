@@ -211,9 +211,47 @@ pub trait ObjectView {
     fn cloak_percent(&self, _object: &ClientObject) -> Option<f32> {
         None
     }
+
+    /// `PhySys::FindRayCollisions(system, from, to, hits, 6)` as the suns'
+    /// corona reads the hits (`SunRayIsOccluded`): each object's id, the
+    /// hit part a shield part, its position and radius. None by default.
+    fn sun_ray_hits(
+        &self,
+        _system: u32,
+        _from: Vector,
+        _to: Vector,
+    ) -> Vec<crate::sun_effect::SunRayHit> {
+        Vec::new()
+    }
 }
 
 impl ObjectView for World {
+    fn sun_ray_hits(
+        &self,
+        system: u32,
+        from: Vector,
+        to: Vector,
+    ) -> Vec<crate::sun_effect::SunRayHit> {
+        let Some(physics) = self.physics(system) else {
+            return Vec::new();
+        };
+        physics
+            .find_ray_collisions(from, to, 6)
+            .into_iter()
+            .filter_map(|hit| {
+                let h = ObjHandle::from_key(hit.user_key);
+                let o = self.get(h)?;
+                let (radius, _) = self.centered_radius(h)?;
+                Some(crate::sun_effect::SunRayHit {
+                    object: o.simple.id,
+                    shield: o.is_shield_part(hit.part_id),
+                    position: o.engine.position,
+                    radius,
+                })
+            })
+            .collect()
+    }
+
     fn pose(&self, object: &ClientObject) -> Option<ObjectPose> {
         let o = self.get(object.handle?)?;
         let simple = !matches!(

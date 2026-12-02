@@ -2403,6 +2403,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.scene.apply_detail(value);
         }
+        // `ApplySunEffect`: the quality the suns' effects draw at.
+        if let Some(value) = cx.core.preferences.perf.applied(b"SunEffect")
+            && value >= 0.0
+        {
+            app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
+        }
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
         if let Some(ui) = cx.interface.ui() {
@@ -2819,9 +2825,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             };
             #[allow(clippy::cast_possible_truncation)]
             let now = core.clock.elapsed() as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let dt = frame.frame_time as f32;
             let world = session.world();
             interface.with_scene(&mut |models| {
-                space_state::update_scene(app, link, world, models, options, lighting, now);
+                space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
         }
         if let Some(change) = app.music_change.take() {

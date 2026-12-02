@@ -314,6 +314,7 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
 /// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
 /// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
 /// sphere and the client objects' models updated for the active camera.
+#[allow(clippy::too_many_arguments)]
 pub fn update_scene<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
@@ -322,6 +323,7 @@ pub fn update_scene<T>(
     options: crate::space_scene::SceneOptions,
     lighting: crate::scene_lights::LightingOptions,
     now: f32,
+    dt: f32,
 ) {
     if !app.scene.background_read() {
         let path = crate::star_system::system_file_path(world, app.system).unwrap_or_default();
@@ -350,10 +352,79 @@ pub fn update_scene<T>(
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
     };
+    let player = frame.player;
+    let first_person = frame.first_person;
+    let camera = frame.camera;
     app.scene.update(models, &frame);
     app.effects
         .star_billboards
         .clone_from(&app.scene.star_billboards);
+    update_suns(app, link, world, player, first_person, camera, dt);
+}
+
+/// The suns' effects for the frame: each star's kept state made from what
+/// it loaded (with the quality's level drop, as its constructor does),
+/// `UpdateIntensity(dt)` (the solar's update), and what the draw reads:
+/// the zone occlusion factor (`StarZoneOcclusionFactor`: the player in a
+/// trade lane, or a nebula's zone between the camera and the sun; the
+/// asteroid fields' zones are not tested, as the client's fields are not
+/// ported, D1428), the system the rays are cast in, the player's ship
+/// from the cockpit, and whether a field fully encloses the camera.
+fn update_suns<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    player: Option<crate::objects::GameobjKey>,
+    first_person: bool,
+    camera: Option<neuron_core::math::Vector>,
+    dt: f32,
+) {
+    let quality = app.effects.sun_inputs.quality;
+    let templates = &app.scene.sun_effects;
+    app.effects.suns.retain(|id, _| templates.contains_key(id));
+    for (id, template) in templates {
+        app.effects.suns.entry(*id).or_insert_with(|| {
+            let mut effect = template.clone();
+            effect.apply_quality(quality);
+            effect
+        });
+    }
+    let ship = player
+        .and_then(|key| link.receiver.objects.get(key))
+        .and_then(|o| o.handle);
+    let lane = ship.is_some_and(|h| world.is_using_tradelane(h));
+    let mut frame = app.scene.sun_frame.clone();
+    for sun in &mut frame {
+        let hidden = lane
+            || camera.is_some_and(|cam| {
+                let mut reports = game_sim::data::Reports::default();
+                app.nebulae.iter().flatten().any(|n| {
+                    n.zone
+                        .intersect(
+                            cam,
+                            neuron_core::math::Vector::from_words(sun.position),
+                            &mut reports,
+                        )
+                        .is_some()
+                })
+            });
+        sun.zone_target = if hidden { 1.0 } else { 0.0 };
+        if let Some(effect) = app.effects.suns.get_mut(&sun.id) {
+            effect.update_intensity(dt);
+        }
+    }
+    app.effects.sun_frame = frame;
+    app.effects.sun_inputs.system = app.system;
+    app.effects.sun_inputs.cockpit_player = if first_person {
+        ship.and_then(|h| world.get(h)).map(|o| o.simple.id)
+    } else {
+        None
+    };
+    app.effects.sun_inputs.enclosed = app
+        .effects
+        .field_frame
+        .as_ref()
+        .is_some_and(|f| f.fields.enclosure == 2);
 }
 
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
