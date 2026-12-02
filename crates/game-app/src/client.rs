@@ -2835,6 +2835,14 @@ impl Gameflow {
         let (interface, core) = (&mut cx.interface, &mut cx.core);
         let source = core.session.as_mut()?.world().data_host()?;
         let game = core.session.as_mut()?.world().data_arc();
+        // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
+        // process's one slider, which the rooms' props, scenes, fog and
+        // character detail read (not before the option was applied).
+        if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
+            && value.to_bits() != (-1.0f32).to_bits()
+        {
+            game.rtc_slider.slider.set(value);
+        }
         let single_player = !core.multiplayer;
         let frame = core.frame;
         let player_ship_archetype = core

@@ -243,6 +243,16 @@ pub struct RoomRuntime {
     pub pads: ShipPads,
     /// `+0xe4`, `+0x2e4`.
     pub lights: Vec<GfLightWrapper>,
+    /// `+0x2e8`, `+0x4e8`: the frame's lights (`CollectRoomLights`).
+    pub frame_lights: Vec<super::room_lights::FrameLight>,
+    /// `+0x4ec`: the frame's ambient (`CollectRoomLights`).
+    pub frame_ambient: [f32; 3],
+    /// `+0x4f8` with `+0x4fc`: single-light mode's room light (`None`: the
+    /// mode is off, as nothing in the reference turns it on).
+    pub single_light: Option<usize>,
+    /// The room's ambient colour (`RoomData` `+0xd8`), which
+    /// `CollectRoomLights` reads.
+    pub room_ambient: [f32; 3],
     /// `+0x500`.
     pub camera: ViewCamera,
     /// `+0x1338` to `+0x13a4`: the camera's move.
@@ -881,6 +891,10 @@ pub fn create(
         buttons,
         pads,
         lights,
+        frame_lights: Vec::new(),
+        frame_ambient: [0.0; 3],
+        single_light: None,
+        room_ambient: room.ambient_color,
         camera,
         placements,
         characters: [None; CHARACTER_SLOTS],
