@@ -579,6 +579,12 @@ impl<C: Clock> ClientCore<'_, C> {
             market: self.location.market(base_id),
             space_system,
             single_player: !self.multiplayer,
+            vibes: world.map(game_sim::object::World::vibe_store),
+            player_vibe: self
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.char_select.as_ref())
+                .map_or(-1, |c| c.rep_instance.cast_signed()),
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
@@ -1950,6 +1956,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
         }
+        // `SendServerPlaySoundEffect`'s `PlayClientSoundArch(arch, 0, 0, 0)`:
+        // each sound the delivery asked for, in order; its random pitch is a
+        // CRT draw (D1421).
+        let sounds = std::mem::take(&mut link.receiver.player.sound_effects);
+        if !sounds.is_empty() {
+            self.interface.with_fx(&mut |fx| {
+                for &id in &sounds {
+                    fx.play_2d(id);
+                }
+            });
+        }
         self.apply_story_events();
         self.open_pop_ups();
     }
@@ -2489,6 +2506,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
         }
+        if let Some(value) = cx.core.preferences.perf.applied(b"space_dust_detail")
+            && value >= 0.0
+        {
+            app.dust_detail = value;
+        }
         if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
             && value >= 0.0
         {
@@ -2644,6 +2666,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
+        app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -3147,6 +3170,8 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
+        host.skip_latch = core.preferences.perf.skip_transition_latch();
+        host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
         host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
