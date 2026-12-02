@@ -49,10 +49,11 @@ permissions:
 
 env:
   # The port runs a branch runs and compares (owner, 2026-12-02: "the full set on main, a
-  # subset on branches"): the short runs, basic play and three story missions, about a
-  # third of the run time. Main and a manual run take every line of port_runs.txt. The
-  # shard step and the tests port_runs_data and mission_runs_data skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-m01a port-m03 port-m06' || '' }}
+  # subset on branches"): the short runs, basic play, the bar's characters (port-v1) and
+  # three story missions, about a third of the run time. Main and a manual run take every
+  # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
+  # skip a run not named.
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-v1 port-m01a port-m03 port-m06' || '' }}
 
 jobs:
   client:
@@ -685,6 +686,11 @@ jobs:
           # and the comm receiver (P5.7): hud_comm.txt's new game from c1's user-start.
           cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The bar's characters (P5.9, D1712): bar_screens.txt from v1's user-start folder into
+          # the bar, whose characters (v1's charobj records) are made, in the room camera's view
+          # and drawn with triangles at v1's bar-entry frame; bp1's first base lists its five.
+          cargo test --locked -p outpost-frontier --test base_scene_draws -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compare the port's client with the C++ client
         # Run port against run w (both on a fresh user folder): keymap.jsonl whole, the IClient
@@ -830,13 +836,15 @@ jobs:
           # This shard's lines, balanced by each run's time (owner, 2026-12-02: rebalance the
           # three jobs rather than add a fourth): longest first, each line to the shard with the
           # least time so far. The seconds are the runs' times in run 46787464433 (taking every
-          # SHARDS-th line gave 45, 46 and 28 minutes); a run not listed counts as 300 s. Each
+          # SHARDS-th line gave 45, 46 and 28 minutes; port-v1's is an estimate until its first run);
+          # a run not listed counts as 300 s. Each
           # shard computes the same assignment from the same list.
           $secs = @{ 'port-m01b' = 526; 'port-m10' = 510; 'port-m07' = 510; 'port-m13' = 506
             'port-m06' = 506; 'port-m12' = 505; 'port-m09' = 504; 'port-m01a' = 416
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
-            'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23 }
+            'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
+            'port-v1' = 370 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
