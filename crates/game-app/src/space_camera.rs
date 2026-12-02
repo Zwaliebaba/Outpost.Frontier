@@ -60,6 +60,18 @@ pub enum SpaceCameraMode {
 }
 
 impl SpaceCameraMode {
+    /// The camera is an `FHudCamera` (first person, third person, turret,
+    /// rear view), whose `DrawScene` ends with the HUD's draw
+    /// (`HudCameraDraw`); the others are `FGameCamera`s, whose `DrawScene`
+    /// draws the scene alone.
+    #[must_use]
+    pub fn is_hud_camera(self) -> bool {
+        matches!(
+            self,
+            Self::FirstPerson | Self::ThirdPerson | Self::Turret | Self::Rearview
+        )
+    }
+
     /// The modes in controller order.
     pub const ALL: [Self; 8] = [
         Self::FirstPerson,
@@ -260,6 +272,10 @@ pub struct SpaceCameras {
     /// and the incoming camera. The cameras with their own activation and
     /// deactivation (the script camera) run them from these, in order.
     pub installs: Vec<(Option<SpaceCameraMode>, Option<SpaceCameraMode>)>,
+    /// Each switch's cursor change since the client last applied them
+    /// (`MouseSetCursor("Cross", true)` and `SetClientMouseCursorDrawFlag`,
+    /// which the reference makes inside the switch), in order.
+    pub cursor_changes: Vec<CursorChange>,
 }
 
 impl SpaceCameras {
@@ -273,6 +289,7 @@ impl SpaceCameras {
             switched: false,
             last_was_script: false,
             installs: Vec::new(),
+            cursor_changes: Vec::new(),
         }
     }
 
@@ -394,16 +411,18 @@ impl SpaceCameras {
             }
         };
         let piloting = name == b"player" || selected.is_some_and(SpaceCameraMode::is_piloting);
+        let cursor = if piloting {
+            CursorChange::Cross
+        } else {
+            CursorChange::Hidden
+        };
+        self.cursor_changes.push(cursor);
         if let Some(mode) = selected {
             self.install(Some(mode), self.last_was_script);
         }
         Some(CameraSwitch {
             selected,
-            cursor: if piloting {
-                CursorChange::Cross
-            } else {
-                CursorChange::Hidden
-            },
+            cursor,
             close_rear_and_turret: close,
         })
     }
@@ -458,6 +477,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_hud_cameras_draw_the_hud() {
+        let drawn: Vec<_> = SpaceCameraMode::ALL
+            .into_iter()
+            .filter(|m| m.is_hud_camera())
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                SpaceCameraMode::FirstPerson,
+                SpaceCameraMode::ThirdPerson,
+                SpaceCameraMode::Turret,
+                SpaceCameraMode::Rearview,
+            ]
+        );
+    }
+
+    #[test]
     fn the_mode_names_select_as_the_switch_does() {
         let mut cams = SpaceCameras::new(Surface::default());
         let s = cams.switch_mode(b"player").unwrap();
@@ -480,6 +516,23 @@ mod tests {
         cams.player_preference = 2;
         let s = cams.switch_mode(b"player").unwrap();
         assert_eq!((s.selected, s.cursor), (None, CursorChange::Cross));
+    }
+
+    #[test]
+    fn each_switch_keeps_its_cursor_change_for_the_client_and_an_unknown_name_none() {
+        let mut cams = SpaceCameras::new(Surface::default());
+        cams.switch_mode(b"player").unwrap();
+        cams.switch_mode(b"script").unwrap();
+        assert!(cams.switch_mode(b"orbit").is_none());
+        cams.switch_mode(b"static").unwrap();
+        assert_eq!(
+            cams.cursor_changes,
+            [
+                CursorChange::Cross,
+                CursorChange::Hidden,
+                CursorChange::Hidden
+            ]
+        );
     }
 
     #[test]

@@ -36,6 +36,8 @@ pub const OPT_SHIPS: u32 = 0x1d;
 pub const OPT_SOLAR: u32 = 0x20;
 /// `kGameOptPlanets`, "PLANETS".
 pub const OPT_PLANETS: u32 = 0x23;
+/// `SUN` (game option 0x24): a solar with a star draws it.
+pub const OPT_SUN: u32 = 0x24;
 
 /// `kDefaultZFar`: the far solars' pass's far plane.
 const FAR_PASS_Z: f32 = 250_000.0;
@@ -48,6 +50,13 @@ pub trait SceneModels {
     /// `ClientMeshHolderLoad`: a model of a file of the data, at the
     /// origin; `None` when the file does not load.
     fn create_model(&mut self, path: &[u8]) -> Option<usize>;
+    /// [`SceneModels::create_model`] with the archetype's extra material
+    /// files loaded first (`MiscUtilLoadEngineInstance`'s
+    /// `material_paths`), held as long as the model.
+    fn create_model_with_materials(&mut self, path: &[u8], materials: &[Vec<u8>]) -> Option<usize> {
+        let _ = materials;
+        self.create_model(path)
+    }
     /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
     /// around the model.
     fn model_extent(&mut self, model: usize) -> (f32, Vector);
@@ -90,6 +99,14 @@ pub trait SceneModels {
     /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
     /// result for its object).
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
+    /// `LoadSolarStarArchIni`: the star sphere's shapes from `path`.
+    fn load_star_shapes(&mut self, _path: &[u8]) -> bool {
+        false
+    }
+    /// A shape of the star sphere's shapes (`G_StarSphereShapeDB.Find`).
+    fn star_shape(&mut self, _name: &[u8]) -> Option<neuron_client::engine::StarShape> {
+        None
+    }
 }
 
 impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
@@ -97,6 +114,11 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
 {
     fn create_model(&mut self, path: &[u8]) -> Option<usize> {
         neuron_client::engine::Engine::create_model(self, path)
+            .ok()
+            .map(neuron_client::engine::ModelId::index)
+    }
+    fn create_model_with_materials(&mut self, path: &[u8], materials: &[Vec<u8>]) -> Option<usize> {
+        neuron_client::engine::Engine::create_model_with_materials(self, path, materials)
             .ok()
             .map(neuron_client::engine::ModelId::index)
     }
@@ -168,6 +190,12 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             lighting,
         );
     }
+    fn load_star_shapes(&mut self, path: &[u8]) -> bool {
+        neuron_client::engine::Engine::load_star_shapes(self, path)
+    }
+    fn star_shape(&mut self, name: &[u8]) -> Option<neuron_client::engine::StarShape> {
+        neuron_client::engine::Engine::star_shape(self, name)
+    }
 }
 
 /// The game options the scene reads.
@@ -185,6 +213,8 @@ pub struct SceneOptions {
     pub solar: bool,
     /// "PLANETS".
     pub planets: bool,
+    /// [`OPT_SUN`].
+    pub sun: bool,
 }
 
 impl SceneOptions {
@@ -197,6 +227,7 @@ impl SceneOptions {
             ships: option(OPT_SHIPS) != 0,
             solar: option(OPT_SOLAR) != 0,
             planets: option(OPT_PLANETS) != 0,
+            sun: option(OPT_SUN) != 0,
         }
     }
 }
@@ -279,6 +310,17 @@ pub struct SpaceScene {
     objects: BTreeMap<GameobjKey, ObjectModel>,
     /// The files that did not load, each reported once.
     pub missing: Vec<Vec<u8>>,
+    /// The system's stars by their solar's id (`create_id` of its
+    /// nickname): each `[Object]` that names a `star`, loaded from
+    /// `solar\\stararch.ini` ([`crate::star_sphere`]).
+    pub stars: BTreeMap<u32, crate::star_sphere::StarSphere>,
+    /// The star shapes looked up (`ResolveGlowDescShape`'s cache), by name.
+    star_shapes: BTreeMap<Vec<u8>, Option<neuron_client::engine::StarShape>>,
+    /// The star sphere's shapes were loaded (`LoadSolarStarArchIni`).
+    star_shapes_loaded: bool,
+    /// The stars to draw this frame, in the object pass's order
+    /// (`FClientSolarGameobj::Slot188`'s `DrawSimple`).
+    pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
 }
 
 impl Default for SpaceScene {
@@ -296,6 +338,10 @@ impl Default for SpaceScene {
             starspheres: Vec::new(),
             objects: BTreeMap::new(),
             missing: Vec::new(),
+            stars: BTreeMap::new(),
+            star_shapes: BTreeMap::new(),
+            star_shapes_loaded: false,
+            star_billboards: Vec::new(),
         }
     }
 }
@@ -316,6 +362,40 @@ impl SpaceScene {
         self.layers[1].name = bg.basic_stars;
         self.layers[2].name = bg.complex_stars;
         self.background_read = true;
+    }
+
+    /// The system's stars (`FClientSolarGameobj`'s `star` value with
+    /// `FStarSphere::Load`): each `[Object]` of `system` that names a star,
+    /// by its solar's id, loaded from `star_arch` (`solar\\stararch.ini`).
+    pub fn set_stars(
+        &mut self,
+        system: Option<&StarSystemFile>,
+        path: &[u8],
+        star_arch: Option<&[u8]>,
+    ) {
+        self.stars.clear();
+        let (Some(system), Some(arch)) = (system, star_arch) else {
+            return;
+        };
+        for (nickname, star) in crate::star_sphere::system_stars(&system.contents, path) {
+            let (sphere, _) = crate::star_sphere::StarSphere::load(arch, &star);
+            self.stars
+                .insert(neuron_core::id::create_id(&nickname), sphere);
+        }
+    }
+
+    /// `ResolveGlowDescShape`: a star shape by name, looked up once.
+    fn star_shape(
+        &mut self,
+        models: &mut dyn SceneModels,
+        name: &[u8],
+    ) -> Option<neuron_client::engine::StarShape> {
+        if let Some(found) = self.star_shapes.get(name) {
+            return *found;
+        }
+        let found = models.star_shape(name);
+        self.star_shapes.insert(name.to_vec(), found);
+        found
     }
 
     /// `StarSysLoadIni`'s parts the scene keeps: the `[Background]`, the
@@ -358,6 +438,12 @@ impl SpaceScene {
             far_pass: FAR_PASS_Z,
             near_pass: frame.draw_range + 1000.0,
         }));
+        if !self.star_shapes_loaded {
+            // `LoadSolarStarArchIni`, at the space scene's load.
+            self.star_shapes_loaded = true;
+            models.load_star_shapes(crate::star_sphere::STAR_ARCH);
+        }
+        self.star_billboards.clear();
         self.update_star_sphere(models, frame);
         self.update_objects(models, frame);
     }
@@ -425,9 +511,14 @@ impl SpaceScene {
             None => {
                 // "*** ERROR: couldnt create starsphere %s".
                 if !self.missing.contains(&layer.name) {
-                    eprintln!(
-                        "*** ERROR: couldnt create starsphere {}",
-                        String::from_utf8_lossy(&layer.name)
+                    // The dump log (the owner's `FLSpew.txt`), not stderr,
+                    // which the windowed client does not keep.
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        &format!(
+                            "*** ERROR: couldnt create starsphere {}",
+                            String::from_utf8_lossy(&layer.name)
+                        ),
                     );
                     self.missing.push(layer.name.clone());
                 }
@@ -466,12 +557,16 @@ impl SpaceScene {
                     .model_file(object)
                     .filter(|f| !f.is_empty())
                     .and_then(|file| {
-                        let made = models.create_model(&file);
+                        let materials = frame.view.material_files(object);
+                        let made = models.create_model_with_materials(&file, &materials);
                         if made.is_none() && !self.missing.contains(&file) {
-                            eprintln!(
-                                "WARNING: no model for object {} ({})",
-                                object.id,
-                                String::from_utf8_lossy(&file)
+                            neuron_core::diag::dump(
+                                neuron_core::diag::DumpFlags::WARNING,
+                                &format!(
+                                    "*** WARNING: no model for object {} ({})",
+                                    object.id,
+                                    String::from_utf8_lossy(&file)
+                                ),
                             );
                             self.missing.push(file);
                         }
@@ -534,6 +629,31 @@ impl SpaceScene {
                             <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
                     }));
             let drawn = drawn && field_keeps(frame, &pose, ship);
+            // `FClientSolarGameobj::Slot188`: a solar with a star draws the
+            // star (with `SUN` on, `DrawSimple`) and never its model.
+            if !ship && let Some(star) = self.stars.get(&object.id).cloned() {
+                if drawn && options.sun {
+                    let glow_shape = self.star_shape(models, &star.glow.shape);
+                    let center_shape = match &star.center {
+                        Some(c) => self.star_shape(models, &c.shape),
+                        None => None,
+                    };
+                    self.star_billboards
+                        .push(crate::star_sphere::StarBillboard {
+                            position: pose.position.to_words(),
+                            star,
+                            glow_shape,
+                            center_shape,
+                        });
+                }
+                if let Some(entry) = self.objects.get_mut(&key)
+                    && entry.visible
+                {
+                    models.set_model_visible(model, false);
+                    entry.visible = false;
+                }
+                continue;
+            }
             if drawn {
                 // `EnqueueObject`'s bucket: at or past the draw range the far
                 // bucket, else a near one; the key is the squared distance,
@@ -810,6 +930,7 @@ mod tests {
         ships: true,
         solar: true,
         planets: true,
+        sun: true,
     };
 
     fn frame<'a>(
