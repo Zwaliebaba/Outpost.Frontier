@@ -220,10 +220,10 @@ pub fn rtc_names(source: &dyn DataSource, files: &[Vec<u8>]) -> BTreeSet<u32> {
 /// per name the enabled answers at each probe.
 pub fn rtc_slider(slider: &RtcSlider, names: &BTreeSet<u32>) -> Vec<String> {
     let mut reports = Reports::default();
-    let mut probe = slider.clone();
+    let probe = slider.clone();
     let mut lines = Vec::new();
     for bits in SLIDER_PROBES {
-        probe.slider = f32::from_bits(bits);
+        probe.slider.set(f32::from_bits(bits));
         lines.push(
             Line::new()
                 .add("slider", format!("{bits:08x}"))
@@ -234,7 +234,7 @@ pub fn rtc_slider(slider: &RtcSlider, names: &BTreeSet<u32>) -> Vec<String> {
     for &name in names {
         let mut answers = String::new();
         for bits in SLIDER_PROBES {
-            probe.slider = f32::from_bits(bits);
+            probe.slider.set(f32::from_bits(bits));
             answers.push(if probe.is_enabled_id(name, &mut reports) {
                 '1'
             } else {

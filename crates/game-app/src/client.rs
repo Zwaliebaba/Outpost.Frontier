@@ -3040,6 +3040,14 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let (interface, core) = (&mut cx.interface, &mut cx.core);
     let source = core.session.as_mut()?.world().data_host()?;
     let game = core.session.as_mut()?.world().data_arc();
+    // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
+    // process's one slider, which the rooms' props, scenes, fog and
+    // character detail read (not before the option was applied).
+    if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
+        && value.to_bits() != (-1.0f32).to_bits()
+    {
+        game.rtc_slider.slider.set(value);
+    }
     let single_player = !core.multiplayer;
     let frame = core.frame;
     let player_ship_archetype = core
@@ -3228,6 +3236,58 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBri
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     fn update(&mut self, _cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
         0
+    }
+}
+
+/// `ClientAtExitTeardown` (`main.cpp`, run from `atexit` once `WinMain`
+/// returns), the steps of it the game's side has, in its order: the
+/// current state's `Destroy` (none after the script's quit, whose state 1
+/// destroyed it in the frame), `ShutdownServerConnection`, each state
+/// object's `Shutdown` (slot 9), `NnSystemShutdown`, then
+/// `StopAllClientSounds` (logged in the oracle mode, at the quit's
+/// frame). The engine's part (`ClearButtonMontage`,
+/// `Win3DShutdownManager`, the sounds' archetypes, ...) is its teardown
+/// when it drops, after this (D1717).
+pub fn client_at_exit_teardown<'a, I: Interface, C: Clock>(
+    states: &mut ClientStates<ClientContext<'a, I, C>>,
+    cx: &mut ClientContext<'a, I, C>,
+) {
+    // `CGunWrapper::Shutdown`, `LoadingScreenShutdown`, `Async::Shutdown`:
+    // nothing the port keeps.
+    states.destroy_current_at_exit(cx);
+    cx.core.shutdown_server_connection();
+    // `G_LoginMgr.Reset` and `DestroyGun`: the link went with the
+    // connection.
+    states.shutdown_all(cx);
+    // `ShutdownCharacterInfo`, the tool tip's and the rollover's
+    // `Destroy`, `ChatShutdown`: the interface's, at the engine's teardown.
+    nn_system_shutdown(cx);
+    // `ClearButtonMontage`, `Win3DShutdownManager`,
+    // `ShutdownUiSoundTable`: the engine's teardown (D1717).
+    cx.stop_all_client_sounds();
+}
+
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `StopAllClientSounds`: `StopAllClientSoundsExceptArch(0)`, logged
+    /// in the oracle mode (`audio.jsonl`).
+    pub fn stop_all_client_sounds(&mut self) {
+        let frame = self.core.frame;
+        let oracle = &mut self.core.oracle;
+        self.interface.with_sound(&mut |s| {
+            let mut logged;
+            let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                Some(r) => {
+                    logged = crate::audio::Logged {
+                        inner: s,
+                        log: &mut r.audio,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => s,
+            };
+            s.stop_all_except(0);
+        });
     }
 }
 
