@@ -579,6 +579,12 @@ impl<C: Clock> ClientCore<'_, C> {
             market: self.location.market(base_id),
             space_system,
             single_player: !self.multiplayer,
+            vibes: world.map(game_sim::object::World::vibe_store),
+            player_vibe: self
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.char_select.as_ref())
+                .map_or(-1, |c| c.rep_instance.cast_signed()),
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
@@ -1949,6 +1955,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // `SetFadeImmediate` from the delivery (`RequestLand`'s cut).
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
+        }
+        // `SendServerPlaySoundEffect`'s `PlayClientSoundArch(arch, 0, 0, 0)`:
+        // each sound the delivery asked for, in order; its random pitch is a
+        // CRT draw (D1421).
+        let sounds = std::mem::take(&mut link.receiver.player.sound_effects);
+        if !sounds.is_empty() {
+            self.interface.with_fx(&mut |fx| {
+                for &id in &sounds {
+                    fx.play_2d(id);
+                }
+            });
         }
         self.apply_story_events();
         self.open_pop_ups();
