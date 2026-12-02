@@ -56,6 +56,9 @@ pub struct PanelFrame<'a> {
     pub server: u64,
     /// The receiver's player state, `None` without a link.
     pub player: Option<&'a PlayerState>,
+    /// The story star's data model; `None` reads the history from the
+    /// player's mission-log block instead.
+    pub story_star: Option<&'a crate::story_star_model::StoryStar>,
     /// `GetClientLocationCurrentBase`, 0 out of a base.
     pub base_id: u32,
     /// The location controller's count of base loads, which changes as
@@ -92,6 +95,8 @@ pub struct PanelSources {
     tables_server: Option<u64>,
     /// The mission log's block the history was read from.
     mission_log: Vec<u8>,
+    /// The story star history's generation the copy was taken at.
+    history_generation: Option<u32>,
 }
 
 impl PanelSources {
@@ -181,10 +186,17 @@ impl PanelSources {
         inventory.single_player = single_player;
         inventory.max_player_ammo = data.map_or(0, |d| d.constants.general.max_player_ammo);
 
-        let log = player.map_or(&[][..], |p| p.mission_log.as_slice());
-        if log != self.mission_log.as_slice() {
-            self.mission_log = log.to_vec();
-            inputs.story_star.history = story_star::load_history(log);
+        if let Some(model) = frame.story_star {
+            if self.history_generation != Some(model.history_generation) {
+                self.history_generation = Some(model.history_generation);
+                inputs.story_star.history = model.history.iter().cloned().collect();
+            }
+        } else {
+            let log = player.map_or(&[][..], |p| p.mission_log.as_slice());
+            if log != self.mission_log.as_slice() {
+                self.mission_log = log.to_vec();
+                inputs.story_star.history = story_star::load_history(log);
+            }
         }
         inputs.story_star.single_player = single_player;
 

@@ -178,6 +178,15 @@ pub struct LoginState {
     pub selected: Option<CharacterRecord>,
 }
 
+/// A call the story star's data model takes (`crate::story_star_model`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StoryEvent {
+    /// `SendServerSetMissionMessage` (slot 70): the text and its type.
+    Message(game_sim::protocol::fmtstr::FmtStr, u32),
+    /// `SendCommonSetMissionLog` (slot 97): the block.
+    LoadHistory(Vec<u8>),
+}
+
 /// The player's counts slots 78 to 80 set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stat {
@@ -263,6 +272,10 @@ pub struct PlayerState {
     /// ambient scripts, mission computers, the mission vendor, news), in
     /// order, for the bases (P5.9) to take.
     pub gameflow: Vec<ServerMessage>,
+    /// The story star's messages and mission-log loads, in order, for the
+    /// client's data model (`StoryStarOnMissionMessage`,
+    /// `StoryStarLoadHistory`).
+    pub story_events: Vec<StoryEvent>,
     /// `G_CollisionListGeneration`: counts the collision group list's
     /// syncs after the character select's.
     pub collision_generation: u32,
@@ -306,6 +319,9 @@ pub struct ClientReceiver {
     pub unported_effects: BTreeMap<&'static str, u32>,
     /// The location controller's mirrors the `GF` slots write.
     pub location: location::LocationDb,
+    /// The deaths `SendServerDestroyObject` queued for the space frame
+    /// (`Slot19c` with type 1, [`crate::destruction`]).
+    pub deaths: Vec<crate::destruction::Death>,
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
@@ -334,6 +350,7 @@ impl ClientReceiver {
             unported: BTreeMap::new(),
             unported_effects: BTreeMap::new(),
             location: location::LocationDb::default(),
+            deaths: Vec::new(),
             remote_fires: Vec::new(),
             outbox: Vec::new(),
         }
@@ -999,7 +1016,8 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerSetMissionMessage` (slot 70):
-    /// `StoryStarOnMissionMessage` (P5.7).
+    /// `StoryStarOnMissionMessage(text, type)`, queued for the client. A
+    /// text that does not read as a format string is an empty one.
     fn set_mission_message(&mut self, client_id: u32, m: &SetMissionMessage) {
         self.call(70, "SendServerSetMissionMessage", |a| {
             a.uint("ClientId", client_id)
@@ -1008,7 +1026,12 @@ impl ClientReceiver {
                 .uint("Type", m.kind)
                 .end_object();
         });
-        self.unported_effect("SendServerSetMissionMessage");
+        let text = game_sim::protocol::fmtstr::FmtStr::unflatten(&m.text)
+            .map(|(f, _)| f)
+            .unwrap_or_default();
+        self.player
+            .story_events
+            .push(StoryEvent::Message(text, m.kind));
     }
 
     /// `IClientImpl::SendServerMissionSaveA` (slot 74): a tail call into
@@ -1476,9 +1499,11 @@ impl ClientReceiver {
     /// the object. The player's ship asks for a zero hull on type 1 and
     /// arms the death camera; any other object is taken over by the client
     /// (`connect(GetClientObjDb())`): in single player its record follows
-    /// the world's hold (decision O64). Then its death (`Slot19c`), which is
-    /// not ported yet, and outside single player for type 0 the record
-    /// goes.
+    /// the world's hold (decision O64). Then its death (`Slot19c`): in
+    /// single player type 1 queues it for the space frame, which explodes
+    /// it ([`crate::destruction`]); type 0's vanish and every death outside
+    /// single player are not ported yet. Outside single player type 0's
+    /// record goes.
     fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
         let bytes = args::destroy_object(info);
         self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
@@ -1494,6 +1519,14 @@ impl ClientReceiver {
             && let Some(o) = self.objects.get_mut(key)
         {
             o.handle = Some(held);
+            if info.field_04 == 1 {
+                self.deaths.push(crate::destruction::Death {
+                    id: info.object_id,
+                    key,
+                    handle: held,
+                });
+                return;
+            }
         }
         self.unported_effect("SendServerDestroyObject");
         if !self.single_player && info.field_04 == 0 {
@@ -1640,6 +1673,9 @@ impl ClientReceiver {
                 .bytes("Data", &m.data)
                 .uint("Size", block_size(&m.data));
         });
+        self.player
+            .story_events
+            .push(StoryEvent::LoadHistory(m.data.clone()));
         self.player.mission_log = m.data;
     }
 
@@ -2215,6 +2251,31 @@ mod tests {
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
             [
                 r#"{"frame":0,"seq":1,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"12000000ffff00000c000000ffff0000"}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn mission_messages_and_logs_are_queued_for_the_story_star_in_order() {
+        use game_sim::protocol::common::SetMissionLog;
+        use game_sim::protocol::fmtstr::FmtStr;
+        let mut r = ClientReceiver::new(true);
+        let message = SetMissionMessage {
+            kind: 8,
+            text: FmtStr::new(0x1234).flatten().expect("flattens"),
+        };
+        r.deliver(None, 1, ToClient::Server(message.into()));
+        r.deliver(
+            None,
+            1,
+            ToClient::Common(SetMissionLog { data: vec![0; 8] }.into()),
+        );
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(
+            r.player.story_events,
+            [
+                StoryEvent::Message(FmtStr::new(0x1234), 8),
+                StoryEvent::LoadHistory(vec![0; 8]),
             ]
         );
     }
