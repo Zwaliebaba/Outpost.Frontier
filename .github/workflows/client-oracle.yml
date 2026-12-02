@@ -843,7 +843,10 @@ jobs:
             # Eight minutes a run: with the base rooms drawn, a mission run takes about 245 s on
             # the GPU-less runner (97 s before), so five minutes left too little room; a hang
             # still fails here, named, rather than using up the shard's time.
-            if (-not $p.WaitForExit(480000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 8 minutes, killed" } else { $code = $p.ExitCode }
+            # Twelve minutes a run (conductor, 2026-12-02): with the rooms' lights, backdrops and
+            # the scenes' props (the sky domes) drawn, a mission run takes about 333 s on the
+            # GPU-less runner and over 480 s on the slowest shard's.
+            if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 12 minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }

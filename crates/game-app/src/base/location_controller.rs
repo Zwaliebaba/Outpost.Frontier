@@ -117,11 +117,32 @@ pub trait LocationHost {
     fn base_changed(&mut self, base: u32, location: u32);
     /// `OracleNoteScreen("room", location)` at the start of a change.
     fn screen_room(&mut self, location: u32);
+    /// `EnterGameflowBase`'s `SetFadeImmediate(1)` and
+    /// `SetFadeTarget(0, 1 / GetFadeDuration())`: the screen covered, then
+    /// opened at the fade's current duration.
+    fn fade_in_base(&mut self) {}
     /// `RoomControlSetLandingPending`.
     fn set_landing_pending(&mut self, _pending: bool) {}
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// `EnterGameflowBase`'s arrival caption (`gameflow.cpp:740-754`) in
+    /// `base`, entered at `room`, after `delay_ms` (`G_GameflowArrivalDelayMs`):
+    /// none when the room runtime's `+0x517` is set; a runtime without a
+    /// landing script zeroes the delay first; then `NnArrivalTextShowBase`.
+    fn show_base_arrival(
+        &mut self,
+        _room: u32,
+        _base: u32,
+        _delay_ms: u32,
+        _rooms: &dyn RoomSource,
+    ) {
+    }
+    /// The arrival delay a sequence asked for in this step
+    /// (`SetGameflowArrivalDelayMs`), not yet applied to the state.
+    fn pending_arrival_delay(&self) -> Option<u32> {
+        None
+    }
     /// What `RoomControlDraw` draws of `room` from the next frame on: its
     /// props' engine instances by layer (none for a room without a
     /// runtime, 0 included).

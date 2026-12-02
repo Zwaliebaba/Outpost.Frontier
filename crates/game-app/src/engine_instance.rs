@@ -186,14 +186,14 @@ pub trait InstanceEngine {
     }
     /// `IDeformable::Destroy`.
     fn destroy_character(&mut self, _body: DeformableId) {}
-    /// The room's objects the frames that follow draw
+    /// The room the frames that follow draw
     /// ([`neuron_client::engine::Engine::set_room_scene`]).
-    fn set_room_scene(&mut self, _objects: Vec<neuron_client::engine::RoomObjectDraw>) {}
+    fn set_room_scene(&mut self, _scene: neuron_client::engine::RoomScene) {}
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
-    fn set_room_scene(&mut self, objects: Vec<neuron_client::engine::RoomObjectDraw>) {
-        EngineInstances::set_room_scene(self, objects);
+    fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
+        EngineInstances::set_room_scene(self, scene);
     }
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(EngineInstances::scene_handle(self))
@@ -276,8 +276,8 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     fn destroy_character(&mut self, body: DeformableId) {
         self.destroy_deformable(body);
     }
-    fn set_room_scene(&mut self, objects: Vec<neuron_client::engine::RoomObjectDraw>) {
-        Engine::set_room_scene(self, objects);
+    fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
+        Engine::set_room_scene(self, scene);
     }
     fn load_instance(
         &mut self,
