@@ -32,6 +32,7 @@ pub mod load_save;
 pub mod main_button;
 pub mod market;
 pub mod mission_message;
+pub mod mission_objective;
 pub mod mission_vendor;
 pub mod navmap;
 pub mod news;
@@ -75,6 +76,7 @@ pub fn register(factory: &mut Factory) {
     player_info::register(factory);
     news::register(factory);
     mission_vendor::register(factory);
+    mission_objective::register(factory);
     commodity_by_base::register(factory);
     scanner::register(factory);
 }

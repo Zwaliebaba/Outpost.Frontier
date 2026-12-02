@@ -1,0 +1,309 @@
+//! The base's scene drawn by the whole client (the owner's report of a black
+//! base, 2026-12-01): `basic_play.txt` from an empty user folder through the
+//! client's context and this package's in-process server on `outdir/`, past
+//! the opening's landing into Whiteharbor, each frame drawn as `run` draws
+//! it, on the recording backend.
+//!
+//! - `the_first_base_draws_its_room`: in the first base (frame 2300, the
+//!   city scene) the gameflow state answers the room camera and the frame
+//!   draws the room's props: many draw packets beyond the interface's.
+//!
+//! Without the data it prints a notice.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use game_app::client::{ClientContext, client_states};
+use game_app::client_state::ClientStateId;
+use game_app::frame::{FrameState, tick_client_frame};
+use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
+use game_app::oracle::OracleRun;
+use game_app::oracle::script::{FRAME_SECONDS, OracleScript, RAND_SEED};
+use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
+use game_app::timing::ClientTiming;
+use game_logic::startup::LocalStartupInfo;
+use neuron_client::engine::{Engine, EngineConfig, FrameInput};
+use neuron_client::render::appearance::Camera;
+use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::text::font::fake::FakeBackend;
+use neuron_client::ui::services::UiServices;
+use neuron_client::ui::tree::Ui;
+use neuron_client::window::DisplayMode;
+use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
+use neuron_core::time::ManualClock;
+use neuron_core::vfs::Host;
+use outpost_frontier::local_server::{RealClock, start_local_server};
+
+/// The byte-order mark the catalog build puts before a card.
+const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
+
+/// The first base's frame the scene is judged in (the landing enters the
+/// base at 2175; the script quits at 2326).
+const JUDGED_FRAME: u32 = 2300;
+
+/// At least this many scene draws beyond the interface's.
+const MIN_ROOM_DRAWS: usize = 20;
+
+fn outdir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+struct DataFiles(PathBuf);
+
+impl UiServices for DataFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        let rel: Vec<u8> = path
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        let found = Host::new(self.0.clone()).locate(&rel).ok().flatten()?;
+        fs::read(found.path).ok()
+    }
+}
+
+/// A module's catalog built from its TOML source as `cargo xtask catalog`
+/// builds it.
+fn catalog(text: &str) -> TextCatalog {
+    let module: toml::Table = text.parse().expect("the module's TOML");
+    let mut catalog = TextCatalog::new();
+    let table = |name: &str| {
+        module
+            .get(name)
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (id, value) in table("strings") {
+        let units = value.as_str().unwrap_or_default().encode_utf16().collect();
+        catalog.add_string(id.parse().unwrap(), units).unwrap();
+    }
+    for (id, value) in table("cards") {
+        let mut bytes = CARD_BOM.to_vec();
+        bytes.extend(
+            value
+                .as_str()
+                .unwrap_or_default()
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        catalog.add_card(id.parse().unwrap(), bytes).unwrap();
+    }
+    catalog
+}
+
+/// The start-up's interface as `run` makes it: the client's catalogs, the
+/// data files, the boot windows' and the NeuroNet windows' factories, and
+/// the boot windows.
+fn engine() -> Engine<RecordingBackend> {
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(outdir().join("data"), mode);
+    config.engine_ini = fs::read(outdir().join("NeuronComponents.ini")).ok();
+    config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+    setup_ui(engine.ui_mut().expect("the engine's interface"));
+    engine
+}
+
+fn setup_ui(ui: &mut Ui) {
+    let dir = outdir().join("data/text");
+    let mut catalogs = TextCatalogs::new();
+    for module in CLIENT_MODULES {
+        let text = fs::read_to_string(dir.join(format!("{module}.toml"))).ok();
+        catalogs.register(text.as_deref().map(catalog));
+    }
+    ui.catalogs = Some(Rc::new(catalogs));
+    ui.services = Box::new(DataFiles(outdir().join("data")));
+    game_app::boot_interface::register(&mut ui.factory);
+    game_app::neuronet::register(&mut ui.factory);
+    game_app::boot_interface::create(ui);
+}
+
+/// The camera the engine's frame draws its empty scene with; the interface
+/// is drawn over it.
+struct Viewer;
+
+impl Camera for Viewer {
+    fn position(&mut self) -> [f32; 3] {
+        [0.0; 3]
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        [0, 0, 1023, 767]
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        35.0
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        50.0
+    }
+    fn z_near(&mut self) -> f32 {
+        1.0
+    }
+    fn z_far(&mut self) -> f32 {
+        10_000.0
+    }
+    fn aspect(&mut self) -> f32 {
+        4.0 / 3.0
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        1.0
+    }
+    fn project(&mut self, _: [f32; 3], _: &mut [f32; 3]) -> i32 {
+        0
+    }
+    fn unproject(&mut self, _: &mut [f32; 3], _: f32, _: f32) {}
+    fn classify_sphere(&mut self, _: [f32; 3], _: f32) -> i32 {
+        4
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// The key map's two files: the base map from the data, no player's map.
+struct KeyMapData<'a>(&'a mut dyn UiServices);
+
+impl KeyMapFiles for KeyMapData<'_> {
+    fn base(&mut self) -> (Option<Vec<u8>>, String) {
+        (
+            self.0.data_file(KEY_MAP_PATH.as_bytes()),
+            KEY_MAP_PATH.to_string(),
+        )
+    }
+    fn user(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+#[test]
+fn the_first_base_draws_its_room() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = std::env::temp_dir().join(format!("outpost-base-draws-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&user);
+    fs::create_dir_all(&user).expect("the user folder");
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../CppSource/OutpostFrontier/oracle/basic_play.txt");
+    let script = fs::read_to_string(&script_path).expect("basic_play.txt");
+    let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
+        let info = LocalStartupInfo {
+            install_dir: request.install_dir.clone(),
+            user_data: request.user_data.clone(),
+            seed: request.seed,
+        };
+        let (session, client) =
+            start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
+        Some((Box::new(session), client))
+    };
+    let mut t = 0.0;
+    let mut oracle = OracleRun {
+        script: OracleScript::start(&script, "basic_play.txt", "out"),
+        out: "out".into(),
+        keymap: Vec::new(),
+        layout: Vec::new(),
+        audio: game_app::oracle::audio::AudioLog::new(),
+        effects: Vec::new(),
+        rand: Vec::new(),
+    };
+    oracle.script.note_seed(RAND_SEED, 1000.0);
+    let mut cx = ClientContext::new(
+        engine(),
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        Some(oracle),
+        &mut start,
+        LocalServerRequest {
+            install_dir: outdir(),
+            user_data: user.clone(),
+            seed: RAND_SEED,
+            oracle: true,
+        },
+        Box::new(move || {
+            t += 0.001;
+            t
+        }),
+    );
+    let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
+    cx.core.hud_ini = ini
+        .as_deref()
+        .and_then(|ini| game_app::hud::hud_ini(ini, &config.data_path));
+    let mut states = client_states();
+    states.enter(&mut cx, ClientStateId::Intro.raw());
+    let group = cx.core.keymap.register_group(
+        b"IDR_ALWAYS_PRESENT",
+        &mut KeyMapData(
+            cx.interface
+                .ui_mut()
+                .expect("the interface")
+                .services
+                .as_mut(),
+        ),
+        &mut |_, _, _| {},
+    );
+    assert_eq!(group, GroupResult::Done);
+
+    let mut frame = FrameState::default();
+    let mut judged = None;
+    while !cx.core.quit_posted && cx.core.frame < JUDGED_FRAME {
+        tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        // The engine's frame as `run` draws it.
+        let mut scene_camera = states.scene_camera();
+        let objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+        let view = cx
+            .core
+            .session
+            .as_deref()
+            .map(|s| s.world_ref() as &dyn game_app::objects::ObjectView);
+        let mut space = states.scene_effects().map(|effects| match (objects, view) {
+            (Some(objects), Some(view)) => {
+                game_app::space_effects::Frame::Objects(game_app::space_effects::SpaceScene {
+                    effects,
+                    objects,
+                    view,
+                })
+            }
+            _ => game_app::space_effects::Frame::Free(effects),
+        });
+        let input = FrameInput {
+            ui_updated: true,
+            ..FrameInput::idle(FRAME_SECONDS)
+        };
+        let before = cx.interface.device().backend.draws.len();
+        let report = match scene_camera.as_mut() {
+            Some(c) => cx.interface.frame_scene(input, c, None, space.as_mut()),
+            None => cx
+                .interface
+                .frame_scene(input, &mut Viewer, None, space.as_mut()),
+        };
+        if cx.core.frame == JUDGED_FRAME {
+            let draws = cx.interface.device().backend.draws.len() - before;
+            judged = Some((
+                scene_camera.is_some(),
+                report.room_objects,
+                draws - report.ui_draws,
+            ));
+        }
+    }
+    let _ = fs::remove_dir_all(&user);
+    let (camera, rooms, scene_draws) = judged.expect("the run reached the judged frame");
+    println!("frame {JUDGED_FRAME}: {rooms} room objects, {scene_draws} scene draws");
+    assert!(camera, "the gameflow state's room camera draws the frame");
+    assert!(rooms > 0, "the room's props are in the scene: {rooms}");
+    assert!(
+        scene_draws >= MIN_ROOM_DRAWS,
+        "the room is drawn: {scene_draws} scene draws"
+    );
+}
