@@ -299,6 +299,14 @@ impl World {
         (out, made_guided)
     }
 
+    /// `CELauncher::cast(equip)->GetAmmoCount()`: the ammunition of one
+    /// launcher (a gun or a dropper) of an equipped object, -1 for a
+    /// projectile that needs none; `None` when the item is no launcher.
+    #[must_use]
+    pub fn launcher_ammo_count(&self, h: ObjHandle, id: SubObjId) -> Option<i32> {
+        self.launch_context(h, id).map(|cx| cx.ammo)
+    }
+
     /// The launcher part of an object's gun or dropper.
     fn launcher_of(&self, h: ObjHandle, id: SubObjId) -> Option<&crate::equip::launcher::Launcher> {
         let equip = self
