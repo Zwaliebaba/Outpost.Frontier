@@ -74,6 +74,19 @@ impl Default for DetailSwitchTable {
 }
 
 impl DetailSwitchTable {
+    /// `adjust_distance(distance, angle, width)`: the distance scaled by
+    /// the tangent of `angle` over that of the table's half field of view
+    /// (both in degrees, by `0.017453277f`), on the x87 stack and stored as
+    /// a float by its caller; the width is not read. The port's tangent is
+    /// the host's (`f64::tan`) where the reference uses `FPTAN`.
+    #[must_use]
+    pub fn adjust_distance(&self, distance: f32, angle_deg: f32) -> f32 {
+        let to_rad = f64::from(0.017_453_277_f32);
+        let tan_angle = (f64::from(angle_deg) * to_rad).tan();
+        let tan_fov = (f64::from(self.fov_x_half) * to_rad).tan();
+        ((tan_angle / tan_fov) * f64::from(distance)) as f32
+    }
+
     /// `read_from_ini`: the values of the section.
     pub fn read(&mut self, reader: &mut IniReader) {
         while reader.read_value() {

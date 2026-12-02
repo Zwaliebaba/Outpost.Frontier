@@ -13,10 +13,12 @@
 //! - Its own script (`CreateOwnScript`): the record's idle script as a
 //!   looping sequence of the room, framed by the placement, played and run
 //!   on by a full step and by a random fraction.
+//! - Its click ([`slot12`]), which the NavBar makes: the bar may take it,
+//!   else its behaviour script or its role's dealer.
 //!
 //! The drawing (the levels picked, the shadow, the lighting), the name
-//! tooltip, the mouse's cursors and clicks, the script binding (`Mirror`)
-//! and the per-frame update are the next increments (D1712).
+//! tooltip, the mouse's own hover, cursors and clicks, the script binding
+//! (`Mirror`) and the per-frame update are the next increments (D1712).
 
 use game_sim::data::Reports;
 use std::cell::RefCell;
@@ -71,7 +73,22 @@ impl CharacterLod {
         let low_lod = game.rtc_slider.is_enabled(b"low_character_lod", reports);
         let meshes = parts.map(|p| p.filter(|p| !p.mesh.is_empty()).map(|p| p.mesh.clone()));
         let mut lod = CharacterLod::default();
-        let Some(body) = engine.and_then(|e| e.create_character(&meshes, low_lod)) else {
+        let Some(engine) = engine else {
+            return lod;
+        };
+        // A material-library reference per bodypart mesh while the body
+        // loads (its face groups find their materials by CRC), released
+        // after it.
+        let entries: Vec<_> = meshes
+            .iter()
+            .flatten()
+            .filter_map(|mesh| engine.resolve_material_entry(mesh))
+            .collect();
+        let made = engine.create_character(&meshes, low_lod);
+        for entry in entries {
+            engine.release_material_entry(entry);
+        }
+        let Some(body) = made else {
             return lod;
         };
         lod.body = Some(body.id);
@@ -672,6 +689,57 @@ fn c_text(text: &[u8]) -> &[u8] {
     neuron_core::hash::c_str(text)
 }
 
+/// `FCharacterObject::PickLods`: per body part with levels, the first level
+/// whose switch distance is not below the distance the part's table adjusts
+/// (`adjust_distance(distance, half_fov)`), none (-1) past the last; with
+/// `low_character_lod` and the adjusted distance beyond the table's 100%
+/// switch distance, one level coarser, or past the last: the body keeps
+/// its last level, the other parts none. The picks are packed, the rest -1.
+#[must_use]
+pub fn pick_lods(
+    lod: &CharacterLod,
+    tables: &[game_sim::data::costume::DetailSwitchTable],
+    distance: f32,
+    half_fov: f32,
+    low_lod: bool,
+) -> [i32; 4] {
+    let mut picks = [-1; 4];
+    let mut written = 0;
+    for part in 0..4 {
+        let count = lod.counts[part];
+        if count <= 0 {
+            continue;
+        }
+        let table = lod.tables[part].and_then(|t| tables.get(t));
+        let adjusted = table.map_or(distance, |t| t.adjust_distance(distance, half_fov));
+        let mut pick = -1;
+        // Not less (`TEST AH,1`): a NaN is a hit.
+        let index = (0..count).find(|&i| {
+            lod.switch[part][i as usize].partial_cmp(&adjusted) != Some(std::cmp::Ordering::Less)
+        });
+        if let Some(index) = index {
+            pick = index;
+            if low_lod {
+                let full = table
+                    .and_then(|t| t.switch_distance(100.0))
+                    .map_or(0.0, |d| d as f32);
+                if full < adjusted {
+                    pick = if index + 1 < count {
+                        index + 1
+                    } else if part == 0 {
+                        lod.counts[0] - 1
+                    } else {
+                        -1
+                    };
+                }
+            }
+        }
+        picks[written] = pick;
+        written += 1;
+    }
+    picks
+}
+
 /// `ReleaseSharedCharacterLod`: the shared body destroyed and its tables
 /// cleared.
 pub fn release_shared_lod(
@@ -682,6 +750,133 @@ pub fn release_shared_lod(
         engine.destroy_character(body);
     }
     *shared = CharacterLod::default();
+}
+
+/// What a character's click (`FCharacterObject::Slot11` and `Slot12`)
+/// calls outside the character. The NavBar's clicks are the port's only
+/// callers: the mouse's own hover and click of a character's hotspot
+/// (`FHotspot::SendEvent`) are not ported (D1712).
+pub trait CharacterClickHost {
+    /// `Win3DAnyCaptured`.
+    fn any_captured(&self) -> bool;
+    /// `MouseSetCursor(name, false)`.
+    fn set_mouse_cursor(&mut self, name: &[u8]);
+    /// `NnToolTipHideGlobal` (D1720).
+    fn tool_tip_hide_global(&mut self);
+    /// The faction marked met in the player's visit flags unless bit 0 is
+    /// set (`GetPlayerVisitFlagsbaseline`, then
+    /// `SetPlayerVisitFlagsbaseline(faction, flags | 0x41, true)`; D1721).
+    fn mark_faction_met(&mut self, faction: u32);
+    /// `NavBarCharacterClicked(character, role)`: whether the bar took the
+    /// click (false without a bar).
+    fn nav_bar_character_clicked(&mut self, character: &SharedCharacter, role: i32) -> bool;
+    /// `NavBarOpenButton(type)`.
+    fn nav_bar_open_button(&mut self, kind: u32);
+    /// `StartCharacterBehaviorScript(character, Owner, Placement,
+    /// behavior, &OnBehaviorScriptStopped, character)`: the behaviour's
+    /// sequence on the character's room, whose stop opens the role's
+    /// dealer ([`super::room_camera::CameraDone::CharacterBehaviorStopped`]).
+    fn start_behavior_script(&mut self, character: &SharedCharacter, behavior: u32);
+    /// `IServer::GFObjSelect(key, GetPlayerConnectionId())`.
+    fn select_object(&mut self, key: u32);
+}
+
+/// `FCharacterObject::Slot11` (`gf_character_object.cpp:1095-1104`), the
+/// mouse's leave: unless a window holds the mouse, the arrow cursor and
+/// the tooltip hidden. The hover flag (`bHovered`) is not ported, the
+/// hover itself not being so (D1712).
+pub fn slot11(host: &mut dyn CharacterClickHost) {
+    if host.any_captured() {
+        return;
+    }
+    host.set_mouse_cursor(b"arrow");
+    host.tool_tip_hide_global();
+}
+
+/// `FCharacterObject::Slot12` (`gf_character_object.cpp:1106-1147`), the
+/// character's click: nothing while a window holds the mouse; the leave
+/// (`Slot11`); the faction marked met; then the NavBar may take the click
+/// (`NavBarCharacterClicked`); a character a script holds does nothing;
+/// one with a behaviour plays its behaviour script (the role's dealer
+/// opened at its stop) and selects itself on the server; else the role's
+/// dealer opens (`OpenRoleDealer`).
+pub fn slot12(character: &SharedCharacter, host: &mut dyn CharacterClickHost) {
+    if host.any_captured() {
+        return;
+    }
+    slot11(host);
+    let faction = character.borrow().props.faction_id;
+    if faction != u32::MAX {
+        host.mark_faction_met(faction);
+    }
+    let role = character.borrow().role;
+    if host.nav_bar_character_clicked(character, role) {
+        return;
+    }
+    let (script_state, behavior, key) = {
+        let c = character.borrow();
+        (c.script_state, c.props.behavior_id, c.props.key)
+    };
+    if script_state != 0 {
+        return;
+    }
+    if behavior != u32::MAX {
+        host.start_behavior_script(character, behavior);
+        host.select_object(key);
+        return;
+    }
+    open_role_dealer(role, host);
+}
+
+/// `OpenRoleDealer(role)` (`gf_character_object.cpp:191-201`), also the
+/// behaviour script's stop (`OnBehaviorScriptStopped`, `:205-208`): the
+/// trader (2) the commodity dealer's tab (type 5), the ship dealer (3) its
+/// tab (7), the equipment dealer (4) its tab (8), through
+/// `NavBarOpenButton`; the bartender (1) and no role nothing.
+pub fn open_role_dealer(role: i32, host: &mut dyn CharacterClickHost) {
+    match role {
+        2 => host.nav_bar_open_button(5),
+        3 => host.nav_bar_open_button(7),
+        4 => host.nav_bar_open_button(8),
+        _ => {}
+    }
+}
+
+/// A character of `room` with the key, role, behaviour and faction, as
+/// the bar's and the click's tests click it.
+#[cfg(test)]
+pub(crate) fn test_character(
+    room: u32,
+    key: u32,
+    role: i32,
+    behavior: u32,
+    faction: u32,
+) -> SharedCharacter {
+    let game = GameData::default();
+    let mut reports = Reports::default();
+    let mut shared = CharacterLod::default();
+    let props = CharacterProperties {
+        key,
+        behavior_id: behavior,
+        faction_id: faction,
+        ..CharacterProperties::default()
+    };
+    let desc = CharacterDesc {
+        props: &props,
+        placement: None,
+        script_spatial: false,
+        frame: Frame::IDENTITY,
+    };
+    let mut cx = CharacterCx {
+        game: &game,
+        engine: None,
+        reports: &mut reports,
+        shared: &mut shared,
+    };
+    let mut c = CharacterObject::load(room, &desc, &mut cx);
+    c.role = role;
+    c.update_hotspot_enabled();
+    Rc::new(RefCell::new(c))
 }
 
 #[cfg(test)]
@@ -777,5 +972,96 @@ mod tests {
         // Released without the flag, the next update restarts it.
         c.reset_script_state(false);
         assert_eq!((c.no_update, c.script_state), (false, 2));
+    }
+
+    /// The click's calls, recorded.
+    #[derive(Default)]
+    struct Click {
+        captured: bool,
+        bar_takes: bool,
+        log: Vec<String>,
+    }
+
+    impl CharacterClickHost for Click {
+        fn any_captured(&self) -> bool {
+            self.captured
+        }
+        fn set_mouse_cursor(&mut self, name: &[u8]) {
+            self.log
+                .push(format!("cursor {}", String::from_utf8_lossy(name)));
+        }
+        fn tool_tip_hide_global(&mut self) {
+            self.log.push("tooltip".into());
+        }
+        fn mark_faction_met(&mut self, faction: u32) {
+            self.log.push(format!("met {faction}"));
+        }
+        fn nav_bar_character_clicked(&mut self, _c: &SharedCharacter, role: i32) -> bool {
+            self.log.push(format!("bar {role}"));
+            self.bar_takes
+        }
+        fn nav_bar_open_button(&mut self, kind: u32) {
+            self.log.push(format!("open {kind}"));
+        }
+        fn start_behavior_script(&mut self, _c: &SharedCharacter, behavior: u32) {
+            self.log.push(format!("behaviour {behavior}"));
+        }
+        fn select_object(&mut self, key: u32) {
+            self.log.push(format!("select {key}"));
+        }
+    }
+
+    /// `Slot12`: the leave, the faction, the bar's chance; then the
+    /// behaviour script and the server's selection, or the role's dealer;
+    /// nothing while a window holds the mouse, after the bar took it, or
+    /// for a character a script holds.
+    #[test]
+    fn a_click_plays_the_behaviour_or_opens_the_roles_dealer() {
+        let trader = test_character(70, 9, 2, 77, 5);
+        let mut host = Click::default();
+        slot12(&trader, &mut host);
+        assert_eq!(
+            host.log,
+            [
+                "cursor arrow",
+                "tooltip",
+                "met 5",
+                "bar 2",
+                "behaviour 77",
+                "select 9"
+            ]
+        );
+
+        // No behaviour, no faction: the role's tab.
+        let dealer = test_character(70, 10, 4, u32::MAX, u32::MAX);
+        let mut host = Click::default();
+        slot12(&dealer, &mut host);
+        assert_eq!(host.log, ["cursor arrow", "tooltip", "bar 4", "open 8"]);
+
+        let mut host = Click {
+            captured: true,
+            ..Click::default()
+        };
+        slot12(&trader, &mut host);
+        assert!(host.log.is_empty(), "a window holds the mouse");
+
+        let mut host = Click {
+            bar_takes: true,
+            ..Click::default()
+        };
+        slot12(&trader, &mut host);
+        assert_eq!(host.log.last().map(String::as_str), Some("bar 2"));
+
+        trader.borrow_mut().script_state = 1;
+        let mut host = Click::default();
+        slot12(&trader, &mut host);
+        assert_eq!(host.log.last().map(String::as_str), Some("bar 2"));
+
+        // `OpenRoleDealer`: 2, 3 and 4 their tabs, the bartender nothing.
+        let mut host = Click::default();
+        for role in [1, 2, 3, 4, 0] {
+            open_role_dealer(role, &mut host);
+        }
+        assert_eq!(host.log, ["open 5", "open 7", "open 8"]);
     }
 }
