@@ -53,7 +53,7 @@ env:
   # three story missions, about a third of the run time. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-v1 port-m01a port-m03 port-m06' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06' || '' }}
 
 jobs:
   client:
@@ -332,6 +332,9 @@ jobs:
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
           $result += RunOracle 'b1' 'nn_bar.txt' 'none'
           $result += RunOracle 'v1' 'bar_screens.txt' 'none'
+          # j1: the bar's lady clicked (bar_juni.txt, D1723, owner 2026-12-02), after v1 from
+          # the user folder v1 leaves (port-j1 starts from j1's user-start).
+          $result += RunOracle 'j1' 'bar_juni.txt' 'none'
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
@@ -844,7 +847,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370 }
+            'port-v1' = 370; 'port-j1' = 400 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
