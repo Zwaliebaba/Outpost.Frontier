@@ -188,20 +188,33 @@ fn clickat_projects_the_hit_box_onto_the_cursor_before_the_click() {
         y: 0.0,
         z: -1.0,
     };
-    let note = click_at(&mut ui, "Label").expect("a control in front of the camera");
+    // The window's software cursor, which the frame draws.
+    let mut drawn = Vec::new();
+    let note = click_at(&mut ui, "Label", &mut |c| drawn.push(c))
+        .expect("a control in front of the camera");
     let cam = &ui.camera;
     let expected = (
         neuron_core::num::trunc_to_i32(f64::from(cam.screen_center_x) + 0.5),
         neuron_core::num::trunc_to_i32(f64::from(cam.screen_center_y) + 0.5),
     );
     assert_eq!(ui.cursor, expected);
+    assert_eq!(drawn, [expected], "the drawn cursor moves with the click");
     assert!(
         note.ends_with(&format!(" cursor={},{}", expected.0, expected.1)),
         "{note}"
     );
+    // A target the cursor cannot be put over leaves both cursors alone.
     ui.node_mut(text).unwrap().position.z = 1.0;
-    assert_eq!(click_at(&mut ui, "Label"), Err("behind the camera".into()));
-    assert_eq!(click_at(&mut ui, "Child"), Err("not a control".into()));
+    assert_eq!(
+        click_at(&mut ui, "Label", &mut |c| drawn.push(c)),
+        Err("behind the camera".into())
+    );
+    assert_eq!(
+        click_at(&mut ui, "Child", &mut |c| drawn.push(c)),
+        Err("not a control".into())
+    );
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(ui.cursor, expected);
     let _ = child;
 }
 

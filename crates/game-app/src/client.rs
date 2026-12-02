@@ -175,6 +175,10 @@ impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
     fn post_key(&mut self, _: u32) -> bool {
         false
     }
+    #[cfg(windows)]
+    fn set_software_cursor(&mut self, x: i32, y: i32) -> bool {
+        neuron_client::platform::window::set_software_cursor(x, y)
+    }
 }
 
 impl Interface for Ui {
@@ -320,6 +324,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// `GetIntroConfigState()`: what `LoadClientIniData`'s `intro` key read
+    /// (`intro.ini`), which `run` sets at start-up; the start-up values
+    /// when the file did not open, as with the shipped relative data path.
+    pub intro_config: crate::intro::config::IntroConfigState,
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
@@ -467,6 +475,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 scan_notice_good: 0,
                 skip_frame_draw: false,
                 hud_ini: None,
+                intro_config: crate::intro::config::IntroConfigState::default(),
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
@@ -552,6 +561,16 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+    }
+
+    /// The current room's camera (`FRoomRuntime::Camera`), when a room's
+    /// runtime is loaded.
+    #[must_use]
+    pub fn room_camera(&self) -> Option<neuron_client::engine::camera::ViewCamera> {
+        self.location_parts
+            .runtimes
+            .get(&self.location.current_room)
+            .map(|r| r.camera)
     }
 
     /// The frame's x87 precision is 24 bits: the client's frames 1 and 2
@@ -1897,6 +1916,9 @@ impl<C: Clock> ClientCore<'_, C> {
                         &mut strings,
                     )),
                     cli: std::rc::Rc::new(crate::cli_arch::CliArchDb::from_config(source, &config)),
+                    debris: std::rc::Rc::new(crate::debris_arch::DebrisArchDb::from_config(
+                        source, &config,
+                    )),
                 }
             }));
         }
@@ -2028,11 +2050,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     }
 
     /// The active space camera, which the frame's scene draws through.
-    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
         self.app
             .as_ref()
             .and_then(|app| app.cameras.active_camera())
-            .map(|c| c.camera)
+            .map(|c| crate::client_state::SceneCamera::Space(c.camera))
     }
 
     /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
@@ -2596,6 +2618,9 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
 #[derive(Debug, Default)]
 pub struct Gameflow {
     state: crate::base::gameflow::GameflowState,
+    /// The current room's camera after the frame's update, which the
+    /// frame's scene is drawn through (`RoomControlDraw`'s camera).
+    room_camera: Option<neuron_client::engine::camera::ViewCamera>,
 }
 
 /// `gameflow.cpp`, for the state's reports.
@@ -2740,8 +2765,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         });
         nn_system_shutdown(cx);
         self.state.destroy();
+        self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The current room's camera, which `RoomControlDraw` draws the room
+    /// through.
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
+        self.room_camera.map(crate::client_state::SceneCamera::Room)
+    }
     /// `GF::Update`: the first frame enters the player's base (a location
     /// other than 0 in multiplayer is reported and dropped); then, unless
     /// the client is quitting, the base frame's answer; otherwise 0.
@@ -2793,6 +2824,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     )
                 })
                 .unwrap_or(0);
+            self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             cx.core.loading_screen.reset(cx.interface.ui());
             return next;

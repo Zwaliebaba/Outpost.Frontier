@@ -379,6 +379,19 @@ fn the_engine_draws_frames_of_the_original_data() {
     );
 
     assert!(engine.model_bounds(ship).is_some_and(|(r, _)| r > 0.0));
+    // A room's object (`set_room_scene`) draws after the models through
+    // the frame's camera, and an empty list draws none.
+    let ship_root = engine.model_root(ship).expect("the ship's root");
+    engine.set_room_scene(vec![neuron_client::engine::RoomObjectDraw {
+        root: ship_root,
+        layer: 0,
+        lighting: None,
+    }]);
+    let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!((room.models, room.room_objects), (1, 1));
+    engine.set_room_scene(Vec::new());
+    let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(room.room_objects, 0);
     // The engine the atmosphere's `Field20` names answers
     // `GetInstanceExtent(root, 0)`: the sphere around the compound's parts,
     // as `model_bounds`, not the root part's own sphere (flag 1), which the
