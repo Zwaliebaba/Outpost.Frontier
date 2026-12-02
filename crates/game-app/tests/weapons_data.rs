@@ -148,7 +148,14 @@ fn a_shot_makes_bolts_that_fly_and_end() {
     // A second of flight first: the launchers' refire clocks start at 0.
     let objects_now = objects.clone();
     for _ in 0..30 {
-        space_frame::simulate(&mut world, &objects_now, he01, 1, 1.0 / 30.0);
+        space_frame::simulate(
+            &mut world,
+            &objects_now,
+            he01,
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        );
     }
     let at = world.get(ship).expect("ship").engine.position;
     let aim = Vector::new(at.x, at.y, at.z - 1000.0);
@@ -210,7 +217,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         .map(|b| world.get(b.handle).expect("bullet").engine.position)
         .collect();
     let dt = 1.0 / 30.0;
-    space_frame::simulate(&mut world, &objects, he01, 1, dt);
+    space_frame::simulate(&mut world, &objects, he01, 1, dt, &mut Vec::new());
     weapons.sweep(
         &world,
         &mut objects,
@@ -226,7 +233,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         assert!(at.z < from.z - 20.0, "the bolt flew: {from:?} to {at:?}");
     }
     for _ in 0..60 {
-        space_frame::simulate(&mut world, &objects, he01, 1, dt);
+        space_frame::simulate(&mut world, &objects, he01, 1, dt, &mut Vec::new());
         weapons.sweep(
             &world,
             &mut objects,
@@ -316,7 +323,14 @@ fn the_launchers_that_fire_together_share_a_fire_sound() {
     };
     let objects_now = objects.clone();
     for _ in 0..30 {
-        space_frame::simulate(&mut world, &objects_now, he01, 1, 1.0 / 30.0);
+        space_frame::simulate(
+            &mut world,
+            &objects_now,
+            he01,
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        );
     }
     let mut weapons = WeaponsFx::default();
     type Fx = game_app::fx_host::Hosts<
@@ -386,7 +400,14 @@ fn the_launchers_that_fire_together_share_a_fire_sound() {
 
     // The refire clocks run out; the voices still play and are rewound.
     for _ in 0..30 {
-        space_frame::simulate(&mut world, &objects_now, he01, 1, 1.0 / 30.0);
+        space_frame::simulate(
+            &mut world,
+            &objects_now,
+            he01,
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        );
     }
     fx.sounds.calls.clear();
     let again = volley(&mut world, &mut weapons, &mut fx);

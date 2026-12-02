@@ -153,6 +153,29 @@ impl PerfOptions {
             .is_some_and(|v| v.to_bits() != (-1.0f32).to_bits() && !(v >= 0.5 && !v.is_nan()))
     }
 
+    /// The setters' inlined write (`SetPerfOptionValue`): option `index`
+    /// takes `value`, and is applied when its applied value differs (an
+    /// unordered comparison applies); whether it was applied.
+    pub fn set_value(&mut self, index: usize, value: f32) -> bool {
+        let option = &mut self.options[index];
+        option.value = value;
+        #[allow(clippy::float_cmp)]
+        if option.applied == option.value {
+            return false;
+        }
+        option.applied = option.value;
+        true
+    }
+
+    /// `GetPerfOptionSlot(6)`: the difficulty scale `DIFFICULTY_SCALE`'s
+    /// apply last stored, 0 before it was ever applied.
+    #[must_use]
+    pub fn difficulty_slot(&self) -> f32 {
+        let applied = Self::find(b"DIFFICULTY_SCALE").map_or(-1.0, |i| self.options[i].applied);
+        #[allow(clippy::float_cmp)]
+        if applied == -1.0 { 0.0 } else { applied }
+    }
+
     /// `ApplyChangedPerfOptions`: every option whose value differs from
     /// its applied value is applied, in registry order; returns them.
     pub fn apply_changed(&mut self) -> Vec<usize> {

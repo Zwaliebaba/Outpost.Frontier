@@ -34,8 +34,10 @@ jobs:
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          # A merge group's temporary branch saves no cache (O58).
-          save-if: ${{ github.event_name != 'merge_group' }}
+          # Only main saves (owner, 2026-12-01): branch and pull-request caches overflowed the
+          # repository's 10 GB and evicted main's, which every branch restores from. A merge
+          # group's temporary branch saves none either (O58).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Lint workspace
@@ -84,8 +86,10 @@ jobs:
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          # A merge group's temporary branch saves no cache (O58).
-          save-if: ${{ github.event_name != 'merge_group' }}
+          # Only main saves (owner, 2026-12-01): branch and pull-request caches overflowed the
+          # repository's 10 GB and evicted main's, which every branch restores from. A merge
+          # group's temporary branch saves none either (O58).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-targets --target host-tuple -- -D warnings
       - name: Install cargo-nextest
@@ -110,8 +114,10 @@ jobs:
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          # A merge group's temporary branch saves no cache (O58).
-          save-if: ${{ github.event_name != 'merge_group' }}
+          # Only main saves (owner, 2026-12-01): branch and pull-request caches overflowed the
+          # repository's 10 GB and evicted main's, which every branch restores from. A merge
+          # group's temporary branch saves none either (O58).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check crate graph, legacy APIs and unsafe placement
         run: cargo xtask check-policy
       - name: Install cargo-deny

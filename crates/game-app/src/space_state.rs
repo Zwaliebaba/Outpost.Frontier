@@ -151,12 +151,10 @@ where
     // `new FClientShipGameobj()` first.
     let _ = link.receiver.objects.construct_ship();
     let id = link.receiver.player.character_id;
-    let archetype = link
-        .receiver
-        .login
-        .selected
-        .as_ref()
-        .map_or(0, |r| r.ship_archetype);
+    // `Archetype::GetShip(GetPlayerShipArchetypeIdbaseline())`
+    // (`player_spawn.cpp:369-375`): the archetype `SendServerSetShipArch`
+    // last wrote, not the selected character's saved record.
+    let archetype = link.receiver.player.ship_arch;
     let world: Option<&mut World> = session.map(|s| s.world());
     let handle = world.map(|w| {
         let spawned = player_ship_spawn(link, w, id, archetype)
@@ -487,8 +485,12 @@ pub struct SpaceApp {
     /// The live effects, walked in the frame's draw phase
     /// (`SpaceEffectsDrawFrame`).
     pub effects: crate::space_effects::SpaceEffects,
+    /// The destroyed objects' explosions and debris.
+    pub destruction: crate::destruction::Destruction,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
+    /// The objects' voices for the munitions' hits (P5.6).
+    pub hit_effects: crate::hit_effects::HitEffects,
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
@@ -517,6 +519,9 @@ pub struct SpaceApp {
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
     pub script_effects: crate::space_camera_script::ScriptEffects,
+    /// `HudCameraUpdate`'s cursor and letterbox latch this frame, for the
+    /// client to apply after the update (D2019).
+    pub hud_latch: Option<crate::hud_camera::CinematicLatch>,
 }
 
 impl SpaceApp {
@@ -569,7 +574,9 @@ impl SpaceApp {
             rand: neuron_core::rng::CrtRand::default(),
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
+            destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
+            hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -584,6 +591,7 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             script_latch: false,
             script_effects: Vec::new(),
+            hud_latch: None,
         }
     }
 
@@ -737,7 +745,7 @@ pub fn update<T, S>(
     flight_frame: &crate::player_behavior::FlightFrame,
     skip_local_server_tick: bool,
     dt: f32,
-    weapons: WeaponsFrame<'_>,
+    mut weapons: WeaponsFrame<'_>,
 ) -> i32
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -762,7 +770,33 @@ where
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
-        crate::space_frame::simulate(world, &link.receiver.objects, app.system, player, dt);
+        // The deaths this frame's delivery queued (`Slot19c`).
+        let deaths = std::mem::take(&mut link.receiver.deaths);
+        run_destruction(app, link, world, &mut weapons, |d, cx| {
+            for death in deaths {
+                d.die(death, cx);
+            }
+        });
+        // The shots this frame's delivery queued (`slot_34`).
+        remote_fire(app, link, world, &mut weapons, single_player);
+    }
+    if !skip_local_server_tick {
+        let mut hits = Vec::new();
+        let reports = crate::space_frame::simulate(
+            world,
+            &link.receiver.objects,
+            app.system,
+            player,
+            dt,
+            &mut hits,
+        );
+        munition_hits(app, link, world, &mut weapons, &hits);
+        for m in reports {
+            link.send(ToServer::Client(m));
+        }
+        // The explosions' and the debris' updates (the client objects'
+        // `ActionDB` and `FClientDebrisGameobj::update`).
+        run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
     let ship = link
         .receiver
@@ -783,6 +817,13 @@ where
                 .active_camera()
                 .is_some_and(|c| !c.has_no_target());
         if hud {
+            // The head: the cursor and letterbox latch under control
+            // exclusion 4.
+            app.hud_latch = crate::hud_camera::cinematic_latch(
+                world,
+                app.cameras.active_camera().and_then(|c| c.watched),
+                skip_local_server_tick,
+            );
             let fire = crate::hud_camera::update_fire(
                 &mut app.hud_camera.borrow_mut(),
                 &mut crate::player_behavior::PlayerShip {
@@ -878,6 +919,44 @@ where
     );
     app.refresh_effect_camera();
     next_state(app, link)
+}
+
+/// `f` on the space state's destruction with its context: the world, the
+/// client's objects, the effects with the weapons' effect archetypes, the
+/// particle system, the player's ship and the client's `rand()`. The
+/// debris archetypes come from the weapons' data.
+fn run_destruction<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    f: impl FnOnce(&mut crate::destruction::Destruction, &mut crate::destruction::DestructionCx<'_>),
+) {
+    let data = app.weapon_data.clone();
+    if app.destruction.debris_db.is_none() {
+        app.destruction.debris_db = Some(data.debris.clone());
+    }
+    let player = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    // The client's `rand()` lives in its objects: taken out for the call
+    // and put back (it stays linked to the shared one).
+    let objects = &mut link.receiver.objects;
+    let mut rng = std::mem::take(&mut objects.rand);
+    let mut cx = crate::destruction::DestructionCx {
+        world,
+        objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        player,
+        rng: &mut rng,
+    };
+    f(&mut app.destruction, &mut cx);
+    link.receiver.objects.rand = rng;
 }
 
 /// `ProcessPendingSystemSwitch`'s landing (`space_state.cpp:829-838`): a
@@ -1000,6 +1079,98 @@ where
         ));
     }
     lines
+}
+
+/// The shots of other sources the delivery queued
+/// (`IClientImpl::SendCommonFireWeapon`, [`ClientReceiver::remote_fires`]):
+/// each object's `slot_34` (`CliShipFireWeapons` with source 0, not the
+/// player's connection) with its hardpoints and its target, the launchers
+/// firing directly with their effects and fire sounds; a shot of an
+/// object the client no longer has is dropped. Nothing goes to the server.
+///
+/// [`ClientReceiver::remote_fires`]: crate::receiver::ClientReceiver::remote_fires
+pub fn remote_fire<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+) {
+    let fires = std::mem::take(&mut link.receiver.remote_fires);
+    if fires.is_empty() {
+        return;
+    }
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let data = app.weapon_data.clone();
+    let player_id = link.receiver.login.connection_id;
+    for fire in fires {
+        let Some(h) = link
+            .receiver
+            .objects
+            .find(fire.object_id, 0)
+            .and_then(|(_, o)| o.handle)
+        else {
+            continue;
+        };
+        let target = neuron_core::math::Vector::new(
+            fire.target[0].value(),
+            fire.target[1].value(),
+            fire.target[2].value(),
+        );
+        let mut cx = crate::weapons_fx::FireCx {
+            world: &mut *world,
+            objects: &mut link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            fx: &mut *weapons.fx,
+            options: weapons.options,
+            player: ship,
+            player_id,
+            first_person: app.cameras.active()
+                == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+            single_player,
+        };
+        let _ = app
+            .weapons
+            .fire_weapons(&mut cx, h, &fire.hardpoints, Some(target), 0);
+    }
+}
+
+/// The effects of the collision pass's munition hits
+/// ([`crate::hit_effects::HitEffects::slot_1a4`]), in their order.
+fn munition_hits<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    weapons: &mut WeaponsFrame<'_>,
+    hits: &[crate::hit_effects::MunitionHit],
+) {
+    app.hit_effects
+        .prune(&link.receiver.objects, &mut *weapons.fx);
+    if hits.is_empty() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut rng = link.receiver.objects.rand.clone();
+    let mut cx = crate::hit_effects::HitCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        rng: &mut rng,
+    };
+    for hit in hits {
+        app.hit_effects.slot_1a4(hit, &mut cx);
+    }
+    link.receiver.objects.rand = rng;
 }
 
 /// The HUD's fire commands at the start of the space update, before the
@@ -1147,4 +1318,37 @@ pub fn follow_sounds(
             .unwrap_or(neuron_core::math::Vector::ZERO);
         Some((transform.to_words(), velocity.to_words()))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use game_sim::protocol::to_client::CharacterRecord;
+    use neuron_core::net::transport::loopback;
+
+    use crate::receiver::ClientReceiver;
+
+    /// The player's ship takes the archetype `SendServerSetShipArch` set
+    /// (`GetPlayerShipArchetypeIdbaseline`), as after a purchase, where it
+    /// differs from the selected character's record.
+    #[test]
+    fn the_players_ship_takes_the_archetype_the_server_set() {
+        let (client, _server) = loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(false));
+        link.receiver.player.character_id = 11;
+        link.receiver.login.selected = Some(CharacterRecord {
+            ship_archetype: 0x1111,
+            ..CharacterRecord::default()
+        });
+        link.receiver.player.ship_arch = 0x2222;
+        spawn_player_ship::<_, dyn Session>(&mut link, None);
+        let (_, ship) = link
+            .receiver
+            .objects
+            .find(11, 1)
+            .expect("the player's ship");
+        assert_eq!(ship.kind, ClientObjectKind::Ship);
+        assert_eq!(ship.archetype, 0x2222);
+    }
 }

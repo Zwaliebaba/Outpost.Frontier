@@ -47,8 +47,10 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::time::Clock;
 
+use game_sim::protocol::common::PopUpDialog;
+use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::to_server::SkipAutosave;
-use game_sim::protocol::{ClientMessage, ToServer};
+use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
 use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::LocationController;
@@ -58,7 +60,8 @@ use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
 use crate::intro::char_select_single::{
-    self, PAGE_FILE, Roster, RosterRow, RowDetails, enter_load_game_page,
+    self, PAGE_FILE, PageCharacterSelectSingle, PageLogin, Roster, RosterRow, RowDetails,
+    enter_load_game_page,
 };
 use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
@@ -66,6 +69,7 @@ use crate::intro::type_select::TypeSelect;
 use crate::keymap::KeyMap;
 use crate::loading_screen::LoadingScreen;
 use crate::login::{self, LoginSettings};
+use crate::neuronet::mission_message;
 use crate::nn_preferences::PreferencesContext;
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::{ClientHost, OracleRun};
@@ -171,6 +175,10 @@ impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
     fn post_key(&mut self, _: u32) -> bool {
         false
     }
+    #[cfg(windows)]
+    fn set_software_cursor(&mut self, x: i32, y: i32) -> bool {
+        neuron_client::platform::window::set_software_cursor(x, y)
+    }
 }
 
 impl Interface for Ui {
@@ -268,6 +276,13 @@ pub struct ClientCore<'a, C: Clock> {
     /// What the preferences window reads of the client (its key map is the
     /// client's, copied when the window opens).
     pub preferences: PreferencesContext,
+    /// The per-user folder (`GetUserDataPath`), where the preferences
+    /// window's `UserKeyMap.ini` and `PerfOptions.ini` are; `None` writes
+    /// nothing.
+    pub user_dir: Option<std::path::PathBuf>,
+    /// The `[Display]` block `SavePerfOptions` writes: the mode the device
+    /// took at start-up.
+    pub perf_display: Option<crate::perf_options::PerfDisplay>,
     /// `GIntroModeRequest`.
     pub intro_mode_request: i32,
     /// `GIntroModeLatch`.
@@ -296,6 +311,14 @@ pub struct ClientCore<'a, C: Clock> {
     pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The story star's data model (`nn_story_star.cpp`'s lists).
+    pub story_star: crate::story_star_model::StoryStar,
+    /// The server whose game data the services' name table came from.
+    pub fmt_names_server: Option<u64>,
+    /// The open scan notice's scanner and good (`G_NnMissionMessageScanner`,
+    /// `G_NnMissionMessageGood`); `None` without a scan notice.
+    pub scan_notice: Option<u32>,
+    pub scan_notice_good: u32,
     /// The state's update asked for no frame this time: the intro menu
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
@@ -303,6 +326,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// `GetIntroConfigState()`: what `LoadClientIniData`'s `intro` key read
+    /// (`intro.ini`), which `run` sets at start-up; the start-up values
+    /// when the file did not open, as with the shipped relative data path.
+    pub intro_config: crate::intro::config::IntroConfigState,
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
@@ -355,6 +382,13 @@ pub struct ClientCore<'a, C: Clock> {
     rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
+    /// The dropped links' receivers' counts of the messages no handler
+    /// takes and of the slots' unported effects, by name, for the oracle's
+    /// `unported.jsonl`.
+    unported_kept: (
+        std::collections::BTreeMap<&'static str, u32>,
+        std::collections::BTreeMap<&'static str, u32>,
+    ),
     start_server: StartLocalServer<'a>,
     request: LocalServerRequest,
     now: Box<dyn FnMut() -> f64 + 'a>,
@@ -424,6 +458,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cinema: crate::cinema::Cinema::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
+                user_dir: None,
+                perf_display: None,
                 intro_mode_request: 0,
                 intro_mode_latch: 0,
                 quit_requested: false,
@@ -436,8 +472,13 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_screen_up: false,
                 sound_listener: None,
                 cursor_drawn: false,
+                story_star: crate::story_star_model::StoryStar::default(),
+                fmt_names_server: None,
+                scan_notice: None,
+                scan_notice_good: 0,
                 skip_frame_draw: false,
                 hud_ini: None,
+                intro_config: crate::intro::config::IntroConfigState::default(),
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
@@ -457,6 +498,10 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 server_count: 0,
                 rand_linked: None,
                 iclient_log: None,
+                unported_kept: (
+                    std::collections::BTreeMap::new(),
+                    std::collections::BTreeMap::new(),
+                ),
                 start_server,
                 request,
                 now,
@@ -511,6 +556,7 @@ impl<C: Clock> ClientCore<'_, C> {
             source: world.and_then(|w| w.data_source()),
             server: self.server_count,
             player: self.link.as_ref().map(|l| &l.receiver.player),
+            story_star: Some(&self.story_star),
             base_id,
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
@@ -519,6 +565,16 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+    }
+
+    /// The current room's camera (`FRoomRuntime::Camera`), when a room's
+    /// runtime is loaded.
+    #[must_use]
+    pub fn room_camera(&self) -> Option<neuron_client::engine::camera::ViewCamera> {
+        self.location_parts
+            .runtimes
+            .get(&self.location.current_room)
+            .map(|r| r.camera)
     }
 
     /// The frame's x87 precision is 24 bits: the client's frames 1 and 2
@@ -539,6 +595,36 @@ impl<C: Clock> ClientCore<'_, C> {
             .unwrap_or_default()
     }
 
+    /// The oracle's `unported.jsonl` (port only, no C++ counterpart): one
+    /// line per message no receiver handler takes (`kind` "message") and per
+    /// slot effect left unported (`kind` "effect"), with the run's count,
+    /// over every link of the run, in name order.
+    #[must_use]
+    pub fn unported_lines(&self) -> Vec<String> {
+        let mut messages = self.unported_kept.0.clone();
+        let mut effects = self.unported_kept.1.clone();
+        if let Some(l) = self.link.as_ref() {
+            for (name, n) in &l.receiver.unported {
+                *messages.entry(name).or_default() += n;
+            }
+            for (name, n) in &l.receiver.unported_effects {
+                *effects.entry(name).or_default() += n;
+            }
+        }
+        let mut lines = Vec::new();
+        for (kind, map) in [("message", &messages), ("effect", &effects)] {
+            for (name, n) in map {
+                let mut j = crate::oracle::json::OracleJson::new();
+                j.str("rec", "unported")
+                    .str("kind", kind)
+                    .str("name", name)
+                    .uint("count", *n);
+                lines.push(j.finish());
+            }
+        }
+        lines
+    }
+
     /// `ShutdownServerConnection`: unless an intro mode is requested, the
     /// server shut down (its `Shutdown` calls the client's) and dropped.
     /// The login manager's `Logout` asks the server to drop the connection,
@@ -550,6 +636,12 @@ impl<C: Clock> ClientCore<'_, C> {
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
+            for (name, n) in &link.receiver.unported {
+                *self.unported_kept.0.entry(name).or_default() += n;
+            }
+            for (name, n) in &link.receiver.unported_effects {
+                *self.unported_kept.1.entry(name).or_default() += n;
+            }
         }
         self.session = None;
     }
@@ -639,43 +731,130 @@ impl<C: Clock> ClientCore<'_, C> {
         self.character_info() != 0
     }
 
-    /// The roster the Load Game page shows: the character list with the
-    /// status `RequestCharacterInfo` answered. A record's text is its
-    /// description or its `DescripStrId` (`NnLoadSaveEntryText`); its time
-    /// and its ship and system names are not given yet (D1110).
+    /// The roster the Load Game page shows: the character list
+    /// ([`roster_rows`]) with the status `RequestCharacterInfo` answered.
     fn roster(&self, ui: &Ui, status: i32) -> Roster {
-        let records = self
-            .link
-            .as_ref()
-            .and_then(|l| l.receiver.login.characters.as_ref())
-            .map(|c| c.records.as_slice())
-            .unwrap_or_default();
-        let rows = records
-            .iter()
-            .zip(1..)
-            .map(|(r, data)| RosterRow {
-                name: if r.descrip_str_id != 0 {
-                    ui.catalogs
-                        .as_ref()
-                        .map(|c| c.string(r.descrip_str_id).to_vec())
-                        .unwrap_or_default()
-                } else {
-                    r.description.clone()
-                },
-                time: Vec::new(),
-                data,
-                is_restart: r.is_restart != 0,
-                details: RowDetails {
-                    money: r.money.cast_signed(),
-                    rank: r.rank.cast_signed(),
-                    ship_name: None,
-                    location_name: None,
-                },
-            })
-            .collect();
-        Roster { status, rows }
+        Roster {
+            status,
+            rows: roster_rows(self.link.as_ref(), ui),
+        }
     }
 
+    /// The Load Game page's calls into the client, after the interface
+    /// update its `Update` and `Slot23` ran in: the started loading screen
+    /// (`G_LoadingScreenStarted`) and the rest of Delete Game's "yes", from
+    /// `G_LoginMgr.DestroyCharacter` on (D1103).
+    fn serve_load_game_page(&mut self, ui: &mut Ui) {
+        let Some(page) = self.load_game_page else {
+            return;
+        };
+        let Some(p) = ui.widget_mut::<PageCharacterSelectSingle>(page) else {
+            return;
+        };
+        if std::mem::take(&mut p.loading_screen_started) {
+            self.loading_screen.started = true;
+        }
+        if p.delete_victim.is_none() {
+            return;
+        }
+        let Some(link) = self.link.as_mut() else {
+            // `G_Server == nullptr`: both calls answer 0.
+            let mut login = NoServer;
+            ui.with_widget(page, (), |w, ui| {
+                if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
+                    p.finish_delete(ui, &mut login);
+                }
+            });
+            return;
+        };
+        let mut login = PageLoginMgr {
+            link,
+            session: self.session.as_deref_mut(),
+            now: &mut *self.now,
+        };
+        ui.with_widget(page, (), |w, ui| {
+            if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
+                p.finish_delete(ui, &mut login);
+            }
+        });
+    }
+}
+
+/// The Load Game page's rows: one per record of the character list, the
+/// data word its place from 1. A record's text is its description or its
+/// `DescripStrId` (`NnLoadSaveEntryText`); its time and its ship and system
+/// names are not given yet (D1110).
+fn roster_rows(link: Option<&ClientLink<LocalClientEnd>>, ui: &Ui) -> Vec<RosterRow> {
+    let records = link
+        .and_then(|l| l.receiver.login.characters.as_ref())
+        .map(|c| c.records.as_slice())
+        .unwrap_or_default();
+    records
+        .iter()
+        .zip(1..)
+        .map(|(r, data)| RosterRow {
+            name: if r.descrip_str_id != 0 {
+                ui.catalogs
+                    .as_ref()
+                    .map(|c| c.string(r.descrip_str_id).to_vec())
+                    .unwrap_or_default()
+            } else {
+                r.description.clone()
+            },
+            time: Vec::new(),
+            data,
+            is_restart: r.is_restart != 0,
+            details: RowDetails {
+                money: r.money.cast_signed(),
+                rank: r.rank.cast_signed(),
+                ship_name: None,
+                location_name: None,
+            },
+            character_id: r.character_id.clone(),
+        })
+        .collect()
+}
+
+/// `G_LoginMgr` for the Load Game page's delete, over the client's link and
+/// server.
+struct PageLoginMgr<'l> {
+    link: &'l mut ClientLink<LocalClientEnd>,
+    session: Option<&'l mut (dyn Session + 'static)>,
+    now: &'l mut dyn FnMut() -> f64,
+}
+
+impl PageLogin for PageLoginMgr<'_> {
+    fn destroy_character(&mut self, id: &[u8]) -> i32 {
+        login::destroy_character(self.link, self.session.as_deref_mut(), id, self.now)
+    }
+    /// The new game's factions have no state yet (D1110).
+    fn reload_factions(&mut self) {}
+    fn request_character_info(&mut self) -> i32 {
+        login::request_character_info(self.link, self.session.as_deref_mut(), self.now)
+    }
+    fn characters(&mut self, ui: &Ui) -> Vec<RosterRow> {
+        roster_rows(Some(self.link), ui)
+    }
+}
+
+/// `G_LoginMgr` without a server: every request answers 0 and the list is
+/// empty.
+struct NoServer;
+
+impl PageLogin for NoServer {
+    fn destroy_character(&mut self, _id: &[u8]) -> i32 {
+        0
+    }
+    fn reload_factions(&mut self) {}
+    fn request_character_info(&mut self) -> i32 {
+        0
+    }
+    fn characters(&mut self, _ui: &Ui) -> Vec<RosterRow> {
+        Vec::new()
+    }
+}
+
+impl<C: Clock> ClientCore<'_, C> {
     /// The loading screen's start, which the menu asked for, handed to the
     /// interface.
     fn sync_loading_screen(&mut self, ui: &mut Ui) {
@@ -724,8 +903,43 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let mut context = self.preferences.clone();
         context.keymap = self.keymap.clone();
         context.single_player = !self.multiplayer;
+        context.user_keymap = self
+            .user_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
         options::enter_options_page(ui, page, context);
         page
+    }
+    /// The window's edits reach the client: its options and key bindings,
+    /// the files it writes, the difficulty scale it asks of the server.
+    /// The video modes it sets are not set on the renderer (D1106).
+    fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
+        let changes = std::mem::take(&mut state.changes);
+        if changes.client {
+            self.keymap.commands.clone_from(&state.ctx.keymap.commands);
+            self.preferences.perf = state.ctx.perf.clone();
+            self.services.borrow_mut().perf = Some(state.ctx.perf.clone());
+        }
+        if let Some(bytes) = changes.user_keymap {
+            self.preferences.user_keymap = Some(bytes.clone());
+            if let Some(dir) = self.user_dir.as_ref() {
+                let _ = std::fs::write(dir.join(crate::keymap::USER_KEY_MAP_FILE), bytes);
+            }
+        }
+        if let Some(value) = changes.difficulty_scale
+            && let Some(link) = self.link.as_mut()
+            && link.receiver.login.connection_id != 0
+        {
+            link.send(ToServer::Client(
+                game_sim::protocol::to_server::ReqDifficultyScale { value }.into(),
+            ));
+        }
+        if std::mem::take(&mut state.save_perf_options_requested)
+            && let (Some(dir), Some(display)) = (self.user_dir.as_ref(), self.perf_display)
+        {
+            let text = self.preferences.perf.save(&display);
+            let _ = std::fs::write(dir.join(crate::perf_options::FILE_NAME), text);
+        }
     }
     /// The intro base is not entered (D1107), so there is none to leave.
     fn leave_intro_base(&mut self) {}
@@ -937,6 +1151,412 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// The story star's calls the receiver queued, in order:
+    /// `StoryStarLoadHistory` for a mission-log block,
+    /// `StoryStarOnMissionMessage` for a mission message (its mission log
+    /// brought up for types 0 and 5).
+    fn apply_story_events(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let events = std::mem::take(&mut link.receiver.player.story_events);
+        for event in events {
+            match event {
+                crate::receiver::StoryEvent::LoadHistory(data) => {
+                    self.core.story_star.load_history(&data);
+                }
+                crate::receiver::StoryEvent::Message(text, kind) => {
+                    let single = !self.core.multiplayer;
+                    let (interface, core) = (&mut self.interface, &mut self.core);
+                    let mut host = ClientStoryHost {
+                        ui: interface.ui(),
+                        world: core.session.as_deref_mut().map(|s| s.world()),
+                        single,
+                        sends: Vec::new(),
+                    };
+                    let open = core.story_star.on_mission_message(&text, kind, &mut host);
+                    let sends = std::mem::take(&mut host.sends);
+                    drop(host);
+                    if let Some(link) = core.link.as_mut() {
+                        for data in sends {
+                            link.send(ToServer::Common(
+                                game_sim::protocol::CommonMessage::SetMissionLog(
+                                    game_sim::protocol::common::SetMissionLog { data },
+                                ),
+                            ));
+                        }
+                    }
+                    if open == crate::story_star_model::MissionLogOpen::Open {
+                        self.open_mission_log();
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the objective banner did in the interface's update: once it
+    /// ends, its objective leaves the queue (unless it was cut short) and
+    /// the banner is deleted, the icon flying into the mission-log button
+    /// when nothing more is pending.
+    fn update_story_star_banner(&mut self) {
+        use crate::neuronet::mission_objective;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let Some(id) = mission_objective::find(ui) else {
+            return;
+        };
+        let Some(outcome) = mission_objective::take_outcome(ui, id) else {
+            return;
+        };
+        if !outcome.closed {
+            return;
+        }
+        let story = &mut self.core.story_star;
+        if outcome.pop {
+            story.pending.pop_front();
+        }
+        ui.delete_tree(id);
+        mission_objective::on_banner_deleted(ui, story.pending.is_empty());
+    }
+
+    /// `StoryStarTick`, while the NeuroNet bar is up: with the arrival
+    /// caption showing or a banner up the idle time restarts; with nothing
+    /// to show it runs; it waits while a NeuroNet screen is up, the local
+    /// server is held, a bar panel is open, the cursor is hidden, or the
+    /// mission message, trade, scanner or commodity window shows. Then a
+    /// pending rank-up goes to the queue's front (ids 0x3d3 with the rank,
+    /// sound slot 0x27), the banner shows the front objective (remembered
+    /// unless it is ids 0x762) and the idle time restarts.
+    /// (`NavBarHasServiceWindow` is D2023's.)
+    fn story_star_tick(&mut self) {
+        use crate::neuronet::{arrival_text, main_button, mission_objective};
+        use crate::story_star_model::IDS_RANK_UP;
+        let skip = self.skip_local_server_tick();
+        let core = &mut self.core;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        if !main_button::exists(ui, core.nn_main_button) {
+            return;
+        }
+        let caption = core
+            .nn_arrival_text
+            .is_some_and(|c| arrival_text::caption_visible(ui, c));
+        let story = &mut core.story_star;
+        if caption || mission_objective::find(ui).is_some() {
+            story.idle_time = 0.0;
+            return;
+        }
+        if story.pending.is_empty() && story.rank_up == 0 {
+            story.idle_time = (ui.frame_time + f64::from(story.idle_time)) as f32;
+            return;
+        }
+        let can_show = !(core.nn_screen_up || skip);
+        if main_button::has_active_panel(ui, core.nn_main_button) || !ui.cursor_drawn || !can_show {
+            return;
+        }
+        let blocking: [&[u8]; 4] = [
+            b"NeuroNetMissionMessage",
+            b"NN_Trade",
+            b"NN_Scanner",
+            b"NN_CommodityByBase",
+        ];
+        if blocking.iter().any(|w| ui.find_by_name(w).is_some()) {
+            return;
+        }
+        if story.rank_up != 0 {
+            let mut rank = game_sim::protocol::fmtstr::FmtStr::new(IDS_RANK_UP);
+            rank.append_int(story.rank_up.cast_unsigned());
+            story.rank_up = 0;
+            story.pending.push_front(rank);
+            ui.services.play_or_rewind_ui_sound_slot(0x27);
+        }
+        let Some(front) = story.pending.front().cloned() else {
+            return;
+        };
+        let text = crate::neuronet::news::fmt_sprintf(ui, &front, STORY_SCRATCH_CHARS);
+        let made =
+            mission_objective::open(ui, front.mad_lib_id == IDS_RANK_UP, story.idle_time, &text);
+        story.idle_time = 0.0;
+        if made.is_none() {
+            return;
+        }
+        if front.mad_lib_id != IDS_NO_LAST_OBJECTIVE {
+            story.last_objective = front;
+            story.has_last_objective = true;
+        }
+    }
+
+    /// `StoryStarOnMissionMessage`'s end for types 0 and 5: in multiplayer
+    /// with a control holding the mouse, the bar opens the log on its own
+    /// later (`SetForceMissionLog`) with the cursor drawn; otherwise the
+    /// letterbox goes (`SetLetterboxTarget(0, 3)`), the arrow cursor is
+    /// drawn, an open story star goes with the bar's panel reset, the bar
+    /// forces the mission log and the mission-log command is posted
+    /// (`HudPostCommand(0x67)`) with `G_bNnScreenUp` down around it and up
+    /// after.
+    fn open_mission_log(&mut self) {
+        let multiplayer = self.core.multiplayer;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+        let force = |ui: &mut Ui| {
+            if let Some(b) =
+                bar.and_then(|b| ui.widget_mut::<crate::neuronet::main_button::NnMainButton>(b))
+            {
+                b.force_mission_log = true;
+            }
+        };
+        if multiplayer && ui.any_captured() {
+            force(ui);
+            ui.cursor_drawn = true;
+            self.core.cursor_drawn = true;
+            return;
+        }
+        let opaque = self.core.cinema.fade.opaque();
+        self.core.cinema.letterbox.set_target(0.0, 3.0, opaque);
+        ui.cursor_drawn = true;
+        self.core.cursor_drawn = true;
+        ui.set_mouse_cursor(b"Arrow", false);
+        if let Some(star) = ui.find_by_name(crate::neuronet::story_star::CLASS) {
+            ui.reparent(star, None);
+            ui.delete_tree(star);
+            crate::neuronet::main_button::reset_panel(ui);
+        }
+        force(ui);
+        self.core.nn_screen_up = false;
+        ui.services.post_command(0x67);
+        self.core.nn_screen_up = true;
+    }
+
+    /// `NnMissionMessagePopUp` for each pop-up the receiver queued: the
+    /// NeuroNet bar's panel reset, the open message deleted (`NnMissionMessageDestroy`), then the window
+    /// over the pop-up; its `Create` raises `G_bNnScreenUp` and the
+    /// cursor flag, and in space pauses the server's tick
+    /// (`NnModalPauseGame`). The player counts as docked while the client
+    /// is in a base (`IsPlayerDockedbaseline`).
+    fn open_pop_ups(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let pop_ups = std::mem::take(&mut link.receiver.player.pop_ups);
+        let scans = std::mem::take(&mut link.receiver.player.scan_notices);
+        for (scanner, good) in scans {
+            self.open_scan_notice(scanner, good);
+        }
+        for (title, text, buttons) in pop_ups {
+            if let Some(ui) = self.interface.ui() {
+                crate::neuronet::main_button::reset_panel(ui);
+            }
+            self.destroy_mission_message();
+            let docked = self.core.location.current_base != 0;
+            let Some(ui) = self.interface.ui() else {
+                continue;
+            };
+            let window =
+                mission_message::NeuroNetMissionMessage::pop_up(title, text, buttons, docked);
+            let Some(id) = mission_message::open(ui, window) else {
+                continue;
+            };
+            let paused = ui
+                .widget::<mission_message::NeuroNetMissionMessage>(id)
+                .is_some_and(|w| w.paused_game);
+            self.core.nn_screen_up = true;
+            self.core.cursor_drawn = true;
+            if paused {
+                // The sounds' pause it asks for is D2023's.
+                let _ = self
+                    .core
+                    .clock
+                    .set_server_tick_pause(true, !self.core.multiplayer);
+            }
+        }
+    }
+
+    /// `NnMissionMessageShowScanNotice(scanner, good)`: the count of the
+    /// good in the player's first item of it (`Arch2Good` of each item's
+    /// archetype, 0 without one) into mad-lib 0x51e {the good, ids 0x3ca,
+    /// the count, ids 0x3cb}; the open message deleted; the notice opened
+    /// with the scanner's pilot name for its title when the scanner is a
+    /// ship (`GetShipPilotName`, its vibe's display name).
+    fn open_scan_notice(&mut self, scanner: u32, good: u32) {
+        let core = &mut self.core;
+        let (Some(link), Some(session)) = (core.link.as_ref(), core.session.as_deref_mut()) else {
+            return;
+        };
+        let world = session.world();
+        let count = link
+            .receiver
+            .player
+            .equipment
+            .iter()
+            .find(|e| world.data().goods.arch_to_good(e.arch_id) == good)
+            .map_or(0, |e| e.count);
+        let mut text = FmtStr::new(0x51e);
+        text.append_good(good);
+        text.append_string(0x3ca);
+        text.append_int(count.cast_unsigned());
+        text.append_string(0x3cb);
+        let pilot = link
+            .receiver
+            .objects
+            .find(scanner, 0)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.get(h))
+            .filter(|o| o.is(game_sim::object::class::SHIP))
+            .and_then(|o| o.as_equipped().map(|e| e.vibe))
+            .and_then(|vibe| crate::hud::target_view::vibe_names(world, vibe))
+            .map(|n| n.display_name);
+        self.destroy_mission_message();
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let window = mission_message::NeuroNetMissionMessage::scan_notice(text, pilot);
+        if mission_message::open(ui, window).is_some() {
+            self.core.scan_notice = Some(scanner);
+            self.core.scan_notice_good = good;
+        }
+    }
+
+    /// The scan notice's scanner as its `Update` tests it, before the
+    /// interface's update: found, a simple object, the player's ship
+    /// there, and not hostile to the player (`GetAttitudeClass != -1`).
+    fn refresh_scan_notice(&mut self) {
+        let Some(scanner) = self.core.scan_notice else {
+            return;
+        };
+        let core = &mut self.core;
+        let ok = match (core.link.as_ref(), core.session.as_deref_mut()) {
+            (Some(link), Some(session)) => {
+                let world = session.world();
+                let objects = &link.receiver.objects;
+                let handle = |id: u32| objects.find(id, 0).and_then(|(_, o)| o.handle);
+                let player = handle(link.receiver.player.character_id);
+                handle(scanner)
+                    .filter(|&h| {
+                        world
+                            .get(h)
+                            .is_some_and(|o| o.is(game_sim::object::class::SIMPLE))
+                    })
+                    .is_some_and(|h| {
+                        player.is_some()
+                            && crate::hud::contact_list::source::attitude_class(world, h, player)
+                                != -1
+                    })
+            }
+            _ => false,
+        };
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let Some(id) = mission_message::find(ui) else {
+            self.core.scan_notice = None;
+            return;
+        };
+        if let Some(w) = ui.widget_mut::<mission_message::NeuroNetMissionMessage>(id) {
+            w.scanner_ok = ok;
+        }
+    }
+
+    /// `NnMissionMessageDestroy`: with a window, `G_bNnScreenUp` down and
+    /// the window deleted.
+    fn destroy_mission_message(&mut self) {
+        let Some(id) = self.interface.ui().and_then(|ui| mission_message::find(ui)) else {
+            return;
+        };
+        self.core.nn_screen_up = false;
+        self.delete_mission_message(id);
+    }
+
+    /// `Win3DDeleteTree` of the mission message, with its destructor's
+    /// `NnModalResumeGame` when it paused the game: the tick resumed and
+    /// the cursor flag it saved put back.
+    fn delete_mission_message(&mut self, id: NodeId) {
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let (paused, saved) = ui
+            .widget::<mission_message::NeuroNetMissionMessage>(id)
+            .map_or((false, false), |w| {
+                (w.paused_game, w.saved_cursor_draw_flag)
+            });
+        ui.delete_tree(id);
+        self.core.scan_notice = None;
+        if paused {
+            ui.cursor_drawn = saved;
+            self.core.cursor_drawn = saved;
+            let _ = self
+                .core
+                .clock
+                .set_server_tick_pause(false, !self.core.multiplayer);
+        }
+    }
+
+    /// What the mission message did in the interface's update: its answers
+    /// sent (`IServer::PopUpDialog`), `G_bNnScreenUp` down, and the window
+    /// deleted once it closed.
+    fn update_mission_message(&mut self) {
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let Some(id) = mission_message::find(ui) else {
+            return;
+        };
+        let Some((outcome, _, _)) = mission_message::take_outcome(ui, id) else {
+            return;
+        };
+        if outcome.drop_cargo {
+            self.drop_scanned_cargo();
+        }
+        if let Some(link) = self.core.link.as_mut() {
+            for answer in outcome.answers {
+                link.send(ToServer::Common(CommonMessage::PopUpDialog(PopUpDialog {
+                    data_a: Vec::new(),
+                    data_b: Vec::new(),
+                    field_10: answer,
+                })));
+            }
+        }
+        if outcome.screen_down {
+            self.core.nn_screen_up = false;
+        }
+        if outcome.closed {
+            self.delete_mission_message(id);
+        }
+    }
+
+    /// The scan notice's Drop Cargo: the scanned good's archetype
+    /// (`Good2Arch`, nothing for 0), the player's first non-mission item of
+    /// it (`FindPlayerNonMissionEquipbaseline`; the client's list holds no
+    /// mission items) when it is not mounted, with the player's ship:
+    /// `IServer::JettisonCargo` of the whole item.
+    fn drop_scanned_cargo(&mut self) {
+        let core = &mut self.core;
+        let (Some(link), Some(session)) = (core.link.as_mut(), core.session.as_deref_mut()) else {
+            return;
+        };
+        let good = core.scan_notice_good;
+        let arch = session.world().data().goods.good_to_arch(good);
+        if arch == 0 {
+            return;
+        }
+        let player = &link.receiver.player;
+        let Some(item) = player.equipment.iter().find(|e| e.arch_id == arch) else {
+            return;
+        };
+        if item.equipped != 0 || link.receiver.objects.find(player.character_id, 1).is_none() {
+            return;
+        }
+        let message = game_sim::protocol::common::JettisonCargo {
+            object_id: player.character_id,
+            item_id: item.id,
+            count: item.count.cast_unsigned(),
+        };
+        link.send(ToServer::Common(CommonMessage::JettisonCargo(message)));
+    }
+
     /// The HUD's commands that reach the player's ship applied in single
     /// player's shared world, their packets sent (`hud::apply_commands`).
     fn apply_hud_commands(&mut self) {
@@ -1144,6 +1764,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .and_then(|l| l.receiver.login.selected.as_ref())
                 .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
+        // The names a format string's values stand for, once per server.
+        if self.core.fmt_names_server != Some(self.core.server_count) {
+            let table = self.core.session.as_deref_mut().map(|s| {
+                std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
+                    s.world().data(),
+                ))
+            });
+            if table.is_some() {
+                self.core.fmt_names_server = Some(self.core.server_count);
+            }
+            self.core.services.borrow_mut().fmt_names = table;
+        }
         // And the game options as the engine holds them (`GetGameOption`).
         {
             let options = neuron_client::engine::options::GameOptions {
@@ -1165,8 +1797,19 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             column.single_precision = single;
         }
         self.core.sync_bar(ui);
+        self.refresh_scan_notice();
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
         ui.update_all(dt);
+        self.core.serve_load_game_page(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The mission message's answers and its close.
+        self.update_mission_message();
+        // The objective banner's end, then `StoryStarTick` (the bar's
+        // update calls it in the reference).
+        self.update_story_star_banner();
+        self.story_star_tick();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
@@ -1203,6 +1846,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
         }
+        self.apply_story_events();
+        self.open_pop_ups();
     }
 }
 
@@ -1302,6 +1947,11 @@ pub struct SpaceEnvironment {
     /// A HUD camera is active: its accelerator group and command faces are
     /// registered (`HudCameraActivate`).
     pub hud_camera_active: bool,
+    /// The HUD's target (`HudElementListSetTarget`'s, each element's
+    /// `HUDItem::Target` and view object watchers): set by a HUD camera's
+    /// attach (`HudCameraAttach`) and kept while another camera, such as
+    /// the script camera, is active.
+    pub hud_target: Option<game_sim::object::ObjHandle>,
 }
 
 /// `HudCameraActivate`'s and `HudCameraDerivedDeactivate`'s registrations,
@@ -1455,6 +2105,9 @@ impl<C: Clock> ClientCore<'_, C> {
                         &mut strings,
                     )),
                     cli: std::rc::Rc::new(crate::cli_arch::CliArchDb::from_config(source, &config)),
+                    debris: std::rc::Rc::new(crate::debris_arch::DebrisArchDb::from_config(
+                        source, &config,
+                    )),
                 }
             }));
         }
@@ -1586,11 +2239,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     }
 
     /// The active space camera, which the frame's scene draws through.
-    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
         self.app
             .as_ref()
             .and_then(|app| app.cameras.active_camera())
-            .map(|c| c.camera)
+            .map(|c| crate::client_state::SceneCamera::Space(c.camera))
     }
 
     /// `InitSpaceState`: the `IDR_SPACE` key group registered after the
@@ -1675,6 +2328,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             crate::neuronet::arrival_text::show_system_now(ui, &mut cx.core.nn_arrival_text, strid);
         }
         app.hud_camera = Rc::clone(&cx.core.events.borrow().camera);
+        // After the cockpit's load, `InitSpaceState`'s
+        // `SwitchSpaceCameraMode("player")` installs a HUD camera, whose
+        // install attaches it to the player's object (`InstallSpaceCamera`,
+        // `Attach(GetPlayerObjRW())`, `HudCameraAttach`): the HUD's target
+        // is the player's ship, which the script camera installed after it
+        // leaves as it is.
+        self.hud_target = cx.core.link.as_ref().and_then(|link| {
+            link.receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .filter(|(_, o)| o.kind == crate::objects::ClientObjectKind::Ship)
+                .and_then(|(_, o)| o.handle)
+        });
         self.app = Some(app);
         sync_hud_camera(
             &mut self.hud_camera_active,
@@ -1684,8 +2350,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         );
         true
     }
-    /// `DestroySpaceState`: the `IDR_SPACE` group dropped, the space
-    /// application dropped, then `NnSystemShutdown`.
+    /// `DestroySpaceState` (`space_state.cpp:1210`): the `IDR_SPACE` group
+    /// dropped, the space application dropped (`InstallSpaceCamera(nullptr)`
+    /// among it), the HUD's elements deleted (`HudElementListShutdown`,
+    /// line 1240, after the camera's release), then `NnSystemShutdown`.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let _ = cx
             .core
@@ -1698,12 +2366,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
         self.app = None;
+        // `GateTunnelsClear`: the tunnels go with the space state.
+        cx.core.gate_tunnels.tunnels.clear();
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,
             &mut cx.core.keymap,
             &cx.core.events,
         );
+        // `HudElementListShutdown`: every element and its windows deleted.
+        if let Some(mut hud) = self.hud.take()
+            && let Some(ui) = cx.interface.ui()
+        {
+            crate::hud::shutdown(ui, &mut hud, &cx.core.events);
+        }
+        self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
         nn_system_shutdown(cx);
     }
@@ -1811,6 +2488,36 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 core.cinema.letterbox.set_target(target, speed, opaque);
             }
         }
+        // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
+        // makes them: the piloting modes' cross cursor drawn, the cinematic
+        // modes' cursor not drawn.
+        for change in std::mem::take(&mut app.cameras.cursor_changes) {
+            let drawn = change == crate::space_camera::CursorChange::Cross;
+            core.cursor_drawn = drawn;
+            if let Some(ui) = interface.ui() {
+                if drawn {
+                    ui.set_mouse_cursor(b"Cross", true);
+                }
+                ui.cursor_drawn = drawn;
+            }
+        }
+        // `HudCameraUpdate`'s cursor and letterbox latch (D2019).
+        if let Some(latch) = app.hud_latch.take() {
+            let (drawn, target) =
+                crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
+            core.cursor_drawn = drawn;
+            if let Some(ui) = interface.ui() {
+                ui.cursor_drawn = drawn;
+            }
+            if let Some(target) = target {
+                let opaque = core.cinema.fade.opaque();
+                core.cinema.letterbox.set_target(
+                    target,
+                    crate::hud_camera::LATCH_LETTERBOX_SPEED,
+                    opaque,
+                );
+            }
+        }
         if let Some(mode) = app.cameras.active() {
             let camera = &mut app.cameras.camera_mut(mode).camera;
             let surface = (camera.surface.width, camera.surface.height);
@@ -1879,28 +2586,49 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 ));
             }
         }
-        // The HUD camera's draw (`HudCameraDraw`): with the camera
-        // watching an object and the interface and HUD options on, the
-        // elements' `Render` (`HudElementListRender`).
+        // The HUD camera's draw (`HudCameraDraw`), which only the HUD
+        // cameras' `DrawScene` runs (the script, death, static and docking
+        // cameras draw the scene alone, `FGameCamera::DrawScene`): with the
+        // camera watching an object and the interface and HUD options on,
+        // the elements' `Render` (`HudElementListRender`).
         let watched = app.cameras.active_camera().and_then(|c| c.watched);
-        let watching = watched.is_some();
+        let hud_camera = app
+            .cameras
+            .active()
+            .is_some_and(crate::space_camera::SpaceCameraMode::is_hud_camera);
+        let watching = watched.is_some() && hud_camera;
         core.sound_listener = app.cameras.active_camera().map(|c| {
             let mut view = [0.0; 12];
             view[..9].copy_from_slice(&c.camera.world.to_words());
             view[9..].copy_from_slice(&c.camera.world_pos.to_words());
             view
         });
-        // `HudElementListSetTarget`: the watched object when it is a
-        // client ship.
-        let camera_ship = watched.is_some_and(|w| {
+        // `HudElementListSetTarget`: a HUD camera's attach targets the HUD
+        // at the watched object when it is a client ship; another camera
+        // (the script camera) leaves the target as it was. The watchers
+        // let a target that died go.
+        let is_ship = |h: game_sim::object::ObjHandle| {
             link.receiver.objects.iter().any(|(_, o)| {
-                o.handle == Some(w) && o.kind == crate::objects::ClientObjectKind::Ship
+                o.handle == Some(h) && o.kind == crate::objects::ClientObjectKind::Ship
             })
-        });
+        };
+        if app
+            .cameras
+            .active()
+            .is_some_and(crate::hud_camera::is_hud_camera)
+        {
+            self.hud_target = watched.filter(|&w| is_ship(w));
+        }
+        let camera_ship = self.hud_target.is_some_and(is_ship);
         let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0
             && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
+                nav: Some(crate::best_path::NavView {
+                    waypoints: &link.receiver.player.waypoints,
+                    best_paths: &link.receiver.player.best_paths,
+                    resolver: &mut link.receiver.player.base_resolver,
+                }),
                 world: core.session.as_deref_mut().map(|s| s.world()),
                 ship,
                 session_flags: link.receiver.player.session_flags,
@@ -1929,6 +2657,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             };
             crate::hud::update_flight(ui, hud, player);
             if watching && options {
+                // What the steering arrow reads: the ship's behaviour
+                // manager's +0x168 byte and its trade lane, the mouse
+                // flight's lock and hold, the skipped tick.
+                let world = core.session.as_deref_mut().map(|s| &*s.world());
+                let ship_shows = match (world, ship) {
+                    (Some(w), Some(h)) => {
+                        let by_manager = w.behavior_manager(h).is_none_or(|m| m.state.field_168);
+                        let in_lane = w
+                            .get(h)
+                            .and_then(|o| o.as_ship())
+                            .is_some_and(|s| s.using_tradelane);
+                        by_manager && !in_lane
+                    }
+                    _ => true,
+                };
+                let steer = crate::hud::steer::SteerFrame {
+                    ship_shows,
+                    locked: app.flight.is_locked(&frame),
+                    hold_reached: app.flight.hold_reached(),
+                    skip_tick: core.clock.skip_local_server_tick(!core.multiplayer),
+                    ..Default::default()
+                };
                 // The scene: the shared world, the player's ship and the
                 // listener camera (the active space camera).
                 let scene = match (
@@ -1940,12 +2690,34 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         ship,
                         listener,
                         system: app.system,
-                        objects: &link.receiver.objects,
+                        objects: &mut link.receiver.objects,
                     }),
                     _ => None,
                 };
+                // The waypoint's route state (decision O66).
+                let player = &mut link.receiver.player;
+                let waypoint_frame = crate::hud::WaypointFrame {
+                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    route: crate::hud::waypoint::WaypointRoute {
+                        waypoints: &mut player.waypoints,
+                        best_paths: &player.best_paths,
+                        resolver: &mut player.base_resolver,
+                    },
+                    system: app.system,
+                    paused: core.clock.skip_local_server_tick(!core.multiplayer),
+                };
                 #[allow(clippy::cast_possible_truncation)]
-                crate::hud::render(ui, hud, frame.frame_time as f32, scene);
+                let out = crate::hud::render(
+                    ui,
+                    hud,
+                    frame.frame_time as f32,
+                    scene,
+                    steer,
+                    Some(waypoint_frame),
+                );
+                for message in out.packets {
+                    link.send(message);
+                }
                 // `GetAimPoint`, read at the HUD camera's next update.
                 if let Some(aim) = crate::hud::aim_point(ui, hud) {
                     app.hud_camera.borrow_mut().aim_point = aim;
@@ -2010,7 +2782,7 @@ impl crate::keymap::KeyMapFiles for LoadedKeyMap {
 }
 
 /// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
-/// without an interface).
+/// without an interface) and its mission message.
 fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
     if let Some(ui) = cx.interface.ui() {
         crate::neuronet::system_shutdown(
@@ -2021,6 +2793,8 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     }
     // `InfocardMapDestroy`.
     cx.core.panel_sources.free_infocard_map();
+    // `NnMissionMessageDestroy`, last.
+    cx.destroy_mission_message();
 }
 
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
@@ -2033,6 +2807,9 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
 #[derive(Debug, Default)]
 pub struct Gameflow {
     state: crate::base::gameflow::GameflowState,
+    /// The current room's camera after the frame's update, which the
+    /// frame's scene is drawn through (`RoomControlDraw`'s camera).
+    room_camera: Option<neuron_client::engine::camera::ViewCamera>,
 }
 
 /// `gameflow.cpp`, for the state's reports.
@@ -2179,8 +2956,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         });
         nn_system_shutdown(cx);
         self.state.destroy();
+        self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The current room's camera, which `RoomControlDraw` draws the room
+    /// through.
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
+        self.room_camera.map(crate::client_state::SceneCamera::Room)
+    }
     /// `GF::Update`: the first frame enters the player's base (a location
     /// other than 0 in multiplayer is reported and dropped); then, unless
     /// the client is quitting, the base frame's answer; otherwise 0.
@@ -2232,6 +3015,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     )
                 })
                 .unwrap_or(0);
+            self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             cx.core.loading_screen.reset(cx.interface.ui());
             return next;
@@ -2275,3 +3059,93 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
 
 #[cfg(test)]
 mod tests;
+
+/// The story star's data model over the client: the interface's text,
+/// knowledge map and banner, the shared world's names, and the mission-log
+/// blocks to send.
+struct ClientStoryHost<'a> {
+    ui: Option<&'a mut Ui>,
+    world: Option<&'a mut game_sim::object::World>,
+    single: bool,
+    sends: Vec<Vec<u8>>,
+}
+
+/// `G_NnTextScratchCapacity`.
+const STORY_SCRATCH_CHARS: usize = 0x1000;
+/// The banner's window (`MissionObjectiveWindow`).
+const MISSION_OBJECTIVE_WINDOW: &[u8] = b"MissionObjectiveWindow";
+/// The objective the banner does not remember (`kIdsNoLastObjective`).
+const IDS_NO_LAST_OBJECTIVE: u32 = 0x762;
+
+impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
+    fn single_player(&self) -> bool {
+        self.single
+    }
+    fn letterbox_visible(&mut self) -> bool {
+        self.ui
+            .as_deref_mut()
+            .is_some_and(|ui| ui.services.letterbox_visible())
+    }
+    fn format(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) -> Vec<u16> {
+        self.ui.as_deref().map_or_else(Vec::new, |ui| {
+            crate::neuronet::news::fmt_sprintf(ui, text, STORY_SCRATCH_CHARS)
+        })
+    }
+    fn reveal(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            crate::neuronet::news::reveal(ui, text);
+        }
+    }
+    fn resolve(&mut self, tag: u16, id: u32) -> Option<u32> {
+        let Some(world) = self.world.as_deref_mut() else {
+            return Some(0);
+        };
+        let bits = |v: i32| v.cast_unsigned();
+        if tag == 0x52 {
+            #[allow(clippy::cast_possible_wrap)]
+            return Some(
+                world
+                    .vibes()
+                    .0
+                    .name(id as i32)
+                    .map_or(0, |(name1, _, _)| name1.mad_lib_id),
+            );
+        }
+        let data = world.data();
+        match tag {
+            0x53 => Some(
+                data.universe
+                    .systems
+                    .get(&id)
+                    .map_or(0, |s| bits(s.strid_name)),
+            ),
+            0x42 => Some(
+                data.universe
+                    .bases
+                    .get(&id)
+                    .map_or(0, |b| bits(b.strid_name)),
+            ),
+            0x47 => Some(data.goods.find_by_id(id).map_or(0, |g| bits(g.ids_name))),
+            0x46 => Some(data.reputation.get_name(id)),
+            0x5a => data.universe.zones.get(&id).map(|z| bits(z.ids_name)),
+            _ => None,
+        }
+    }
+    fn send_mission_log(&mut self, block: Vec<u8>) {
+        self.sends.push(block);
+    }
+    fn banner_up(&mut self) -> bool {
+        self.ui
+            .as_deref()
+            .is_some_and(|ui| ui.find_by_name(MISSION_OBJECTIVE_WINDOW).is_some())
+    }
+    fn close_banner(&mut self, pending_empty: bool) {
+        if let Some(ui) = self.ui.as_deref_mut()
+            && let Some(id) = ui.find_by_name(MISSION_OBJECTIVE_WINDOW)
+        {
+            ui.reparent(id, None);
+            ui.delete_tree(id);
+            crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
+        }
+    }
+}

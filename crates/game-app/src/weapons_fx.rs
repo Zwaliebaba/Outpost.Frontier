@@ -32,7 +32,7 @@ use game_sim::object::world::ProjectileSpawn;
 use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::common::FireWeapon;
 use neuron_client::audio::client::SourceKey;
-use neuron_client::render::effects::set::EffectId;
+use neuron_client::render::effects::set::{EffectHost, EffectId};
 use neuron_core::math::{Matrix, Transform, Vector};
 
 use crate::cli_arch::CliArchDb;
@@ -107,16 +107,23 @@ pub struct ClientBolt {
     pub const_effect_delay: f32,
     /// The effect list (+0x28).
     pub effects: EffectList,
+    /// Its engine instance, world pose and velocity at the last sweep that
+    /// saw it alive: where its effects freeze when the world let go of it
+    /// before the sweep (the C++ kills them while the object still is).
+    pub last: Option<(i32, Transform, Vector)>,
 }
 
 /// The data the client's weapons read, loaded once (the effect archetypes
-/// of `[Data] effects` and the companions of `[Data] equipment`).
+/// of `[Data] effects`, the companions of `[Data] equipment` and the debris
+/// archetypes of `[Data] debris`).
 #[derive(Clone, Debug, Default)]
 pub struct WeaponData {
     /// The effect archetypes.
     pub effects: std::rc::Rc<EffectArchDb>,
     /// The launchers' and projectiles' companions.
     pub cli: std::rc::Rc<CliArchDb>,
+    /// The debris archetypes (`[Data] debris`) the explosions draw from.
+    pub debris: std::rc::Rc<crate::debris_arch::DebrisArchDb>,
 }
 
 /// What a fire reads and changes.
@@ -298,6 +305,40 @@ fn cx_launcher(cli: &CliArchDb, arch: u32) -> Option<&crate::cli_arch::LauncherC
 }
 
 /// The effects' host over the client's objects and the world.
+/// The effect host of a bolt's end: the objects' host, except that a
+/// bolt the world already let go of answers for itself at its last pose
+/// (its watch alive, its instance's transform and velocity those of its
+/// last sweep), so that its effects freeze where it was.
+struct GoneBolt<'h> {
+    inner: &'h dyn EffectHost,
+    watch: u32,
+    last: Option<(i32, Transform, Vector)>,
+}
+
+impl EffectHost for GoneBolt<'_> {
+    fn instance_transform(&self, instance: i32) -> Transform {
+        match self.last {
+            Some((i, t, _)) if i == instance => t,
+            _ => self.inner.instance_transform(instance),
+        }
+    }
+    fn instance_velocity(&self, instance: i32) -> Option<Vector> {
+        match self.last {
+            Some((i, _, v)) if i == instance => Some(v),
+            _ => self.inner.instance_velocity(instance),
+        }
+    }
+    fn watched(&self, watch: u32) -> bool {
+        (self.last.is_some() && watch == self.watch) || self.inner.watched(watch)
+    }
+    fn hides_particles(&self, watch: u32, world: Vector) -> bool {
+        self.inner.hides_particles(watch, world)
+    }
+    fn lod_blend(&self, type_id: usize, distance: f32) -> Option<f32> {
+        self.inner.lod_blend(type_id, distance)
+    }
+}
+
 fn host<'b>(objects: &'b ClientObjects, world: &'b World) -> ObjectEffects<'b> {
     ObjectEffects {
         objects,
@@ -826,6 +867,7 @@ impl WeaponsFx {
                 one_shot: None,
                 const_effect_delay: -1.0,
                 effects: EffectList::default(),
+                last: None,
             };
             let engine = cx
                 .world
@@ -928,6 +970,15 @@ impl WeaponsFx {
         let mut live = Vec::with_capacity(self.bolts.len());
         for mut bolt in std::mem::take(&mut self.bolts) {
             let alive = world.get(bolt.handle).is_some_and(|o| !o.dead);
+            if let Some(o) = world.get(bolt.handle) {
+                bolt.last = o.engine.instance.map(|i| {
+                    (
+                        engine_index(i),
+                        Transform::new(o.engine.orientation, o.engine.position),
+                        world.velocity(bolt.handle),
+                    )
+                });
+            }
             if alive {
                 if bolt.const_effect_delay >= 0.0 {
                     bolt.const_effect_delay = r(e(bolt.const_effect_delay) - e(dt));
@@ -963,11 +1014,17 @@ impl WeaponsFx {
                 live.push(bolt);
                 continue;
             }
-            let host = host(objects, world);
+            let inner = host(objects, world);
+            let gone = GoneBolt {
+                inner: &inner,
+                watch: bolt.key.watch(),
+                last: bolt.last.filter(|_| world.get(bolt.handle).is_none()),
+            };
+            let host: &dyn EffectHost = &gone;
             if let Some(c) = bolt.one_shot.as_mut() {
-                bolt.effects.remove(c, effects, &host, fx);
+                bolt.effects.remove(c, effects, host, fx);
             }
-            bolt.effects.clear(None, effects, &host, fx);
+            bolt.effects.clear(None, effects, host, fx);
             bolt.beam.companion.clear(effects, fx);
             if let Some(b) = bolt.beam.beam_alloc.take() {
                 effects.beams.release(b, fx);

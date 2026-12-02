@@ -343,6 +343,7 @@ pub fn base_frame(
         host.update_rooms(server.db(), &*controller);
         update_room_buttons(dt as f32, controller, host);
         host.update_cinema(controller.current_room, dt as f32);
+        host.publish_room_scene(controller.current_room);
         send_obj_selects(server, host);
     }
     state.frame_result()
