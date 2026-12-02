@@ -812,6 +812,23 @@ impl World {
         std::mem::take(&mut self.server_requests)
     }
 
+    /// The players' notices of the AI wrappers' changes
+    /// (`ServerRequest::Changed`) not handed to the server yet, oldest
+    /// first; the world forgets them and keeps every other request in its
+    /// order. The server tells a change a call of its own made outside a
+    /// behaviour tick at once, as the C++ wrappers notify inside the call.
+    pub fn take_changed_requests(&mut self) -> Vec<(ObjHandle, AiChange)> {
+        let mut changed = Vec::new();
+        self.server_requests.retain(|r| match r {
+            ServerRequest::Changed { ship, change } => {
+                changed.push((*ship, *change));
+                false
+            }
+            _ => true,
+        });
+        changed
+    }
+
     pub(crate) fn push_server_request(&mut self, request: ServerRequest) {
         self.server_requests.push(request);
     }
