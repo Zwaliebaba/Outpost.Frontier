@@ -665,7 +665,7 @@ impl ClientReceiver {
         };
         // The ship's equipment wrappers: its active lights' blink init.
         if let (Some(world), Some(h)) = (world, ship) {
-            let _ = self.objects.activate_ship_lights(world, h);
+            let _ = self.objects.activate_lights(world, h);
         }
         self.unported_effect(method);
     }
