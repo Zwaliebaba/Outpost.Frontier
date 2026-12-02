@@ -234,6 +234,15 @@ pub struct EffectId(usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeformableId(usize);
 
+impl DeformableId {
+    pub(super) fn new(index: usize) -> Self {
+        Self(index)
+    }
+    pub(super) fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// What [`Engine::create_character_deformable`] made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharacterBody {
@@ -315,6 +324,20 @@ pub struct RoomFog {
 pub struct RoomScene {
     pub objects: Vec<RoomObjectDraw>,
     pub fog: Option<RoomFog>,
+    /// The room's characters (`FCharacterObject::DrawOpaque`): each body in
+    /// the room camera's view has its levels set (`IDeformable::SetLod`
+    /// with the frame's time) and is drawn. `None` draws every deformable
+    /// model as it is (no room).
+    pub characters: Option<Vec<RoomCharacterDraw>>,
+}
+
+/// A character of the room: its body and the level of each part
+/// (`PickLods`; -1 for none), or `None` when its bounding sphere is out
+/// of the room camera's view (`MiscUtilSphereInView`) and it is not drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomCharacterDraw {
+    pub body: DeformableId,
+    pub lods: Option<[i32; 4]>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).
@@ -1049,6 +1072,16 @@ impl<B: Backend + 'static> Engine<B> {
         self.render.borrow_mut()
     }
 
+    /// The `high_detail_textures` performance option
+    /// ([`RenderStack::apply_high_detail_textures`]); the port's devices
+    /// do not answer the video memory query, so it is never low.
+    pub fn apply_high_detail_textures(&self, value: f32) {
+        self.render
+            .borrow_mut()
+            .stack
+            .apply_high_detail_textures(value, false);
+    }
+
     /// The render device (through the render side).
     pub fn device(&self) -> RefMut<'_, Device<B>> {
         RefMut::map(self.render.borrow_mut(), |s| &mut s.stack.shading.device)
@@ -1700,57 +1733,8 @@ impl<B: Backend + 'static> Engine<B> {
         meshes: &[Option<Vec<u8>>; 4],
         low_lod: bool,
     ) -> Result<CharacterBody, EngineError> {
-        let data = self
-            .data
-            .clone()
-            .ok_or_else(|| EngineError::Open(String::new()))?;
-        let (flags, child_limit) = if low_lod { (2, 3) } else { (0, 2) };
-        let mut desc: Vec<PartDesc> = Vec::new();
-        let mut owner = Vec::new();
-        for (index, mesh) in meshes.iter().enumerate() {
-            let Some(path) = mesh.as_ref().filter(|m| !m.is_empty()) else {
-                continue;
-            };
-            desc.push(PartDesc {
-                lod_count: 16,
-                lods: vec![LodDesc::default(); 16],
-                path: Some(path.clone()),
-                flags,
-                lod_limit: if index == 0 { u32::MAX } else { child_limit },
-            });
-            owner.push(index);
-        }
-        let mut open = |d: &PartDesc| -> Option<Box<dyn FileSystem>> {
-            let p = d.path.clone()?;
-            UtfFileSystem::open(&data, &FsDesc::read(&p).with_implementation(b"UTF"))
-                .ok()
-                .map(|fs| Box::new(fs) as Box<dyn FileSystem>)
-        };
-        let index = self.deformables.borrow().len();
-        let made = {
-            let mut side = self.render.borrow_mut();
-            self.deform_host.set_current(Some(index));
-            let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-            self.deform
-                .create(&mut desc, 0, 0, &mut open, &mut services)
-        };
-        self.deform_host.set_current(None);
-        self.links.borrow_mut().take_made();
-        apply_extents(&self.scene, &self.links);
-        let instance = made.map_err(|_| EngineError::Deformable(String::new()))?;
-        self.deformables.borrow_mut().push(Some(instance));
-        let mut body = CharacterBody {
-            id: DeformableId(index),
-            counts: [0; 4],
-            fractions: [[0.0; 16]; 4],
-        };
-        for (d, &part) in desc.iter().zip(&owner) {
-            body.counts[part] = d.lod_count;
-            for (slot, lod) in d.lods.iter().enumerate().take(16) {
-                body.fractions[part][slot] = lod.fraction;
-            }
-        }
-        Ok(body)
+        self.instances()
+            .create_character_deformable(meshes, low_lod)
     }
 
     /// `IDeformable::SetPosePos` (slot 19), `SetPoseOri` (slot 20) and
@@ -1762,24 +1746,8 @@ impl<B: Backend + 'static> Engine<B> {
         orient: Option<&[f32; 9]>,
         height: Option<f32>,
     ) {
-        let mut models = self.deformables.borrow_mut();
-        let Some(Some(instance)) = models.get_mut(id.0) else {
-            return;
-        };
-        let mut side = self.render.borrow_mut();
-        self.deform_host.set_current(Some(id.0));
-        let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-        if let Some(p) = pos {
-            instance.set_pose_pos(p, &mut services);
-        }
-        if let Some(o) = orient {
-            instance.set_pose_ori(o, &mut services);
-        }
-        if let Some(h) = height {
-            instance.set_height(h, &mut services);
-        }
-        drop(services);
-        self.deform_host.set_current(None);
+        self.instances()
+            .set_deformable_pose(id, pos, orient, height);
     }
 
     /// A deformable model, for its `IDeformable` calls.
@@ -1808,19 +1776,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// Destroys a deformable model (`IDeformable::Destroy`: its list of
     /// animations and aim events first).
     pub fn destroy_deformable(&mut self, id: DeformableId) {
-        let taken = self
-            .deformables
-            .borrow_mut()
-            .get_mut(id.0)
-            .and_then(Option::take);
-        let Some(instance) = taken else {
-            return;
-        };
-        let mut side = self.render.borrow_mut();
-        self.deform_host.set_current(Some(id.0));
-        let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-        self.deform.destroy(instance, &mut services);
-        self.deform_host.set_current(None);
+        self.instances().destroy_deformable(id);
     }
 
     /// A scene script (`.thn`) of the data, loaded, built and started.
@@ -1890,9 +1846,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// A deformable model's bounding sphere (`GetBoundSphere`): the radius
     /// and the centre of its first part.
     pub fn deformable_bounds(&mut self, id: DeformableId) -> Option<(f32, [f32; 3])> {
-        let models = self.deformables.borrow();
-        let instance = models.get(id.0)?.as_ref()?;
-        instance.bound_sphere(&mut self.deform.meshes)
+        self.instances().deformable_bounds(id)
     }
 
     /// Places a deformable model: its root bone's transform, the tree

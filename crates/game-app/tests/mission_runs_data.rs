@@ -12,15 +12,6 @@
 //!   port's quit makes none of the C++ quit's sound calls yet, D1715), the
 //!   intro base's at frame 0 among them.
 //!
-//! The server's random draws differ from the C++'s once the client has
-//! drawn from the CRT's `rand`, which the C++ client and its in-process
-//! server share (D1421, temporary until the shared state is ported). Where
-//! a run reaches a record that such a draw decides, [`SHARED_RAND`] ends
-//! its IClient comparison at that frame and the test prints how many
-//! records it left out. Until D1421 closes, the later scripted steps of a
-//! run that waits on such a draw are only known to come in the same order,
-//! not at the same frame.
-//!
 //! A run whose scene scripts start deformable IK (not ported yet, D1713)
 //! ends its sound comparison at the first frame that IK decides
 //! ([`NO_IK`]).
@@ -31,11 +22,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// D1421: the first frame whose IClient records a server `rand()` draw
-/// decides, per run. m03: the bar's population after the move to room
-/// 2284315719 (its fourth character's costume, script and placement).
-const SHARED_RAND: [(&str, u32); 1] = [("m03", 1695)];
 
 /// D1713: the first frame whose sound records a scene script's IK event
 /// decides, per run. The port's DEFORMABLE does not start IK, so a
@@ -119,7 +105,17 @@ fn the_mission_runs_equal_the_cpp_clients() {
     };
     let mut failures = Vec::new();
     let mut judged = 0usize;
+    // `OUTPOST_PORT_RUNS` names the port runs a branch's job runs (the
+    // client-oracle workflow); unset or empty means all of them.
+    let only = std::env::var("OUTPOST_PORT_RUNS").unwrap_or_default();
     for mission in MISSIONS {
+        let port_name = format!("port-{mission}");
+        if only.split_whitespace().next().is_some()
+            && !only.split_whitespace().any(|n| n == port_name)
+        {
+            println!("{port_name}: not run on this branch (OUTPOST_PORT_RUNS); not compared");
+            continue;
+        }
         let cpp = root.join(mission);
         let port = root.join(format!("port-{mission}"));
         let Some(end) = last_dump(&cpp) else {
@@ -129,10 +125,6 @@ fn the_mission_runs_equal_the_cpp_clients() {
         // The sound records stop before the quit (D1715).
         let audio_end = quit(&cpp).map_or(end, |q| end.min(q.saturating_sub(1)));
         for file in ["iclient.jsonl", "audio.jsonl"] {
-            let rand_cut = SHARED_RAND
-                .iter()
-                .find(|(m, _)| *m == mission)
-                .map(|&(_, f)| f);
             let ik_cut = NO_IK.iter().find(|(m, _)| *m == mission).map(|&(_, f)| f);
             let last = if file == "audio.jsonl" {
                 match ik_cut {
@@ -146,13 +138,6 @@ fn the_mission_runs_equal_the_cpp_clients() {
                     }
                     None => audio_end,
                 }
-            } else if let Some(cut) = rand_cut {
-                let left = upto(&cpp, file, end)
-                    .iter()
-                    .filter(|l| frame(l).is_some_and(|f| f >= cut))
-                    .count();
-                println!("{mission} {file} masks: D1421 {left} records from frame {cut}");
-                end.min(cut - 1)
             } else {
                 end
             };
