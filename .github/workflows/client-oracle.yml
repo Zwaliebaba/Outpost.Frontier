@@ -496,6 +496,10 @@ jobs:
           "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
           # The mouse chain's diagnostics on stdout (activation, the device, the cursor drawn).
           $env:OUTPOST_MOUSE_TRACE = '1'
+          # The pointer parked in the screen corner, as for the C++ runs (section 8): the software
+          # cursor starts at the system pointer, clamped to the surface, so at its top-left pixel.
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
           $start = Get-Date
           $p = Start-Process -FilePath "$run\OutpostFrontierPort.exe" -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\port-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\port-stderr.txt"
           if (-not $p.WaitForExit(900000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
@@ -811,6 +815,7 @@ jobs:
           $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
           # A panic's backtrace in the run's stderr, which the step prints.
           $env:RUST_BACKTRACE = '1'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $list = @(Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') })
           # This shard's lines: every SHARDS-th line from line SHARD, so each shard takes a
           # share of the mission runs.
@@ -827,6 +832,10 @@ jobs:
             New-Item -ItemType Directory -Force (Split-Path $user) | Out-Null
             Copy-Item $from $user -Recurse -Force
             Get-ChildItem $user -Recurse -Filter '*.fl' | ForEach-Object { Write-Host "${name} save: $($_.FullName) $($_.LastWriteTime)" }
+            # The pointer parked in the screen corner before each run, as RunOracle does for the
+            # C++ runs: the software cursor starts at the pointer, so the previous run's last
+            # cursor (where its exit put the pointer) would otherwise be the next run's start.
+            [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
             $start = Get-Date
             $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\$name-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\$name-stderr.txt"
             # Five minutes a run, as the C++ runs have: a hung run is killed with its process
