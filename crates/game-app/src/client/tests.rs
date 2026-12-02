@@ -521,3 +521,44 @@ fn the_unported_counts_are_listed_by_kind_and_name() {
         );
     });
 }
+
+/// The script's quit (state 1) destroys the current state in the frame;
+/// the exit's teardown (`ClientAtExitTeardown`) then has none to destroy,
+/// shuts the server down and stops every sound (`main.cpp:474`), which
+/// `audio.jsonl` logs at the quit's frame.
+#[test]
+fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "quit\n", &calls, &mut start, |states, cx| {
+        let mut n = 0;
+        while !cx.core.quit_posted {
+            frames(states, cx, 1);
+            n += 1;
+            assert!(n < 100, "the script quits");
+        }
+        assert_eq!(states.current(), None);
+        let quit = cx.core.frame;
+        let run = cx.core.oracle.as_ref().unwrap();
+        assert!(
+            run.script
+                .session()
+                .iter()
+                .any(|l| l.starts_with(&format!(r#"{{"frame":{quit},"rec":"quit""#))),
+            "{:#?}",
+            run.script.session()
+        );
+        let before = run.audio.lines.len();
+        client_at_exit_teardown(states, cx);
+        assert!(cx.core.link.is_none());
+        assert_eq!(states.current(), None);
+        let run = cx.core.oracle.as_ref().unwrap();
+        assert_eq!(
+            run.audio.lines[before..],
+            [format!(
+                r#"{{"frame":{quit},"rec":"snd","seq":{},"m":"StopAllClientSoundsExceptArch","a":[0],"r":null}}"#,
+                before + 1
+            )]
+        );
+    });
+}

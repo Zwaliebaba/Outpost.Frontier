@@ -3043,6 +3043,58 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBri
     }
 }
 
+/// `ClientAtExitTeardown` (`main.cpp`, run from `atexit` once `WinMain`
+/// returns), the steps of it the game's side has, in its order: the
+/// current state's `Destroy` (none after the script's quit, whose state 1
+/// destroyed it in the frame), `ShutdownServerConnection`, each state
+/// object's `Shutdown` (slot 9), `NnSystemShutdown`, then
+/// `StopAllClientSounds` (logged in the oracle mode, at the quit's
+/// frame). The engine's part (`ClearButtonMontage`,
+/// `Win3DShutdownManager`, the sounds' archetypes, ...) is its teardown
+/// when it drops, after this (D1717).
+pub fn client_at_exit_teardown<'a, I: Interface, C: Clock>(
+    states: &mut ClientStates<ClientContext<'a, I, C>>,
+    cx: &mut ClientContext<'a, I, C>,
+) {
+    // `CGunWrapper::Shutdown`, `LoadingScreenShutdown`, `Async::Shutdown`:
+    // nothing the port keeps.
+    states.destroy_current_at_exit(cx);
+    cx.core.shutdown_server_connection();
+    // `G_LoginMgr.Reset` and `DestroyGun`: the link went with the
+    // connection.
+    states.shutdown_all(cx);
+    // `ShutdownCharacterInfo`, the tool tip's and the rollover's
+    // `Destroy`, `ChatShutdown`: the interface's, at the engine's teardown.
+    nn_system_shutdown(cx);
+    // `ClearButtonMontage`, `Win3DShutdownManager`,
+    // `ShutdownUiSoundTable`: the engine's teardown (D1717).
+    cx.stop_all_client_sounds();
+}
+
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `StopAllClientSounds`: `StopAllClientSoundsExceptArch(0)`, logged
+    /// in the oracle mode (`audio.jsonl`).
+    pub fn stop_all_client_sounds(&mut self) {
+        let frame = self.core.frame;
+        let oracle = &mut self.core.oracle;
+        self.interface.with_sound(&mut |s| {
+            let mut logged;
+            let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                Some(r) => {
+                    logged = crate::audio::Logged {
+                        inner: s,
+                        log: &mut r.audio,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => s,
+            };
+            s.stop_all_except(0);
+        });
+    }
+}
+
 /// The four state objects over the context, none current.
 #[must_use]
 pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<ClientContext<'a, I, C>>
