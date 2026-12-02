@@ -817,10 +817,31 @@ jobs:
           $env:RUST_BACKTRACE = '1'
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $list = @(Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') })
-          # This shard's lines: every SHARDS-th line from line SHARD, so each shard takes a
-          # share of the mission runs.
+          # This shard's lines, balanced by each run's time (owner, 2026-12-02: rebalance the
+          # three jobs rather than add a fourth): longest first, each line to the shard with the
+          # least time so far. The seconds are the runs' times in run 46787464433 (taking every
+          # SHARDS-th line gave 45, 46 and 28 minutes); a run not listed counts as 300 s. Each
+          # shard computes the same assignment from the same list.
+          $secs = @{ 'port-m01b' = 526; 'port-m10' = 510; 'port-m07' = 510; 'port-m13' = 506
+            'port-m06' = 506; 'port-m12' = 505; 'port-m09' = 504; 'port-m01a' = 416
+            'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
+            'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
+            'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23 }
           $shard = [int]$env:SHARD; $shards = [int]$env:SHARDS
-          $list = @(for ($i = $shard; $i -lt $list.Count; $i += $shards) { $list[$i] })
+          $weighed = @(for ($i = 0; $i -lt $list.Count; $i++) {
+            $n = ($list[$i].Trim() -split '\s+')[0]
+            $s = if ($secs.ContainsKey($n)) { $secs[$n] } else { 300 }
+            [pscustomobject]@{ Line = $list[$i]; Secs = $s; Order = $i }
+          })
+          $load = @(0) * $shards; $mine = @()
+          foreach ($w in @($weighed | Sort-Object @{ Expression = 'Secs'; Descending = $true }, @{ Expression = 'Order'; Ascending = $true })) {
+            $least = 0
+            for ($k = 1; $k -lt $shards; $k++) { if ($load[$k] -lt $load[$least]) { $least = $k } }
+            $load[$least] += $w.Secs
+            if ($least -eq $shard) { $mine += $w }
+          }
+          $list = @($mine | Sort-Object Order | ForEach-Object { $_.Line })
+          Write-Host "shard loads (s): $($load -join ', ')"
           Write-Host "shard $($shard + 1) of ${shards}: $(@($list | ForEach-Object { ($_.Trim() -split '\s+')[0] }) -join ', ')"
           foreach ($line in $list) {
             $f = $line.Trim() -split '\s+'
