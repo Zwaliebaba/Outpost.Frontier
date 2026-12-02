@@ -15,6 +15,7 @@ pub mod layout;
 pub mod port_runs;
 pub mod room;
 pub mod script;
+pub mod timing;
 pub mod tree;
 
 use std::cell::RefCell;
