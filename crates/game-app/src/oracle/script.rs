@@ -84,6 +84,17 @@ pub trait OracleHost {
         let _ = spec;
         Err("not ported yet".into())
     }
+    /// `DoClickChar(key)`: the current room's character with the record
+    /// key clicked at its hotspot's centre through the gameflow's hotspot
+    /// handler (oracle instrumentation, P5.9).
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn click_char(&mut self, rest: &str) -> Result<String, String> {
+        let _ = rest;
+        Err("not ported yet".into())
+    }
     /// `DoRow(rest)`: a list's row pressed.
     ///
     /// # Errors
@@ -466,6 +477,7 @@ impl OracleScript {
             "key" => return host.key(rest),
             "click" => return host.click(rest),
             "clickat" => return host.click_at(rest),
+            "clickchar" => return host.click_char(rest),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),

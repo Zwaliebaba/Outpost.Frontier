@@ -539,6 +539,7 @@ mod tests {
             nickname: name.to_vec(),
             effect_crc: crc,
             particlefx: b"fx\\gun.ale".to_vec(),
+            textures: Vec::new(),
         }
     }
 

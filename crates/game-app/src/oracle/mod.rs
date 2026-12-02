@@ -351,6 +351,19 @@ impl script::OracleHost for ClientHost<'_> {
             None => Err("not found".into()),
         }
     }
+    /// `DoClickChar(key)`: the software cursor put on the hotspot's
+    /// centre, then the button-down; the note gives whether a hotspot took
+    /// it.
+    fn click_char(&mut self, rest: &str) -> Result<String, String> {
+        let key = script::parse_unsigned(rest.trim()).ok_or("usage: clickchar <key>")?;
+        let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
+        let ((x, y), hit) = hotspots
+            .borrow_mut()
+            .click_character(key)
+            .ok_or("not found")?;
+        self.device.set_software_cursor(x, y);
+        Ok(format!("hit={}", u8::from(hit)))
+    }
     fn row(&mut self, rest: &str) -> Result<String, String> {
         match self.ui.as_deref_mut() {
             Some(ui) => tree::row(ui, rest),

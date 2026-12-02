@@ -212,6 +212,10 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
     /// create releases the folder, which the reference keeps until the
     /// effect is deleted and then leaks; nothing reads it.
     fn create(&mut self, vis: &ParticleVis) -> Result<FxHandle, FxCreateError> {
+        // `VisEffectArchAddRef` before `CreateEffect`: the first reference
+        // loads the `.ale` and the texture libraries.
+        let reports = self.engine.vis_add_ref(vis);
+        self.reports.extend(reports);
         let engine = &mut *self.engine;
         let mut side = engine.render.borrow_mut();
         let mut services = EffectServices {
@@ -263,7 +267,10 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
     }
 
     /// The game's: the client's host releases the visual effect.
-    fn release_vis(&mut self, _vis: &ParticleVis) {}
+    /// `VisEffectArchRelease`.
+    fn release_vis(&mut self, vis: &ParticleVis) {
+        self.engine.vis_release(vis);
+    }
 
     fn dispatch(&mut self, fx: FxHandle, flags: u32) {
         self.with_live(fx, |live, particles, svc| {

@@ -880,6 +880,38 @@ void ReleaseHoveredHotspot()
     G_HoveredHotspot = nullptr;
 }
 
+// Oracle instrumentation (P5.9): the oracle's clickchar -- FGameflowHotspotHandler::OnButton's
+// body for a left button-down at Point (the handler reads the down record, which the oracle does
+// not post): not while locked, the cursor kept, the hover moved to the hotspot under Point, and
+// that hotspot clicked (event 3). True when one was clicked.
+bool OracleClickHotspotAt(int const* Point)
+{
+    if (G_HotspotInputLock != 0)
+        return false;
+    G_HotspotLastCursor[0] = Point[0];
+    G_HotspotLastCursor[1] = Point[1];
+    G_bHotspotTracking = true;
+    FHotspot* Hit = nullptr;
+    FindHotspotAt(Point, &Hit);
+    if (Hit != G_HoveredHotspot)
+    {
+        if (G_HoveredHotspot != nullptr)
+        {
+            G_HoveredHotspot->bHovered = 0;
+            G_HoveredHotspot->SendEvent(2, Point);
+        }
+        G_HoveredHotspot = Hit;
+        if (Hit == nullptr)
+            return false;
+        Hit->bHovered = 1;
+        G_HoveredHotspot->SendEvent(1, Point);
+    }
+    if (G_HoveredHotspot == nullptr)
+        return false;
+    G_HoveredHotspot->SendEvent(3, Point);
+    return true;
+}
+
 void LockHotspotInput()
 {
     // .

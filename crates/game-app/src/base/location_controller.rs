@@ -135,6 +135,16 @@ pub trait LocationHost {
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         None
     }
+    /// The hotspot events the gameflow's handler sent since the last base
+    /// frame, with their characters, in order (`FHotspot::SendEvent`).
+    fn take_hotspot_events(
+        &mut self,
+    ) -> Vec<(
+        super::character_object::SharedCharacter,
+        super::hotspot::HotspotEvent,
+    )> {
+        Vec::new()
+    }
     /// `f` on the "NavBar" window, the interface and the bar's calls on
     /// the room runtime of `room` ([`super::nav_bar::NavBarCalls`]), with
     /// the rooms' data for the bar's cameras and scripts and the rooms'
