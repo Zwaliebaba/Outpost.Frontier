@@ -579,6 +579,12 @@ impl<C: Clock> ClientCore<'_, C> {
             market: self.location.market(base_id),
             space_system,
             single_player: !self.multiplayer,
+            vibes: world.map(game_sim::object::World::vibe_store),
+            player_vibe: self
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.char_select.as_ref())
+                .map_or(-1, |c| c.rep_instance.cast_signed()),
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());

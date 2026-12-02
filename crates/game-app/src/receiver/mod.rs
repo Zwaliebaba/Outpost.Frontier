@@ -14,7 +14,7 @@
 //! `SendServerLaunch` (60),
 //! `SendServerRequestCreateShipResp` (61), `SendServerRequestSpaceScript`
 //! (62), `SendServerSetReputation` (66), `SendServerSetMissionObjectives`
-//! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
+//! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98, 99),
 //! `SendCommonSetTarget` (4),
 //! the seven `MISCOBJUPDATE` slots (113 to 120), `SendServerSetMusic` (122)
 //! and `SendServerPlaySoundEffect` (124), the story's `SendServerMissionSaveA`
@@ -42,7 +42,7 @@
 //! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
 //! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
 //! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here.
 
@@ -55,8 +55,8 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, PopUpDialog, SetInterfaceState, SetMissionLog,
-    SetTarget, SetVisitedState, SetWeaponGroup,
+    ActivateCruise, ActivateEquip, FireWeapon, PopUpDialog, RequestRankLevel, SetInterfaceState,
+    SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
 };
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
@@ -141,6 +141,8 @@ pub const SLOT_SET_MISSION_LOG: i32 = 97;
 pub const SLOT_REQUEST_BEST_PATH: i32 = 93;
 /// `IClient` slot 98.
 pub const SLOT_SET_INTERFACE_STATE: i32 = 98;
+/// `IClient` slot 99.
+pub const SLOT_REQUEST_RANK_LEVEL: i32 = 99;
 /// `IClient` slot 122.
 pub const SLOT_SET_MUSIC: i32 = 122;
 /// `IClient` slot 124.
@@ -231,6 +233,10 @@ pub struct PlayerState {
     /// The game session flags (`AssignGameSessionFlags`, the interface
     /// state's first dword).
     pub session_flags: u32,
+    /// `G_PlayerRankLevel` (`GetPlayerRankLevelbaseline`): 0 at load, -1
+    /// while a rank request is pending ([`PlayerState::request_rank_refresh`]),
+    /// then the server's answer (`SendCommonRequestRankLevel`, slot 99).
+    pub rank_level: i32,
     /// The visit flags by id (`SetPlayerVisitFlags`).
     pub visited: BTreeMap<u32, u8>,
     /// The player's weapon groups (`G_WeaponGroups`), read from the
@@ -516,6 +522,7 @@ impl ClientReceiver {
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
+                CommonMessage::RequestRankLevel(m) => self.request_rank_level(c, &m),
                 CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
                 CommonMessage::TractorObjects(m) => self.tractor_objects(c, &m),
                 m => self.unported_message(m.name()),
@@ -1854,6 +1861,32 @@ impl ClientReceiver {
         );
         self.player.session_flags = u32::from_le_bytes(dword(&m.data, 0));
     }
+
+    /// `IClientImpl::SendCommonRequestRankLevel` (slot 99,
+    /// `client_iclient_space.cpp` 1765-1769): `SetPlayerRankLevelbaseline`
+    /// with the block's first dword, the server's answer to the dealers'
+    /// rank request (`IServerImpl::RequestRankLevel`).
+    fn request_rank_level(&mut self, client_id: u32, m: &RequestRankLevel) {
+        self.call(SLOT_REQUEST_RANK_LEVEL, "SendCommonRequestRankLevel", |a| {
+            a.uint("ClientId", client_id)
+                .bytes("Data", &m.data)
+                .uint("Size", block_size(&m.data));
+        });
+        self.player.rank_level = i32::from_le_bytes(dword(&m.data, 0));
+    }
+}
+
+impl PlayerState {
+    /// `HudMessageQueueRequestRankRefresh` (`menu_ui_widgets.cpp` 28-35,
+    /// called by the dealer's constructor and `NN_ShipTrader::Create` in
+    /// single player): the rank level becomes -1, pending, and the request
+    /// with a zeroed four-byte block is returned for the caller to send
+    /// (`IServer::RequestRankLevel`, slot 78).
+    #[must_use]
+    pub fn request_rank_refresh(&mut self) -> RequestRankLevel {
+        self.rank_level = -1;
+        RequestRankLevel { data: vec![0; 4] }
+    }
 }
 
 /// The source file the client's space warnings name.
@@ -2399,6 +2432,43 @@ mod tests {
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
             [
                 r#"{"frame":0,"seq":1,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"12000000ffff00000c000000ffff0000"}}"#,
+            ]
+        );
+    }
+
+    /// `HudMessageQueueRequestRankRefresh` makes the rank pending (-1) and
+    /// asks with a zeroed block; slot 99's answer (as run r1 of
+    /// `base_screens.txt` logs it at each dealer's open) stores its first
+    /// dword (`SetPlayerRankLevelbaseline`).
+    #[test]
+    fn the_rank_answer_sets_the_rank_level_as_the_cpp_client_logs_it() {
+        let mut r = ClientReceiver::new(true);
+        assert_eq!(r.player.rank_level, 0);
+        let request = r.player.request_rank_refresh();
+        assert_eq!(request.data, [0; 4]);
+        assert_eq!(r.player.rank_level, -1);
+        let answer = RequestRankLevel {
+            data: vec![0, 0, 0, 0],
+        };
+        r.deliver(None, 1, ToClient::Common(answer.into()));
+        assert_eq!(r.player.rank_level, 0);
+        r.deliver(
+            None,
+            1,
+            ToClient::Common(
+                RequestRankLevel {
+                    data: 7i32.to_le_bytes().to_vec(),
+                }
+                .into(),
+            ),
+        );
+        assert_eq!(r.player.rank_level, 7);
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":99,"m":"SendCommonRequestRankLevel","a":{"ClientId":1,"Data":"00000000","Size":4}}"#,
+                r#"{"frame":0,"seq":2,"slot":99,"m":"SendCommonRequestRankLevel","a":{"ClientId":1,"Data":"07000000","Size":4}}"#,
             ]
         );
     }
