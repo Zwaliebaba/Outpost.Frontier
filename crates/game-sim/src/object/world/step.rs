@@ -698,6 +698,13 @@ impl World {
             TickList::Mines,
             TickList::CounterMeasures,
         ] {
+            // In single player the bullets are the client's (D651): the
+            // reference's server world holds none, and the client's frame
+            // updates them (`ClientObjDb_UpdateAll`). Ticking them here too
+            // aged them twice a frame, so a slow shot died halfway.
+            if list == TickList::Beams && self.config.single_player {
+                continue;
+            }
             self.tick_list(system, list, step, hooks);
         }
         // `CmnAsteroid::Update` and `SrvAsteroid_UpdateSystem`, then the

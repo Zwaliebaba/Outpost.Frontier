@@ -36,7 +36,9 @@ pub struct ContactObject {
     /// `get_physical_radius_r`: the centre and the radius.
     pub center: Vector,
     pub radius: f32,
-    /// `GetCachedAttitude`: -1 hostile.
+    /// `GetAttitudeClass(player, object)` when the object was read: -1
+    /// hostile. The rebuild reads it through
+    /// [`ContactSource::cached_attitude`].
     pub attitude: i32,
     /// `Reputation::Vibe::GetAffiliation` of a ship's vibe: `None` when it
     /// fails or gives no group (0xffffffff).
@@ -49,6 +51,8 @@ pub struct ContactObject {
     pub unvisited: bool,
     /// `IsLargeSolarCandidate` (the spatial pass leaves it out).
     pub large_solar: bool,
+    /// The client object's registration, which holds its attitude cache.
+    pub client_key: Option<crate::objects::GameobjKey>,
 }
 
 /// The player, as the rebuild reads it.
@@ -100,6 +104,17 @@ pub trait ContactSource {
     /// (`GetHudWaypoint()->IsWaypointAt`'s side).
     fn hud_waypoint(&self) -> Option<Vector> {
         None
+    }
+    /// The client's watch list (`GameobjWatchList`), in its order: each
+    /// watched object still there.
+    fn watch_list(&self) -> Vec<ContactObject> {
+        Vec::new()
+    }
+    /// `FClientGameobj::GetCachedAttitude` of the object, called where the
+    /// rebuild calls it (each call may advance the object's cache). The
+    /// default is the attitude read.
+    fn cached_attitude(&self, o: &ContactObject) -> i32 {
+        o.attitude
     }
 }
 
@@ -325,6 +340,7 @@ fn ship_kind(o: &ContactObject) -> i32 {
 /// differences and its "all or loot" test for the 0x2000 type.
 fn solar_entry(
     o: &ContactObject,
+    attitude: i32,
     me: Vector,
     filter: i32,
     solars_shown: bool,
@@ -344,7 +360,7 @@ fn solar_entry(
         )
     };
     let dist_sq = dx * dx + dy * dy + dz * dz;
-    let near = o.attitude == -1 && filter == 0 && dist_sq < NEAR_RANGE_SQ;
+    let near = attitude == -1 && filter == 0 && dist_sq < NEAR_RANGE_SQ;
     let shown = solars_shown || near;
     let bits = o.type_bits.unwrap_or(0);
     if bits & 0x60_0de3 != 0 {
@@ -371,7 +387,7 @@ fn solar_entry(
         return None;
     }
     if o.veilborn && filter != 3 {
-        return (o.attitude == -1 || solars_shown).then_some(0xa);
+        return (attitude == -1 || solars_shown).then_some(0xa);
     }
     if bits & 0x9010 != 0 {
         return (!o.unvisited && shown).then_some(0xc);
@@ -458,6 +474,7 @@ pub fn rebuild(
                 if !in_range && (!ship.is_player || is_me) {
                     continue;
                 }
+                let attitude = src.cached_attitude(&ship);
                 if !ship.is_player && ship.affiliation.is_none() {
                     continue;
                 }
@@ -479,7 +496,7 @@ pub fn rebuild(
                 } else {
                     0
                 };
-                if ship.attitude == -1 || filter == 1 || filter == 4 {
+                if attitude == -1 || filter == 1 || filter == 4 {
                     b.push(kind, &ship);
                 }
             }
@@ -516,7 +533,8 @@ pub fn rebuild(
                 if limited && gap_beyond(&solar, me, limit, true) {
                     continue;
                 }
-                if let Some(kind) = solar_entry(&solar, me, filter, solars_shown, true) {
+                let attitude = src.cached_attitude(&solar);
+                if let Some(kind) = solar_entry(&solar, attitude, me, filter, solars_shown, true) {
                     b.push(kind, &solar);
                 }
             }
@@ -533,7 +551,8 @@ pub fn rebuild(
                 if limited && gap_beyond(&o, me, limit, false) {
                     continue;
                 }
-                if let Some(kind) = solar_entry(&o, me, filter, solars_shown, false) {
+                let attitude = src.cached_attitude(&o);
+                if let Some(kind) = solar_entry(&o, attitude, me, filter, solars_shown, false) {
                     b.push(kind, &o);
                 }
             }
@@ -558,7 +577,45 @@ pub fn rebuild(
         }
     }
 
-    // The client's watch list (D2003: none).
+    // The client's watch list: a watched object the filter allows gets a
+    // row (at distance 0, as `FHudContactEntry(kind, object, 0, 0, 0)`
+    // makes it), or the watch-list byte of the row already listing it.
+    for o in src.watch_list() {
+        if o.id == exclude {
+            continue;
+        }
+        let Some(kind) = classify(&o) else {
+            continue;
+        };
+        let allowed = match filter {
+            3 => kind == 0xb,
+            1 => matches!(kind, 0 | 5 | 8 | 9 | 0xa),
+            2 => matches!(kind, 1 | 2 | 6 | 7 | 0xc | 0xd),
+            _ => true,
+        };
+        if !allowed {
+            continue;
+        }
+        if let Some(e) = b
+            .entries
+            .iter_mut()
+            .find(|e| e.object.as_ref().is_some_and(|x| x.id == o.id))
+        {
+            e.watch_listed = true;
+        } else {
+            if o.id == b.target_id {
+                b.target_listed = true;
+            }
+            b.entries.push(ContactEntry {
+                kind,
+                object: Some(o.clone()),
+                distance: 0.0,
+                id: o.id,
+                index: 0,
+                watch_listed: true,
+            });
+        }
+    }
 
     // The player's target when nothing listed it.
     if panel_mode != 2
@@ -640,6 +697,7 @@ mod tests {
         hud: Option<Vector>,
         /// Found by id but outside the query.
         far: Vec<ContactObject>,
+        watch: Vec<ContactObject>,
     }
 
     impl ContactSource for Fixed {
@@ -680,6 +738,9 @@ mod tests {
         fn hud_waypoint(&self) -> Option<Vector> {
             self.hud
         }
+        fn watch_list(&self) -> Vec<ContactObject> {
+            self.watch.clone()
+        }
     }
 
     fn solar(id: u32, type_bits: u32, x: f32, radius: f32, unvisited: bool) -> ContactObject {
@@ -692,6 +753,84 @@ mod tests {
             unvisited,
             ..ContactObject::default()
         }
+    }
+
+    /// One NPC ship whose attitude read is `attitude`, through a cache.
+    struct CachedShip {
+        attitude: std::cell::Cell<i32>,
+        cache: crate::objects::AttitudeCache,
+        key: crate::objects::GameobjKey,
+    }
+
+    impl ContactSource for CachedShip {
+        fn paused(&self) -> bool {
+            false
+        }
+        fn player(&self) -> Option<ContactPlayer> {
+            Some(ContactPlayer {
+                id: 1,
+                ..ContactPlayer::default()
+            })
+        }
+        fn ships(&self) -> Vec<ContactObject> {
+            vec![ContactObject {
+                id: 2,
+                ship: true,
+                position: Vector::new(100.0, 0.0, 0.0),
+                center: Vector::new(100.0, 0.0, 0.0),
+                attitude: self.attitude.get(),
+                affiliation: Some(5),
+                client_key: Some(self.key),
+                ..ContactObject::default()
+            }]
+        }
+        fn loot(&self) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn large_solars(&self) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn spatial(&self, _: Vector, _: f32) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn find(&self, _: u32) -> Option<ContactObject> {
+            None
+        }
+        fn cached_attitude(&self, o: &ContactObject) -> i32 {
+            self.cache.get(o.client_key.unwrap(), o.attitude)
+        }
+    }
+
+    #[test]
+    fn the_important_filter_lists_a_ship_by_its_cached_attitude() {
+        let mut objects = crate::objects::ClientObjects::default();
+        let key = objects.register(
+            crate::objects::ClientObject {
+                id: 2,
+                kind: crate::objects::ClientObjectKind::Ship,
+                archetype: 0,
+                handle: None,
+                remote_physics: false,
+            },
+            &(),
+        );
+        let src = CachedShip {
+            attitude: std::cell::Cell::new(-1),
+            cache: objects.attitude_cache.share(),
+            key,
+        };
+        let listed = || rebuild(&src, 0, 0, true).unwrap().len();
+        assert_eq!(listed(), 1);
+        // No longer hostile: the cache keeps it for one more rebuild after
+        // its first refresh, then refreshes and keeps it for eight.
+        src.attitude.set(0);
+        assert_eq!(listed(), 1);
+        assert_eq!(listed(), 0);
+        src.attitude.set(-1);
+        for _ in 0..8 {
+            assert_eq!(listed(), 0);
+        }
+        assert_eq!(listed(), 1);
     }
 
     #[test]
@@ -807,6 +946,36 @@ mod tests {
         let after = kinds(&latched);
         assert_eq!(after.iter().filter(|e| e.1 == 30).count(), 0, "{after:?}");
         assert_eq!(after, [(4, 0)]);
+    }
+
+    #[test]
+    fn a_watched_object_gets_a_row_at_distance_zero_or_marks_its_listed_row() {
+        let near = solar(20, 0x100, 500.0, 10.0, false);
+        let far = solar(30, 0x100, 90_000.0, 10.0, false);
+        let src = Fixed {
+            player: ContactPlayer {
+                id: 1,
+                ..ContactPlayer::default()
+            },
+            solars: vec![near.clone()],
+            watch: vec![far, near],
+            ..Fixed::default()
+        };
+        let rows: Vec<(u32, f32, bool)> = rebuild(&src, 4, 0, true)
+            .unwrap()
+            .iter()
+            .map(|e| (e.id, e.distance, e.watch_listed))
+            .collect();
+        // The query's row for 20 is marked; 30 is added at 0 and sorts
+        // first.
+        assert_eq!(rows, [(30, 0.0, true), (20, 490.0, true)]);
+        // The "ships" filter (1) leaves the watched solar out.
+        assert!(
+            rebuild(&src, 1, 0, true)
+                .unwrap()
+                .iter()
+                .all(|e| e.id != 30)
+        );
     }
 
     #[test]

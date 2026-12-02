@@ -28,16 +28,19 @@ pub struct WorldContacts {
     large: Vec<ContactObject>,
     spatial: Vec<(ContactObject, f32)>,
     all: BTreeMap<u32, ContactObject>,
+    watch: Vec<ContactObject>,
     system: u32,
     waypoints: Vec<NavWaypoint>,
     best_path: Option<NavPoint>,
     hud_waypoint: Option<Vector>,
+    /// The client objects' attitude caches.
+    cache: crate::objects::AttitudeCache,
 }
 
 /// `GetAttitudeClass(player, object)`: the object's attitude toward the
 /// player, -1 at or below -0.6, 1 at or above 0.6, else (or failed) 0.
-/// The client object's eight-frame cache (`GetCachedAttitude`) is not
-/// kept (D2003).
+/// The contact list reads it through the client object's cache
+/// ([`crate::objects::AttitudeCache`]).
 pub(crate) fn attitude_class(world: &World, object: ObjHandle, player: Option<ObjHandle>) -> i32 {
     let Some(player) = player else {
         return 0;
@@ -123,6 +126,7 @@ fn contact_object(
         other_player_kind,
         unvisited,
         large_solar,
+        client_key: None,
     })
 }
 
@@ -138,6 +142,7 @@ impl WorldContacts {
     ) -> Self {
         let mut out = Self {
             paused,
+            cache: objects.attitude_cache.share(),
             ..Self::default()
         };
         let player_group = ship
@@ -146,14 +151,16 @@ impl WorldContacts {
             .map_or(0, |s| s.group_id);
         let read = |world: &mut World, key: GameobjKey| -> Option<ContactObject> {
             let h = objects.get(key)?.handle?;
-            contact_object(
+            let mut c = contact_object(
                 world,
                 h,
                 ship,
                 player_group,
                 visited,
                 objects.is_large_solar(key),
-            )
+            )?;
+            c.client_key = Some(key);
+            Some(c)
         };
         for (key, o) in objects.iter() {
             if let Some(c) = read(world, key) {
@@ -170,6 +177,11 @@ impl WorldContacts {
                 out.large.push(c);
             }
         }
+        out.watch = objects
+            .watch_list
+            .iter()
+            .filter_map(|id| out.all.get(id).cloned())
+            .collect();
         if let Some(spatial) = objects.spatial() {
             for entry in spatial {
                 if let Some(c) = read(world, entry.key) {
@@ -313,6 +325,17 @@ impl ContactSource for WorldContacts {
     }
     fn hud_waypoint(&self) -> Option<Vector> {
         self.hud_waypoint
+    }
+    fn watch_list(&self) -> Vec<ContactObject> {
+        self.watch.clone()
+    }
+    /// The object's client cache (`GetCachedAttitude`), refreshed from the
+    /// attitude read this rebuild.
+    fn cached_attitude(&self, o: &ContactObject) -> i32 {
+        match o.client_key {
+            Some(key) => self.cache.get(key, o.attitude),
+            None => o.attitude,
+        }
     }
 }
 
