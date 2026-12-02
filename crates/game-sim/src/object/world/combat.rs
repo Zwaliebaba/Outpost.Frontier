@@ -147,14 +147,17 @@ impl World {
         guns: &[SubObjId],
         aim: Option<Vector>,
     ) -> Vec<(SubObjId, FireResult)> {
-        self.fire_made(h, guns, aim).0
+        self.fire_made(h, guns, aim, false).0
     }
 
     /// [`World::fire`] from the AI (`AiCommand::FireGuns`): the shot, then
     /// the server's part of it after the behaviour tick
-    /// ([`super::ServerRequest::Fired`]).
+    /// ([`super::ServerRequest::Fired`]). In single player the bullets are
+    /// left to the client, which makes its own from the fire notice
+    /// (`SrvGun::fire` launches them only outside single player, D651).
     pub(crate) fn fire_for_ai(&mut self, h: ObjHandle, guns: &[SubObjId], aim: Option<Vector>) {
-        let (results, guided) = self.fire_made(h, guns, aim);
+        let client_bullets = self.config.single_player;
+        let (results, guided) = self.fire_made(h, guns, aim, client_bullets);
         self.push_server_request(super::ServerRequest::Fired {
             ship: h,
             aim,
@@ -163,13 +166,15 @@ impl World {
         });
     }
 
-    /// [`World::fire`] with the guided munitions it made and their guns.
+    /// [`World::fire`] with the guided munitions it made and their guns;
+    /// with `client_bullets` an unguided munition launches nothing.
     #[allow(clippy::type_complexity)]
     fn fire_made(
         &mut self,
         h: ObjHandle,
         guns: &[SubObjId],
         aim: Option<Vector>,
+        client_bullets: bool,
     ) -> (Vec<(SubObjId, FireResult)>, Vec<(SubObjId, ObjHandle)>) {
         let mut out = Vec::new();
         let mut made_guided = Vec::new();
@@ -257,6 +262,9 @@ impl World {
             let Some(m) = munition else {
                 continue;
             };
+            if client_bullets && m.seeker == 0 {
+                continue;
+            }
             for shot in shots {
                 let spawn = ProjectileSpawn {
                     archetype: m.nickname,

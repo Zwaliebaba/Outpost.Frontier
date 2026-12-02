@@ -1028,7 +1028,9 @@ pub fn set_mission_objectives(
 
 /// `ReplaceMissionObjective`: `REPLACEMISSIONOBJECTIVE` (the mission, the
 /// index's low byte as the state, the description flattened) to the
-/// player; the objective's type does not travel. Nothing is stored.
+/// player; the objective's type does not travel on the wire, and the
+/// in-process transport hands it over (`local_objective_type`). Nothing is
+/// stored.
 ///
 /// # Errors
 ///
@@ -1047,6 +1049,7 @@ pub fn replace_mission_objective(
         field_00: mission,
         state: index & 0xFF,
         text: flatten(&objective.description),
+        local_objective_type: Some(objective.kind),
     };
     send(cx, player, message);
     Ok(())

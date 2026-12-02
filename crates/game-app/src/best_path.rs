@@ -318,6 +318,35 @@ impl BestPaths {
         self.objectives_changed(waypoints);
     }
 
+    /// `BestPathReplaceObjective`: the mission's path (made empty when it
+    /// is not there, `operator[]`) has its record `index` take the text and
+    /// the type. The reference writes the record unchecked; a record that
+    /// is not there is left alone (D2021).
+    pub fn replace_objective(&mut self, mission: u32, index: u32, text: &[u8], kind: u32) {
+        let path = self.paths.entry(mission).or_default();
+        if let Some(w) = usize::try_from(index)
+            .ok()
+            .and_then(|i| path.waypoints.get_mut(i))
+        {
+            w.marker = unflatten(text);
+            w.state = kind;
+        }
+    }
+
+    /// `BestPathSetObjectiveState`: a known mission's record `index` takes
+    /// the state; an unknown mission changes nothing. The reference writes
+    /// the record unchecked; a record that is not there is left alone
+    /// (D2021).
+    pub fn set_objective_state(&mut self, mission: u32, index: u32, state: u32) {
+        if let Some(w) = self.paths.get_mut(&mission).and_then(|p| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|i| p.waypoints.get_mut(i))
+        }) {
+            w.state = state;
+        }
+    }
+
     /// `BestPathObjectivesChanged`: the navigation map's route and the
     /// contact list flagged; with a mission, the player's waypoints reset
     /// and each record's one-shot requests queued and cleared.
