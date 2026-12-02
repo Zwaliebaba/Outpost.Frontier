@@ -1443,6 +1443,17 @@ void OracleNoteScreen(char const* Kind, unsigned Id)
     G.AutoDumpFrame = G.Frame + kOracleSettleFrames;
 }
 
+void OracleOnIntroConfig(char const* Path, bool bOpened)
+{
+    if (!G.bActive)
+        return;
+    FOracleJson J;
+    Head(J, "introcfg");
+    J.Str("path", RunRelativePath(Path));
+    J.Bool("opened", bOpened);
+    Session(J);
+}
+
 void OracleOnKeyMapLoaded(char const* Phase, int Result)
 {
     if (!G.bActive)

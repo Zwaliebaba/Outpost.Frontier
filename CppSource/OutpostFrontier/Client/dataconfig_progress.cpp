@@ -14,6 +14,7 @@
 #include "ids_strings.h"   // RegisterIdsResourceModule (the routine)
 #include "menu_fonts_load.h"
 #include "menu_sound_arch.h"
+#include "oracle_mode.h"     // Oracle instrumentation (P0.5)
 #include "sound_config.h"  // LoadClientSoundCfgIni (the routine)
 #include "texture_shapes.h"
 #include "vis_effect_arch.h"
@@ -59,7 +60,9 @@ namespace
         // through GetFileSysPath against NeuronRuntime::Data a second time; the result is opened.
         char ResolvedPath[MAX_PATH];
         GetFileSysPath(ResolvedPath, IntroIniPath, NeuronRuntime::Data);
-        if (!Reader.open(ResolvedPath, false))
+        bool const bOpened = Reader.open(ResolvedPath, false);
+        OracleOnIntroConfig(ResolvedPath, bOpened); // Oracle instrumentation (P0.5): D1107, F18
+        if (!bOpened)
             return;
 
         while (Reader.read_header())

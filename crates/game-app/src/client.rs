@@ -2705,6 +2705,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 dt,
             );
         }
+        // The space frame's `UpdateFade(dt)`, with a positive step and the
+        // server's tick running; its `DrawFade` is the engine frame's.
+        if dt > 0.0 && !core.clock.server_tick_paused() {
+            core.cinema.fade.update(dt);
+        }
         core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
