@@ -270,3 +270,37 @@ fn without_a_session_or_a_link_the_inputs_are_empty() {
     assert!(inputs.player_info.visit_flags.is_empty());
     assert!(inputs.player_info.ship_types.is_empty());
 }
+
+#[test]
+fn the_navigation_map_gets_the_players_waypoints_and_the_first_route() {
+    let (data, files) = world();
+    let (mut player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert!(inputs.navmap.waypoints.is_empty() && inputs.navmap.route.is_none());
+    let system = inputs.navmap.player_system;
+
+    let pos = neuron_core::math::Vector::new(1.0, 2.0, 3.0);
+    assert!(player.waypoints.add(pos, system, 0));
+    assert!(player.waypoints.add(pos, 0x1234_5678, 0));
+    let route = |mad_lib| crate::best_path::BestPath {
+        text: game_sim::protocol::fmtstr::FmtStr::new(mad_lib),
+        field_50: 3,
+        ..crate::best_path::BestPath::default()
+    };
+    player.best_paths.paths.insert(9, route(20));
+    player.best_paths.paths.insert(4, route(10));
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+
+    let w = &inputs.navmap.waypoints;
+    assert_eq!(w.len(), 2);
+    assert_eq!((w[0].auto_id, w[0].position), (1, pos));
+    assert_eq!(
+        w[0].system_name_ids,
+        Some(inputs.navmap.player_system_name_ids)
+    );
+    assert_eq!((w[1].auto_id, w[1].system_name_ids), (2, None));
+    // `BestPathGetFirst`: the smallest key's route.
+    assert_eq!(inputs.navmap.route, Some(route(10)));
+}

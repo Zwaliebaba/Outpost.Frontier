@@ -95,6 +95,8 @@ pub struct RenderScene<'a> {
     /// The client's object database (the lead markers' bucket; the
     /// waypoint's solar is registered in it).
     pub objects: &'a mut crate::objects::ClientObjects,
+    /// The player's visit flags (the targetable objects' captions).
+    pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
 }
 
 /// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
@@ -1144,6 +1146,30 @@ pub fn apply_commands(
         out.extend(targets(
             crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
         ));
+    }
+    // The target panel's update's clear of a target cloaked or beyond 10 km
+    // (`HudTarget::Update`'s `ClearTargetOf`), made after the commands its
+    // frame's input gave, as the reference's update follows their
+    // handlers: only while that object is still the ship's target.
+    let lost = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_lost_clear.take());
+    if let (Some(id), Some(ship)) = (lost, ship)
+        && world
+            .inspect(ship)
+            .and_then(|i| i.ship)
+            .and_then(|s| s.target)
+            .and_then(|t| world.get(t))
+            .is_some_and(|o| o.simple.id == id)
+        && let Some(p) = crate::player_target::set_target(
+            world,
+            ship,
+            None,
+            crate::player_target::SUBOBJ_ID_NONE,
+        )
+    {
+        common(&mut out, CommonMessage::SetTarget(p));
     }
     out
 }
