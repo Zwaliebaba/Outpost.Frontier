@@ -168,6 +168,15 @@ pub struct CharacterObject {
     pub material_entries: Vec<Option<MaterialEntry>>,
     /// The hotspot answers the mouse (`+0x2f4`'s enabled byte).
     pub hotspot_enabled: bool,
+    /// The hotspot's screen rectangle (`FHotspot::ScreenRect`), as the
+    /// last draw left it ([`super::hotspot::character_screen_rect`]).
+    pub hotspot_rect: neuron_core::util::rect::Rect,
+    /// `FCharacterHotspot::bOffscreen`.
+    pub hotspot_offscreen: bool,
+    /// The root bone's world position the rectangle was made from.
+    pub hotspot_root: Option<[f32; 3]>,
+    /// `bHovered`: the cursor is over the character (`Slot10`).
+    pub hovered: bool,
     /// `+0x360`: the own script's sequence.
     pub own_script: Option<SequenceId>,
     /// `+0x364`.
@@ -242,6 +251,10 @@ impl CharacterObject {
             accessories: Vec::new(),
             material_entries: Vec::new(),
             hotspot_enabled: false,
+            hotspot_rect: neuron_core::util::rect::Rect::default(),
+            hotspot_offscreen: false,
+            hotspot_root: None,
+            hovered: false,
             own_script: None,
             own_script_name: None,
             own_script_playing: false,
@@ -779,17 +792,65 @@ pub trait CharacterClickHost {
     fn start_behavior_script(&mut self, character: &SharedCharacter, behavior: u32);
     /// `IServer::GFObjSelect(key, GetPlayerConnectionId())`.
     fn select_object(&mut self, key: u32);
+    /// `FindBehaviorNode(GetClientLocationRoomScriptBehaviors(room),
+    /// behavior)`: the room's behaviour's `+0x0a` flag and its kind
+    /// (`+0x220`), `None` when the room has no such behaviour.
+    fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
+        let _ = behavior;
+        None
+    }
+}
+
+/// `FCharacterObject::Slot10` (`gf_character_object.cpp`), the mouse's
+/// enter: unless a window holds the mouse, the character is hovered and
+/// the cursor is its role's (`talk_blowoff`, or the commodity, ship or
+/// equipment dealer's), or with a behaviour the room knows its kind's:
+/// `talk_story` for a hidden one (`+0x0a` clear), else blowoff, bribe,
+/// rumor, mission, info or story, another kind keeping the role's.
+pub fn slot10(character: &SharedCharacter, host: &mut dyn CharacterClickHost) {
+    if host.any_captured() {
+        return;
+    }
+    let (role, behavior) = {
+        let mut c = character.borrow_mut();
+        c.hovered = true;
+        (c.role, c.props.behavior_id)
+    };
+    let mut cursor: &[u8] = match role {
+        2 => b"talk_commodity_dealer",
+        3 => b"talk_ship_dealer",
+        4 => b"talk_equip_dealer",
+        _ => b"talk_blowoff",
+    };
+    if behavior != u32::MAX
+        && let Some((shown, kind)) = host.behavior_kind(behavior)
+    {
+        cursor = if shown {
+            match kind {
+                0 => b"talk_blowoff",
+                1 => b"talk_bribe",
+                2 => b"talk_rumor",
+                3 => b"talk_mission",
+                4 => b"talk_info",
+                5 => b"talk_story",
+                _ => cursor,
+            }
+        } else {
+            b"talk_story"
+        };
+    }
+    host.set_mouse_cursor(cursor);
 }
 
 /// `FCharacterObject::Slot11` (`gf_character_object.cpp:1095-1104`), the
-/// mouse's leave: unless a window holds the mouse, the arrow cursor and
-/// the tooltip hidden. The hover flag (`bHovered`) is not ported, the
-/// hover itself not being so (D1712).
-pub fn slot11(host: &mut dyn CharacterClickHost) {
+/// mouse's leave: unless a window holds the mouse, the arrow cursor, the
+/// character no longer hovered and the tooltip hidden.
+pub fn slot11(character: &SharedCharacter, host: &mut dyn CharacterClickHost) {
     if host.any_captured() {
         return;
     }
     host.set_mouse_cursor(b"arrow");
+    character.borrow_mut().hovered = false;
     host.tool_tip_hide_global();
 }
 
@@ -804,7 +865,7 @@ pub fn slot12(character: &SharedCharacter, host: &mut dyn CharacterClickHost) {
     if host.any_captured() {
         return;
     }
-    slot11(host);
+    slot11(character, host);
     let faction = character.borrow().props.faction_id;
     if faction != u32::MAX {
         host.mark_faction_met(faction);

@@ -65,18 +65,6 @@ impl GameflowState {
         self.first_frame_pending = false;
     }
 
-    /// `TickGameflow`'s split of the frame's time into whole milliseconds
-    /// for the script manager: the remainder plus `dt`, floored at the
-    /// millisecond, the rest kept (rounded to `float` as the reference
-    /// stores it).
-    pub fn script_milliseconds(&mut self, dt: f64) -> i32 {
-        let sum = f64::from(self.ms_remainder) + dt;
-        let sum_as_float = sum as f32;
-        let milliseconds = (sum * 1000.0).floor();
-        self.ms_remainder = (f64::from(sum_as_float) - milliseconds * 0.001) as f32;
-        neuron_core::num::trunc_to_i32_via_i64(milliseconds)
-    }
-
     /// `UpdateGameflowBaseFrame`'s answer: 8 for the mission briefing,
     /// else 1 to quit or 0; 5 (once) over either.
     pub fn frame_result(&mut self) -> i32 {
@@ -91,6 +79,18 @@ impl GameflowState {
         }
         result
     }
+}
+
+/// The split of a frame's time into whole milliseconds for the script
+/// manager (`TickGameflow`'s `G_GameflowMsRemainder`, the intro menu's
+/// `+0x230`): the remainder plus `dt`, floored at the millisecond, the rest
+/// kept in `remainder` (rounded to `float` as the reference stores it).
+pub fn script_milliseconds(remainder: &mut f32, dt: f64) -> i32 {
+    let sum = f64::from(*remainder) + dt;
+    let sum_as_float = sum as f32;
+    let milliseconds = (sum * 1000.0).floor();
+    *remainder = (f64::from(sum_as_float) - milliseconds * 0.001) as f32;
+    neuron_core::num::trunc_to_i32_via_i64(milliseconds)
 }
 
 /// `EnterGameflowBase(Base, Location, FromIntro)`: the controller reset and
@@ -296,10 +296,98 @@ fn send_obj_selects(server: &mut dyn LocationServer, host: &mut dyn LocationHost
     }
 }
 
+/// The room scene's tick, which `TickGameflow` and the intro menu's frame
+/// (`menu_enter_state.cpp`, with the intro's base) share: the script
+/// manager's whole milliseconds out of `remainder` and `dt`, the stopped
+/// sequences' server calls and location change, the controller's tick,
+/// the room objects' updates, the letterbox and the fade, the room's scene
+/// published, and the started characters' selections. True when a stopped
+/// sequence asked for the mission briefing (the spaceflight location,
+/// `RequestGameflowMissionBriefing`).
+pub(crate) fn tick_room_scene(
+    remainder: &mut f32,
+    controller: &mut LocationController,
+    dt: f64,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) -> bool {
+    let mut mission_briefing = false;
+    let ms = script_milliseconds(remainder, dt);
+    host.update_scripts(ms, &*controller);
+    // `IServer::RTCDone(session, id)` of each sequence that stopped.
+    for id in host.take_rtc_done() {
+        server.send(ClientMessage::RtcDone(RtcDone { value: id }));
+    }
+    // Then the sequences' stop callbacks (`NavBar::ScriptDone`,
+    // `OnBehaviorScriptStopped`).
+    for done in host.take_sequence_callbacks() {
+        run_callback(done, controller, server, host);
+    }
+    // `IServer::MissionResponse` of each offer box answered.
+    for (arg, mission_id, accepted) in host.take_mission_responses() {
+        server.send(ClientMessage::MissionResponse(MissionResponse {
+            field_00: arg,
+            mission_id,
+            accepted: u8::from(accepted),
+        }));
+    }
+    // The stopped sequence's location change: the mission briefing for the
+    // spaceflight location, else the room's change queued (with its audio
+    // when the room is not loaded).
+    if let Some(location) = host.take_location_change() {
+        if location == neuron_core::id::create_id(b"Spaceflight") {
+            mission_briefing = true;
+        } else if controller.room(location).is_some() {
+            controller.apply_audio(location, host);
+            controller.queue_change(location, 0.0, false);
+        } else {
+            controller.queue_change(location, 0.0, true);
+        }
+    }
+    controller.tick(dt as f32, server, host);
+    // The room objects' updates (`FRoomRuntime::Update`).
+    // The callbacks of the moves that ended: `NavBar::ScriptDone`.
+    for (_, done) in host.update_camera_moves(dt as f32) {
+        run_callback(done, controller, server, host);
+    }
+    host.update_rooms(server.db(), &*controller);
+    update_room_buttons(dt as f32, controller, host);
+    host.update_cinema(controller.current_room, dt as f32);
+    host.publish_room_scene(controller.current_room);
+    send_obj_selects(server, host);
+    mission_briefing
+}
+
+/// The characters' hotspot events of the input (`FHotspot::SendEvent`:
+/// `Slot10`, `Slot11`, `Slot12`; D1723).
+fn run_hotspot_events(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    for (character, event) in host.take_hotspot_events() {
+        with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+            nav.character_hotspot_event(ui, &character, event, room, calls);
+        });
+    }
+}
+
+/// The gameflow's hotspot handler's work inside the interface update's
+/// input dispatch: the characters' hotspot events run, and a click's
+/// `GFObjSelect` is sent before the local server's tick, as the
+/// reference's `Slot12` sends it from inside the dispatch (D1723).
+pub fn base_input(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    run_hotspot_events(controller, server, host);
+    send_obj_selects(server, host);
+}
+
 /// `UpdateGameflowBaseFrame`'s step and answer: the frame's time (0 until
 /// the frame count passes the hold), `TickGameflow` unless the local
-/// server's tick is skipped (the script manager's milliseconds, then the
-/// controller's tick), and the answer.
+/// server's tick is skipped ([`tick_room_scene`]), and the answer.
 pub fn base_frame(
     state: &mut GameflowState,
     controller: &mut LocationController,
@@ -319,53 +407,16 @@ pub fn base_frame(
     if let Some(click) = host.take_nav_click() {
         nav_button_clicked(&click, controller, server, host);
     }
+    // The characters' hotspot events the interface update left after
+    // `base_input` ran (none in a frame that ran it).
+    run_hotspot_events(controller, server, host);
     with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
         nav.run_update_actions(ui, room, calls);
     });
-    if !skip_local_server_tick {
-        let ms = state.script_milliseconds(dt);
-        host.update_scripts(ms, &*controller);
-        // `IServer::RTCDone(session, id)` of each sequence that stopped,
-        // then the sequences' stop callbacks (`NavBar::ScriptDone`,
-        // `OnBehaviorScriptStopped`).
-        for id in host.take_rtc_done() {
-            server.send(ClientMessage::RtcDone(RtcDone { value: id }));
-        }
-        for done in host.take_sequence_callbacks() {
-            run_callback(done, controller, server, host);
-        }
-        // `IServer::MissionResponse` of each offer box answered.
-        for (arg, mission_id, accepted) in host.take_mission_responses() {
-            server.send(ClientMessage::MissionResponse(MissionResponse {
-                field_00: arg,
-                mission_id,
-                accepted: u8::from(accepted),
-            }));
-        }
-        // The stopped sequence's location change: the mission briefing
-        // for the spaceflight location, else the room's change queued
-        // (with its audio when the room is not loaded).
-        if let Some(location) = host.take_location_change() {
-            if location == neuron_core::id::create_id(b"Spaceflight") {
-                state.mission_briefing = true;
-            } else if controller.room(location).is_some() {
-                controller.apply_audio(location, host);
-                controller.queue_change(location, 0.0, false);
-            } else {
-                controller.queue_change(location, 0.0, true);
-            }
-        }
-        controller.tick(dt as f32, server, host);
-        // The room objects' updates (`FRoomRuntime::Update`).
-        // The callbacks of the moves that ended: `NavBar::ScriptDone`.
-        for (_, done) in host.update_camera_moves(dt as f32) {
-            run_callback(done, controller, server, host);
-        }
-        host.update_rooms(server.db(), &*controller);
-        update_room_buttons(dt as f32, controller, host);
-        host.update_cinema(controller.current_room, dt as f32);
-        host.publish_room_scene(controller.current_room);
-        send_obj_selects(server, host);
+    if !skip_local_server_tick
+        && tick_room_scene(&mut state.ms_remainder, controller, dt, server, host)
+    {
+        state.mission_briefing = true;
     }
     state.frame_result()
 }
@@ -373,6 +424,189 @@ pub fn base_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::{Silent, SoundCalls};
+    use crate::base::market::ClientMarket;
+    use crate::base::room_data::RoomData;
+    use crate::base::script_sequence::RoomSource;
+    use crate::receiver::location::LocationDb;
+    use game_sim::protocol::base_props::CharacterProperties;
+
+    /// Records what it was sent.
+    #[derive(Default)]
+    struct Server {
+        db: LocationDb,
+        sent: Vec<String>,
+    }
+
+    impl LocationServer for Server {
+        fn has_server(&self) -> bool {
+            true
+        }
+        fn send(&mut self, message: ClientMessage) {
+            self.sent.push(format!("{message:?}"));
+        }
+        fn db(&mut self) -> &mut LocationDb {
+            &mut self.db
+        }
+        fn wait(&mut self, done: &dyn Fn(&LocationDb) -> bool) -> bool {
+            done(&self.db)
+        }
+    }
+
+    /// Records the tick's calls, and yields one stopped sequence's RTC id,
+    /// one offer's answer, a location change and a started character.
+    #[derive(Default)]
+    struct Host {
+        events: Vec<String>,
+        sound: Silent,
+        location_change: Option<u32>,
+    }
+
+    impl LocationHost for Host {
+        fn read_room(&mut self, _: &[u8]) -> RoomData {
+            RoomData::default()
+        }
+        fn sound(&mut self) -> &mut dyn SoundCalls {
+            &mut self.sound
+        }
+        fn rand(&mut self) -> i32 {
+            0
+        }
+        fn base_loaded(&mut self, _: u32) {}
+        fn sync_failed(&mut self) {}
+        fn create_room_runtime(&mut self, _: u32, _: u32, _: &RoomData, _: Option<&ClientMarket>) {}
+        fn destroy_room_runtime(&mut self, _: u32) {}
+        fn update_room_character(&mut self, _: &CharacterProperties, _: &dyn RoomSource) {}
+        fn room_entered(&mut self, _: u32, _: Option<&RoomData>, _: &LocationDb) {}
+        fn nav_bar_destroy(&mut self) {}
+        fn arrival_text_destroy(&mut self) {}
+        fn inventory_location_left(&mut self) {}
+        fn base_changed(&mut self, _: u32, _: u32) {}
+        fn screen_room(&mut self, _: u32) {}
+        fn update_scripts(&mut self, ms: i32, _: &dyn RoomSource) {
+            self.events.push(format!("scripts {ms}"));
+        }
+        fn take_rtc_done(&mut self) -> Vec<u32> {
+            self.events.push("rtc done".into());
+            vec![7]
+        }
+        fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
+            self.events.push("mission responses".into());
+            vec![(1, 2, true)]
+        }
+        fn take_location_change(&mut self) -> Option<u32> {
+            self.events.push("location change".into());
+            self.location_change.take()
+        }
+        fn update_rooms(&mut self, _: &LocationDb, _: &dyn RoomSource) {
+            self.events.push("rooms".into());
+        }
+        fn update_cinema(&mut self, room: u32, dt: f32) {
+            self.events.push(format!("cinema {room} {dt}"));
+        }
+        fn publish_room_scene(&mut self, room: u32) {
+            self.events.push(format!("room scene {room}"));
+        }
+        fn take_obj_selects(&mut self) -> Vec<u32> {
+            self.events.push("obj selects".into());
+            vec![9]
+        }
+    }
+
+    /// The shared tick's order, which the gameflow's base frame and the
+    /// intro menu's frame both make: the scripts with the whole
+    /// milliseconds, the stopped sequences' server calls, the location
+    /// change, the rooms, the letterbox and fade, the scene, the
+    /// selections; the spaceflight location answers the briefing.
+    #[test]
+    fn the_room_scene_tick_keeps_the_order_and_its_server_calls() {
+        let mut server = Server::default();
+        let mut host = Host {
+            location_change: Some(neuron_core::id::create_id(b"Spaceflight")),
+            ..Host::default()
+        };
+        let mut controller = LocationController::default();
+        controller.current_room = 5;
+        let mut rest = 0.0005f32;
+        let briefing = tick_room_scene(&mut rest, &mut controller, 0.1, &mut server, &mut host);
+        assert!(briefing);
+        assert_eq!(
+            host.events,
+            [
+                "scripts 100",
+                "rtc done",
+                "mission responses",
+                "location change",
+                "rooms",
+                "cinema 5 0.1",
+                "room scene 5",
+                "obj selects",
+            ]
+        );
+        assert_eq!(server.sent.len(), 3);
+        assert!(server.sent[0].starts_with("RtcDone"), "{:?}", server.sent);
+        assert!(server.sent[1].starts_with("MissionResponse"));
+        assert!(server.sent[2].starts_with("GfSelectObject"));
+        assert!(!tick_room_scene(
+            &mut rest,
+            &mut controller,
+            0.1,
+            &mut server,
+            &mut host
+        ));
+    }
+
+    /// The base frame through the shared tick: the hold's zero time, the
+    /// rest in the state, the briefing answered (8); nothing with the
+    /// local server's tick skipped.
+    #[test]
+    fn the_base_frame_ticks_the_room_scene_unless_skipped() {
+        let mut state = GameflowState {
+            hold_until_frame: 10,
+            ..GameflowState::default()
+        };
+        let mut controller = LocationController::default();
+        let mut server = Server::default();
+        let mut host = Host {
+            location_change: Some(neuron_core::id::create_id(b"Spaceflight")),
+            ..Host::default()
+        };
+        let skipped = base_frame(
+            &mut state,
+            &mut controller,
+            20,
+            0.1,
+            true,
+            &mut server,
+            &mut host,
+        );
+        assert_eq!(skipped, 0);
+        assert!(host.events.is_empty() && server.sent.is_empty());
+        let held = base_frame(
+            &mut state,
+            &mut controller,
+            10,
+            0.1,
+            false,
+            &mut server,
+            &mut host,
+        );
+        assert_eq!(held, 8);
+        assert_eq!(host.events[0], "scripts 0");
+        assert_eq!(host.events[5], "cinema 0 0");
+        host.events.clear();
+        let _ = base_frame(
+            &mut state,
+            &mut controller,
+            11,
+            0.0335,
+            false,
+            &mut server,
+            &mut host,
+        );
+        assert_eq!(host.events[0], "scripts 33");
+        assert!((0.0004..0.0006).contains(&state.ms_remainder));
+    }
 
     #[test]
     fn init_takes_the_low_byte_and_destroy_clears_the_first_frame() {
@@ -400,10 +634,10 @@ mod tests {
 
     #[test]
     fn the_script_milliseconds_keep_the_rest() {
-        let mut s = GameflowState::default();
+        let mut rest = 0.0f32;
         let dt = f64::from(1.0f32 / 30.0);
-        let ms: Vec<i32> = (0..3).map(|_| s.script_milliseconds(dt)).collect();
+        let ms: Vec<i32> = (0..3).map(|_| script_milliseconds(&mut rest, dt)).collect();
         assert_eq!(ms, [33, 33, 34]);
-        assert!(s.ms_remainder >= 0.0 && s.ms_remainder < 0.001);
+        assert!((0.0..0.001).contains(&rest));
     }
 }

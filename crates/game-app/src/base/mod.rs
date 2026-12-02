@@ -4,6 +4,7 @@
 pub mod character_info;
 pub mod character_object;
 pub mod gameflow;
+pub mod hotspot;
 pub mod location;
 pub mod location_controller;
 pub mod location_host;

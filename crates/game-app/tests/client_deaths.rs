@@ -11,6 +11,8 @@
 //!   pieces fly from the dome. The contacts the client's collision pass
 //!   reports for them (a piece has no id) are printed: in the C++ run
 //!   (bp1) the base takes them within frames; here none comes yet (D1426).
+//!   First a second dome's type 0 death makes it vanish: no explosion, no
+//!   draw, out of the records and the hold.
 //!
 //! Without the data it prints a notice.
 
@@ -133,9 +135,49 @@ fn a_destroyed_dome_shatters_into_debris() {
             }
         };
     }
+    // A type 0 death (`Slot15c(true)`): the second dome vanishes, without
+    // an explosion or a draw.
+    let other = solar(
+        &mut world,
+        b"freeport7_space_dome2",
+        b"freeport7_space_dome",
+        Vector::new(-518.0, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    let other_id = world.get(other).expect("dome 2").simple.id;
+    world.hold_for_client(other);
+    world.destroy(other, 0);
+    world.reap();
+    let other_held = world.held_handle(other_id).expect("dome 2 is held");
+    let other_key = objects.register(
+        ClientObject {
+            id: other_id,
+            kind: ClientObjectKind::Solar,
+            archetype: create_id(b"freeport7_space_dome"),
+            handle: Some(other_held),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let rng_before = rng.clone();
+    destruction.die(
+        Death {
+            id: other_id,
+            destroy_type: 0,
+            key: other_key,
+            handle: other_held,
+        },
+        &mut cx!(),
+    );
+    assert!(destruction.explosions.is_empty(), "type 0 explodes nothing");
+    assert!(world.held_handle(other_id).is_none() && world.get(other_held).is_none());
+    assert!(objects.find(other_id, 0).is_none());
+    assert_eq!(rng, rng_before, "type 0 draws nothing");
+
     destruction.die(
         Death {
             id: dome_id,
+            destroy_type: 1,
             key,
             handle: held,
         },

@@ -79,6 +79,10 @@ pub const MAIN_COMMAND_EVENTS: [u32; 5] = [
 /// registers them.
 pub const WIN3D_INPUT_EVENTS: [u32; 12] = [5, 4, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2];
 
+/// `FGameflowHotspotHandler`'s events, in its constructor's order:
+/// `USER_MOVE` (5) and `USER_BUTTON0` (6).
+pub const GAMEFLOW_HOTSPOT_EVENTS: [u32; 2] = [5, 6];
+
 /// What the Win3D input handler reads beside the record: the software
 /// cursor (`GetClientSoftwareCursor`) for a move, the frame's wheel delta
 /// (`GetClientMouseWheel`) for event 4, and a button event's second flag
@@ -138,6 +142,9 @@ pub struct HudEvents {
     pub win3d: Win3DInputState,
     /// The Gf script manager's face's state.
     pub gf_script: GfScriptEvents,
+    /// The gameflow's hotspot tracking (`FGameflowHotspotHandler`),
+    /// shared with the base's rooms.
+    pub hotspots: crate::base::hotspot::SharedHotspots,
 }
 
 /// What the Gf script manager's face (`FGfScriptManager`'s
@@ -173,6 +180,9 @@ pub enum Handler {
     /// `G_GfScriptManager`'s face (`gf_script_object.cpp`), registered for
     /// `USER_CANCEL` while a base or the intro base is entered.
     GfScriptManager,
+    /// `FGameflowHotspotHandler` (`gameflow.cpp`): the base's hotspots'
+    /// hover and click (`USER_MOVE`, `USER_BUTTON0`).
+    GameflowHotspot,
 }
 
 impl PartialEq<NodeId> for Handler {
@@ -189,6 +199,11 @@ impl HudEvents {
     #[must_use]
     pub fn with_static_handlers() -> Self {
         let mut events = Self::default();
+        // The hotspots' handler first, so the Win3D input handler (later,
+        // so called first) keeps an event a window takes (D1712).
+        for msg in GAMEFLOW_HOTSPOT_EVENTS {
+            events.register_handler(Handler::GameflowHotspot, msg);
+        }
         for msg in WIN3D_INPUT_EVENTS {
             events.register_handler(Handler::Win3DInput, msg);
         }
@@ -488,6 +503,15 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
         Handler::MainCommand => main_command_on_event(ui, events, msg),
         Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
         Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
+        Handler::GameflowHotspot => {
+            let hotspots = Rc::clone(&events.borrow().hotspots);
+            let mut tracker = hotspots.borrow_mut();
+            match msg {
+                5 => tracker.on_move(win3d.cursor),
+                6 => tracker.on_button(win3d.cursor, record.down),
+                _ => false,
+            }
+        }
     }) {
         return true;
     }
@@ -900,7 +924,7 @@ mod tests {
             ]
             .map(|m| (m, Handler::MainCommand))
         );
-        assert_eq!(events.borrow().registry.len(), 17);
+        assert_eq!(events.borrow().registry.len(), 19);
         assert_eq!(MAIN_COMMAND_EVENTS, [0xc5, 0x14, 0x15, 0x17, 0xcb]);
         // A screen registered later is called first for the same event.
         let screen = ui.alloc(None);

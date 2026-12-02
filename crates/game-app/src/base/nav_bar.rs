@@ -895,6 +895,12 @@ impl NavBar {
 pub trait NavBarCalls {
     /// `NnToolTipHideGlobal` (D1720).
     fn tool_tip_hide_global(&mut self) {}
+    /// The room's script behaviour `behavior`: its `+0x0a` flag and kind
+    /// (`+0x220`), `None` when the room has none such.
+    fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
+        let _ = behavior;
+        None
+    }
     /// `NnMainButtonOnModalOpen` (D1720).
     fn main_button_on_modal_open(&mut self) {}
     /// `NotifyServiceWindows` (D1720).
@@ -1260,6 +1266,30 @@ impl NavBar {
 }
 
 impl NavBar {
+    /// A hotspot event of a character (`FHotspot::SendEvent`) with the bar
+    /// as its NavBar: the enter (`Slot10`), the leave (`Slot11`) or the
+    /// click (`Slot12`).
+    pub fn character_hotspot_event(
+        &mut self,
+        ui: &mut Ui,
+        character: &SharedCharacter,
+        event: super::hotspot::HotspotEvent,
+        room: &NavRoom<'_>,
+        calls: &mut dyn NavBarCalls,
+    ) {
+        let mut host = BarCharacterHost {
+            bar: self,
+            ui,
+            room,
+            calls,
+        };
+        match event {
+            super::hotspot::HotspotEvent::Enter => character_object::slot10(character, &mut host),
+            super::hotspot::HotspotEvent::Leave => character_object::slot11(character, &mut host),
+            super::hotspot::HotspotEvent::Click => character_object::slot12(character, &mut host),
+        }
+    }
+
     /// `Character->Slot12(0, {0, 0})` from the bar: the character's click
     /// ([`character_object::slot12`]) with the bar as its NavBar.
     pub fn character_slot12(
@@ -1436,6 +1466,9 @@ impl CharacterClickHost for BarCharacterHost<'_, '_> {
     }
     fn start_behavior_script(&mut self, character: &SharedCharacter, behavior: u32) {
         self.calls.start_character_behavior(character, behavior);
+    }
+    fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
+        self.calls.behavior_kind(behavior)
     }
     fn select_object(&mut self, key: u32) {
         self.calls.select_object(key);
