@@ -708,10 +708,9 @@ jobs:
         # Run port against run w (both on a fresh user folder), in game-app's
         # tests/client_run_data.rs: session.jsonl's screen, dump and waitscreen records and the
         # script lines' results, and every tree.jsonl dump without rtti; the screenshots' names
-        # are compared (the port's PrintScreen). The intro base's room screen line is
-        # removed from both session.jsonl files before they are compared, and the dump heads'
-        # room is masked: the port does not enter the intro base yet (D1107). The Options page's
-        # key names, gamma row and video mode text are masked (D1111, compare::PORT_RUN). Each
+        # are compared (the port's PrintScreen), and so are the intro base's room screen line and
+        # the dump heads' room. The Options page's key names, gamma row and video mode text are
+        # masked (D1111, compare::PORT_RUN). Each
         # mask names its divergence row and the step prints the fields it hid per row (decision
         # O53 (4)). The text windows' font-dependent heights are compared exactly: both clients
         # draw Agency FB in Arial on the runner (O29, O59), and compare::PORT_RUN_TOLERANCES is empty.
@@ -847,7 +846,10 @@ jobs:
             # Eight minutes a run: with the base rooms drawn, a mission run takes about 245 s on
             # the GPU-less runner (97 s before), so five minutes left too little room; a hang
             # still fails here, named, rather than using up the shard's time.
-            if (-not $p.WaitForExit(480000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 8 minutes, killed" } else { $code = $p.ExitCode }
+            # Twelve minutes a run (conductor, 2026-12-02): with the rooms' lights, backdrops and
+            # the scenes' props (the sky domes) drawn, a mission run takes about 333 s on the
+            # GPU-less runner and over 480 s on the slowest shard's.
+            if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 12 minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
