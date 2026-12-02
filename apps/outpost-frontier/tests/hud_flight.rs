@@ -698,6 +698,13 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
         assert!(f.room_objects > 0, "{f:?}");
         assert!(f.fade_after <= f.fade_before, "{f:?}");
     }
+    // Every menu frame, entering or not, sets the audio mode and ticks the
+    // sound mixer in its update (`menu_enter_state.cpp:864-865`, A4); with
+    // CI's intro configuration the logo's name is empty, so no frame draws
+    // it (`Image::Draw` without a big image, D1108).
+    for f in &menu {
+        assert!(f.sounds_ticked && f.logo_tiles == 0, "{f:?}");
+    }
 
     // Against the C++ run of the same script (c1, `hud_comm.txt`), when
     // the client-oracle output is there: the menu frames' session records,
@@ -927,6 +934,11 @@ struct FrameSeen {
     room_camera: bool,
     /// The location controller is in a base after the client's frame.
     in_base: bool,
+    /// The state's update ticked the client's sounds itself
+    /// (`TickClientSoundMixer` in the menu frame).
+    sounds_ticked: bool,
+    /// Tiles of the menu's logo the engine's frame drew.
+    logo_tiles: usize,
 }
 
 /// The port's whole client through the oracle script `script` from a copy
@@ -1036,9 +1048,11 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
         // The engine's frame after the client's: `Win3DDrawAll` inside
         // the render pass, as the client's run draws the interface (its
         // update was the client frame's).
+        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         let report = cx.interface.frame(
             FrameInput {
                 ui_updated: true,
+                sounds_ticked,
                 ..FrameInput::idle(FRAME_SECONDS)
             },
             &mut Viewer,
@@ -1051,6 +1065,8 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
             room_objects: report.room_objects,
             room_camera,
             in_base: cx.core.location.current_base != 0,
+            sounds_ticked,
+            logo_tiles: report.screen_image_tiles,
         });
     }
     let _ = fs::remove_dir_all(&user);

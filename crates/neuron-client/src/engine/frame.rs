@@ -23,7 +23,8 @@
 //!    effects' transforms and update (at most a tenth of a second, as
 //!    `SpaceEffectsDrawFrame` clamps it; the mesh factory's new meshes
 //!    are loaded and placed after it, D493), the client's sound tick
-//!    (`TickClientSoundMixer` and the mixer's tick, with the reverb the
+//!    (`TickClientSoundMixer` and the mixer's tick, unless the caller's
+//!    state ran it, [`FrameInput::sounds_ticked`], with the reverb the
 //!    scripts set; [`super::sound`]), then
 //!    `TickMaterialAnimationPlayback` (the texture library's playbacks and
 //!    the material animations).
@@ -43,6 +44,8 @@
 //!    runs that owner's draw phase here instead ([`super::SceneEffects`]):
 //!    every effect is then the owner's walk's, which steps and draws it in
 //!    one pass as `SpaceEffectsDrawFrame` does, and step 3 leaves it alone.
+//!    Last the full-screen picture a state asked for (`Image::Draw`, the
+//!    intro menu's logo; [`super::screen_image`]).
 //! 6. `ClearWin3DBuffers(0x100)`, `Win3DSetDepthFunc(4)`, `Win3DDrawAll`
 //!    through the engine's draw host ([`super::ui_host::UiHost`]: the
 //!    immediate-mode layer, the line batchers, the control meshes with
@@ -61,6 +64,8 @@
 //! (the space and room cameras' `DrawScene`, P5.4, P5.9, of which the
 //! frame keeps the camera's application), the fade, and the frame clock
 //! (the caller's `game_app::timing`).
+
+use std::rc::Rc;
 
 use crate::input::mouse::MousePlatform;
 use crate::render::appearance::{AppearanceServices, Camera, MeshView};
@@ -103,6 +108,11 @@ pub struct FrameInput<'a> {
     /// the game's frame (`TickClientFrame`, before the local server and the
     /// state's update): step 2 is then skipped.
     pub ui_updated: bool,
+    /// The caller's state ran the client's sound tick this frame itself
+    /// ([`Engine::tick_client_sound_mixer`], `TickClientSoundMixer` at its
+    /// place in the state's update): step 3 then moves the manager's clock
+    /// and hands the reverb over without ticking the sounds again.
+    pub sounds_ticked: bool,
 }
 
 impl FrameInput<'_> {
@@ -115,6 +125,7 @@ impl FrameInput<'_> {
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: false,
+            sounds_ticked: false,
         }
     }
 }
@@ -168,6 +179,8 @@ pub struct FrameReport {
     pub ui_montage_icons: usize,
     /// Whether the software cursor was drawn.
     pub cursor: bool,
+    /// Tiles of the full-screen picture drawn ([`Engine::draw_screen_image`]).
+    pub screen_image_tiles: usize,
 }
 
 /// `EndSceneHalf`'s states through the immediate-mode layer: fog off,
@@ -309,8 +322,9 @@ impl<B: Backend + 'static> Engine<B> {
         }
         self.settle_fx_meshes();
         // The client's sound tick (`TickClientSoundMixer`, which the game
-        // states run in their update) and the reverb the scripts set.
-        self.tick_sounds(dt);
+        // states run in their update; a state that ran it says so) and the
+        // reverb the scripts set.
+        self.tick_sounds(dt, !input.sounds_ticked);
         report.sounds = self.sounds_playing();
         let mut side = self.render.borrow_mut();
         let shading = &mut side.stack.shading;
@@ -554,7 +568,11 @@ impl<B: Backend + 'static> Engine<B> {
             scene.draw_phase(&mut draw);
             report.effects += draw.drawn;
         }
-        let mut side = self.render.borrow_mut();
+        let render = Rc::clone(&self.render);
+        let mut side = render.borrow_mut();
+        // The full-screen picture a state asked for (`Image::Draw`: the
+        // intro menu's logo after `DrawClientLocation`).
+        report.screen_image_tiles = self.screen_image_pass(&mut side);
 
         // 6. The interface over the scene.
         self.elapsed += dt;

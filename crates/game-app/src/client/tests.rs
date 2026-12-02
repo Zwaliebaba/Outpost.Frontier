@@ -533,3 +533,90 @@ fn the_intro_scene_caps_its_frame_time_at_a_fifth_of_a_second() {
     assert_eq!(intro_scene_dt(1.0 / 30.0), f64::from(1.0f32 / 30.0));
     assert!(intro_scene_dt(f32::NAN).is_nan());
 }
+
+/// A plain interface that records the intro's logo and sound calls.
+struct Recording {
+    ui: Ui,
+    calls: Calls,
+}
+
+impl Interface for Recording {
+    fn ui(&mut self) -> Option<&mut Ui> {
+        Some(&mut self.ui)
+    }
+    fn set_client_audio_mode(&mut self, mode: i32) {
+        self.calls.borrow_mut().push(format!("mode {mode}"));
+    }
+    fn tick_sound_mixer(&mut self, dt: f32) -> bool {
+        self.calls.borrow_mut().push(format!("tick {dt}"));
+        true
+    }
+    fn load_logo(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        self.calls.borrow_mut().push(format!(
+            "load {:?} {:?}",
+            String::from_utf8_lossy(dir),
+            String::from_utf8_lossy(name)
+        ));
+        false
+    }
+    fn draw_logo(&mut self) {
+        self.calls.borrow_mut().push("draw".into());
+    }
+    fn release_logo(&mut self) {
+        self.calls.borrow_mut().push("release".into());
+    }
+}
+
+/// `IntroFocus::Init` loads the logo of the intro configuration (CI's:
+/// empty directory and name) before it enters the intro base, which sets
+/// the audio mode to 3 (`client_state.cpp:185`, `:209`); each menu frame
+/// sets the mode and ticks the sound mixer with the uncapped frame time
+/// after the driver and before the entered frame's early return
+/// (`menu_enter_state.cpp:864-865`), and draws the logo only in a frame it
+/// draws (`:928`); `Destroy` releases it (`:243`).
+#[test]
+fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
+    let calls = Calls::default();
+    let log = Calls::default();
+    let mut start = starter(&calls);
+    let mut t = 0.0;
+    let mut cx = ClientContext::new(
+        Recording {
+            ui: plain_ui(),
+            calls: Rc::clone(&log),
+        },
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        Some(oracle("waitscreen menu 1 900\nwait 1000\n")),
+        &mut start,
+        request(),
+        Box::new(move || {
+            t += 0.001;
+            t
+        }),
+    );
+    let mut states = client_states();
+    states.enter(&mut cx, 6);
+    assert_eq!(*log.borrow(), [r#"load "" """#, "mode 3"]);
+    log.borrow_mut().clear();
+
+    let mut frame = FrameState::default();
+    let dt = crate::oracle::script::FRAME_SECONDS;
+    let tick = format!("tick {}", dt as f32);
+    // Frame 1 enters the column: no draw.
+    tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+    assert!(cx.core.skip_frame_draw);
+    assert_eq!(*log.borrow(), ["mode 3", tick.as_str()]);
+    assert!(std::mem::take(&mut cx.core.sounds_ticked));
+    log.borrow_mut().clear();
+    // Frame 2 settles and is drawn.
+    cx.core.skip_frame_draw = false;
+    tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+    assert!(!cx.core.skip_frame_draw);
+    assert_eq!(*log.borrow(), ["mode 3", tick.as_str(), "draw"]);
+    assert!(cx.core.sounds_ticked);
+    log.borrow_mut().clear();
+
+    let mut focus = IntroFocus::default();
+    Environment::destroy(&mut focus, &mut cx);
+    assert_eq!(*log.borrow(), ["release"]);
+}

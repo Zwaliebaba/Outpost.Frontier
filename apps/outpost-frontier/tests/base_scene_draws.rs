@@ -279,6 +279,7 @@ fn the_first_base_draws_its_room() {
         });
         let input = FrameInput {
             ui_updated: true,
+            sounds_ticked: std::mem::take(&mut cx.core.sounds_ticked),
             ..FrameInput::idle(FRAME_SECONDS)
         };
         let before = cx.interface.device().backend.draws.len();

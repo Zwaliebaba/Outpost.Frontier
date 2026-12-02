@@ -286,3 +286,123 @@ fn the_reference_calls_come_in_the_compiled_order() {
     let load = "static GENRESULT NEURONCOMPONENTS_API EngineLoadEngineComponents(";
     assert!(position(&scene, load, "CreateInstance") < position(&scene, load, "->Initialize()"));
 }
+
+/// A 32-bit TGA of `width` by `height` with every pixel `argb`.
+fn tga_32(width: u16, height: u16, argb: u32) -> Vec<u8> {
+    let mut b = vec![0u8; 0x12];
+    b[2] = 2;
+    b[0xC..0xE].copy_from_slice(&width.to_le_bytes());
+    b[0xE..0x10].copy_from_slice(&height.to_le_bytes());
+    b[0x10] = 32;
+    b[0x11] = 8;
+    for _ in 0..u32::from(width) * u32::from(height) {
+        b.extend_from_slice(&argb.to_le_bytes());
+    }
+    b
+}
+
+/// `IntroFocus::Init`'s `Nav.LogoImage.Load` with CI's intro
+/// configuration (decision O67: `intro.ini` not opened, `TgaPath` and the
+/// logo empty) loads nothing, and the menu frame's `Image::Draw` draws
+/// nothing: the frame's draws are those of a frame that asks for none.
+#[test]
+fn an_empty_logo_name_loads_and_draws_nothing() {
+    use neuron_client::engine::screen_image::ImageAlign;
+    let data = scratch("logo-empty");
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config(&data, None), RecordingBackend::default()).expect("the engine");
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Still);
+    let plain = engine.device().backend.draws.len();
+    assert!(!engine.load_screen_image(b"", b""));
+    assert!(!engine.has_screen_image());
+    engine.draw_screen_image(ImageAlign::Left);
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Still);
+    assert_eq!(report.screen_image_tiles, 0);
+    assert_eq!(engine.device().backend.draws.len(), 2 * plain);
+}
+
+/// With the owner's absolute data path `intro.ini` is read and the logo
+/// is `FRONT_OutpostFrontierlogo.tga` under its `TgaPath`: `Image::Load`
+/// makes the big image from the 32-bit TGA, a menu frame draws it over the
+/// whole 4:3 surface (`{0, height, width, 0}`) after the scene and before
+/// the interface's depth clear, and only a frame that asks for it;
+/// `Release` drops it.
+#[test]
+fn a_set_logo_loads_and_draws_over_the_surface() {
+    use neuron_client::engine::screen_image::{ImageAlign, screen_image_dest};
+    use neuron_client::render::texture::big_image::Rect;
+    use neuron_client::ui::widescreen::Surface;
+    let data = scratch("logo-set");
+    let dir = data.join("interface").join("intro").join("images");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("logo.tga"), tga_32(8, 4, 0x80FF_0000)).unwrap();
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config(&data, None), RecordingBackend::default()).expect("the engine");
+    assert!(engine.load_screen_image(b"interface\\intro\\images\\", b"logo.tga"));
+    assert!(engine.has_screen_image());
+    // A second load keeps the picture (`LoadTga`'s early return).
+    assert!(engine.load_screen_image(b"", b"other.tga"));
+
+    let base = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Still);
+    assert_eq!(base.screen_image_tiles, 0, "no frame asked for it");
+    let before = engine.device().backend.draws.len();
+    engine.draw_screen_image(ImageAlign::Left);
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Still);
+    assert_eq!(report.screen_image_tiles, 1);
+    {
+        let device = engine.device();
+        let draws = &device.backend.draws;
+        assert_eq!(
+            draws.len() - before,
+            before + 1,
+            "one more than a plain frame"
+        );
+        // The picture's quad comes first in the frame (a plain frame draws
+        // only its interface after it): one pre-transformed textured quad
+        // of the screen quads' format (`FlushOneBatch`, FVF 0x1C4) over
+        // `Image::Draw`'s destination.
+        let quad = &draws[before];
+        assert_eq!(quad.fvf.0, 0x1C4);
+        assert_eq!(quad.vertex_count, 4);
+        assert!(quad.textures[0].is_some());
+    }
+    assert_eq!(
+        screen_image_dest(&Surface::new(640, 480), ImageAlign::Left),
+        Rect {
+            left: 0,
+            top: 480,
+            right: 640,
+            bottom: 0,
+        }
+    );
+    engine.release_screen_image();
+    assert!(!engine.has_screen_image());
+    engine.draw_screen_image(ImageAlign::Left);
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Still);
+    assert_eq!(report.screen_image_tiles, 0);
+}
+
+/// The shipped logo of the owner's runs (`intro.ini`'s `TgaPath` and the
+/// name `LoadIntroConfigFromIni` sets): an 800 by 600 TGA with alpha that
+/// `LoadTga` takes, drawn in a menu frame.
+#[test]
+fn the_shipped_logo_loads_and_draws() {
+    use neuron_client::engine::screen_image::ImageAlign;
+    let data = root().join("outdir/data");
+    if !data
+        .join("INTERFACE/INTRO/IMAGES/FRONT_OutpostFrontierlogo.tga")
+        .exists()
+    {
+        println!("notice: outdir/data has no logo; nothing was loaded");
+        return;
+    }
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config(&data, None), RecordingBackend::default()).expect("the engine");
+    assert!(engine.load_screen_image(
+        b"interface\\intro\\images\\",
+        b"FRONT_OutpostFrontierlogo.tga"
+    ));
+    engine.draw_screen_image(ImageAlign::Left);
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Still);
+    assert!(report.screen_image_tiles > 0);
+}

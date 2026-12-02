@@ -52,6 +52,7 @@ pub mod options;
 pub mod order;
 mod scene_fx;
 mod scene_host;
+pub mod screen_image;
 mod shapes;
 pub mod sound;
 mod space_fx;
@@ -518,6 +519,8 @@ pub struct Engine<B: Backend + 'static> {
     win3d: crate::ui::win3d_immediate::Win3dLayer,
     batchers: crate::ui::win3d_renderables::LineBatchers,
     quads: crate::ui::quad_batch::QuadBatcher,
+    /// The full-screen picture (`Image`: the intro menu's logo).
+    screen_image: screen_image::ScreenImage,
     /// The client clock of the frames run, for the cursor's animation.
     elapsed: f64,
     ui_meshes: Rc<std::cell::Cell<usize>>,
@@ -987,6 +990,7 @@ impl<B: Backend + 'static> Engine<B> {
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
             batchers: crate::ui::win3d_renderables::LineBatchers::new(),
             quads: crate::ui::quad_batch::QuadBatcher::new(),
+            screen_image: screen_image::ScreenImage::default(),
             elapsed: 0.0,
             ui_meshes,
             frames: 0,
