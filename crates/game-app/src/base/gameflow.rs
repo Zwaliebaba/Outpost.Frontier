@@ -105,6 +105,8 @@ pub fn enter_gameflow_base(
     controller.in_transition = true;
     state.arrival_delay_ms = 0;
     host.base_changed(base, location);
+    // `SetClientAudioMode(3)` (`gameflow.cpp:704`).
+    host.sound().set_audio_mode(3);
     state.ms_remainder = 0.0;
     state.mission_briefing = false;
     state.state_five = false;
@@ -215,6 +217,9 @@ pub fn base_frame(
     {
         state.mission_briefing = true;
     }
+    // `SetClientAudioMode(3)` after the draw (`gameflow.cpp:372`); the
+    // mixer's tick with the room camera is the engine's frame's (D521).
+    host.sound().set_audio_mode(3);
     state.frame_result()
 }
 
@@ -379,6 +384,9 @@ mod tests {
         );
         assert_eq!(skipped, 0);
         assert!(host.events.is_empty() && server.sent.is_empty());
+        // `SetClientAudioMode(3)` in every base frame, skipped or not.
+        assert_eq!(host.sound.audio_mode, 3);
+        host.sound.audio_mode = 1;
         let held = base_frame(
             &mut state,
             &mut controller,
@@ -403,6 +411,27 @@ mod tests {
         );
         assert_eq!(host.events[0], "scripts 33");
         assert!((0.0004..0.0006).contains(&state.ms_remainder));
+        assert_eq!(host.sound.audio_mode, 3);
+    }
+
+    /// `EnterGameflowBase` sets the audio mode to 3 (`gameflow.cpp:704`),
+    /// whatever the space state's camera left.
+    #[test]
+    fn the_gameflow_base_entry_sets_audio_mode_3() {
+        let mut state = GameflowState::default();
+        let mut controller = LocationController::default();
+        let mut server = Server::default();
+        let mut host = Host::default();
+        host.sound.audio_mode = 2;
+        assert!(enter_gameflow_base(
+            &mut state,
+            &mut controller,
+            neuron_core::id::create_id(b"Li01_01_Base"),
+            0,
+            &mut server,
+            &mut host,
+        ));
+        assert_eq!(host.sound.audio_mode, 3);
     }
 
     #[test]

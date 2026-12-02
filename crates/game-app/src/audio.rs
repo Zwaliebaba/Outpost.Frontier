@@ -100,6 +100,8 @@ pub trait SoundCalls {
 pub struct Silent {
     /// What `music_fade_time` answers.
     pub music_fade_time: f32,
+    /// The last `SetClientAudioMode`.
+    pub audio_mode: i32,
 }
 
 impl SoundCalls for Silent {
@@ -121,6 +123,9 @@ impl SoundCalls for Silent {
     }
     fn background_music_finished(&mut self) -> bool {
         false
+    }
+    fn set_audio_mode(&mut self, mode: i32) {
+        self.audio_mode = mode;
     }
 }
 
@@ -883,5 +888,13 @@ mod tests {
         assert_eq!(config.audio_mode, 3);
         assert_eq!(rtc, (config.rtc_down_by, config.rtc_down_time));
         assert_ne!(rtc, space);
+        // The space state's camera modes take the spaceflight pair again.
+        for mode in [0, 1, 2] {
+            layer.set_audio_mode(mode);
+            let c = layer.sound.config;
+            assert_eq!(layer.ducking(), (c.space_down_by, c.space_down_time));
+        }
+        layer.set_audio_mode(3);
+        assert_eq!(layer.ducking(), rtc);
     }
 }

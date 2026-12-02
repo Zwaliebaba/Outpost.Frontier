@@ -2480,6 +2480,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::WeaponsFrame { options, fx },
             );
         });
+        // The sound block (`space_state.cpp:1096-1101`): the active
+        // camera's sound mode (`SetClientAudioMode(GetSoundMode())`); the
+        // mixer's tick with the camera is the engine's frame's (D521).
+        if had_camera && let Some(mode) = app.cameras.active() {
+            interface.set_client_audio_mode(mode.sound_mode());
+        }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
         for effect in std::mem::take(&mut app.script_effects) {
