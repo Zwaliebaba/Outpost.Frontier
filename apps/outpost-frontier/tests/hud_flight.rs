@@ -51,6 +51,10 @@ use outpost_frontier::local_server::{RealClock, start_local_server};
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
+/// Each client run's user folder is its own: two runs of one oracle run
+/// (the basic play's two tests) go in parallel in one process.
+static RUN_FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// More frames than the script takes (the C++ run quits at frame 912).
 const MAX_FRAMES: u32 = 1200;
 
@@ -97,6 +101,8 @@ struct FlightRun {
     user: &'static str,
     windows: &'static [&'static str],
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
+    /// The dumps judged, by label; empty judges every dump in space.
+    judged: &'static [&'static str],
 }
 
 fn outdir() -> PathBuf {
@@ -357,6 +363,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         user: "user",
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
+        judged: &[],
     });
 }
 
@@ -371,6 +378,7 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         user: "user",
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
+        judged: &[],
     });
 }
 
@@ -385,6 +393,25 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
         user: "user-start",
         windows: COMM_WINDOWS,
         masks: &[],
+        judged: &[],
+    });
+}
+
+/// The basic play run's comm segment (bp1, stream D's part of
+/// basic_play.txt): a new game's opening, from the fresh user folder the
+/// run began with, to the second and third comms' windows opening and
+/// playing (frames 403, 423, 615 and 635). Only those four dumps are
+/// judged; the run goes on to the first base, which the teardown test
+/// below judges.
+#[test]
+fn basic_play_comms_run_through_the_whole_client() {
+    run_flight(&FlightRun {
+        script: "basic_play.txt",
+        run: BASIC_PLAY_RUN,
+        user: "user-start",
+        windows: COMM_WINDOWS,
+        masks: &[],
+        judged: &["comm-2-open", "comm-2-later", "comm-3-open", "comm-3-later"],
     });
 }
 
@@ -434,7 +461,7 @@ fn basic_play_opens_the_status_panel_and_tears_the_hud_down_in_the_base() {
         "{} has no run {BASIC_PLAY_RUN} with its user-start: nothing would be compared",
         root.display()
     );
-    let (session, tree) = run_client(
+    let ClientRun { session, tree, .. } = run_client(
         "basic_play.txt",
         BASIC_PLAY_RUN,
         &run_dir.join("user-start"),
@@ -517,6 +544,116 @@ fn basic_play_opens_the_status_panel_and_tears_the_hud_down_in_the_base() {
     assert!(status_equal, "the opening's status panel is the C++ one's");
 }
 
+/// `Intro1_Base`'s start room (Cityscape, `intro1_cityscape.ini`), which
+/// every C++ run notes at frame 0 (D1107).
+const INTRO_ROOM: u32 = 3_060_605_825;
+
+/// The frame the C++ client's `NEW GAME` enters space in (`hud_comm.txt`,
+/// `single_player.txt`): its first draws since frame 0.
+const NEW_GAME_FRAME: u32 = 118;
+
+/// Every C++ run's `audio.jsonl` at frame 0 (client-oracle run
+/// 46739016629: a, w, bp1, s1, l1, m01a and the others): the intro base's
+/// room audio, `music_omega_space` without an ambient.
+const INTRO_AUDIO: [&str; 5] = [
+    r#"{"frame":0,"rec":"locaudio","loc":3060605825,"keep":false}"#,
+    r#"{"frame":0,"rec":"snd","seq":1,"m":"SetClientBackgroundMusic","a":[2878922565,1,"bf800000"],"r":false}"#,
+    r#"{"frame":0,"rec":"snd","seq":2,"m":"SetClientBackgroundAmbient","a":[0,1,"bf800000"],"r":false}"#,
+    r#"{"frame":0,"rec":"snd","seq":3,"m":"SnapClientAudioFade","a":["c2c00000"],"r":null}"#,
+    r#"{"frame":0,"rec":"snd","seq":4,"m":"SetClientAudioFade","a":["00000000","40400000"],"r":null}"#,
+];
+
+/// A record's frame.
+fn frame_of(line: &str) -> Option<u32> {
+    let rest = line.strip_prefix("{\"frame\":")?;
+    rest[..rest.find(',')?].parse().ok()
+}
+
+/// The intro base (D1107): `IntroFocus::Init` enters `Intro1_Base` at its
+/// start room without the server, as the C++ client does in every run
+/// (the room's screen and audio at frame 0, the room in the menu's dump
+/// heads, no navigation bar left, no `rand` drawn: frame 0's six draws
+/// are the server's, as in the C++ runs, and the menu frames draw none),
+/// and `NEW GAME` leaves it (the base left and the controller's server
+/// calls back). Run from an empty user folder; no oracle run is needed.
+#[test]
+fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
+    let empty = std::env::temp_dir().join(format!("outpost-intro-base-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&empty);
+    fs::create_dir_all(&empty).expect("an empty user folder");
+    neuron_core::rng::log_draws(true);
+    let run = run_client("hud_comm.txt", "intro-base", &empty);
+    neuron_core::rng::log_draws(false);
+    let _ = fs::remove_dir_all(&empty);
+
+    let at = |lines: &[String], frame: u32| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|l| frame_of(l) == Some(frame))
+            .cloned()
+            .collect()
+    };
+    let screens: Vec<String> = at(&run.session, 0)
+        .into_iter()
+        .filter(|l| l.contains("\"rec\":\"screen\""))
+        .collect();
+    assert_eq!(
+        screens,
+        [
+            r#"{"frame":0,"rec":"screen","kind":"client","id":6}"#.to_owned(),
+            format!(r#"{{"frame":0,"rec":"screen","kind":"room","id":{INTRO_ROOM}}}"#),
+        ]
+    );
+    let head = run
+        .tree
+        .iter()
+        .find(|l| l.contains("\"rec\":\"dump\"") && l.contains("\"label\":\"main-menu\""))
+        .expect("the main menu's dump");
+    assert!(head.contains(&format!("\"room\":{INTRO_ROOM},")), "{head}");
+    assert!(
+        !run.tree.iter().any(|l| l.contains("\"class\":\"NavBar\"")),
+        "NavBarDestroy left no navigation bar"
+    );
+    assert_eq!(at(&run.audio, 0), INTRO_AUDIO);
+
+    // The CRT's draws (`CrtRand`'s log): frame 0's are the server's six,
+    // the menu frames' none.
+    let first = at(&run.rand, 0);
+    assert_eq!(first.len(), 6, "{first:#?}");
+    assert!(
+        first.iter().all(|l| l.contains("neuron-server")),
+        "{first:#?}"
+    );
+    let menu: Vec<&String> = run
+        .rand
+        .iter()
+        .filter(|l| frame_of(l).is_some_and(|f| (1..NEW_GAME_FRAME).contains(&f)))
+        .collect();
+    assert!(menu.is_empty(), "{menu:#?}");
+
+    // No server call: frame 0's IClient lines are the fresh folder's
+    // login, as in the C++ client's run w.
+    let methods: Vec<String> = at(&run.iclient, 0)
+        .iter()
+        .map(|l| field(l, "m").trim_matches('"').to_owned())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "Startup",
+            "Startup",
+            "OnConnect",
+            "SendServerLoginResponse",
+            "SendServerLoginResponse",
+            "SendServerCharacterInfo"
+        ]
+    );
+
+    // NEW GAME left the base (`LeaveIntroBase`).
+    assert_eq!(run.base, 0);
+    assert!(!run.no_server_notify);
+}
+
 /// The comm run's judged windows: the receiver's (nameless), and the
 /// waypoint, the damage indicator and the cruise progress, which the C++
 /// client hides in the opening (the script camera's switch leaves the
@@ -588,17 +725,35 @@ fn run_flight(spec: &FlightRun) {
         root.display(),
         spec.run
     );
-    let (session, tree) = run_client(spec.script, spec.run, &run_dir.join(spec.user));
-    compare_flight(spec, &run_dir, &session, &tree);
+    let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
+    compare_flight(spec, &run_dir, &run.session, &run.tree);
+}
+
+/// What a run of the whole client left: its oracle lines, and the
+/// location controller as the script's quit left it.
+struct ClientRun {
+    session: Vec<String>,
+    tree: Vec<String>,
+    audio: Vec<String>,
+    /// `rand.jsonl`'s records: empty unless the thread's draw log is on.
+    rand: Vec<String>,
+    iclient: Vec<String>,
+    /// The controller's current base.
+    base: u32,
+    /// The controller makes no server calls (`SetClientLocationNoServerNotify`).
+    no_server_notify: bool,
 }
 
 /// The port's whole client through the oracle script `script` from a copy
 /// of the user folder `user_from` (removed afterwards), to the script's
-/// quit: its `session.jsonl` and `tree.jsonl` lines.
+/// quit.
 #[allow(clippy::too_many_lines)]
-fn run_client(script_name: &str, run: &str, user_from: &Path) -> (Vec<String>, Vec<String>) {
-    let user =
-        std::env::temp_dir().join(format!("outpost-hud-flight-{run}-{}", std::process::id()));
+fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
+    let user = std::env::temp_dir().join(format!(
+        "outpost-hud-flight-{run}-{}-{}",
+        std::process::id(),
+        RUN_FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = fs::remove_dir_all(&user);
     copy_dir(user_from, &user);
 
@@ -697,14 +852,24 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> (Vec<String>, V
         );
     }
     let _ = fs::remove_dir_all(&user);
-    let run = cx.core.oracle.as_ref().expect("the run");
+    let iclient = cx.core.iclient_lines();
+    let run = cx.core.oracle.as_mut().expect("the run");
+    run.take_draws();
     assert!(
         cx.core.quit_posted,
         "the script ends: frame {}, {:#?}",
         cx.core.frame,
         run.script.session()
     );
-    (run.script.session().to_vec(), run.script.tree().to_vec())
+    ClientRun {
+        session: run.script.session().to_vec(),
+        tree: run.script.tree().to_vec(),
+        audio: run.audio.lines.clone(),
+        rand: run.rand.clone(),
+        iclient,
+        base: cx.core.location.current_base,
+        no_server_notify: cx.core.location.no_server_notify,
+    }
 }
 
 /// [`run_flight`]'s comparison of the port's `session` and `tree` lines
@@ -739,7 +904,11 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
     let mut compared = 0;
     let mut differing = Vec::new();
     let mut dumps = 0;
+    let judged = |label: &str| spec.judged.is_empty() || spec.judged.contains(&label);
     for (&dump, label) in labels.range(FIRST_SPACE_DUMP..) {
+        if !judged(label) {
+            continue;
+        }
         dumps += 1;
         let (mut a, mut b) = (
             judged_windows(&ours, dump, spec.windows),
@@ -802,7 +971,10 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
     // the other packages' (the NeuroNet bar, the loading screen, P5.10).
     let mut other_equal = 0;
     let mut other_differing = std::collections::BTreeSet::new();
-    for &dump in labels.range(FIRST_SPACE_DUMP..).map(|(d, _)| d) {
+    for (&dump, _) in labels
+        .range(FIRST_SPACE_DUMP..)
+        .filter(|(_, label)| judged(label))
+    {
         let mine = windows(&ours, dump, spec.windows, |_| true);
         for (name, theirs) in windows(&cpp, dump, spec.windows, |_| true) {
             if spec.windows.contains(&name.as_str()) {

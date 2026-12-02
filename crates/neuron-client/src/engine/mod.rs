@@ -113,7 +113,7 @@ pub use frame::{FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
-pub use scene_fx::{SceneDraw, SceneEffects};
+pub use scene_fx::{BACKDROP_FAR, FanVertex, SceneDraw, SceneEffects, SceneFan};
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
     SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
@@ -121,7 +121,7 @@ pub use scene_host::{
 };
 pub use shapes::StackShapes;
 pub use sound::{SoundId, SoundInfo, SoundTables};
-pub use space_fx::EngineFx;
+pub use space_fx::{EngineFx, StarShape};
 
 /// The interface's shared mesh and material file (`Win3DStartupManager`).
 const INTERFACE_GENERIC: &[u8] = b"interface\\interface.generic.vms";
@@ -280,6 +280,16 @@ struct Model {
     /// The extra material files resolved for it
     /// ([`Engine::create_model_with_materials`]), released with it.
     materials: Vec<MaterialEntry>,
+}
+
+/// One room object of [`Engine::set_room_scene`]: an engine instance's
+/// root, its layer (`FRoomObject::Layer`, signed: background layers below
+/// 0 come first) and its lights.
+#[derive(Clone, Debug)]
+pub struct RoomObjectDraw {
+    pub root: InstanceId,
+    pub layer: i8,
+    pub lighting: Option<light::ModelLighting>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).
@@ -487,6 +497,9 @@ pub struct Engine<B: Backend + 'static> {
     /// `G_EffectShapeDB`: the `[Data] effect_shapes` files' shapes
     /// (`WarmUpEffectShapes`), which the beams' texture comes from.
     effect_shape_db: ShapeDb,
+    /// `G_StarSphereShapeDB`: `solar\\StarArch.ini`'s shapes, the suns'
+    /// glows and centres ([`Engine::load_star_shapes`]).
+    star_shape_db: ShapeDb,
     ime: Option<ImeBoxes>,
     /// The game options the draw reads, at the reference's defaults until
     /// the game sets them (P5).
@@ -494,6 +507,9 @@ pub struct Engine<B: Backend + 'static> {
     /// The engine lights' registered list.
     pub lights: lights::EngineLights,
     models: Vec<Option<Model>>,
+    /// The room's objects the frame draws after the models
+    /// ([`Engine::set_room_scene`]).
+    room_scene: std::cell::RefCell<Vec<RoomObjectDraw>>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
@@ -960,10 +976,12 @@ impl<B: Backend + 'static> Engine<B> {
             cursors,
             ui_shape_db,
             effect_shape_db: ShapeDb::new(),
+            star_shape_db: ShapeDb::new(),
             ime: Some(ime),
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
             models: Vec::new(),
+            room_scene: std::cell::RefCell::new(Vec::new()),
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
@@ -1358,6 +1376,15 @@ impl<B: Backend + 'static> Engine<B> {
         if let Some(Some(m)) = self.models.get_mut(model.0) {
             m.lighting = lighting;
         }
+    }
+
+    /// The room's objects for the frames that follow (`RoomControlDraw`'s
+    /// opaque pass), replacing the list before; an empty list draws none.
+    /// The frame draws them after the models and before the deformables,
+    /// by their signed layer (the list's order within a layer), with depth
+    /// test and write, each with its lights as a model's.
+    pub fn set_room_scene(&mut self, objects: Vec<RoomObjectDraw>) {
+        *self.room_scene.borrow_mut() = objects;
     }
 
     /// The mesh parts `ComputeLodPick` walks for a model: each part's name
@@ -1879,6 +1906,7 @@ impl<B: Backend + 'static> Engine<B> {
             montage.clear(&mut lib);
             self.ui_shape_db.clear(&mut lib);
             self.effect_shape_db.clear(&mut lib);
+            self.star_shape_db.clear(&mut lib);
             self.cursors.shapes.clear(&mut lib);
         }
         log(Stage::Ui);
