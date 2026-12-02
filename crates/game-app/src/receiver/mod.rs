@@ -42,7 +42,7 @@
 //! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
 //! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
 //! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*` |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here.
 
@@ -195,6 +195,16 @@ enum Stat {
     MissionFailures,
 }
 
+/// A call the server made on the system's music override
+/// (`IClientImpl::SendServerSetMusic`, `SendServerCancelMusic`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MusicCommand {
+    /// `StarSysSetMusicOverride` with the packet's tracks, fade and flag.
+    Set(SetMusic),
+    /// `StarSysClearMusicOverride`.
+    Cancel,
+}
+
 /// The player's state the space slots write (`player_spawn.cpp`'s globals,
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
@@ -230,8 +240,9 @@ pub struct PlayerState {
     pub comm: crate::hud::comm::CommInboxes,
     /// The mission log's block (`StoryStarLoadHistory`'s input).
     pub mission_log: Vec<u8>,
-    /// The music override (`StarSysSetMusicOverride`; the music is P5.5's).
-    pub music_override: Option<SetMusic>,
+    /// The music override's calls since the space frame last took them,
+    /// in order (`StarSysSetMusicOverride`, `StarSysClearMusicOverride`).
+    pub music: Vec<MusicCommand>,
     /// The sound effects asked for, in order (`PlayClientSoundArch`; the
     /// sounds are P5.5's).
     pub sound_effects: Vec<u32>,
@@ -1008,6 +1019,8 @@ impl ClientReceiver {
                     .uint("MissionId", m.field_38)
                     .uint("MissionSetBy", m.field_3c);
             });
+            // Multiplayer only (P6.1): single player never reads the
+            // mission globals this sets.
             self.unported_effect("SendServerMiscObjUpdateMission");
         }
         if f & 0x10 != 0 {
@@ -1370,7 +1383,8 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerSetMusic` (slot 122): the system's music
-    /// override, kept for the music (P5.5).
+    /// override, which the space frame hands to the music state before its
+    /// update (`StarSysSetMusicOverride`).
     fn set_music(&mut self, client_id: u32, m: SetMusic) {
         self.call(SLOT_SET_MUSIC, "SendServerSetMusic", |a| {
             a.uint("ClientId", client_id)
@@ -1381,7 +1395,7 @@ impl ClientReceiver {
                 .bool("bFlag", m.field_30 != 0)
                 .float("Fade", m.field_34);
         });
-        self.player.music_override = Some(m);
+        self.player.music.push(MusicCommand::Set(m));
     }
 
     /// `IClientImpl::SendServerPlaySoundEffect` (slot 124): the sound

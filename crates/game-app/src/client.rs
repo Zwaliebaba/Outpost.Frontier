@@ -2522,6 +2522,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
+        // `StopAllClientSounds` (line 1312): every sound stopped.
+        stop_all_client_sounds(cx);
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
@@ -2924,6 +2926,28 @@ impl crate::keymap::KeyMapFiles for LoadedKeyMap {
     fn user(&mut self) -> Option<Vec<u8>> {
         None
     }
+}
+
+/// `StopAllClientSounds` on the client's sounds, logged in the oracle mode
+/// (`audio.jsonl`).
+fn stop_all_client_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    let frame = cx.core.frame;
+    let oracle = &mut cx.core.oracle;
+    cx.interface.with_sound(&mut |s| {
+        let mut logged;
+        let s: &mut dyn SoundCalls = match oracle.as_mut() {
+            Some(r) => {
+                logged = crate::audio::Logged {
+                    inner: s,
+                    log: &mut r.audio,
+                    frame,
+                };
+                &mut logged
+            }
+            None => s,
+        };
+        s.stop_all_except(0);
+    });
 }
 
 /// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
