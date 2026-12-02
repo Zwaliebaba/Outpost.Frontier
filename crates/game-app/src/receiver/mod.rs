@@ -250,8 +250,9 @@ pub struct PlayerState {
     /// The music override's calls since the space frame last took them,
     /// in order (`StarSysSetMusicOverride`, `StarSysClearMusicOverride`).
     pub music: Vec<MusicCommand>,
-    /// The sound effects asked for, in order (`PlayClientSoundArch`; the
-    /// sounds are P5.5's).
+    /// The sound effects asked for, in order (`PlayClientSoundArch`), which
+    /// the client plays right after the delivery
+    /// (`ClientContext::tick_local_server`).
     pub sound_effects: Vec<u32>,
     /// The script camera's requests (`SetupSpaceScriptCamera`), in order,
     /// for the in-flight controller to take.
@@ -1412,7 +1413,8 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerPlaySoundEffect` (slot 124): the sound
-    /// archetype played, queued for the sounds (P5.5).
+    /// archetype played; queued for the client, which has the sounds and
+    /// plays it right after the delivery.
     fn play_sound_effect(&mut self, client_id: u32, sound: u32) {
         self.call(SLOT_PLAY_SOUND_EFFECT, "SendServerPlaySoundEffect", |a| {
             a.uint("ClientId", client_id).uint("SoundId", sound);
