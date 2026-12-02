@@ -15,11 +15,12 @@
 //! The states:
 //!
 //! - [`IntroFocus`] (client state 6): `Init`, `Destroy` and `Update` of
-//!   `client_state.cpp`'s `IntroFocus`. Not ported: the intro base
-//!   (`EnterClientLocationBase` of `Intro1_Base` when the intro draws its
-//!   scripts, with its audio mode, fade and script events; D1107), the logo
-//!   image (`Nav.LogoImage`) and the fade (D1108); the mission-offer reset
-//!   and the login manager's server lists have no state yet.
+//!   `client_state.cpp`'s `IntroFocus`, with the intro base entered at
+//!   `Init` and left by the menu (`LeaveIntroBase`) without the server.
+//!   Not ported: the intro base's per-frame tick and draw, its audio mode
+//!   and script events (D1107), the logo image (`Nav.LogoImage`) and its
+//!   fade (D1108); the mission-offer reset and the login manager's server
+//!   lists have no state yet.
 //! - [`SpaceEnvironment`] (client state 2, `SpaceApp`):
 //!   [`crate::space_state::enter_space`], then stream B's
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
@@ -53,7 +54,7 @@ use game_sim::protocol::to_server::SkipAutosave;
 use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
 use crate::audio::{Silent, SoundCalls, SoundLayer};
-use crate::base::location_controller::LocationController;
+use crate::base::location_controller::{LocationController, LocationHost};
 use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::engine_instance::InstanceEngine;
@@ -174,6 +175,10 @@ impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
     #[cfg(not(windows))]
     fn post_key(&mut self, _: u32) -> bool {
         false
+    }
+    #[cfg(windows)]
+    fn set_software_cursor(&mut self, x: i32, y: i32) -> bool {
+        neuron_client::platform::window::set_software_cursor(x, y)
     }
 }
 
@@ -307,6 +312,8 @@ pub struct ClientCore<'a, C: Clock> {
     pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The story star's data model (`nn_story_star.cpp`'s lists).
+    pub story_star: crate::story_star_model::StoryStar,
     /// The server whose game data the services' name table came from.
     pub fmt_names_server: Option<u64>,
     /// The open scan notice's scanner and good (`G_NnMissionMessageScanner`,
@@ -320,6 +327,13 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// `GetIntroConfigState()`: what `LoadClientIniData`'s `intro` key read
+    /// (`intro.ini`), which `run` sets at start-up; the start-up values
+    /// when the file did not open, as with the shipped relative data path.
+    pub intro_config: crate::intro::config::IntroConfigState,
+    /// The menu asked to leave the intro base (`LeaveIntroBase`), which
+    /// the intro's update does with the interface after the menu's driver.
+    intro_base_leave: bool,
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
@@ -372,6 +386,9 @@ pub struct ClientCore<'a, C: Clock> {
     rand_linked: Option<u64>,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
+    /// The interface's string tables, for each new receiver
+    /// ([`ClientReceiver::catalogs`]).
+    text_catalogs: Option<Rc<neuron_core::catalog::TextCatalogs>>,
     /// The dropped links' receivers' counts of the messages no handler
     /// takes and of the slots' unported effects, by name, for the oracle's
     /// `unported.jsonl`.
@@ -418,6 +435,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         // Win3D input handler and the main command handler).
         let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
         let services = Rc::new(RefCell::new(ClientServiceState::default()));
+        let text_catalogs = interface.ui().and_then(|ui| ui.catalogs.clone());
         if let Some(ui) = interface.ui() {
             let given = std::mem::replace(
                 &mut ui.services,
@@ -462,11 +480,14 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_screen_up: false,
                 sound_listener: None,
                 cursor_drawn: false,
+                story_star: crate::story_star_model::StoryStar::default(),
                 fmt_names_server: None,
                 scan_notice: None,
                 scan_notice_good: 0,
                 skip_frame_draw: false,
                 hud_ini: None,
+                intro_config: crate::intro::config::IntroConfigState::default(),
+                intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
@@ -486,6 +507,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 server_count: 0,
                 rand_linked: None,
                 iclient_log: None,
+                text_catalogs,
                 unported_kept: (
                     std::collections::BTreeMap::new(),
                     std::collections::BTreeMap::new(),
@@ -544,6 +566,7 @@ impl<C: Clock> ClientCore<'_, C> {
             source: world.and_then(|w| w.data_source()),
             server: self.server_count,
             player: self.link.as_ref().map(|l| &l.receiver.player),
+            story_star: Some(&self.story_star),
             base_id,
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
@@ -647,6 +670,7 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.server_count += 1;
         let mut receiver = ClientReceiver::new(false);
+        receiver.catalogs.clone_from(&self.text_catalogs);
         // `InitGameflowData`'s `BuildClientLocationMaps` (gameflow.cpp:504
         // `GF::PreInit`, gameflow.cpp:670), which the reference runs once at
         // start-up over the shared game data. The client's data is the
@@ -928,8 +952,25 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             let _ = std::fs::write(dir.join(crate::perf_options::FILE_NAME), text);
         }
     }
-    /// The intro base is not entered (D1107), so there is none to leave.
-    fn leave_intro_base(&mut self) {}
+    /// `LeaveIntroBase` when the intro draws its scripts
+    /// (`GetIntroConfigState()->bDrawScripts`): the player's base and
+    /// location cleared (`SetPlayerBaseIdbaseline(0)`,
+    /// `SetPlayerFactionScratchbaseline(0)`) now, the base left with the
+    /// interface after the menu's driver ([`IntroFocus::leave_intro_base`]).
+    fn leave_intro_base(&mut self) {
+        if !self.intro_config.draw_scripts {
+            return;
+        }
+        self.intro_base_leave = true;
+        if let Some(r) = self
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.login.selected.as_mut())
+        {
+            r.base_id = 0;
+            r.location_id = 0;
+        }
+    }
     fn start_loading_screen(&mut self) {
         self.loading_screen.started = true;
         self.loading_requested = true;
@@ -1136,6 +1177,186 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 game_sim::protocol::ClientMessage::CommComplete(c.packet()),
             ));
         }
+    }
+
+    /// The story star's calls the receiver queued, in order:
+    /// `StoryStarLoadHistory` for a mission-log block,
+    /// `StoryStarOnMissionMessage` for a mission message (its mission log
+    /// brought up for types 0 and 5).
+    fn apply_story_events(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let events = std::mem::take(&mut link.receiver.player.story_events);
+        for event in events {
+            match event {
+                crate::receiver::StoryEvent::LoadHistory(data) => {
+                    self.core.story_star.load_history(&data);
+                }
+                crate::receiver::StoryEvent::Message(text, kind) => {
+                    let single = !self.core.multiplayer;
+                    let (interface, core) = (&mut self.interface, &mut self.core);
+                    let mut host = ClientStoryHost {
+                        ui: interface.ui(),
+                        world: core.session.as_deref_mut().map(|s| s.world()),
+                        single,
+                        sends: Vec::new(),
+                    };
+                    let open = core.story_star.on_mission_message(&text, kind, &mut host);
+                    let sends = std::mem::take(&mut host.sends);
+                    drop(host);
+                    if let Some(link) = core.link.as_mut() {
+                        for data in sends {
+                            link.send(ToServer::Common(
+                                game_sim::protocol::CommonMessage::SetMissionLog(
+                                    game_sim::protocol::common::SetMissionLog { data },
+                                ),
+                            ));
+                        }
+                    }
+                    if open == crate::story_star_model::MissionLogOpen::Open {
+                        self.open_mission_log();
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the objective banner did in the interface's update: once it
+    /// ends, its objective leaves the queue (unless it was cut short) and
+    /// the banner is deleted, the icon flying into the mission-log button
+    /// when nothing more is pending.
+    fn update_story_star_banner(&mut self) {
+        use crate::neuronet::mission_objective;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let Some(id) = mission_objective::find(ui) else {
+            return;
+        };
+        let Some(outcome) = mission_objective::take_outcome(ui, id) else {
+            return;
+        };
+        if !outcome.closed {
+            return;
+        }
+        let story = &mut self.core.story_star;
+        if outcome.pop {
+            story.pending.pop_front();
+        }
+        ui.delete_tree(id);
+        mission_objective::on_banner_deleted(ui, story.pending.is_empty());
+    }
+
+    /// `StoryStarTick`, while the NeuroNet bar is up: with the arrival
+    /// caption showing or a banner up the idle time restarts; with nothing
+    /// to show it runs; it waits while a NeuroNet screen is up, the local
+    /// server is held, a bar panel is open, the cursor is hidden, or the
+    /// mission message, trade, scanner or commodity window shows. Then a
+    /// pending rank-up goes to the queue's front (ids 0x3d3 with the rank,
+    /// sound slot 0x27), the banner shows the front objective (remembered
+    /// unless it is ids 0x762) and the idle time restarts.
+    /// (`NavBarHasServiceWindow` is D2023's.)
+    fn story_star_tick(&mut self) {
+        use crate::neuronet::{arrival_text, main_button, mission_objective};
+        use crate::story_star_model::IDS_RANK_UP;
+        let skip = self.skip_local_server_tick();
+        let core = &mut self.core;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        if !main_button::exists(ui, core.nn_main_button) {
+            return;
+        }
+        let caption = core
+            .nn_arrival_text
+            .is_some_and(|c| arrival_text::caption_visible(ui, c));
+        let story = &mut core.story_star;
+        if caption || mission_objective::find(ui).is_some() {
+            story.idle_time = 0.0;
+            return;
+        }
+        if story.pending.is_empty() && story.rank_up == 0 {
+            story.idle_time = (ui.frame_time + f64::from(story.idle_time)) as f32;
+            return;
+        }
+        let can_show = !(core.nn_screen_up || skip);
+        if main_button::has_active_panel(ui, core.nn_main_button) || !ui.cursor_drawn || !can_show {
+            return;
+        }
+        let blocking: [&[u8]; 4] = [
+            b"NeuroNetMissionMessage",
+            b"NN_Trade",
+            b"NN_Scanner",
+            b"NN_CommodityByBase",
+        ];
+        if blocking.iter().any(|w| ui.find_by_name(w).is_some()) {
+            return;
+        }
+        if story.rank_up != 0 {
+            let mut rank = game_sim::protocol::fmtstr::FmtStr::new(IDS_RANK_UP);
+            rank.append_int(story.rank_up.cast_unsigned());
+            story.rank_up = 0;
+            story.pending.push_front(rank);
+            ui.services.play_or_rewind_ui_sound_slot(0x27);
+        }
+        let Some(front) = story.pending.front().cloned() else {
+            return;
+        };
+        let text = crate::neuronet::news::fmt_sprintf(ui, &front, STORY_SCRATCH_CHARS);
+        let made =
+            mission_objective::open(ui, front.mad_lib_id == IDS_RANK_UP, story.idle_time, &text);
+        story.idle_time = 0.0;
+        if made.is_none() {
+            return;
+        }
+        if front.mad_lib_id != IDS_NO_LAST_OBJECTIVE {
+            story.last_objective = front;
+            story.has_last_objective = true;
+        }
+    }
+
+    /// `StoryStarOnMissionMessage`'s end for types 0 and 5: in multiplayer
+    /// with a control holding the mouse, the bar opens the log on its own
+    /// later (`SetForceMissionLog`) with the cursor drawn; otherwise the
+    /// letterbox goes (`SetLetterboxTarget(0, 3)`), the arrow cursor is
+    /// drawn, an open story star goes with the bar's panel reset, the bar
+    /// forces the mission log and the mission-log command is posted
+    /// (`HudPostCommand(0x67)`) with `G_bNnScreenUp` down around it and up
+    /// after.
+    fn open_mission_log(&mut self) {
+        let multiplayer = self.core.multiplayer;
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+        let force = |ui: &mut Ui| {
+            if let Some(b) =
+                bar.and_then(|b| ui.widget_mut::<crate::neuronet::main_button::NnMainButton>(b))
+            {
+                b.force_mission_log = true;
+            }
+        };
+        if multiplayer && ui.any_captured() {
+            force(ui);
+            ui.cursor_drawn = true;
+            self.core.cursor_drawn = true;
+            return;
+        }
+        let opaque = self.core.cinema.fade.opaque();
+        self.core.cinema.letterbox.set_target(0.0, 3.0, opaque);
+        ui.cursor_drawn = true;
+        self.core.cursor_drawn = true;
+        ui.set_mouse_cursor(b"Arrow", false);
+        if let Some(star) = ui.find_by_name(crate::neuronet::story_star::CLASS) {
+            ui.reparent(star, None);
+            ui.delete_tree(star);
+            crate::neuronet::main_button::reset_panel(ui);
+        }
+        force(ui);
+        self.core.nn_screen_up = false;
+        ui.services.post_command(0x67);
+        self.core.nn_screen_up = true;
     }
 
     /// `NnMissionMessagePopUp` for each pop-up the receiver queued: the
@@ -1613,6 +1834,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The mission message's answers and its close.
         self.update_mission_message();
+        // The objective banner's end, then `StoryStarTick` (the bar's
+        // update calls it in the reference).
+        self.update_story_star_banner();
+        self.story_star_tick();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
@@ -1649,6 +1874,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
         }
+        self.apply_story_events();
         self.open_pop_ups();
     }
 }
@@ -1660,6 +1886,55 @@ pub struct IntroFocus {
     pub nav: MenuNav,
 }
 
+impl IntroFocus {
+    /// `IntroFocus::Init`'s entry into the intro base, when the intro draws
+    /// its scripts and the latch is not 4: no server calls or waits from
+    /// the location controller (`SetClientLocationNoServerNotify(true)`),
+    /// the base of the configuration's pick (`Universe::get_base_id`), the
+    /// first settled frame cleared, the fade from black
+    /// (`SetFadeImmediate(1.0)`, `SetFadeTarget(0, 1 / GetFadeDuration())`),
+    /// then the controller reset, the base entered at its start room
+    /// (`EnterClientLocationBase`) and the navigation bar destroyed
+    /// (`NavBarDestroy`). Not ported (D1107): the audio mode, the script
+    /// manager's events, and the tick's rest (`+0x230`), which the scene's
+    /// per-frame tick reads.
+    fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let core = &mut cx.core;
+        core.location.no_server_notify = true;
+        let base = neuron_core::id::create_id(core.intro_config.intro_base().as_bytes());
+        self.nav.flag_22c = false;
+        fade_from_black(&mut core.cinema.fade);
+        let _ = with_location_host(cx, |controller, server, host| {
+            controller.reset();
+            controller.enter_base(base, server, host);
+            host.nav_bar_destroy();
+        });
+    }
+
+    /// `LeaveIntroBase` (`menu_enter_state.cpp`, inlined in the driver at
+    /// three places): the base left (`LeaveClientLocationBase`), the
+    /// script manager shut down (its sequences destroyed), the fade from
+    /// black again, and the location controller back to its server calls.
+    /// The player's base and location were cleared when the menu asked
+    /// ([`ClientCore`]'s `MenuHost::leave_intro_base`).
+    fn leave_intro_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+        let _ = with_location_host(cx, |controller, server, host| {
+            controller.leave_base(server, host);
+            host.destroy_all_sequences();
+        });
+        fade_from_black(&mut cx.core.cinema.fade);
+        cx.core.location.no_server_notify = false;
+    }
+}
+
+/// `SetFadeImmediate(1.0)`, then `SetFadeTarget(0, (float)(1.0 /
+/// GetFadeDuration()))`.
+fn fade_from_black(fade: &mut crate::cinema::FadeToBlack) {
+    fade.set_immediate(1.0);
+    let speed = (1.0 / f64::from(fade.duration)) as f32;
+    fade.set_target(0.0, speed);
+}
+
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::IntroFocus
@@ -1669,8 +1944,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// reset, the intro mode's request latched; latch 2 or 4 goes back to
     /// the game's return (state 0x13), 3 to the server list (5), 0 and 1 to
     /// the column (1), and every latch but 2, 3 and 4 starts single player,
-    /// state 0xd when that fails. Then the cursor. The logo (D1108) and the
-    /// intro base (D1107) are not ported.
+    /// state 0xd when that fails. Then the cursor, and the intro base
+    /// entered when the intro draws its scripts and the latch is not 4
+    /// ([`IntroFocus::enter_intro_base`]). The logo (D1108) is not
+    /// ported.
     fn init(&mut self, cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
         let core = &mut cx.core;
         core.shutdown_server_connection();
@@ -1697,6 +1974,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             ui.cursor_drawn = true;
         }
         cx.core.cursor_drawn = true;
+        if cx.core.intro_config.draw_scripts && cx.core.intro_mode_latch != 4 {
+            self.enter_intro_base(cx);
+        }
         true
     }
 
@@ -1723,7 +2003,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// `MenuStateDriverUpdate`; the menu's draw is the engine's frame after
     /// it, which a call that entered a state skips.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
-        let ClientContext { interface, core } = cx;
+        let ClientContext { interface, core } = &mut *cx;
         let Some(ui) = interface.ui() else {
             return 0;
         };
@@ -1731,6 +2011,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
         core.sync_loading_screen(ui);
+        if std::mem::take(&mut cx.core.intro_base_leave) {
+            Self::leave_intro_base(cx);
+        }
         code
     }
 }
@@ -1907,6 +2190,9 @@ impl<C: Clock> ClientCore<'_, C> {
                         &mut strings,
                     )),
                     cli: std::rc::Rc::new(crate::cli_arch::CliArchDb::from_config(source, &config)),
+                    debris: std::rc::Rc::new(crate::debris_arch::DebrisArchDb::from_config(
+                        source, &config,
+                    )),
                 }
             }));
         }
@@ -2615,12 +2901,8 @@ pub struct Gameflow {
 const GAMEFLOW_CPP: &str = "Client\\gf\\Gameflow.cpp";
 
 impl Gameflow {
-    /// `f` with the location controller, its server over the client's link
-    /// and its host over the client's parts; then the host's base change
-    /// goes to the selected character (`G_PlayerBaseId`,
-    /// `G_PlayerFactionScratch`) and a failed synchronisation asks single
-    /// player to quit or disconnects multiplayer. Without a link or a
-    /// session's data, `f` does not run.
+    /// [`with_location_host`] with the state's flags beside it; then what
+    /// the sequences asked of the gameflow goes to the state.
     fn with_location<I: Interface, C: Clock, R>(
         &mut self,
         cx: &mut ClientContext<'_, I, C>,
@@ -2631,89 +2913,11 @@ impl Gameflow {
             &mut dyn crate::base::location_controller::LocationHost,
         ) -> R,
     ) -> Option<R> {
-        let (interface, core) = (&mut cx.interface, &mut cx.core);
-        let source = core.session.as_mut()?.world().data_host()?;
-        let game = core.session.as_mut()?.world().data_arc();
-        // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
-        // process's one slider, which the rooms' props, scenes, fog and
-        // character detail read (not before the option was applied).
-        if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
-            && value.to_bits() != (-1.0f32).to_bits()
-        {
-            game.rtc_slider.slider.set(value);
-        }
-        let single_player = !core.multiplayer;
-        let frame = core.frame;
-        let player_ship_archetype = core
-            .link
-            .as_ref()
-            .and_then(|l| l.receiver.login.selected.as_ref())
-            .map_or(0, |r| r.ship_archetype);
-        let player_connection = core
-            .link
-            .as_ref()
-            .map_or(0, |l| l.receiver.login.connection_id);
-        let mut f = Some(f);
-        let mut out = None;
-        let mut change = None;
-        let mut failed = false;
-        let mut effects = crate::base::location_host::GameflowEffects::default();
-        interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
-            let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
-                return;
-            };
-            let mut server = crate::base::location_controller::LinkServer {
-                link,
-                session: core.session.as_deref_mut(),
-                now: &mut *core.now,
-            };
-            let (oracle, layout, audio) = match core.oracle.as_mut() {
-                Some(r) => (
-                    Some(&mut r.script),
-                    Some((&mut r.layout, frame)),
-                    Some(&mut r.audio),
-                ),
-                None => (None, None, None),
-            };
-            let surface = ui.as_deref().map_or((1024, 768), |u| {
-                let s = u.camera.surface;
-                (s.width.cast_unsigned(), s.height.cast_unsigned())
-            });
-            // In the oracle mode every call into the client's sounds is
-            // logged (`audio.jsonl`).
-            let mut logged;
-            let sound: &mut dyn crate::audio::SoundCalls = match audio {
-                Some(log) => {
-                    logged = crate::audio::Logged {
-                        inner: sound,
-                        log,
-                        frame,
-                    };
-                    &mut logged
-                }
-                None => sound,
-            };
-            let mut host = core
-                .location_parts
-                .host(&source, sound, ui, oracle, single_player);
-            host.surface = surface;
-            host.arrival_text = Some(&mut core.nn_arrival_text);
-            host.game = Some(&game);
-            host.player_ship_archetype = player_ship_archetype;
-            host.player_connection = player_connection;
-            host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
-            host.layout = layout;
-            host.cinema = Some(&mut core.cinema);
-            out = Some(f(
-                &mut self.state,
-                &mut core.location,
-                &mut server,
-                &mut host,
-            ));
-            change = host.base_change;
-            failed = host.sync_failed;
-            effects = host.effects;
-        });
+        let frame = cx.core.frame;
+        let state = &mut self.state;
+        let (out, effects) = with_location_host(cx, |controller, server, host| {
+            f(state, controller, server, host)
+        })?;
         // What the sequences asked of the gameflow (`HoldGameflowTime`:
         // two frames on from this one).
         if effects.hold {
@@ -2725,24 +2929,119 @@ impl Gameflow {
         if let Some(locked) = effects.hotspot_lock {
             self.state.hotspot_lock = locked;
         }
-        if let Some(c) = change
-            && let Some(r) = core
-                .link
-                .as_mut()
-                .and_then(|l| l.receiver.login.selected.as_mut())
-        {
-            r.base_id = c.base;
-            r.location_id = c.location;
-        }
-        if failed {
-            if single_player {
-                core.quit_requested = true;
-            } else if let Some(l) = core.link.as_mut() {
-                l.receiver.login.server_disconnected = true;
-            }
-        }
-        out
+        Some(out)
     }
+}
+
+/// `f` with the location controller, its server over the client's link and
+/// its host over the client's parts; then the host's base change goes to
+/// the selected character (`G_PlayerBaseId`, `G_PlayerFactionScratch`) and
+/// a failed synchronisation asks single player to quit or disconnects
+/// multiplayer. `f`'s answer and what the sequences asked of the gameflow;
+/// without a link or a session's data, `f` does not run.
+fn with_location_host<I: Interface, C: Clock, R>(
+    cx: &mut ClientContext<'_, I, C>,
+    f: impl FnOnce(
+        &mut LocationController,
+        &mut dyn crate::base::location_controller::LocationServer,
+        &mut crate::base::location_host::ClientLocationHost<'_>,
+    ) -> R,
+) -> Option<(R, crate::base::location_host::GameflowEffects)> {
+    let (interface, core) = (&mut cx.interface, &mut cx.core);
+    let source = core.session.as_mut()?.world().data_host()?;
+    let game = core.session.as_mut()?.world().data_arc();
+    // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
+    // process's one slider, which the rooms' props, scenes, fog and
+    // character detail read (not before the option was applied).
+    if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
+        && value.to_bits() != (-1.0f32).to_bits()
+    {
+        game.rtc_slider.slider.set(value);
+    }
+    let single_player = !core.multiplayer;
+    let frame = core.frame;
+    let player_ship_archetype = core
+        .link
+        .as_ref()
+        .and_then(|l| l.receiver.login.selected.as_ref())
+        .map_or(0, |r| r.ship_archetype);
+    let player_connection = core
+        .link
+        .as_ref()
+        .map_or(0, |l| l.receiver.login.connection_id);
+    let mut f = Some(f);
+    let mut out = None;
+    let mut change = None;
+    let mut failed = false;
+    let mut effects = crate::base::location_host::GameflowEffects::default();
+    interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
+        let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
+            return;
+        };
+        let mut server = crate::base::location_controller::LinkServer {
+            link,
+            session: core.session.as_deref_mut(),
+            now: &mut *core.now,
+        };
+        let (oracle, layout, audio) = match core.oracle.as_mut() {
+            Some(r) => (
+                Some(&mut r.script),
+                Some((&mut r.layout, frame)),
+                Some(&mut r.audio),
+            ),
+            None => (None, None, None),
+        };
+        let surface = ui.as_deref().map_or((1024, 768), |u| {
+            let s = u.camera.surface;
+            (s.width.cast_unsigned(), s.height.cast_unsigned())
+        });
+        // In the oracle mode every call into the client's sounds is
+        // logged (`audio.jsonl`).
+        let mut logged;
+        let sound: &mut dyn crate::audio::SoundCalls = match audio {
+            Some(log) => {
+                logged = crate::audio::Logged {
+                    inner: sound,
+                    log,
+                    frame,
+                };
+                &mut logged
+            }
+            None => sound,
+        };
+        let mut host = core
+            .location_parts
+            .host(&source, sound, ui, oracle, single_player);
+        host.surface = surface;
+        host.arrival_text = Some(&mut core.nn_arrival_text);
+        host.game = Some(&game);
+        host.player_ship_archetype = player_ship_archetype;
+        host.player_connection = player_connection;
+        host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
+        host.layout = layout;
+        host.cinema = Some(&mut core.cinema);
+        out = Some(f(&mut core.location, &mut server, &mut host));
+        change = host.base_change;
+        failed = host.sync_failed;
+        effects = host.effects;
+    });
+    if let Some(c) = change
+        && let Some(r) = core
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.login.selected.as_mut())
+    {
+        r.base_id = c.base;
+        r.location_id = c.location;
+    }
+    if failed {
+        if single_player {
+            core.quit_requested = true;
+        } else if let Some(l) = core.link.as_mut() {
+            l.receiver.login.server_disconnected = true;
+        }
+    }
+    out.map(|out| (out, effects))
 }
 
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
@@ -2864,3 +3163,93 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
 
 #[cfg(test)]
 mod tests;
+
+/// The story star's data model over the client: the interface's text,
+/// knowledge map and banner, the shared world's names, and the mission-log
+/// blocks to send.
+struct ClientStoryHost<'a> {
+    ui: Option<&'a mut Ui>,
+    world: Option<&'a mut game_sim::object::World>,
+    single: bool,
+    sends: Vec<Vec<u8>>,
+}
+
+/// `G_NnTextScratchCapacity`.
+const STORY_SCRATCH_CHARS: usize = 0x1000;
+/// The banner's window (`MissionObjectiveWindow`).
+const MISSION_OBJECTIVE_WINDOW: &[u8] = b"MissionObjectiveWindow";
+/// The objective the banner does not remember (`kIdsNoLastObjective`).
+const IDS_NO_LAST_OBJECTIVE: u32 = 0x762;
+
+impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
+    fn single_player(&self) -> bool {
+        self.single
+    }
+    fn letterbox_visible(&mut self) -> bool {
+        self.ui
+            .as_deref_mut()
+            .is_some_and(|ui| ui.services.letterbox_visible())
+    }
+    fn format(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) -> Vec<u16> {
+        self.ui.as_deref().map_or_else(Vec::new, |ui| {
+            crate::neuronet::news::fmt_sprintf(ui, text, STORY_SCRATCH_CHARS)
+        })
+    }
+    fn reveal(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            crate::neuronet::news::reveal(ui, text);
+        }
+    }
+    fn resolve(&mut self, tag: u16, id: u32) -> Option<u32> {
+        let Some(world) = self.world.as_deref_mut() else {
+            return Some(0);
+        };
+        let bits = |v: i32| v.cast_unsigned();
+        if tag == 0x52 {
+            #[allow(clippy::cast_possible_wrap)]
+            return Some(
+                world
+                    .vibes()
+                    .0
+                    .name(id as i32)
+                    .map_or(0, |(name1, _, _)| name1.mad_lib_id),
+            );
+        }
+        let data = world.data();
+        match tag {
+            0x53 => Some(
+                data.universe
+                    .systems
+                    .get(&id)
+                    .map_or(0, |s| bits(s.strid_name)),
+            ),
+            0x42 => Some(
+                data.universe
+                    .bases
+                    .get(&id)
+                    .map_or(0, |b| bits(b.strid_name)),
+            ),
+            0x47 => Some(data.goods.find_by_id(id).map_or(0, |g| bits(g.ids_name))),
+            0x46 => Some(data.reputation.get_name(id)),
+            0x5a => data.universe.zones.get(&id).map(|z| bits(z.ids_name)),
+            _ => None,
+        }
+    }
+    fn send_mission_log(&mut self, block: Vec<u8>) {
+        self.sends.push(block);
+    }
+    fn banner_up(&mut self) -> bool {
+        self.ui
+            .as_deref()
+            .is_some_and(|ui| ui.find_by_name(MISSION_OBJECTIVE_WINDOW).is_some())
+    }
+    fn close_banner(&mut self, pending_empty: bool) {
+        if let Some(ui) = self.ui.as_deref_mut()
+            && let Some(id) = ui.find_by_name(MISSION_OBJECTIVE_WINDOW)
+        {
+            ui.reparent(id, None);
+            ui.delete_tree(id);
+            crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
+        }
+    }
+}

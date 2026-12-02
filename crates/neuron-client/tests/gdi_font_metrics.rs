@@ -137,8 +137,13 @@ fn metrics_match_gdi() {
             failures.push(format!("{} {}: DirectWrite made no face", r.face, r.height));
             continue;
         };
-        // Compare only faces both have under the name asked for.
-        if dw.substituted(face) || !r.text_face.eq_ignore_ascii_case(&r.face) {
+        // Compare where both realise the same face: the face asked for, or
+        // the same substitute for it (decision O29's Arial for `Agency FB`
+        // and `Arial Unicode MS`, GDI's own choice on the runner).
+        let same_face = dw
+            .family(face)
+            .is_some_and(|f| f.eq_ignore_ascii_case(&r.text_face));
+        if !same_face {
             println!(
                 "{} {}: GDI {:?}, DirectWrite {:?}{}; not compared",
                 r.face,
@@ -296,7 +301,8 @@ fn autoscale_over_gdi_and_directwrite() {
         (1920, 1080),
     ] {
         for entry in &entries {
-            // Compare only where GDI and DirectWrite realise the same face.
+            // Compare only where GDI and DirectWrite realise the same face,
+            // the one asked for or the same substitute.
             let lf = LogFont::new(&entry.font, 20, false, false, false);
             let Some(face) = probe.create_font(&lf) else {
                 continue;
@@ -305,7 +311,8 @@ fn autoscale_over_gdi_and_directwrite() {
             let gdi_face = by_face_height
                 .get(&(name.clone(), 20))
                 .map(|r| r.text_face.to_ascii_lowercase());
-            if probe.substituted(face) || gdi_face.as_deref() != Some(name.as_str()) {
+            let dw_face = probe.family(face).map(str::to_ascii_lowercase);
+            if gdi_face.is_none() || gdi_face != dw_face {
                 continue;
             }
             let missing = Rc::new(Cell::new(false));

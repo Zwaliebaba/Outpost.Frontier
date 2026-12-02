@@ -800,6 +800,29 @@ impl ClientLocationHost<'_> {
         }
     }
 
+    /// `G_GfScriptManager.Shutdown()`'s `DestroyAll` (the intro base's
+    /// leave, `LeaveIntroBase`): every sequence stopped and deleted, then
+    /// the writes, sounds and characters their release queued.
+    pub fn destroy_all_sequences(&mut self) {
+        let mut host = RoomCameras {
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        self.sequences.destroy_all(&mut host);
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+
     /// The interface's window `name`, when there is one.
     fn find(&mut self, name: &[u8]) -> Option<(&mut Ui, NodeId)> {
         let ui = self.ui.as_deref_mut()?;
