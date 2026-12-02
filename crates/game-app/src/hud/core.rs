@@ -193,7 +193,21 @@ impl Widget for HudCore {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `HUD_Core::Draw`'s gates (the space state's initialisation aside,
+    /// D1286): the interface and HUD options on, the cursor drawn, a player
+    /// ship and no letterbox.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if ui
+            .services
+            .game_option(super::maneuvers::OPT_INTERFACE_GROUP)
+            == 0
+            || ui.services.game_option(super::maneuvers::OPT_HUD) == 0
+            || !ui.cursor_drawn
+            || !ui.services.player_ship()
+            || ui.services.letterbox_visible()
+        {
+            return;
+        }
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {

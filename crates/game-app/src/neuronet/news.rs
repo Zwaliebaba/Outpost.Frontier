@@ -134,18 +134,29 @@ pub struct NewsInput {
 }
 
 /// `FmtStrSprintf(fmt, buffer, chars)`: the mad-lib's text with each
-/// `%<code><index>[v<digit>]` escape replaced by its value. The escapes
-/// of the values this port formats: `%s` (a text id; 2 is none), `%d` (a
-/// grouped number) and `%!` (a nested string); the others write nothing
-/// (D1212). A string without a mad-lib is empty; the text stops one short
-/// of `chars`.
+/// `%<code><index>[v<digit>]` escape replaced by its value: `%s` a text id
+/// (2 is none), `%d` a grouped number, `%S`, `%B` and `%G` a system's,
+/// base's or good's name, `%F` a faction's name (its variant from the
+/// variant table), `%Z` a zone's name (an unknown zone up to 0x3f as its
+/// grid cell), `%N` a marker's text, `%I` and `%L` an installation's and a
+/// loot's text by page, `%!` a nested string. The names come from the
+/// services (`UiServices::fmt_name_ids`); a reputation instance's name
+/// (`%R`) writes nothing (D1212). A string without a mad-lib is empty; the
+/// text stops one short of `chars`.
 pub(crate) fn fmt_sprintf(ui: &Ui, fmt: &FmtStr, chars: usize) -> Vec<u16> {
-    fmt_sprintf_in(ui.catalogs.as_deref(), fmt, chars)
+    fmt_sprintf_in(
+        ui.catalogs.as_deref(),
+        &|tag, id| ui.services.fmt_name_ids(tag, id),
+        fmt,
+        chars,
+    )
 }
 
-/// [`fmt_sprintf`] over the string tables `catalogs` (none: empty texts).
+/// [`fmt_sprintf`] over the string tables `catalogs` (none: empty texts)
+/// and the name escapes' lookup `names` (`fmt_name_ids`).
 pub(crate) fn fmt_sprintf_in(
     catalogs: Option<&neuron_core::catalog::TextCatalogs>,
+    names: &dyn Fn(u16, u32) -> Option<u32>,
     fmt: &FmtStr,
     chars: usize,
 ) -> Vec<u16> {
@@ -183,13 +194,13 @@ pub(crate) fn fmt_sprintf_in(
             i += 1;
             count += 1;
         }
+        let mut variant: i32 = -1;
         if template.get(i) == Some(&u16::from(b'v'))
-            && template
-                .get(i + 1)
-                .copied()
-                .is_some_and(|u| digit(u & 0xff))
+            && let Some(next) = template.get(i + 1).copied()
+            && digit(next & 0xff)
         {
             i += 2;
+            variant = i32::from(next & 0xff) - i32::from(b'0');
         }
         let index = index as u8;
         let found = fmt
@@ -209,8 +220,14 @@ pub(crate) fn fmt_sprintf_in(
             }
             (0x21, Some(FmtValue::Nested { fmt: nested, .. })) => {
                 let room = chars - out.len();
-                let text = fmt_sprintf_in(catalogs, nested, room);
+                let text = fmt_sprintf_in(catalogs, names, nested, room);
                 push(&mut out, &text);
+            }
+            (_, Some(found)) => {
+                for ids in escape_ids(names, code, variant, found) {
+                    let text = ids_text(catalogs, ids, 0x400);
+                    push(&mut out, &text);
+                }
             }
             _ => {}
         }
@@ -218,9 +235,64 @@ pub(crate) fn fmt_sprintf_in(
     out
 }
 
-/// `KnowledgeMapRevealFmtStr`: the mad-lib, each text id value and each
-/// nested string marked known. (The system, base and other ids the
-/// reference looks up first: D1212.)
+/// The text ids `FmtStrSprintf` appends for a value of the name escapes
+/// (`S`, `B`, `G`, `F`, `Z`, `N`, `I`, `L`), in order; none for an unknown
+/// name or another escape.
+fn escape_ids(
+    names: &dyn Fn(u16, u32) -> Option<u32>,
+    code: u16,
+    variant: i32,
+    value: &FmtValue,
+) -> Vec<u32> {
+    let grid = |first: u32, id: u32| vec![first, 1, (id & 7) + 0x514, ((id >> 3) & 7) + 0x506];
+    let page = variant.max(0).cast_unsigned();
+    match (code, value) {
+        (0x4e, FmtValue::NavMarker { data, .. }) => vec![data[1]],
+        (_, FmtValue::Value { value: id, .. }) => {
+            let id = *id;
+            match code {
+                0x53 | 0x42 | 0x47 => names(code, id).into_iter().collect(),
+                0x46 => match names(code, id) {
+                    None => Vec::new(),
+                    Some(name) if variant < 0 => vec![name],
+                    Some(name) => {
+                        let offset = name.wrapping_sub(0x300ee);
+                        if offset < 100 {
+                            vec![page * 100 + offset + 0x503e8]
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                },
+                0x5a => match (names(code, id), variant < 0) {
+                    (Some(name), true) => vec![name],
+                    (Some(name), false) => {
+                        let offset = name.wrapping_sub(0x3fc58);
+                        if offset < 0xc7 {
+                            vec![page * 200 + offset + 0x50fa1]
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    (None, _) if id > 0x3f => Vec::new(),
+                    (None, true) => grid(0x331b, id),
+                    (None, false) => grid(page * 200 + 0x50fa0, id),
+                },
+                0x49 | 0x4c if id < 100 => {
+                    let base = if code == 0x49 { 0x507d0 } else { 0x50bb8 };
+                    vec![page * 100 + id + base]
+                }
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `KnowledgeMapRevealFmtStr`: the mad-lib, each text id value, each
+/// system's, base's, faction's and existing zone's name, and each nested
+/// string marked known. (The reference reads an unknown system or base
+/// through null; the port marks nothing for it.)
 pub(crate) fn reveal(ui: &mut Ui, fmt: &FmtStr) {
     ui.services.knowledge_map_reveal(fmt.mad_lib_id);
     for value in &fmt.values {
@@ -228,6 +300,15 @@ pub(crate) fn reveal(ui: &mut Ui, fmt: &FmtStr) {
             FmtValue::Value {
                 tag: 0x73, value, ..
             } => ui.services.knowledge_map_reveal(*value),
+            FmtValue::Value {
+                tag: tag @ (0x53 | 0x42 | 0x46 | 0x5a),
+                value,
+                ..
+            } => {
+                if let Some(name) = ui.services.fmt_name_ids(*tag, *value) {
+                    ui.services.knowledge_map_reveal(name);
+                }
+            }
             FmtValue::Nested { fmt, .. } => reveal(ui, fmt),
             _ => {}
         }
@@ -1178,4 +1259,102 @@ pub(crate) fn delete_self(ui: &mut Ui, id: NodeId) {
     }
     ui.destroy(id);
     ui.delete(id);
+}
+
+#[cfg(test)]
+mod fmt_tests {
+    use super::*;
+    use neuron_client::ui::services::UiServices;
+    use neuron_client::ui::widescreen::Surface;
+
+    /// Names: system 7 is 0x100, base 8 is 0x200, good 9 is 0x300, faction
+    /// 10 is 0x300f0 (in the variant table), zone 11 is 0x3fc60; the reveals
+    /// kept.
+    #[derive(Default)]
+    struct Names(std::rc::Rc<std::cell::RefCell<Vec<u32>>>);
+    impl UiServices for Names {
+        fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
+            match (tag, id) {
+                (0x53, 7) => Some(0x100),
+                (0x42, 8) => Some(0x200),
+                (0x47, 9) => Some(0x300),
+                (0x46, 10) => Some(0x300f0),
+                (0x5a, 11) => Some(0x3fc60),
+                _ => None,
+            }
+        }
+        fn knowledge_map_reveal(&mut self, ids: u32) {
+            self.0.borrow_mut().push(ids);
+        }
+    }
+
+    fn ui() -> (Ui, std::rc::Rc<std::cell::RefCell<Vec<u32>>>) {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let names = Names::default();
+        let revealed = names.0.clone();
+        ui.services = Box::new(names);
+        (ui, revealed)
+    }
+
+    fn value(tag: u16, value: u32) -> FmtValue {
+        FmtValue::Value {
+            tag,
+            flags: 0,
+            value,
+        }
+    }
+
+    #[test]
+    fn the_name_escapes_give_their_text_ids() {
+        let (ui, _) = ui();
+        let ids = |code: u16, variant: i32, v: FmtValue| {
+            escape_ids(&|t, i| ui.services.fmt_name_ids(t, i), code, variant, &v)
+        };
+        assert_eq!(ids(0x53, -1, value(0x53, 7)), [0x100]);
+        assert_eq!(ids(0x42, -1, value(0x42, 8)), [0x200]);
+        assert_eq!(ids(0x47, -1, value(0x47, 9)), [0x300]);
+        // Unknown names write nothing.
+        assert!(ids(0x53, -1, value(0x53, 70)).is_empty());
+        assert!(ids(0x46, -1, value(0x46, 70)).is_empty());
+        // A faction's variant: page 2, offset 2.
+        assert_eq!(ids(0x46, -1, value(0x46, 10)), [0x300f0]);
+        assert_eq!(ids(0x46, 2, value(0x46, 10)), [200 + 2 + 0x503e8]);
+        // A zone, its variant, and an unknown zone's grid cell.
+        assert_eq!(ids(0x5a, -1, value(0x5a, 11)), [0x3fc60]);
+        assert_eq!(ids(0x5a, 1, value(0x5a, 11)), [200 + 8 + 0x50fa1]);
+        assert_eq!(
+            ids(0x5a, -1, value(0x5a, 0x13)),
+            [0x331b, 1, 3 + 0x514, 2 + 0x506]
+        );
+        assert_eq!(
+            ids(0x5a, 1, value(0x5a, 0x13)),
+            [200 + 0x50fa0, 1, 3 + 0x514, 2 + 0x506]
+        );
+        assert!(ids(0x5a, -1, value(0x5a, 0x40)).is_empty());
+        // Installations and loot by page; 100 and up write nothing.
+        assert_eq!(ids(0x49, 3, value(0x49, 5)), [305 + 0x507d0]);
+        assert_eq!(ids(0x4c, -1, value(0x4c, 5)), [5 + 0x50bb8]);
+        assert!(ids(0x49, -1, value(0x49, 100)).is_empty());
+        // A marker's second dword.
+        let marker = FmtValue::NavMarker {
+            flags: 0,
+            data: [1, 0x400, 0, 0, 0],
+        };
+        assert_eq!(ids(0x4e, -1, marker), [0x400]);
+        // A reputation instance's name is not formatted (D1212).
+        assert!(ids(0x52, -1, value(0x52, 1)).is_empty());
+    }
+
+    #[test]
+    fn the_reveal_marks_the_named_places() {
+        let (mut ui, revealed) = ui();
+        let mut text = FmtStr::new(0x50);
+        text.append_system(7);
+        text.append_base(8);
+        text.append_good(9);
+        text.append_zone_id(70);
+        reveal(&mut ui, &text);
+        // The good and the unknown zone are not marked.
+        assert_eq!(*revealed.borrow(), [0x50, 0x100, 0x200]);
+    }
 }
