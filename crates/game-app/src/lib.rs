@@ -9,6 +9,7 @@ pub mod audio;
 pub mod base;
 pub mod best_path;
 pub mod boot_interface;
+pub mod camera_particles;
 pub mod cameras;
 pub mod chat;
 pub mod cinema;

@@ -513,6 +513,8 @@ pub struct SpaceApp {
     pub equip_fx: crate::equip_fx::EquipFx,
     /// The objects' fuses (P5.6).
     pub fuses: crate::client_fuse::ClientFuses,
+    /// The camera-particles flashes and the fades they ask of the client.
+    pub flashes: crate::camera_particles::CameraFlashes,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
@@ -598,6 +600,7 @@ impl SpaceApp {
             hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
+            flashes: crate::camera_particles::CameraFlashes::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             fields: SpaceFields::default(),
@@ -967,6 +970,11 @@ fn run_fuses<T>(
     // The client's `rand()` lives in its objects: taken out for the call
     // and put back (it stays linked to the shared one).
     let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+    let camera = app
+        .cameras
+        .active()
+        .zip(app.cameras.active_camera())
+        .map(|(mode, c)| (crate::cinema::space_camera_key(mode), c.camera.world_pos));
     let mut cx = crate::client_fuse::FuseCx {
         world,
         objects: &link.receiver.objects,
@@ -975,6 +983,8 @@ fn run_fuses<T>(
         fx: &mut *weapons.fx,
         options: weapons.options,
         rng: &mut rng,
+        flashes: &mut app.flashes,
+        camera,
     };
     f(&mut app.fuses, &mut cx);
     link.receiver.objects.rand = rng;
