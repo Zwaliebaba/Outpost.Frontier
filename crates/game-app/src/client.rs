@@ -1950,6 +1950,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
         }
+        // `SendServerPlaySoundEffect`'s `PlayClientSoundArch(arch, 0, 0, 0)`:
+        // each sound the delivery asked for, in order; its random pitch is a
+        // CRT draw (D1421).
+        let sounds = std::mem::take(&mut link.receiver.player.sound_effects);
+        if !sounds.is_empty() {
+            self.interface.with_fx(&mut |fx| {
+                for &id in &sounds {
+                    fx.play_2d(id);
+                }
+            });
+        }
         self.apply_story_events();
         self.open_pop_ups();
     }
