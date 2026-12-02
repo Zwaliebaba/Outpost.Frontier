@@ -109,7 +109,7 @@ use crate::window::DisplayMode;
 pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
-pub use frame::{FrameInput, FrameMouse, FrameReport};
+pub use frame::{FadeOverlay, FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
@@ -1047,6 +1047,16 @@ impl<B: Backend + 'static> Engine<B> {
     /// The render stack and the render manager.
     pub fn render(&self) -> RefMut<'_, RenderSide<B>> {
         self.render.borrow_mut()
+    }
+
+    /// The `high_detail_textures` performance option
+    /// ([`RenderStack::apply_high_detail_textures`]); the port's devices
+    /// do not answer the video memory query, so it is never low.
+    pub fn apply_high_detail_textures(&self, value: f32) {
+        self.render
+            .borrow_mut()
+            .stack
+            .apply_high_detail_textures(value, false);
     }
 
     /// The render device (through the render side).

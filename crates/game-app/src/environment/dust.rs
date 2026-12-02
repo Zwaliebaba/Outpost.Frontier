@@ -103,6 +103,30 @@ pub fn dust_frame(camera: &Transform) -> Transform {
     mul_transform(camera, &offset)
 }
 
+/// The zone property flag of a dust zone.
+pub const DUST_ZONE: u32 = 0x20_0000;
+
+/// `SpaceDustUpdate`'s zone at `point` in `system`: the smallest zone
+/// flagged [`DUST_ZONE`] there (`GetSmallestZoneWithPropertiesAt`), with
+/// its dust name, its particle count and the point's immersion in it.
+#[must_use]
+pub fn dust_zone_at(
+    data: &game_sim::data::config::GameData,
+    system: u32,
+    point: Vector,
+) -> Option<DustZone> {
+    let zone = data
+        .universe
+        .smallest_zone_with_properties_at(system, point, DUST_ZONE)
+        .and_then(|z| data.universe.zones.get(&z))?;
+    #[allow(clippy::cast_possible_truncation)]
+    Some(DustZone {
+        name: data.strings.get(zone.spacedust).to_vec(),
+        particles: zone.spacedust_max_particles,
+        immersion: zone.immersion(point) as f32,
+    })
+}
+
 impl<E> SpaceDust<E> {
     /// `SpaceDustSetSystemDust`: the system's dust name, its counts set,
     /// the zone dust forgotten (its effects stay until the next update).

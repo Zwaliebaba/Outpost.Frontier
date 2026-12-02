@@ -71,6 +71,7 @@ use crate::ui::message::Input;
 use crate::ui::quad_batch::{FfQuadDevice, QuadBatcher, QuadDevice};
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer, capability, rs};
 
+use super::light::camera_rewrite;
 use super::scene_fx::{SceneDraw, SceneEffects};
 use super::ui_host::UiHost;
 use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
@@ -113,6 +114,71 @@ pub struct FrameInput<'a> {
     /// the game's frame (`TickClientFrame`, before the local server and the
     /// state's update): step 2 is then skipped.
     pub ui_updated: bool,
+    /// The fade to draw over the interface (`DrawFade`), or none.
+    pub fade: Option<FadeOverlay>,
+}
+
+/// `DrawFade(camera)`'s inputs: the fade's colour and level
+/// (`G_FadeColour`, `G_FadeLevel`) and the camera's viewport (left, top,
+/// right, bottom), or `None` for the whole surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FadeOverlay {
+    pub colour: [f32; 3],
+    pub level: f32,
+    pub rect: Option<[i32; 4]>,
+}
+
+/// `kFadeOpaqueThreshold`: at and above it the fade covers the screen.
+const FADE_OPAQUE_THRESHOLD: f32 = 0.999;
+
+/// `DrawFade`: nothing unless the level is above 0 (a NaN draws nothing);
+/// the 2D projection and the whole surface's viewport; blending only
+/// while the fade is see-through; no culling, depth test or depth write;
+/// the colour with the level as alpha over the camera's rectangle (the
+/// surface without one), each corner half a pixel outward, wound
+/// clockwise from the top left; then the depth test back on and the depth
+/// write restored. Culling and blending stay as the fade left them.
+fn draw_fade<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    surface: (u32, u32),
+    fade: &FadeOverlay,
+) {
+    use crate::ui::immediate::{capability, primitive};
+    // Only a level strictly above 0 draws: 0, a negative level and a NaN
+    // do not.
+    if fade.level.is_nan() || fade.level <= 0.0 {
+        return;
+    }
+    layer.set_ortho_2d(pipe);
+    layer.set_viewport(pipe, None);
+    if fade.level < FADE_OPAQUE_THRESHOLD {
+        layer.enable(pipe, capability::BLEND);
+        layer.set_blend_func(pipe, 5, 6);
+    } else {
+        layer.disable(pipe, capability::BLEND);
+    }
+    layer.disable(pipe, capability::CULL_FACE);
+    layer.disable(pipe, capability::DEPTH_TEST);
+    layer.set_depth_write(pipe, 0);
+    let [left, top, right, bottom] = fade.rect.unwrap_or([
+        0,
+        0,
+        i32::try_from(surface.0).unwrap_or(i32::MAX),
+        i32::try_from(surface.1).unwrap_or(i32::MAX),
+    ]);
+    #[allow(clippy::cast_precision_loss)]
+    let (l, t, r, b) = (left as f32, top as f32, right as f32, bottom as f32);
+    let [red, green, blue] = fade.colour;
+    layer.color4f(red, green, blue, fade.level);
+    layer.begin(primitive::QUADS);
+    layer.vertex(l - 0.5, t - 0.5, 0.0);
+    layer.vertex(r + 0.5, t - 0.5, 0.0);
+    layer.vertex(r + 0.5, b + 0.5, 0.0);
+    layer.vertex(l - 0.5, b + 0.5, 0.0);
+    layer.end(pipe);
+    layer.enable(pipe, capability::DEPTH_TEST);
+    layer.set_depth_write(pipe, 1);
 }
 
 impl FrameInput<'_> {
@@ -125,6 +191,7 @@ impl FrameInput<'_> {
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: false,
+            fade: None,
         }
     }
 }
@@ -280,6 +347,7 @@ impl<B: Backend + 'static> Engine<B> {
         self.frame_index += 1;
         let frame_index = self.frame_index;
         let frame_ms = input.frame_ms;
+        let input_fade = input.fade;
         let dt = input.delta_seconds;
         #[allow(clippy::cast_possible_truncation)]
         let dt_f32 = dt as f32;
@@ -455,6 +523,9 @@ impl<B: Backend + 'static> Engine<B> {
                 (near, planes.map(|p| p.near_pass), true),
                 (plain.into_iter().map(|i| (0.0, i)).collect(), None, true),
             ];
+            // The lights go to the device in the camera's view
+            // (`SoftCameraRewriteLight`, the view-space lights).
+            let view = neuron_core::math::Transform::from_words(camera.view_transform());
             for (list, plane, depth) in passes {
                 if list.is_empty() {
                     continue;
@@ -481,7 +552,7 @@ impl<B: Backend + 'static> Engine<B> {
                         let pipe = &mut services.stack.shading.device.lights;
                         self.lights.clear_registered(pipe);
                         for (key, data) in &lighting.lights {
-                            pipe.set_light(*key, *data);
+                            pipe.set_light(*key, camera_rewrite(*data, &view));
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
@@ -539,6 +610,7 @@ impl<B: Backend + 'static> Engine<B> {
                     apply_camera(&mut self.win3d, &mut pipe, camera);
                     room_pass_states(&mut self.win3d, &mut pipe, Some(room_scene.fog));
                 }
+                let view = neuron_core::math::Transform::from_words(camera.view_transform());
                 let objects = &room_scene.objects;
                 let mut order: Vec<usize> = (0..objects.len()).collect();
                 order.sort_by_key(|&i| objects[i].layer);
@@ -549,7 +621,7 @@ impl<B: Backend + 'static> Engine<B> {
                         let pipe = &mut services.stack.shading.device.lights;
                         self.lights.clear_registered(pipe);
                         for (key, data) in &lighting.lights {
-                            pipe.set_light(*key, *data);
+                            pipe.set_light(*key, camera_rewrite(*data, &view));
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
@@ -735,6 +807,15 @@ impl<B: Backend + 'static> Engine<B> {
         report.cursor = drawn.is_ok();
         if crate::input::mouse::trace_enabled() {
             trace_cursor_draw(self.frames, &self.cursors, position, &drawn);
+        }
+        // `DrawFade` after `Win3DDrawAll` (the cursor included).
+        if let Some(fade) = input_fade.as_ref() {
+            let shading = &mut side.stack.shading;
+            let mut pipe = FfPipeline {
+                device: &mut shading.device,
+                handles: &shading.handles,
+            };
+            draw_fade(&mut self.win3d, &mut pipe, self.mode.back_buffer(), fade);
         }
         let shading = &mut side.stack.shading;
         report.ui_draws = usize::try_from(shading.device.draw_count - ui_draws_before).unwrap_or(0);

@@ -105,7 +105,17 @@ fn the_mission_runs_equal_the_cpp_clients() {
     };
     let mut failures = Vec::new();
     let mut judged = 0usize;
+    // `OUTPOST_PORT_RUNS` names the port runs a branch's job runs (the
+    // client-oracle workflow); unset or empty means all of them.
+    let only = std::env::var("OUTPOST_PORT_RUNS").unwrap_or_default();
     for mission in MISSIONS {
+        let port_name = format!("port-{mission}");
+        if only.split_whitespace().next().is_some()
+            && !only.split_whitespace().any(|n| n == port_name)
+        {
+            println!("{port_name}: not run on this branch (OUTPOST_PORT_RUNS); not compared");
+            continue;
+        }
         let cpp = root.join(mission);
         let port = root.join(format!("port-{mission}"));
         let Some(end) = last_dump(&cpp) else {

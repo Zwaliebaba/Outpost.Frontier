@@ -113,6 +113,12 @@ pub enum SceneCamera {
 }
 
 impl SceneCamera {
+    /// The camera's viewport (left, top, right, bottom).
+    #[must_use]
+    pub fn viewport(&mut self) -> [i32; 4] {
+        self.inner().viewport()
+    }
+
     fn inner(&mut self) -> &mut dyn neuron_client::render::appearance::Camera {
         match self {
             Self::Space(c) => c,

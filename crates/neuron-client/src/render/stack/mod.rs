@@ -183,6 +183,28 @@ impl<B: Backend + 'static> std::fmt::Debug for RenderStack<B> {
 }
 
 impl<B: Backend + 'static> RenderStack<B> {
+    /// The `high_detail_textures` performance option
+    /// (`ApplyHighDetailTextures`, `perf_options.cpp`): material global
+    /// records 0 (above 0.4) and 2 (above 0.3, the DcDtEt materials' emissive
+    /// stage) set and every material's textures resolved again; the
+    /// texture library's generic slot 4 0 for high detail (above 0.6 with
+    /// enough video memory) and 0x80 otherwise; pipeline state 4 on above
+    /// 0.5. `low_video_memory` is `QueryDeviceAbility(3)` under 17 MB.
+    pub fn apply_high_detail_textures(&mut self, value: f32, low_video_memory: bool) {
+        let v = f64::from(value);
+        let high_detail = v > 0.6 && !low_video_memory;
+        self.shading.globals.set_value(0, u32::from(v > 0.4));
+        self.shading.globals.set_value(2, u32::from(v > 0.3));
+        self.with_batcher(|b, s| b.library_mut().resolve_textures_group(s, 0, 0.0));
+        self.shading
+            .textures
+            .set_generic_slot(4, if high_detail { 0 } else { 0x80 });
+        self.shading.device.state.set_pipeline(
+            crate::render::ff::state::PipelineProperty::TextureAllow32Bit,
+            u32::from(v > 0.5),
+        );
+    }
+
     /// The services over `shading`, a batcher (with its library) made for
     /// them, a shared `VMesh` registry and the engine.
     #[must_use]
@@ -1490,6 +1512,48 @@ mod tests {
         shading.engine = Some(Box::new(Other));
         let batcher = MaterialBatcher::new(Box::new(ShadingFactory::new()), None);
         RenderStack::new(shading, batcher, VMeshRegistry::shared(), engine)
+    }
+
+    #[test]
+    fn high_detail_textures_set_the_records_slot_and_state() {
+        use crate::render::ff::state::PipelineProperty;
+        let mut s = stack(Box::new(Parent));
+        s.shading.globals.initialize();
+        s.apply_high_detail_textures(0.0, false);
+        assert_eq!(
+            (s.shading.globals.value(0), s.shading.globals.value(2)),
+            (Some(0), Some(0)),
+            "no emissive stage at 0"
+        );
+        assert_eq!(s.shading.textures.generic_slot(4), Some(0x80));
+        assert_eq!(
+            s.shading
+                .device
+                .state
+                .pipeline(PipelineProperty::TextureAllow32Bit),
+            0
+        );
+        s.apply_high_detail_textures(0.35, false);
+        assert_eq!(
+            (s.shading.globals.value(0), s.shading.globals.value(2)),
+            (Some(0), Some(1))
+        );
+        s.apply_high_detail_textures(1.0, false);
+        assert_eq!(s.shading.globals.value(0), Some(1));
+        assert_eq!(s.shading.textures.generic_slot(4), Some(0));
+        assert_eq!(
+            s.shading
+                .device
+                .state
+                .pipeline(PipelineProperty::TextureAllow32Bit),
+            1
+        );
+        s.apply_high_detail_textures(1.0, true);
+        assert_eq!(
+            s.shading.textures.generic_slot(4),
+            Some(0x80),
+            "low video memory"
+        );
     }
 
     #[test]

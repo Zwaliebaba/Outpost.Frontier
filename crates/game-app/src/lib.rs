@@ -252,6 +252,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     for notice in &engine.notices {
         writeln!(out, "engine: {notice}")?;
     }
+    // `LoadPerfOptions` runs after the material library and the pipeline
+    // start (`InitializeEngine`): the options the renderer takes, as the
+    // load applied them. The others are applied where the game reads them.
+    if let Some(applied) = &applied
+        && let Some(index) = perf_options::PerfOptions::find(b"high_detail_textures")
+        && applied.contains(&index)
+    {
+        engine.apply_high_detail_textures(perf.options[index].applied);
+    }
     // `LoadClientDataValue`'s `sounds` and `voices` keys
     // (`LoadClientSoundArchIni`, `LoadClientVoicesIni`) and
     // `audio\SoundCFG.ini`: the client's sound archetypes and voice profiles.
@@ -547,18 +556,30 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             continue;
         }
-        let input = FrameInput {
+        let mut input = FrameInput {
             delta_seconds: dt,
             frame_ms,
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: true,
+            fade: None,
         };
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
         // The space state's active camera, else the still one.
         let mut scene_camera = states.scene_camera();
+        // `DrawFade(camera)` after the interface: the space state's (with the
+        // space camera) and the base's (with the room camera), the two
+        // states that step the fade, while the server's tick runs.
+        input.fade = scene_camera
+            .as_mut()
+            .filter(|_| !cx.core.clock.server_tick_paused())
+            .map(|camera| neuron_client::engine::FadeOverlay {
+                colour: cx.core.cinema.fade.colour,
+                level: cx.core.cinema.fade.level,
+                rect: Some(camera.viewport()),
+            });
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);

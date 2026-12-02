@@ -1505,8 +1505,8 @@ fn the_arrival_caption_waits_types_holds_and_goes() {
 /// `newplayer.fl`, no ship, and with `OUTPOST_CLIENT_ORACLE_BASE_DIR` set
 /// the run's base, visit map (`SendCommonSetVisitedState`, as the receiver
 /// reads it) and mission log. They are the inputs the comparison above gives
-/// the panels, but the dealers' rank and feeling, which the own inventory
-/// does not read (D1260). Without a run the base is the first base of the
+/// the panels, with no rank answer (rank 0) and no vibe store (feeling 1),
+/// which only the dealers read. Without a run the base is the first base of the
 /// saves (`he01_01_Base`), with an empty visit map and log.
 #[test]
 fn the_clients_panel_sources_give_the_compared_inputs() {
@@ -1561,13 +1561,18 @@ fn the_clients_panel_sources_give_the_compared_inputs() {
             market: Some(&market),
             space_system: 0,
             single_player: true,
+            vibes: None,
+            player_vibe: -1,
         },
         &mut inputs,
     );
 
+    // No rank answer arrived (`G_PlayerRankLevel`'s 0; run r1 answers 0 at
+    // each dealer); without the session's vibe store the feeling is 1, as
+    // the store answers for a missing record.
     let expected = InventoryInput {
         rank_level: 0,
-        base_feeling: 0.0,
+        base_feeling: 1.0,
         ..inventory_input(&data, base)
     };
     assert_eq!(inputs.inventory, expected);
