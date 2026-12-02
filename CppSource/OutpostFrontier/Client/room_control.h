@@ -199,6 +199,8 @@ bool RoomControlTrackScriptCamera(FRoomRuntime* Runtime, int Arg0, FRoomCameraDo
 // Runtime+0x517, a byte (Field_0x517: meaning not recovered, TODO). the routine reads it
 // directly (0x005589c7) and skips the arrival text while it is set.
 unsigned char RoomControlGetField517(FRoomRuntime* Runtime);
+// Oracle instrumentation (P0.5): EnterGameflowBase's state at its arrival caption test.
+void OracleOnArrivalCaption(void* Runtime, unsigned CurrentRoom, bool bFromIntro, unsigned DelayMs);
 
 // (thiscall) -- +0x516 = 1: the room update runs the room characters' start script
 // again. Caller: the Gf script sequence stop the routine (0x004555cb).
