@@ -1916,6 +1916,9 @@ impl<C: Clock> ClientCore<'_, C> {
                         &mut strings,
                     )),
                     cli: std::rc::Rc::new(crate::cli_arch::CliArchDb::from_config(source, &config)),
+                    debris: std::rc::Rc::new(crate::debris_arch::DebrisArchDb::from_config(
+                        source, &config,
+                    )),
                 }
             }));
         }

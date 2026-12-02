@@ -114,13 +114,16 @@ pub struct ClientBolt {
 }
 
 /// The data the client's weapons read, loaded once (the effect archetypes
-/// of `[Data] effects` and the companions of `[Data] equipment`).
+/// of `[Data] effects`, the companions of `[Data] equipment` and the debris
+/// archetypes of `[Data] debris`).
 #[derive(Clone, Debug, Default)]
 pub struct WeaponData {
     /// The effect archetypes.
     pub effects: std::rc::Rc<EffectArchDb>,
     /// The launchers' and projectiles' companions.
     pub cli: std::rc::Rc<CliArchDb>,
+    /// The debris archetypes (`[Data] debris`) the explosions draw from.
+    pub debris: std::rc::Rc<crate::debris_arch::DebrisArchDb>,
 }
 
 /// What a fire reads and changes.

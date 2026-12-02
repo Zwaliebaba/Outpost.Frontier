@@ -18,6 +18,7 @@ pub mod client_services;
 pub mod client_state;
 pub mod debris;
 pub mod debris_arch;
+pub mod destruction;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
