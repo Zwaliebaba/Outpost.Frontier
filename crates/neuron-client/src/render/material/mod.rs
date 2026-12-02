@@ -48,7 +48,7 @@ pub use animation::{AnimationData, AnimationInstance, GroupId, InstanceId, Mater
 pub use batched::BatchedMaterial;
 pub use batcher::{
     BatchDevice, BatchRule, BatcherConfig, BatcherEvents, BinState, DrawArgs, IbScratch,
-    MaterialBatcher, SubmitContext, SubmitInput, VbListing, VertexSource, VertexStream,
+    MaterialBatcher, RecordHook, SubmitContext, SubmitInput, VbListing, VertexSource, VertexStream,
 };
 pub use factory::ShadingFactory;
 pub use global::{GlobalRecord, GlobalRecords};
