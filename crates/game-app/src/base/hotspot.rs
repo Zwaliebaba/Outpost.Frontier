@@ -144,7 +144,7 @@ pub enum HotspotEvent {
 
 /// One hotspot of `G_Hotspots`: its owner, rectangle and enable flag, in
 /// the list's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HotspotEntry {
     pub key: HotspotKey,
     pub rect: Rect,
@@ -153,13 +153,16 @@ pub struct HotspotEntry {
     /// `clickchar`).
     pub character_key: u32,
     pub room: u32,
+    /// The root bone's world position the rectangle was made from (the
+    /// oracle's `charpos`), none without a root.
+    pub root: Option<[f32; 3]>,
 }
 
 /// The gameflow's hotspot tracking (`G_HoveredHotspot`,
 /// `G_HotspotLastCursor`, `G_bHotspotTracking`, `G_HotspotInputLock`)
 /// over the hotspots the last draw left, and the events for the base
 /// frame.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HotspotTracker {
     /// The hotspots, as the rooms' draws left them.
     pub hotspots: Vec<HotspotEntry>,
@@ -327,6 +330,7 @@ mod tests {
             enabled: true,
             character_key: 0,
             room: 0,
+            root: None,
         }
     }
 

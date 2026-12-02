@@ -8,6 +8,9 @@
 # behaviour) and sends GFObjSelect. The owner's report (2026-12-02): she could not be selected.
 # clickchar puts the software cursor on the current room's character's hotspot centre and sends a
 # left button-down through the gameflow's hotspot handler (OracleClickHotspotAt).
+# charpos writes each character of the room as its last update left it (a charpos layout record:
+# its key, its instance's position and its hotspot): outpost-frontier's base_scene_draws.rs judges
+# the port's characters' places against them.
 
 waitscreen menu 1 900
 wait 90
@@ -26,6 +29,7 @@ dump base
 clickat ButtonControl2
 wait 300
 dump bar-entry
+charpos
 
 # Juni (record key 7 in this save's bar).
 clickchar 7
