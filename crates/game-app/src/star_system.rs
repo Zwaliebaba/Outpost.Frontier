@@ -443,6 +443,18 @@ impl SystemMusicState {
         self.override_no_fade = !no_fade_flag;
     }
 
+    /// `IClientImpl::SendServerSetMusic`: `StarSysSetMusicOverride(space,
+    /// danger, battle, override, fade, flag)`, the packet's float fade and
+    /// byte flag taken in that order.
+    pub fn set_server_music(&mut self, m: &game_sim::protocol::to_client::SetMusic) {
+        let tracks = SystemMusic {
+            space: m.field_20,
+            danger: m.field_24,
+            battle: m.field_28,
+        };
+        self.set_override(tracks, m.field_2c, m.field_34, m.field_30 != 0);
+    }
+
     /// `StarSysClearMusicOverride`.
     pub fn clear_override(&mut self) {
         self.override_music = SystemMusic::default();
@@ -692,6 +704,30 @@ file = n2\nzone = z3\n";
         f.background_finished = true;
         m.update(&f, || false);
         assert_eq!(m.override_track, 0);
+    }
+
+    /// bp1's first `SendServerSetMusic` (frame 118): override 2661086280,
+    /// flag clear, fade 3. The C++ client's next update plays it as
+    /// `SetClientBackgroundMusic(2661086280, 1, 3.0)` (bp1's audio.jsonl,
+    /// frame 119).
+    #[test]
+    fn the_servers_music_override_plays_with_its_fade() {
+        let mut m = SystemMusicState::enter(SystemMusic {
+            space: 1,
+            danger: 2,
+            battle: 3,
+        });
+        m.set_server_music(&game_sim::protocol::to_client::SetMusic {
+            field_20: 0,
+            field_24: 0,
+            field_28: 0,
+            field_2c: 2_661_086_280,
+            field_30: 0,
+            field_34: 3.0,
+        });
+        let c = m.update(&frame(0.1), || false).expect("the override");
+        assert_eq!((c.track, c.no_fade, c.fade), (2_661_086_280, true, 3.0));
+        assert_eq!(m.state, 3);
     }
 
     #[test]

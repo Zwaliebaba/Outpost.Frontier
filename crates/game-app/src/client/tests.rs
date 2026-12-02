@@ -498,3 +498,151 @@ fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interfa
         },
     );
 }
+
+#[test]
+fn the_unported_counts_are_listed_by_kind_and_name() {
+    let calls: Calls = Rc::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "", &calls, &mut start, |_, cx| {
+        assert!(cx.core.unported_lines().is_empty());
+        cx.core
+            .unported_kept
+            .0
+            .insert("FLPACKET_SERVER_SETNUMKILLS", 2);
+        cx.core.unported_kept.1.insert("SendServerDamageObject", 6);
+        cx.core.unported_kept.1.insert("PlayOrRewindUiSoundSlot", 1);
+        assert_eq!(
+            cx.core.unported_lines(),
+            [
+                r#"{"rec":"unported","kind":"message","name":"FLPACKET_SERVER_SETNUMKILLS","count":2}"#,
+                r#"{"rec":"unported","kind":"effect","name":"PlayOrRewindUiSoundSlot","count":1}"#,
+                r#"{"rec":"unported","kind":"effect","name":"SendServerDamageObject","count":6}"#,
+            ]
+        );
+    });
+}
+
+/// The intro scene's frame time (`menu_enter_state.cpp`'s cap): above 0.2
+/// it is 0.2 (the `float` 0.2 included, which is above the `double`), at
+/// or below it the frame's own, an unordered time kept.
+#[test]
+fn the_intro_scene_caps_its_frame_time_at_a_fifth_of_a_second() {
+    assert_eq!(intro_scene_dt(0.5), 0.2);
+    assert_eq!(intro_scene_dt(0.2), 0.2);
+    assert_eq!(intro_scene_dt(0.199_999_99), f64::from(0.199_999_99f32));
+    assert_eq!(intro_scene_dt(1.0 / 30.0), f64::from(1.0f32 / 30.0));
+    assert!(intro_scene_dt(f32::NAN).is_nan());
+}
+
+/// The script's quit (state 1) destroys the current state in the frame;
+/// the exit's teardown (`ClientAtExitTeardown`) then has none to destroy,
+/// shuts the server down and stops every sound (`main.cpp:474`), which
+/// `audio.jsonl` logs at the quit's frame.
+#[test]
+fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "quit\n", &calls, &mut start, |states, cx| {
+        let mut n = 0;
+        while !cx.core.quit_posted {
+            frames(states, cx, 1);
+            n += 1;
+            assert!(n < 100, "the script quits");
+        }
+        assert_eq!(states.current(), None);
+        let quit = cx.core.frame;
+        let run = cx.core.oracle.as_ref().unwrap();
+        assert!(
+            run.script
+                .session()
+                .iter()
+                .any(|l| l.starts_with(&format!(r#"{{"frame":{quit},"rec":"quit""#))),
+            "{:#?}",
+            run.script.session()
+        );
+        let before = run.audio.lines.len();
+        client_at_exit_teardown(states, cx);
+        assert!(cx.core.link.is_none());
+        assert_eq!(states.current(), None);
+        let run = cx.core.oracle.as_ref().unwrap();
+        assert_eq!(
+            run.audio.lines[before..],
+            [format!(
+                r#"{{"frame":{quit},"rec":"snd","seq":{},"m":"StopAllClientSoundsExceptArch","a":[0],"r":null}}"#,
+                before + 1
+            )]
+        );
+    });
+}
+
+/// The Gf script manager's `USER_CANCEL` (`FGfScriptManager::RegisterEvents`
+/// at `IntroFocus::Init`, `OnEvent`): the intro entry registers it; an
+/// oracle command reaching it with a letterboxed sequence marks the ones
+/// that play and may be skipped and hurries the arrival caption; the intro
+/// base's leave unregisters it. (Without a letterboxed sequence it falls
+/// through: `hud_events`' tests.)
+#[test]
+fn the_intro_base_registers_the_script_manager_for_the_cancel() {
+    use crate::hud_events::{EVENT_CANCEL, Handler};
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    let mut ui = plain_ui();
+    crate::neuronet::arrival_text::register(&mut ui.factory);
+    let script = "command USER_CANCEL\nwait 1000\n";
+    run_with(ui, script, &calls, &mut start, |states, cx| {
+        let registered = |cx: &Cx<'_>| {
+            cx.core
+                .events
+                .borrow()
+                .handlers(EVENT_CANCEL, 0)
+                .contains(&Handler::GfScriptManager)
+        };
+        assert!(registered(cx), "IntroFocus::Init's RegisterEvents");
+        // A letterboxed sequence that plays, one that does not, and one
+        // without the letterbox.
+        let parts = &mut cx.core.location_parts.sequences;
+        let (playing, held, quiet) = (
+            parts.create_sequence(None, false),
+            parts.create_sequence(None, false),
+            parts.create_sequence(None, false),
+        );
+        parts.sequence_mut(playing).expect("made").playing = true;
+        let q = parts.sequence_mut(quiet).expect("made");
+        q.letterbox = false;
+        q.playing = true;
+        let ui = cx.interface.ui().expect("the interface");
+        let caption = crate::neuronet::arrival_text::ensure(ui, &mut cx.core.nn_arrival_text)
+            .expect("the caption");
+        frames(states, cx, 1);
+        let session = cx
+            .core
+            .oracle
+            .as_ref()
+            .expect("run")
+            .script
+            .session()
+            .to_vec();
+        assert!(
+            session
+                .iter()
+                .any(|l| l.contains("USER_CANCEL") && l.contains("down=1")),
+            "{session:#?}"
+        );
+        let parts = &cx.core.location_parts.sequences;
+        assert!(parts.sequence(playing).expect("kept").skip);
+        assert!(!parts.sequence(held).expect("kept").skip);
+        assert!(!parts.sequence(quiet).expect("kept").skip);
+        let ui = cx.interface.ui().expect("the interface");
+        // `NnArrivalTextHurry` cut the delay of 4 to 1; the frame's
+        // interface update then counted one frame off it.
+        let delay = ui
+            .widget::<crate::neuronet::arrival_text::NnArrivalText>(caption)
+            .expect("live")
+            .delay;
+        assert!(delay > 0.9 && delay < 1.0, "{delay}");
+        assert!(!cx.core.events.borrow().gf_script.skip, "taken");
+        // LeaveIntroBase's Shutdown.
+        IntroFocus::default().leave_intro_base(cx);
+        assert!(!registered(cx));
+    });
+}

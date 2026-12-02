@@ -165,6 +165,8 @@ fn the_shots_equal_the_cpp_clients() {
         cli: std::rc::Rc::new(game_app::cli_arch::CliArchDb::from_config(
             &data_root, &config,
         )),
+        debris: std::rc::Rc::default(),
+        fuses: std::rc::Rc::default(),
     };
     let equipment = newplayer_equipment(&mut data);
     let data = Arc::new(data);

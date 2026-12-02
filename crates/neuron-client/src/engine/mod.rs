@@ -109,11 +109,11 @@ use crate::window::DisplayMode;
 pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
-pub use frame::{FrameInput, FrameMouse, FrameReport};
+pub use frame::{FadeOverlay, FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
-pub use scene_fx::{SceneDraw, SceneEffects};
+pub use scene_fx::{BACKDROP_FAR, FanVertex, SceneDraw, SceneEffects, SceneFan};
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
     SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
@@ -121,7 +121,7 @@ pub use scene_host::{
 };
 pub use shapes::StackShapes;
 pub use sound::{SoundId, SoundInfo, SoundTables};
-pub use space_fx::EngineFx;
+pub use space_fx::{EngineFx, StarShape};
 
 /// The interface's shared mesh and material file (`Win3DStartupManager`).
 const INTERFACE_GENERIC: &[u8] = b"interface\\interface.generic.vms";
@@ -234,6 +234,15 @@ pub struct EffectId(usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeformableId(usize);
 
+impl DeformableId {
+    pub(super) fn new(index: usize) -> Self {
+        Self(index)
+    }
+    pub(super) fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// What [`Engine::create_character_deformable`] made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharacterBody {
@@ -280,6 +289,55 @@ struct Model {
     /// The extra material files resolved for it
     /// ([`Engine::create_model_with_materials`]), released with it.
     materials: Vec<MaterialEntry>,
+}
+
+/// One room object of [`Engine::set_room_scene`]: an engine instance's
+/// root, its layer (`FRoomObject::Layer`, signed: background layers below
+/// 0 come first), its fog enable and its lights (`ApplyObjectLighting`'s
+/// `FOGENABLE`, `AMBIENT` and registered lights).
+#[derive(Clone, Debug)]
+pub struct RoomObjectDraw {
+    pub root: InstanceId,
+    pub layer: i8,
+    /// `FRoomObject::RenderMode`: 0 the instance's own draw, 1 a star
+    /// sphere (`DrawStarsphere`), 2 a backdrop (`DrawBackdrop`).
+    pub render: i32,
+    pub fog: bool,
+    pub lighting: Option<light::ModelLighting>,
+}
+
+/// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
+/// `FOGDENSITY`, `FOGTABLEMODE` and `FOGVERTEXMODE`, with `FOGENABLE` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoomFog {
+    pub color: u32,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+    pub table_mode: u32,
+    pub vertex_mode: u32,
+}
+
+/// What [`Engine::set_room_scene`] draws: the room's objects and its fog
+/// (`None`: the fog disabled, `Win3DDisable(FOG)`).
+#[derive(Clone, Debug, Default)]
+pub struct RoomScene {
+    pub objects: Vec<RoomObjectDraw>,
+    pub fog: Option<RoomFog>,
+    /// The room's characters (`FCharacterObject::DrawOpaque`): each body in
+    /// the room camera's view has its levels set (`IDeformable::SetLod`
+    /// with the frame's time) and is drawn. `None` draws every deformable
+    /// model as it is (no room).
+    pub characters: Option<Vec<RoomCharacterDraw>>,
+}
+
+/// A character of the room: its body and the level of each part
+/// (`PickLods`; -1 for none), or `None` when its bounding sphere is out
+/// of the room camera's view (`MiscUtilSphereInView`) and it is not drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomCharacterDraw {
+    pub body: DeformableId,
+    pub lods: Option<[i32; 4]>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).
@@ -470,6 +528,12 @@ pub struct Engine<B: Backend + 'static> {
     deformable_events: Vec<DeformableEvent>,
     appearance: Option<Appearance>,
     effects: Vec<Option<LiveEffect>>,
+    /// The visual effects' references (`VisEffectArchAddRef`): by
+    /// nickname, the use count and the texture libraries' material entries.
+    vis_refs: std::collections::HashMap<Vec<u8>, VisRef>,
+    /// `G_AleLib`: the `.ale` files loaded, by lower-cased name, with their
+    /// use counts (a release unloads nothing).
+    ale_lib: std::collections::HashMap<Vec<u8>, i32>,
     /// The frames run, numbering the effects' per-frame calls.
     frame_index: u64,
     /// Second compose, update or draw calls on one effect in one frame.
@@ -487,6 +551,9 @@ pub struct Engine<B: Backend + 'static> {
     /// `G_EffectShapeDB`: the `[Data] effect_shapes` files' shapes
     /// (`WarmUpEffectShapes`), which the beams' texture comes from.
     effect_shape_db: ShapeDb,
+    /// `G_StarSphereShapeDB`: `solar\\StarArch.ini`'s shapes, the suns'
+    /// glows and centres ([`Engine::load_star_shapes`]).
+    star_shape_db: ShapeDb,
     ime: Option<ImeBoxes>,
     /// The game options the draw reads, at the reference's defaults until
     /// the game sets them (P5).
@@ -494,6 +561,9 @@ pub struct Engine<B: Backend + 'static> {
     /// The engine lights' registered list.
     pub lights: lights::EngineLights,
     models: Vec<Option<Model>>,
+    /// The room's objects the frame draws after the models
+    /// ([`Engine::set_room_scene`]).
+    room_scene: std::cell::RefCell<RoomScene>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
@@ -938,6 +1008,8 @@ impl<B: Backend + 'static> Engine<B> {
             #[cfg(windows)]
             audio_device,
             particles,
+            vis_refs: std::collections::HashMap::new(),
+            ale_lib: std::collections::HashMap::new(),
             particle_batcher: false,
             fx_meshes: FxMeshes::default(),
             scene,
@@ -960,10 +1032,12 @@ impl<B: Backend + 'static> Engine<B> {
             cursors,
             ui_shape_db,
             effect_shape_db: ShapeDb::new(),
+            star_shape_db: ShapeDb::new(),
             ime: Some(ime),
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
             models: Vec::new(),
+            room_scene: std::cell::RefCell::new(RoomScene::default()),
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
@@ -1004,6 +1078,16 @@ impl<B: Backend + 'static> Engine<B> {
     /// The render stack and the render manager.
     pub fn render(&self) -> RefMut<'_, RenderSide<B>> {
         self.render.borrow_mut()
+    }
+
+    /// The `high_detail_textures` performance option
+    /// ([`RenderStack::apply_high_detail_textures`]); the port's devices
+    /// do not answer the video memory query, so it is never low.
+    pub fn apply_high_detail_textures(&self, value: f32) {
+        self.render
+            .borrow_mut()
+            .stack
+            .apply_high_detail_textures(value, false);
     }
 
     /// The render device (through the render side).
@@ -1379,6 +1463,17 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// The room for the frames that follow (`RoomControlDraw`'s opaque
+    /// pass), replacing the one before; a scene without objects draws
+    /// nothing. The frame draws the objects after the models and before the
+    /// deformables: the pass's states and the room's fog first, then each
+    /// object by its signed layer (the list's order within a layer) with
+    /// its fog enable and its lights as a model's; then the states again,
+    /// a white ambient and no lights.
+    pub fn set_room_scene(&mut self, scene: RoomScene) {
+        *self.room_scene.borrow_mut() = scene;
+    }
+
     /// The mesh parts `ComputeLodPick` walks for a model: each part's name
     /// (`FindArchetypeChild`; "Root" for a model of one part), its render
     /// archetype handle and its level count (`GetArchetypeLodCount`, 0
@@ -1665,57 +1760,8 @@ impl<B: Backend + 'static> Engine<B> {
         meshes: &[Option<Vec<u8>>; 4],
         low_lod: bool,
     ) -> Result<CharacterBody, EngineError> {
-        let data = self
-            .data
-            .clone()
-            .ok_or_else(|| EngineError::Open(String::new()))?;
-        let (flags, child_limit) = if low_lod { (2, 3) } else { (0, 2) };
-        let mut desc: Vec<PartDesc> = Vec::new();
-        let mut owner = Vec::new();
-        for (index, mesh) in meshes.iter().enumerate() {
-            let Some(path) = mesh.as_ref().filter(|m| !m.is_empty()) else {
-                continue;
-            };
-            desc.push(PartDesc {
-                lod_count: 16,
-                lods: vec![LodDesc::default(); 16],
-                path: Some(path.clone()),
-                flags,
-                lod_limit: if index == 0 { u32::MAX } else { child_limit },
-            });
-            owner.push(index);
-        }
-        let mut open = |d: &PartDesc| -> Option<Box<dyn FileSystem>> {
-            let p = d.path.clone()?;
-            UtfFileSystem::open(&data, &FsDesc::read(&p).with_implementation(b"UTF"))
-                .ok()
-                .map(|fs| Box::new(fs) as Box<dyn FileSystem>)
-        };
-        let index = self.deformables.borrow().len();
-        let made = {
-            let mut side = self.render.borrow_mut();
-            self.deform_host.set_current(Some(index));
-            let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-            self.deform
-                .create(&mut desc, 0, 0, &mut open, &mut services)
-        };
-        self.deform_host.set_current(None);
-        self.links.borrow_mut().take_made();
-        apply_extents(&self.scene, &self.links);
-        let instance = made.map_err(|_| EngineError::Deformable(String::new()))?;
-        self.deformables.borrow_mut().push(Some(instance));
-        let mut body = CharacterBody {
-            id: DeformableId(index),
-            counts: [0; 4],
-            fractions: [[0.0; 16]; 4],
-        };
-        for (d, &part) in desc.iter().zip(&owner) {
-            body.counts[part] = d.lod_count;
-            for (slot, lod) in d.lods.iter().enumerate().take(16) {
-                body.fractions[part][slot] = lod.fraction;
-            }
-        }
-        Ok(body)
+        self.instances()
+            .create_character_deformable(meshes, low_lod)
     }
 
     /// `IDeformable::SetPosePos` (slot 19), `SetPoseOri` (slot 20) and
@@ -1727,24 +1773,8 @@ impl<B: Backend + 'static> Engine<B> {
         orient: Option<&[f32; 9]>,
         height: Option<f32>,
     ) {
-        let mut models = self.deformables.borrow_mut();
-        let Some(Some(instance)) = models.get_mut(id.0) else {
-            return;
-        };
-        let mut side = self.render.borrow_mut();
-        self.deform_host.set_current(Some(id.0));
-        let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-        if let Some(p) = pos {
-            instance.set_pose_pos(p, &mut services);
-        }
-        if let Some(o) = orient {
-            instance.set_pose_ori(o, &mut services);
-        }
-        if let Some(h) = height {
-            instance.set_height(h, &mut services);
-        }
-        drop(services);
-        self.deform_host.set_current(None);
+        self.instances()
+            .set_deformable_pose(id, pos, orient, height);
     }
 
     /// A deformable model, for its `IDeformable` calls.
@@ -1773,19 +1803,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// Destroys a deformable model (`IDeformable::Destroy`: its list of
     /// animations and aim events first).
     pub fn destroy_deformable(&mut self, id: DeformableId) {
-        let taken = self
-            .deformables
-            .borrow_mut()
-            .get_mut(id.0)
-            .and_then(Option::take);
-        let Some(instance) = taken else {
-            return;
-        };
-        let mut side = self.render.borrow_mut();
-        self.deform_host.set_current(Some(id.0));
-        let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-        self.deform.destroy(instance, &mut services);
-        self.deform_host.set_current(None);
+        self.instances().destroy_deformable(id);
     }
 
     /// A scene script (`.thn`) of the data, loaded, built and started.
@@ -1855,9 +1873,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// A deformable model's bounding sphere (`GetBoundSphere`): the radius
     /// and the centre of its first part.
     pub fn deformable_bounds(&mut self, id: DeformableId) -> Option<(f32, [f32; 3])> {
-        let models = self.deformables.borrow();
-        let instance = models.get(id.0)?.as_ref()?;
-        instance.bound_sphere(&mut self.deform.meshes)
+        self.instances().deformable_bounds(id)
     }
 
     /// Places a deformable model: its root bone's transform, the tree
@@ -1898,6 +1914,7 @@ impl<B: Backend + 'static> Engine<B> {
             montage.clear(&mut lib);
             self.ui_shape_db.clear(&mut lib);
             self.effect_shape_db.clear(&mut lib);
+            self.star_shape_db.clear(&mut lib);
             self.cursors.shapes.clear(&mut lib);
         }
         log(Stage::Ui);
@@ -2139,4 +2156,92 @@ fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
         }
     }
     ui.current_cursor = cursors.current().map(|c| c.name.clone());
+}
+
+/// A visual effect's run time (`FVisEffectArch`'s `RefCount` and
+/// `TextureSlots`).
+#[derive(Debug, Default)]
+struct VisRef {
+    count: i32,
+    textures: Vec<instances::MaterialEntry>,
+}
+
+impl<B: Backend + 'static> Engine<B> {
+    /// `VisEffectArchAddRef`: a referenced visual effect only counts up;
+    /// the first reference resolves its texture libraries
+    /// (`VisEffectArchLoadTextures`: `ResolveMaterialEntry(name, true, -1)`
+    /// each, a name that does not resolve reported and left out) and loads
+    /// its `.ale` (`AleLibLoad`). The reports, in order.
+    pub fn vis_add_ref(&mut self, vis: &crate::render::effects::host::ParticleVis) -> Vec<String> {
+        let mut reports = Vec::new();
+        if let Some(entry) = self.vis_refs.get_mut(&vis.nickname)
+            && entry.count > 0
+        {
+            entry.count += 1;
+            return reports;
+        }
+        let mut textures = Vec::new();
+        for name in &vis.textures {
+            match self.instances().resolve_material_entry(name, true) {
+                Some(entry) => textures.push(entry),
+                None => reports.push(format!(
+                    "Client\\cmn\\VisEffectArch.cpp(358) : *** ERROR: [VisEffect] temp: Failed to load texture library: {}.  Removing from txm list.",
+                    lossy(name)
+                )),
+            }
+        }
+        if vis.particlefx.is_empty() {
+            reports.push(
+                "Client\\cmn\\VisEffectArch.cpp(314) : *** ERROR: [VisEffect]: Missing ale file name!"
+                    .to_owned(),
+            );
+        } else if let Some(report) = self.ale_lib_load(&vis.particlefx) {
+            reports.push(report);
+        }
+        let entry = self.vis_refs.entry(vis.nickname.clone()).or_default();
+        entry.textures = textures;
+        entry.count += 1;
+        reports
+    }
+
+    /// `VisEffectArchRelease`: one reference fewer; the last gives its
+    /// texture libraries back and its `.ale`'s use (`AleLibRelease`, which
+    /// unloads nothing).
+    pub fn vis_release(&mut self, vis: &crate::render::effects::host::ParticleVis) {
+        let Some(entry) = self.vis_refs.get_mut(&vis.nickname) else {
+            return;
+        };
+        entry.count -= 1;
+        if entry.count != 0 {
+            return;
+        }
+        let textures = std::mem::take(&mut entry.textures);
+        for t in textures {
+            self.instances().release_material_entry(t);
+        }
+        if let Some(count) = self.ale_lib.get_mut(&vis.particlefx.to_ascii_lowercase()) {
+            *count -= 1;
+        }
+    }
+
+    /// `AleLibLoad`: a loaded `.ale` gains a use; otherwise its node and
+    /// effect libraries go into the particle system and it is registered
+    /// with one. The report of a file that does not load.
+    fn ale_lib_load(&mut self, path: &[u8]) -> Option<String> {
+        let key = path.to_ascii_lowercase();
+        if let Some(count) = self.ale_lib.get_mut(&key) {
+            *count += 1;
+            return None;
+        }
+        match self.load_effects(path) {
+            Ok(_) => {
+                self.ale_lib.insert(key, 1);
+                None
+            }
+            Err(_) => Some(format!(
+                "Client\\cmn\\ALELib.cpp(92) : *** ERROR: Failed to load {}.",
+                lossy(path)
+            )),
+        }
+    }
 }

@@ -24,13 +24,18 @@ on:
   push:
     paths:
       - ".github/workflows/client-oracle.yml"
-      - "CppSource/OutpostFrontier/oracle/**"
-      - "CppSource/OutpostFrontier/Client/oracle_*"
+      # All of the reference: the C++ runs are cached on CppSource's hash, so a change
+      # anywhere in it is re-run and judged (owner, 2026-12-01).
+      - "CppSource/**"
       - "crates/game-app/**"
       # The engine, cursor, input and formats the real exe runs on (owner, 2026-12-01).
       - "crates/neuron-client/**"
       - "crates/neuron-core/**"
       - "apps/outpost-frontier/**"
+      # Single player hosts GameLogic in the client, so the simulation and the server's
+      # rules decide what the client oracle compares (owner, 2026-12-01).
+      - "crates/game-sim/**"
+      - "crates/game-logic/**"
 
 concurrency:
   group: client-oracle-${{ github.ref }}
@@ -41,6 +46,14 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # The port runs a branch runs and compares (owner, 2026-12-02: "the full set on main, a
+  # subset on branches"): the short runs, basic play, the bar's characters (port-v1) and
+  # three story missions, about a third of the run time. Main and a manual run take every
+  # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
+  # skip a run not named.
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06' || '' }}
 
 jobs:
   client:
@@ -157,6 +170,8 @@ jobs:
         #          the port run port-bp1 (Phase 5's gate check of basic play); the user folder
         #          s2 left is put back afterwards, so l1 and the runs after it start from it
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
+        #   nb1    navbar_rooms.txt: the same save, then the navigation bar's commodity room
+        #          button clicked (P5.9, D1710)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
         #   b1     nn_bar.txt: the same save, then the NeuroNet bar's five panels opened through
@@ -317,6 +332,10 @@ jobs:
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
           $result += RunOracle 'b1' 'nn_bar.txt' 'none'
           $result += RunOracle 'v1' 'bar_screens.txt' 'none'
+          # j1: the bar's lady clicked (bar_juni.txt, D1723, owner 2026-12-02), after v1 from
+          # the user folder v1 leaves (port-j1 starts from j1's user-start).
+          $result += RunOracle 'j1' 'bar_juni.txt' 'none'
+          $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
           # point 2.5 km past Dock_Ring_he01_01 from its planet. The opening scene leaves the
@@ -491,6 +510,10 @@ jobs:
           "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
           # The mouse chain's diagnostics on stdout (activation, the device, the cursor drawn).
           $env:OUTPOST_MOUSE_TRACE = '1'
+          # The pointer parked in the screen corner, as for the C++ runs (section 8): the software
+          # cursor starts at the system pointer, clamped to the surface, so at its top-left pixel.
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
           $start = Get-Date
           $p = Start-Process -FilePath "$run\OutpostFrontierPort.exe" -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\port-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\port-stderr.txt"
           if (-not $p.WaitForExit(900000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
@@ -666,6 +689,11 @@ jobs:
           # and the comm receiver (P5.7): hud_comm.txt's new game from c1's user-start.
           cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The bar's characters (P5.9, D1712): bar_screens.txt from v1's user-start folder into
+          # the bar, whose characters (v1's charobj records) are made, in the room camera's view
+          # and drawn with triangles at v1's bar-entry frame; bp1's first base lists its five.
+          cargo test --locked -p outpost-frontier --test base_scene_draws -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compare the port's client with the C++ client
         # Run port against run w (both on a fresh user folder): keymap.jsonl whole, the IClient
@@ -696,13 +724,12 @@ jobs:
         # Run port against run w (both on a fresh user folder), in game-app's
         # tests/client_run_data.rs: session.jsonl's screen, dump and waitscreen records and the
         # script lines' results, and every tree.jsonl dump without rtti; the screenshots' names
-        # are compared (the port's PrintScreen). The intro base's room screen line is
-        # removed from both session.jsonl files before they are compared, and the dump heads'
-        # room is masked: the port does not enter the intro base yet (D1107). The Options page's
-        # key names, gamma row and video mode text are masked (D1111, compare::PORT_RUN). Each
+        # are compared (the port's PrintScreen), and so are the intro base's room screen line and
+        # the dump heads' room. The Options page's key names, gamma row and video mode text are
+        # masked (D1111, compare::PORT_RUN). Each
         # mask names its divergence row and the step prints the fields it hid per row (decision
-        # O53 (4)). The text windows' font-dependent heights are compared; the main menu column's
-        # six take D290's one pixel (compare::PORT_RUN_TOLERANCES), counted in the summary.
+        # O53 (4)). The text windows' font-dependent heights are compared exactly: both clients
+        # draw Agency FB in Arial on the runner (O29, O59), and compare::PORT_RUN_TOLERANCES is empty.
         if: ${{ always() }}
         shell: pwsh
         env:
@@ -800,6 +827,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
+          # Each port run prints its frames' phase times at quit (pace, pump, tick, draw; the
+          # oracle's phase timer, #401), which the step's last lines of the run's output show.
+          OUTPOST_ORACLE_TIMING: "1"
         run: |
           $run = "$env:RUNNER_TEMP\run"
           $exe = "$run\OutpostFrontierPort.exe"
@@ -807,11 +837,40 @@ jobs:
           $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
           # A panic's backtrace in the run's stderr, which the step prints.
           $env:RUST_BACKTRACE = '1'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $list = @(Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') })
-          # This shard's lines: every SHARDS-th line from line SHARD, so each shard takes a
-          # share of the mission runs.
+          # This shard's lines, balanced by each run's time (owner, 2026-12-02: rebalance the
+          # three jobs rather than add a fourth): longest first, each line to the shard with the
+          # least time so far. The seconds are the runs' times in run 46787464433 (taking every
+          # SHARDS-th line gave 45, 46 and 28 minutes; port-v1's is an estimate until its first run);
+          # a run not listed counts as 300 s. Each
+          # shard computes the same assignment from the same list.
+          $secs = @{ 'port-m01b' = 526; 'port-m10' = 510; 'port-m07' = 510; 'port-m13' = 506
+            'port-m06' = 506; 'port-m12' = 505; 'port-m09' = 504; 'port-m01a' = 416
+            'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
+            'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
+            'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
+            'port-v1' = 370; 'port-j1' = 400 }
+          if ($env:OUTPOST_PORT_RUNS) {
+            $only = $env:OUTPOST_PORT_RUNS -split '\s+'
+            $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
+            Write-Host "port runs on this branch: $($only -join ', ')"
+          }
           $shard = [int]$env:SHARD; $shards = [int]$env:SHARDS
-          $list = @(for ($i = $shard; $i -lt $list.Count; $i += $shards) { $list[$i] })
+          $weighed = @(for ($i = 0; $i -lt $list.Count; $i++) {
+            $n = ($list[$i].Trim() -split '\s+')[0]
+            $s = if ($secs.ContainsKey($n)) { $secs[$n] } else { 300 }
+            [pscustomobject]@{ Line = $list[$i]; Secs = $s; Order = $i }
+          })
+          $load = @(0) * $shards; $mine = @()
+          foreach ($w in @($weighed | Sort-Object @{ Expression = 'Secs'; Descending = $true }, @{ Expression = 'Order'; Ascending = $true })) {
+            $least = 0
+            for ($k = 1; $k -lt $shards; $k++) { if ($load[$k] -lt $load[$least]) { $least = $k } }
+            $load[$least] += $w.Secs
+            if ($least -eq $shard) { $mine += $w }
+          }
+          $list = @($mine | Sort-Object Order | ForEach-Object { $_.Line })
+          Write-Host "shard loads (s): $($load -join ', ')"
           Write-Host "shard $($shard + 1) of ${shards}: $(@($list | ForEach-Object { ($_.Trim() -split '\s+')[0] }) -join ', ')"
           foreach ($line in $list) {
             $f = $line.Trim() -split '\s+'
@@ -823,11 +882,21 @@ jobs:
             New-Item -ItemType Directory -Force (Split-Path $user) | Out-Null
             Copy-Item $from $user -Recurse -Force
             Get-ChildItem $user -Recurse -Filter '*.fl' | ForEach-Object { Write-Host "${name} save: $($_.FullName) $($_.LastWriteTime)" }
+            # The pointer parked in the screen corner before each run, as RunOracle does for the
+            # C++ runs: the software cursor starts at the pointer, so the previous run's last
+            # cursor (where its exit put the pointer) would otherwise be the next run's start.
+            [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
             $start = Get-Date
             $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\$name-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\$name-stderr.txt"
             # Five minutes a run, as the C++ runs have: a hung run is killed with its process
             # tree and named here instead of using up the step's and the job's time.
-            if (-not $p.WaitForExit(300000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 5 minutes, killed" } else { $code = $p.ExitCode }
+            # Eight minutes a run: with the base rooms drawn, a mission run takes about 245 s on
+            # the GPU-less runner (97 s before), so five minutes left too little room; a hang
+            # still fails here, named, rather than using up the shard's time.
+            # Twelve minutes a run (conductor, 2026-12-02): with the rooms' lights, backdrops and
+            # the scenes' props (the sky domes) drawn, a mission run takes about 333 s on the
+            # GPU-less runner and over 480 s on the slowest shard's.
+            if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 12 minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }

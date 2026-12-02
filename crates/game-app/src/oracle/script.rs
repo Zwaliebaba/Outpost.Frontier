@@ -21,6 +21,33 @@ pub const RAND_SEED: u32 = 0x4f52_4143;
 /// (`kOracleSettleFrames`).
 pub const SETTLE_FRAMES: u32 = 30;
 
+/// `RunRelativePath(path)`: `path` without the working directory `cwd`
+/// (`GetCurrentDirectoryA`, `None` when it failed or did not fit in
+/// `MAX_PATH`) when it starts with it, compared without regard to ASCII
+/// case, and then with the directory's own trailing separator (a drive
+/// root) or the path's next one; any other path as it is.
+#[must_use]
+pub fn run_relative_path<'a>(path: &'a [u8], cwd: Option<&[u8]>) -> &'a [u8] {
+    let Some(folder) = cwd.filter(|f| !f.is_empty() && f.len() < 0x104) else {
+        return path;
+    };
+    let Some(head) = path.get(..folder.len()) else {
+        return path;
+    };
+    if !head.eq_ignore_ascii_case(folder) {
+        return path;
+    }
+    let rest = &path[folder.len()..];
+    let is_sep = |b: u8| b == b'\\' || b == b'/';
+    if folder.last().copied().is_some_and(is_sep) {
+        return rest;
+    }
+    match rest.first() {
+        Some(&b) if is_sep(b) => &rest[1..],
+        _ => path,
+    }
+}
+
 /// What the script's commands need from the client.
 pub trait OracleHost {
     /// `TakeShot(label)`: the screenshot `name` (`shot_NNNN_<label>.bmp`);
@@ -55,6 +82,28 @@ pub trait OracleHost {
     /// The note when the line did not run.
     fn click_at(&mut self, spec: &str) -> Result<String, String> {
         let _ = spec;
+        Err("not ported yet".into())
+    }
+    /// `DoClickChar(key)`: the current room's character with the record
+    /// key clicked at its hotspot's centre through the gameflow's hotspot
+    /// handler (oracle instrumentation, P5.9).
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn click_char(&mut self, rest: &str) -> Result<String, String> {
+        let _ = rest;
+        Err("not ported yet".into())
+    }
+    /// `DoCharPos`: the current room's characters counted (the C++ also
+    /// writes each one's `charpos` layout record, which the port's tests
+    /// read from the hotspot tracker instead; oracle instrumentation,
+    /// P5.9).
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn char_pos(&mut self) -> Result<String, String> {
         Err("not ported yet".into())
     }
     /// `DoRow(rest)`: a list's row pressed.
@@ -287,6 +336,16 @@ impl OracleScript {
         self.session.push(j.finish());
     }
 
+    /// `OracleOnIntroConfig`'s `introcfg` record: the path
+    /// `LoadIntroConfigFromIni` opened, relative to the working directory
+    /// `cwd` ([`run_relative_path`]), and whether it opened.
+    pub fn note_intro_config(&mut self, path: &[u8], opened: bool, cwd: Option<&[u8]>) {
+        let mut j = self.head("introcfg");
+        j.str_bytes("path", run_relative_path(path, cwd))
+            .bool("opened", opened);
+        self.session.push(j.finish());
+    }
+
     fn last_screen(&mut self, kind: &str) -> Option<&mut u32> {
         match kind {
             "client" => Some(&mut self.last_client),
@@ -429,6 +488,8 @@ impl OracleScript {
             "key" => return host.key(rest),
             "click" => return host.click(rest),
             "clickat" => return host.click_at(rest),
+            "clickchar" => return host.click_char(rest),
+            "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
@@ -579,6 +640,39 @@ mod tests {
             lines[2],
             r#"{"frame":1,"rec":"script","line":2,"text":"command USER_NOPE","ok":false,"note":"no such command"}"#
         );
+    }
+
+    #[test]
+    fn the_intro_config_record_is_relative_to_the_run_folder() {
+        let mut s = OracleScript::start("", "s", "o");
+        s.note_intro_config(
+            b".\\data\\.\\data\\interface\\intro.ini",
+            false,
+            Some(b"C:\\run\\a"),
+        );
+        s.note_intro_config(
+            b"c:\\RUN\\a\\data\\interface\\intro.ini",
+            true,
+            Some(b"C:\\run\\a"),
+        );
+        assert_eq!(
+            &s.session()[1..],
+            [
+                r#"{"frame":0,"rec":"introcfg","path":".\\data\\.\\data\\interface\\intro.ini","opened":false}"#,
+                r#"{"frame":0,"rec":"introcfg","path":"data\\interface\\intro.ini","opened":true}"#,
+            ]
+        );
+        let r = |p: &'static [u8], cwd: Option<&[u8]>| run_relative_path(p, cwd);
+        // A drive root keeps its own separator; a longer folder name or no
+        // separator after it is not the folder.
+        assert_eq!(r(b"C:\\x.ini", Some(b"C:\\")), b"x.ini");
+        assert_eq!(
+            r(b"C:\\run\\ab\\x.ini", Some(b"C:\\run\\a")),
+            b"C:\\run\\ab\\x.ini"
+        );
+        assert_eq!(r(b"C:\\run", Some(b"C:\\run\\a")), b"C:\\run");
+        assert_eq!(r(b"C:\\run\\a/x.ini", Some(b"C:\\run\\a")), b"x.ini");
+        assert_eq!(r(b"C:\\run\\a\\x.ini", None), b"C:\\run\\a\\x.ini");
     }
 
     #[test]

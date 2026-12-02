@@ -27,6 +27,7 @@
 
 class IClient;
 class IChatClient;
+struct Costume;
 
 // The common head of an iclient.jsonl record, {"tick","seq","slot","m","a":{...}}; returns the
 // call's seq. SimStubCallEnd closes the open objects and writes the line.
@@ -38,6 +39,9 @@ void SimStubCallEnd(FOracleJson& J);
 // "present", or null for a null pointer.
 void SimStubPresence(FOracleJson& J, char const* Name, bool bPresent);
 void SimStubUintArray(FOracleJson& J, char const* Name, unsigned int const* Values, int Count);
+// A Costume's bytes with the accessory slots past AccessoryCount, which the sender never
+// fills, written as zeros (design/reference-build.md section 8).
+void SimStubCostume(FOracleJson& J, char const* Name, Costume const& Value);
 
 // P3.3, replication.jsonl: whether it is being written; the head of a line,
 // {"tick","seq","client","m"}; and the line written (sim_client_stub_replication.cpp).

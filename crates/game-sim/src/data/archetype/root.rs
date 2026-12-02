@@ -128,6 +128,11 @@ pub struct Root {
     /// `MaterialPaths`, read by `ReadUnknown`). `inherit` copies them;
     /// a redefinition keeps the record's own.
     pub material_paths: Vec<(CacheString, i32)>,
+    /// The client companion's `surface_hit_effects` lines (`FCliObj`'s
+    /// distance records, read by `ReadUnknown`): each a distance threshold
+    /// and its effects' ids, in file order. `inherit` copies them; a
+    /// redefinition keeps the record's own.
+    pub surface_hit_effects: Vec<(f32, Vec<u32>)>,
 }
 
 impl Default for Root {
@@ -146,6 +151,7 @@ impl Default for Root {
             has_rotation_inertia: false,
             phantom_physics: false,
             material_paths: Vec::new(),
+            surface_hit_effects: Vec::new(),
         }
     }
 }
@@ -197,6 +203,17 @@ impl Root {
             };
             let path = strings.alloc(&reader.value_string(), true);
             self.material_paths.push((path, id));
+        } else if reader.is_value(b"surface_hit_effects") {
+            // The companion's `ReadUnknown`: the threshold, then every
+            // value up to the first empty one an effect id.
+            let threshold = value_f32(reader, 0);
+            let mut ids = Vec::new();
+            let mut index = 1;
+            while !reader.is_value_empty(index) {
+                ids.push(create_id(&reader.value_string_at(index)));
+                index += 1;
+            }
+            self.surface_hit_effects.push((threshold, ids));
         } else {
             return false;
         }
