@@ -492,6 +492,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .unwrap_or_default();
             cx.core.mouse_buttons = buttons;
             let mut ime = w.ime();
+            cx.core.publish_script_events();
             let pumped = {
                 let route = input_router::KeyRoute {
                     events: &cx.core.events,
@@ -514,6 +515,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 }
                 pumped
             };
+            cx.core.apply_script_events();
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
