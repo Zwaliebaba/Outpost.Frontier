@@ -47,6 +47,13 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The port runs a branch runs and compares (owner, 2026-12-02: "the full set on main, a
+  # subset on branches"): the short runs, basic play and three story missions, about a
+  # third of the run time. Main and a manual run take every line of port_runs.txt. The
+  # shard step and the tests port_runs_data and mission_runs_data skip a run not named.
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-m01a port-m03 port-m06' || '' }}
+
 jobs:
   client:
     name: C++ client +oracle on a hosted runner
@@ -827,6 +834,11 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23 }
+          if ($env:OUTPOST_PORT_RUNS) {
+            $only = $env:OUTPOST_PORT_RUNS -split '\s+'
+            $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
+            Write-Host "port runs on this branch: $($only -join ', ')"
+          }
           $shard = [int]$env:SHARD; $shards = [int]$env:SHARDS
           $weighed = @(for ($i = 0; $i -lt $list.Count; $i++) {
             $n = ($list[$i].Trim() -split '\s+')[0]
