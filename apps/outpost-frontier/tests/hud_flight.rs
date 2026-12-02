@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use game_app::client::{ClientContext, client_states};
+use game_app::client::{ClientContext, client_at_exit_teardown, client_states};
 use game_app::client_state::ClientStateId;
 use game_app::frame::{FrameState, tick_client_frame};
 use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
@@ -424,11 +424,9 @@ const BASIC_PLAY_RUN: &str = "bp1";
 /// 2326).
 const BASIC_PLAY_MAX_FRAMES: u32 = 3000;
 
-/// The C++ base dump's roots the port does not make yet, each with its
-/// open temporary row: walk mode's panel (D1231) and the base's arrival
-/// caption (`NnArrivalTextShowBase` in `EnterGameflowBase`, D1293).
-const BASIC_PLAY_ABSENT_ROOTS: &[(&str, &str)] =
-    &[("D1231", "BaseWalkPanel"), ("D1293", "NN_ArrivalText")];
+/// The C++ base dump's roots this run does not make yet, each with its
+/// open temporary row: walk mode's panel (D1231).
+const BASIC_PLAY_ABSENT_ROOTS: &[(&str, &str)] = &[("D1231", "BaseWalkPanel")];
 
 /// The basic play run's dump labelled `label` in `session` lines.
 fn labelled_dump(session: &[String], label: &str) -> u32 {
@@ -853,13 +851,22 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     }
     let _ = fs::remove_dir_all(&user);
     let iclient = cx.core.iclient_lines();
-    let run = cx.core.oracle.as_mut().expect("the run");
-    run.take_draws();
     assert!(
         cx.core.quit_posted,
         "the script ends: frame {}, {:#?}",
         cx.core.frame,
-        run.script.session()
+        cx.core.oracle.as_ref().expect("the run").script.session()
+    );
+    // The exit's teardown, as `run`'s end runs it: at the quit's frame
+    // its last sound call is `main.cpp:474`'s `StopAllClientSounds`.
+    client_at_exit_teardown(&mut states, &mut cx);
+    let run = cx.core.oracle.as_mut().expect("the run");
+    run.take_draws();
+    let last = run.audio.lines.last().map_or("", String::as_str);
+    assert!(
+        last.starts_with(&format!(r#"{{"frame":{},"rec":"snd","#, cx.core.frame))
+            && last.ends_with(r#""m":"StopAllClientSoundsExceptArch","a":[0],"r":null}"#),
+        "{last}"
     );
     ClientRun {
         session: run.script.session().to_vec(),

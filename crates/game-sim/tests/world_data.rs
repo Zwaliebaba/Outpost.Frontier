@@ -1526,3 +1526,51 @@ fn an_object_reads_its_radius_from_its_root_instance() {
     let sized = solars.iter().filter(|&&h| radius(h) > 0.0).count();
     println!("{sized} of {} solars have a radius", solars.len());
 }
+
+/// Ship 16's bullet in the opening's fight at Freeport 7 (m01a's
+/// `fp7base`): each frame's ray, 3.634 long, from where the bullet was to
+/// where it is. The one that crosses the outer part's face hits that part
+/// (as the C++ client does), not the part behind it a few frames later.
+#[test]
+fn a_bullets_short_rays_hit_the_freeport_part_they_cross() {
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no freeport");
+        return;
+    };
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let station = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7"),
+                nickname: create_id(b"test_fp7"),
+                position: Vector::new(3600.0, 1000.0, -21000.0),
+                orientation: Matrix::IDENTITY,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the freeport spawns");
+    let system = world.get(station).unwrap().physical.system;
+    let physics = world.physics(system).expect("its physics");
+    // The bullet's positions on frames 1330 to 1336 of the trial.
+    let path = [
+        (3745.696, 949.8238, -21110.094),
+        (3742.7842, 950.6933, -21108.102),
+        (3739.8723, 951.5628, -21106.11),
+        (3736.9604, 952.4323, -21104.117),
+        (3734.0486, 953.3018, -21102.125),
+        (3731.1367, 954.1713, -21100.133),
+        (3728.2249, 955.0408, -21098.14),
+    ]
+    .map(|(x, y, z)| Vector::new(x, y, z));
+    let mut hit_frames = Vec::new();
+    for (frame, ray) in (1331..).zip(path.windows(2)) {
+        let hits = physics.find_ray_collisions(ray[0], ray[1], 8);
+        if let Some(h) = hits.first() {
+            hit_frames.push((frame, h.part_id));
+        }
+    }
+    assert_eq!(hit_frames, vec![(1335, 52_548_902)]);
+}

@@ -13,6 +13,9 @@
 //! light pass; here the light is only marked registered and enabled, as
 //! `EngineLightRegister` marks it.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use game_sim::ai::dock::look_matrix_yup;
 use neuron_core::math::{Matrix, Vector, transform_matrix};
 
@@ -171,10 +174,21 @@ impl EngineLight {
         }
         light.set_light(&local);
         light.set_position([frame[0], frame[1], frame[2]]);
+        let mut orient = [0.0; 9];
+        orient.copy_from_slice(&frame[3..]);
+        light.look_along(&orient, direction);
+        light.enable();
+        light
+    }
+
+    /// `direction` turned by `orient` (`TransformMatrix`), then
+    /// `EngineLightSetOrientation` with `LookMatrixYup` of it: what
+    /// `EngineLightCreate` and `SceneScript_Light`'s orientation push do.
+    pub fn look_along(&mut self, orient: &[f32; 9], direction: [f32; 3]) {
         let m = Matrix::from_rows([
-            [frame[3], frame[4], frame[5]],
-            [frame[6], frame[7], frame[8]],
-            [frame[9], frame[10], frame[11]],
+            [orient[0], orient[1], orient[2]],
+            [orient[3], orient[4], orient[5]],
+            [orient[6], orient[7], orient[8]],
         ]);
         let rotated = transform_matrix(
             &m,
@@ -185,13 +199,11 @@ impl EngineLight {
             },
         );
         let look = look_matrix_yup(rotated);
-        let mut orient = [0.0; 9];
+        let mut out = [0.0; 9];
         for (row, values) in look.m.iter().enumerate() {
-            orient[row * 3..row * 3 + 3].copy_from_slice(values);
+            out[row * 3..row * 3 + 3].copy_from_slice(values);
         }
-        light.set_orientation(orient);
-        light.enable();
-        light
+        self.set_orientation(out);
     }
 }
 
@@ -226,9 +238,110 @@ impl GfLightWrapper {
     }
 }
 
+/// A light wrapper the script light registry and its owner share (the
+/// reference's pointer to the `FGfLightWrapper`).
+pub type SharedLight = Rc<RefCell<GfLightWrapper>>;
+
+/// The script light registry's size (`kGfLightRegistrySize`).
+pub const LIGHT_REGISTRY_SIZE: usize = 0x40;
+
+/// The script light registry (`G_GfLightRegistry`, `G_GfLightEnabled`):
+/// each `SceneScript_Light`'s wrapper in a slot, with its enable byte.
+#[derive(Clone, Debug)]
+pub struct GfLightRegistry {
+    slots: Vec<Option<SharedLight>>,
+    enabled: Vec<u8>,
+}
+
+impl Default for GfLightRegistry {
+    fn default() -> Self {
+        GfLightRegistry {
+            slots: vec![None; LIGHT_REGISTRY_SIZE],
+            enabled: vec![0; LIGHT_REGISTRY_SIZE],
+        }
+    }
+}
+
+impl GfLightRegistry {
+    /// `GfLightRegistryAdd`: the first free slot takes the wrapper and its
+    /// enable byte; -1 when every slot is taken.
+    pub fn add(&mut self, light: SharedLight, on: bool) -> i32 {
+        match self.slots.iter().position(Option::is_none) {
+            Some(index) => {
+                self.slots[index] = Some(light);
+                self.enabled[index] = u8::from(on);
+                i32::try_from(index).unwrap_or(-1)
+            }
+            None => -1,
+        }
+    }
+
+    /// `GfLightRegistryCount`.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        LIGHT_REGISTRY_SIZE
+    }
+
+    /// `GfLightRegistryGet`: the slot's wrapper when its enable byte is 1.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&SharedLight> {
+        if self.enabled.get(index) != Some(&1) {
+            return None;
+        }
+        self.slots.get(index)?.as_ref()
+    }
+
+    /// `GfLightRegistrySetEnabled`.
+    pub fn set_enabled(&mut self, index: usize, on: bool) {
+        if let Some(e) = self.enabled.get_mut(index) {
+            *e = u8::from(on);
+        }
+    }
+
+    /// `GfLightRegistryIsEnabled`.
+    #[must_use]
+    pub fn is_enabled(&self, index: usize) -> bool {
+        self.enabled.get(index).is_some_and(|&e| e != 0)
+    }
+
+    /// `GfLightRegistryRemove`: the slot and its enable byte cleared.
+    pub fn remove(&mut self, index: usize) {
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = None;
+            self.enabled[index] = 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_registry_fills_its_first_free_slot_and_answers_enabled_slots() {
+        let mut registry = GfLightRegistry::default();
+        let make = || {
+            Rc::new(RefCell::new(GfLightWrapper::create(
+                &FRAME,
+                &light(1),
+                [0.0, 0.0, -1.0],
+                0,
+            )))
+        };
+        assert_eq!(registry.add(make(), true), 0);
+        assert_eq!(registry.add(make(), false), 1);
+        assert!(registry.get(0).is_some());
+        assert!(registry.get(1).is_none(), "disabled");
+        registry.set_enabled(1, true);
+        assert!(registry.get(1).is_some() && registry.is_enabled(1));
+        registry.remove(0);
+        assert!(registry.get(0).is_none());
+        assert_eq!(registry.add(make(), true), 0);
+        for _ in 2..LIGHT_REGISTRY_SIZE {
+            assert!(registry.add(make(), true) >= 0);
+        }
+        assert_eq!(registry.add(make(), true), -1, "full");
+    }
 
     fn light(kind: u32) -> D3dLight8 {
         let mut d = [0; 26];
