@@ -44,6 +44,7 @@ pub mod machine_warning;
 pub mod movies;
 pub mod neuronet;
 pub mod nn_preferences;
+pub mod nn_voice;
 pub mod objects;
 pub mod oracle;
 pub mod perf_options;
