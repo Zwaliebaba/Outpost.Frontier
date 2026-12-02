@@ -9,10 +9,8 @@
 //!   line (the server's messages to the client: the mission's start, its
 //!   objectives, the room's characters and behaviours);
 //! - `audio.jsonl`: every sound record before the script's `quit` (the
-//!   port's quit makes none of the C++ quit's sound calls yet, D1715), but
-//!   the intro base's at frame 0, which the port does not enter yet (D1107:
-//!   the records are left out of both runs, the count is printed and the
-//!   C++ run's `seq` numbers are taken down by it).
+//!   port's quit makes none of the C++ quit's sound calls yet, D1715), the
+//!   intro base's at frame 0 among them.
 //!
 //! The server's random draws differ from the C++'s once the client has
 //! drawn from the CRT's `rand`, which the C++ client and its in-process
@@ -94,37 +92,6 @@ fn upto(dir: &Path, file: &str, end: u32) -> Vec<String> {
         .collect()
 }
 
-/// The D1107 mask: the intro base's audio, at frame 0, left out, and the
-/// `seq` numbers of the sound calls after it taken down by the calls left
-/// out.
-fn without_intro_base(file: &str, records: Vec<String>) -> (Vec<String>, usize) {
-    if file != "audio.jsonl" {
-        return (records, 0);
-    }
-    let (masked, kept): (Vec<String>, Vec<String>) =
-        records.into_iter().partition(|l| frame(l) == Some(0));
-    let calls = masked.iter().filter(|l| l.contains("\"seq\":")).count();
-    let kept = kept.into_iter().map(|l| renumber(&l, calls)).collect();
-    (kept, masked.len())
-}
-
-/// The record with its `"seq"` number taken down by `by`.
-fn renumber(line: &str, by: usize) -> String {
-    let Some(at) = line.find("\"seq\":").map(|a| a + 6) else {
-        return line.to_string();
-    };
-    let digits = line[at..].bytes().take_while(u8::is_ascii_digit).count();
-    let Ok(seq) = line[at..at + digits].parse::<usize>() else {
-        return line.to_string();
-    };
-    format!(
-        "{}{}{}",
-        &line[..at],
-        seq.saturating_sub(by),
-        &line[at + digits..]
-    )
-}
-
 /// The first difference of two record lists, if any.
 fn first_difference(cpp: &[String], port: &[String]) -> Option<String> {
     for (i, (c, p)) in cpp.iter().zip(port).enumerate() {
@@ -189,11 +156,8 @@ fn the_mission_runs_equal_the_cpp_clients() {
             } else {
                 end
             };
-            let (c, c_masked) = without_intro_base(file, upto(&cpp, file, last));
-            let (p, p_masked) = without_intro_base(file, upto(&port, file, last));
-            if c_masked + p_masked > 0 {
-                println!("{mission} {file} masks: port D1107 {p_masked}; C++ D1107 {c_masked}");
-            }
+            let c = upto(&cpp, file, last);
+            let p = upto(&port, file, last);
             if file == "iclient.jsonl" && c.is_empty() {
                 failures.push(format!("{mission}: the C++ run has no IClient lines"));
                 continue;

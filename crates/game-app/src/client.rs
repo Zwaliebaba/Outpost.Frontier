@@ -15,11 +15,12 @@
 //! The states:
 //!
 //! - [`IntroFocus`] (client state 6): `Init`, `Destroy` and `Update` of
-//!   `client_state.cpp`'s `IntroFocus`. Not ported: the intro base
-//!   (`EnterClientLocationBase` of `Intro1_Base` when the intro draws its
-//!   scripts, with its audio mode, fade and script events; D1107), the logo
-//!   image (`Nav.LogoImage`) and the fade (D1108); the mission-offer reset
-//!   and the login manager's server lists have no state yet.
+//!   `client_state.cpp`'s `IntroFocus`, with the intro base entered at
+//!   `Init` and left by the menu (`LeaveIntroBase`) without the server.
+//!   Not ported: the intro base's per-frame tick and draw, its audio mode
+//!   and script events (D1107), the logo image (`Nav.LogoImage`) and its
+//!   fade (D1108); the mission-offer reset and the login manager's server
+//!   lists have no state yet.
 //! - [`SpaceEnvironment`] (client state 2, `SpaceApp`):
 //!   [`crate::space_state::enter_space`], then stream B's
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
@@ -53,7 +54,7 @@ use game_sim::protocol::to_server::SkipAutosave;
 use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
 use crate::audio::{Silent, SoundCalls, SoundLayer};
-use crate::base::location_controller::LocationController;
+use crate::base::location_controller::{LocationController, LocationHost};
 use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::engine_instance::InstanceEngine;
@@ -330,6 +331,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// (`intro.ini`), which `run` sets at start-up; the start-up values
     /// when the file did not open, as with the shipped relative data path.
     pub intro_config: crate::intro::config::IntroConfigState,
+    /// The menu asked to leave the intro base (`LeaveIntroBase`), which
+    /// the intro's update does with the interface after the menu's driver.
+    intro_base_leave: bool,
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
@@ -483,6 +487,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 skip_frame_draw: false,
                 hud_ini: None,
                 intro_config: crate::intro::config::IntroConfigState::default(),
+                intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
@@ -947,8 +952,25 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             let _ = std::fs::write(dir.join(crate::perf_options::FILE_NAME), text);
         }
     }
-    /// The intro base is not entered (D1107), so there is none to leave.
-    fn leave_intro_base(&mut self) {}
+    /// `LeaveIntroBase` when the intro draws its scripts
+    /// (`GetIntroConfigState()->bDrawScripts`): the player's base and
+    /// location cleared (`SetPlayerBaseIdbaseline(0)`,
+    /// `SetPlayerFactionScratchbaseline(0)`) now, the base left with the
+    /// interface after the menu's driver ([`IntroFocus::leave_intro_base`]).
+    fn leave_intro_base(&mut self) {
+        if !self.intro_config.draw_scripts {
+            return;
+        }
+        self.intro_base_leave = true;
+        if let Some(r) = self
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.login.selected.as_mut())
+        {
+            r.base_id = 0;
+            r.location_id = 0;
+        }
+    }
     fn start_loading_screen(&mut self) {
         self.loading_screen.started = true;
         self.loading_requested = true;
@@ -1864,6 +1886,55 @@ pub struct IntroFocus {
     pub nav: MenuNav,
 }
 
+impl IntroFocus {
+    /// `IntroFocus::Init`'s entry into the intro base, when the intro draws
+    /// its scripts and the latch is not 4: no server calls or waits from
+    /// the location controller (`SetClientLocationNoServerNotify(true)`),
+    /// the base of the configuration's pick (`Universe::get_base_id`), the
+    /// first settled frame cleared, the fade from black
+    /// (`SetFadeImmediate(1.0)`, `SetFadeTarget(0, 1 / GetFadeDuration())`),
+    /// then the controller reset, the base entered at its start room
+    /// (`EnterClientLocationBase`) and the navigation bar destroyed
+    /// (`NavBarDestroy`). Not ported (D1107): the audio mode, the script
+    /// manager's events, and the tick's rest (`+0x230`), which the scene's
+    /// per-frame tick reads.
+    fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let core = &mut cx.core;
+        core.location.no_server_notify = true;
+        let base = neuron_core::id::create_id(core.intro_config.intro_base().as_bytes());
+        self.nav.flag_22c = false;
+        fade_from_black(&mut core.cinema.fade);
+        let _ = with_location_host(cx, |controller, server, host| {
+            controller.reset();
+            controller.enter_base(base, server, host);
+            host.nav_bar_destroy();
+        });
+    }
+
+    /// `LeaveIntroBase` (`menu_enter_state.cpp`, inlined in the driver at
+    /// three places): the base left (`LeaveClientLocationBase`), the
+    /// script manager shut down (its sequences destroyed), the fade from
+    /// black again, and the location controller back to its server calls.
+    /// The player's base and location were cleared when the menu asked
+    /// ([`ClientCore`]'s `MenuHost::leave_intro_base`).
+    fn leave_intro_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+        let _ = with_location_host(cx, |controller, server, host| {
+            controller.leave_base(server, host);
+            host.destroy_all_sequences();
+        });
+        fade_from_black(&mut cx.core.cinema.fade);
+        cx.core.location.no_server_notify = false;
+    }
+}
+
+/// `SetFadeImmediate(1.0)`, then `SetFadeTarget(0, (float)(1.0 /
+/// GetFadeDuration()))`.
+fn fade_from_black(fade: &mut crate::cinema::FadeToBlack) {
+    fade.set_immediate(1.0);
+    let speed = (1.0 / f64::from(fade.duration)) as f32;
+    fade.set_target(0.0, speed);
+}
+
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::IntroFocus
@@ -1873,8 +1944,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// reset, the intro mode's request latched; latch 2 or 4 goes back to
     /// the game's return (state 0x13), 3 to the server list (5), 0 and 1 to
     /// the column (1), and every latch but 2, 3 and 4 starts single player,
-    /// state 0xd when that fails. Then the cursor. The logo (D1108) and the
-    /// intro base (D1107) are not ported.
+    /// state 0xd when that fails. Then the cursor, and the intro base
+    /// entered when the intro draws its scripts and the latch is not 4
+    /// ([`IntroFocus::enter_intro_base`]). The logo (D1108) is not
+    /// ported.
     fn init(&mut self, cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
         let core = &mut cx.core;
         core.shutdown_server_connection();
@@ -1901,6 +1974,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             ui.cursor_drawn = true;
         }
         cx.core.cursor_drawn = true;
+        if cx.core.intro_config.draw_scripts && cx.core.intro_mode_latch != 4 {
+            self.enter_intro_base(cx);
+        }
         true
     }
 
@@ -1927,7 +2003,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// `MenuStateDriverUpdate`; the menu's draw is the engine's frame after
     /// it, which a call that entered a state skips.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
-        let ClientContext { interface, core } = cx;
+        let ClientContext { interface, core } = &mut *cx;
         let Some(ui) = interface.ui() else {
             return 0;
         };
@@ -1935,6 +2011,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
         core.sync_loading_screen(ui);
+        if std::mem::take(&mut cx.core.intro_base_leave) {
+            Self::leave_intro_base(cx);
+        }
         code
     }
 }
@@ -2822,12 +2901,8 @@ pub struct Gameflow {
 const GAMEFLOW_CPP: &str = "Client\\gf\\Gameflow.cpp";
 
 impl Gameflow {
-    /// `f` with the location controller, its server over the client's link
-    /// and its host over the client's parts; then the host's base change
-    /// goes to the selected character (`G_PlayerBaseId`,
-    /// `G_PlayerFactionScratch`) and a failed synchronisation asks single
-    /// player to quit or disconnects multiplayer. Without a link or a
-    /// session's data, `f` does not run.
+    /// [`with_location_host`] with the state's flags beside it; then what
+    /// the sequences asked of the gameflow goes to the state.
     fn with_location<I: Interface, C: Clock, R>(
         &mut self,
         cx: &mut ClientContext<'_, I, C>,
@@ -2838,81 +2913,11 @@ impl Gameflow {
             &mut dyn crate::base::location_controller::LocationHost,
         ) -> R,
     ) -> Option<R> {
-        let (interface, core) = (&mut cx.interface, &mut cx.core);
-        let source = core.session.as_mut()?.world().data_host()?;
-        let game = core.session.as_mut()?.world().data_arc();
-        let single_player = !core.multiplayer;
-        let frame = core.frame;
-        let player_ship_archetype = core
-            .link
-            .as_ref()
-            .and_then(|l| l.receiver.login.selected.as_ref())
-            .map_or(0, |r| r.ship_archetype);
-        let player_connection = core
-            .link
-            .as_ref()
-            .map_or(0, |l| l.receiver.login.connection_id);
-        let mut f = Some(f);
-        let mut out = None;
-        let mut change = None;
-        let mut failed = false;
-        let mut effects = crate::base::location_host::GameflowEffects::default();
-        interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
-            let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
-                return;
-            };
-            let mut server = crate::base::location_controller::LinkServer {
-                link,
-                session: core.session.as_deref_mut(),
-                now: &mut *core.now,
-            };
-            let (oracle, layout, audio) = match core.oracle.as_mut() {
-                Some(r) => (
-                    Some(&mut r.script),
-                    Some((&mut r.layout, frame)),
-                    Some(&mut r.audio),
-                ),
-                None => (None, None, None),
-            };
-            let surface = ui.as_deref().map_or((1024, 768), |u| {
-                let s = u.camera.surface;
-                (s.width.cast_unsigned(), s.height.cast_unsigned())
-            });
-            // In the oracle mode every call into the client's sounds is
-            // logged (`audio.jsonl`).
-            let mut logged;
-            let sound: &mut dyn crate::audio::SoundCalls = match audio {
-                Some(log) => {
-                    logged = crate::audio::Logged {
-                        inner: sound,
-                        log,
-                        frame,
-                    };
-                    &mut logged
-                }
-                None => sound,
-            };
-            let mut host = core
-                .location_parts
-                .host(&source, sound, ui, oracle, single_player);
-            host.surface = surface;
-            host.arrival_text = Some(&mut core.nn_arrival_text);
-            host.game = Some(&game);
-            host.player_ship_archetype = player_ship_archetype;
-            host.player_connection = player_connection;
-            host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
-            host.layout = layout;
-            host.cinema = Some(&mut core.cinema);
-            out = Some(f(
-                &mut self.state,
-                &mut core.location,
-                &mut server,
-                &mut host,
-            ));
-            change = host.base_change;
-            failed = host.sync_failed;
-            effects = host.effects;
-        });
+        let frame = cx.core.frame;
+        let state = &mut self.state;
+        let (out, effects) = with_location_host(cx, |controller, server, host| {
+            f(state, controller, server, host)
+        })?;
         // What the sequences asked of the gameflow (`HoldGameflowTime`:
         // two frames on from this one).
         if effects.hold {
@@ -2924,24 +2929,111 @@ impl Gameflow {
         if let Some(locked) = effects.hotspot_lock {
             self.state.hotspot_lock = locked;
         }
-        if let Some(c) = change
-            && let Some(r) = core
-                .link
-                .as_mut()
-                .and_then(|l| l.receiver.login.selected.as_mut())
-        {
-            r.base_id = c.base;
-            r.location_id = c.location;
-        }
-        if failed {
-            if single_player {
-                core.quit_requested = true;
-            } else if let Some(l) = core.link.as_mut() {
-                l.receiver.login.server_disconnected = true;
-            }
-        }
-        out
+        Some(out)
     }
+}
+
+/// `f` with the location controller, its server over the client's link and
+/// its host over the client's parts; then the host's base change goes to
+/// the selected character (`G_PlayerBaseId`, `G_PlayerFactionScratch`) and
+/// a failed synchronisation asks single player to quit or disconnects
+/// multiplayer. `f`'s answer and what the sequences asked of the gameflow;
+/// without a link or a session's data, `f` does not run.
+fn with_location_host<I: Interface, C: Clock, R>(
+    cx: &mut ClientContext<'_, I, C>,
+    f: impl FnOnce(
+        &mut LocationController,
+        &mut dyn crate::base::location_controller::LocationServer,
+        &mut crate::base::location_host::ClientLocationHost<'_>,
+    ) -> R,
+) -> Option<(R, crate::base::location_host::GameflowEffects)> {
+    let (interface, core) = (&mut cx.interface, &mut cx.core);
+    let source = core.session.as_mut()?.world().data_host()?;
+    let game = core.session.as_mut()?.world().data_arc();
+    let single_player = !core.multiplayer;
+    let frame = core.frame;
+    let player_ship_archetype = core
+        .link
+        .as_ref()
+        .and_then(|l| l.receiver.login.selected.as_ref())
+        .map_or(0, |r| r.ship_archetype);
+    let player_connection = core
+        .link
+        .as_ref()
+        .map_or(0, |l| l.receiver.login.connection_id);
+    let mut f = Some(f);
+    let mut out = None;
+    let mut change = None;
+    let mut failed = false;
+    let mut effects = crate::base::location_host::GameflowEffects::default();
+    interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
+        let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
+            return;
+        };
+        let mut server = crate::base::location_controller::LinkServer {
+            link,
+            session: core.session.as_deref_mut(),
+            now: &mut *core.now,
+        };
+        let (oracle, layout, audio) = match core.oracle.as_mut() {
+            Some(r) => (
+                Some(&mut r.script),
+                Some((&mut r.layout, frame)),
+                Some(&mut r.audio),
+            ),
+            None => (None, None, None),
+        };
+        let surface = ui.as_deref().map_or((1024, 768), |u| {
+            let s = u.camera.surface;
+            (s.width.cast_unsigned(), s.height.cast_unsigned())
+        });
+        // In the oracle mode every call into the client's sounds is
+        // logged (`audio.jsonl`).
+        let mut logged;
+        let sound: &mut dyn crate::audio::SoundCalls = match audio {
+            Some(log) => {
+                logged = crate::audio::Logged {
+                    inner: sound,
+                    log,
+                    frame,
+                };
+                &mut logged
+            }
+            None => sound,
+        };
+        let mut host = core
+            .location_parts
+            .host(&source, sound, ui, oracle, single_player);
+        host.surface = surface;
+        host.arrival_text = Some(&mut core.nn_arrival_text);
+        host.game = Some(&game);
+        host.player_ship_archetype = player_ship_archetype;
+        host.player_connection = player_connection;
+        host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
+        host.layout = layout;
+        host.cinema = Some(&mut core.cinema);
+        out = Some(f(&mut core.location, &mut server, &mut host));
+        change = host.base_change;
+        failed = host.sync_failed;
+        effects = host.effects;
+    });
+    if let Some(c) = change
+        && let Some(r) = core
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.login.selected.as_mut())
+    {
+        r.base_id = c.base;
+        r.location_id = c.location;
+    }
+    if failed {
+        if single_player {
+            core.quit_requested = true;
+        } else if let Some(l) = core.link.as_mut() {
+            l.receiver.login.server_disconnected = true;
+        }
+    }
+    out.map(|out| (out, effects))
 }
 
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
