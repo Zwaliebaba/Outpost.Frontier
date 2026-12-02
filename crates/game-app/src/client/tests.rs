@@ -562,3 +562,75 @@ fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
         );
     });
 }
+
+/// The Gf script manager's `USER_CANCEL` (`FGfScriptManager::RegisterEvents`
+/// at `IntroFocus::Init`, `OnEvent`): the intro entry registers it; an
+/// oracle command reaching it with a letterboxed sequence marks the ones
+/// that play and may be skipped and hurries the arrival caption; the intro
+/// base's leave unregisters it. (Without a letterboxed sequence it falls
+/// through: `hud_events`' tests.)
+#[test]
+fn the_intro_base_registers_the_script_manager_for_the_cancel() {
+    use crate::hud_events::{EVENT_CANCEL, Handler};
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    let mut ui = plain_ui();
+    crate::neuronet::arrival_text::register(&mut ui.factory);
+    let script = "command USER_CANCEL\nwait 1000\n";
+    run_with(ui, script, &calls, &mut start, |states, cx| {
+        let registered = |cx: &Cx<'_>| {
+            cx.core
+                .events
+                .borrow()
+                .handlers(EVENT_CANCEL, 0)
+                .contains(&Handler::GfScriptManager)
+        };
+        assert!(registered(cx), "IntroFocus::Init's RegisterEvents");
+        // A letterboxed sequence that plays, one that does not, and one
+        // without the letterbox.
+        let parts = &mut cx.core.location_parts.sequences;
+        let (playing, held, quiet) = (
+            parts.create_sequence(None, false),
+            parts.create_sequence(None, false),
+            parts.create_sequence(None, false),
+        );
+        parts.sequence_mut(playing).expect("made").playing = true;
+        let q = parts.sequence_mut(quiet).expect("made");
+        q.letterbox = false;
+        q.playing = true;
+        let ui = cx.interface.ui().expect("the interface");
+        let caption = crate::neuronet::arrival_text::ensure(ui, &mut cx.core.nn_arrival_text)
+            .expect("the caption");
+        frames(states, cx, 1);
+        let session = cx
+            .core
+            .oracle
+            .as_ref()
+            .expect("run")
+            .script
+            .session()
+            .to_vec();
+        assert!(
+            session
+                .iter()
+                .any(|l| l.contains("USER_CANCEL") && l.contains("down=1")),
+            "{session:#?}"
+        );
+        let parts = &cx.core.location_parts.sequences;
+        assert!(parts.sequence(playing).expect("kept").skip);
+        assert!(!parts.sequence(held).expect("kept").skip);
+        assert!(!parts.sequence(quiet).expect("kept").skip);
+        let ui = cx.interface.ui().expect("the interface");
+        // `NnArrivalTextHurry` cut the delay of 4 to 1; the frame's
+        // interface update then counted one frame off it.
+        let delay = ui
+            .widget::<crate::neuronet::arrival_text::NnArrivalText>(caption)
+            .expect("live")
+            .delay;
+        assert!(delay > 0.9 && delay < 1.0, "{delay}");
+        assert!(!cx.core.events.borrow().gf_script.skip, "taken");
+        // LeaveIntroBase's Shutdown.
+        IntroFocus::leave_intro_base(cx);
+        assert!(!registered(cx));
+    });
+}
