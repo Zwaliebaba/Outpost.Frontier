@@ -95,6 +95,8 @@ pub struct RenderScene<'a> {
     /// The client's object database (the lead markers' bucket; the
     /// waypoint's solar is registered in it).
     pub objects: &'a mut crate::objects::ClientObjects,
+    /// The player's visit flags (the targetable objects' captions).
+    pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
 }
 
 /// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
