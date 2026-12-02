@@ -193,6 +193,7 @@ fn freeport_7s_fuses_draw_as_the_oracle_draws() {
     let mut fx = game_app::fx_host::no_fx();
     let mut rng = CrtRand::default();
     let mut fuses = ClientFuses::default();
+    let mut flashes = game_app::camera_particles::CameraFlashes::default();
     let first = *calls.keys().next().expect("a call");
     let last = *cpp.keys().last().expect("a draw");
     let mut port: BTreeMap<u32, usize> = BTreeMap::new();
@@ -210,6 +211,8 @@ fn freeport_7s_fuses_draw_as_the_oracle_draws() {
                 particles: true,
             },
             rng: &mut rng,
+            flashes: &mut flashes,
+            camera: None,
         };
         for info in calls.get(&frame).into_iter().flatten() {
             let key = keys[&info.object_id];
@@ -229,6 +232,13 @@ fn freeport_7s_fuses_draw_as_the_oracle_draws() {
         }
     }
     log_draws(false);
+    // The base's three `start_cam_particles` (`gf_whiteflash`) each start
+    // the white flash; without a listener camera each starts opaque.
+    assert_eq!(
+        flashes.fades,
+        [game_app::camera_particles::FlashFade::Out; 3],
+        "Freeport 7's three white flashes"
+    );
     let lists: usize = fuses.lists.values().map(Vec::len).sum();
     println!(
         "{} fuses on {} objects; {total} C++ draws over {} frames, {} here",
