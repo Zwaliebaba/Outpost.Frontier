@@ -1249,6 +1249,7 @@ fn the_space_effects_drive_an_engine_effect() {
             nickname: b"gf_TLR_tube".to_vec(),
             effect_crc: neuron_core::fx_data::name_hash(b"gf_TLR_tube"),
             particlefx: b"fx\\misc\\gf_tlr_tube.ale".to_vec(),
+            textures: Vec::new(),
         }),
         vis_generic: None,
     };
@@ -1533,4 +1534,75 @@ fn a_room_objects_batched_glass_draws_in_the_room_pass() {
     }
     engine.set_room_scene(neuron_client::engine::RoomScene::default());
     engine.destroy_model(dome);
+}
+
+/// The owner's missing hits and explosions (2026-12-02): a visual effect's
+/// first reference (`VisEffectArchAddRef`, as `ParticleEffect::start_effect`
+/// makes it before `CreateEffect`) loads its `.ale` and its texture
+/// libraries, so the effect library knows the effect; nothing else loads
+/// them. A hull hit's vis (`gf_br_hull_impact01`, two `.txm`) is unknown
+/// before and created after; the last release keeps the library.
+#[test]
+fn a_visual_effects_first_reference_loads_its_ale_and_textures() {
+    use neuron_client::render::effects::host::ParticleVis;
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("FX").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let vis = ParticleVis {
+        nickname: b"gf_br_hull_impact01".to_vec(),
+        effect_crc: (-189_004_341_i32).cast_unsigned(),
+        particlefx: b"fx\\hull_hits\\gf_br_hull_impact01.ale".to_vec(),
+        textures: vec![b"fx\\kioncannon.txm".to_vec(), b"fx\\sarma.txm".to_vec()],
+    };
+    assert!(
+        engine.create_effect(b"gf_br_hull_impact01").is_err(),
+        "no .ale is loaded before a reference"
+    );
+    assert_eq!(engine.vis_add_ref(&vis), Vec::<String>::new());
+    let effect = engine
+        .create_effect(b"gf_br_hull_impact01")
+        .expect("the hit, from its .ale");
+    engine.destroy_effect(effect);
+    // A second reference loads nothing again; the last release keeps the
+    // effect library (`AleLibRelease` unloads nothing).
+    assert_eq!(engine.vis_add_ref(&vis), Vec::<String>::new());
+    engine.vis_release(&vis);
+    engine.vis_release(&vis);
+    let again = engine
+        .create_effect(b"gf_br_hull_impact01")
+        .expect("still known");
+    engine.destroy_effect(again);
+    // An `.ale` that does not load is reported (a texture library that
+    // does not open is an empty cache entry, as the reference's cache
+    // keeps it).
+    let missing = ParticleVis {
+        nickname: b"no_such_vis".to_vec(),
+        effect_crc: 1,
+        particlefx: b"fx\\no_such.ale".to_vec(),
+        textures: vec![b"fx\\no_such.txm".to_vec()],
+    };
+    let reports = engine.vis_add_ref(&missing);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].contains("Failed to load fx\\no_such.ale"));
 }

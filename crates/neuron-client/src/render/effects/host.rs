@@ -14,8 +14,11 @@ pub struct ParticleVis {
     pub nickname: Vec<u8>,
     /// +0x04 `effect_crc`, the effect library's key.
     pub effect_crc: u32,
-    /// +0x08 `particlefx`, the `.ale` file, for the reports.
+    /// +0x08 `particlefx`, the `.ale` file the first reference loads.
     pub particlefx: Vec<u8>,
+    /// +0x0c `textures`: the texture libraries the first reference
+    /// resolves (`VisEffectArchLoadTextures`).
+    pub textures: Vec<Vec<u8>>,
 }
 
 /// Why [`ParticleHost::create`] made nothing.
