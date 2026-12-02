@@ -2244,6 +2244,10 @@ impl<C: Clock> ClientCore<'_, C> {
                     debris: std::rc::Rc::new(crate::debris_arch::DebrisArchDb::from_config(
                         source, &config,
                     )),
+                    fuses: std::rc::Rc::new(crate::client_fuse::ClientFuseDb::load_all(
+                        source,
+                        &session.world_ref().data().fuse_files,
+                    )),
                 }
             }));
         }
@@ -2518,6 +2522,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
+        // `StopAllClientSounds` (line 1312): every sound stopped.
+        stop_all_client_sounds(cx);
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
@@ -2922,6 +2928,28 @@ impl crate::keymap::KeyMapFiles for LoadedKeyMap {
     }
 }
 
+/// `StopAllClientSounds` on the client's sounds, logged in the oracle mode
+/// (`audio.jsonl`).
+fn stop_all_client_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    let frame = cx.core.frame;
+    let oracle = &mut cx.core.oracle;
+    cx.interface.with_sound(&mut |s| {
+        let mut logged;
+        let s: &mut dyn SoundCalls = match oracle.as_mut() {
+            Some(r) => {
+                logged = crate::audio::Logged {
+                    inner: s,
+                    log: &mut r.audio,
+                    frame,
+                };
+                &mut logged
+            }
+            None => s,
+        };
+        s.stop_all_except(0);
+    });
+}
+
 /// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
 /// without an interface) and its mission message.
 fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
@@ -3006,6 +3034,14 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let (interface, core) = (&mut cx.interface, &mut cx.core);
     let source = core.session.as_mut()?.world().data_host()?;
     let game = core.session.as_mut()?.world().data_arc();
+    // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
+    // process's one slider, which the rooms' props, scenes, fog and
+    // character detail read (not before the option was applied).
+    if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
+        && value.to_bits() != (-1.0f32).to_bits()
+    {
+        game.rtc_slider.slider.set(value);
+    }
     let single_player = !core.multiplayer;
     let frame = core.frame;
     let player_ship_archetype = core
