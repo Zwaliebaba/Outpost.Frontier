@@ -494,6 +494,8 @@ pub struct SpaceApp {
     /// The live effects, walked in the frame's draw phase
     /// (`SpaceEffectsDrawFrame`).
     pub effects: crate::space_effects::SpaceEffects,
+    /// The destroyed objects' explosions and debris.
+    pub destruction: crate::destruction::Destruction,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
@@ -581,6 +583,7 @@ impl SpaceApp {
             rand: neuron_core::rng::CrtRand::default(),
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
+            destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
@@ -776,6 +779,13 @@ where
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
+        // The deaths this frame's delivery queued (`Slot19c`).
+        let deaths = std::mem::take(&mut link.receiver.deaths);
+        run_destruction(app, link, world, &mut weapons, |d, cx| {
+            for death in deaths {
+                d.die(death, cx);
+            }
+        });
         // The shots this frame's delivery queued (`slot_34`).
         remote_fire(app, link, world, &mut weapons, single_player);
     }
@@ -793,6 +803,9 @@ where
         for m in reports {
             link.send(ToServer::Client(m));
         }
+        // The explosions' and the debris' updates (the client objects'
+        // `ActionDB` and `FClientDebrisGameobj::update`).
+        run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
     let ship = link
         .receiver
@@ -916,6 +929,44 @@ where
     );
     app.refresh_effect_camera();
     next_state(app, link)
+}
+
+/// `f` on the space state's destruction with its context: the world, the
+/// client's objects, the effects with the weapons' effect archetypes, the
+/// particle system, the player's ship and the client's `rand()`. The
+/// debris archetypes come from the weapons' data.
+fn run_destruction<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    f: impl FnOnce(&mut crate::destruction::Destruction, &mut crate::destruction::DestructionCx<'_>),
+) {
+    let data = app.weapon_data.clone();
+    if app.destruction.debris_db.is_none() {
+        app.destruction.debris_db = Some(data.debris.clone());
+    }
+    let player = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    // The client's `rand()` lives in its objects: taken out for the call
+    // and put back (it stays linked to the shared one).
+    let objects = &mut link.receiver.objects;
+    let mut rng = std::mem::take(&mut objects.rand);
+    let mut cx = crate::destruction::DestructionCx {
+        world,
+        objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        player,
+        rng: &mut rng,
+    };
+    f(&mut app.destruction, &mut cx);
+    link.receiver.objects.rand = rng;
 }
 
 /// `ProcessPendingSystemSwitch`'s landing (`space_state.cpp:829-838`): a
