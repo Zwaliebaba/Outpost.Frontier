@@ -21,13 +21,15 @@
 //! test (`UpdateTradeButton`), the game session flags (bit 1, the panel
 //! open: read from the client's word, written through the interface's
 //! services, `SetGameSessionFlags` with the server's `SetInterfaceState`,
-//! [`crate::session_flags`]) and the sub-target tool tip
-//! (`UpdateSubTargetToolTip`, [`tool_tip`]). Still to come (divergence
-//! D1125): `PickSubTarget`'s ray over the view object's parts, which the
-//! view camera that the target view's draw (`Slot14`, `SetupViewCamera`)
-//! sets up enables, and with that draw the rank line's text; other
-//! players' display names are D2004's, multiplayer's group and trades
-//! P6.1's.
+//! [`crate::session_flags`]), the sub-target tool tip
+//! (`UpdateSubTargetToolTip`, [`tool_tip`]) over `PickSubTarget`'s ray
+//! through the view camera at the view object's parts ([`pick`]), the
+//! camera the target view's draw (`Slot14`) points with `SetupViewCamera`
+//! ([`view_camera`]), and the update's clear of a cloaked target or one
+//! beyond 10 km. Still to come (divergence D1125): the target view's 3D
+//! draw itself (the wire sphere, the part cache, the scan sweep and the
+//! sub-target's bracket) and with it the rank line's text; other players'
+//! display names are D2004's, multiplayer's group and trades P6.1's.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, create_button_control, create_static_control,
@@ -43,7 +45,14 @@ use neuron_core::math::{Matrix, Vector};
 use super::HudItem;
 use super::button_mover::{ButtonMover, ButtonScaler};
 
+pub mod pick;
 pub mod tool_tip;
+pub mod view_camera;
+
+/// `GetGameOption` 0xb (`SHIP WIRES`): the target view is drawn.
+const OPT_SHIP_WIRES: u32 = 0x0b;
+/// `GetGameOption` 0xc (`TARGET WINDOW LOCK`): the view's fixed orbit.
+const OPT_TARGET_WINDOW_LOCK: u32 = 0x0c;
 
 /// The factory's section and the element's name.
 pub const SECTION: &[u8] = b"Target";
@@ -261,6 +270,17 @@ pub struct HudTarget {
     /// the target view's draw (`Slot14`) runs; until then `PickSubTarget`
     /// answers nothing.
     pub sub_target_pick_enabled: bool,
+    /// `ViewCamera` (`+0x3b8`), pointed at the view object by
+    /// `SetupViewCamera`.
+    pub view_camera: neuron_client::ui::camera::Camera,
+    /// `ViewCenter` and `ViewRadius` (`+0x38c`, `+0x388`), set by
+    /// `SetViewObject` from the view object's instance bounds.
+    pub view_center: Vector,
+    pub view_radius: f32,
+    /// The update's clear of the player's target (`ClearTargetOf`): the
+    /// id of the target found cloaked or beyond 10 km, for the client to
+    /// clear when it is still the ship's target (`hud::apply_commands`).
+    pub pending_lost_clear: Option<u32>,
 }
 
 /// The static controls' arguments (`0, 0, 0, 1, 0, 0, 1, 0, 0, 0`): no
@@ -580,6 +600,13 @@ pub struct TargetView {
     /// (`None` without a scanner).
     pub distance: f32,
     pub cargo_scan_range: Option<f32>,
+    /// A ship cloaked to at least 1 (`CloakPercent`).
+    pub cloaked: bool,
+    /// More than 10 km from the player's ship (the squared distance above
+    /// `kFarTargetSquared`).
+    pub far: bool,
+    /// What the view camera and the sub-target pick read.
+    pub geometry: view_camera::ViewGeometry,
 }
 
 /// Hands the panel the player's ship's target for its next update
@@ -764,15 +791,93 @@ impl HudTarget {
     }
 
     /// `PickSubTarget`: nothing until `SetupViewCamera` has enabled the
-    /// pick. The ray from the view camera through the cursor over the view
-    /// object's parts comes with that camera, the target view's draw
-    /// (`Slot14`, D1125), so an enabled pick answers nothing yet either.
-    #[must_use]
-    pub fn pick_sub_target(&self) -> Option<tool_tip::SubTargetPick> {
+    /// pick, without a view object that is a `CEqObj` (class 0x103), or
+    /// when the Win3D camera's ray at the cursor misses the panel
+    /// (`HitTest`); else the view camera's ray at the cursor over the view
+    /// object's parts ([`pick::pick_parts`]), a pick without a name (ids 0)
+    /// when no part is hit.
+    pub fn pick_sub_target(&self, ui: &mut Ui, id: NodeId) -> Option<tool_tip::SubTargetPick> {
         if !self.sub_target_pick_enabled {
             return None;
         }
-        None
+        let view = self.view_object()?;
+        if !view.caption.eq_obj {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let cursor = (ui.cursor.0 as f32, ui.cursor.1 as f32);
+        let (from, to) = view_camera::view_ray(&self.view_camera, cursor);
+        let direction = ui.camera.unproject(cursor.0, cursor.1);
+        if !self.base_hit_test(ui, id, direction) {
+            return None;
+        }
+        Some(pick::pick_parts(&view.geometry.parts, from, to))
+    }
+
+    /// The object the panel views (`ViewObject`): the player's ship's
+    /// target the client handed, when it is the view.
+    fn view_object(&self) -> Option<&TargetView> {
+        self.player_target
+            .as_ref()?
+            .as_ref()
+            .filter(|v| Some(v.id) == self.view_id)
+    }
+
+    /// `HUD_Target_Base::HitTest`: false without the drawn cursor, without
+    /// the player's object or with the letterbox up; open, the box round
+    /// `HitCenter` first, then `WinControl::HitTest`.
+    fn base_hit_test(&self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        super::target_base_hit_gate(ui)
+            && (super::target_base_hit_box(
+                self.expanded,
+                self.hit_center,
+                self.hit_half_width,
+                self.hit_half_height,
+                ray,
+            ) || base::hit_test(ui, id, &self.control, ray))
+    }
+
+    /// `HUD_Target::Slot14`'s camera, run by the draw right after the view
+    /// panel's: with the view object, the player's ship, the target view
+    /// drawn (option 0xb) and mode 1, `SetupViewCamera` (the fixed orbit
+    /// with option 0xc), which enables the pick; a view with type bits 7
+    /// (drawn as a wire sphere) then sets the camera's vertical angle to
+    /// 45. The view's 3D draw itself is not made (D1125).
+    fn slot14(&mut self, ui: &mut Ui) {
+        if self.view_object().is_none()
+            || ui.services.game_option(OPT_SHIP_WIRES) == 0
+            || self.mode != 1
+        {
+            return;
+        }
+        let fixed_orbit = ui.services.game_option(OPT_TARGET_WINDOW_LOCK) != 0;
+        let hit = view_camera::HitBox {
+            center: self.hit_center,
+            half_width: self.hit_half_width,
+            half_height: self.hit_half_height,
+        };
+        let (center, radius) = (self.view_center, self.view_radius);
+        let mut camera = self.view_camera;
+        let Some(view) = self.view_object() else {
+            return;
+        };
+        let set = view_camera::setup_view_camera(
+            &mut camera,
+            &ui.camera,
+            hit,
+            fixed_orbit,
+            &view.geometry,
+            (center, radius),
+            view.loot,
+        );
+        let wire = view.caption.type_bits & 7 != 0;
+        if set.is_some() {
+            self.sub_target_pick_enabled = true;
+            if wire {
+                camera.set_fov_y(view_camera::WIRE_FOV_Y);
+            }
+        }
+        self.view_camera = camera;
     }
 
     /// `ButtonMover::IsActive() || ButtonScaler::IsActive()`.
@@ -1023,7 +1128,7 @@ impl HudTarget {
             let pick = if blocked {
                 None
             } else {
-                self.pick_sub_target()
+                self.pick_sub_target(ui, id)
             };
             self.sub_target_id = tool_tip::update_sub_target_tool_tip(ui, blocked, pick);
         }
@@ -1308,14 +1413,7 @@ impl Widget for HudTarget {
     /// the player's object or with the letterbox up; open, the box round
     /// `HitCenter` first, then `WinControl::HitTest`.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
-        super::target_base_hit_gate(ui)
-            && (super::target_base_hit_box(
-                self.expanded,
-                self.hit_center,
-                self.hit_half_width,
-                self.hit_half_height,
-                ray,
-            ) || base::hit_test(ui, id, &self.control, ray))
+        self.base_hit_test(ui, id, ray)
     }
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);
@@ -1360,8 +1458,16 @@ impl Widget for HudTarget {
                 self.slot12(ui);
             }
         }
-        // `SyncPlayerTarget`'s far or cloaked target's clear is not made
-        // here (D1125).
+        // `SyncPlayerTarget`, then the clear of a target that is a ship
+        // cloaked to at least 1 or more than 10 km away (`ClearTargetOf`):
+        // the panel sees the target gone at once, the client clears it
+        // after the interface's update, before the server's tick.
+        if let Some(Some(view)) = self.player_target.as_ref()
+            && (view.cloaked || view.far)
+        {
+            self.pending_lost_clear = Some(view.id);
+            self.player_target = Some(None);
+        }
         let c = self.c;
         if self.animating() {
             hide(
@@ -1397,6 +1503,11 @@ impl Widget for HudTarget {
             if id != self.view_id {
                 self.view_id = id;
                 self.slot16(ui, target.as_ref());
+                // The view's instance bounds: its centre and radius.
+                if let Some((center, radius)) = target.as_ref().and_then(|t| t.geometry.bounds) {
+                    self.view_center = center;
+                    self.view_radius = radius;
+                }
             }
             self.had_view_object = target.is_some();
         }
@@ -1473,7 +1584,8 @@ impl Widget for HudTarget {
     /// the trade button draws when shown, and while the scaler runs only
     /// the view panel draws; otherwise `HUD_Target_Base::Draw` draws the
     /// shown children, with the cursor drawn, a player ship and no
-    /// letterbox.
+    /// letterbox, and open and not sliding, the target view's camera
+    /// (`Slot14`) after the view panel's draw.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.letterbox_visible() {
             return;
@@ -1495,6 +1607,14 @@ impl Widget for HudTarget {
             return;
         }
         ui.draw_children(id, host);
+        let panel_visible = self
+            .c
+            .view_panel
+            .and_then(|v| ui.node(v))
+            .is_some_and(|n| n.flags & VISIBLE != 0);
+        if self.expanded && !self.mover.is_active() && panel_visible {
+            self.slot14(ui);
+        }
     }
     /// `HudTarget::MouseEvent`: a left button event (`Field0 == -1`) hides
     /// the tool tip; with a picked sub-target, its press (`Field1 == 2`)
@@ -1586,3 +1706,5 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;

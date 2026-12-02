@@ -483,6 +483,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .unwrap_or_default();
             cx.core.mouse_buttons = buttons;
             let mut ime = w.ime();
+            cx.core.publish_script_events();
             let pumped = {
                 let route = input_router::KeyRoute {
                     events: &cx.core.events,
@@ -505,6 +506,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 }
                 pumped
             };
+            cx.core.apply_script_events();
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
@@ -545,18 +547,30 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             continue;
         }
-        let input = FrameInput {
+        let mut input = FrameInput {
             delta_seconds: dt,
             frame_ms,
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: true,
+            fade: None,
         };
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
         // The space state's active camera, else the still one.
         let mut scene_camera = states.scene_camera();
+        // `DrawFade(camera)` after the interface: the space state's (with the
+        // space camera) and the base's (with the room camera), the two
+        // states that step the fade, while the server's tick runs.
+        input.fade = scene_camera
+            .as_mut()
+            .filter(|_| !cx.core.clock.server_tick_paused())
+            .map(|camera| neuron_client::engine::FadeOverlay {
+                colour: cx.core.cinema.fade.colour,
+                level: cx.core.cinema.fade.level,
+                rect: Some(camera.viewport()),
+            });
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);

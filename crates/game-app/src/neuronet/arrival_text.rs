@@ -298,6 +298,25 @@ pub fn destroy(ui: &mut Ui, window: &mut Option<NodeId>) {
     }
 }
 
+/// `NnArrivalTextHurry` (`nn_modal.cpp:375-389`): nothing without the
+/// window; a delay above 0 is cut to 1 when above it; otherwise (a NaN
+/// too) the window goes (`DestroySelf`).
+pub fn hurry(ui: &mut Ui, window: &mut Option<NodeId>) {
+    let Some(id) = *window else {
+        return;
+    };
+    let Some(delay) = ui.widget_mut::<NnArrivalText>(id).map(|w| &mut w.delay) else {
+        return;
+    };
+    if *delay > 0.0 {
+        if *delay > 1.0 {
+            *delay = 1.0;
+        }
+        return;
+    }
+    destroy_self(ui, window, id);
+}
+
 /// `GetIdsStringWWithRawFallback(ids, buffer, chars)`: the text without
 /// its terminator, empty without the catalogs.
 pub(crate) fn ids_text(catalogs: Option<&TextCatalogs>, ids: u32, chars: usize) -> Vec<u16> {
@@ -588,5 +607,26 @@ mod tests {
         assert!(window.is_none());
         assert!(!ui.contains(id));
         assert!(children.iter().all(|&c| !ui.contains(c)));
+    }
+
+    #[test]
+    fn a_hurry_cuts_the_delay_to_one_then_takes_the_window() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        hurry(&mut ui, &mut window);
+        assert!(window.is_none(), "nothing without a window");
+        let id = ensure(&mut ui, &mut window).expect("the window");
+        let delay = |ui: &Ui| ui.widget::<NnArrivalText>(id).expect("live").delay;
+        assert_eq!(delay(&ui), 4.0, "Create's delay");
+        hurry(&mut ui, &mut window);
+        assert_eq!(delay(&ui), 1.0);
+        ui.widget_mut::<NnArrivalText>(id).expect("live").delay = 0.5;
+        hurry(&mut ui, &mut window);
+        assert_eq!(delay(&ui), 0.5, "a delay up to 1 is kept");
+        ui.widget_mut::<NnArrivalText>(id).expect("live").delay = 0.0;
+        hurry(&mut ui, &mut window);
+        assert!(window.is_none());
+        assert!(!ui.contains(id));
     }
 }

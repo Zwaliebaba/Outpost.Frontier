@@ -4,14 +4,16 @@
 //! HUD camera's next update gives every gun and fires at
 //! ([`crate::hud_camera::update_fire`]).
 //!
-//! The lead markers' crosses are [`super::draw::draw_lead_cross`]'s. Not
-//! here (D2007): the fire attitude the cursor's colour follows.
+//! The lead markers' crosses are [`super::draw::draw_lead_cross`]'s; the
+//! fire attitude `UpdateAimPoint` latches is the cursor's
+//! ([`super::cursor`]).
 
 use game_sim::object::{ObjHandle, World};
 use neuron_client::ui::camera::Camera;
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::math::Vector;
 
+use crate::hud::contact_list::source::attitude_class;
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// `FindRayCollisions`' hit buffer.
@@ -223,6 +225,8 @@ pub struct AimFrame<'a> {
     pub cursor: (i32, i32),
     /// Auto-aim set to 5 (options 0x35 > 0 and 0x36 == 5).
     pub auto_aim_5: bool,
+    /// The client's object database (the ray object's client object).
+    pub objects: &'a ClientObjects,
 }
 
 /// `UpdateAimPoint`: `None` without the player (the aim stays). The ray
@@ -240,7 +244,21 @@ pub fn update_aim_point(
     markers: &[LeadMarker],
     ray: &CameraRayHit,
 ) -> Option<Vector> {
+    update_aim(world, frame, markers, ray).map(|(point, _)| point)
+}
+
+/// [`update_aim_point`] with the fire attitude it leaves: cleared to 0,
+/// then the counted ray object's attitude class towards the player when
+/// its client object is known; a winning marker latches it with its
+/// object's attitude class.
+pub fn update_aim(
+    world: &mut World,
+    frame: &AimFrame<'_>,
+    markers: &[LeadMarker],
+    ray: &CameraRayHit,
+) -> Option<(Vector, super::cursor::FireAttitude)> {
     let player = frame.player.filter(|&h| world.get(h).is_some())?;
+    let mut fire = super::cursor::FireAttitude::default();
     let target_id = world
         .inspect(player)
         .and_then(|i| i.ship)
@@ -257,6 +275,13 @@ pub fn update_aim_point(
         let type_bits = world.inspect(h).map_or(0, |i| i.type_bits);
         speed_sq < 25.0 && type_bits & RAY_TYPE_BITS != 0
     });
+    if ray_used
+        && let Some(h) = ray.object
+        && let Some(id) = world.get(h).map(|o| o.simple.id)
+        && frame.objects.find(id, 0).is_some()
+    {
+        fire.attitude = attitude_class(world, h, Some(player));
+    }
     let camera = frame.camera;
     let (cx, cy) = frame.cursor;
     let width = f64::from(frame.surface.width);
@@ -272,6 +297,7 @@ pub fn update_aim_point(
         f32::MAX
     };
     let mut best: Option<&LeadMarker> = None;
+    let mut best_attitude = 0;
     let cam_pos = camera.world_pos;
     for marker in markers {
         let Some(id) = world.get(marker.target).map(|o| o.simple.id) else {
@@ -300,16 +326,21 @@ pub fn update_aim_point(
         best_screen = r(screen_sq);
         best_depth = r(depth_sq);
         best = Some(marker);
+        best_attitude = attitude_class(world, marker.target, Some(player));
     }
     let out = |reach: f64| along_cursor(camera, frame.cursor, reach);
     if let Some(best) = best {
+        fire = super::cursor::FireAttitude {
+            latched: true,
+            attitude: best_attitude,
+        };
         if !frame.auto_aim_5 && best_screen < MARKER_SNAP {
-            return Some(best.lead_world);
+            return Some((best.lead_world, fire));
         }
         let dx = e(best.lead_world.x) - e(cam_pos.x);
         let dy = e(best.lead_world.y) - e(cam_pos.y);
         let dz = e(best.lead_world.z) - e(cam_pos.z);
-        return Some(out((dz * dz + dy * dy + dx * dx).sqrt()));
+        return Some((out((dz * dz + dy * dy + dx * dx).sqrt()), fire));
     }
     let gun_range = world
         .get(player)
@@ -322,7 +353,7 @@ pub fn update_aim_point(
     } else {
         gun_range
     };
-    Some(out(e(reach)))
+    Some((out(e(reach)), fire))
 }
 
 #[cfg(test)]

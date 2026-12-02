@@ -10,7 +10,7 @@
 //! Not yet ported, and so not done here: the loading screen,
 //! the flashlight textures, the sound preloads and the audio mode, the
 //! hotspot tracking and cursor, the Gf script manager (whose millisecond
-//! tick is kept, [`GameflowState::ms_remainder`], and its events), the room
+//! tick is kept, [`GameflowState::ms_remainder`]), the room
 //! objects' updates, the room letterbox, the frame cap, and the base
 //! frame's drawing.
 //! They come with the room runtime and the base screens.
@@ -91,9 +91,9 @@ impl GameflowState {
 
 /// `EnterGameflowBase(Base, Location, FromIntro)`: the controller reset and
 /// in transition, the player's base and location set, the screen faded in,
-/// the flags cleared, the next room's audio kept; then the base entered at
-/// its start location (no location) or at the given one, after its audio.
-/// True.
+/// the script manager's `USER_CANCEL` registered, the flags cleared, the
+/// next room's audio kept; then the base entered at its start location (no
+/// location) or at the given one, after its audio. True.
 pub fn enter_gameflow_base(
     state: &mut GameflowState,
     controller: &mut LocationController,
@@ -107,6 +107,8 @@ pub fn enter_gameflow_base(
     state.arrival_delay_ms = 0;
     host.base_changed(base, location);
     host.fade_in_base();
+    // `G_GfScriptManager.RegisterEvents()` (`gameflow.cpp:715`, O54 (1)).
+    host.register_script_events();
     state.ms_remainder = 0.0;
     state.mission_briefing = false;
     state.state_five = false;
@@ -135,15 +137,19 @@ pub fn enter_gameflow_base(
 
 /// `LeaveGameflowBase`: the base left through the controller, the Gf script
 /// manager shut down (`G_GfScriptManager.Shutdown`: every sequence stopped,
-/// a ducked one's sounds restored, and deleted), every client sound stopped
-/// (`StopAllClientSounds`), then the player's base and location cleared.
+/// a ducked one's sounds restored, and deleted, then `USER_CANCEL`
+/// unregistered), every client sound stopped (`StopAllClientSounds`), then
+/// the player's base and location cleared.
 pub fn leave_gameflow_base(
     controller: &mut LocationController,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
     controller.leave_base(server, host);
+    // `G_GfScriptManager.Shutdown()` (`gameflow.cpp:777`): every sequence
+    // deleted, then `UnregisterEvent(0xf)` (O54 (1)).
     host.shutdown_scripts();
+    host.unregister_script_events();
     host.stop_all_sounds();
     host.base_changed(0, 0);
 }
