@@ -6,11 +6,9 @@
 //!
 //! What is compared is `game_app::oracle::compare`'s: in `session.jsonl`
 //! the screen changes, the dumps, the waits and the script lines' results,
-//! without the `start` record's paths and the intro base's `room` screen,
-//! which the port does not enter yet (D1107: the line is removed from both
-//! files before they are compared); in `tree.jsonl` every line of every
-//! dump without `rtti`, the dump heads' `room` (D1107), and the Options
-//! page's key names, gamma row and video mode text, which the port's
+//! without the `start` record's paths; in `tree.jsonl` every line of every
+//! dump without `rtti` and the Options page's key names, gamma row and
+//! video mode text, which the port's
 //! preferences window does not have yet (D1111, `compare::PORT_RUN`). The
 //! screenshots' names are compared: the port takes them. Each
 //! file's line gives the fields each mask hid, by divergence row. The text
@@ -99,7 +97,7 @@ fn the_ports_run_equals_the_cpp_clients() {
         compare::exe_tree_records(&lines(&cpp, "tree.jsonl"), heights, compare::PORT_RUN);
     let mut port_tree =
         compare::exe_tree_records(&lines(&port, "tree.jsonl"), heights, compare::PORT_RUN);
-    // D290's one pixel on the column's heights (decision O53 (4)).
+    // The bounded tolerances (decision O53 (4)); none since D290's went.
     compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
     let tree = compared("tree.jsonl", &port_tree, &cpp_tree);
     assert!(

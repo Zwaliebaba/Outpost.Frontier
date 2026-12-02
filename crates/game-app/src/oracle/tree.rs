@@ -254,13 +254,20 @@ pub fn click(ui: &mut Ui, spec: &str) -> Result<String, String> {
 /// hit box (its position, offset and hit offset in `f64`, into the
 /// interface camera's frame through the transpose of its orientation and
 /// projected, rounded half up), then [`click`]'s press and release; the
-/// note adds the cursor.
+/// note adds the cursor. `SetClientSoftwareCursor` sets the one cursor the
+/// C++ has: here the interface's (`ui.cursor`) and, through
+/// `set_software_cursor`, the window's mouse, which the frame draws, both
+/// before the click and kept if the click fails.
 ///
 /// # Errors
 ///
 /// The note of [`resolve_target`], or "not a control", or "behind the
 /// camera".
-pub fn click_at(ui: &mut Ui, spec: &str) -> Result<String, String> {
+pub fn click_at(
+    ui: &mut Ui,
+    spec: &str,
+    set_software_cursor: &mut dyn FnMut((i32, i32)),
+) -> Result<String, String> {
     let target = resolve_target(ui, spec)?;
     let position = ui
         .node(target)
@@ -289,6 +296,7 @@ pub fn click_at(ui: &mut Ui, spec: &str) -> Result<String, String> {
         neuron_core::num::trunc_to_i32(y + 0.5),
     );
     ui.cursor = cursor;
+    set_software_cursor(cursor);
     let note = click(ui, spec)?;
     Ok(format!("{note} cursor={},{}", cursor.0, cursor.1))
 }

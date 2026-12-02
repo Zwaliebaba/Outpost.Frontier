@@ -142,6 +142,48 @@ fn guns_fire_bullets_that_hit_a_target() {
     );
 }
 
+/// In single player the bullets are the client's (D651): the server's
+/// tick leaves them alone, so the client's update alone ages them, once a
+/// frame. Before, the server's tick aged them too, and the attackers' slow
+/// torpedoes (15 s) died at 7.5 s, short of the station they were fired at
+/// (the client-oracle's bp1, frames 1343 to 1376).
+#[test]
+fn the_single_player_server_leaves_the_bullets_to_the_client() {
+    let config = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing to fire");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let bullet = world
+        .create_bullet(
+            system,
+            &game_sim::object::world::ProjectileSpawn {
+                archetype: create_id(b"veilborn_torpedo01_rtc_ammo"),
+                owner: 77,
+                position: Vector::new(15000.0, 3000.0, -25000.0),
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(0.0, 0.0, -100.0),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the bullet");
+    let lifetime = |w: &game_sim::object::World| match w.get(bullet).map(|o| &o.data) {
+        Some(game_sim::object::KindData::Beam(b)) => b.projectile.lifetime,
+        _ => f32::NAN,
+    };
+    let before = lifetime(&world);
+    for _ in 0..30 {
+        world.step(system, 1.0 / 30.0);
+    }
+    assert_eq!(lifetime(&world), before, "the server's ticks do not age it");
+}
+
 #[test]
 fn a_bullet_has_a_beam_arch_instance_that_follows_it() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {

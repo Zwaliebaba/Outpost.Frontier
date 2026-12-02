@@ -32,7 +32,8 @@
 //! 5. The clear (`ClearWin3DBuffers(0x4100)` after a black clear colour),
 //!    the frame's camera (`Win3DApplyCamera`), then the scene: the backdrop and the star sphere through
 //!    `FLAppearance`, the models' instance trees through the render manager
-//!    (`RenderInstance`), the deformable models (`IDeformable::Draw`), the
+//!    (`RenderInstance`, each drawn model's batched faces flushed right
+//!    after it, as `DrawSpaceObject` does for rank 3 and up), the deformable models (`IDeformable::Draw`), the
 //!    particle effects between `BeginDraw` and `EndDraw` (the particle part
 //!    of `SpaceEffectsDrawFrame`: `LESSEQUAL` and no dithering around it,
 //!    the `BATCH_PARTICLES` option handed to `SetUseMaterialBatcher`; the
@@ -145,7 +146,11 @@ pub struct FrameReport {
     /// game: every space effect is the walk's).
     pub unowned_effects: usize,
     /// Model instance trees drawn (the backdrop and star sphere included).
+    /// The scene owner's backdrop fans drawn ([`SceneEffects::backdrop_fans`]).
+    pub backdrop_fans: usize,
     pub models: usize,
+    /// Room objects drawn ([`Engine::set_room_scene`]).
+    pub room_objects: usize,
     /// Deformable models drawn.
     pub deformables: usize,
     /// Deformable models whose animation advanced.
@@ -225,7 +230,7 @@ impl<B: Backend + 'static> Engine<B> {
         input: FrameInput<'_>,
         camera: &mut dyn Camera,
         frame_mouse: Option<&mut dyn FrameMouse>,
-        scene: Option<&mut dyn SceneEffects<B>>,
+        mut scene: Option<&mut dyn SceneEffects<B>>,
     ) -> FrameReport {
         let mut report = FrameReport::default();
         self.frame_index += 1;
@@ -335,6 +340,11 @@ impl<B: Backend + 'static> Engine<B> {
                 device: &mut shading.device,
                 handles: &shading.handles,
             };
+            // `GameCameraBeginFrame`'s `Win3DSetViewport(camera)`: the
+            // scene draws in the camera's rectangle (between the letterbox's
+            // bars), after the whole surface's clear.
+            let viewport = camera.viewport();
+            self.win3d.set_viewport(&mut pipe, Some(viewport));
             apply_camera(&mut self.win3d, &mut pipe, camera);
         }
         {
@@ -357,6 +367,19 @@ impl<B: Backend + 'static> Engine<B> {
                         appearance.draw_backdrop(&mut services, camera, instance);
                     }
                     report.models += 1;
+                }
+            }
+            // The owner's backdrop fans (the suns' billboards).
+            if let Some(scene) = scene.as_deref_mut() {
+                let fans = scene.backdrop_fans(camera);
+                if !fans.is_empty() {
+                    let shading = &mut services.stack.shading;
+                    let mut pipe = FfPipeline {
+                        device: &mut shading.device,
+                        handles: &shading.handles,
+                    };
+                    draw_backdrop_fans(&mut self.win3d, &mut pipe, camera, &fans);
+                    report.backdrop_fans += fans.len();
                 }
             }
             // The models in their passes (`DrawScene`'s buckets): the far
@@ -419,13 +442,25 @@ impl<B: Backend + 'static> Engine<B> {
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
                     }
-                    services.render_instance(
-                        &mut clipped,
+                    // `DrawSpaceObject` (`space_scene_obj_draw.cpp`): the
+                    // render manager's rank 3 and up flushes the batcher, so
+                    // an object's translucent faces draw right after it,
+                    // under its lights and the pass's depth states.
+                    let request = crate::render::mesh::manager::DrawRequest {
+                        flags: 0,
+                        matrix: None,
+                        extra: None,
+                    };
+                    let rank = services.manager.render_instance(
+                        &mut *services.stack,
+                        &mut MeshView(&mut clipped),
                         model.root.index() as usize,
                         1.0,
-                        0,
-                        None,
+                        &request,
                     );
+                    if rank >= 3 {
+                        services.stack.flush_all(1);
+                    }
                     report.models += 1;
                 }
             }
@@ -437,6 +472,39 @@ impl<B: Backend + 'static> Engine<B> {
                 };
                 apply_camera(&mut self.win3d, &mut pipe, camera);
             }
+            // The room's objects (`RoomControlDraw`'s opaque pass): by
+            // signed layer, the list's order within a layer, through the
+            // frame's camera with depth test and write, each with its
+            // lights as the near pass sets a model's.
+            let room_scene = std::mem::take(&mut *self.room_scene.borrow_mut());
+            if !room_scene.is_empty() {
+                let mut order: Vec<usize> = (0..room_scene.len()).collect();
+                order.sort_by_key(|&i| room_scene[i].layer);
+                services.set_render_state(RS_ZENABLE, 1);
+                services.set_render_state(RS_ZWRITEENABLE, 1);
+                for i in order {
+                    let object = &room_scene[i];
+                    if let Some(lighting) = &object.lighting {
+                        let pipe = &mut services.stack.shading.device.lights;
+                        self.lights.clear_registered(pipe);
+                        for (key, data) in &lighting.lights {
+                            pipe.set_light(*key, *data);
+                            self.lights.link(pipe, *key);
+                        }
+                        services.set_render_state(RS_AMBIENT, lighting.ambient);
+                    }
+                    services.render_instance(
+                        &mut *camera,
+                        object.root.index() as usize,
+                        1.0,
+                        0,
+                        None,
+                    );
+                    report.room_objects += 1;
+                }
+            }
+            // The list stays for the next frames until it is replaced.
+            *self.room_scene.borrow_mut() = room_scene;
         }
         for instance in self.deformables.borrow_mut().iter_mut().flatten() {
             let RenderSide { stack, manager } = &mut *side;
@@ -651,6 +719,43 @@ impl Camera for ClippedCamera<'_> {
     }
 }
 
+/// `FStarSphere::DrawBillboard`'s pass around each fan: no culling, no
+/// depth test and no depth writes, the camera's far plane at
+/// [`super::BACKDROP_FAR`]; each fan with blending on, its blend factors
+/// and texture; then the camera back and the three states on again.
+fn draw_backdrop_fans<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    camera: &mut dyn Camera,
+    fans: &[super::SceneFan],
+) {
+    use crate::ui::immediate::{capability, primitive};
+    layer.disable(pipe, capability::CULL_FACE);
+    layer.disable(pipe, capability::DEPTH_TEST);
+    layer.set_depth_write(pipe, 0);
+    let mut far = ClippedCamera {
+        inner: &mut *camera,
+        far: Some(super::BACKDROP_FAR),
+    };
+    apply_camera(layer, pipe, &mut far);
+    for fan in fans {
+        layer.enable(pipe, capability::BLEND);
+        layer.set_blend_func(pipe, fan.blend.0, fan.blend.1);
+        layer.bind_texture(fan.texture);
+        layer.begin(primitive::TRIANGLE_FAN);
+        for v in &fan.vertices {
+            layer.color4f(v.color[0], v.color[1], v.color[2], v.color[3]);
+            layer.tex_coord(v.uv[0], v.uv[1]);
+            layer.vertex(v.position[0], v.position[1], v.position[2]);
+        }
+        layer.end(pipe);
+    }
+    apply_camera(layer, pipe, camera);
+    layer.set_depth_write(pipe, 1);
+    layer.enable(pipe, capability::DEPTH_TEST);
+    layer.enable(pipe, capability::CULL_FACE);
+}
+
 fn apply_camera<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
@@ -718,6 +823,12 @@ fn draw_cursor<B: Backend + 'static>(
     };
     if !cursors.ready {
         return Err("cursors not ready".into());
+    }
+    // `DrawCursor`: nothing, not even the animation, while the client's
+    // cursor draw flag is down (`G_MouseCursorDrawFlag`, which a script
+    // camera's switch and the cinematics lower).
+    if !ui.cursor_drawn {
+        return Err("the cursor draw flag is down".into());
     }
     if cursors.current().is_none() {
         return Err("no cursor selected".into());

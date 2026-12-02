@@ -104,6 +104,11 @@ pub trait LocationHost {
     fn nav_bar_destroy(&mut self);
     /// `NnArrivalTextDestroy`.
     fn arrival_text_destroy(&mut self);
+    /// `StopAllClientSounds`: every client sound stopped.
+    fn stop_all_sounds(&mut self) {}
+    /// `G_GfScriptManager.Shutdown()`: every scene sequence stopped (a
+    /// ducked one's ambience and music restored) and deleted.
+    fn shutdown_scripts(&mut self) {}
     /// `NotifyInventoryLocationLeft`.
     fn inventory_location_left(&mut self);
     /// A base change's player state: `SetPlayerBaseId`,
@@ -117,6 +122,10 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// What `RoomControlDraw` draws of `room` from the next frame on: its
+    /// props' engine instances by layer (none for a room without a
+    /// runtime, 0 included).
+    fn publish_room_scene(&mut self, _room: u32) {}
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
@@ -746,6 +755,8 @@ impl LocationController {
         if base & ID_MASK == 0 {
             return;
         }
+        // The frames after this one draw no room of the base.
+        host.publish_room_scene(0);
         if self.current_room & ID_MASK != 0 {
             self.leave_current_room(server, host);
         }
@@ -888,7 +899,16 @@ mod tests {
         fn nav_bar_destroy(&mut self) {
             self.events.push("navbar destroy".to_owned());
         }
+        fn publish_room_scene(&mut self, room: u32) {
+            self.events.push(format!("room scene {room}"));
+        }
         fn arrival_text_destroy(&mut self) {}
+        fn stop_all_sounds(&mut self) {
+            self.events.push("stop all sounds".to_owned());
+        }
+        fn shutdown_scripts(&mut self) {
+            self.events.push("scripts shut down".to_owned());
+        }
         fn inventory_location_left(&mut self) {}
         fn base_changed(&mut self, base: u32, location: u32) {
             self.events.push(format!("base changed {base} {location}"));
@@ -1001,9 +1021,19 @@ mod tests {
         assert_eq!(c.ref_counts(10, 12), (0, 0));
         assert!(c.room(11).is_none(), "the old base's rooms unloaded");
 
-        // Leaving the base.
+        // Leaving the base (`LeaveGameflowBase`): no room of it is drawn
+        // from the next frame; every sound stopped, then no base.
         server.sent.clear();
-        c.leave_base(&mut server, &mut host);
+        host.events.clear();
+        crate::base::gameflow::leave_gameflow_base(&mut c, &mut server, &mut host);
+        assert_eq!(
+            host.events.first().map(String::as_str),
+            Some("room scene 0")
+        );
+        assert_eq!(
+            host.events[host.events.len().saturating_sub(3)..],
+            ["scripts shut down", "stop all sounds", "base changed 0 0"]
+        );
         assert_eq!(
             server.sent,
             [
