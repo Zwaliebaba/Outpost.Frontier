@@ -40,11 +40,45 @@ impl Setting {
     }
 }
 
+/// `GRtcSliderValue`: the process's one slider value, which the client's
+/// `rtc_performance` option sets (`RtcSlider::set_slider`) and every reader
+/// of the shared game data sees (0 at start).
+#[derive(Debug, Default)]
+pub struct SliderValue(std::sync::atomic::AtomicU32);
+
+impl SliderValue {
+    /// `RtcSlider::get_slider`.
+    #[must_use]
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// `RtcSlider::set_slider`.
+    pub fn set(&self, value: f32) {
+        self.0
+            .store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Clone for SliderValue {
+    fn clone(&self) -> Self {
+        let v = Self::default();
+        v.set(self.get());
+        v
+    }
+}
+
+impl PartialEq for SliderValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.get().to_bits() == other.get().to_bits()
+    }
+}
+
 /// The slider and its settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RtcSlider {
     /// The slider value (0 at start).
-    pub slider: f32,
+    pub slider: SliderValue,
     /// Settings by name id.
     pub settings: BTreeMap<u32, Setting>,
 }
@@ -123,7 +157,7 @@ impl RtcSlider {
             return true;
         }
         match self.settings.get(&name_crc) {
-            Some(setting) => setting.is_enabled(self.slider),
+            Some(setting) => setting.is_enabled(self.slider.get()),
             None => {
                 reports.push(
                     SOURCE,
@@ -140,7 +174,7 @@ impl RtcSlider {
     /// `is_enabled(name)`: an unknown name (reported) is enabled.
     pub fn is_enabled(&self, name: &[u8], reports: &mut Reports) -> bool {
         match self.settings.get(&create_id(name)) {
-            Some(setting) => setting.is_enabled(self.slider),
+            Some(setting) => setting.is_enabled(self.slider.get()),
             None => {
                 reports.push(
                     SOURCE,
@@ -172,6 +206,16 @@ impl RtcSlider {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_slider_is_set_through_a_shared_reference() {
+        let s = RtcSlider::default();
+        assert_eq!(s.slider.get(), 0.0);
+        let shared = std::sync::Arc::new(s);
+        shared.slider.set(0.75);
+        assert_eq!(shared.slider.get(), 0.75);
+        assert_eq!(shared.slider.clone().get(), 0.75, "a clone keeps the value");
+    }
+
     struct One(&'static [u8]);
 
     impl DataSource for One {
@@ -193,10 +237,10 @@ mod tests {
         assert_eq!(s.settings.len(), 3);
         assert!(!s.is_enabled(b"a", &mut reports));
         assert_eq!(s.fps_cap(&mut reports), 20.0);
-        s.slider = 0.6;
+        s.slider.set(0.6);
         assert!(s.is_enabled(b"a", &mut reports));
         assert_eq!(s.fps_cap(&mut reports), 30.0);
-        s.slider = 0.8;
+        s.slider.set(0.8);
         assert_eq!(s.fps_cap(&mut reports), 200.0);
         assert!(s.is_enabled_id(0, &mut reports));
     }

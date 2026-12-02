@@ -124,6 +124,8 @@ pub struct WeaponData {
     pub cli: std::rc::Rc<CliArchDb>,
     /// The debris archetypes (`[Data] debris`) the explosions draw from.
     pub debris: std::rc::Rc<crate::debris_arch::DebrisArchDb>,
+    /// The client's fuses (`ClientFuseDB`, the `[Data] fuses` files).
+    pub fuses: std::rc::Rc<crate::client_fuse::ClientFuseDb>,
 }
 
 /// What a fire reads and changes.

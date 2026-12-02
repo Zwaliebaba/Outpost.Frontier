@@ -97,7 +97,7 @@ fn the_ports_run_equals_the_cpp_clients() {
         compare::exe_tree_records(&lines(&cpp, "tree.jsonl"), heights, compare::PORT_RUN);
     let mut port_tree =
         compare::exe_tree_records(&lines(&port, "tree.jsonl"), heights, compare::PORT_RUN);
-    // D290's one pixel on the column's heights (decision O53 (4)).
+    // The bounded tolerances (decision O53 (4)); none since D290's went.
     compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
     let tree = compared("tree.jsonl", &port_tree, &cpp_tree);
     assert!(

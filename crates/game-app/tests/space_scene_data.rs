@@ -111,6 +111,11 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         .expect("he01's system file");
     assert!(file.background.is_some(), "he01 has a [Background]");
     scene.set_system(Some(&file), &path);
+    let star_arch = world
+        .data_source()
+        .and_then(|d| d.read(game_app::star_sphere::STAR_ARCH));
+    scene.set_stars(Some(&file), &path, star_arch.as_deref());
+    assert!(!scene.stars.is_empty(), "he01 names its sun's star");
     assert!(
         scene.graphs.reports.is_empty(),
         "every light's curve is known: {:?}",
@@ -137,6 +142,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         ships: true,
         solar: true,
         planets: true,
+        sun: true,
     };
     let frame = SceneFrame {
         options,
@@ -194,7 +200,23 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         })
         .map(|(_, k)| *k)
         .expect("he01's sun");
-    assert!(scene.object_drawn(sun), "the sun is drawn");
+    // The sun draws its star (`DrawSimple`), not its model: the glow's
+    // shape found in the star sphere's shapes.
+    assert!(!scene.object_drawn(sun), "the sun's model is not drawn");
+    let sun_pos = world
+        .get(keys.iter().find(|(_, k)| *k == sun).expect("sun").0)
+        .expect("sun")
+        .engine
+        .position
+        .to_words();
+    let billboard = scene
+        .star_billboards
+        .iter()
+        .find(|b| b.position == sun_pos)
+        .expect("the sun's billboard");
+    assert!(billboard.glow_shape.is_some(), "the glow's shape is known");
+    let mut effects = game_app::space_effects::SpaceEffects::default();
+    effects.star_billboards.clone_from(&scene.star_billboards);
     assert!(
         scene.object_drawn(keys[keys.len() - 1].1),
         "the cruiser is drawn"
@@ -219,12 +241,27 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
     // A frame through a space camera draws the two layers and the models.
     let mut camera = Camera::new(Surface::default());
     camera.world_pos = Vector::new(0.0, 0.0, -500.0);
-    let report = engine.frame(FrameInput::idle(0.016), &mut camera);
+    let before = engine.device().backend.draws.len();
+    let report = engine.frame_scene(
+        FrameInput::idle(0.016),
+        &mut camera,
+        None,
+        Some(&mut effects),
+    );
     assert_eq!(
         report.models,
         2 + drawn,
         "two star sphere layers and the drawn models"
     );
+    // The backdrop pass draws the sun's glow (and centre) fans, blended,
+    // without a depth test.
+    assert!(report.backdrop_fans >= 1, "the sun's glow is drawn");
+    let fans: Vec<_> = engine.device().backend.draws[before..]
+        .iter()
+        .filter(|d| d.key.blend.is_some() && d.key.depth.is_none() && d.textures[0].is_some())
+        .map(|d| d.primitive_count)
+        .collect();
+    assert!(fans.contains(&8), "a fan of eight triangles: {fans:?}");
 
     scene.release(&mut engine);
     let report = engine.frame(FrameInput::idle(0.016), &mut camera);

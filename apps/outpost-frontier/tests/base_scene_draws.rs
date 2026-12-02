@@ -7,6 +7,9 @@
 //! - `the_first_base_draws_its_room`: in the first base (frame 2300, the
 //!   city scene) the gameflow state answers the room camera and the frame
 //!   draws the room's props: many draw packets beyond the interface's.
+//!   The room pass sets the props' lights (`CollectRoomLights`,
+//!   `ApplyObjectLighting`): props are drawn with room lights linked, and
+//!   scene draws reach the backend with lights enabled.
 //!
 //! Without the data it prints a notice.
 
@@ -290,21 +293,99 @@ fn the_first_base_draws_its_room() {
                 .frame_scene(input, &mut Viewer, None, space.as_mut()),
         };
         if cx.core.frame == JUDGED_FRAME {
-            let draws = cx.interface.device().backend.draws.len() - before;
+            // The story scene's caption (`NnArrivalTextShowRaw`): its text's
+            // length (property `0x20`).
+            let window = cx.core.nn_arrival_text;
+            let caption_length = window.and_then(|w| {
+                let ui = cx.interface.ui_mut()?;
+                let caption = ui
+                    .widget_mut::<game_app::neuronet::arrival_text::NnArrivalText>(w)?
+                    .caption?;
+                Some(ui.property(
+                    caption,
+                    neuron_client::ui::tree::Property::Other(0x20, 0, 0),
+                ))
+            });
+            let packets = &cx.interface.device().backend.draws[before..];
+            let lit_draws = packets
+                .iter()
+                .filter(|p| {
+                    p.constants
+                        .lighting
+                        .as_ref()
+                        .is_some_and(|l| !l.lights.is_empty())
+                })
+                .count();
+            let fogged_draws = packets.iter().filter(|p| p.constants.fog.is_some()).count();
+            // The opening's start behaviour is letterboxed: the room's draws
+            // render between the bars (`Win3DSetViewport(Runtime->Camera)`).
+            let letterboxed_draws = packets
+                .iter()
+                .filter(|p| p.viewport.y > 0 && p.viewport.y + p.viewport.height < 768)
+                .count();
             judged = Some((
                 scene_camera.is_some(),
                 report.room_objects,
-                draws - report.ui_draws,
+                report.room_lit_objects,
+                report.room_backdrops,
+                packets.len() - report.ui_draws,
+                lit_draws,
+                fogged_draws,
+                letterboxed_draws,
+                cx.core.cinema.fade.level,
+                caption_length,
             ));
         }
     }
     let _ = fs::remove_dir_all(&user);
-    let (camera, rooms, scene_draws) = judged.expect("the run reached the judged frame");
-    println!("frame {JUDGED_FRAME}: {rooms} room objects, {scene_draws} scene draws");
+    let (
+        camera,
+        rooms,
+        lit_rooms,
+        backdrops,
+        scene_draws,
+        lit_draws,
+        fogged_draws,
+        letterboxed,
+        fade,
+        caption,
+    ) = judged.expect("the run reached the judged frame");
+    println!(
+        "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights, \
+         {backdrops} backdrops), {scene_draws} scene draws ({lit_draws} lit, \
+         {fogged_draws} fogged, {letterboxed} between the letterbox's bars), fade {fade}, caption {caption:?}"
+    );
+    // The story scene's `TextStart` and `TextString` show the arrival
+    // caption ("PLANET WHITEHARBOR, CINDERWELL SYSTEM.").
+    assert!(
+        caption.is_some_and(|n| n > 0),
+        "the scene's caption has its text: {caption:?}"
+    );
+    // `EnterGameflowBase` opens the fade `RequestLand`'s cut closed.
+    assert!(fade < 1.0, "the base fades in: fade level {fade}");
+    // Render mode 2 (`DrawBackdrop`): the room's skyline and mountains (six)
+    // and the ambient scene's sky domes (three script props).
+    assert_eq!(backdrops, 9, "the room's backdrops draw as backdrops");
+    // The room's 27 props and the scenes' 9 script props (`FObjectProp`s
+    // in `G_RoomObjects`): the sky domes, and the story scene's armoured
+    // transport, maglev, two ships and three small props.
+    assert_eq!(rooms, 36, "the scenes' props are room objects");
     assert!(camera, "the gameflow state's room camera draws the frame");
+    assert!(
+        letterboxed >= rooms,
+        "the room draws between the letterbox's bars: {letterboxed} of {scene_draws}"
+    );
     assert!(rooms > 0, "the room's props are in the scene: {rooms}");
     assert!(
         scene_draws >= MIN_ROOM_DRAWS,
         "the room is drawn: {scene_draws} scene draws"
+    );
+    assert!(
+        lit_rooms > 0,
+        "the room's lights reach its props: {lit_rooms} of {rooms}"
+    );
+    assert!(
+        lit_draws > 0,
+        "the props' draws are lit: {lit_draws} of {scene_draws}"
     );
 }

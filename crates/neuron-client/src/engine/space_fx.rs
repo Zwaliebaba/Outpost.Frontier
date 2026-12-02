@@ -19,6 +19,18 @@ use crate::render::appearance::Camera;
 
 use super::shapes::StackShapes;
 use super::{EffectServices, Engine, FxCall, FxOwner, LiveEffect, RenderSide, cleanup_effect};
+use crate::render::texture::pipeline::TexturePipeline as _;
+
+/// A shape of the star sphere's database ([`Engine::star_shape`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StarShape {
+    /// The texture's frame-0 handle (`TexShapeGetGpuHandle(shape, 0)`).
+    pub texture: u32,
+    /// `U0`, `V0`, `U1`, `V1`.
+    pub uv: [f32; 4],
+    /// The texture's format has alpha (`ProbeShapeAlpha`).
+    pub has_alpha: bool,
+}
 
 /// The engine's particle system for the space effects' calls. Dropping it
 /// settles the mesh factory's meshes, as the engine does after its effect
@@ -61,6 +73,56 @@ impl<B: Backend + 'static> Engine<B> {
         let mut side = self.render.borrow_mut();
         let mut lib = StackShapes::new(&mut side.stack, data);
         Some(shape.gpu_handle(&mut lib, frame))
+    }
+
+    /// `LoadSolarStarArchIni`: the star sphere's shape database loaded from
+    /// `path` (`solar\\StarArch.ini`, `G_StarSphereShapeDB.Load`); false
+    /// when the file does not open. The pipeline state 4 the reference
+    /// sets around the load is not modelled.
+    pub fn load_star_shapes(&mut self, path: &[u8]) -> bool {
+        let Some(data) = self.data.as_ref() else {
+            return false;
+        };
+        let Ok(file) = data.read_file(path) else {
+            return false;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        self.star_shape_db.load(&file.data, &mut lib);
+        true
+    }
+
+    /// `ClearSolarStarArchShapes`: the star sphere's shapes released.
+    pub fn clear_star_shapes(&mut self) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        self.star_shape_db.clear(&mut lib);
+    }
+
+    /// `G_StarSphereShapeDB.Find(name)` with the alpha probe the glows
+    /// keep (`ProbeShapeAlpha`): the texture's frame-0 handle, its UV
+    /// rect and whether its format has alpha (formats 10 to 14, else the
+    /// format's descriptor). `None` without the shape.
+    pub fn star_shape(&mut self, name: &[u8]) -> Option<StarShape> {
+        let shape = *self.star_shape_db.find(name)?;
+        let data = self.data.as_ref()?;
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        let texture = shape.gpu_handle(&mut lib, 0);
+        let has_alpha = side
+            .stack
+            .shading
+            .pipeline()
+            .texture_format(texture)
+            .is_ok_and(|f| (10..=14).contains(&f.0) || f.has_alpha());
+        Some(StarShape {
+            texture,
+            uv: [shape.u0, shape.v0, shape.u1, shape.v1],
+            has_alpha,
+        })
     }
 
     /// The particle system for the space effects' calls.
