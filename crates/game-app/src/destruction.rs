@@ -34,11 +34,14 @@ use crate::explosion::{ExplodeAction, ExplodeCx, ExplodeOutcome};
 use crate::objects::{ClientObjects, GameobjKey};
 use crate::space_effects::SpaceEffects;
 
-/// A death the receiver queued (`SendServerDestroyObject` with type 1).
+/// A death the receiver queued (`SendServerDestroyObject` with type 0
+/// or 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Death {
     /// The object's id.
     pub id: u32,
+    /// The destroy type: 0 vanishes, 1 explodes.
+    pub destroy_type: u8,
     /// Its client record.
     pub key: GameobjKey,
     /// The world's object (in single player the world's hold).
@@ -86,10 +89,14 @@ pub struct Destruction {
 }
 
 impl Destruction {
-    /// `Slot19c(1)` and `Slot1b0(nullptr)` of a queued death: the
-    /// explosion of the object's archetype at its position; without one
-    /// the object is done.
+    /// `Slot19c` of a queued death. Type 0 (`Slot15c(true)`): the object
+    /// is done. Type 1, with `Slot1b0(nullptr)`: the explosion of the
+    /// object's archetype at its position; without one the object is done.
     pub fn die(&mut self, death: Death, cx: &mut DestructionCx<'_>) {
+        if death.destroy_type == 0 {
+            done(cx.world, cx.objects, Some(death.key), death.handle);
+            return;
+        }
         let arch = explosion_arch(cx.world, death.handle);
         let Some(explosion) = cx.world.data().archetypes.explosions.get(&arch).cloned() else {
             done(cx.world, cx.objects, Some(death.key), death.handle);

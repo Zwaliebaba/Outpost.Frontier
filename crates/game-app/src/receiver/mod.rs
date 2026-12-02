@@ -1649,10 +1649,10 @@ impl ClientReceiver {
     /// arms the death camera; any other object is taken over by the client
     /// (`connect(GetClientObjDb())`): in single player its record follows
     /// the world's hold (decision O64). Then its death (`Slot19c`): in
-    /// single player type 1 queues it for the space frame, which explodes
-    /// it ([`crate::destruction`]); type 0's vanish and every death outside
-    /// single player are not ported yet. Outside single player type 0's
-    /// record goes.
+    /// single player types 0 and 1 queue it for the space frame, which
+    /// lets type 0's go and explodes type 1's ([`crate::destruction`]);
+    /// every death outside single player is not ported yet. Outside single
+    /// player type 0's record goes.
     fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
         let bytes = args::destroy_object(info);
         self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
@@ -1668,9 +1668,10 @@ impl ClientReceiver {
             && let Some(o) = self.objects.get_mut(key)
         {
             o.handle = Some(held);
-            if info.field_04 == 1 {
+            if info.field_04 <= 1 {
                 self.deaths.push(crate::destruction::Death {
                     id: info.object_id,
+                    destroy_type: info.field_04,
                     key,
                     handle: held,
                 });
