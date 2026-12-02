@@ -62,10 +62,10 @@ use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified, CharacterInfo,
-    CharacterRecord, DestroyObject, FormationUpdate, Land, Launch, LoadHint, MiscObjUpdate,
-    RemoteObjectCargoUpdate, RequestCreateShipResp, RequestReturned, RequestSpaceScript,
-    SetCollisionGroups, SetGroupFeelings, SetMissionMessage, SetMissionObjectiveState,
-    SetMissionObjectives, SetMusic, SetReputation,
+    CharacterRecord, DestroyObject, FormationUpdate, Land, Launch, LoadHint, MarkObj,
+    MiscObjUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective, RequestCreateShipResp,
+    RequestReturned, RequestSpaceScript, SetCollisionGroups, SetGroupFeelings, SetMissionMessage,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
 };
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
@@ -209,6 +209,9 @@ pub enum MusicCommand {
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
 pub struct PlayerState {
+    /// The NeuroNet voice messages asked for since the client last took
+    /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
+    pub nn_voice_requests: Vec<(u32, bool)>,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -333,6 +336,9 @@ pub struct ClientReceiver {
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
+    /// The fuse messages `SendServerBurnFuse` queued for the space frame
+    /// (`Slot1c0` and `Slot1c4`, [`crate::client_fuse`]).
+    pub fuse_messages: Vec<crate::client_fuse::FuseMessage>,
     /// What the slots ask of the server (`LocalServer()`'s calls, which
     /// rpclocal queues for the server as the client's packets), in order,
     /// for the link to send when the slot returns.
@@ -366,6 +372,7 @@ impl ClientReceiver {
             location: location::LocationDb::default(),
             deaths: Vec::new(),
             remote_fires: Vec::new(),
+            fuse_messages: Vec::new(),
             outbox: Vec::new(),
             catalogs: None,
             fmt_names: None,
@@ -430,6 +437,10 @@ impl ClientReceiver {
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
                 ServerMessage::SetReputation(m) => self.set_reputation(world, c, &m),
                 ServerMessage::SetMissionObjectives(m) => self.set_mission_objectives(c, &m),
+                ServerMessage::ReplaceMissionObjective(m) => {
+                    self.replace_mission_objective(c, &m);
+                }
+                ServerMessage::MarkObj(m) => self.mark_obj(c, &m),
                 ServerMessage::SetMissionObjectiveState(m) => {
                     self.set_mission_objective_state(c, &m);
                 }
@@ -437,6 +448,7 @@ impl ClientReceiver {
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(world, c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
+                ServerMessage::SendNnMessage(m) => self.send_nn_message(c, m.value),
                 ServerMessage::Land(m) => self.land(world, c, &m),
                 ServerMessage::SetMissionMessage(m) => self.set_mission_message(c, &m),
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
@@ -886,7 +898,7 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
     /// record as `DeliverSetMissionObjectiveState` hands it over (the index
     /// byte with its three pad bytes zeroed, the state word widened), then
-    /// `BestPathSetObjectiveState`, P5.7's.
+    /// `BestPathSetObjectiveState`: the best path's record takes the state.
     fn set_mission_objective_state(&mut self, client_id: u32, m: &SetMissionObjectiveState) {
         let mut info = [0u8; 12];
         info[0..4].copy_from_slice(&m.field_00.to_le_bytes());
@@ -899,7 +911,61 @@ impl ClientReceiver {
                 a.uint("ClientId", client_id).bytes("Info", &info);
             },
         );
-        self.unported_effect("SendServerSetMissionObjectiveState");
+        self.player.best_paths.set_objective_state(
+            m.field_00,
+            m.field_04 & 0xff,
+            u32::from(m.field_08),
+        );
+    }
+
+    /// `IClientImpl::SendServerReplaceMissionObjective` (slot 71):
+    /// `BestPathReplaceObjective`, the best path's record (by the state's
+    /// byte) taking the objective's text and type. The record is logged
+    /// as the C++ oracle logs it (the text's presence, the type, the
+    /// state's byte).
+    fn replace_mission_objective(&mut self, client_id: u32, m: &ReplaceMissionObjective) {
+        let objective_type = m.local_objective_type.unwrap_or(0);
+        let state = m.state & 0xff;
+        self.call(71, "SendServerReplaceMissionObjective", |a| {
+            a.uint("ClientId", client_id)
+                .begin_object("Info")
+                .uint("Field_0x00", m.field_00)
+                .str("Text", "present")
+                .uint("ObjectiveType", objective_type)
+                .uint("State", state)
+                .end_object();
+        });
+        self.player
+            .best_paths
+            .replace_objective(m.field_00, state, &m.text, objective_type);
+    }
+
+    /// `IClientImpl::SendServerMarkObj` (slot 75): the object in bucket 1,
+    /// else 2, else 7, has its watch-list byte set (`SetWatchListed`).
+    fn mark_obj(&mut self, client_id: u32, m: &MarkObj) {
+        #[allow(clippy::cast_possible_wrap)]
+        let mark = i32::from(m.mark_type as i8);
+        self.call(75, "SendServerMarkObj", |a| {
+            a.uint("ClientId", client_id)
+                .uint("ObjectId", m.object_id)
+                .int("MarkType", mark);
+        });
+        let id = m.object_id;
+        if [1, 2, 7]
+            .iter()
+            .any(|&b| self.objects.find(id, b).is_some())
+        {
+            self.objects.set_watch_listed(id, mark);
+        }
+    }
+
+    /// `IClientImpl::SendServerSendNNMessage` (slot 69):
+    /// `NnVoiceEnqueue(id, 0)`, which the client's voice queue takes.
+    fn send_nn_message(&mut self, client_id: u32, message: u32) {
+        self.call(69, "SendServerSendNNMessage", |a| {
+            a.uint("ClientId", client_id).uint("MessageId", message);
+        });
+        self.player.nn_voice_requests.push((message, false));
     }
 
     /// `IClientImpl::SendServerLoadHint` (slot 81): a costume hint (kind 1)
@@ -1616,15 +1682,19 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerBurnFuse` (slot 87): nothing without the
-    /// object. A lit fuse starts (`Slot1c0`), any other burns at its time
-    /// (`Slot1c4`); the client's fuses are not ported yet.
+    /// object. A lit fuse starts (`Slot1c0`), any other burn at its time is
+    /// put out (`Slot1c4`); the message is queued for the space frame,
+    /// which has the fuses and the effects ([`crate::client_fuse`]).
     fn burn_fuse(&mut self, client_id: u32, info: &BurnFuse) {
         let bytes = args::burn_fuse(info);
         self.call(SLOT_BURN_FUSE, "SendServerBurnFuse", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if self.objects.find(info.object_id, 0).is_some() {
-            self.unported_effect("SendServerBurnFuse");
+        if let Some((key, _)) = self.objects.find(info.object_id, 0) {
+            self.fuse_messages.push(crate::client_fuse::FuseMessage {
+                key,
+                info: info.clone(),
+            });
         }
     }
 
@@ -2444,6 +2514,46 @@ mod tests {
             [
                 r#"{"frame":0,"seq":1,"slot":109,"m":"SendServerScanNotify","a":{"ClientId":1,"ScannerId":85,"GoodId":4660}}"#,
                 r#"{"frame":0,"seq":2,"slot":85,"m":"SendServerRemoteObjectCargoUpdate","a":{"ClientId":1,"ObjectId":85,"Cargo":[],"Flag":1}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_objective_mark_and_voice_slots_are_logged_as_the_oracle_logs_them() {
+        use game_sim::protocol::to_client::SendNnMessage;
+        let mut r = ClientReceiver::new(true);
+        let replace = ReplaceMissionObjective {
+            field_00: 7,
+            state: 0x102,
+            text: game_sim::protocol::fmtstr::FmtStr::new(0x1234)
+                .flatten()
+                .expect("flattens"),
+            local_objective_type: Some(3),
+        };
+        r.deliver(None, 1, ToClient::Server(replace.into()));
+        let state = SetMissionObjectiveState {
+            field_00: 7,
+            field_04: 2,
+            field_08: 1,
+        };
+        r.deliver(None, 1, ToClient::Server(state.into()));
+        // No such object: logged, nothing marked.
+        let mark = MarkObj {
+            object_id: 0x55,
+            mark_type: 0xff,
+        };
+        r.deliver(None, 1, ToClient::Server(mark.into()));
+        r.deliver(None, 1, ToClient::Server(SendNnMessage { value: 9 }.into()));
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(r.player.nn_voice_requests, [(9, false)]);
+        assert!(r.objects.watch_list.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":71,"m":"SendServerReplaceMissionObjective","a":{"ClientId":1,"Info":{"Field_0x00":7,"Text":"present","ObjectiveType":3,"State":2}}}"#,
+                r#"{"frame":0,"seq":2,"slot":73,"m":"SendServerSetMissionObjectiveState","a":{"ClientId":1,"Info":"070000000200000001000000"}}"#,
+                r#"{"frame":0,"seq":3,"slot":75,"m":"SendServerMarkObj","a":{"ClientId":1,"ObjectId":85,"MarkType":-1}}"#,
+                r#"{"frame":0,"seq":4,"slot":69,"m":"SendServerSendNNMessage","a":{"ClientId":1,"MessageId":9}}"#,
             ]
         );
     }
