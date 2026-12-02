@@ -25,9 +25,11 @@
 //!   the action's companion), or in the world at that frame moving with
 //!   the object.
 //!
-//! Not here: the camera particles (`start_cam_particles`,
-//! `G_CliEffectFactoryCameraParticles`) and `start_explosion`'s
-//! `Action_Explode` are marked triggered without their effect (D2031);
+//! A `start_cam_particles` starts the camera-particles flash
+//! ([`crate::camera_particles`]) at the object.
+//!
+//! Not here: `start_explosion`'s `Action_Explode` is marked triggered
+//! without its effect (D2031);
 //! the actions' archetype references (`Load`, `UnLoad`) are not kept; and
 //! a ship's `DEATH_COMM_FUSE` notice to a following player
 //! (`FClientShipGameobj::Slot1c0`) is not sent.
@@ -455,6 +457,11 @@ pub struct FuseCx<'a> {
     pub options: SpawnOptions,
     /// The client's `rand()`.
     pub rng: &'a mut CrtRand,
+    /// The camera-particles flashes (`start_cam_particles`).
+    pub flashes: &'a mut crate::camera_particles::CameraFlashes,
+    /// The listener camera (`GetClientSoundListenerObject`): its key and
+    /// position.
+    pub camera: Option<(u32, Vector)>,
 }
 
 /// A `SendServerBurnFuse` the receiver queued for the space frame.
@@ -645,11 +652,38 @@ fn trigger(
                 impulse(cx, h, hardpoint, *force, *radius, *pos_offset);
             }
         }
-        // D2031: the camera particles and the explosion are not started.
-        ClientActionKind::StartCameraParticles { .. }
-        | ClientActionKind::StartExplosion { .. }
-        | ClientActionKind::IgniteFuse { .. } => {}
+        ClientActionKind::StartCameraParticles { effect } => {
+            if let Some(h) = handle {
+                start_camera_particles(*effect, h, cx);
+            }
+        }
+        // D2031: the explosion is not started.
+        ClientActionKind::StartExplosion { .. } | ClientActionKind::IgniteFuse { .. } => {}
     }
+}
+
+/// `StartCameraParticlesAction::Trigger`'s work:
+/// `CliCreateEffectWorldOneShotOn` with the camera-particles factory at the
+/// object's frame, no sound or companion. With the `[EFFECTS]` and
+/// `PARTICLES` options and a named visual effect, the flash starts
+/// ([`crate::camera_particles`]).
+fn start_camera_particles(effect: u32, h: ObjHandle, cx: &mut FuseCx<'_>) {
+    if effect == 0 || !cx.options.effects || !cx.options.particles {
+        return;
+    }
+    let Some(arch) = cx.db.find(effect) else {
+        return;
+    };
+    let visual = arch
+        .vis_effect
+        .as_deref()
+        .and_then(|n| cx.db.vis_effect(n))
+        .is_some_and(|v| !v.nickname.is_empty());
+    if !visual {
+        return;
+    }
+    let at = cx.world.get(h).map_or(Vector::ZERO, |o| o.engine.position);
+    cx.flashes.start(at, cx.camera);
 }
 
 /// An action's `UnTrigger` for one sub-object. The `start_*` actions
