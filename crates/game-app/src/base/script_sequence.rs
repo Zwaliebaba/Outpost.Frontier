@@ -302,6 +302,15 @@ fn resolve_character(
                 shared: &mut no_shared,
             },
         );
+        // The rest of `FCharacterObject::Load` (`gf_character_object.cpp:
+        // 665-675`): no self-update, no idle script (the costume's
+        // properties name none), and the random fraction drawn
+        // (`rand() / 32768`) whether or not there is a script to run on.
+        let mut object = object;
+        object.no_update = true;
+        if let Some(rand) = cx.rand.as_deref_mut() {
+            let _ = rand.rand();
+        }
         let made = Rc::new(RefCell::new(object));
         characters
             .borrow_mut()
