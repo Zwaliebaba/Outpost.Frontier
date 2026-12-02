@@ -1462,6 +1462,80 @@ fn a_models_batched_glass_draws_with_the_model() {
     engine.destroy_model(dome);
 }
 
+/// The owner's bar glass and hangar panels (2026-12-02): a room object's
+/// batched faces (the dome's glass, `DcDtOcOtTwo`) draw when the room's
+/// opaque pass ends (`RoomBatcherEnd`'s `FlushAll`), through the room
+/// camera's depth test. The frame's last flush, after the interface with
+/// depth off, drew them before, over everything.
+#[test]
+fn a_room_objects_batched_glass_draws_in_the_room_pass() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("SOLAR").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+    // Drawn only as a room object.
+    engine.set_model_visible(dome, false);
+    let root = engine.model_root(dome).expect("the dome's root");
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root,
+            layer: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+        }],
+        fog: None,
+        characters: None,
+    });
+    let before = engine.device().backend.draws.len();
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(report.room_objects, 1);
+    let glass: Vec<_> = {
+        let device = engine.device();
+        device.backend.draws[before..]
+            .iter()
+            .filter(|d| d.key.blend.is_some() && !d.constants.pretransformed)
+            .map(|d| d.key)
+            .collect()
+    };
+    println!("{} blended", glass.len());
+    assert!(!glass.is_empty(), "the dome's glass blends");
+    for key in &glass {
+        assert!(
+            key.depth.is_some(),
+            "a blended face of the room object is depth tested: {key:?}"
+        );
+    }
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
+    engine.destroy_model(dome);
+}
+
 /// The owner's missing hits and explosions (2026-12-02): a visual effect's
 /// first reference (`VisEffectArchAddRef`, as `ParticleEffect::start_effect`
 /// makes it before `CreateEffect`) loads its `.ale` and its texture
