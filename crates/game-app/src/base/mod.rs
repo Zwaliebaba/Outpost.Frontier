@@ -8,6 +8,7 @@ pub mod location_controller;
 pub mod location_host;
 pub mod market;
 pub mod nav_bar;
+pub mod room_camera;
 pub mod room_data;
 pub mod room_lights;
 pub mod room_runtime;

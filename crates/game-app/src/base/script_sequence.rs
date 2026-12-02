@@ -38,6 +38,7 @@ use neuron_core::rng::CrtRand;
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
 };
+use super::room_camera::CameraDone;
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
@@ -390,6 +391,8 @@ pub trait SequenceHost {
     fn request_character_scripts(&mut self, _room: u32) {}
     /// `IServer::RTCDone(session, id)`.
     fn rtc_done(&mut self, _id: u32) {}
+    /// The stop's callback (`Callback(CallbackA, CallbackB, bArg)`).
+    fn sequence_done(&mut self, _callback: CameraDone) {}
     /// Slot 29 (`IsFinished`) of the source a script sound's token holds;
     /// false without one.
     fn script_sound_finished(&mut self, _token: u32) -> bool {
@@ -1573,6 +1576,10 @@ pub struct ScriptSequence {
     pub info_dialog: Option<NodeId>,
     /// `+0x120`.
     pub name: Option<Vec<u8>>,
+    /// `Callback` (with `CallbackA` and `CallbackB`): called at the end of
+    /// the stop. The only one the port keeps is the bar's
+    /// (`NavBar::StartScript`); the others are D1705's.
+    pub callback: Option<CameraDone>,
     /// Its handle in the manager.
     pub id: SequenceId,
     /// The manager's camera pool.
@@ -1651,6 +1658,7 @@ impl ScriptSequence {
             offer_dialog: None,
             info_dialog: None,
             name: None,
+            callback: None,
         }
     }
 
@@ -2119,6 +2127,9 @@ impl ScriptSequence {
         if self.rtc_id != 0 {
             host.rtc_done(self.rtc_id);
         }
+        if let Some(callback) = self.callback {
+            host.sequence_done(callback);
+        }
     }
 
     /// The entries' scripts torn down as the sequence is deleted
@@ -2345,6 +2356,9 @@ mod tests {
         fn rtc_done(&mut self, id: u32) {
             self.0.push(format!("rtc {id}"));
         }
+        fn sequence_done(&mut self, callback: CameraDone) {
+            self.0.push(format!("{callback:?}"));
+        }
     }
 
     fn sequence(kinds: &[i32]) -> ScriptSequence {
@@ -2413,6 +2427,7 @@ mod tests {
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
             s.add_script(b"", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
             s.rtc_id = 9;
+            s.callback = Some(CameraDone::NavBarScriptDone);
             s.play(&mut cx);
             assert_eq!(s.current, 0);
             assert!(s.active && s.playing && !s.stopped);
@@ -2427,7 +2442,15 @@ mod tests {
         assert!(manager.sequence(id).is_none(), "both scripts ran out");
         assert_eq!(
             host.0,
-            ["letterbox 1", "hold", "hold", "letterbox 0", "rtc 9"]
+            [
+                "letterbox 1",
+                "hold",
+                "hold",
+                "letterbox 0",
+                "rtc 9",
+                "NavBarScriptDone"
+            ],
+            "the callback last, once"
         );
         assert_eq!(reports.0.len(), 2);
     }

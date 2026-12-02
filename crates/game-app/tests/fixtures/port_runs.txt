@@ -26,6 +26,7 @@
 #
 # name     script                 cpp until  trees  streams
 port-l1    load_game.txt          l1  loaded loaded
+port-nb1   navbar_rooms.txt       nb1 commodity-room-later  base,commodity-fading,commodity-room,commodity-room-later
 port-e1    environment_visit.txt  e1  space  space,space-later
 port-t1    hud_target.txt         t1  maneuver-dock  space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed

@@ -131,6 +131,63 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// The NavBar's click this frame, if any ([`super::nav_bar::NavBar::take_click`]).
+    fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
+        None
+    }
+    /// `f` on the "NavBar" window, the interface and the bar's calls on
+    /// the room runtime of `room` ([`super::nav_bar::NavBarCalls`]), with
+    /// the rooms' data for the bar's cameras and scripts and the rooms'
+    /// mirrors for the characters' behaviours; a script or a character's
+    /// behaviour script the bar starts plays once `f` is done (the
+    /// behaviour's character then selected on the server). The values of
+    /// the room notifications `f` asked for (`RoomControlNotifyControllers`),
+    /// in order, for the caller to run. Nothing without a bar.
+    fn with_nav_bar(
+        &mut self,
+        _room: u32,
+        _rooms: &dyn RoomSource,
+        _db: &LocationDb,
+        _f: &mut dyn FnMut(
+            &mut super::nav_bar::NavBar,
+            &mut neuron_client::ui::tree::Ui,
+            &mut dyn super::nav_bar::NavBarCalls,
+        ),
+    ) -> Vec<i32> {
+        Vec::new()
+    }
+    /// The stop callbacks of the sequences that stopped since the last
+    /// take, in order: the bar's scripts' `NavBar::ScriptDone` and the
+    /// clicked characters' `OnBehaviorScriptStopped`.
+    fn take_sequence_callbacks(&mut self) -> Vec<super::room_camera::CameraDone> {
+        Vec::new()
+    }
+    /// The rooms whose runtimes are loaded.
+    fn loaded_rooms(&self) -> Vec<u32> {
+        Vec::new()
+    }
+    /// `room`'s buttons (`+0x1134`), copied out.
+    fn room_buttons(&mut self, _room: u32) -> Vec<super::room_runtime::RoomButton> {
+        Vec::new()
+    }
+    /// `room`'s buttons written back.
+    fn set_room_buttons(&mut self, _room: u32, _buttons: Vec<super::room_runtime::RoomButton>) {}
+    /// `GetFadeDuration`.
+    fn fade_duration(&self) -> f32 {
+        0.0
+    }
+    /// `SetFadeTarget`.
+    fn set_fade_target(&mut self, _target: f32, _speed: f32) {}
+    /// `SetFadeImmediate`.
+    fn set_fade_immediate(&mut self, _level: f32) {}
+    /// `SetClientMouseCursorDrawFlag`.
+    fn set_cursor_draw(&mut self, _on: bool) {}
+    /// `FRoomRuntime::Update`'s first step on each room runtime:
+    /// `RoomControlUpdateCameraMove`, with the skip latch. The callbacks of
+    /// the moves that ended, by room.
+    fn update_camera_moves(&mut self, _dt: f32) -> Vec<(u32, super::room_camera::CameraDone)> {
+        Vec::new()
+    }
     /// `EnterGameflowBase`'s arrival caption (`gameflow.cpp:740-754`) in
     /// `base`, entered at `room`, after `delay_ms` (`G_GameflowArrivalDelayMs`):
     /// none when the room runtime's `+0x517` is set; a runtime without a

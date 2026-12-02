@@ -3170,6 +3170,8 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
+        host.skip_latch = core.preferences.perf.skip_transition_latch();
+        host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
         host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
