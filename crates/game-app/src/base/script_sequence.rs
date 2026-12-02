@@ -42,8 +42,8 @@ use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
     Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
-    ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents, SharedSounds,
-    SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
+    ScriptLight, ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents,
+    SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -315,6 +315,9 @@ fn resolve_character(
 /// The source file the scripts' sounds' reports name (`GScriptSoundFile`).
 const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
 
+/// `ScriptLight.cpp`, for the light reference's report.
+const SCRIPT_LIGHT_FILE: &str = "Client\\GF\\ScriptLight.cpp";
+
 /// The room camera a sequence saves at its setup and restores at its stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SavedCamera {
@@ -341,6 +344,9 @@ pub trait SequenceHost {
     /// `SetGameflowArrivalDelayMs`: the arrival caption waits for the
     /// script just added.
     fn set_arrival_delay(&mut self, _ms: u32) {}
+    /// `NnArrivalTextShowRaw(delay, ids)`: a scene entity's caption
+    /// (`TextStart` seconds, `TextString` resource id).
+    fn arrival_text_show_raw(&mut self, _delay: f32, _ids: u32) {}
     /// The gameflow's skip latch (`GfScriptSequenceSkipLatch`).
     fn skip_latch(&self) -> bool {
         false
@@ -933,7 +939,7 @@ impl GfScript {
 
     /// `Spawn`: one object per entity the script's kinds make, attached
     /// to its entity, then the initial writes. The props, characters,
-    /// sounds, lights and particle effects, the scene's arrival text, and
+    /// sounds and particle effects, the scene's arrival text, and
     /// the `special/` and `camera/` remaps of a generic script are not the
     /// port's yet (D1705).
     fn spawn(&mut self, engine: &mut SceneProgram, sc: SpawnCx<'_, '_>) {
@@ -969,6 +975,13 @@ impl GfScript {
             let room_data = sc.room.and_then(|r| sc.cx.rooms.room_data(r));
             let object = match snap.kind {
                 entity::SCENE => {
+                    // Both user values found: `NnArrivalTextShowRaw(TextStart,
+                    // TextString)` (MSVCRT `atof` stored as a float, `atol`).
+                    if let (Some(start), Some(string)) = (user(b"TextStart"), user(b"TextString")) {
+                        let start = neuron_core::msvcrt::atof(start) as f32;
+                        let string = msvcrt_atoi(string).cast_unsigned();
+                        sc.cx.host.arrival_text_show_raw(start, string);
+                    }
                     if let Some(p) = user(b"priority") {
                         self.priority = msvcrt_atoi(p);
                     }
@@ -1128,6 +1141,25 @@ impl GfScript {
                                 sc.cx.reports,
                             )
                         });
+                        // The compound's object: its light group, sort group
+                        // and render type (`SceneScriptGetRenderType`, bit 1
+                        // over bit 0), then the spawn's `SetFlags` (visible,
+                        // lit, fog, running lights).
+                        let prop = prop.map(|mut p| {
+                            p.light_group = snap.lt_grp;
+                            p.layer = snap.srt_grp;
+                            p.render = if snap.usr_flg & 2 != 0 {
+                                2
+                            } else {
+                                i32::from(snap.usr_flg & 1)
+                            };
+                            let flags = snap.flags.cast_unsigned();
+                            p.visible = (flags >> 1) & 1 != 0;
+                            p.lit = (flags >> 2) & 1 != 0;
+                            p.fog = user(b"nofog").is_none();
+                            p.running_lights = user(b"running_lights").is_some();
+                            p
+                        });
                         let instance = prop.as_ref().and_then(RuntimeProp::instance);
                         let script = prop.as_ref().and_then(|p| p.scripts.script.clone());
                         self.props.extend(prop);
@@ -1212,6 +1244,32 @@ impl GfScript {
                     } else {
                         make(ComponentKind::Reference { target: None })
                     }
+                }
+                entity::LIGHT if reference => {
+                    // `SceneScript_LightReference`: the created light of the
+                    // name in the running scripts.
+                    let target = find_created(sc.created, entity::LIGHT, name.as_deref());
+                    if target.is_none() {
+                        sc.cx.reports.push(
+                            SCRIPT_LIGHT_FILE,
+                            0x177,
+                            format!(
+                                "*** WARNING: invalid light reference to name {}",
+                                String::from_utf8_lossy(name.as_deref().unwrap_or_default())
+                            ),
+                        );
+                    }
+                    make(ComponentKind::Reference { target })
+                }
+                entity::LIGHT => {
+                    let light = ScriptLight::new(
+                        snap.pos,
+                        snap.orient,
+                        snap.light,
+                        snap.lt_grp,
+                        &mut sc.pool.borrow_mut().lights,
+                    );
+                    make(ComponentKind::Light(Box::new(light)))
                 }
                 _ => None,
             };

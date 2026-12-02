@@ -13,8 +13,11 @@ use super::{
 };
 use crate::physics::golem::GolemOutcome;
 use crate::physics::ivp::core::FLAG_FIXED_MASK;
+use crate::physics::ivp::math::IvpMatrix;
 use crate::physics::ivp::psi;
+use crate::physics::ivp::ray::OsRay;
 use crate::physics::shape::{self, Geometry};
+use crate::sur::CompactLedge;
 
 /// A phantom's description (`PhySys::PhantomParms` and the shape
 /// argument of one of the three `CreatePhantom` overloads).
@@ -1015,8 +1018,48 @@ impl PhysicsWorld {
             let Some((q, pos)) = self.object_pose_at(h, self.clock.current_time) else {
                 continue;
             };
-            let iso = shape::isometry(q, pos);
             let mut best: Option<RayHit> = None;
+            if let Some(surface) = body.geometry.surface.as_deref() {
+                let mut m = IvpMatrix::IDENTITY;
+                q.set_matrix(&mut m);
+                m.vv = pos;
+                let os = OsRay::new(&m, start, dir, length);
+                let mut starts_inside = false;
+                let attached =
+                    |l: &CompactLedge| !body.detached_parts.contains(&(l.client_data as u32));
+                for hit in os.hits(surface, &attached, &mut starts_inside) {
+                    if best.is_some_and(|b| b.distance <= hit.distance) {
+                        continue;
+                    }
+                    let step = dir.map(|c| r(e(hit.distance) * e(c)));
+                    best = Some(RayHit {
+                        body: h,
+                        user_key: body.user_key,
+                        point: Vector::new(
+                            r(e(start[0]) + e(step[0])),
+                            r(e(start[1]) + e(step[1])),
+                            r(e(start[2]) + e(step[2])),
+                        ),
+                        normal: Vector::from_words(m.vmult(hit.normal)),
+                        part_id: surface.ledges[hit.ledge].client_data as u32,
+                        distance: hit.distance,
+                    });
+                }
+                if starts_inside && passes_ov && inside.last() != Some(&h) {
+                    inside.push(h);
+                }
+                if !passes_ov {
+                    if best.is_some()
+                        && let Some(culled) = culled.as_deref_mut()
+                    {
+                        culled.push(h);
+                    }
+                    continue;
+                }
+                hits.extend(best);
+                continue;
+            }
+            let iso = shape::isometry(q, pos);
             for ledge in body.geometry.ledges.iter() {
                 if body.detached_parts.contains(&ledge.part_id) {
                     continue;

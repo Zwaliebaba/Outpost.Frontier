@@ -104,6 +104,11 @@ pub trait LocationHost {
     fn nav_bar_destroy(&mut self);
     /// `NnArrivalTextDestroy`.
     fn arrival_text_destroy(&mut self);
+    /// `StopAllClientSounds`: every client sound stopped.
+    fn stop_all_sounds(&mut self) {}
+    /// `G_GfScriptManager.Shutdown()`: every scene sequence stopped (a
+    /// ducked one's ambience and music restored) and deleted.
+    fn shutdown_scripts(&mut self) {}
     /// `NotifyInventoryLocationLeft`.
     fn inventory_location_left(&mut self);
     /// A base change's player state: `SetPlayerBaseId`,
@@ -112,6 +117,10 @@ pub trait LocationHost {
     fn base_changed(&mut self, base: u32, location: u32);
     /// `OracleNoteScreen("room", location)` at the start of a change.
     fn screen_room(&mut self, location: u32);
+    /// `EnterGameflowBase`'s `SetFadeImmediate(1)` and
+    /// `SetFadeTarget(0, 1 / GetFadeDuration())`: the screen covered, then
+    /// opened at the fade's current duration.
+    fn fade_in_base(&mut self) {}
     /// `RoomControlSetLandingPending`.
     fn set_landing_pending(&mut self, _pending: bool) {}
     /// `G_GfScriptManager.RegisterEvents()`: the script manager's face
@@ -122,6 +131,23 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// `EnterGameflowBase`'s arrival caption (`gameflow.cpp:740-754`) in
+    /// `base`, entered at `room`, after `delay_ms` (`G_GameflowArrivalDelayMs`):
+    /// none when the room runtime's `+0x517` is set; a runtime without a
+    /// landing script zeroes the delay first; then `NnArrivalTextShowBase`.
+    fn show_base_arrival(
+        &mut self,
+        _room: u32,
+        _base: u32,
+        _delay_ms: u32,
+        _rooms: &dyn RoomSource,
+    ) {
+    }
+    /// The arrival delay a sequence asked for in this step
+    /// (`SetGameflowArrivalDelayMs`), not yet applied to the state.
+    fn pending_arrival_delay(&self) -> Option<u32> {
+        None
+    }
     /// What `RoomControlDraw` draws of `room` from the next frame on: its
     /// props' engine instances by layer (none for a room without a
     /// runtime, 0 included).
@@ -903,6 +929,12 @@ mod tests {
             self.events.push(format!("room scene {room}"));
         }
         fn arrival_text_destroy(&mut self) {}
+        fn stop_all_sounds(&mut self) {
+            self.events.push("stop all sounds".to_owned());
+        }
+        fn shutdown_scripts(&mut self) {
+            self.events.push("scripts shut down".to_owned());
+        }
         fn inventory_location_left(&mut self) {}
         fn base_changed(&mut self, base: u32, location: u32) {
             self.events.push(format!("base changed {base} {location}"));
@@ -1021,13 +1053,23 @@ mod tests {
         assert_eq!(c.ref_counts(10, 12), (0, 0));
         assert!(c.room(11).is_none(), "the old base's rooms unloaded");
 
-        // Leaving the base: no room of it is drawn from the next frame.
+        // Leaving the base (`LeaveGameflowBase`): no room of it is drawn
+        // from the next frame; every sound stopped, then no base.
         server.sent.clear();
         host.events.clear();
-        c.leave_base(&mut server, &mut host);
+        crate::base::gameflow::leave_gameflow_base(&mut c, &mut server, &mut host);
         assert_eq!(
             host.events.first().map(String::as_str),
             Some("room scene 0")
+        );
+        assert_eq!(
+            host.events[host.events.len().saturating_sub(4)..],
+            [
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
         );
         assert_eq!(
             server.sent,
@@ -1102,10 +1144,16 @@ mod tests {
         );
         host.events.clear();
         leave_gameflow_base(&mut c, &mut server, &mut host);
-        let tail = &host.events[host.events.len() - 3..];
+        let tail = &host.events[host.events.len() - 5..];
         assert_eq!(
             tail,
-            ["navbar destroy", "script events off", "base changed 0 0"]
+            [
+                "navbar destroy",
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
         );
     }
 }

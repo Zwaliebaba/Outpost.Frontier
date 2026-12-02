@@ -425,11 +425,9 @@ const BASIC_PLAY_RUN: &str = "bp1";
 /// 2326).
 const BASIC_PLAY_MAX_FRAMES: u32 = 3000;
 
-/// The C++ base dump's roots the port does not make yet, each with its
-/// open temporary row: walk mode's panel (D1231) and the base's arrival
-/// caption (`NnArrivalTextShowBase` in `EnterGameflowBase`, D1293).
-const BASIC_PLAY_ABSENT_ROOTS: &[(&str, &str)] =
-    &[("D1231", "BaseWalkPanel"), ("D1293", "NN_ArrivalText")];
+/// The C++ base dump's roots this run does not make yet, each with its
+/// open temporary row: walk mode's panel (D1231).
+const BASIC_PLAY_ABSENT_ROOTS: &[(&str, &str)] = &[("D1231", "BaseWalkPanel")];
 
 /// The basic play run's dump labelled `label` in `session` lines.
 fn labelled_dump(session: &[String], label: &str) -> u32 {
