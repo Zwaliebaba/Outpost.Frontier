@@ -14,6 +14,7 @@ pub mod chat;
 pub mod cinema;
 pub mod cli_arch;
 pub mod client;
+pub mod client_fuse;
 pub mod client_services;
 pub mod client_state;
 pub mod debris;

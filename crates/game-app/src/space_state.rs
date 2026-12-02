@@ -494,6 +494,8 @@ pub struct SpaceApp {
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
+    /// The objects' fuses (P5.6).
+    pub fuses: crate::client_fuse::ClientFuses,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
@@ -578,6 +580,7 @@ impl SpaceApp {
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
+            fuses: crate::client_fuse::ClientFuses::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             fields: SpaceFields::default(),
@@ -779,6 +782,17 @@ where
         });
         // The shots this frame's delivery queued (`slot_34`).
         remote_fire(app, link, world, &mut weapons, single_player);
+        // The fuses this frame's delivery lit or put out (`Slot1c0`,
+        // `Slot1c4`).
+        let messages = std::mem::take(&mut link.receiver.fuse_messages);
+        if !messages.is_empty() {
+            let fuses = app.weapon_data.fuses.clone();
+            run_fuses(app, link, world, &mut weapons, |f, cx| {
+                for m in &messages {
+                    f.receive(&fuses, m, cx);
+                }
+            });
+        }
     }
     if !skip_local_server_tick {
         let mut hits = Vec::new();
@@ -919,6 +933,33 @@ where
     );
     app.refresh_effect_camera();
     next_state(app, link)
+}
+
+/// `f` on the objects' fuses with their context: the world, the client's
+/// objects, the effects with the weapons' effect archetypes, the particle
+/// system and the client's `rand()`.
+fn run_fuses<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    f: impl FnOnce(&mut crate::client_fuse::ClientFuses, &mut crate::client_fuse::FuseCx<'_>),
+) {
+    let data = app.weapon_data.clone();
+    // The client's `rand()` lives in its objects: taken out for the call
+    // and put back (it stays linked to the shared one).
+    let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+    let mut cx = crate::client_fuse::FuseCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        rng: &mut rng,
+    };
+    f(&mut app.fuses, &mut cx);
+    link.receiver.objects.rand = rng;
 }
 
 /// `f` on the space state's destruction with its context: the world, the
@@ -1268,6 +1309,11 @@ pub fn sweep_weapons<T, S>(
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
     }
+    let mut weapons = weapons;
+    // The objects' fuses burn (the last pass of `FClientEquippedObj::update`).
+    run_fuses(app, link, session.world(), &mut weapons, |f, cx| {
+        f.burn(dt, cx)
+    });
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;
