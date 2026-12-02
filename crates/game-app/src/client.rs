@@ -2506,6 +2506,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
         }
+        if let Some(value) = cx.core.preferences.perf.applied(b"space_dust_detail")
+            && value >= 0.0
+        {
+            app.dust_detail = value;
+        }
         if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
             && value >= 0.0
         {
@@ -2661,6 +2666,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
+        app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;

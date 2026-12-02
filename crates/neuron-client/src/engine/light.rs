@@ -6,9 +6,11 @@
 //! ambient). The pipeline light it stands for is its `D3DLIGHT8`
 //! ([`EngineLight::light_data`]).
 //!
-//! The pipeline's view-space lights are off on every device the port drives
-//! (`GetPipelineState(7)` answers 0), so the soft camera rewrite of the
-//! reference (`SoftCameraRewriteLight`) never runs and is not ported.
+//! The pipeline lights in view space (`GetPipelineState(7)`, the
+//! `VIEWSPACE_LIGHTS` property, 1 on the reference's device and the
+//! port's), so a light is taken into the camera's view before the device
+//! gets it ([`camera_rewrite`], `SoftCameraRewriteLight`, which the frame
+//! runs on every light it sets).
 //!
 //! Arithmetic follows the reference's x87 code (decision T11).
 
@@ -16,6 +18,7 @@ use std::sync::Arc;
 
 use neuron_core::graph::{Graph, GraphLibrary, GraphRange};
 use neuron_core::ini::{string_index, value_num};
+use neuron_core::math::{Transform, Vector, rotate, transform_xform};
 use neuron_core::num::trunc_to_i32;
 
 use crate::render::ff::lights::LightData;
@@ -503,6 +506,36 @@ pub fn ambient_bytes(rgb: [u8; 3]) -> u32 {
     ((u32::from(rgb[0]) | 0xffff_ff00) << 8 | u32::from(rgb[1])) << 8 | u32::from(rgb[2])
 }
 
+/// `SoftCameraRewriteLight`: the pipeline light taken into the camera's
+/// `view`. A light other than a directional one has its position
+/// transformed (`TransformXform`), one other than a point light its
+/// direction rotated (`Rotate`), each read in world space (the light's
+/// own, Z negated back) and stored with Z negated.
+///
+/// The reference rotates the direction `EngineLightComputeDirection` gives,
+/// which is the one the pipeline light holds for every light that has one
+/// (a `direction` key or a dynamic direction; every directional light of
+/// the original data has one).
+#[must_use]
+pub fn camera_rewrite(data: LightData, view: &Transform) -> LightData {
+    let mut words = data.0;
+    let kind = words[0];
+    let mut store = |at: usize, v: Vector| {
+        words[at] = v.x.to_bits();
+        words[at + 1] = v.y.to_bits();
+        words[at + 2] = (-v.z).to_bits();
+    };
+    if kind != 3 {
+        let [x, y, z] = data.position();
+        store(13, transform_xform(view, Vector::new(x, y, -z)));
+    }
+    if kind != 1 {
+        let [x, y, z] = data.direction();
+        store(16, rotate(view, Vector::new(x, y, -z)));
+    }
+    LightData(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +613,60 @@ mod tests {
         // At the range's end the colour is (almost) gone: unlit.
         let far = light.apply_nearby([0.0, 0.0, 100.0], &mut ambient, 0.0);
         assert!(!far.lit);
+    }
+
+    #[test]
+    fn in_view_space_the_lights_turn_with_the_camera() {
+        let mut lib = graphs();
+        // A camera at (10, 0, 0) looking down world -X: its view maps
+        // world +Z to view +X and world -X to view +Z.
+        let world = neuron_core::math::Matrix::from_rows([
+            [0.0, 0.0, -1.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ]);
+        let view = Transform::new(world.transpose(), Vector::ZERO);
+        let view = Transform::new(view.rotation, rotate(&view, Vector::new(-10.0, 0.0, 0.0)));
+        let mut light = EngineLight::new(-1);
+        read(
+            &mut light,
+            &[
+                ("pos", "0, 0, 0"),
+                ("color", "255, 255, 255"),
+                ("range", "100"),
+                ("type", "DIRECTIONAL"),
+                ("atten_curve", "DYNAMIC_DIRECTION"),
+            ],
+            &mut lib,
+        );
+        let mut ambient = [0.0; 3];
+        let near = light.apply_nearby([0.0, 0.0, 50.0], &mut ambient, 0.0);
+        let lit = camera_rewrite(near.data, &view);
+        // Toward world +Z: view +X, Z negated (0 here). A directional
+        // light keeps its position.
+        let d = lit.direction();
+        assert!(
+            (d[0] - 1.0).abs() < 1e-6 && d[1].abs() < 1e-6 && d[2].abs() < 1e-6,
+            "{d:?}"
+        );
+        assert_eq!(lit.position(), near.data.position());
+
+        let mut point = EngineLight::new(-1);
+        read(
+            &mut point,
+            &[("pos", "0, 0, 0"), ("range", "100"), ("type", "POINT")],
+            &mut lib,
+        );
+        let near = point.apply_nearby([0.0, 0.0, 5.0], &mut ambient, 0.0);
+        let lit = camera_rewrite(near.data, &view);
+        // The world origin is 10 ahead of the camera (view (0, 0, 10)),
+        // stored as (0, 0, -10); a point light keeps its direction.
+        let p = lit.position();
+        assert!(
+            p[0].abs() < 1e-5 && p[1].abs() < 1e-5 && (p[2] + 10.0).abs() < 1e-5,
+            "{p:?}"
+        );
+        assert_eq!(lit.direction(), near.data.direction());
     }
 
     #[test]

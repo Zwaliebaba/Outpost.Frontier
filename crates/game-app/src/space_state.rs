@@ -261,6 +261,45 @@ fn player_ship_spawn<T>(
     Some((player_system(link), spawn))
 }
 
+/// `StarSysUpdate`'s dust (`SpaceDustUpdate`, P5.8), before its music:
+/// the system's `[Dust]` names set at the first frame
+/// (`SpaceDustSetSystemDust` from `StarSysLoadIni`), then the dust placed
+/// on the active camera with the detail and background option, the zone
+/// dust from the smallest zone flagged 0x200000 at the dust frame.
+fn star_sys_dust(app: &mut SpaceApp, world: &World, weapons: &mut WeaponsFrame<'_>) {
+    let system = app.system;
+    if !app.dust_loaded {
+        app.dust_loaded = true;
+        let file = crate::star_system::system_file_path(world, system)
+            .and_then(|path| crate::star_system::StarSystemFile::load(world.data_source()?, &path));
+        for name in file.iter().flat_map(|f| f.dust.iter()) {
+            app.dust.set_system_dust(name);
+        }
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    let data = world.data();
+    let zone_at = |p| crate::environment::dust::dust_zone_at(data, system, p);
+    let mut fx = crate::space_effects::DustFx {
+        effects: &mut app.effects,
+        db: &app.weapon_data.effects,
+        fx: &mut *weapons.fx,
+        particles: weapons.options.particles,
+    };
+    app.dust.update(
+        &transform,
+        app.dust_detail,
+        app.dust_background,
+        zone_at,
+        &mut fx,
+    );
+}
+
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
 /// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
 /// system's far clip), each nebula's fog updated around the active camera
@@ -517,6 +556,16 @@ pub struct SpaceApp {
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
     pub nebulae: Option<Vec<SpaceNebula>>,
+    /// The space dust around the camera (`space_dust.cpp`), its system
+    /// dust read at the first frame.
+    pub dust: crate::environment::dust::SpaceDust<neuron_client::render::effects::set::EffectId>,
+    /// The system's dust was read.
+    pub dust_loaded: bool,
+    /// `G_SpaceDustDetail` (perf option `space_dust_detail`, 1 by
+    /// default).
+    pub dust_detail: f32,
+    /// The `[BACKGROUND]` option, set by the caller before [`update`].
+    pub dust_background: bool,
     /// The field controller of the frame (`SelectFieldControllers`).
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
@@ -600,6 +649,10 @@ impl SpaceApp {
             fuses: crate::client_fuse::ClientFuses::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
+            dust: crate::environment::dust::SpaceDust::default(),
+            dust_loaded: false,
+            dust_detail: 1.0,
+            dust_background: true,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
                 effects: true,
@@ -919,9 +972,10 @@ where
                 dt,
             );
         }
-        // StarSysUpdate's music part (its dust, nebulae, panels and
-        // asteroids are the environment's, P5.8).
+        // StarSysUpdate: the dust, the music and the nebulae (its panels
+        // and asteroids are the environment's, P5.8).
         let music = std::mem::take(&mut link.receiver.player.music);
+        star_sys_dust(app, world, &mut weapons);
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, dt);
     }

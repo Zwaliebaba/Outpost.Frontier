@@ -71,6 +71,7 @@ use crate::ui::message::Input;
 use crate::ui::quad_batch::{FfQuadDevice, QuadBatcher, QuadDevice};
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer, capability, rs};
 
+use super::light::camera_rewrite;
 use super::scene_fx::{SceneDraw, SceneEffects};
 use super::ui_host::UiHost;
 use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
@@ -522,6 +523,9 @@ impl<B: Backend + 'static> Engine<B> {
                 (near, planes.map(|p| p.near_pass), true),
                 (plain.into_iter().map(|i| (0.0, i)).collect(), None, true),
             ];
+            // The lights go to the device in the camera's view
+            // (`SoftCameraRewriteLight`, the view-space lights).
+            let view = neuron_core::math::Transform::from_words(camera.view_transform());
             for (list, plane, depth) in passes {
                 if list.is_empty() {
                     continue;
@@ -548,7 +552,7 @@ impl<B: Backend + 'static> Engine<B> {
                         let pipe = &mut services.stack.shading.device.lights;
                         self.lights.clear_registered(pipe);
                         for (key, data) in &lighting.lights {
-                            pipe.set_light(*key, *data);
+                            pipe.set_light(*key, camera_rewrite(*data, &view));
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
@@ -606,6 +610,7 @@ impl<B: Backend + 'static> Engine<B> {
                     apply_camera(&mut self.win3d, &mut pipe, camera);
                     room_pass_states(&mut self.win3d, &mut pipe, Some(room_scene.fog));
                 }
+                let view = neuron_core::math::Transform::from_words(camera.view_transform());
                 let objects = &room_scene.objects;
                 let mut order: Vec<usize> = (0..objects.len()).collect();
                 order.sort_by_key(|&i| objects[i].layer);
@@ -616,7 +621,7 @@ impl<B: Backend + 'static> Engine<B> {
                         let pipe = &mut services.stack.shading.device.lights;
                         self.lights.clear_registered(pipe);
                         for (key, data) in &lighting.lights {
-                            pipe.set_light(*key, *data);
+                            pipe.set_light(*key, camera_rewrite(*data, &view));
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
