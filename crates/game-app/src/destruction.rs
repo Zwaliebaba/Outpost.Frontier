@@ -112,6 +112,101 @@ impl Destruction {
         self.explosions.push(running);
     }
 
+    /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player, as
+    /// far as the collision groups go: `destroy_sub_objs(Damage, true)`
+    /// destroys the groups the list gives a fate, and each one that
+    /// separates is answered as `notify(7)` does ([`Destruction::separate`]).
+    pub fn receive_damage(
+        &mut self,
+        key: GameobjKey,
+        list: &game_sim::protocol::records::DamageList,
+        cx: &mut DestructionCx<'_>,
+    ) {
+        let Some(handle) = cx.objects.get(key).and_then(|o| o.handle) else {
+            return;
+        };
+        let list = game_sim::object::damage::DamageList {
+            entries: list
+                .entries
+                .iter()
+                .map(|e| game_sim::object::damage::DamageEntry {
+                    sub_obj_id: e.sub_obj_id,
+                    hit_pts: e.hit_points,
+                    fate: game_sim::equip::Fate::from_value(i32::from(e.fate)),
+                })
+                .collect(),
+            destroyed: list.destroyed != 0,
+            inflictor_id: list.inflictor_id,
+            ..Default::default()
+        };
+        for separation in cx.world.client_destroy_groups(handle, &list) {
+            self.separate(separation, cx);
+        }
+    }
+
+    /// `FClientEquippedObj::notify(7)` and `SpawnPartDebris`: the group's
+    /// piece becomes debris of the group's `debris_type` (the default
+    /// record for an unknown one), and unless the owner is being destroyed
+    /// (`Slot154`, never for a live owner here) the group's
+    /// `separation_explosion` starts on it at the owner's position. The
+    /// owner's effects on the piece's instance do not move to it
+    /// (`CliEffectListDetachPart`; D1429). Without debris archetypes
+    /// nothing is made.
+    pub fn separate(
+        &mut self,
+        separation: game_sim::object::world::GroupSeparation,
+        cx: &mut DestructionCx<'_>,
+    ) {
+        let Some(db) = self.debris_db.clone() else {
+            return;
+        };
+        let arch = db
+            .find(separation.debris_type)
+            .copied()
+            .unwrap_or(db.default);
+        let debris = {
+            let mut dcx = crate::debris::DebrisCx {
+                world: &mut *cx.world,
+                objects: &mut *cx.objects,
+                effects: &mut *cx.effects,
+                db: cx.db,
+                fx: &mut *cx.fx,
+                options: cx.options,
+                rng: &mut *cx.rng,
+            };
+            DebrisObject::for_object(separation.piece, &arch, &mut dcx)
+        };
+        let key = debris.key;
+        self.debris.push(debris);
+        if separation.separation_explosion == 0 {
+            return;
+        }
+        let Some(explosion) = cx
+            .world
+            .data()
+            .archetypes
+            .explosions
+            .get(&separation.separation_explosion)
+            .cloned()
+        else {
+            return;
+        };
+        let at = cx
+            .world
+            .get(separation.owner)
+            .map_or(Vector::ZERO, |o| o.engine.position);
+        let (action, _flash, outcome) = {
+            let mut ecx = explode_cx(cx, Some(&db));
+            ExplodeAction::create(&explosion, separation.piece, at, &mut ecx, false)
+        };
+        let mut running = Running {
+            action,
+            key: Some(key),
+        };
+        self.settle(&mut running, outcome, cx);
+        self.explosions.push(running);
+    }
+
     /// The frame's update: the explosions, then the debris; a finished
     /// explosion leaves the list.
     pub fn update(&mut self, dt: f32, cx: &mut DestructionCx<'_>) {

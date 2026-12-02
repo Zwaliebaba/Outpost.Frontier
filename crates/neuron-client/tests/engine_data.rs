@@ -251,6 +251,31 @@ fn the_engine_draws_frames_of_the_original_data() {
         .count();
     assert!(parts > 1, "the compound's parts are instances");
     let ship_packets = frame_packets(&mut engine);
+    // `DrawFade` after the interface: one quad over the whole surface,
+    // nothing at a level of 0 (or NaN).
+    let fade_packets = |engine: &mut Engine<RecordingBackend>, level: f32| {
+        let before = engine.device().backend.draws.len();
+        let mut input = FrameInput::idle(1.0 / 30.0);
+        input.fade = Some(neuron_client::engine::FadeOverlay {
+            colour: [0.0, 0.0, 0.0],
+            level,
+            rect: None,
+        });
+        engine.frame(input, &mut Viewer);
+        let draws = &engine.device().backend.draws[before..];
+        (draws.len(), draws.last().map(|d| d.viewport))
+    };
+    let (plain, _) = fade_packets(&mut engine, 0.0);
+    let (nan, _) = fade_packets(&mut engine, f32::NAN);
+    assert_eq!(nan, plain, "a NaN level draws nothing");
+    let (faded, last) = fade_packets(&mut engine, 0.5);
+    assert_eq!(faded, plain + 1, "the fade's one quad");
+    let last = last.expect("a draw");
+    assert_eq!(
+        (last.x, last.y, last.width, last.height),
+        (0, 0, 1024, 768),
+        "over the whole surface"
+    );
     // `GameCameraBeginFrame`'s `Win3DSetViewport(camera)`: under a
     // letterbox the scene draws between the bars, the interface over the
     // whole surface.
@@ -355,9 +380,9 @@ fn the_engine_draws_frames_of_the_original_data() {
         String::from_utf8_lossy(&played),
         events.len()
     );
-    // The five frames of the mouse check and the six of the scene (one
-    // of them letterboxed).
-    assert_eq!(presents, 11);
+    // The five frames of the mouse check, the three of the fade and the
+    // six of the scene (one of them letterboxed).
+    assert_eq!(presents, 14);
     assert!(ship_packets > 0, "the ship draws");
     assert!(character_packets > 0, "the character draws");
     for report in &reports {
@@ -390,14 +415,19 @@ fn the_engine_draws_frames_of_the_original_data() {
     // A room's object (`set_room_scene`) draws after the models through
     // the frame's camera, and an empty list draws none.
     let ship_root = engine.model_root(ship).expect("the ship's root");
-    engine.set_room_scene(vec![neuron_client::engine::RoomObjectDraw {
-        root: ship_root,
-        layer: 0,
-        lighting: None,
-    }]);
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root: ship_root,
+            layer: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+        }],
+        fog: None,
+    });
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!((room.models, room.room_objects), (1, 1));
-    engine.set_room_scene(Vec::new());
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!(room.room_objects, 0);
     // The engine the atmosphere's `Field20` names answers

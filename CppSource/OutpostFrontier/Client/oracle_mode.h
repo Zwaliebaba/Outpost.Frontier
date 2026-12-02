@@ -69,6 +69,10 @@ void OracleFrameTick();
 // kOracleSettleFrames frames later.
 void OracleNoteScreen(char const* Kind, unsigned Id);
 
+// The intro configuration file as LoadIntroConfigFromIni opens it: the path after its
+// second resolution against the data root and whether it opened (P5.1, D1107, F18).
+void OracleOnIntroConfig(char const* Path, bool bOpened);
+
 // Parsed-file dumps.
 void OracleOnKeyMapLoaded(char const* Phase, int Result);
 void OracleOnPageDescLoaded(char const* Path, bool bOk, FUiPageData const* Data);

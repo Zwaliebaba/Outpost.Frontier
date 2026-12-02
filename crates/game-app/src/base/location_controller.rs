@@ -117,11 +117,37 @@ pub trait LocationHost {
     fn base_changed(&mut self, base: u32, location: u32);
     /// `OracleNoteScreen("room", location)` at the start of a change.
     fn screen_room(&mut self, location: u32);
+    /// `EnterGameflowBase`'s `SetFadeImmediate(1)` and
+    /// `SetFadeTarget(0, 1 / GetFadeDuration())`: the screen covered, then
+    /// opened at the fade's current duration.
+    fn fade_in_base(&mut self) {}
     /// `RoomControlSetLandingPending`.
     fn set_landing_pending(&mut self, _pending: bool) {}
+    /// `G_GfScriptManager.RegisterEvents()`: the script manager's face
+    /// registered for `USER_CANCEL` (0xf).
+    fn register_script_events(&mut self) {}
+    /// `G_GfScriptManager.Shutdown()`'s `UnregisterEvent(0xf)`.
+    fn unregister_script_events(&mut self) {}
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// `EnterGameflowBase`'s arrival caption (`gameflow.cpp:740-754`) in
+    /// `base`, entered at `room`, after `delay_ms` (`G_GameflowArrivalDelayMs`):
+    /// none when the room runtime's `+0x517` is set; a runtime without a
+    /// landing script zeroes the delay first; then `NnArrivalTextShowBase`.
+    fn show_base_arrival(
+        &mut self,
+        _room: u32,
+        _base: u32,
+        _delay_ms: u32,
+        _rooms: &dyn RoomSource,
+    ) {
+    }
+    /// The arrival delay a sequence asked for in this step
+    /// (`SetGameflowArrivalDelayMs`), not yet applied to the state.
+    fn pending_arrival_delay(&self) -> Option<u32> {
+        None
+    }
     /// What `RoomControlDraw` draws of `room` from the next frame on: its
     /// props' engine instances by layer (none for a room without a
     /// runtime, 0 included).
@@ -914,6 +940,12 @@ mod tests {
             self.events.push(format!("base changed {base} {location}"));
         }
         fn screen_room(&mut self, _: u32) {}
+        fn register_script_events(&mut self) {
+            self.events.push("script events on".to_owned());
+        }
+        fn unregister_script_events(&mut self) {
+            self.events.push("script events off".to_owned());
+        }
     }
 
     fn list() -> BaseDataList {
@@ -1031,8 +1063,13 @@ mod tests {
             Some("room scene 0")
         );
         assert_eq!(
-            host.events[host.events.len().saturating_sub(3)..],
-            ["scripts shut down", "stop all sounds", "base changed 0 0"]
+            host.events[host.events.len().saturating_sub(4)..],
+            [
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
         );
         assert_eq!(
             server.sent,
@@ -1079,5 +1116,44 @@ mod tests {
         assert_eq!(c.current_room, 11);
         assert!(host.events.contains(&"entered 11".to_owned()));
         assert!(!host.events.contains(&"loaded 10".to_owned()));
+    }
+
+    #[test]
+    fn the_gameflow_base_registers_the_script_manager_at_entry_and_leave() {
+        use crate::base::gameflow::{GameflowState, enter_gameflow_base, leave_gameflow_base};
+        let (mut c, mut server, mut host) = setup(true);
+        let mut state = GameflowState::default();
+        assert!(enter_gameflow_base(
+            &mut state,
+            &mut c,
+            10,
+            0,
+            &mut server,
+            &mut host
+        ));
+        assert_eq!(
+            host.events[..3],
+            ["base changed 10 0", "script events on", "read f11"]
+        );
+        assert_eq!(
+            host.events
+                .iter()
+                .filter(|e| e.starts_with("script events"))
+                .count(),
+            1
+        );
+        host.events.clear();
+        leave_gameflow_base(&mut c, &mut server, &mut host);
+        let tail = &host.events[host.events.len() - 5..];
+        assert_eq!(
+            tail,
+            [
+                "navbar destroy",
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
+        );
     }
 }

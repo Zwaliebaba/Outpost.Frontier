@@ -29,6 +29,7 @@ pub mod explosion;
 pub mod flash_light;
 pub mod frame;
 pub mod fx_host;
+pub mod gf_fog;
 pub mod gf_light;
 pub mod hit_effects;
 pub mod hud;
@@ -482,6 +483,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .unwrap_or_default();
             cx.core.mouse_buttons = buttons;
             let mut ime = w.ime();
+            cx.core.publish_script_events();
             let pumped = {
                 let route = input_router::KeyRoute {
                     events: &cx.core.events,
@@ -504,10 +506,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 }
                 pumped
             };
+            cx.core.apply_script_events();
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
-                    return finish(&mut cx.core, &mut out);
+                    return finish(&mut states, &mut cx, &mut out);
                 }
                 Pump::Events(events) => {
                     if events.contains(&WindowEvent::CloseRequested)
@@ -520,7 +523,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         } else if let Pump::Quit(code, _) = pump() {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
-            return finish(&mut cx.core, &mut out);
+            return finish(&mut states, &mut cx, &mut out);
         }
 
         // TickClientFrame: the oracle's tick, the interface update, the
@@ -528,7 +531,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // engine's frame after it (its interface update already ran).
         frame::tick_client_frame(&mut frame_state, &mut states, &mut cx, dt);
         if cx.core.quit_posted {
-            return finish(&mut cx.core, &mut out);
+            return finish(&mut states, &mut cx, &mut out);
         }
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
         // quit): the window goes as on a close request, and the next pump
@@ -544,18 +547,30 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             continue;
         }
-        let input = FrameInput {
+        let mut input = FrameInput {
             delta_seconds: dt,
             frame_ms,
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: true,
+            fade: None,
         };
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
         // The space state's active camera, else the still one.
         let mut scene_camera = states.scene_camera();
+        // `DrawFade(camera)` after the interface: the space state's (with the
+        // space camera) and the base's (with the room camera), the two
+        // states that step the fade, while the server's tick runs.
+        input.fade = scene_camera
+            .as_mut()
+            .filter(|_| !cx.core.clock.server_tick_paused())
+            .map(|camera| neuron_client::engine::FadeOverlay {
+                colour: cx.core.cinema.fade.colour,
+                level: cx.core.cinema.fade.level,
+                rect: Some(camera.viewport()),
+            });
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
@@ -645,14 +660,19 @@ impl neuron_client::ui::services::UiServices for DataServices {
     }
 }
 
-/// The client's end: the server shut down (its `Shutdown` calls the
-/// client's) and the oracle's files written.
+/// The client's end: `ClientAtExitTeardown`'s game side (the current
+/// state destroyed, the server shut down, whose `Shutdown` calls the
+/// client's, the states' shutdowns and the sounds stopped), then the
+/// oracle's files written, with the teardown's records; the engine's
+/// teardown follows when it drops.
 #[cfg(windows)]
-fn finish<C: neuron_core::time::Clock>(
-    core: &mut client::ClientCore<'_, C>,
+fn finish<'a, I: client::Interface + 'a, C: neuron_core::time::Clock + 'a>(
+    states: &mut client_state::ClientStates<client::ClientContext<'a, I, C>>,
+    cx: &mut client::ClientContext<'a, I, C>,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    core.shutdown_server_connection();
+    client::client_at_exit_teardown(states, cx);
+    let core = &mut cx.core;
     if let Some(run) = core.oracle.as_mut() {
         run.take_draws();
     }

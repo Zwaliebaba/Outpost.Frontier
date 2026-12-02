@@ -9,6 +9,7 @@ pub mod location_host;
 pub mod market;
 pub mod nav_bar;
 pub mod room_data;
+pub mod room_lights;
 pub mod room_runtime;
 pub mod room_scenes;
 pub mod scene_components;

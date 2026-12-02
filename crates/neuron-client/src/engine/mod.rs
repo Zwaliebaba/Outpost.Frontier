@@ -109,7 +109,7 @@ use crate::window::DisplayMode;
 pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
-pub use frame::{FrameInput, FrameMouse, FrameReport};
+pub use frame::{FadeOverlay, FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
@@ -284,12 +284,37 @@ struct Model {
 
 /// One room object of [`Engine::set_room_scene`]: an engine instance's
 /// root, its layer (`FRoomObject::Layer`, signed: background layers below
-/// 0 come first) and its lights.
+/// 0 come first), its fog enable and its lights (`ApplyObjectLighting`'s
+/// `FOGENABLE`, `AMBIENT` and registered lights).
 #[derive(Clone, Debug)]
 pub struct RoomObjectDraw {
     pub root: InstanceId,
     pub layer: i8,
+    /// `FRoomObject::RenderMode`: 0 the instance's own draw, 1 a star
+    /// sphere (`DrawStarsphere`), 2 a backdrop (`DrawBackdrop`).
+    pub render: i32,
+    pub fog: bool,
     pub lighting: Option<light::ModelLighting>,
+}
+
+/// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
+/// `FOGDENSITY`, `FOGTABLEMODE` and `FOGVERTEXMODE`, with `FOGENABLE` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoomFog {
+    pub color: u32,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+    pub table_mode: u32,
+    pub vertex_mode: u32,
+}
+
+/// What [`Engine::set_room_scene`] draws: the room's objects and its fog
+/// (`None`: the fog disabled, `Win3DDisable(FOG)`).
+#[derive(Clone, Debug, Default)]
+pub struct RoomScene {
+    pub objects: Vec<RoomObjectDraw>,
+    pub fog: Option<RoomFog>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).
@@ -509,7 +534,7 @@ pub struct Engine<B: Backend + 'static> {
     models: Vec<Option<Model>>,
     /// The room's objects the frame draws after the models
     /// ([`Engine::set_room_scene`]).
-    room_scene: std::cell::RefCell<Vec<RoomObjectDraw>>,
+    room_scene: std::cell::RefCell<RoomScene>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
     /// The star sphere's layers, drawn in order.
@@ -981,7 +1006,7 @@ impl<B: Backend + 'static> Engine<B> {
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
             models: Vec::new(),
-            room_scene: std::cell::RefCell::new(Vec::new()),
+            room_scene: std::cell::RefCell::new(RoomScene::default()),
             deformables,
             backdrop: None,
             starspheres: Vec::new(),
@@ -1378,13 +1403,15 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
-    /// The room's objects for the frames that follow (`RoomControlDraw`'s
-    /// opaque pass), replacing the list before; an empty list draws none.
-    /// The frame draws them after the models and before the deformables,
-    /// by their signed layer (the list's order within a layer), with depth
-    /// test and write, each with its lights as a model's.
-    pub fn set_room_scene(&mut self, objects: Vec<RoomObjectDraw>) {
-        *self.room_scene.borrow_mut() = objects;
+    /// The room for the frames that follow (`RoomControlDraw`'s opaque
+    /// pass), replacing the one before; a scene without objects draws
+    /// nothing. The frame draws the objects after the models and before the
+    /// deformables: the pass's states and the room's fog first, then each
+    /// object by its signed layer (the list's order within a layer) with
+    /// its fog enable and its lights as a model's; then the states again,
+    /// a white ambient and no lights.
+    pub fn set_room_scene(&mut self, scene: RoomScene) {
+        *self.room_scene.borrow_mut() = scene;
     }
 
     /// The mesh parts `ComputeLodPick` walks for a model: each part's name
