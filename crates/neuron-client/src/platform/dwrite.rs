@@ -10,7 +10,9 @@
 //! neither has (the game's `Agency FB` and `Arial Unicode MS` come with
 //! Microsoft Office, not Windows; `FixedSys` is a bitmap font DirectWrite
 //! cannot use) is replaced by the face [`crate::text::font::substitute`]
-//! names, where GDI's mapper picked a substitute of its own (divergence
+//! names, the installed face first, else GDI's substitute (decision O29 as
+//! amended 2026-12-01): Arial, the face GDI's mapper picks for them on the
+//! reference runner (decision O59), and Consolas for `FixedSys` (divergence
 //! D290).
 //!
 //! The pixel em size (from the face's `VDMX` table where it has one), the
@@ -39,23 +41,13 @@ use windows::Win32::Graphics::Gdi::{
 use windows::core::{BOOL, HSTRING, Interface, w};
 
 use crate::text::font::gdi::{FaceTables, Vdmx};
-use crate::text::font::substitute::{LAST_RESORT, substitute};
+pub use crate::text::font::substitute::FaceSource;
+use crate::text::font::substitute::{LAST_RESORT, resolve};
 use crate::text::font::{FaceHandle, FontBackend, LogFont, TextMetrics};
 
 /// The face that stands in when neither the requested face nor its
 /// substitute exists.
 pub const FALLBACK_FACE: &[u8] = LAST_RESORT;
-
-/// Where a face came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FaceSource {
-    /// The requested face, from the game's `DATA/FONTS`.
-    Private,
-    /// The requested face, from the system's fonts.
-    System,
-    /// A stand-in from the system's fonts (decision O29).
-    Substitute,
-}
 
 /// The font files of a directory, by extension (`.ttf`, `.otf`, `.ttc`,
 /// ignoring case), in name order.
@@ -262,20 +254,15 @@ impl DWriteBackend {
         .ok()
     }
 
-    /// The requested face from the private fonts, then the system's; else
-    /// its substitute, else the last resort, from the system's.
+    /// The requested face from the private fonts, then the system's; only
+    /// when neither has it, its substitute, else the last resort, from the
+    /// system's ([`resolve`], decision O29 as amended 2026-12-01).
     fn find_font(&self, log_font: &LogFont) -> Option<(IDWriteFont, FaceSource)> {
-        let requested = log_font.face();
-        if let Some(font) = self.private_font(log_font, requested) {
-            return Some((font, FaceSource::Private));
-        }
-        if let Some(font) = self.font_from_logfont(log_font, requested) {
-            return Some((font, FaceSource::System));
-        }
-        let font = self
-            .font_from_logfont(log_font, substitute(requested))
-            .or_else(|| self.font_from_logfont(log_font, FALLBACK_FACE))?;
-        Some((font, FaceSource::Substitute))
+        resolve(
+            log_font.face(),
+            |face| self.private_font(log_font, face),
+            |face| self.font_from_logfont(log_font, face),
+        )
     }
 
     fn family_name(font: &IDWriteFont) -> String {
@@ -646,11 +633,8 @@ mod tests {
             }
             let family = b.family(face).unwrap_or("").to_owned();
             let sub = String::from_utf8_lossy(sub);
-            // A variable face's named instance may report its typographic
-            // family (`Bahnschrift` for `Bahnschrift SemiCondensed`).
-            let first = sub.split(' ').next().unwrap_or("");
             assert!(
-                family.starts_with(first) || family == "Arial",
+                family == sub || family == "Arial",
                 "{} -> {family}, expected {sub} or Arial",
                 String::from_utf8_lossy(name)
             );

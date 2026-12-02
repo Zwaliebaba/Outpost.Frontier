@@ -34,7 +34,8 @@ impl CaptionText for UiText<'_> {
 }
 
 /// `Reputation::Vibe::GetName` of an object's vibe: the two names and the
-/// display name (empty for an NPC).
+/// display name (an NPC's is empty until `SendServerSetReputation` writes the
+/// printed second name, as `Vibe::Set` does in single player).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VibeNames {
     pub name1: FmtStr,

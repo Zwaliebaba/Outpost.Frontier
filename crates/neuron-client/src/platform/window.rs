@@ -121,6 +121,15 @@ pub fn post_key(vk: u32) -> bool {
     posted_down && posted_up
 }
 
+/// `SetClientSoftwareCursor` from outside the window's message handling
+/// (the oracle mode's `clickat`): the mouse model's software cursor, which
+/// the frame draws and later motion starts from, moved to surface pixel
+/// (`x`, `y`). The system pointer is left where it is, as in the C++.
+/// False when there is no window or its state is in use.
+pub fn set_software_cursor(x: i32, y: i32) -> bool {
+    with_state(|s| s.mouse.set_cursor(x, y)).is_some()
+}
+
 /// What the window procedure needs to know about the window.
 pub(crate) struct State {
     pub window: HWND,

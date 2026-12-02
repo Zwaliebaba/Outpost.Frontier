@@ -122,14 +122,18 @@ pub fn enter_gameflow_base(
     true
 }
 
-/// `LeaveGameflowBase`: the base left through the controller, then the
-/// player's base and location cleared.
+/// `LeaveGameflowBase`: the base left through the controller, the Gf script
+/// manager shut down (`G_GfScriptManager.Shutdown`: every sequence stopped,
+/// a ducked one's sounds restored, and deleted), every client sound stopped
+/// (`StopAllClientSounds`), then the player's base and location cleared.
 pub fn leave_gameflow_base(
     controller: &mut LocationController,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
     controller.leave_base(server, host);
+    host.shutdown_scripts();
+    host.stop_all_sounds();
     host.base_changed(0, 0);
 }
 
@@ -191,6 +195,7 @@ pub fn base_frame(
         // The room objects' updates (`FRoomRuntime::Update`).
         host.update_rooms(server.db(), &*controller);
         host.update_cinema(controller.current_room, dt as f32);
+        host.publish_room_scene(controller.current_room);
         send_obj_selects(server, host);
     }
     state.frame_result()

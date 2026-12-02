@@ -151,6 +151,9 @@ pub struct HudContactList {
     /// handed them ([`prepare`]): what `OnEvent` and `SelectEntry` read.
     pub player_id: u32,
     pub target_id: Option<u32>,
+    /// The comm's watched speakers (`HudCommIsWatchedObjectId`), set each
+    /// frame from the receiver.
+    pub comm_watched: [u32; 2],
     /// A row selected (`SendSelectTarget`'s object id), for the client to
     /// apply with the player's ship ([`take_selection`]).
     pub pending_select: Option<u32>,
@@ -604,6 +607,9 @@ impl Widget for HudContactList {
     }
 }
 
+/// `kContactChatIconPath`: the row icon of an object the comm watches.
+pub const CHAT_ICON_PATH: &[u8] = b"interface\\HUD\\HUD_chat.3db";
+
 /// `kContactIconPaths`: the icon of each row kind.
 pub const ICON_PATHS: [&[u8]; 16] = [
     b"interface\\HUD\\HUD_contactship.3db",
@@ -782,17 +788,25 @@ impl HudContactList {
         }
     }
 
-    /// The row's icon mesh and montage tile, set when the mesh differs.
-    /// The comm's watched object's chat icon is D1126's.
-    fn set_icon(&self, ui: &mut Ui, row: usize, kind: usize) {
+    /// The row's icon mesh and montage tile, set when the mesh differs:
+    /// the kind's, or the chat icon for an object the comm watches
+    /// (`HudCommIsWatchedObjectId`).
+    fn set_icon(&self, ui: &mut Ui, row: usize, kind: usize, object: Option<u32>) {
         let Some(icon) = self.c.icons[row] else {
             return;
         };
+        let path = match object {
+            Some(id) if crate::hud::comm::is_watched_object_id(self.comm_watched, id) => {
+                CHAT_ICON_PATH
+            }
+            _ => ICON_PATHS[kind],
+        };
         let mut current = Vec::new();
         ui.property(icon, Property::GetMeshPath(&mut current, 0x100));
-        if current != ICON_PATHS[kind] {
-            ui.property(icon, Property::Mesh(ICON_PATHS[kind], b""));
-            let tile = ui.montage_tile(ICON_PATHS[kind]);
+        // `strcmp`: the buffer's string up to its terminator.
+        if neuron_core::hash::c_str(&current) != path {
+            ui.property(icon, Property::Mesh(path, b""));
+            let tile = ui.montage_tile(path);
             if let Some(b) =
                 ui.widget_mut::<neuron_client::ui::controls::button::ButtonWidget>(icon)
             {
@@ -823,7 +837,7 @@ impl HudContactList {
                 _ => {}
             }
             let kind = usize::try_from(entry.kind).unwrap_or(0).min(15);
-            self.set_icon(ui, row, kind);
+            self.set_icon(ui, row, kind, look.as_ref().map(|_| entry.id));
             let colour = match &look {
                 _ if waypoint => palette::ORANGE,
                 Some(look) => {
@@ -948,7 +962,7 @@ impl HudContactList {
                 }
             }
             let kind = usize::try_from(entry.kind).unwrap_or(0).min(15);
-            self.set_icon(ui, row, kind);
+            self.set_icon(ui, row, kind, look.as_ref().map(|_| entry.id));
             let colour = match &look {
                 _ if waypoint => palette::ORANGE,
                 Some(look) => look.colour,
@@ -1514,6 +1528,40 @@ mod tests {
         };
         assert!(shown(2));
         assert!(!shown(3), "the rows past the end hidden");
+    }
+
+    #[test]
+    fn the_row_of_an_object_the_comm_watches_shows_the_chat_icon() {
+        let entries = vec![entry(5, 10), entry(5, 11)];
+        let mut looks = BTreeMap::new();
+        looks.insert(10, npc(palette::RED, 10));
+        looks.insert(11, npc(palette::GREEN, 10));
+        let (mut ui, id) = drawn_list(entries, looks, None, None);
+        let icon_path = |ui: &mut Ui, row: usize| {
+            let icon = ui.widget::<HudContactList>(id).unwrap().c.icons[row].unwrap();
+            let mut path = Vec::new();
+            ui.property(icon, Property::GetMeshPath(&mut path, 0x100));
+            neuron_core::hash::c_str(&path).to_vec()
+        };
+        assert_eq!(icon_path(&mut ui, 1), ICON_PATHS[5]);
+        // Object 11 speaks: the refresh pass swaps its row's icon.
+        {
+            let list = ui.widget_mut::<HudContactList>(id).unwrap();
+            list.comm_watched = [11, 0];
+            list.drawn = true;
+        }
+        let mut host = neuron_client::ui::tree::QuadHost::default();
+        ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+        assert_eq!(icon_path(&mut ui, 0), ICON_PATHS[5]);
+        assert_eq!(icon_path(&mut ui, 1), CHAT_ICON_PATH);
+        // It stops: the kind's icon again.
+        {
+            let list = ui.widget_mut::<HudContactList>(id).unwrap();
+            list.comm_watched = [0, 0];
+            list.drawn = true;
+        }
+        ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+        assert_eq!(icon_path(&mut ui, 1), ICON_PATHS[5]);
     }
 
     #[test]

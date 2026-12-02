@@ -219,7 +219,7 @@ fn banner_or_comm_up(ui: &Ui) -> bool {
 }
 
 /// The caption's visible bit.
-fn caption_visible(ui: &Ui, caption: NodeId) -> bool {
+pub fn caption_visible(ui: &Ui, caption: NodeId) -> bool {
     ui.node(caption).is_some_and(|n| n.flags & VISIBLE != 0)
 }
 
