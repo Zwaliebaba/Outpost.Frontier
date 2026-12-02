@@ -877,6 +877,10 @@ where
                 }
             });
         }
+        // The objects' fuses burn (`FClientEquippedObj::update`'s last
+        // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
+        // collisions, whose hit effects come after them (D2031).
+        run_fuses(app, link, world, &mut weapons, |f, cx| f.burn(dt, cx));
     }
     if !skip_local_server_tick {
         let mut hits = Vec::new();
@@ -1402,11 +1406,6 @@ pub fn sweep_weapons<T, S>(
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
     }
-    let mut weapons = weapons;
-    // The objects' fuses burn (the last pass of `FClientEquippedObj::update`).
-    run_fuses(app, link, session.world(), &mut weapons, |f, cx| {
-        f.burn(dt, cx)
-    });
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;

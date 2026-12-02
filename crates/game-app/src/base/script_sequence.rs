@@ -1356,7 +1356,14 @@ impl GfScript {
                 continue;
             };
             if snap.flags & 1 != 0
-                || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND | entity::SOUND)
+                || !matches!(
+                    snap.kind,
+                    entity::CAMERA
+                        | entity::COMPOUND
+                        | entity::SOUND
+                        | entity::DEFORMABLE
+                        | entity::PSYS
+                )
             {
                 continue;
             }
@@ -1380,6 +1387,9 @@ impl GfScript {
             if self.apply_spatial {
                 c.set_position(snap.pos);
                 c.set_orientation(snap.orient);
+                if snap.kind == entity::DEFORMABLE {
+                    c.set_floor_height(snap.floor_height);
+                }
             }
         }
         // The oracle's `gfspawn` state, as `Spawn` leaves it.

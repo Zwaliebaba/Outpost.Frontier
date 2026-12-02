@@ -173,6 +173,8 @@ pub struct CharacterObject {
     pub hotspot_rect: neuron_core::util::rect::Rect,
     /// `FCharacterHotspot::bOffscreen`.
     pub hotspot_offscreen: bool,
+    /// The root bone's world position the rectangle was made from.
+    pub hotspot_root: Option<[f32; 3]>,
     /// `bHovered`: the cursor is over the character (`Slot10`).
     pub hovered: bool,
     /// `+0x360`: the own script's sequence.
@@ -251,6 +253,7 @@ impl CharacterObject {
             hotspot_enabled: false,
             hotspot_rect: neuron_core::util::rect::Rect::default(),
             hotspot_offscreen: false,
+            hotspot_root: None,
             hovered: false,
             own_script: None,
             own_script_name: None,

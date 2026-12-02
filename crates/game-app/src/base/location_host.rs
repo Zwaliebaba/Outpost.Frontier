@@ -731,6 +731,7 @@ impl ClientLocationHost<'_> {
                     enabled: b.hotspot_enabled,
                     character_key: b.props.key,
                     room: b.room,
+                    root: b.hotspot_root,
                 }
             })
             .collect();
@@ -1457,12 +1458,12 @@ impl LocationHost for ClientLocationHost<'_> {
                 for shared in &characters {
                     // `Hotspot->UpdateScreenRect(RoomCamera)`: the unit
                     // sphere at the root bone through the room camera.
-                    let root = shared.borrow().root;
-                    let root_pos = root.and_then(|root| {
-                        self.engine.as_deref_mut().map(|e| {
-                            let t = e.instance_transform(Some(root)).translation;
-                            [t.x, t.y, t.z]
-                        })
+                    // (`GetEngineInstance`: the body's first bone, asked
+                    // each time.)
+                    let root_pos = self.engine.as_deref_mut().and_then(|e| {
+                        let root = shared.borrow().root(Some(&*e))?;
+                        let t = e.instance_transform(Some(root)).translation;
+                        Some([t.x, t.y, t.z])
                     });
                     if let Some(pos) = root_pos {
                         let (rect, offscreen) =
@@ -1470,6 +1471,7 @@ impl LocationHost for ClientLocationHost<'_> {
                         let mut c = shared.borrow_mut();
                         c.hotspot_rect = rect;
                         c.hotspot_offscreen = offscreen;
+                        c.hotspot_root = Some(pos);
                     }
                     let character = shared.borrow();
                     let Some(body) = character.lod.body else {
