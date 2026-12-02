@@ -215,6 +215,20 @@ pub struct ArchGroup {
     /// The instances under the group's root (for `IsInstInGroup`), root
     /// first.
     pub instances: Vec<InstanceId>,
+    /// `mass`, the separated piece's.
+    pub mass: f32,
+    /// `rotation_inertia`, when given.
+    pub rotation_inertia: Option<[f32; 3]>,
+    /// `parent_impulse`.
+    pub parent_impulse: f32,
+    /// `child_impulse`.
+    pub child_impulse: f32,
+    /// `debris_type` (`DebrisTypeName`).
+    pub debris_type: u32,
+    /// `separation_explosion` (`ExplosionTypeName`).
+    pub separation_explosion: u32,
+    /// +0x1c the object a separation split off (`RetreiveDestroyedObj`).
+    pub destroyed_obj: Option<crate::object::ObjHandle>,
 }
 
 impl ArchGroup {
@@ -238,6 +252,13 @@ impl ArchGroup {
             linked_equip_health: arch.linked_equip_health,
             explosion_resistance: arch.explosion_resistance,
             instances: Vec::new(),
+            mass: arch.mass,
+            rotation_inertia: arch.has_rotation_inertia.then_some(arch.rotation_inertia),
+            parent_impulse: arch.parent_impulse,
+            child_impulse: arch.child_impulse,
+            debris_type: arch.debris_type,
+            separation_explosion: arch.separation_explosion,
+            destroyed_obj: None,
         }
     }
 

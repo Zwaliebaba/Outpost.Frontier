@@ -793,6 +793,17 @@ where
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
+        // The damage lists this frame's delivery queued (`Slot198`'s
+        // `destroy_sub_objs`): the groups they destroy, and the debris of
+        // those that separate.
+        let damages = std::mem::take(&mut link.receiver.damage_messages);
+        if !damages.is_empty() {
+            run_destruction(app, link, world, &mut weapons, |d, cx| {
+                for (key, list) in &damages {
+                    d.receive_damage(*key, list, cx);
+                }
+            });
+        }
         // The deaths this frame's delivery queued (`Slot19c`).
         let deaths = std::mem::take(&mut link.receiver.deaths);
         run_destruction(app, link, world, &mut weapons, |d, cx| {

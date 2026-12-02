@@ -819,7 +819,7 @@ public:
         J.Uint("SenderId", SenderId);
         J.Uint("ReceiverId", ReceiverId);
         J.Uint("VoiceId", VoiceId);
-        J.Bytes("CommCostume", &CommCostume, sizeof(CommCostume));
+        SimStubCostume(J, "CommCostume", CommCostume);
         J.Uint("CommType", CommType);
         SimStubUintArray(J, "TextIds", TextIds, TextCount);
         J.Int("TextCount", TextCount);
