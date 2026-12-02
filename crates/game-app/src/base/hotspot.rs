@@ -13,7 +13,8 @@
 //!
 //! In the reference the handler sends the events to the character at once
 //! (`FHotspot::SendEvent`, its `Slot10` to `Slot12`); the port's tracker
-//! keeps them for the next base frame, which runs them in order (D1723).
+//! keeps them; they run after the frame's interface update, before the
+//! local server's tick (`gameflow::base_input`, D1723).
 
 // The C++'s `!(a >= b)` tests send NaN to the failing side; the port
 // spells them as the negated comparison.
@@ -171,7 +172,7 @@ pub struct HotspotTracker {
     pub tracking: bool,
     /// `G_HotspotInputLock`.
     pub locked: bool,
-    /// The events sent, for the next base frame.
+    /// The events sent, for `gameflow::base_input` (or the base frame).
     pub events: Vec<(HotspotKey, HotspotEvent)>,
     /// The room the last draw drew (`GetClientLocationCurrentRoom`).
     pub current_room: u32,

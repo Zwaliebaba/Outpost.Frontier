@@ -86,6 +86,13 @@ pub trait Environment<C> {
     }
     /// Slot 10: states 4 and 5 resume the base or space in place.
     fn resume(&mut self, cx: &mut C);
+    /// What the interface update's input dispatch does inside the state
+    /// in the reference, run after the frame's interface update and before
+    /// the local server's tick (the base's hotspot events, D1723). The
+    /// default does nothing.
+    fn after_interface(&mut self, cx: &mut C) {
+        let _ = cx;
+    }
     /// `Update(dt)` (slot 14): the state's frame, drawn and presented inside
     /// it; the answer is the state id to enter, 0 to stay.
     fn update(&mut self, cx: &mut C, dt: f32) -> i32;
@@ -303,6 +310,13 @@ impl<C: StateHost> ClientStates<C> {
 
     /// The current state's `Update(dt)`, 0 without one
     /// (`TickClientFrame`'s slot 14).
+    /// The current state's [`Environment::after_interface`].
+    pub fn after_interface_current(&mut self, cx: &mut C) {
+        if let Some(kind) = self.current {
+            self.state(kind).after_interface(cx);
+        }
+    }
+
     pub fn update_current(&mut self, cx: &mut C, dt: f32) -> i32 {
         match self.current {
             Some(kind) => self.state(kind).update(cx, dt),
