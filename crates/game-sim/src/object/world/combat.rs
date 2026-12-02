@@ -1433,7 +1433,8 @@ impl World {
 
     /// `CArchGroup::Destroy` (`common_carchgroup.cpp:186-256`): a separable
     /// group on a live root instance leaves the object's body. Separated
-    /// (fate 2): `ComputeExplosiveImpulses` of its root, `DetachInstance`
+    /// (fate 2) in single player (outside it the parts go in place, D1083):
+    /// `ComputeExplosiveImpulses` of its root, `DetachInstance`
     /// (`PhySys_SplitInstance`, [`World::split_instance`]) into a piece with
     /// the group's mass and inertia named after the owner's id, the child
     /// push on the piece and the parent push on the owner at the point, and
@@ -1467,6 +1468,12 @@ impl World {
         g.state = GroupState::Destroyed;
         let root = root?;
         match fate {
+            // Outside single player the separated group's parts go in place
+            // until the server's split comes with P6 (D1083).
+            Fate::Separated if !self.config.single_player => {
+                self.detach_instance_in_place(h, root);
+                None
+            }
             Fate::Separated => {
                 let (mass, inertia, parent_impulse, child_impulse, debris_type, explosion) = arch;
                 let (parent, child, point) = self.explosive_impulses(root);

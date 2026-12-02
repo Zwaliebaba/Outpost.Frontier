@@ -1638,3 +1638,44 @@ fn a_separated_group_splits_off_its_owner() {
     // A second list for the same group does nothing.
     assert!(world.client_destroy_groups(station, &list).is_empty());
 }
+
+/// Outside single player a group destroyed with the separated fate leaves
+/// its owner in place (D1083, until the server's split comes with P6): the
+/// server's list destroys it at once, its parts go, and no piece is made.
+#[test]
+fn outside_single_player_a_separated_group_goes_in_place() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no freeport");
+        return;
+    };
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let station = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7"),
+                nickname: create_id(b"test_fp7"),
+                position: Vector::new(3600.0, 1000.0, -21000.0),
+                orientation: Matrix::IDENTITY,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the freeport spawns");
+    let parts_before = world.get(station).unwrap().physical.part_map.len();
+    let objects_before = world.objects_in(system).len();
+    let list = DamageList {
+        entries: vec![DamageEntry {
+            sub_obj_id: 5,
+            hit_pts: 0.0,
+            fate: Fate::Separated,
+        }],
+        ..DamageList::default()
+    };
+    world.apply_damage_list(station, &list);
+    assert!(world.get(station).unwrap().physical.part_map.len() < parts_before);
+    assert_eq!(world.objects_in(system).len(), objects_before, "no piece");
+}

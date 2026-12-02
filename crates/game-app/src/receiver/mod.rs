@@ -47,6 +47,7 @@
 //! A port that takes one of them removes it here.
 
 pub mod args;
+mod damage;
 pub mod location;
 pub mod tractor;
 
@@ -1674,22 +1675,18 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. In single player the list is queued for the space frame,
-    /// which destroys the collision groups it gives a fate
-    /// ([`crate::destruction::Destruction::receive_damage`]); the rest of
-    /// `Slot198` and, for the player's ship, the HUD's equipment,
+    /// the object. Its damage slot's groups ([`Self::queue_damage`]); the
+    /// rest of `Slot198` and, for the player's ship, the HUD's equipment,
     /// collision groups and hull are not ported yet.
     fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
         self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
             a.uint("ClientId", client_id).uint("ObjectId", object_id);
             args::damage_list(a, "Damage", damage);
         });
-        if let Some((key, _)) = self.objects.find(object_id, 0) {
+        if self.objects.find(object_id, 0).is_some() {
             self.unported_effect("SendServerDamageObject");
-            if self.single_player {
-                self.damage_messages.push((key, damage.clone()));
-            }
         }
+        self.queue_damage(object_id, damage);
     }
 
     /// `IClientImpl::SendServerBurnFuse` (slot 87): nothing without the
