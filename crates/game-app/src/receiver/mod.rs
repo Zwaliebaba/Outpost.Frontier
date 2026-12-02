@@ -339,6 +339,10 @@ pub struct ClientReceiver {
     /// The fuse messages `SendServerBurnFuse` queued for the space frame
     /// (`Slot1c0` and `Slot1c4`, [`crate::client_fuse`]).
     pub fuse_messages: Vec<crate::client_fuse::FuseMessage>,
+    /// The damage lists `SendServerDamageObject` queued for the space
+    /// frame in single player, by object (`Slot198`'s
+    /// `destroy_sub_objs(Damage, true)`, [`crate::destruction`]).
+    pub damage_messages: Vec<(crate::objects::GameobjKey, DamageList)>,
     /// What the slots ask of the server (`LocalServer()`'s calls, which
     /// rpclocal queues for the server as the client's packets), in order,
     /// for the link to send when the slot returns.
@@ -373,6 +377,7 @@ impl ClientReceiver {
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
+            damage_messages: Vec::new(),
             outbox: Vec::new(),
             catalogs: None,
             fmt_names: None,
@@ -1669,15 +1674,21 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage (`Slot198`) and, for the player's ship, the
-    /// HUD's equipment, collision groups and hull are not ported yet.
+    /// the object. In single player the list is queued for the space frame,
+    /// which destroys the collision groups it gives a fate
+    /// ([`crate::destruction::Destruction::receive_damage`]); the rest of
+    /// `Slot198` and, for the player's ship, the HUD's equipment,
+    /// collision groups and hull are not ported yet.
     fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
         self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
             a.uint("ClientId", client_id).uint("ObjectId", object_id);
             args::damage_list(a, "Damage", damage);
         });
-        if self.objects.find(object_id, 0).is_some() {
+        if let Some((key, _)) = self.objects.find(object_id, 0) {
             self.unported_effect("SendServerDamageObject");
+            if self.single_player {
+                self.damage_messages.push((key, damage.clone()));
+            }
         }
     }
 
