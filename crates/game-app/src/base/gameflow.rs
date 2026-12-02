@@ -296,6 +296,33 @@ fn send_obj_selects(server: &mut dyn LocationServer, host: &mut dyn LocationHost
     }
 }
 
+/// The characters' hotspot events of the input (`FHotspot::SendEvent`:
+/// `Slot10`, `Slot11`, `Slot12`; D1723).
+fn run_hotspot_events(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    for (character, event) in host.take_hotspot_events() {
+        with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+            nav.character_hotspot_event(ui, &character, event, room, calls);
+        });
+    }
+}
+
+/// The gameflow's hotspot handler's work inside the interface update's
+/// input dispatch: the characters' hotspot events run, and a click's
+/// `GFObjSelect` is sent before the local server's tick, as the
+/// reference's `Slot12` sends it from inside the dispatch (D1723).
+pub fn base_input(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    run_hotspot_events(controller, server, host);
+    send_obj_selects(server, host);
+}
+
 /// `UpdateGameflowBaseFrame`'s step and answer: the frame's time (0 until
 /// the frame count passes the hold), `TickGameflow` unless the local
 /// server's tick is skipped (the script manager's milliseconds, then the
@@ -319,13 +346,9 @@ pub fn base_frame(
     if let Some(click) = host.take_nav_click() {
         nav_button_clicked(&click, controller, server, host);
     }
-    // The characters' hotspot events of the input before this frame
-    // (`FHotspot::SendEvent`: `Slot10`, `Slot11`, `Slot12`; D1712).
-    for (character, event) in host.take_hotspot_events() {
-        with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
-            nav.character_hotspot_event(ui, &character, event, room, calls);
-        });
-    }
+    // The characters' hotspot events the interface update left after
+    // `base_input` ran (none in a frame that ran it).
+    run_hotspot_events(controller, server, host);
     with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
         nav.run_update_actions(ui, room, calls);
     });

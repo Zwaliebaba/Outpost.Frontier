@@ -528,6 +528,12 @@ pub struct Engine<B: Backend + 'static> {
     deformable_events: Vec<DeformableEvent>,
     appearance: Option<Appearance>,
     effects: Vec<Option<LiveEffect>>,
+    /// The visual effects' references (`VisEffectArchAddRef`): by
+    /// nickname, the use count and the texture libraries' material entries.
+    vis_refs: std::collections::HashMap<Vec<u8>, VisRef>,
+    /// `G_AleLib`: the `.ale` files loaded, by lower-cased name, with their
+    /// use counts (a release unloads nothing).
+    ale_lib: std::collections::HashMap<Vec<u8>, i32>,
     /// The frames run, numbering the effects' per-frame calls.
     frame_index: u64,
     /// Second compose, update or draw calls on one effect in one frame.
@@ -1002,6 +1008,8 @@ impl<B: Backend + 'static> Engine<B> {
             #[cfg(windows)]
             audio_device,
             particles,
+            vis_refs: std::collections::HashMap::new(),
+            ale_lib: std::collections::HashMap::new(),
             particle_batcher: false,
             fx_meshes: FxMeshes::default(),
             scene,
@@ -2129,4 +2137,92 @@ fn apply_cursor_requests(ui: Option<&mut Ui>, cursors: &mut Cursors) {
         }
     }
     ui.current_cursor = cursors.current().map(|c| c.name.clone());
+}
+
+/// A visual effect's run time (`FVisEffectArch`'s `RefCount` and
+/// `TextureSlots`).
+#[derive(Debug, Default)]
+struct VisRef {
+    count: i32,
+    textures: Vec<instances::MaterialEntry>,
+}
+
+impl<B: Backend + 'static> Engine<B> {
+    /// `VisEffectArchAddRef`: a referenced visual effect only counts up;
+    /// the first reference resolves its texture libraries
+    /// (`VisEffectArchLoadTextures`: `ResolveMaterialEntry(name, true, -1)`
+    /// each, a name that does not resolve reported and left out) and loads
+    /// its `.ale` (`AleLibLoad`). The reports, in order.
+    pub fn vis_add_ref(&mut self, vis: &crate::render::effects::host::ParticleVis) -> Vec<String> {
+        let mut reports = Vec::new();
+        if let Some(entry) = self.vis_refs.get_mut(&vis.nickname)
+            && entry.count > 0
+        {
+            entry.count += 1;
+            return reports;
+        }
+        let mut textures = Vec::new();
+        for name in &vis.textures {
+            match self.instances().resolve_material_entry(name, true) {
+                Some(entry) => textures.push(entry),
+                None => reports.push(format!(
+                    "Client\\cmn\\VisEffectArch.cpp(358) : *** ERROR: [VisEffect] temp: Failed to load texture library: {}.  Removing from txm list.",
+                    lossy(name)
+                )),
+            }
+        }
+        if vis.particlefx.is_empty() {
+            reports.push(
+                "Client\\cmn\\VisEffectArch.cpp(314) : *** ERROR: [VisEffect]: Missing ale file name!"
+                    .to_owned(),
+            );
+        } else if let Some(report) = self.ale_lib_load(&vis.particlefx) {
+            reports.push(report);
+        }
+        let entry = self.vis_refs.entry(vis.nickname.clone()).or_default();
+        entry.textures = textures;
+        entry.count += 1;
+        reports
+    }
+
+    /// `VisEffectArchRelease`: one reference fewer; the last gives its
+    /// texture libraries back and its `.ale`'s use (`AleLibRelease`, which
+    /// unloads nothing).
+    pub fn vis_release(&mut self, vis: &crate::render::effects::host::ParticleVis) {
+        let Some(entry) = self.vis_refs.get_mut(&vis.nickname) else {
+            return;
+        };
+        entry.count -= 1;
+        if entry.count != 0 {
+            return;
+        }
+        let textures = std::mem::take(&mut entry.textures);
+        for t in textures {
+            self.instances().release_material_entry(t);
+        }
+        if let Some(count) = self.ale_lib.get_mut(&vis.particlefx.to_ascii_lowercase()) {
+            *count -= 1;
+        }
+    }
+
+    /// `AleLibLoad`: a loaded `.ale` gains a use; otherwise its node and
+    /// effect libraries go into the particle system and it is registered
+    /// with one. The report of a file that does not load.
+    fn ale_lib_load(&mut self, path: &[u8]) -> Option<String> {
+        let key = path.to_ascii_lowercase();
+        if let Some(count) = self.ale_lib.get_mut(&key) {
+            *count += 1;
+            return None;
+        }
+        match self.load_effects(path) {
+            Ok(_) => {
+                self.ale_lib.insert(key, 1);
+                None
+            }
+            Err(_) => Some(format!(
+                "Client\\cmn\\ALELib.cpp(92) : *** ERROR: Failed to load {}.",
+                lossy(path)
+            )),
+        }
+    }
 }
