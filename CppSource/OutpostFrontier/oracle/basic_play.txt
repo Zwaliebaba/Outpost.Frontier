@@ -43,6 +43,19 @@ dump comm-3-open
 wait 20
 dump comm-3-later
 
+# Stream B's segment: the opening's fight (owner, 2026-12-02: the station does not break up
+# and the attack looks wrong). Three dumps on both sides: frame 1350, the bolts and their hits;
+# 1455, the first solar's death and explosion (1452); 1515, its debris. The dumps are numbered
+# in order, so these are shots 9 to 11 and the later ones move up by three; every check finds
+# a dump by its label. The base still docks at about frame 2206, about 690 frames into the
+# wait below.
+wait 715
+dump fight-hits
+wait 105
+dump fight-explosion
+wait 60
+dump fight-debris
+
 # The opening: its script camera holds the player's ship (the latch and the letterbox) for
 # about 2259 frames (75 s, stream B's figure) and its first comm plays under it; a flight
 # command must wait for the camera to finish (stream B). The skeleton only waits. The

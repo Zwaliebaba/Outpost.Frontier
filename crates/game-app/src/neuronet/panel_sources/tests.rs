@@ -119,6 +119,8 @@ fn docked<'a>(
         market: Some(market),
         space_system: 0,
         single_player: true,
+        vibes: None,
+        player_vibe: -1,
     }
 }
 
@@ -139,8 +141,10 @@ fn docked_the_panels_get_the_market_the_money_the_ship_and_the_base() {
     assert_eq!(inventory.base_name_ids, 0x3001);
     assert_eq!(inventory.max_player_ammo, 500);
     assert!(inventory.single_player);
-    // Read by the dealers only, and not sourced (D1260).
+    // No rank answer yet: `G_PlayerRankLevel`'s 0. No object docks with
+    // the base: a feeling of 1. The last filter is not sourced (D1260).
     assert_eq!((inventory.rank_level, inventory.last_mode), (0, 0));
+    assert_eq!(inventory.base_feeling.to_bits(), 1.0f32.to_bits());
 
     let help = &inputs.help;
     assert!(help.docked);
@@ -262,6 +266,8 @@ fn without_a_session_or_a_link_the_inputs_are_empty() {
             market: None,
             space_system: 0,
             single_player: true,
+            vibes: None,
+            player_vibe: -1,
         },
         &mut inputs,
     );
@@ -303,4 +309,109 @@ fn the_navigation_map_gets_the_players_waypoints_and_the_first_route() {
     assert_eq!((w[1].auto_id, w[1].system_name_ids), (2, None));
     // `BestPathGetFirst`: the smallest key's route.
     assert_eq!(inputs.navmap.route, Some(route(10)));
+}
+
+#[test]
+fn the_rank_level_is_the_receivers() {
+    let (data, files) = world();
+    let (mut player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    player.rank_level = -1;
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert_eq!(inputs.inventory.rank_level, -1);
+    player.rank_level = 4;
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert_eq!(inputs.inventory.rank_level, 4);
+}
+
+/// `GetBaseFactionFeeling`: the object that docks with the base (not the
+/// one that is the base) gives the group; the player's vibe's feeling
+/// towards it is the store's, read again each frame; without the player's
+/// record, or without a docking object, 1.
+#[test]
+fn the_base_feeling_is_the_players_vibes_towards_the_docking_objects_group() {
+    use game_sim::data::reputation::Relation;
+    use game_sim::data::vibe::{VibeDb, VibeMode};
+
+    let (data, mut files) = world();
+    files.0.insert(
+        b"universe\\li01.ini".to_vec(),
+        b"[Object]\nnickname = Li01_01\nids_info = 4660\nbase = Li01_01_Base\nreputation = li_p_grp\n\
+[Object]\nnickname = Li01_01_dock\ndock_with = Li01_01_Base\nreputation = li_n_grp_and_more\n"
+            .to_vec(),
+    );
+    let mut reputation = Reputation::default();
+    // `TString<16>` cuts the object's name to the group's.
+    let group = game_sim::data::reputation::group_id(b"li_n_grp_and_mor");
+    reputation.set(b"li_n_grp_and_mor", &[]);
+    reputation.set(
+        b"li_p_grp",
+        &[Relation {
+            group_id: group,
+            feeling: 0.5,
+        }],
+    );
+    let mut vibes = Vibes::new(VibeDb::default(), VibeMode::SinglePlayer);
+    assert_eq!(vibes.alloc(1), 0);
+    assert_eq!(vibes.set_client_id(1, 1), 0);
+    assert_eq!(
+        vibes.set_group_feelings_towards(1, group, -0.25, &reputation),
+        0
+    );
+    let expected = vibes.group_feelings_towards(1, group, &reputation);
+    assert_eq!(expected.0, 0);
+    assert_eq!(expected.1.to_bits(), (-0.25f32).to_bits());
+
+    let (player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    let frame = PanelFrame {
+        vibes: Some((&vibes, &reputation)),
+        player_vibe: 1,
+        ..docked(&data, &files, &player, &market, 1)
+    };
+    sources.fill(&frame, &mut inputs);
+    assert_eq!(
+        inputs.inventory.base_feeling.to_bits(),
+        (-0.25f32).to_bits()
+    );
+
+    // No record of the player's vibe (-2): 1.
+    let unknown = PanelFrame {
+        player_vibe: 2,
+        ..frame
+    };
+    sources.fill(&unknown, &mut inputs);
+    assert_eq!(inputs.inventory.base_feeling.to_bits(), 1.0f32.to_bits());
+
+    // The store changed: read again.
+    let mut vibes2 = vibes.clone();
+    assert_eq!(
+        vibes2.set_group_feelings_towards(1, group, 0.75, &reputation),
+        0
+    );
+    let changed = PanelFrame {
+        vibes: Some((&vibes2, &reputation)),
+        ..frame
+    };
+    sources.fill(&changed, &mut inputs);
+    assert_eq!(
+        inputs.inventory.base_feeling.to_bits(),
+        vibes2
+            .group_feelings_towards(1, group, &reputation)
+            .1
+            .to_bits()
+    );
+
+    // Without an object that docks with the base: 1.
+    let (data, files) = world();
+    let mut sources = PanelSources::default();
+    let frame = PanelFrame {
+        vibes: Some((&vibes, &reputation)),
+        player_vibe: 1,
+        ..docked(&data, &files, &player, &market, 1)
+    };
+    sources.fill(&frame, &mut inputs);
+    assert_eq!(inputs.inventory.base_feeling.to_bits(), 1.0f32.to_bits());
 }

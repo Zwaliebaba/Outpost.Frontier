@@ -253,6 +253,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     for notice in &engine.notices {
         writeln!(out, "engine: {notice}")?;
     }
+    // `LoadPerfOptions` runs after the material library and the pipeline
+    // start (`InitializeEngine`): the options the renderer takes, as the
+    // load applied them. The others are applied where the game reads them.
+    if let Some(applied) = &applied
+        && let Some(index) = perf_options::PerfOptions::find(b"high_detail_textures")
+        && applied.contains(&index)
+    {
+        engine.apply_high_detail_textures(perf.options[index].applied);
+    }
     // `LoadClientDataValue`'s `sounds` and `voices` keys
     // (`LoadClientSoundArchIni`, `LoadClientVoicesIni`) and
     // `audio\SoundCFG.ini`: the client's sound archetypes and voice profiles.
