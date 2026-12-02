@@ -29,6 +29,7 @@ pub mod explosion;
 pub mod flash_light;
 pub mod frame;
 pub mod fx_host;
+pub mod gf_fog;
 pub mod gf_light;
 pub mod hit_effects;
 pub mod hud;
