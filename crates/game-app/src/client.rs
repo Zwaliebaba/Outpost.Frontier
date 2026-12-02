@@ -1977,6 +1977,20 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
 pub struct IntroFocus {
     /// `FMenuNavState`.
     pub nav: MenuNav,
+    /// `FMenuNavState+0x230`: the intro scene's script tick's
+    /// sub-millisecond rest ([`crate::base::gameflow::script_milliseconds`]).
+    pub script_ms_remainder: f32,
+    /// The current room's camera after the intro scene's tick, which the
+    /// frame draws the room through (`DrawClientLocation`).
+    room_camera: Option<neuron_client::engine::camera::ViewCamera>,
+}
+
+/// The intro scene's frame time: the menu frame's `dt`, capped at 0.2 (a
+/// greater value is replaced; an unordered one is kept, as the C++
+/// `FCOMP` / `JNZ` keeps it).
+fn intro_scene_dt(dt: f32) -> f64 {
+    let dt = f64::from(dt);
+    if dt > 0.2 { 0.2 } else { dt }
 }
 
 impl IntroFocus {
@@ -1988,16 +2002,16 @@ impl IntroFocus {
     /// (`SetFadeImmediate(1.0)`, `SetFadeTarget(0, 1 / GetFadeDuration())`),
     /// then the controller reset, the base entered at its start room
     /// (`EnterClientLocationBase`) and the navigation bar destroyed
-    /// (`NavBarDestroy`). The Gf script manager registers for
-    /// `USER_CANCEL` (`RegisterEvents`, `client_state.cpp:215`) between the
-    /// fade and the controller's reset. Not ported (D1107): the audio mode
-    /// and the tick's rest (`+0x230`), which the scene's per-frame tick
-    /// reads.
+    /// (`NavBarDestroy`); the scene tick's rest (`+0x230`) zeroed. The Gf
+    /// script manager registers for `USER_CANCEL` (`RegisterEvents`,
+    /// `client_state.cpp:215`) between the fade and the controller's
+    /// reset. Not ported (D1107): the audio mode.
     fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let core = &mut cx.core;
         core.location.no_server_notify = true;
         let base = neuron_core::id::create_id(core.intro_config.intro_base().as_bytes());
         self.nav.flag_22c = false;
+        self.script_ms_remainder = 0.0;
         fade_from_black(&mut core.cinema.fade);
         core.events.borrow_mut().register_handler(
             crate::hud_events::Handler::GfScriptManager,
@@ -2016,16 +2030,20 @@ impl IntroFocus {
     /// its `USER_CANCEL` unregistered), the fade from black again, and the
     /// location controller back to its server calls.
     /// The player's base and location were cleared when the menu asked
-    /// ([`ClientCore`]'s `MenuHost::leave_intro_base`).
-    fn leave_intro_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    /// ([`ClientCore`]'s `MenuHost::leave_intro_base`). From then on the
+    /// frame draws no room, as `DrawClientLocation` finds none current:
+    /// the engine's room scene is emptied and the scene camera dropped.
+    fn leave_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let _ = with_location_host(cx, |controller, server, host| {
             controller.leave_base(server, host);
             host.destroy_all_sequences();
+            host.publish_room_scene(controller.current_room);
         });
         cx.core.events.borrow_mut().unregister_handler_event(
             crate::hud_events::Handler::GfScriptManager,
             crate::hud_events::EVENT_CANCEL,
         );
+        self.room_camera = None;
         fade_from_black(&mut cx.core.cinema.fade);
         cx.core.location.no_server_notify = false;
     }
@@ -2087,6 +2105,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// `IntroFocus::Destroy`: the shown page released, then the column and
     /// the pages destroyed.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        self.room_camera = None;
         let Some(ui) = cx.interface.ui() else {
             return;
         };
@@ -2104,9 +2123,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// Slot 10 is a bare `RET`.
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
 
-    /// `MenuStateDriverUpdate`; the menu's draw is the engine's frame after
-    /// it, which a call that entered a state skips.
-    fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
+    /// The room the intro scene's tick left current, which the menu frame
+    /// draws before its interface (`DrawClientLocation`).
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
+        self.room_camera.map(crate::client_state::SceneCamera::Room)
+    }
+
+    /// `MenuStateDriverUpdate`: the driver (with `LeaveIntroBase`), the
+    /// early return of a call that entered a state (its frame is not
+    /// drawn), then the intro scene's tick when the intro draws its
+    /// scripts: the frame time capped at 0.2, the room scene's tick
+    /// ([`crate::base::gameflow::tick_room_scene`]) with the `+0x230`
+    /// rest. The menu's draw is the engine's frame after it: the room
+    /// through its camera, then the interface. Not ported (D1107): the
+    /// audio mode and the sound mixer's tick (`SetClientAudioMode(3)`,
+    /// `TickClientSoundMixer`) and the logo; `DrawFade` (D1714).
+    fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let ClientContext { interface, core } = &mut *cx;
         let Some(ui) = interface.ui() else {
             return 0;
@@ -2116,7 +2148,25 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         core.menu_column = self.nav.column;
         core.sync_loading_screen(ui);
         if std::mem::take(&mut cx.core.intro_base_leave) {
-            Self::leave_intro_base(cx);
+            self.leave_intro_base(cx);
+        }
+        if self.nav.entered {
+            return code;
+        }
+        if cx.core.intro_config.draw_scripts {
+            let dt = intro_scene_dt(dt);
+            let remainder = &mut self.script_ms_remainder;
+            // A stopped sequence's server calls go out as the C++
+            // `StopPlayback` and `OnOfferAnswer` make them (on `G_Server`,
+            // not the controller's no-notify server); its mission briefing
+            // and the gameflow's time hold are gameflow globals that
+            // `EnterGameflowBase` sets again.
+            let _ = with_location_host(cx, |controller, server, host| {
+                crate::base::gameflow::tick_room_scene(remainder, controller, dt, server, host)
+            });
+            self.room_camera = cx.core.room_camera();
+        } else {
+            self.room_camera = None;
         }
         code
     }
