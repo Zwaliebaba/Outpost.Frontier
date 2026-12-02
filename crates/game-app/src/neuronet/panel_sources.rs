@@ -164,6 +164,25 @@ impl PanelSources {
         inputs.navmap.player_system_hidden = navmap::HIDDEN_SYSTEMS
             .iter()
             .any(|n| create_id(n) == system);
+        inputs.navmap.player_system_nav_map_scale = data
+            .and_then(|d| d.universe.systems.get(&system))
+            .map(|s| s.nav_map_scale);
+        // The player's waypoints (`GetPlayerWaypointbaseline`), each with its
+        // system's name as `RefreshObjectives` asks `Universe::get_system`,
+        // and the first route of `G_BestPaths` (`BestPathGetFirst`).
+        inputs.navmap.waypoints = player.map_or_else(Vec::new, |p| {
+            (0..p.waypoints.count())
+                .filter_map(|i| p.waypoints.get(i32::try_from(i).ok()?))
+                .map(|w| navmap::NavMapWaypoint {
+                    auto_id: w.auto_id,
+                    position: w.pos,
+                    system_name_ids: data
+                        .and_then(|d| d.universe.systems.get(&w.system_id))
+                        .map(|s| s.strid_name),
+                })
+                .collect()
+        });
+        inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
 
         inputs.help.docked = docked;
         inputs.help.system_name_ids = system_name;

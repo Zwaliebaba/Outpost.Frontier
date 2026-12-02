@@ -60,6 +60,12 @@ pub enum LabelText {
     Waypoint,
     /// `BestPathLabel` (ids 0x443).
     BestPath,
+    /// `TargetNameText`: the target's caption.
+    TargetName,
+    /// `TargetInfoText`: the caption of a target a player owns.
+    TargetInfo,
+    /// `RangeText`: the target's toughness.
+    Toughness,
 }
 
 /// One recorded draw call.
@@ -158,11 +164,15 @@ impl DrawList {
     }
 }
 
-/// The two captions the draw swaps into the range text control.
+/// The strings the draw swaps into the range text control: the two
+/// waypoint captions, the target's two captions and its toughness.
 #[derive(Default)]
 pub struct Captions {
     pub waypoint: Option<Box<dyn ControlText>>,
     pub best_path: Option<Box<dyn ControlText>>,
+    pub target_name: Option<Box<dyn ControlText>>,
+    pub target_info: Option<Box<dyn ControlText>>,
+    pub toughness: Option<Box<dyn ControlText>>,
 }
 
 impl std::fmt::Debug for Captions {
@@ -170,8 +180,46 @@ impl std::fmt::Debug for Captions {
         f.debug_struct("Captions")
             .field("waypoint", &self.waypoint.is_some())
             .field("best_path", &self.best_path.is_some())
+            .field("target_name", &self.target_name.is_some())
+            .field("target_info", &self.target_info.is_some())
+            .field("toughness", &self.toughness.is_some())
             .finish()
     }
+}
+
+impl Captions {
+    /// The string a label draws, `None` for the control's own.
+    pub fn slot(&mut self, text: LabelText) -> Option<&mut Option<Box<dyn ControlText>>> {
+        match text {
+            LabelText::Range => None,
+            LabelText::Waypoint => Some(&mut self.waypoint),
+            LabelText::BestPath => Some(&mut self.best_path),
+            LabelText::TargetName => Some(&mut self.target_name),
+            LabelText::TargetInfo => Some(&mut self.target_info),
+            LabelText::Toughness => Some(&mut self.toughness),
+        }
+    }
+
+    /// The text of a label's string (`None` for the control's own or an
+    /// empty string).
+    #[must_use]
+    pub fn text(&self, text: LabelText) -> Option<&[u16]> {
+        let slot = match text {
+            LabelText::Range => return None,
+            LabelText::Waypoint => &self.waypoint,
+            LabelText::BestPath => &self.best_path,
+            LabelText::TargetName => &self.target_name,
+            LabelText::TargetInfo => &self.target_info,
+            LabelText::Toughness => &self.toughness,
+        };
+        slot.as_ref().and_then(|s| s.text())
+    }
+}
+
+/// A new, empty `Font::String`.
+#[must_use]
+pub fn new_label_text() -> Box<dyn ControlText> {
+    Box::new(neuron_client::ui::controls::text_control::FontText::default())
 }
 
 /// The recorded calls made on `host`: the immediate calls on its layer,
@@ -209,12 +257,7 @@ pub fn replay(
             DrawItem::Label { text, point } => {
                 let Some(label) = label else { continue };
                 ui.property(label, Property::Position(point));
-                let slot = match text {
-                    LabelText::Range => None,
-                    LabelText::Waypoint => Some(&mut captions.waypoint),
-                    LabelText::BestPath => Some(&mut captions.best_path),
-                };
-                match slot {
+                match captions.slot(text) {
                     None => ui.draw_node(label, host),
                     Some(slot) => {
                         let Some(mut caption) = slot.take() else {

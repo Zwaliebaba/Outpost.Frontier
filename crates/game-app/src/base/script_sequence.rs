@@ -2257,6 +2257,12 @@ impl ScriptManager {
             .any(|(_, s)| s.letterbox && !s.field_15)
     }
 
+    /// A sequence is letterboxed: `OnEvent(0xf)` takes the event.
+    #[must_use]
+    pub fn letterboxed(&self) -> bool {
+        self.sequences.iter().any(|(_, s)| s.letterbox)
+    }
+
     /// `OnEvent(0xf)`: every letterboxed sequence that plays and can be
     /// skipped is marked to skip; whether there was a letterboxed one.
     pub fn skip(&mut self) -> bool {
@@ -2590,6 +2596,7 @@ mod tests {
         let b = manager.create_sequence(None, false);
         manager.sequence_mut(a).expect("a").playing = true;
         manager.sequence_mut(b).expect("b").letterbox = false;
+        assert!(manager.letterboxed());
         assert!(manager.can_skip_all());
         assert!(manager.skip());
         assert!(manager.sequence(a).expect("a").skip);
@@ -2598,5 +2605,6 @@ mod tests {
         assert!(!manager.can_skip_all());
         manager.destroy_all(&mut NoHost);
         assert_eq!(manager.sequences().count(), 0);
+        assert!(!manager.letterboxed());
     }
 }
