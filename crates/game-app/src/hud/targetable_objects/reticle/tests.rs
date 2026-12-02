@@ -117,6 +117,7 @@ struct Fixture {
     handles: Vec<Option<ObjHandle>>,
     contacts: ContactState,
     nav: NavInputs,
+    comm_watched: [u32; 2],
     cursor: (i32, i32),
     target_label: Option<LabelObject>,
 }
@@ -143,6 +144,7 @@ impl Fixture {
             handles,
             contacts,
             nav: NavInputs::default(),
+            comm_watched: [0; 2],
             cursor: (-1000, -1000),
             target_label: None,
         }
@@ -154,6 +156,7 @@ impl Fixture {
             handles: &self.handles,
             contacts: &self.contacts,
             nav: &self.nav,
+            comm_watched: self.comm_watched,
             listener: Transform::IDENTITY,
             cursor: self.cursor,
             frame_time: 0.1,
@@ -233,6 +236,31 @@ fn the_contact_markers_fade_with_distance_and_lead_hostile_ships() {
     assert_eq!(o.leads.len(), 1);
     assert_eq!(o.leads[0].target, h(100));
     assert_eq!(o.leads[0].lead_screen, Vector::new(210.0, 300.0, 0.5));
+}
+
+#[test]
+fn a_contact_the_comm_watches_is_amber_with_its_fade() {
+    let (ui, _) = ui();
+    let (ship, record) = on_screen(7, 0x1_0000, 200.0, 300.0, 2000.0);
+    let mut fixture = Fixture::new(vec![(ship, record)]);
+    // Channel A's speaker (the array's second id), as the receiver gives it.
+    fixture.comm_watched = [0, 7];
+    let mut o = Outs::new();
+    draw_contact_markers(&ui, &fixture.frame(), &mut o.out(), false);
+    let lines = o.list.lines();
+    let mut amber = palette::AMBER.to_le_bytes();
+    amber[3] = (255.0 * 0.45_f64) as u8;
+    assert_eq!((lines[0].2, lines[0].3), line_colours(amber));
+    // Another id: the reputation's green.
+    fixture.comm_watched = [9, 0];
+    let mut o = Outs::new();
+    draw_contact_markers(&ui, &fixture.frame(), &mut o.out(), false);
+    let mut green = palette::GREEN.to_le_bytes();
+    green[3] = (255.0 * 0.45_f64) as u8;
+    assert_eq!(
+        (o.list.lines()[0].2, o.list.lines()[0].3),
+        line_colours(green)
+    );
 }
 
 #[test]

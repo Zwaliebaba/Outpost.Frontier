@@ -769,6 +769,21 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             t.nav = inputs;
         }
     }
+    // `HudCommIsWatchedObjectId`'s speakers, which the targetable objects'
+    // marks read.
+    let comm_watched = window(receiver::SECTION)
+        .and_then(|w| ui.widget::<receiver::HudReceiver>(w))
+        .map_or([0; 2], |r| r.slots.watched_ids());
+    if let Some(t) = window(targetable_objects::SECTION)
+        .and_then(|w| ui.widget_mut::<targetable_objects::HudTargetableObjects>(w))
+    {
+        t.comm_watched = comm_watched;
+    }
+    if let Some(l) =
+        window(contact_list::SECTION).and_then(|w| ui.widget_mut::<contact_list::HudContactList>(w))
+    {
+        l.comm_watched = comm_watched;
+    }
     // The targetable objects' pick gate (`OnEvent` 6).
     if let Some(window) = window(targetable_objects::SECTION) {
         targetable_objects::set_mouse_flight(
@@ -1274,6 +1289,44 @@ pub fn status_latches(ui: &mut Ui) -> Option<status::StatusLatches> {
     let window = ui.find_by_name(status::NAME)?;
     ui.widget::<status::HudStatus>(window)
         .map(|s| s.input.latches)
+}
+
+/// `HudElementListShutdown` (`hud_element_list.cpp:393`), which
+/// `DestroySpaceState` runs after the camera's release: every element's
+/// `Shutdown` (`HUDItem::Shutdown`, which no element overrides: nothing),
+/// then every element deleted in the list's order and the list emptied.
+/// An element's destructor is, for the ones with a window, the window's:
+/// `~Event::Handler` (`HudDestroyEventHandler`: the input focus popped,
+/// every registration of the handler erased, its cancel entries removed),
+/// then `~WinControl`, which destroys and deletes every child and
+/// unregisters the window. `~HUD_Receiver` (a plain `Win3D`) first deletes
+/// its low-detail comm button's tree (`Win3DDeleteTree`), since `~Win3D`
+/// destroys its children without deleting them. The static texture is
+/// never loaded and the shape database never read in the port
+/// (`G_HudStaticTexture`, `G_HudShapeDB.Clear`): nothing to release.
+pub fn shutdown(
+    ui: &mut Ui,
+    hud: &mut HudElements,
+    events: &std::cell::RefCell<crate::hud_events::HudEvents>,
+) {
+    for item in std::mem::take(&mut hud.items) {
+        let Some(window) = item.window() else {
+            continue;
+        };
+        {
+            let mut events = events.borrow_mut();
+            events.pop_input_focus(window);
+            events.unregister_all(window);
+            events.remove_cancel(window, 0);
+        }
+        if let Some(button) = ui
+            .widget::<receiver::HudReceiver>(window)
+            .and_then(|r| r.low_end_comm_button)
+        {
+            ui.delete_tree(button);
+        }
+        ui.delete(window);
+    }
 }
 
 #[cfg(test)]

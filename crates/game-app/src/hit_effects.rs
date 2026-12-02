@@ -1,0 +1,445 @@
+//! The client's effects of a munition's hit (`FClientGameobj::Slot1a4`,
+//! `client_gameobj.cpp`; work package P5.6): what the object a bullet or a
+//! missile struck shows and plays, run by the space frame after the
+//! collision pass that found the hit ([`crate::space_frame::process_collisions`]).
+//!
+//! - **Who shows them** ([`slot_1a4`]): a beam or a counter-measure
+//!   nothing; a missile or a mine only for a bullet's hit; a solar of type
+//!   bits `& 0xf` nothing; an equipped object's shield is struck through
+//!   its shield's effects (`CliShieldEquipFxMunitionHit`), which are not
+//!   ported yet; everything else the object's own.
+//! - **The surface hit**: the record of the object's `surface_hit_effects`
+//!   for the munition's hull damage (`PickRecordByDistance`: the record
+//!   before the first whose threshold is above it, the last when none is;
+//!   one of its live effects drawn with `rand()`), its visual attached to
+//!   the object at the point (`SpawnSurfaceHitEffect`) and its sound from
+//!   the object's voices (`Slot1b4`: the voice of the shooter for that
+//!   sound, else an idle one, else a new one; the sound's random pitch).
+//! - **The splash**: one of the munition's `munition_hit_effect`s drawn
+//!   with `rand()` (`PickLiveEffect`), a one-shot attached to the object at
+//!   the point, turned along the munition's velocity reflected on the
+//!   surface (`SpawnSplashHitEffect`), when its effect type is within the
+//!   performance options.
+//!
+//! The draws come in the C++'s order: the record, the sound's pitch, the
+//! live effect.
+
+use std::collections::BTreeMap;
+
+use game_sim::equip::SubObjId;
+use game_sim::object::{ObjHandle, ObjectKind, World};
+use neuron_client::audio::client::SourceKey;
+use neuron_core::math::{Matrix, Transform, Vector};
+
+use crate::cli_arch::CliArchDb;
+use crate::effect_arch::{EffectArch, EffectArchDb};
+use crate::effect_spawn::{Placement, SpawnOptions, create_one_shot};
+use crate::objects::{ClientObjects, GameobjKey};
+use crate::space_effects::{ObjectEffects, SpaceEffects};
+
+fn e(v: f32) -> f64 {
+    f64::from(v)
+}
+
+fn r(v: f64) -> f32 {
+    v as f32
+}
+
+/// A munition's hit the collision pass found: the object struck and its
+/// sub-object, the munition's archetype, its owner, the contact point,
+/// the surface normal toward the munition and the munition's velocity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MunitionHit {
+    /// The object struck.
+    pub target: ObjHandle,
+    /// Its sub-object.
+    pub target_sub: SubObjId,
+    /// The munition's archetype.
+    pub munition: u32,
+    /// The shot's owner (`CProjectile::OwnerId`).
+    pub owner: u32,
+    /// The munition is a bullet (`IsBeamMunition`).
+    pub beam: bool,
+    /// The contact point.
+    pub point: Vector,
+    /// The surface normal, toward the munition.
+    pub normal: Vector,
+    /// The munition's velocity.
+    pub velocity: Vector,
+}
+
+/// One of an object's voices (`FGameobjSound`): the source it plays for
+/// and the 3D source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameobjVoice {
+    /// The source id it plays for.
+    pub source_id: u32,
+    /// The 3D source.
+    pub source: SourceKey,
+    /// The sound archetype it plays.
+    pub sound: u32,
+}
+
+/// The objects' voices (`FClientGameobj`'s sound pool), by client record.
+#[derive(Clone, Debug, Default)]
+pub struct HitEffects {
+    /// Each object's voices, in the order they were made.
+    pub voices: BTreeMap<GameobjKey, Vec<GameobjVoice>>,
+}
+
+/// What a hit reads and changes.
+pub struct HitCx<'a> {
+    /// The session's world.
+    pub world: &'a World,
+    /// The client's objects.
+    pub objects: &'a ClientObjects,
+    /// The space state's effects.
+    pub effects: &'a mut SpaceEffects,
+    /// The effect archetypes.
+    pub db: &'a EffectArchDb,
+    /// The projectiles' companions.
+    pub cli: &'a CliArchDb,
+    /// The engine's particle system and the client's sounds.
+    pub fx: &'a mut dyn crate::fx_host::FxHost,
+    /// The `[EFFECTS]` and `PARTICLES` options.
+    pub options: SpawnOptions,
+    /// The client's `rand()`.
+    pub rng: &'a mut neuron_core::rng::CrtRand,
+}
+
+/// `SubObjectID::IsShieldEquipID`: `[0xfff0, 0xffff)`.
+fn is_shield_equip_id(id: SubObjId) -> bool {
+    (0xfff0..0xffff).contains(&id)
+}
+
+/// `rand() * n >> 15` with the sign fix (`ActivateDistanceRecord`,
+/// `PickLiveEffect`): an index below `n`.
+fn pick_index(rng: &mut neuron_core::rng::CrtRand, n: usize) -> usize {
+    let n = i32::try_from(n).unwrap_or(i32::MAX);
+    let raw = rng.rand().wrapping_mul(n);
+    let pick = raw.wrapping_add((raw >> 31) & 0x7fff) >> 15;
+    usize::try_from(pick).unwrap_or(0)
+}
+
+/// The live effects of a list of ids: those the effect archetypes know,
+/// in order (`ApplyDistanceRecord`, `FCliMunition`'s load).
+fn live<'d>(db: &'d EffectArchDb, ids: &[u32]) -> Vec<&'d EffectArch> {
+    ids.iter().filter_map(|&id| db.find(id)).collect()
+}
+
+impl HitEffects {
+    /// `FClientGameobj::Slot1a4` and its overrides for `hit`.
+    pub fn slot_1a4(&mut self, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+        let Some(o) = cx.world.get(hit.target) else {
+            return;
+        };
+        match o.kind {
+            ObjectKind::Beam | ObjectKind::CounterMeasure => return,
+            ObjectKind::Guided | ObjectKind::Mine if !hit.beam => return,
+            ObjectKind::Solar if o.simple.type_bits & 0xf != 0 => return,
+            _ => {}
+        }
+        let equipped = o.equipped.is_some();
+        if equipped && is_shield_equip_id(hit.target_sub) {
+            // `CliShieldEquipFxMunitionHit`: not ported yet (D1427).
+            return;
+        }
+        let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
+            return;
+        };
+        // `CliObjPickDistanceRecord` over the hull damage.
+        let hull_damage = munition_hull_damage(cx.world, hit.munition);
+        let records = surface_records(cx.world, hit.target);
+        let surface = pick_record(&records, hull_damage, cx.db, cx.rng);
+        self.spawn_surface_hit(key, hit, surface, cx);
+        // `CliMunitionPickLiveEffect`.
+        let ids = cx
+            .cli
+            .projectile(hit.munition)
+            .and_then(|c| c.hit_effects.clone())
+            .unwrap_or_default();
+        let lives = live(cx.db, &ids);
+        let splash = (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone());
+        spawn_splash_hit(key, hit, splash.as_ref(), cx);
+    }
+
+    /// `SpawnSurfaceHitEffect(owner, effect, point, normal)`: the visual
+    /// attached to the object at the point, turned along the normal, then
+    /// the sound from the object's voices (`Slot1b4`).
+    fn spawn_surface_hit(
+        &mut self,
+        key: GameobjKey,
+        hit: &MunitionHit,
+        effect: Option<EffectArch>,
+        cx: &mut HitCx<'_>,
+    ) {
+        let Some(arch) = effect else {
+            return;
+        };
+        if arch.vis_effect.is_some()
+            && let Some(o) = cx.world.get(hit.target)
+        {
+            let visual = EffectArch {
+                snd_effect: None,
+                ..arch.clone()
+            };
+            let normal = neuron_core::math::inverse_rotate(&object_frame(o), hit.normal);
+            attach_at(key, hit, &visual, normal, cx);
+        }
+        if let Some(sound) = arch.snd_effect {
+            self.slot_1b4(key, hit.owner, sound, hit.point, cx);
+        }
+    }
+
+    /// `FClientGameobj::Slot1b4(source, sound, point)`: nothing for a
+    /// sound without a level-of-detail link; otherwise the object's voice
+    /// for the source and that sound, else its first idle voice (taken over
+    /// for the source), else a new one posed on its instance; the voice
+    /// goes to the point, takes the sound's random pitch and plays (a
+    /// playing voice is rewound).
+    fn slot_1b4(
+        &mut self,
+        key: GameobjKey,
+        source_id: u32,
+        sound: u32,
+        point: Vector,
+        cx: &mut HitCx<'_>,
+    ) {
+        let Some(linked) = cx.fx.linked_id(sound) else {
+            return;
+        };
+        let voices = self.voices.entry(key).or_default();
+        let mut voice = voices
+            .iter()
+            .find(|v| v.source_id == source_id && cx.fx.linked_id(v.sound) == Some(linked))
+            .map(|v| v.source);
+        if voice.is_none()
+            && let Some(v) = voices.iter_mut().find(|v| !cx.fx.is_active(v.source))
+        {
+            v.source_id = source_id;
+            v.sound = sound;
+            voice = Some(v.source);
+        }
+        if voice.is_none() {
+            let Some(source) = cx.fx.create_source_3d() else {
+                return;
+            };
+            let attach = cx
+                .objects
+                .get(key)
+                .and_then(|o| o.handle)
+                .and_then(|h| cx.world.get(h))
+                .and_then(|o| o.engine.instance);
+            cx.fx
+                .set_pose(source, attach, &Transform::IDENTITY.to_words());
+            voices.push(GameobjVoice {
+                source_id,
+                source,
+                sound,
+            });
+            voice = Some(source);
+        }
+        let Some(voice) = voice else {
+            return;
+        };
+        cx.fx.set_world_position(voice, point.to_words());
+        let pitch = cx.fx.random_pitch(sound);
+        cx.fx.set_pitch(voice, pitch);
+        if cx.fx.is_active(voice) {
+            cx.fx.set_start_offset(voice, 0);
+        } else {
+            let _ = cx.fx.start(voice, sound, 0);
+        }
+    }
+
+    /// The voices of objects the client no longer has are released.
+    pub fn prune(&mut self, objects: &ClientObjects, fx: &mut dyn crate::fx_host::FxHost) {
+        self.voices.retain(|key, voices| {
+            if objects.get(*key).is_some() {
+                return true;
+            }
+            for v in voices.drain(..) {
+                let _ = fx.release(v.source);
+            }
+            false
+        });
+    }
+}
+
+/// `SpawnSplashHitEffect(effect, point, normal, velocity)`: the munition's
+/// velocity reflected on the surface (`2 (N.I) N - I` of the incoming
+/// `I = -v`), when the effect's type is within the performance options.
+fn spawn_splash_hit(
+    key: GameobjKey,
+    hit: &MunitionHit,
+    effect: Option<&EffectArch>,
+    cx: &mut HitCx<'_>,
+) {
+    let Some(arch) = effect else {
+        return;
+    };
+    let within = cx.effects.types.get(arch.effect_type).is_some_and(|t| {
+        let perf = cx.effects.walk.generic_effect_perf;
+        perf <= t.priority
+    });
+    if !within {
+        return;
+    }
+    // The object-space normal against the negated WORLD velocity, as the
+    // reference does (its object-space velocity is never read).
+    let Some(o) = cx.world.get(hit.target) else {
+        return;
+    };
+    let frame = object_frame(o);
+    let n = neuron_core::math::inverse_rotate(&frame, hit.normal);
+    let incoming = Vector::new(-hit.velocity.x, -hit.velocity.y, -hit.velocity.z);
+    let scale = r((e(n.z) * e(incoming.z) + e(n.y) * e(incoming.y) + e(n.x) * e(incoming.x)) * 2.0);
+    let direction = Vector::new(
+        r(e(n.x) * e(scale) - e(incoming.x)),
+        r(e(n.y) * e(scale) - e(incoming.y)),
+        r(e(n.z) * e(scale) - e(incoming.z)),
+    );
+    attach_at(key, hit, arch, direction, cx);
+}
+
+/// The struck object's transform (`CObject::get_transform`).
+fn object_frame(o: &game_sim::object::Object) -> Transform {
+    Transform::new(o.engine.orientation, o.engine.position)
+}
+
+/// A one-shot of `arch` attached to the struck object at the hit point
+/// in its frame, turned by `BuildHitEffectTransform` along the
+/// object-space `direction`.
+fn attach_at(
+    key: GameobjKey,
+    hit: &MunitionHit,
+    arch: &EffectArch,
+    direction: Vector,
+    cx: &mut HitCx<'_>,
+) {
+    let Some(o) = cx.world.get(hit.target) else {
+        return;
+    };
+    let frame = object_frame(o);
+    let local_point = neuron_core::math::inverse_transform(&frame, hit.point);
+    let local = build_hit_effect_transform(o.engine.orientation, direction, local_point);
+    let engine_index = o
+        .engine
+        .instance
+        .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+    let host = ObjectEffects {
+        objects: cx.objects,
+        view: cx.world,
+        lod: None,
+        fields: None,
+    };
+    let _ = create_one_shot(
+        cx.effects,
+        cx.db,
+        arch,
+        Placement::Attached {
+            owner: Some(key.watch()),
+            engine_index,
+            local,
+        },
+        None,
+        cx.options,
+        false,
+        &host,
+        cx.fx,
+    );
+}
+
+/// `BuildHitEffectTransform`: `GetDirectionMatrix` on the object's world
+/// orientation with a zero translation, aimed at the object-space
+/// `direction`; its columns taken as 0, −2, 1; the object-space point as
+/// the translation.
+fn build_hit_effect_transform(
+    orientation: Matrix,
+    direction: Vector,
+    local_point: Vector,
+) -> Transform {
+    let basis = Transform::new(orientation, Vector::default());
+    let f = neuron_core::math::direction_matrix(&basis, direction).m;
+    let rows = [0, 1, 2].map(|i| [f[i][0], -f[i][2], f[i][1]]);
+    Transform::new(Matrix::from_rows(rows), local_point)
+}
+
+/// The munition archetype's `hull_damage`, 0 for an unknown one.
+fn munition_hull_damage(world: &World, munition: u32) -> f32 {
+    match world
+        .data()
+        .archetypes
+        .equipment
+        .get(&munition)
+        .map(|e| &e.kind)
+    {
+        Some(game_sim::data::archetype::equipment::EquipmentKind::Munition(m)) => m.hull_damage,
+        _ => 0.0,
+    }
+}
+
+/// The struck object's archetype's `surface_hit_effects` records.
+fn surface_records(world: &World, h: ObjHandle) -> Vec<(f32, Vec<u32>)> {
+    let Some(o) = world.get(h) else {
+        return Vec::new();
+    };
+    let a = &world.data().archetypes;
+    let root = match o.kind {
+        ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
+        ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
+        ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
+        ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+        _ => a.equipment.get(&o.archetype).map(|e| &e.root),
+    };
+    root.map(|r| r.surface_hit_effects.clone())
+        .unwrap_or_default()
+}
+
+/// `PickRecordByDistance(records, distance)`: the record before the first
+/// whose threshold is above `distance` (none when that is the first), the
+/// last when none is; then one of its live effects drawn with `rand()`
+/// (`ActivateDistanceRecord`), none for a record without one.
+fn pick_record(
+    records: &[(f32, Vec<u32>)],
+    distance: f32,
+    db: &EffectArchDb,
+    rng: &mut neuron_core::rng::CrtRand,
+) -> Option<EffectArch> {
+    let index = match records
+        .iter()
+        .position(|(threshold, _)| distance < *threshold)
+    {
+        Some(0) => return None,
+        Some(i) => i - 1,
+        None => records.len().checked_sub(1)?,
+    };
+    let lives = live(db, &records[index].1);
+    if lives.is_empty() {
+        return None;
+    }
+    Some(lives[pick_index(rng, lives.len())].clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_record_pick_follows_the_thresholds() {
+        let records = [(0.0, vec![1]), (150.0, vec![2]), (300.0, vec![3])];
+        let at = |d: f32| records.iter().position(|(t, _)| d < *t);
+        assert_eq!(at(-1.0), Some(0), "below the first: none");
+        assert_eq!(at(100.0), Some(1), "the first record");
+        assert_eq!(at(1000.0), None, "beyond all: the last");
+    }
+
+    #[test]
+    fn the_index_pick_stays_below_the_count() {
+        let mut rng = neuron_core::rng::CrtRand::default();
+        for _ in 0..100 {
+            assert!(pick_index(&mut rng, 3) < 3);
+        }
+        assert!(is_shield_equip_id(0xfff0) && !is_shield_equip_id(0xffff));
+    }
+}

@@ -14,8 +14,7 @@
 //!
 //! The target's caption and toughness strings are [`super::labels`]'.
 //! Not drawn yet: the other players' name labels (their places are kept;
-//! P6.1) and the HUD_Comm speaker's amber (the comm keeps no watched
-//! objects, D2007).
+//! P6.1).
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
@@ -119,6 +118,8 @@ pub struct MarkFrame<'a> {
     pub handles: &'a [Option<ObjHandle>],
     pub contacts: &'a ContactState,
     pub nav: &'a NavInputs,
+    /// The comm's watched speakers (`HudCommIsWatchedObjectId`).
+    pub comm_watched: [u32; 2],
     /// The listener camera's world transform.
     pub listener: Transform,
     pub cursor: (i32, i32),
@@ -238,6 +239,10 @@ pub fn draw_contact_markers(
                 rgba = ui.pulse.blend_from(colour).to_le_bytes();
             }
         } else {
+            // One of HUD_Comm's watched objects is amber.
+            if crate::hud::comm::is_watched_object_id(frame.comm_watched, look.id) {
+                rgba = palette::AMBER.to_le_bytes();
+            }
             let mut fade = e(1.25_f32) - e(record.distance) * e(0.0004_f32);
             if white {
                 fade *= e(0.5_f32);
@@ -525,8 +530,7 @@ fn draw_on_screen_target(
     } else {
         look.marker_colour()
     };
-    // `HudCommIsWatchedObjectId`: the comm watches no object yet (D2007).
-    let watched = false;
+    let watched = crate::hud::comm::is_watched_object_id(frame.comm_watched, look.id);
     if watched {
         colour = palette::AMBER;
     }
@@ -693,8 +697,7 @@ fn draw_off_screen_contact(
     let jump_gate = (type_flags >> 6) & 1 != 0;
     let player_ship = record.player_ship;
     let planet = (type_flags >> 1) & 1 != 0;
-    // `HudCommIsWatchedObjectId`: none yet (D2007).
-    let watched = false;
+    let watched = crate::hud::comm::is_watched_object_id(frame.comm_watched, look.id);
     let hat = record.watch_listed || record.is_best_path;
     let mut waypoint = (type_flags >> 9) & 1 != 0;
     let attitude = if frame.scene.player.is_some() {

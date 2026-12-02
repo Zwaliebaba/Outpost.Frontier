@@ -1579,22 +1579,40 @@ impl Widget for HudTarget {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `HUD_Target_Base::Draw`: the children; open and not sliding, the
-    /// target view's camera (`Slot14`) after the view panel's draw, behind
-    /// the draw's gates (the cursor drawn, the player's object, no
-    /// letterbox).
+    /// `HudTarget::Draw` (the space state's initialisation gate aside,
+    /// D1286): nothing behind the letterbox; while either animation runs
+    /// the trade button draws when shown, and while the scaler runs only
+    /// the view panel draws; otherwise `HUD_Target_Base::Draw` draws the
+    /// shown children, with the cursor drawn, a player ship and no
+    /// letterbox, and open and not sliding, the target view's camera
+    /// (`Slot14`) after the view panel's draw.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if ui.services.letterbox_visible() {
+            return;
+        }
+        let animating = self.mover.is_active() || self.scaler.is_active();
+        if animating
+            && let Some(trade) = self.c.trade_button
+            && ui.node(trade).is_some_and(|n| n.flags & VISIBLE != 0)
+        {
+            ui.draw_node(trade, host);
+        }
+        if self.scaler.is_active() {
+            if let Some(panel) = self.c.view_panel {
+                ui.draw_node(panel, host);
+            }
+            return;
+        }
+        if !crate::hud::target_base_hit_gate(ui) {
+            return;
+        }
         ui.draw_children(id, host);
         let panel_visible = self
             .c
             .view_panel
             .and_then(|v| ui.node(v))
             .is_some_and(|n| n.flags & VISIBLE != 0);
-        if self.expanded
-            && !self.mover.is_active()
-            && panel_visible
-            && super::target_base_hit_gate(ui)
-        {
+        if self.expanded && !self.mover.is_active() && panel_visible {
             self.slot14(ui);
         }
     }
