@@ -78,6 +78,12 @@ pub trait Environment<C> {
     fn init(&mut self, cx: &mut C, param: i32) -> bool;
     /// `Destroy`.
     fn destroy(&mut self, cx: &mut C);
+    /// `Shutdown` (slot 9): the client's at-exit teardown calls it on each
+    /// state object, current or not ([`ClientStates::shutdown_all`]). The
+    /// default does nothing, as `IntroFocus`'s bare `RET` does.
+    fn shutdown(&mut self, cx: &mut C) {
+        let _ = cx;
+    }
     /// Slot 10: states 4 and 5 resume the base or space in place.
     fn resume(&mut self, cx: &mut C);
     /// `Update(dt)` (slot 14): the state's frame, drawn and presented inside
@@ -323,6 +329,24 @@ impl<C: StateHost> ClientStates<C> {
         let _ = self.update_current(cx, dt);
     }
 
+    /// `ClientAtExitTeardown`'s first state step: the current state's
+    /// `Destroy`, then no current state (`g_client.current_state = 0`).
+    /// After the script's quit (state 1) there is none left to destroy.
+    pub fn destroy_current_at_exit(&mut self, cx: &mut C) {
+        self.destroy_current(cx);
+        self.current = None;
+    }
+
+    /// `ClientAtExitTeardown`'s singletons: `Shutdown` (slot 9) of the
+    /// intro, the base (`GF`), space and the mission briefing, in that
+    /// order, whichever is current.
+    pub fn shutdown_all(&mut self, cx: &mut C) {
+        self.intro.shutdown(cx);
+        self.gameflow.shutdown(cx);
+        self.space.shutdown(cx);
+        self.briefing.shutdown(cx);
+    }
+
     fn destroy_current(&mut self, cx: &mut C) {
         if let Some(kind) = self.current {
             self.state(kind).destroy(cx);
@@ -518,6 +542,9 @@ mod tests {
             cx.log.push(format!("{:?} update {dt}", self.0));
             0
         }
+        fn shutdown(&mut self, cx: &mut Host) {
+            cx.log.push(format!("{:?} shutdown", self.0));
+        }
     }
 
     fn states() -> ClientStates<Host> {
@@ -559,6 +586,50 @@ mod tests {
             ]
         );
         assert_eq!(s.current(), Some(EnvironmentKind::Space));
+    }
+
+    /// The quit from a base (state 1): the base destroyed in the frame;
+    /// at exit no current state is left, and every state object's
+    /// `Shutdown` runs, the space state's though it is not current.
+    #[test]
+    fn the_exit_after_a_quit_destroys_nothing_and_shuts_every_state_down() {
+        let mut s = states();
+        let mut h = Host::default();
+        s.enter(&mut h, 3);
+        assert_eq!(
+            entered(&mut s, &mut h, 1),
+            [
+                "screen 1",
+                "progress",
+                "Gameflow destroy",
+                "post quit",
+                "progress"
+            ]
+        );
+        s.destroy_current_at_exit(&mut h);
+        s.shutdown_all(&mut h);
+        assert_eq!(
+            h.log,
+            [
+                "IntroFocus shutdown",
+                "Gameflow shutdown",
+                "Space shutdown",
+                "MissionBriefing shutdown"
+            ]
+        );
+    }
+
+    /// A window closed in a base: the exit destroys the base, which is
+    /// then no longer current.
+    #[test]
+    fn the_exit_destroys_a_live_state() {
+        let mut s = states();
+        let mut h = Host::default();
+        s.enter(&mut h, 3);
+        h.log.clear();
+        s.destroy_current_at_exit(&mut h);
+        assert_eq!(h.log, ["Gameflow destroy"]);
+        assert_eq!(s.current(), None);
     }
 
     #[test]

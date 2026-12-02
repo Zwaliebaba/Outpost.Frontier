@@ -6,19 +6,21 @@
 //! The port so far is the window tree: the construction and `Create` (every
 //! control, with the reference's float arithmetic), slot 23's first show
 //! (0xEF01: `InitialShow`'s system view and name, the filter row) and close
-//! (0xEF02), the panels `Create` fills (`RefreshObjectives` over the best
-//! path, `HideObjectTools`, `RefreshMissionInfo` without a route,
-//! `SetFilterMode`), and `Update`'s window part (the ship button and the
-//! side panels' slide, `SyncSidePanels` / `SlideSidePanels`), over what the
-//! window's owner gives it ([`NavMapInput`]).
+//! (0xEF02), the panels `Create` fills (`RefreshObjectives`' rows of the
+//! player's waypoints and of the best path's records, `HideObjectTools`,
+//! `RefreshMissionInfo` with the route's title and text, `SetFilterMode`),
+//! and `Update`'s window part (the ship button and the side panels' slide,
+//! `SyncSidePanels` / `SlideSidePanels`, and the objective rows' switch
+//! between the waypoints and the best path with the "clear all" button),
+//! over what the window's owner gives it ([`NavMapInput`]).
 //!
 //! Left for later (D1170): the map itself (its meshes, items, jump links,
 //! trade lanes, zones, terrain and labels, `LoadMapResources`,
 //! `BuildSystemItems` and `PlaceItems`, the universe view), the draw, the
-//! mouse, the hover tips, the zoom and the transitions, the player's
-//! waypoints and the best path's rows (the port's input has neither yet),
-//! the briefing's controls, the slide's sound and the multiplayer group
-//! positions.
+//! mouse (the objective rows' scroll and clicks among it), the hover tips,
+//! the zoom and the transitions, the mission filter's zones, the
+//! route-changed refresh, the briefing's controls, the slide's sound and
+//! the multiplayer group positions.
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
 use neuron_client::ui::children::{
@@ -35,7 +37,9 @@ use neuron_client::ui::pulse::palette;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_core::math::Vector;
 
-use super::arrival_text::{char_upper, ids_text};
+use super::arrival_text::{char_upper, format_strings, ids_text};
+use super::news::fmt_sprintf;
+use crate::best_path::BestPath;
 use crate::hud::button_mover::ButtonMover;
 
 /// The factory class and the window's name.
@@ -59,6 +63,18 @@ const FILTER_TITLE_IDS: [u32; 8] = [0x53a, 0x53b, 0x53c, 0x53d, 0x550, 0x551, 0x
 const IDS_HIDDEN_SYSTEM: u32 = 0x62a;
 /// The slide's seconds.
 const SLIDE_SECONDS: f32 = 0.4;
+/// `G_NnTextScratchCapacity`: the scratch lines, in characters.
+const SCRATCH_CAPACITY: usize = 0x1000;
+/// "Player Waypoint %d", "%s System", "OBJECTIVE %d\n", the other
+/// records' prefix and "Sector %s%s".
+const IDS_WAYPOINT: u32 = 0x54b;
+const IDS_WAYPOINT_SYSTEM: u32 = 0x54c;
+const IDS_STOP: u32 = 0x4df;
+const IDS_RECORD: u32 = 0x331c;
+const IDS_SECTOR: u32 = 0x54d;
+/// The first row letter and column number of the sector's name.
+const IDS_SECTOR_ROW: u32 = 0x515;
+const IDS_SECTOR_COLUMN: u32 = 0x506;
 
 fn v(x: f32, y: f32, z: f32) -> Vector {
     Vector::new(x, y, z)
@@ -71,6 +87,172 @@ fn fadd(a: f32, b: f32) -> f32 {
 
 fn mesh(name: &str) -> Vec<u8> {
     format!("{DIR}{name}").into_bytes()
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// `_swprintf(out, format, n)` of the one-number formats the rows use
+/// ("Player Waypoint %d", "OBJECTIVE %d\n"): `%d` takes the number, `%%`
+/// is a percent sign, any other `%` is copied as text.
+fn format_number(format: &[u16], n: i32) -> Vec<u16> {
+    const PERCENT: u16 = b'%' as u16;
+    const D: u16 = b'd' as u16;
+    let mut out = Vec::new();
+    let mut number = Some(n);
+    let mut i = 0;
+    while i < format.len() {
+        match (format[i], format.get(i + 1).copied()) {
+            (PERCENT, Some(D)) => {
+                if let Some(n) = number.take() {
+                    out.extend(wide(&n.to_string()));
+                }
+                i += 2;
+            }
+            (PERCENT, Some(PERCENT)) => {
+                out.push(PERCENT);
+                i += 2;
+            }
+            (unit, _) => {
+                out.push(unit);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// `NavMapSectorName(pos, out)` (`hud_target.cpp:811-859`): the position
+/// scaled by the player's system's `NavMapScale` (1 without a system), the
+/// row band of `z * scale + 2700` and the column band of `x * scale`, and
+/// ids 0x54d's format with the row's caption (ids 0x515 + row) and the
+/// column's (0x506 + column), 0x10 characters each.
+fn sector_name(ui: &Ui, pos: Vector, scale: Option<f32>) -> Vec<u16> {
+    let scale = f64::from(scale.unwrap_or(1.0));
+    let row_coord = (scale * f64::from(pos.z) + 2700.0) as f32;
+    let column_coord = (scale * f64::from(pos.x)) as f32;
+    let catalogs = ui.catalogs.as_deref();
+    let format = ids_text(catalogs, IDS_SECTOR, 0x40);
+    let row = ids_text(
+        catalogs,
+        IDS_SECTOR_ROW + crate::hud::caption::sector_band(row_coord),
+        0x10,
+    );
+    let column = ids_text(
+        catalogs,
+        IDS_SECTOR_COLUMN + crate::hud::caption::sector_band(column_coord),
+        0x10,
+    );
+    format_strings(&format, &[&row, &column])
+}
+
+/// The text of a player's waypoint's row: "Player Waypoint %d" with its
+/// id, the line of its system's name when it has a system, and the line of
+/// its sector.
+fn waypoint_row_text(ui: &Ui, waypoint: &NavMapWaypoint, scale: Option<f32>) -> Vec<u16> {
+    let catalogs = ui.catalogs.as_deref();
+    let mut out = format_number(
+        &ids_text(catalogs, IDS_WAYPOINT, SCRATCH_CAPACITY),
+        waypoint.auto_id,
+    );
+    let sector = sector_name(ui, waypoint.position, scale);
+    if let Some(name_ids) = waypoint.system_name_ids {
+        let format = ids_text(catalogs, IDS_WAYPOINT_SYSTEM, SCRATCH_CAPACITY);
+        out.push(u16::from(b'\n'));
+        let name = ids_text(catalogs, name_ids.cast_unsigned(), 0x100);
+        out.extend(format_strings(&format, &[&name]));
+    }
+    out.push(u16::from(b'\n'));
+    out.extend(sector);
+    out
+}
+
+/// The objective rows' texts and states [`NeuroNetNavMap`]'s
+/// `RefreshObjectives` sets: each shown row's text (`None` leaves the
+/// row's text as it was), up to three; the rows after them are hidden.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectiveRows {
+    /// The shown rows' texts, in order.
+    pub texts: Vec<Vec<u16>>,
+    /// Whether the shown rows take the idle colour (the waypoints' rows).
+    pub idle_colour: bool,
+    /// The records the scroll bar ranges over.
+    pub listed: i32,
+    /// `ObjectiveFirstRow` after the refresh.
+    pub first_row: i32,
+}
+
+/// `RefreshObjectives`' rows over the player's waypoints
+/// (`best_path == false`) or the first route's records, from `first_row`.
+#[must_use]
+pub fn objective_rows(
+    ui: &Ui,
+    input: &NavMapInput,
+    best_path: bool,
+    first_row: i32,
+) -> ObjectiveRows {
+    let catalogs = ui.catalogs.as_deref();
+    let mut rows = ObjectiveRows {
+        first_row,
+        ..ObjectiveRows::default()
+    };
+    if !best_path {
+        // The scroll range first; the first row back to 0 past the end.
+        let count = input.waypoint_count();
+        rows.listed = count;
+        rows.idle_colour = true;
+        if rows.first_row >= count {
+            rows.first_row = 0;
+        }
+        for waypoint in input
+            .waypoints
+            .iter()
+            .skip(usize::try_from(rows.first_row).unwrap_or(0))
+            .take(3)
+        {
+            rows.texts.push(waypoint_row_text(
+                ui,
+                waypoint,
+                input.player_system_nav_map_scale,
+            ));
+        }
+        return rows;
+    }
+    // The best path: kind 9 is neither listed nor counted; the records
+    // before the first row only advance the stop number. (The reference's
+    // loop runs to five times the count; the records past the end are null
+    // and skipped.)
+    let records = input.route.as_ref().map_or(&[][..], |r| &r.waypoints[..]);
+    let mut stop = 1;
+    for (index, record) in records.iter().enumerate() {
+        let kind = record.state & 0xf;
+        if kind != 9 {
+            rows.listed += 1;
+        }
+        if i32::try_from(index).unwrap_or(i32::MAX) < rows.first_row {
+            if kind == 0xa {
+                stop += 1;
+            }
+            continue;
+        }
+        if kind == 9 || rows.texts.len() >= 3 {
+            continue;
+        }
+        let mut text = if kind == 0xa {
+            let format = ids_text(catalogs, IDS_STOP, SCRATCH_CAPACITY);
+            stop += 1;
+            format_number(&format, stop - 1)
+        } else {
+            ids_text(catalogs, IDS_RECORD, SCRATCH_CAPACITY)
+        };
+        text.extend(fmt_sprintf(ui, &record.marker, SCRATCH_CAPACITY));
+        rows.texts.push(text);
+    }
+    if rows.first_row >= rows.listed {
+        rows.first_row = 0;
+    }
+    rows
 }
 
 /// What the window reads of the client; given by its owner when it makes
@@ -86,11 +268,55 @@ pub struct NavMapInput {
     /// Whether the player's system is one of the four the map never names
     /// ("Ep02", "Ep03", "Ep03b", "Ep02c": `SkipSystemIds`).
     pub player_system_hidden: bool,
-    /// `GetPlayerWaypointCountbaseline()`. The rows of the player's
-    /// waypoints are D1170's.
-    pub waypoint_count: i32,
-    /// `BestPathGetWaypointCount()`. The best path's rows are D1170's.
-    pub best_path_count: i32,
+    /// The player's system's `NavMapScale` (`ISystem` slot 20), `None`
+    /// without a system (`NavMapSectorName` then scales by 1).
+    pub player_system_nav_map_scale: Option<f32>,
+    /// The player's waypoints in their list's order
+    /// (`GetPlayerWaypointCountbaseline`, `GetPlayerWaypointbaseline`).
+    pub waypoints: Vec<NavMapWaypoint>,
+    /// The first route of `G_BestPaths` (`BestPathGetFirst`), `None` with
+    /// an empty map.
+    pub route: Option<BestPath>,
+}
+
+impl NavMapInput {
+    /// `GetPlayerWaypointCountbaseline()`.
+    #[must_use]
+    pub fn waypoint_count(&self) -> i32 {
+        i32::try_from(self.waypoints.len()).unwrap_or(i32::MAX)
+    }
+
+    /// `BestPathGetWaypointCount()`: the first route's records, 0 without
+    /// a route.
+    #[must_use]
+    pub fn best_path_count(&self) -> i32 {
+        self.route
+            .as_ref()
+            .map_or(0, |r| i32::try_from(r.waypoints.len()).unwrap_or(i32::MAX))
+    }
+
+    /// `BestPathHasText()`: the first route has records and its text's
+    /// mad-lib is neither 0 nor 1.
+    #[must_use]
+    pub fn best_path_has_text(&self) -> bool {
+        self.route
+            .as_ref()
+            .is_some_and(|r| !r.waypoints.is_empty() && !matches!(r.text.mad_lib_id, 0 | 1))
+    }
+}
+
+/// One of the player's waypoints (`FPlayerWaypointRecord`) as the
+/// objective rows read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavMapWaypoint {
+    /// `AutoId`.
+    pub auto_id: i32,
+    /// `Pos`.
+    pub position: Vector,
+    /// The `strid_name` of the waypoint's system
+    /// (`Universe::get_system(SystemId)`), `None` when there is no such
+    /// system.
+    pub system_name_ids: Option<i32>,
 }
 
 /// The state the reference keeps in file statics (`G_NavMapFilterMode`,
@@ -290,6 +516,23 @@ fn static_control(
             ..StaticInit::default()
         },
     )
+}
+
+/// The info text's content: the info style, then `text` through
+/// `AppendTextMaybeXmlRdl`, scrolled to its origin.
+fn set_info_text(ui: &mut Ui, info: Option<NodeId>, text: &[u16]) {
+    let mut content = RenderDisplayList::new();
+    content.push(RdlNode::Style(INFO_STYLE));
+    append_text_maybe_markup(&mut content, text, false);
+    if let Some(info) = info {
+        ui.with_widget(info, (), |w, ui| {
+            if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
+                r.clear_content();
+                r.append_content(&content);
+                r.base.set_scroll_origin(ui, 0, 0);
+            }
+        });
+    }
 }
 
 /// The objective line idiom: the label's string goes multi-line.
@@ -973,6 +1216,8 @@ pub struct NeuroNetNavMap {
     pub side_panels_open: bool,
     /// `bObjectToolsShown`.
     pub object_tools_shown: bool,
+    /// `LastWaypointCount` (-1 until `Update` first compares it).
+    pub last_waypoint_count: i32,
     /// The `ButtonMover` base.
     pub mover: ButtonMover,
 }
@@ -984,35 +1229,87 @@ impl NeuroNetNavMap {
             statics,
             view_mode: 1,
             best_path_objectives: true,
+            last_waypoint_count: -1,
             ..Self::default()
         }
     }
 
-    /// `RefreshObjectives`. The player's waypoints' rows and the best
-    /// path's (`FBestPathWaypoint` records) are D1170's: the input gives
-    /// only their counts, and with records the rows are left as they are.
+    /// `RefreshObjectives` (`nn_navmap_panels.cpp:299-433`): up to three
+    /// rows of the player's waypoints (`bBestPathObjectives` clear, the
+    /// rows in the idle colour) or of the first route's records, shown
+    /// with their texts, the rows after them hidden, and the scroll bar's
+    /// range over the listed records. `G_bNavMapRouteChanged`, which it
+    /// clears, has no port store (D1170).
     fn refresh_objectives(&mut self, ui: &mut Ui) {
         let c = self.c.clone();
-        let listed = if self.best_path_objectives {
-            self.input.best_path_count
-        } else {
-            self.input.waypoint_count
+        let rows = objective_rows(
+            ui,
+            &self.input,
+            self.best_path_objectives,
+            self.objective_first_row,
+        );
+        let scroll = |ui: &mut Ui| {
+            let first_scroll = (rows.listed - 3).max(0);
+            prop(
+                ui,
+                c.objective_scroll,
+                Property::ScrollRange(0, rows.listed - 1),
+            );
+            prop(
+                ui,
+                c.objective_scroll,
+                Property::Inactive(first_scroll == 0),
+            );
         };
-        if listed == 0 {
-            for row in 0..3 {
-                hide(ui, c.objective_texts[row], true);
-                hide(ui, c.objectives[row], true);
+        if !self.best_path_objectives {
+            scroll(ui);
+        }
+        let idle = palette::IDLE.to_le_bytes();
+        for (row, text) in rows.texts.iter().enumerate() {
+            prop(ui, c.objective_texts[row], Property::SetText(Some(text)));
+            if rows.idle_colour {
+                prop(ui, c.objective_texts[row], Property::Colour(idle, true));
+            }
+            hide(ui, c.objective_texts[row], false);
+            hide(ui, c.objectives[row], false);
+        }
+        for row in rows.texts.len()..3 {
+            hide(ui, c.objective_texts[row], true);
+            hide(ui, c.objectives[row], true);
+        }
+        if self.best_path_objectives {
+            scroll(ui);
+        }
+        self.objective_first_row = rows.first_row;
+    }
+
+    /// The objective part of `RefreshWaypointItems`
+    /// (`nn_navmap_update.cpp:1099-1133`), which `Update` runs in the
+    /// system view: the rows follow the player's waypoints while there are
+    /// some and no best path with a text, else the best path; and on a new
+    /// waypoint count the "clear all waypoints" button (hidden without
+    /// waypoints or over the best path) and the rows again. The map's
+    /// waypoint and best-path markers, the mission zones they refresh,
+    /// the route-changed refresh (`G_bNavMapRouteChanged`) and
+    /// `BuildJumpLinks` (the universe view's) are D1170's.
+    fn follow_objectives(&mut self, ui: &mut Ui) {
+        let count = self.input.waypoint_count();
+        let has_text = self.input.best_path_has_text();
+        if count == 0 || !has_text {
+            if count != 0 && self.best_path_objectives {
+                self.best_path_objectives = false;
+                self.refresh_objectives(ui);
+            } else if has_text && !self.best_path_objectives {
+                self.best_path_objectives = true;
+                self.refresh_objectives(ui);
             }
         }
-        let first_scroll = (listed - 3).max(0);
-        prop(ui, c.objective_scroll, Property::ScrollRange(0, listed - 1));
-        prop(
-            ui,
-            c.objective_scroll,
-            Property::Inactive(first_scroll == 0),
-        );
-        if self.objective_first_row >= listed {
-            self.objective_first_row = 0;
+        if count != self.last_waypoint_count {
+            self.last_waypoint_count = count;
+            let hide_all = count == 0 || self.best_path_objectives;
+            hide(ui, self.c.clear_all_button, hide_all);
+            hide(ui, self.c.clear_all_text, hide_all);
+            self.refresh_objectives(ui);
         }
     }
 
@@ -1035,30 +1332,33 @@ impl NeuroNetNavMap {
         self.object_tools_shown = false;
     }
 
-    /// `RefreshMissionInfo` without a route (`G_BestPaths` empty): no abort
-    /// button, a blank title and text. (A route's title and text are
-    /// D1170's.)
+    /// `RefreshMissionInfo` (`nn_navmap_panels.cpp:229-280`): without a
+    /// route (`G_BestPaths` empty) no abort button and a blank title and
+    /// text; with one, the route's title and text, and the abort button
+    /// unless the route's kind is 7 or 8.
     fn refresh_mission_info(&mut self, ui: &mut Ui) {
         let c = self.c.clone();
-        hide(ui, c.abort_button, true);
-        hide(ui, c.abort_text, true);
-        let blank: Vec<u16> = " ".encode_utf16().collect();
-        prop(ui, c.info_title, Property::SetText(Some(&blank)));
+        let Some(route) = self.input.route.clone() else {
+            hide(ui, c.abort_button, true);
+            hide(ui, c.abort_text, true);
+            let blank = wide(" ");
+            prop(ui, c.info_title, Property::SetText(Some(&blank)));
+            if let Some(n) = c.info_text.and_then(|i| ui.node_mut(i)) {
+                n.flags &= 0xfd;
+            }
+            set_info_text(ui, c.info_text, &blank);
+            return;
+        };
+        let title = fmt_sprintf(ui, &route.title, SCRATCH_CAPACITY);
+        prop(ui, c.info_title, Property::SetText(Some(&title)));
+        let text = fmt_sprintf(ui, &route.text, SCRATCH_CAPACITY);
         if let Some(n) = c.info_text.and_then(|i| ui.node_mut(i)) {
-            n.flags &= 0xfd;
+            n.flags |= 2;
         }
-        let mut content = RenderDisplayList::new();
-        content.push(RdlNode::Style(INFO_STYLE));
-        append_text_maybe_markup(&mut content, &blank, false);
-        if let Some(info) = c.info_text {
-            ui.with_widget(info, (), |w, ui| {
-                if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
-                    r.clear_content();
-                    r.append_content(&content);
-                    r.base.set_scroll_origin(ui, 0, 0);
-                }
-            });
-        }
+        set_info_text(ui, c.info_text, &text);
+        let hide_abort = matches!(route.field_50, 7 | 8);
+        hide(ui, c.abort_button, hide_abort);
+        hide(ui, c.abort_text, hide_abort);
     }
 
     /// `SetFilterMode(mode)`.
@@ -1375,7 +1675,7 @@ impl Widget for NeuroNetNavMap {
         self.c = made;
         let c = self.c.clone();
         // "Clear all waypoints" hides without waypoints or in best-path mode.
-        let hide_clear_all = self.input.waypoint_count == 0 || self.best_path_objectives;
+        let hide_clear_all = self.input.waypoint_count() == 0 || self.best_path_objectives;
         hide(ui, c.clear_all_button, hide_clear_all);
         hide(ui, c.clear_all_text, hide_clear_all);
         self.refresh_objectives(ui);
@@ -1385,7 +1685,7 @@ impl Widget for NeuroNetNavMap {
         self.refresh_objectives(ui);
         // A best path forces the mission filter; the info-card modes do not
         // survive a reopen.
-        if self.input.best_path_count > 0 {
+        if self.input.best_path_count() > 0 {
             self.statics.filter_mode = 3;
         } else if matches!(self.statics.filter_mode, 6 | 7) {
             self.statics.filter_mode = 0;
@@ -1442,6 +1742,9 @@ impl Widget for NeuroNetNavMap {
         }
         if ship != shown(ui, self.c.ship_button) {
             hide(ui, self.c.ship_button, !ship);
+        }
+        if self.view_mode != 0 {
+            self.follow_objectives(ui);
         }
     }
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
@@ -1544,6 +1847,9 @@ pub const HIDDEN_SYSTEMS: [&[u8]; 4] = [b"Ep02", b"Ep03", b"Ep03b", b"Ep02c"];
 mod tests {
     use super::*;
 
+    use crate::best_path::BestPathWaypoint;
+    use game_sim::protocol::fmtstr::FmtStr;
+
     #[test]
     fn the_grid_steps_round_as_the_reference_stores_them() {
         // x = i * 0.07f - 0.279f in double, stored as a float.
@@ -1551,6 +1857,336 @@ mod tests {
         assert_eq!(x(0).to_bits(), 0xbe8e_d917);
         assert_eq!(fadd(PANEL_BASE_B, -0.516).to_bits(), 0xbdc2_8f58);
         assert_eq!(fadd(PANEL_BASE_B, -0.547).to_bits(), 0xbe01_0624);
+    }
+
+    use crate::oracle::tree::node_text;
+    use neuron_client::ui::widescreen::Surface;
+    use neuron_core::catalog::{TextCatalog, TextCatalogs};
+
+    const NEW_YORK: i32 = 20;
+    const STOP_MARKER: u32 = 900;
+    const OTHER_MARKER: u32 = 901;
+    const TITLE: u32 = 902;
+    const TEXT: u32 = 903;
+
+    /// An interface with the strings the rows read, as the game data has
+    /// them (ids 0x331c has no string there), and the synthetic ones.
+    fn strings_ui() -> Ui {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut catalog = TextCatalog::new();
+        let mut add = |ids: u32, text: &str| {
+            catalog
+                .add_string(u16::try_from(ids).unwrap(), wide(text))
+                .unwrap();
+        };
+        add(IDS_WAYPOINT, "Player Waypoint %d");
+        add(IDS_WAYPOINT_SYSTEM, "%s System");
+        add(IDS_STOP, "OBJECTIVE %d\n");
+        add(IDS_SECTOR, "Sector %s%s");
+        for n in 0..9 {
+            add(IDS_SECTOR_ROW + n, &(n + 1).to_string());
+            add(
+                IDS_SECTOR_COLUMN + n,
+                &char::from(b'A' + u8::try_from(n).unwrap()).to_string(),
+            );
+        }
+        add(NEW_YORK.cast_unsigned(), "New York");
+        add(STOP_MARKER, "Dock at %s0");
+        add(OTHER_MARKER, "Destroy the %s0");
+        add(TITLE, "Mission %s0");
+        add(TEXT, "Go to %s0.");
+        add(10, "Manhattan");
+        add(11, "convoy");
+        let mut catalogs = TextCatalogs::new();
+        catalogs.register(Some(catalog));
+        ui.catalogs = Some(std::rc::Rc::new(catalogs));
+        ui
+    }
+
+    fn marker(mad_lib: u32, string: u32) -> FmtStr {
+        let mut f = FmtStr::new(mad_lib);
+        f.append_string(string);
+        f
+    }
+
+    fn record(mad_lib: u32, state: u32) -> BestPathWaypoint {
+        BestPathWaypoint {
+            marker: marker(mad_lib, if mad_lib == STOP_MARKER { 10 } else { 11 }),
+            state,
+        }
+    }
+
+    fn route(states: &[u32], text: u32) -> BestPath {
+        BestPath {
+            waypoints: states
+                .iter()
+                .map(|&s| {
+                    record(
+                        if s & 0xf == 0xa {
+                            STOP_MARKER
+                        } else {
+                            OTHER_MARKER
+                        },
+                        s,
+                    )
+                })
+                .collect(),
+            title: marker(TITLE, 10),
+            text: marker(text, 10),
+            field_50: 3,
+        }
+    }
+
+    fn waypoints() -> Vec<NavMapWaypoint> {
+        vec![
+            NavMapWaypoint {
+                auto_id: 1,
+                position: v(0.0, 0.0, 0.0),
+                system_name_ids: Some(NEW_YORK),
+            },
+            NavMapWaypoint {
+                auto_id: 2,
+                position: v(-70_000.0, 5.0, -50_000.0),
+                system_name_ids: None,
+            },
+            NavMapWaypoint {
+                auto_id: 5,
+                position: v(150_000.0, 0.0, -200_000.0),
+                system_name_ids: Some(NEW_YORK),
+            },
+            NavMapWaypoint {
+                auto_id: 6,
+                position: v(-33_333.0, 0.0, -2700.0),
+                system_name_ids: None,
+            },
+        ]
+    }
+
+    fn texts(rows: &ObjectiveRows) -> Vec<String> {
+        rows.texts
+            .iter()
+            .map(|t| String::from_utf16_lossy(t))
+            .collect()
+    }
+
+    #[test]
+    fn the_sector_bands_stop_only_below_a_bound() {
+        assert_eq!(crate::hud::caption::sector_band(-100_000.0), 0);
+        assert_eq!(crate::hud::caption::sector_band(-99_999.0), 1);
+        assert_eq!(crate::hud::caption::sector_band(0.0), 4);
+        assert_eq!(crate::hud::caption::sector_band(33_335.0), 5);
+        assert_eq!(crate::hud::caption::sector_band(1.0e9), 8);
+        assert_eq!(crate::hud::caption::sector_band(f32::NAN), 8);
+    }
+
+    #[test]
+    fn the_waypoint_rows_name_the_id_the_system_and_the_sector() {
+        let ui = strings_ui();
+        let input = NavMapInput {
+            player_system_nav_map_scale: Some(0.5),
+            waypoints: waypoints(),
+            ..NavMapInput::default()
+        };
+        let rows = objective_rows(&ui, &input, false, 0);
+        // The sector scales by the player's system's scale: (0, 2700) is
+        // row 5, column E; (-35000, -22300) row 4, column C; (75000,
+        // -97300) row 2, column G.
+        assert_eq!(
+            texts(&rows),
+            [
+                "Player Waypoint 1\nNew York System\nSector 5E",
+                "Player Waypoint 2\nSector 4C",
+                "Player Waypoint 5\nNew York System\nSector 2G",
+            ]
+        );
+        assert!(rows.idle_colour);
+        assert_eq!((rows.listed, rows.first_row), (4, 0));
+        // From the second row; without a system the scale is 1: (-33333,
+        // 0) is row 5, column D (equal steps on).
+        let input = NavMapInput {
+            player_system_nav_map_scale: None,
+            ..input
+        };
+        let rows = objective_rows(&ui, &input, false, 3);
+        assert_eq!(texts(&rows), ["Player Waypoint 6\nSector 5D"]);
+        // A first row past the end goes back to 0 before the rows.
+        let rows = objective_rows(&ui, &input, false, 4);
+        assert_eq!((rows.texts.len(), rows.first_row), (3, 0));
+    }
+
+    #[test]
+    fn the_best_path_rows_number_the_stops_and_skip_kind_9() {
+        let ui = strings_ui();
+        let input = NavMapInput {
+            route: Some(route(&[0x1a, 9, 3, 0xa, 0xa], TEXT)),
+            waypoints: waypoints(),
+            ..NavMapInput::default()
+        };
+        let rows = objective_rows(&ui, &input, true, 0);
+        assert_eq!(
+            texts(&rows),
+            [
+                "OBJECTIVE 1\nDock at Manhattan",
+                "Destroy the convoy",
+                "OBJECTIVE 2\nDock at Manhattan",
+            ]
+        );
+        assert!(!rows.idle_colour);
+        assert_eq!((rows.listed, rows.first_row), (4, 0));
+        // The rows before the first only advance the stop number; kind 9
+        // is not counted (the first row indexes the records).
+        let rows = objective_rows(&ui, &input, true, 2);
+        assert_eq!(
+            texts(&rows),
+            [
+                "Destroy the convoy",
+                "OBJECTIVE 2\nDock at Manhattan",
+                "OBJECTIVE 3\nDock at Manhattan",
+            ]
+        );
+        // A first row past the listed records goes back to 0 after them.
+        let rows = objective_rows(&ui, &input, true, 4);
+        assert_eq!((rows.texts.len(), rows.listed, rows.first_row), (1, 4, 0));
+        // No route: nothing listed.
+        let rows = objective_rows(&ui, &NavMapInput::default(), true, 0);
+        assert_eq!((rows.texts.len(), rows.listed), (0, 0));
+    }
+
+    fn window(ui: &mut Ui, input: NavMapInput) -> NodeId {
+        ui.create(
+            Box::new(NeuroNetNavMap::new(input, NavMapStatics::default())),
+            Some(CLASS_NAME),
+            None,
+            &mut Payload::None,
+        )
+        .expect("the window")
+    }
+
+    fn map(ui: &Ui, id: NodeId) -> (Controls, bool) {
+        let w = ui.node(id).and_then(|n| n.widget()).unwrap();
+        let m = w.as_any().downcast_ref::<NeuroNetNavMap>().unwrap();
+        (m.c.clone(), m.best_path_objectives)
+    }
+
+    fn row_states(ui: &Ui, c: &Controls) -> Vec<(bool, bool, Option<String>)> {
+        (0..3)
+            .map(|row| {
+                let text = c.objective_texts[row];
+                (
+                    shown(ui, text),
+                    shown(ui, c.objectives[row]),
+                    text.and_then(|t| node_text(ui, t))
+                        .map(String::from_utf16_lossy),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn create_lists_the_best_path_and_its_title() {
+        let mut ui = strings_ui();
+        let id = window(
+            &mut ui,
+            NavMapInput {
+                route: Some(route(&[0xa, 3], TEXT)),
+                ..NavMapInput::default()
+            },
+        );
+        let (c, best_path) = map(&ui, id);
+        assert!(best_path);
+        let rows = row_states(&ui, &c);
+        assert_eq!(
+            rows[..2],
+            [
+                (true, true, Some("OBJECTIVE 1\nDock at Manhattan".into())),
+                (true, true, Some("Destroy the convoy".into())),
+            ]
+        );
+        assert!(!rows[2].0 && !rows[2].1);
+        let title = c.info_title.and_then(|t| node_text(&ui, t)).unwrap();
+        assert_eq!(String::from_utf16_lossy(title), "Mission Manhattan");
+        assert!(shown(&ui, c.abort_button) && shown(&ui, c.abort_text));
+        assert!(!shown(&ui, c.clear_all_button));
+        // A best path forces the mission filter.
+        let w = ui.node(id).and_then(|n| n.widget()).unwrap();
+        let m = w.as_any().downcast_ref::<NeuroNetNavMap>().unwrap();
+        assert_eq!(m.statics.filter_mode, 3);
+    }
+
+    #[test]
+    fn a_route_of_kind_7_or_8_hides_the_abort_button() {
+        for (kind, hidden) in [(7, true), (8, true), (9, false)] {
+            let mut ui = strings_ui();
+            let mut r = route(&[], TEXT);
+            r.field_50 = kind;
+            let id = window(
+                &mut ui,
+                NavMapInput {
+                    route: Some(r),
+                    ..NavMapInput::default()
+                },
+            );
+            let (c, _) = map(&ui, id);
+            assert_eq!(shown(&ui, c.abort_button), !hidden, "kind {kind}");
+            // A route without records lists nothing but has its title.
+            assert!(row_states(&ui, &c).iter().all(|r| !r.0 && !r.1));
+            let title = c.info_title.and_then(|t| node_text(&ui, t)).unwrap();
+            assert_eq!(String::from_utf16_lossy(title), "Mission Manhattan");
+        }
+    }
+
+    fn update(ui: &mut Ui, id: NodeId) {
+        ui.with_widget(id, (), |w, ui| w.update(ui, id));
+    }
+
+    #[test]
+    fn update_follows_the_waypoints_without_a_best_path_text() {
+        let mut ui = strings_ui();
+        // A route whose text has mad-lib 1 (no text) and two waypoints:
+        // `Create` lists the route, the first update the waypoints.
+        let id = window(
+            &mut ui,
+            NavMapInput {
+                route: Some(route(&[0xa], 1)),
+                waypoints: waypoints()[..2].to_vec(),
+                ..NavMapInput::default()
+            },
+        );
+        let (c, _) = map(&ui, id);
+        assert_eq!(
+            row_states(&ui, &c)[0].2.as_deref(),
+            Some("OBJECTIVE 1\nDock at Manhattan")
+        );
+        assert!(!shown(&ui, c.clear_all_button));
+        update(&mut ui, id);
+        let (c, best_path) = map(&ui, id);
+        assert!(!best_path);
+        let rows = row_states(&ui, &c);
+        assert_eq!(
+            rows[0].2.as_deref(),
+            Some("Player Waypoint 1\nNew York System\nSector 5E")
+        );
+        assert!(rows[1].0 && rows[1].1 && !rows[2].0 && !rows[2].1);
+        assert!(shown(&ui, c.clear_all_button) && shown(&ui, c.clear_all_text));
+
+        // With a best path text the rows stay on the route.
+        let mut ui = strings_ui();
+        let id = window(
+            &mut ui,
+            NavMapInput {
+                route: Some(route(&[0xa], TEXT)),
+                waypoints: waypoints()[..2].to_vec(),
+                ..NavMapInput::default()
+            },
+        );
+        update(&mut ui, id);
+        let (c, best_path) = map(&ui, id);
+        assert!(best_path);
+        assert!(!shown(&ui, c.clear_all_button));
+        assert_eq!(
+            row_states(&ui, &c)[0].2.as_deref(),
+            Some("OBJECTIVE 1\nDock at Manhattan")
+        );
     }
 
     #[test]
