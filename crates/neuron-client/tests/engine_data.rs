@@ -218,6 +218,14 @@ fn the_engine_draws_frames_of_the_original_data() {
     let selected = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
     assert!(engine.cursors().is_arrow(), "the arrow selected");
     assert!(selected.cursor, "the arrow drawn");
+    // `DrawCursor` draws nothing while the cursor draw flag is down (a
+    // script camera's switch, a cinematic), and again once it is up.
+    engine.ui_mut().expect("the interface").cursor_drawn = false;
+    let hidden = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
+    assert!(!hidden.cursor, "no cursor while the draw flag is down");
+    engine.ui_mut().expect("the interface").cursor_drawn = true;
+    let shown = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
+    assert!(shown.cursor, "the arrow again once the flag is up");
     assert!(engine.ui().is_some_and(|u| u.cursor_requests.is_empty()));
 
     // A ship through the scene engine (its materials and textures from
@@ -347,9 +355,9 @@ fn the_engine_draws_frames_of_the_original_data() {
         String::from_utf8_lossy(&played),
         events.len()
     );
-    // The three frames of the mouse check and the six of the scene (one
+    // The five frames of the mouse check and the six of the scene (one
     // of them letterboxed).
-    assert_eq!(presents, 9);
+    assert_eq!(presents, 11);
     assert!(ship_packets > 0, "the ship draws");
     assert!(character_packets > 0, "the character draws");
     for report in &reports {
