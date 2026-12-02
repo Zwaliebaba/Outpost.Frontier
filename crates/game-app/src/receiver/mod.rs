@@ -316,6 +316,9 @@ pub struct ClientReceiver {
     pub unported_effects: BTreeMap<&'static str, u32>,
     /// The location controller's mirrors the `GF` slots write.
     pub location: location::LocationDb,
+    /// The deaths `SendServerDestroyObject` queued for the space frame
+    /// (`Slot19c` with type 1, [`crate::destruction`]).
+    pub deaths: Vec<crate::destruction::Death>,
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
@@ -344,6 +347,7 @@ impl ClientReceiver {
             unported: BTreeMap::new(),
             unported_effects: BTreeMap::new(),
             location: location::LocationDb::default(),
+            deaths: Vec::new(),
             remote_fires: Vec::new(),
             outbox: Vec::new(),
         }
@@ -1433,9 +1437,11 @@ impl ClientReceiver {
     /// the object. The player's ship asks for a zero hull on type 1 and
     /// arms the death camera; any other object is taken over by the client
     /// (`connect(GetClientObjDb())`): in single player its record follows
-    /// the world's hold (decision O64). Then its death (`Slot19c`), which is
-    /// not ported yet, and outside single player for type 0 the record
-    /// goes.
+    /// the world's hold (decision O64). Then its death (`Slot19c`): in
+    /// single player type 1 queues it for the space frame, which explodes
+    /// it ([`crate::destruction`]); type 0's vanish and every death outside
+    /// single player are not ported yet. Outside single player type 0's
+    /// record goes.
     fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
         let bytes = args::destroy_object(info);
         self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
@@ -1451,6 +1457,14 @@ impl ClientReceiver {
             && let Some(o) = self.objects.get_mut(key)
         {
             o.handle = Some(held);
+            if info.field_04 == 1 {
+                self.deaths.push(crate::destruction::Death {
+                    id: info.object_id,
+                    key,
+                    handle: held,
+                });
+                return;
+            }
         }
         self.unported_effect("SendServerDestroyObject");
         if !self.single_player && info.field_04 == 0 {
