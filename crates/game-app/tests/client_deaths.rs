@@ -8,9 +8,9 @@
 //!   once, shatters it within its half second into its four parts as
 //!   debris (each a world object with a sphere body and a client record),
 //!   and the dome leaves the client's records and the world's hold. The
-//!   pieces fly from the dome. The contacts the client's collision pass
-//!   reports for them (a piece has no id) are printed: in the C++ run
-//!   (bp1) the base takes them within frames; here none comes yet (D1426).
+//!   pieces fly from the dome. A piece's sphere collides (a sphere has
+//!   no part filter): one hits the base's sub-object 6 and reports it, as
+//!   the C++ run (bp1) has the base take it two frames after the death.
 //!   First a second dome's type 0 death makes it vanish: no explosion, no
 //!   draw, out of the records and the hold.
 //!
@@ -215,14 +215,23 @@ fn a_destroyed_dome_shatters_into_debris() {
             _ => None,
         })
         .collect();
+    // A piece reports its own collision (`Slot1ac`): itself as the target
+    // (no id) and the base as the other object; the base's side reports
+    // nothing, as its other has no id.
+    let on_base: Vec<_> = debris_reports
+        .iter()
+        .filter(|c| c.object_id == base_id && c.target_object_id == 0)
+        .collect();
     println!(
-        "{most_debris} pieces at most; {} reports, {} of debris, {} on the base",
+        "{most_debris} pieces at most; {} reports, {} of debris, {} on the base: {on_base:?}",
         reports.len(),
         debris_reports.len(),
-        debris_reports
-            .iter()
-            .filter(|c| c.target_object_id == base_id)
-            .count()
+        on_base.len()
     );
     assert_eq!(most_debris, 4, "the dome's four parts");
+    // As in bp1 (frame 1454), a piece hits the base's sub-object 6.
+    assert!(
+        on_base.iter().any(|c| c.sub_obj_id == 6),
+        "a piece hits the base: {debris_reports:?}"
+    );
 }
