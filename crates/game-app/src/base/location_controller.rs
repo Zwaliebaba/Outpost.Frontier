@@ -123,6 +123,11 @@ pub trait LocationHost {
     fn fade_in_base(&mut self) {}
     /// `RoomControlSetLandingPending`.
     fn set_landing_pending(&mut self, _pending: bool) {}
+    /// `G_GfScriptManager.RegisterEvents()`: the script manager's face
+    /// registered for `USER_CANCEL` (0xf).
+    fn register_script_events(&mut self) {}
+    /// `G_GfScriptManager.Shutdown()`'s `UnregisterEvent(0xf)`.
+    fn unregister_script_events(&mut self) {}
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
@@ -992,6 +997,12 @@ mod tests {
             self.events.push(format!("base changed {base} {location}"));
         }
         fn screen_room(&mut self, _: u32) {}
+        fn register_script_events(&mut self) {
+            self.events.push("script events on".to_owned());
+        }
+        fn unregister_script_events(&mut self) {
+            self.events.push("script events off".to_owned());
+        }
     }
 
     fn list() -> BaseDataList {
@@ -1109,8 +1120,13 @@ mod tests {
             Some("room scene 0")
         );
         assert_eq!(
-            host.events[host.events.len().saturating_sub(3)..],
-            ["scripts shut down", "stop all sounds", "base changed 0 0"]
+            host.events[host.events.len().saturating_sub(4)..],
+            [
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
         );
         assert_eq!(
             server.sent,
@@ -1157,5 +1173,44 @@ mod tests {
         assert_eq!(c.current_room, 11);
         assert!(host.events.contains(&"entered 11".to_owned()));
         assert!(!host.events.contains(&"loaded 10".to_owned()));
+    }
+
+    #[test]
+    fn the_gameflow_base_registers_the_script_manager_at_entry_and_leave() {
+        use crate::base::gameflow::{GameflowState, enter_gameflow_base, leave_gameflow_base};
+        let (mut c, mut server, mut host) = setup(true);
+        let mut state = GameflowState::default();
+        assert!(enter_gameflow_base(
+            &mut state,
+            &mut c,
+            10,
+            0,
+            &mut server,
+            &mut host
+        ));
+        assert_eq!(
+            host.events[..3],
+            ["base changed 10 0", "script events on", "read f11"]
+        );
+        assert_eq!(
+            host.events
+                .iter()
+                .filter(|e| e.starts_with("script events"))
+                .count(),
+            1
+        );
+        host.events.clear();
+        leave_gameflow_base(&mut c, &mut server, &mut host);
+        let tail = &host.events[host.events.len() - 5..];
+        assert_eq!(
+            tail,
+            [
+                "navbar destroy",
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
+        );
     }
 }

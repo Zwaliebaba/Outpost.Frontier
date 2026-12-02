@@ -873,6 +873,27 @@ impl PageLogin for NoServer {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// What the Gf script manager's face reads when an event reaches it
+    /// (`FGfScriptManager::OnEvent`): whether a sequence is letterboxed,
+    /// and the arrival caption. Set before the frame's dispatches (the
+    /// message pump's and the oracle's commands).
+    pub fn publish_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        events.gf_script.letterboxed = self.location_parts.sequences.letterboxed();
+        events.gf_script.arrival_text = self.nn_arrival_text;
+    }
+
+    /// After the dispatches: a `USER_CANCEL` the manager took marks the
+    /// letterboxed sequences that play and may be skipped
+    /// (`ScriptManager::skip`), and the caption its hurry deleted is gone.
+    pub fn apply_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        if std::mem::take(&mut events.gf_script.skip) {
+            self.location_parts.sequences.skip();
+            self.nn_arrival_text = events.gf_script.arrival_text;
+        }
+    }
+
     /// The loading screen's start, which the menu asked for, handed to the
     /// interface.
     fn sync_loading_screen(&mut self, ui: &mut Ui) {
@@ -1699,6 +1720,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         let core = &mut self.core;
         core.frame += 1;
+        // What the script manager's face reads when a command reaches it.
+        core.publish_script_events();
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
@@ -1755,6 +1778,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
             self.core.quit_requested = true;
         }
+        // A `USER_CANCEL` the script manager took.
+        self.core.apply_script_events();
         // The HUD's commands the script's lines gave, where the
         // reference's handlers act on them.
         self.apply_hud_commands();
@@ -1946,15 +1971,21 @@ impl IntroFocus {
     /// (`SetFadeImmediate(1.0)`, `SetFadeTarget(0, 1 / GetFadeDuration())`),
     /// then the controller reset, the base entered at its start room
     /// (`EnterClientLocationBase`) and the navigation bar destroyed
-    /// (`NavBarDestroy`). Not ported (D1107): the audio mode, the script
-    /// manager's events, and the tick's rest (`+0x230`), which the scene's
-    /// per-frame tick reads.
+    /// (`NavBarDestroy`). The Gf script manager registers for
+    /// `USER_CANCEL` (`RegisterEvents`, `client_state.cpp:215`) between the
+    /// fade and the controller's reset. Not ported (D1107): the audio mode
+    /// and the tick's rest (`+0x230`), which the scene's per-frame tick
+    /// reads.
     fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let core = &mut cx.core;
         core.location.no_server_notify = true;
         let base = neuron_core::id::create_id(core.intro_config.intro_base().as_bytes());
         self.nav.flag_22c = false;
         fade_from_black(&mut core.cinema.fade);
+        core.events.borrow_mut().register_handler(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
         let _ = with_location_host(cx, |controller, server, host| {
             controller.reset();
             controller.enter_base(base, server, host);
@@ -1964,8 +1995,9 @@ impl IntroFocus {
 
     /// `LeaveIntroBase` (`menu_enter_state.cpp`, inlined in the driver at
     /// three places): the base left (`LeaveClientLocationBase`), the
-    /// script manager shut down (its sequences destroyed), the fade from
-    /// black again, and the location controller back to its server calls.
+    /// script manager shut down (`Shutdown`: its sequences destroyed, then
+    /// its `USER_CANCEL` unregistered), the fade from black again, and the
+    /// location controller back to its server calls.
     /// The player's base and location were cleared when the menu asked
     /// ([`ClientCore`]'s `MenuHost::leave_intro_base`).
     fn leave_intro_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
@@ -1973,6 +2005,10 @@ impl IntroFocus {
             controller.leave_base(server, host);
             host.destroy_all_sequences();
         });
+        cx.core.events.borrow_mut().unregister_handler_event(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
         fade_from_black(&mut cx.core.cinema.fade);
         cx.core.location.no_server_notify = false;
     }
@@ -2833,17 +2869,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         listener,
                         system: app.system,
                         objects: &mut link.receiver.objects,
+                        visited: Some(&link.receiver.player.visited),
                     }),
                     _ => None,
                 };
                 // The waypoint's route state (decision O66).
-                let player = &mut link.receiver.player;
+                // The player's fields are borrowed one by one: the scene
+                // holds its visit flags.
                 let waypoint_frame = crate::hud::WaypointFrame {
-                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    cleared: std::mem::take(&mut link.receiver.player.waypoints.cleared),
                     route: crate::hud::waypoint::WaypointRoute {
-                        waypoints: &mut player.waypoints,
-                        best_paths: &player.best_paths,
-                        resolver: &mut player.base_resolver,
+                        waypoints: &mut link.receiver.player.waypoints,
+                        best_paths: &link.receiver.player.best_paths,
+                        resolver: &mut link.receiver.player.base_resolver,
                     },
                     system: app.system,
                     paused: core.clock.skip_local_server_tick(!core.multiplayer),
@@ -3106,6 +3144,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.cinema = Some(&mut core.cinema);
         host.skip_latch = core.preferences.perf.skip_transition_latch();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
+        host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
         failed = host.sync_failed;
@@ -3232,6 +3271,58 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBri
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     fn update(&mut self, _cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
         0
+    }
+}
+
+/// `ClientAtExitTeardown` (`main.cpp`, run from `atexit` once `WinMain`
+/// returns), the steps of it the game's side has, in its order: the
+/// current state's `Destroy` (none after the script's quit, whose state 1
+/// destroyed it in the frame), `ShutdownServerConnection`, each state
+/// object's `Shutdown` (slot 9), `NnSystemShutdown`, then
+/// `StopAllClientSounds` (logged in the oracle mode, at the quit's
+/// frame). The engine's part (`ClearButtonMontage`,
+/// `Win3DShutdownManager`, the sounds' archetypes, ...) is its teardown
+/// when it drops, after this (D1717).
+pub fn client_at_exit_teardown<'a, I: Interface, C: Clock>(
+    states: &mut ClientStates<ClientContext<'a, I, C>>,
+    cx: &mut ClientContext<'a, I, C>,
+) {
+    // `CGunWrapper::Shutdown`, `LoadingScreenShutdown`, `Async::Shutdown`:
+    // nothing the port keeps.
+    states.destroy_current_at_exit(cx);
+    cx.core.shutdown_server_connection();
+    // `G_LoginMgr.Reset` and `DestroyGun`: the link went with the
+    // connection.
+    states.shutdown_all(cx);
+    // `ShutdownCharacterInfo`, the tool tip's and the rollover's
+    // `Destroy`, `ChatShutdown`: the interface's, at the engine's teardown.
+    nn_system_shutdown(cx);
+    // `ClearButtonMontage`, `Win3DShutdownManager`,
+    // `ShutdownUiSoundTable`: the engine's teardown (D1717).
+    cx.stop_all_client_sounds();
+}
+
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `StopAllClientSounds`: `StopAllClientSoundsExceptArch(0)`, logged
+    /// in the oracle mode (`audio.jsonl`).
+    pub fn stop_all_client_sounds(&mut self) {
+        let frame = self.core.frame;
+        let oracle = &mut self.core.oracle;
+        self.interface.with_sound(&mut |s| {
+            let mut logged;
+            let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                Some(r) => {
+                    logged = crate::audio::Logged {
+                        inner: s,
+                        log: &mut r.audio,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => s,
+            };
+            s.stop_all_except(0);
+        });
     }
 }
 

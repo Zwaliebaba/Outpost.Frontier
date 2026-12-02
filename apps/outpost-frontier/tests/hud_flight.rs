@@ -26,9 +26,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use game_app::client::{ClientContext, client_states};
+use game_app::client::{ClientContext, client_at_exit_teardown, client_states};
 use game_app::client_state::ClientStateId;
 use game_app::frame::{FrameState, tick_client_frame};
+use game_app::hud_events::{EVENT_CANCEL, Handler};
 use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
 use game_app::oracle::OracleRun;
 use game_app::oracle::compare;
@@ -650,6 +651,14 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
     // NEW GAME left the base (`LeaveIntroBase`).
     assert_eq!(run.base, 0);
     assert!(!run.no_server_notify);
+    // The Gf script manager's `USER_CANCEL`: registered by the entry
+    // (`RegisterEvents`) from the first frame, unregistered by the leave's
+    // `Shutdown` before NEW GAME's space.
+    let registered = &run.script_events;
+    assert_eq!(registered.first(), Some(&1), "{registered:?}");
+    let last = *registered.last().expect("registered");
+    assert_eq!(registered.len(), usize::try_from(last).expect("frame"));
+    assert!(last < NEW_GAME_FRAME, "{last}");
 }
 
 /// The comm run's judged windows: the receiver's (nameless), and the
@@ -740,6 +749,9 @@ struct ClientRun {
     base: u32,
     /// The controller makes no server calls (`SetClientLocationNoServerNotify`).
     no_server_notify: bool,
+    /// The frames after which the Gf script manager's face was registered
+    /// for `USER_CANCEL`.
+    script_events: Vec<u32>,
 }
 
 /// The port's whole client through the oracle script `script` from a copy
@@ -836,8 +848,18 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     } else {
         MAX_FRAMES
     };
+    let mut script_events = Vec::new();
     while !cx.core.quit_posted && cx.core.frame < max_frames {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        if cx
+            .core
+            .events
+            .borrow()
+            .handlers(EVENT_CANCEL, 0)
+            .contains(&Handler::GfScriptManager)
+        {
+            script_events.push(cx.core.frame);
+        }
         // The engine's frame after the client's: `Win3DDrawAll` inside
         // the render pass, as the client's run draws the interface (its
         // update was the client frame's).
@@ -851,13 +873,22 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     }
     let _ = fs::remove_dir_all(&user);
     let iclient = cx.core.iclient_lines();
-    let run = cx.core.oracle.as_mut().expect("the run");
-    run.take_draws();
     assert!(
         cx.core.quit_posted,
         "the script ends: frame {}, {:#?}",
         cx.core.frame,
-        run.script.session()
+        cx.core.oracle.as_ref().expect("the run").script.session()
+    );
+    // The exit's teardown, as `run`'s end runs it: at the quit's frame
+    // its last sound call is `main.cpp:474`'s `StopAllClientSounds`.
+    client_at_exit_teardown(&mut states, &mut cx);
+    let run = cx.core.oracle.as_mut().expect("the run");
+    run.take_draws();
+    let last = run.audio.lines.last().map_or("", String::as_str);
+    assert!(
+        last.starts_with(&format!(r#"{{"frame":{},"rec":"snd","#, cx.core.frame))
+            && last.ends_with(r#""m":"StopAllClientSoundsExceptArch","a":[0],"r":null}"#),
+        "{last}"
     );
     ClientRun {
         session: run.script.session().to_vec(),
@@ -867,6 +898,7 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
         iclient,
         base: cx.core.location.current_base,
         no_server_notify: cx.core.location.no_server_notify,
+        script_events,
     }
 }
 
