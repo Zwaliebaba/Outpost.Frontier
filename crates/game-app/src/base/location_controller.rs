@@ -106,6 +106,9 @@ pub trait LocationHost {
     fn arrival_text_destroy(&mut self);
     /// `StopAllClientSounds`: every client sound stopped.
     fn stop_all_sounds(&mut self) {}
+    /// `G_GfScriptManager.Shutdown()`: every scene sequence stopped (a
+    /// ducked one's ambience and music restored) and deleted.
+    fn shutdown_scripts(&mut self) {}
     /// `NotifyInventoryLocationLeft`.
     fn inventory_location_left(&mut self);
     /// A base change's player state: `SetPlayerBaseId`,
@@ -903,6 +906,9 @@ mod tests {
         fn stop_all_sounds(&mut self) {
             self.events.push("stop all sounds".to_owned());
         }
+        fn shutdown_scripts(&mut self) {
+            self.events.push("scripts shut down".to_owned());
+        }
         fn inventory_location_left(&mut self) {}
         fn base_changed(&mut self, base: u32, location: u32) {
             self.events.push(format!("base changed {base} {location}"));
@@ -1025,8 +1031,8 @@ mod tests {
             Some("room scene 0")
         );
         assert_eq!(
-            host.events[host.events.len().saturating_sub(2)..],
-            ["stop all sounds", "base changed 0 0"]
+            host.events[host.events.len().saturating_sub(3)..],
+            ["scripts shut down", "stop all sounds", "base changed 0 0"]
         );
         assert_eq!(
             server.sent,
