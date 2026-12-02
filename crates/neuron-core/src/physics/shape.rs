@@ -46,6 +46,10 @@ pub struct Geometry {
     pub max_deviation: u8,
     /// The kind of IVP object it makes.
     pub kind: GeometryKind,
+    /// The compact surface the ledges came from, which rays test as IVP's
+    /// ray solver does (`IVP_Ray_Solver_Os`); `None` for the shapes made
+    /// without one, which rays test through their hulls.
+    pub surface: Option<Arc<CompactSurface>>,
 }
 
 /// The IVP object type of a geometry.
@@ -99,6 +103,7 @@ impl Geometry {
             upper_limit_radius: surface.upper_limit_radius,
             max_deviation: surface.max_deviation(),
             kind: GeometryKind::Polygon,
+            surface: Some(Arc::new(surface.clone())),
         }
     }
 
@@ -135,6 +140,7 @@ impl Geometry {
             upper_limit_radius: 0.75,
             max_deviation: 0,
             kind: GeometryKind::Polygon,
+            surface: None,
         }
     }
 
@@ -168,6 +174,7 @@ impl Geometry {
             upper_limit_radius: radius,
             max_deviation: 0,
             kind: GeometryKind::Polygon,
+            surface: None,
         }
     }
 
@@ -185,6 +192,7 @@ impl Geometry {
             upper_limit_radius: radius,
             max_deviation: 0,
             kind: GeometryKind::Ball(radius),
+            surface: None,
         }
     }
 
