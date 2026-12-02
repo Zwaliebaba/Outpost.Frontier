@@ -46,6 +46,73 @@ pub struct ClientServiceState {
     /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
     /// state sets it from the client's letterbox after each update.
     pub letterbox: bool,
+    /// The names a format string's values stand for, read from the
+    /// session's game data once per server (`UiServices::fmt_name_ids`).
+    pub fmt_names: Option<std::rc::Rc<FmtNameTable>>,
+}
+
+/// The text ids of the game's systems, bases, goods, factions and zones,
+/// by id, as `FmtStrSprintf` and `KnowledgeMapRevealFmtStr` read them
+/// (`Universe::get_system(id)->GetStridName()`, `Universe::get_base`,
+/// `GoodList::find_by_id`, `Reputation::get_name`, `Universe::get_zone`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FmtNameTable {
+    pub systems: std::collections::BTreeMap<u32, u32>,
+    pub bases: std::collections::BTreeMap<u32, u32>,
+    pub goods: std::collections::BTreeMap<u32, u32>,
+    pub factions: std::collections::BTreeMap<u32, u32>,
+    pub zones: std::collections::BTreeMap<u32, u32>,
+}
+
+impl FmtNameTable {
+    /// The table of a session's game data.
+    #[must_use]
+    pub fn from_data(data: &game_sim::data::config::GameData) -> Self {
+        let bits = |v: i32| v.cast_unsigned();
+        let universe = &data.universe;
+        Self {
+            systems: universe
+                .systems
+                .iter()
+                .map(|(&id, s)| (id, bits(s.strid_name)))
+                .collect(),
+            bases: universe
+                .bases
+                .iter()
+                .map(|(&id, b)| (id, bits(b.strid_name)))
+                .collect(),
+            goods: data
+                .goods
+                .by_id()
+                .map(|(id, g)| (id, bits(g.ids_name)))
+                .collect(),
+            factions: data
+                .reputation
+                .groups()
+                .map(|(id, _)| (id, data.reputation.get_name(id)))
+                .collect(),
+            zones: universe
+                .zones
+                .iter()
+                .map(|(&id, z)| (id, bits(z.ids_name)))
+                .collect(),
+        }
+    }
+
+    /// The text id of a value by its tag (`'S'`, `'B'`, `'G'`, `'F'`,
+    /// `'Z'`); `None` for an unknown id or another tag.
+    #[must_use]
+    pub fn name_ids(&self, tag: u16, id: u32) -> Option<u32> {
+        let map = match tag {
+            0x53 => &self.systems,
+            0x42 => &self.bases,
+            0x47 => &self.goods,
+            0x46 => &self.factions,
+            0x5a => &self.zones,
+            _ => return None,
+        };
+        map.get(&id).copied()
+    }
 }
 
 /// The given services, but the client's state.
@@ -139,6 +206,14 @@ impl UiServices for ClientServices {
     }
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.inner.knowledge_map_reveal(ids);
+    }
+    /// From the client's name table when it has one; otherwise the given
+    /// services'.
+    fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
+        match self.state.borrow().fmt_names.as_deref() {
+            Some(table) => table.name_ids(tag, id),
+            None => self.inner.fmt_name_ids(tag, id),
+        }
     }
     fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
         self.inner.data_file(path)

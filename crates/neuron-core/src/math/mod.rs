@@ -46,5 +46,5 @@ pub use list::{
     transform_list_matrix_in_place, transform_list_xform, transform_list_xform_in_place,
     transpose_transform_list, transpose_transform_list_in_place,
 };
-pub use look::look_matrix;
+pub use look::{direction_matrix, look_matrix};
 pub use types::{Matrix, Quaternion, Transform, Vector};
