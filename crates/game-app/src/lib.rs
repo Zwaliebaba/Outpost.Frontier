@@ -67,6 +67,7 @@ pub mod space_scene;
 pub mod space_state;
 pub mod star_system;
 pub mod startup_config;
+pub mod story_star_model;
 pub mod table_layouts;
 pub mod timing;
 pub mod weapons_fx;

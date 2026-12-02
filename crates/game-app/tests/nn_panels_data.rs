@@ -1452,6 +1452,7 @@ fn the_clients_panel_sources_give_the_compared_inputs() {
             source: Some(&host),
             server: 1,
             player: Some(&player),
+            story_star: None,
             base_id: base,
             base_loads: 1,
             market: Some(&market),
