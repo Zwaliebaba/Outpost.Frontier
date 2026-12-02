@@ -742,6 +742,8 @@ bool EnterGameflowBase(unsigned BaseId, unsigned LocationId, bool bFromIntro)
     // the base was entered from the intro. A runtime whose the routine is false zeroes the
     // delay first.
     FRoomRuntime* const Runtime = static_cast<FRoomRuntime*>(GetClientCurrentLocationRuntime());
+    OracleOnArrivalCaption(Runtime, GetClientLocationCurrentRoom(), bFromIntro,
+                           static_cast<unsigned>(G_GameflowArrivalDelayMs)); // Oracle instrumentation (P0.5)
     bool const bShowCaption = !bFromIntro;
     if ((Runtime == nullptr || RoomControlGetField517(Runtime) == 0) && bShowCaption)
     {

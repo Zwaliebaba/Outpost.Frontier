@@ -77,7 +77,7 @@ use super::{Arena, DamageList, ObjHandle, Object};
 pub use ai::ManagerHook;
 pub use animate::ActivateResult;
 pub use cargo::{ScanResult, ScannedEquip};
-pub use combat::{Contact, damage_sub_obj};
+pub use combat::{Contact, GroupSeparation, damage_sub_obj};
 pub use launch_action::{LAUNCH_ACTION_CALLBACK, LAUNCH_COAST_TIME, LAUNCH_DECEL_TIME};
 pub use sensors::{EquipStatus, EquipmentVal, equipment_val};
 pub use solar_partition::SolarPartition;
@@ -709,6 +709,17 @@ impl World {
     #[must_use]
     pub fn scene(&self) -> &Engine {
         &self.scene
+    }
+
+    /// `GetInstanceExtent(instance, flags)` on the scene: with flag 1 the
+    /// instance's own sphere, else the sphere around its subtree (cached);
+    /// the centre in the instance's space, -1 for a missing instance.
+    pub fn instance_extent(
+        &mut self,
+        instance: Option<neuron_core::scene::InstanceId>,
+        flags: u32,
+    ) -> (f32, Vector) {
+        self.scene.instance_extent(instance, flags)
     }
 
     /// `EngineObject::get_centered_radius`: the object's radius and its

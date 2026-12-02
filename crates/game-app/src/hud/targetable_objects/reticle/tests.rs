@@ -119,6 +119,7 @@ struct Fixture {
     nav: NavInputs,
     comm_watched: [u32; 2],
     cursor: (i32, i32),
+    target_label: Option<LabelObject>,
 }
 
 impl Fixture {
@@ -145,6 +146,7 @@ impl Fixture {
             nav: NavInputs::default(),
             comm_watched: [0; 2],
             cursor: (-1000, -1000),
+            target_label: None,
         }
     }
 
@@ -158,6 +160,8 @@ impl Fixture {
             listener: Transform::IDENTITY,
             cursor: self.cursor,
             frame_time: 0.1,
+            target_label: self.target_label.as_ref(),
+            system: None,
         }
     }
 }
@@ -169,6 +173,8 @@ struct Outs {
     leads: Vec<LeadMarker>,
     tiles: Tiles,
     boxes: Boxes,
+    captions: Captions,
+    labels: TargetLabels,
 }
 
 impl Outs {
@@ -180,6 +186,13 @@ impl Outs {
             leads: Vec::new(),
             tiles: tiles(),
             boxes: boxes(),
+            captions: Captions {
+                target_name: Some(super::super::draw::new_label_text()),
+                target_info: Some(super::super::draw::new_label_text()),
+                toughness: Some(super::super::draw::new_label_text()),
+                ..Captions::default()
+            },
+            labels: TargetLabels::default(),
         }
     }
 
@@ -191,6 +204,8 @@ impl Outs {
             leads: &mut self.leads,
             tiles: &self.tiles,
             boxes: &self.boxes,
+            captions: &mut self.captions,
+            labels: &mut self.labels,
         }
     }
 }
@@ -510,4 +525,80 @@ fn the_waypoint_object_follows_the_player_waypoint_and_the_best_path() {
     };
     assert!(is_waypoint_object_id(&nav, None, 6));
     assert!(is_waypoint_object_id(&nav, Some(Vector::ZERO), 1));
+}
+
+#[test]
+fn the_on_screen_target_draws_its_caption_and_toughness_at_their_places() {
+    let (mut ui, label) = ui();
+    let (mut ship, record) = on_screen(7, 0x1_0000, 512.0, 384.0, 1000.0);
+    ship.ship = true;
+    ship.affiliated = true;
+    let mut fixture = Fixture::new(vec![(ship, record)]);
+    fixture.scene.target = Some((h(100), ship));
+    fixture.target_label = Some(LabelObject {
+        id: 7,
+        loot_units: 1,
+        ship: true,
+        toughness: 12,
+        caption: crate::hud::caption::CaptionObject {
+            type_bits: 0x1_0000,
+            ids_name: 50,
+            ..crate::hud::caption::CaptionObject::default()
+        },
+        ..LabelObject::default()
+    });
+    let mut o = Outs::new();
+    o.state.last_target_id = 7;
+    o.state.select_pulse = 1.0;
+    draw_target_reticle(&mut ui, label, &fixture.frame(), &mut o.out());
+    let labels: Vec<(LabelText, Vector)> = o
+        .list
+        .items
+        .iter()
+        .filter_map(|i| match *i {
+            DrawItem::Label { text, point } => Some((text, point)),
+            _ => None,
+        })
+        .collect();
+    let kinds: Vec<LabelText> = labels.iter().map(|l| l.0).collect();
+    assert_eq!(
+        kinds,
+        [
+            LabelText::Range,
+            LabelText::TargetName,
+            LabelText::Toughness
+        ]
+    );
+    // The scale is 0.8 (radius 20) and the reticle 0.1 high and wide: the
+    // caption 0.55 of the height above the centre, the toughness 0.34
+    // below and 0.37 of the width to the right.
+    let (centre, caption, toughness) = (labels[0].1, labels[1].1, labels[2].1);
+    assert!(
+        (caption.y - (0.1 * 0.55 * 0.8 + 0.0)).abs() < 1e-6,
+        "{caption:?}"
+    );
+    assert_eq!(caption.x, centre.x);
+    assert!(
+        (toughness.y - 0.1 * 0.34 * 0.8).abs() < 1e-6,
+        "{toughness:?}"
+    );
+    assert!(
+        (toughness.x - 0.1 * 0.37 * 0.8).abs() < 1e-6,
+        "{toughness:?}"
+    );
+    // The cache took the target, and the toughness string its value.
+    assert_eq!(o.labels.cache_id, 7);
+    assert_eq!(o.labels.toughness_key, 12);
+    let toughness_text = o
+        .captions
+        .text(LabelText::Toughness)
+        .map(String::from_utf16_lossy);
+    assert_eq!(toughness_text.as_deref(), Some("12"));
+    // Another object's label is not read for the target.
+    fixture.target_label.as_mut().unwrap().id = 8;
+    let mut o = Outs::new();
+    o.state.last_target_id = 7;
+    o.state.select_pulse = 1.0;
+    draw_target_reticle(&mut ui, label, &fixture.frame(), &mut o.out());
+    assert_eq!(o.labels.toughness_key, -1);
 }
