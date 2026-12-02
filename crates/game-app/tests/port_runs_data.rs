@@ -12,7 +12,8 @@
 //!   with its D1107 mask; the screenshots' names compared) up to and
 //!   including the `until` dump.
 //! - `tree.jsonl`: each listed dump's head and nodes, with the masks of the
-//!   port's menu run (`compare::PORT_RUN`) and D290's tolerance; the port's
+//!   port's menu run (`compare::PORT_RUN`) and its bounded tolerances
+//!   (`compare::PORT_RUN_TOLERANCES`, none at present); the port's
 //!   dump is renumbered to the C++ one's, since a screen the port changes
 //!   differently moves the numbers.
 //! - the line's `streams` (`iclient.jsonl`, `audio.jsonl`): every record
