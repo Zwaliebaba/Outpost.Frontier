@@ -1450,6 +1450,36 @@ namespace
         J.Double("t", Seconds);
         OracleWriteRecord(kOracleServer, J.Finish());
     }
+
+    // The player engine's cruise state as a frame begins, when it changed (P5.7, D2008):
+    // whether the cruise is on (CEEngine +0x54) and the charge time so far (+0x50), the
+    // fields HUD_CruiseProgress reads. Nothing without the player's ship or its engine.
+    void OracleCruise()
+    {
+        static int LastActive = -1;
+        static float LastElapsed = 0.0f;
+        IObjRW* const Player = static_cast<IObjRW*>(GetPlayerObjRW());
+        if (Player == nullptr)
+            return;
+        CObject* const Object = const_cast<CObject*>(Player->cobject());
+        if (Object == nullptr || (static_cast<unsigned>(Object->ObjectClass) & 0x503u) != 0x503u)
+            return;
+        CEEngine* const Engine =
+            CEEngine::cast(static_cast<CEqObj*>(Object)->EquipManager.FindFirst(0x20000));
+        if (Engine == nullptr)
+            return;
+        int const Active = Engine->bCruiseActive != 0 ? 1 : 0;
+        float const Elapsed = Engine->CruiseChargeTimeElapsed;
+        if (Active == LastActive && memcmp(&Elapsed, &LastElapsed, sizeof(Elapsed)) == 0)
+            return;
+        LastActive = Active;
+        LastElapsed = Elapsed;
+        FOracleJson J;
+        Head(J, "cruise");
+        J.Bool("active", Active != 0);
+        J.Float("elapsed", Elapsed);
+        OracleWriteRecord(kOracleServer, J.Finish());
+    }
 }
 
 void OracleFrameTick()
@@ -1458,6 +1488,7 @@ void OracleFrameTick()
         return;
     G.Frame += 1;
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
+    OracleCruise();      // the player's cruise as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
     if (G.AutoDumpFrame != 0 && G.Frame >= G.AutoDumpFrame)
     {
