@@ -145,6 +145,9 @@ pub fn system_shutdown(
 }
 
 #[cfg(test)]
+mod frame_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use neuron_client::ui::widescreen::Surface;
