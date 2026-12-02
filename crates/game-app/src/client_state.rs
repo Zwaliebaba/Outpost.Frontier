@@ -90,10 +90,76 @@ pub trait Environment<C> {
         None
     }
     /// The camera the state's scene is drawn through (the space state's
-    /// active space camera, `SpaceCameraGetActive`); `None`, the default,
-    /// keeps the frame's own.
-    fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+    /// active space camera, `SpaceCameraGetActive`, or a base's room
+    /// camera); `None`, the default, keeps the frame's own.
+    fn scene_camera(&mut self) -> Option<SceneCamera> {
         None
+    }
+}
+
+/// The camera a state's scene is drawn through: the space state's active
+/// space camera, or the current room's camera (`FRoomRuntime::Camera`,
+/// which `RoomControlDraw` applies).
+#[derive(Clone, Debug)]
+pub enum SceneCamera {
+    Space(neuron_client::ui::camera::Camera),
+    Room(neuron_client::engine::camera::ViewCamera),
+}
+
+impl SceneCamera {
+    fn inner(&mut self) -> &mut dyn neuron_client::render::appearance::Camera {
+        match self {
+            Self::Space(c) => c,
+            Self::Room(c) => c,
+        }
+    }
+}
+
+impl neuron_client::render::appearance::Camera for SceneCamera {
+    fn position(&mut self) -> [f32; 3] {
+        self.inner().position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        self.inner().orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        self.inner().viewport()
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        self.inner().half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        self.inner().fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        self.inner().z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        self.inner().z_far()
+    }
+    fn aspect(&mut self) -> f32 {
+        self.inner().aspect()
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        self.inner().x_scale_over_near()
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        self.inner().y_scale_over_near()
+    }
+    fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
+        self.inner().project(world, out)
+    }
+    fn unproject(&mut self, out: &mut [f32; 3], x: f32, y: f32) {
+        self.inner().unproject(out, x, y);
+    }
+    fn classify_sphere(&mut self, centre: [f32; 3], radius: f32) -> i32 {
+        self.inner().classify_sphere(centre, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        self.inner().view_transform()
+    }
+    fn orientation_block(&mut self) -> [f32; 12] {
+        self.inner().orientation_block()
     }
 }
 
@@ -240,7 +306,7 @@ impl<C: StateHost> ClientStates<C> {
     }
 
     /// The current state's scene camera ([`Environment::scene_camera`]).
-    pub fn scene_camera(&mut self) -> Option<neuron_client::ui::camera::Camera> {
+    pub fn scene_camera(&mut self) -> Option<SceneCamera> {
         let kind = self.current?;
         self.state(kind).scene_camera()
     }

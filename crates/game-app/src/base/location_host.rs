@@ -786,6 +786,29 @@ impl ClientLocationHost<'_> {
         }
     }
 
+    /// `G_GfScriptManager.Shutdown()`'s `DestroyAll` (the intro base's
+    /// leave, `LeaveIntroBase`): every sequence stopped and deleted, then
+    /// the writes, sounds and characters their release queued.
+    pub fn destroy_all_sequences(&mut self) {
+        let mut host = RoomCameras {
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        self.sequences.destroy_all(&mut host);
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+
     /// The interface's window `name`, when there is one.
     fn find(&mut self, name: &[u8]) -> Option<(&mut Ui, NodeId)> {
         let ui = self.ui.as_deref_mut()?;
@@ -1009,6 +1032,12 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     /// `NnArrivalTextDestroy` on the client's arrival text window.
+    fn stop_all_sounds(&mut self) {
+        self.sound.stop_all_except(0);
+    }
+    fn shutdown_scripts(&mut self) {
+        self.destroy_all_sequences();
+    }
     fn arrival_text_destroy(&mut self) {
         if let (Some(ui), Some(window)) = (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
         {
@@ -1083,6 +1112,29 @@ impl LocationHost for ClientLocationHost<'_> {
         self.apply_camera_writes();
         self.apply_sound_commands();
         self.apply_deform_commands();
+    }
+    fn publish_room_scene(&mut self, room: u32) {
+        let objects = self
+            .runtimes
+            .get(&room)
+            .map(|r| {
+                // `RoomControlDraw` draws every room object of the runtime;
+                // a prop's `bVisible` is not read there.
+                r.props
+                    .iter()
+                    .filter_map(|p| {
+                        Some(neuron_client::engine::RoomObjectDraw {
+                            root: p.instance()?,
+                            layer: p.layer as i8,
+                            lighting: None,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.set_room_scene(objects);
+        }
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the
