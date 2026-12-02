@@ -326,6 +326,12 @@ pub struct ClientReceiver {
     /// rpclocal queues for the server as the client's packets), in order,
     /// for the link to send when the slot returns.
     pub outbox: Vec<ToServer>,
+    /// The string tables `FmtStrSprintf` reads (slot 66's display name);
+    /// the client hands over its interface's.
+    pub catalogs: Option<std::rc::Rc<neuron_core::catalog::TextCatalogs>>,
+    /// The names `FmtStrSprintf`'s name escapes read (`fmt_name_ids`),
+    /// built from the session's game data at first use.
+    fmt_names: Option<std::rc::Rc<crate::client_services::FmtNameTable>>,
 }
 
 impl Default for ClientReceiver {
@@ -350,6 +356,8 @@ impl ClientReceiver {
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             outbox: Vec::new(),
+            catalogs: None,
+            fmt_names: None,
         }
     }
 
@@ -409,13 +417,13 @@ impl ClientReceiver {
                 ServerMessage::Launch(m) => self.launch(c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
-                ServerMessage::SetReputation(m) => self.set_reputation(c, &m),
+                ServerMessage::SetReputation(m) => self.set_reputation(world, c, &m),
                 ServerMessage::SetMissionObjectives(m) => self.set_mission_objectives(c, &m),
                 ServerMessage::SetMissionObjectiveState(m) => {
                     self.set_mission_objective_state(c, &m);
                 }
                 ServerMessage::LoadHint(m) => self.load_hint(c, &m),
-                ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(c, &m),
+                ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(world, c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
                 ServerMessage::Land(m) => self.land(world, c, &m),
@@ -720,10 +728,25 @@ impl ClientReceiver {
             });
     }
 
-    /// `IClientImpl::SendServerSetReputation` (slot 66): the vibe's
-    /// attitude and affiliation (multiplayer) or the whole vibe (single
-    /// player); the reputation vibes are P5.4's.
-    fn set_reputation(&mut self, client_id: u32, info: &SetReputation) {
+    /// `IClientImpl::SendServerSetReputation` (slot 66,
+    /// `client_iclient.cpp:386-406`), on the session's vibe store (single
+    /// player's is the in-process server's, which wrote the record before
+    /// it sent this):
+    ///
+    /// - Multiplayer: `Vibe::EnsureExists`, `SetAttitudeTowardsPlayer`
+    ///   (the record's attitude) and `SetAffiliation(.., false)`.
+    /// - Single player: `Vibe::Set` of the whole record as the message
+    ///   carries it: the affiliation, the record's own rank (`GetRank`; when
+    ///   it fails `Set` fails too), the relations (the count a byte), the
+    ///   two names, and the display name: the second name printed into 0x18
+    ///   characters (`FmtStrSprintf`) when it has a mad-lib, else the
+    ///   message's. The values are the store's as the server sent them, so
+    ///   a change the server made since is written back over, and an NPC's
+    ///   cached faction is set again (`Set`'s, not the server's).
+    ///
+    /// Without a world (the multiplayer client's own store, P6) the effect
+    /// is counted as unported (D1294).
+    fn set_reputation(&mut self, world: Option<&mut World>, client_id: u32, info: &SetReputation) {
         let single_player = self.single_player;
         self.call(SLOT_SET_REPUTATION, "SendServerSetReputation", |a| {
             a.uint("ClientId", client_id);
@@ -736,7 +759,102 @@ impl ClientReceiver {
                 args::set_reputation(a, "Info", info);
             }
         });
-        self.unported_effect("SendServerSetReputation");
+        let Some(world) = world else {
+            self.unported_effect("SendServerSetReputation");
+            return;
+        };
+        #[allow(clippy::cast_possible_wrap)]
+        let key = info.target as i32;
+        let names = self
+            .fmt_names
+            .get_or_insert_with(|| {
+                std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
+                    world.data(),
+                ))
+            })
+            .clone();
+        let (vibes, rep) = world.vibes();
+        if !self.single_player {
+            vibes.ensure_exists(key);
+            vibes.set_attitude_towards_player(key, info.attitude);
+            vibes.set_affiliation(key, info.affiliation, false, rep);
+            return;
+        }
+        let name = |bytes: &[u8]| FmtStr::unflatten(bytes).map(|(f, _)| f).unwrap_or_default();
+        let (name1, name2) = (name(&info.names.0), name(&info.names.1));
+        let display = if name2.mad_lib_id == 0 {
+            info.display_name.clone()
+        } else {
+            crate::neuronet::news::fmt_sprintf_in(
+                self.catalogs.as_deref(),
+                &|tag, id| names.name_ids(tag, id),
+                &name2,
+                0x18,
+            )
+        };
+        let rank = vibes.rank(key).1;
+        let count = info.relations.len() % 0x100;
+        let relations: Vec<(u32, f32)> = info.relations[..count]
+            .iter()
+            .map(|r| (r.group_id, r.feeling))
+            .collect();
+        vibes.set(
+            key,
+            info.affiliation,
+            rank,
+            &relations,
+            &name1,
+            &name2,
+            &display,
+            rep,
+        );
+    }
+
+    /// `IClientImpl::SendServerMiscObjUpdateAffiliation` (slot 116,
+    /// `client_iclient_space.cpp:1938-1960`): the object (any bucket), when
+    /// its object is a `CEqObj`, has its vibe's affiliation set
+    /// (`Vibe::SetAffiliation(.., true)`), else nothing; without an object,
+    /// the player's vibe (`GetPlayerSpawnSystemId`, the select answer's)
+    /// when the id is the player's ship (`G_PlayerCharacterId`). Without a
+    /// world the effect is counted as unported (D1294).
+    fn misc_obj_update_affiliation(
+        &mut self,
+        world: Option<&mut World>,
+        object: u32,
+        affiliation: u32,
+    ) {
+        let Some(world) = world else {
+            self.unported_effect("SendServerMiscObjUpdateAffiliation");
+            return;
+        };
+        let vibe = match self.objects.find(object, 0) {
+            Some((_, o)) => {
+                let Some(vibe) = o
+                    .handle
+                    .and_then(|h| world.get(h))
+                    .filter(|o| o.is(game_sim::object::class::EQ_OBJ))
+                    .and_then(|o| o.as_equipped())
+                    .map(|e| e.vibe)
+                else {
+                    return;
+                };
+                vibe
+            }
+            None if object == self.player.character_id => self.player_vibe(),
+            None => return,
+        };
+        let (vibes, rep) = world.vibes();
+        vibes.set_affiliation(vibe, affiliation, true, rep);
+    }
+
+    /// `GetPlayerSpawnSystemId`: the selected character's vibe from the
+    /// select answer (`NotifyCharacterSelectComplete`), -1 before one.
+    fn player_vibe(&self) -> i32 {
+        #[allow(clippy::cast_possible_wrap)]
+        self.login
+            .char_select
+            .as_ref()
+            .map_or(-1, |c| c.rep_instance as i32)
     }
 
     /// `IClientImpl::SendServerSetMissionObjectives` (slot 72):
@@ -791,7 +909,7 @@ impl ClientReceiver {
     /// (`rpc_server_channel_receive.cpp`, case 0x54): affiliation (116),
     /// player or object group (118, 113), mission (114), message of the day
     /// (115), rank (117), system (119), formation (120).
-    fn misc_obj_update(&mut self, c: u32, m: &MiscObjUpdate) {
+    fn misc_obj_update(&mut self, world: Option<&mut World>, c: u32, m: &MiscObjUpdate) {
         let f = m.flags;
         if f & 0x20 != 0 {
             self.call(116, "SendServerMiscObjUpdateAffiliation", |a| {
@@ -799,9 +917,7 @@ impl ClientReceiver {
                     .uint("ObjectId", m.field_28)
                     .uint("Affiliation", m.field_54);
             });
-            // The object's vibe, else the player's when the id is the
-            // player's ship: Reputation::Vibe::SetAffiliation (P5.4).
-            self.unported_effect("SendServerMiscObjUpdateAffiliation");
+            self.misc_obj_update_affiliation(world, m.field_28, m.field_54);
         }
         if f & 0x01 != 0 {
             if f & 0x04 != 0 {
@@ -2427,5 +2543,219 @@ mod tests {
                 r#"{"frame":0,"seq":5,"slot":15,"m":"Shutdown","a":{}}"#,
             ]
         );
+    }
+
+    /// A single-player world with the factions `A` and `B`, the dynamic
+    /// vibes 100 (an NPC's) and 200 (the player's, client 1) and a ship
+    /// (id 11, vibe 100); the factions' ids.
+    fn vibe_world() -> (World, game_sim::object::ObjHandle, u32, u32) {
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::data::reputation::group_id;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        world.reputation_mut().set(b"fc_a_grp", &[]);
+        world.reputation_mut().set(b"fc_b_grp", &[]);
+        let (a, b) = (group_id(b"fc_a_grp"), group_id(b"fc_b_grp"));
+        let (vibes, _) = world.vibes();
+        vibes.alloc(100);
+        vibes.alloc(200);
+        vibes.set_client_id(200, 1);
+        let h = world
+            .spawn_ship(
+                7,
+                &ShipSpawn {
+                    id: Some(11),
+                    vibe: 100,
+                    ..ShipSpawn::new(
+                        0x1234,
+                        0,
+                        neuron_core::math::Vector::ZERO,
+                        neuron_core::math::Matrix::IDENTITY,
+                    )
+                },
+            )
+            .unwrap();
+        (world, h, a, b)
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn a_single_player_reputation_sets_the_shared_vibe_as_vibe_set_would() {
+        use game_sim::protocol::to_client::Relation;
+        let (mut world, _, a, b) = vibe_world();
+        let mut r = ClientReceiver::new(true);
+        let mut catalog = neuron_core::catalog::TextCatalog::new();
+        catalog
+            .add_string(77, wide("Hawkins of the Far Reach"))
+            .unwrap();
+        let mut catalogs = neuron_core::catalog::TextCatalogs::new();
+        catalogs.register(Some(catalog));
+        r.catalogs = Some(std::rc::Rc::new(catalogs));
+        // The server's record, which the client's write replaces: a rank
+        // and a delta the message does not carry.
+        let (vibes, rep) = world.vibes();
+        vibes.set_rank(100, 9);
+        vibes.adjust_attitude(100, 200, 0.25, rep);
+        let mut display = wide("Trent");
+        display.push(0);
+        let mut info = SetReputation {
+            target: 100,
+            affiliation: a,
+            display_name: display,
+            names: (
+                FmtStr::new(0x111).flatten().unwrap(),
+                FmtStr::new(0).flatten().unwrap(),
+            ),
+            relations: vec![
+                Relation {
+                    group_id: b,
+                    feeling: -0.5,
+                },
+                Relation {
+                    group_id: 0xdead,
+                    feeling: 0.75,
+                },
+            ],
+            attitude: 0.0,
+        };
+        let mut expected = world.vibes().0.clone();
+        expected.set(
+            100,
+            a,
+            9,
+            &[(b, -0.5), (0xdead, 0.75)],
+            &FmtStr::new(0x111),
+            &FmtStr::new(0),
+            &wide("Trent"),
+            world.vibes().1,
+        );
+        r.deliver(Some(&mut world), 1, ToClient::Server(info.clone().into()));
+        let v = world.vibes().0.dynamic[&100].clone();
+        assert_eq!(v, expected.dynamic[&100]);
+        assert_eq!(v.affiliation, a);
+        assert_eq!(v.affiliation_group, Some(a));
+        assert_eq!(v.rank, 9);
+        assert_eq!(v.group_feelings, [(b, -0.5)]);
+        assert_eq!(v.display_name, wide("Trent"));
+        assert_eq!(v.deltas, [(200, 0.25)]);
+        // A second name with a mad-lib is printed into 0x18 characters as
+        // the display name.
+        info.names.1 = FmtStr::new(77).flatten().unwrap();
+        r.deliver(Some(&mut world), 1, ToClient::Server(info.into()));
+        let v = &world.vibes().0.dynamic[&100];
+        assert_eq!(v.display_name, wide("Hawkins of the Far Reac"));
+        assert_eq!(v.name2.mad_lib_id, 77);
+        assert!(r.unported_effects.is_empty());
+        // The call is logged as before, without the attitude.
+        assert!(log_lines(&r)[0].contains(r#""m":"SendServerSetReputation""#));
+    }
+
+    #[test]
+    fn a_reputation_for_an_unknown_vibe_or_without_a_world_changes_nothing() {
+        let (mut world, _, a, _) = vibe_world();
+        let mut r = ClientReceiver::new(false);
+        let before = world.vibes().0.clone();
+        let info = SetReputation {
+            target: 300,
+            affiliation: a,
+            ..SetReputation::default()
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(info.clone().into()));
+        assert_eq!(world.vibes().0.dynamic, before.dynamic);
+        assert!(r.unported_effects.is_empty());
+        r.deliver(None, 1, ToClient::Server(info.into()));
+        assert_eq!(r.unported_effects.get("SendServerSetReputation"), Some(&1));
+    }
+
+    #[test]
+    fn a_multiplayer_reputation_sets_the_attitude_and_affiliation() {
+        let (mut world, _, a, _) = vibe_world();
+        let mut r = ClientReceiver::new(false);
+        r.single_player = false;
+        let info = SetReputation {
+            target: 300,
+            affiliation: a,
+            attitude: -0.75,
+            ..SetReputation::default()
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(info.into()));
+        let v = &world.vibes().0.dynamic[&300];
+        assert_eq!(v.attitude_towards_player, -0.75);
+        assert_eq!(v.affiliation, a);
+    }
+
+    #[test]
+    fn an_affiliation_update_sets_the_objects_or_the_players_vibe() {
+        let (mut world, h, a, b) = vibe_world();
+        let mut r = ClientReceiver::new(true);
+        r.objects.register(
+            ClientObject {
+                id: 11,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+        r.login.char_select = Some(game_sim::protocol::to_client::CharSelectVerified {
+            rep_instance: 200,
+            time: 0.0,
+        });
+        r.player.character_id = 12;
+        let update = |r: &mut ClientReceiver, world: Option<&mut World>, object: u32, aff: u32| {
+            let m = MiscObjUpdate {
+                flags: 0x28,
+                field_28: object,
+                field_54: aff,
+                ..MiscObjUpdate::default()
+            };
+            r.deliver(world, 1, ToClient::Server(m.into()));
+        };
+        let affiliation = |world: &mut World, vibe: i32| world.vibes().0.affiliation(vibe, false).1;
+        // The object's vibe, as `SetAffiliation(.., true)` sets it.
+        let mut expected = world.vibes().0.clone();
+        expected.set_affiliation(100, a, true, world.vibes().1);
+        update(&mut r, Some(&mut world), 11, a);
+        assert_eq!(world.vibes().0.dynamic, expected.dynamic);
+        assert_eq!(world.vibes().0.dynamic[&100].affiliation_group, Some(a));
+        assert_eq!(
+            affiliation(&mut world, 200),
+            game_sim::data::vibe::NO_AFFILIATION
+        );
+        // Not an object: the player's vibe when the id is the player's
+        // ship, else nothing.
+        update(&mut r, Some(&mut world), 13, b);
+        assert_eq!(
+            affiliation(&mut world, 200),
+            game_sim::data::vibe::NO_AFFILIATION
+        );
+        update(&mut r, Some(&mut world), 12, b);
+        assert_eq!(affiliation(&mut world, 200), b);
+        assert_eq!(affiliation(&mut world, 100), a);
+        // An unknown faction is refused (-3).
+        update(&mut r, Some(&mut world), 12, 0xdead);
+        assert_eq!(affiliation(&mut world, 200), b);
+        assert!(r.unported_effects.is_empty());
+        // Without a world: counted.
+        update(&mut r, None, 11, b);
+        assert_eq!(
+            r.unported_effects.get("SendServerMiscObjUpdateAffiliation"),
+            Some(&1)
+        );
+        assert_eq!(affiliation(&mut world, 100), a);
+        assert!(log_lines(&r)[0].contains(r#""slot":116"#));
     }
 }

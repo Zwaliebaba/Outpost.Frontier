@@ -292,7 +292,8 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
     // and the sequences they play), against l1's
     // layout.jsonl (the engine instances are judged by room_runtime_data:
     // the C++ run also loads its characters' meshes here). Frame 0's
-    // records are the oracle mode's own room probe, before the game.
+    // records are the intro base's (`IntroFocus::Init`), which this test,
+    // starting at the connection, does not enter; `hud_flight.rs` runs it.
     let recs = [
         "\"rec\":\"roompropload\"",
         "\"rec\":\"roompads\"",
