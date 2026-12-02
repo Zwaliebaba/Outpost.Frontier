@@ -108,6 +108,12 @@ pub trait InstanceEngine {
     fn place_instance(&mut self, instance: Option<InstanceId>, transform: &Transform);
     /// `DestroyInstance`.
     fn destroy_instance(&mut self, instance: InstanceId);
+    /// `ResolveMaterialEntry(path, true, -1)`: a reference to the material
+    /// library `path` carries, loaded the first time; `None` for a file
+    /// without one (no engine).
+    fn resolve_material_entry(&mut self, _path: &[u8]) -> Option<MaterialEntry> {
+        None
+    }
     /// `ReleaseMaterialEntrySlot` on a non-null entry.
     fn release_material_entry(&mut self, entry: MaterialEntry);
     /// `HardpointSummary::analyze_instance`: every hardpoint of the tree
@@ -184,6 +190,11 @@ pub trait InstanceEngine {
     fn character_root(&self, _body: DeformableId) -> Option<InstanceId> {
         None
     }
+    /// `IDeformable::GetBoundSphere`: the body's radius and centre, `None`
+    /// for none.
+    fn character_bounds(&mut self, _body: DeformableId) -> Option<(f32, [f32; 3])> {
+        None
+    }
     /// `IDeformable::Destroy`.
     fn destroy_character(&mut self, _body: DeformableId) {}
     /// The room the frames that follow draw
@@ -194,6 +205,31 @@ pub trait InstanceEngine {
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
         EngineInstances::set_room_scene(self, scene);
+    }
+    fn create_character(
+        &mut self,
+        meshes: &[Option<Vec<u8>>; 4],
+        low_lod: bool,
+    ) -> Option<CharacterBody> {
+        self.create_character_deformable(meshes, low_lod).ok()
+    }
+    fn set_character_pose(
+        &mut self,
+        body: DeformableId,
+        pos: Option<&[f32; 3]>,
+        orient: Option<&[f32; 9]>,
+        height: Option<f32>,
+    ) {
+        self.set_deformable_pose(body, pos, orient, height);
+    }
+    fn character_root(&self, body: DeformableId) -> Option<InstanceId> {
+        self.deformable_root(body)
+    }
+    fn character_bounds(&mut self, body: DeformableId) -> Option<(f32, [f32; 3])> {
+        self.deformable_bounds(body)
+    }
+    fn destroy_character(&mut self, body: DeformableId) {
+        self.destroy_deformable(body);
     }
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(EngineInstances::scene_handle(self))
@@ -214,6 +250,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn destroy_instance(&mut self, instance: InstanceId) {
         EngineInstances::destroy_instance(self, instance);
+    }
+    fn resolve_material_entry(&mut self, path: &[u8]) -> Option<MaterialEntry> {
+        EngineInstances::resolve_material_entry(self, path, true)
     }
     fn release_material_entry(&mut self, entry: MaterialEntry) {
         EngineInstances::release_material_entry(self, entry);
@@ -273,6 +312,9 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     fn character_root(&self, body: DeformableId) -> Option<InstanceId> {
         self.deformable_root(body)
     }
+    fn character_bounds(&mut self, body: DeformableId) -> Option<(f32, [f32; 3])> {
+        self.deformable_bounds(body)
+    }
     fn destroy_character(&mut self, body: DeformableId) {
         self.destroy_deformable(body);
     }
@@ -295,6 +337,9 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn destroy_instance(&mut self, instance: InstanceId) {
         self.instances().destroy_instance(instance);
+    }
+    fn resolve_material_entry(&mut self, path: &[u8]) -> Option<MaterialEntry> {
+        self.instances().resolve_material_entry(path, true)
     }
     fn release_material_entry(&mut self, entry: MaterialEntry) {
         self.instances().release_material_entry(entry);

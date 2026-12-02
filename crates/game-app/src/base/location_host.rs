@@ -286,6 +286,10 @@ struct RoomCameras<'b> {
     skip_latch: bool,
 }
 
+/// `kGameOptCharacters` (`CHARACTERS`), `kGameOptLikePetal` (`LIKE_PETAL`).
+const OPT_CHARACTERS: u32 = 0x1c;
+const OPT_LIKE_PETAL: u32 = 0x3e;
+
 /// `kSequenceDuckDb`, `kSequenceDuckRate`: a slow duck's level and rate.
 const SEQUENCE_DUCK_DB: f32 = -20.0;
 const SEQUENCE_DUCK_RATE: f32 = 2.5;
@@ -1290,6 +1294,26 @@ impl LocationHost for ClientLocationHost<'_> {
             .iter()
             .map(|p| room_lights::prop_type_shown(p.category, &mut option))
             .collect();
+        // `FCharacterObject::DrawOpaque`'s options: `[OBJECTS]` and
+        // `CHARACTERS` on, `LIKE_PETAL` off.
+        let characters_on = option(room_lights::OPT_OBJECTS) != 0
+            && option(OPT_CHARACTERS) != 0
+            && option(OPT_LIKE_PETAL) == 0;
+        // The room's characters: its slots', then its sequences' own (the
+        // characters their DEFORMABLE entities made), as `G_RoomObjects`
+        // holds them.
+        let mut characters: Vec<SharedCharacter> = self
+            .runtimes
+            .get(&room)
+            .map(|r| r.character_objects.iter().flatten().cloned().collect())
+            .unwrap_or_default();
+        for (_, s) in self
+            .sequences
+            .sequences()
+            .filter(|(_, s)| s.room == Some(room))
+        {
+            characters.extend(s.characters.borrow().own.iter().map(|(c, _)| c.clone()));
+        }
         let pool = self.sequences.pool.clone();
         let fog_state = {
             let mut pool = pool.borrow_mut();
@@ -1300,6 +1324,7 @@ impl LocationHost for ClientLocationHost<'_> {
         let mut scene = neuron_client::engine::RoomScene {
             objects: Vec::new(),
             fog: fog_state.apply(),
+            characters: Some(Vec::new()),
         };
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
@@ -1323,6 +1348,63 @@ impl LocationHost for ClientLocationHost<'_> {
                     fog: lit.fog,
                     lighting: Some(lit.lighting),
                 });
+            }
+            // Each character's levels (`PickLods`) at its root bone's
+            // distance from the room camera.
+            if characters_on && let Some(game) = self.game {
+                use neuron_client::render::appearance::Camera as _;
+                let eye = runtime.camera.position();
+                let half_fov = runtime.camera.half_fov_x_deg();
+                let low_lod = game
+                    .rtc_slider
+                    .is_enabled(b"low_character_lod", self.reports);
+                let tables = &game.costumes.detail_switch_tables;
+                let list = scene.characters.get_or_insert_with(Vec::new);
+                for character in &characters {
+                    let character = character.borrow();
+                    let Some(body) = character.lod.body else {
+                        continue;
+                    };
+                    // The body's bounding sphere must touch the room
+                    // camera's view (`MiscUtilSphereInView`): its centre
+                    // through the view transform, classified 3 or more.
+                    let (radius, centre) = self
+                        .engine
+                        .as_deref_mut()
+                        .and_then(|e| e.character_bounds(body))
+                        .unwrap_or((0.0, [0.0; 3]));
+                    let view = runtime.camera.view_transform();
+                    let in_view = runtime.camera.classify_sphere(
+                        neuron_client::render::deformable::math::transform_xform12(&view, &centre),
+                        radius,
+                    ) >= 3;
+                    if !in_view {
+                        list.push(neuron_client::engine::RoomCharacterDraw { body, lods: None });
+                        continue;
+                    }
+                    let distance = self.engine.as_deref_mut().map_or(1.0, |e| {
+                        e.character_root(body).map_or(1.0, |root| {
+                            let t = e.instance_transform(Some(root)).translation;
+                            let d = [
+                                f64::from(t.x) - f64::from(eye[0]),
+                                f64::from(t.y) - f64::from(eye[1]),
+                                f64::from(t.z) - f64::from(eye[2]),
+                            ];
+                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
+                        })
+                    });
+                    let lods = super::character_object::pick_lods(
+                        &character.lod,
+                        tables,
+                        distance,
+                        half_fov,
+                        low_lod,
+                    );
+                    list.push(neuron_client::engine::RoomCharacterDraw {
+                        body,
+                        lods: Some(lods),
+                    });
+                }
             }
         }
         if let Some(engine) = self.engine.as_deref_mut() {

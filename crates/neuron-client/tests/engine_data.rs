@@ -424,6 +424,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             lighting: None,
         }],
         fog: None,
+        characters: None,
     });
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!((room.models, room.room_objects), (1, 1));

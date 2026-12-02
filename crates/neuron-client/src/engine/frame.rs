@@ -66,7 +66,7 @@ use crate::input::mouse::MousePlatform;
 use crate::render::appearance::{AppearanceServices, Camera, MeshView};
 use crate::render::ff::device::{Backend, ClearFlags};
 use crate::render::mesh::manager::DRAW_PICK_SWITCH;
-use crate::render::stack::{StackAppearance, draw_deformable};
+use crate::render::stack::{StackAppearance, draw_deformable_counted};
 use crate::ui::message::Input;
 use crate::ui::quad_batch::{FfQuadDevice, QuadBatcher, QuadDevice};
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer, capability, rs};
@@ -232,8 +232,17 @@ pub struct FrameReport {
     pub room_backdrops: usize,
     /// Room objects drawn with at least one light linked.
     pub room_lit_objects: usize,
+    /// The room's characters ([`RoomScene::characters`]), drawn or not.
+    pub room_characters: usize,
     /// Deformable models drawn.
     pub deformables: usize,
+    /// Deformable models the camera's view holds (`DrawInstanceParts`'s
+    /// level 3 or more).
+    pub deformables_in_view: usize,
+    /// Deformable models whose parts submitted triangles.
+    pub deformables_visible: usize,
+    /// The triangles the deformable models submitted.
+    pub deformable_triangles: u64,
     /// Deformable models whose animation advanced.
     pub animations: usize,
     /// Sources in the client's playing list after the sound tick.
@@ -675,9 +684,35 @@ impl<B: Backend + 'static> Engine<B> {
             // The scene stays for the next frames until it is replaced.
             *self.room_scene.borrow_mut() = room_scene;
         }
-        for instance in self.deformables.borrow_mut().iter_mut().flatten() {
+        // The room's characters (`FCharacterObject::DrawOpaque`): each
+        // listed body's levels set with the frame's time, then only those
+        // drawn; without a room every model is drawn as it is.
+        let listed: Option<Vec<super::RoomCharacterDraw>> =
+            self.room_scene.borrow().characters.clone();
+        let mut deformables = self.deformables.borrow_mut();
+        if let Some(listed) = &listed {
+            report.room_characters = listed.len();
+            let rate = self.deform.rate;
+            for c in listed {
+                if let (Some(lods), Some(Some(instance))) =
+                    (c.lods, deformables.get_mut(c.body.index()))
+                {
+                    instance.set_lod(dt_f32, &lods, rate);
+                }
+            }
+        }
+        for (index, slot) in deformables.iter_mut().enumerate() {
+            let Some(instance) = slot.as_mut() else {
+                continue;
+            };
+            if listed.as_ref().is_some_and(|l| {
+                !l.iter()
+                    .any(|c| c.body.index() == index && c.lods.is_some())
+            }) {
+                continue;
+            }
             let RenderSide { stack, manager } = &mut *side;
-            draw_deformable(
+            let (rank, triangles) = draw_deformable_counted(
                 instance,
                 &mut self.deform,
                 &mut MeshView(camera),
@@ -689,7 +724,15 @@ impl<B: Backend + 'static> Engine<B> {
                 &mut self.deform_host,
             );
             report.deformables += 1;
+            if rank >= 3 {
+                report.deformables_in_view += 1;
+            }
+            if triangles > 0 {
+                report.deformables_visible += 1;
+                report.deformable_triangles += u64::from(triangles);
+            }
         }
+        drop(deformables);
         drop(side);
         // The engine's own effects. In a frame whose owner draws its scene's
         // effects (the space state) every effect is the walk's, as every

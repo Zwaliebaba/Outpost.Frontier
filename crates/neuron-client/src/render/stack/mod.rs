@@ -36,7 +36,7 @@ use std::rc::Rc;
 
 mod deform;
 
-pub use deform::{StackDeform, draw_deformable};
+pub use deform::{StackDeform, draw_deformable, draw_deformable_counted};
 
 use crate::render::appearance::{AppearanceServices, Camera, Face, MeshView};
 use crate::render::deformable::{EyeHost, UvBinding};

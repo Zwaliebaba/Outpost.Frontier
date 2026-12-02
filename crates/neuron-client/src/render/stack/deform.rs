@@ -96,6 +96,9 @@ pub struct StackDeform<'a, 'c, B: Backend + 'static> {
     camera: Option<&'c dyn CameraCell>,
     /// The byte offset of each vertex-buffer lock, by buffer number.
     vb_locks: Vec<(u32, u32)>,
+    /// The triangles submitted through these services (a count the
+    /// reference does not keep; the frame report's).
+    pub triangles: u32,
 }
 
 impl<'a, B: Backend + 'static> StackDeform<'a, '_, B> {
@@ -109,6 +112,7 @@ impl<'a, B: Backend + 'static> StackDeform<'a, '_, B> {
             extra: None,
             camera: None,
             vb_locks: Vec::new(),
+            triangles: 0,
         }
     }
 }
@@ -130,6 +134,25 @@ pub fn draw_deformable<B: Backend + 'static>(
     extra: Option<MaterialId>,
     host: &mut dyn DeformHost,
 ) -> i32 {
+    draw_deformable_counted(
+        instance, module, camera, render_arg, flags, stack, manager, extra, host,
+    )
+    .0
+}
+
+/// [`draw_deformable`] and the triangles its parts submitted.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_deformable_counted<B: Backend + 'static>(
+    instance: &mut DeformInstance,
+    module: &mut Deformable,
+    camera: &mut dyn MeshCamera,
+    render_arg: u32,
+    flags: u32,
+    stack: &mut RenderStack<B>,
+    manager: Option<&mut RenderManager<RenderStack<B>>>,
+    extra: Option<MaterialId>,
+    host: &mut dyn DeformHost,
+) -> (i32, u32) {
     let shared = RefCell::new(camera);
     let mut services = StackDeform {
         stack,
@@ -138,15 +161,17 @@ pub fn draw_deformable<B: Backend + 'static>(
         extra,
         camera: Some(&shared),
         vb_locks: Vec::new(),
+        triangles: 0,
     };
     let mut view = SharedCamera(&shared);
-    instance.draw(
+    let rank = instance.draw(
         &mut view,
         render_arg,
         flags,
         &mut module.meshes,
         &mut services,
-    )
+    );
+    (rank, services.triangles)
 }
 
 impl<B: Backend + 'static> DeformHost for StackDeform<'_, '_, B> {
@@ -544,6 +569,13 @@ impl<B: Backend + 'static> DeformRender for StackDeform<'_, '_, B> {
     }
 
     fn submit(&mut self, material: MaterialId, context: &SubmitContext<'_>, args: &DrawArgs) {
+        // `D3DPT_TRIANGLELIST` (4), `TRIANGLESTRIP` (5) and `TRIANGLEFAN` (6).
+        let triangles = match args.prim_type {
+            4 => args.index_span / 3,
+            5 | 6 => args.index_span.saturating_sub(2),
+            _ => 0,
+        };
+        self.triangles = self.triangles.saturating_add(triangles);
         MeshServices::submit(self.stack, material, context, args);
     }
 
