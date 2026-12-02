@@ -2244,6 +2244,10 @@ impl<C: Clock> ClientCore<'_, C> {
                     debris: std::rc::Rc::new(crate::debris_arch::DebrisArchDb::from_config(
                         source, &config,
                     )),
+                    fuses: std::rc::Rc::new(crate::client_fuse::ClientFuseDb::load_all(
+                        source,
+                        &session.world_ref().data().fuse_files,
+                    )),
                 }
             }));
         }

@@ -325,6 +325,9 @@ pub struct ClientReceiver {
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
+    /// The fuse messages `SendServerBurnFuse` queued for the space frame
+    /// (`Slot1c0` and `Slot1c4`, [`crate::client_fuse`]).
+    pub fuse_messages: Vec<crate::client_fuse::FuseMessage>,
     /// What the slots ask of the server (`LocalServer()`'s calls, which
     /// rpclocal queues for the server as the client's packets), in order,
     /// for the link to send when the slot returns.
@@ -358,6 +361,7 @@ impl ClientReceiver {
             location: location::LocationDb::default(),
             deaths: Vec::new(),
             remote_fires: Vec::new(),
+            fuse_messages: Vec::new(),
             outbox: Vec::new(),
             catalogs: None,
             fmt_names: None,
@@ -1664,15 +1668,19 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerBurnFuse` (slot 87): nothing without the
-    /// object. A lit fuse starts (`Slot1c0`), any other burns at its time
-    /// (`Slot1c4`); the client's fuses are not ported yet.
+    /// object. A lit fuse starts (`Slot1c0`), any other burn at its time is
+    /// put out (`Slot1c4`); the message is queued for the space frame,
+    /// which has the fuses and the effects ([`crate::client_fuse`]).
     fn burn_fuse(&mut self, client_id: u32, info: &BurnFuse) {
         let bytes = args::burn_fuse(info);
         self.call(SLOT_BURN_FUSE, "SendServerBurnFuse", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if self.objects.find(info.object_id, 0).is_some() {
-            self.unported_effect("SendServerBurnFuse");
+        if let Some((key, _)) = self.objects.find(info.object_id, 0) {
+            self.fuse_messages.push(crate::client_fuse::FuseMessage {
+                key,
+                info: info.clone(),
+            });
         }
     }
 
