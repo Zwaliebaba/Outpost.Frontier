@@ -12,7 +12,7 @@
 //!   scene draws reach the backend with lights enabled. The room's five
 //!   characters are drawn, out of the story scene's view.
 //! - `the_bar_draws_its_characters` (`OUTPOST_CLIENT_ORACLE_ROOT`):
-//!   `bar_screens.txt` from the first base's save into the bar, whose
+//!   `bar_screens.txt` from v1's user folder into the bar, whose
 //!   characters are drawn and, where the room camera sees them, submit
 //!   triangles.
 //!
@@ -498,11 +498,13 @@ fn dump_frame(tree: &str, label: &str) -> Option<u32> {
 /// The bar's characters (the owner's report of characters drawn nowhere,
 /// 2026-12-02): `bar_screens.txt` from the first base's save, as the
 /// client-oracle job's run v1 plays it. `OUTPOST_CLIENT_ORACLE_ROOT` names
-/// the job's output folder: `s2/user` is the user folder the save comes
-/// from, `v1` the C++ run, whose bar-entry shot shows the bar's people.
+/// the job's output folder: `v1/user-start` is the user folder v1 started
+/// from (the earlier runs have taken the bar's story scene, so m01a's
+/// `lce_bar` is behind it), `v1` the C++ run, whose bar-entry shot shows
+/// the bar's people.
 /// At the script's `dump bar-entry` (the C++ run's frame) every character
-/// the bar's runtime and scripts made (`charobj`) is drawn, the room camera
-/// sees some of them, and each one it sees submits triangles: its body
+/// the bar's runtime and scripts made (`charobj`) is in the room's scene,
+/// the room camera sees each one, and each submits triangles: its body
 /// posed where its script put it and its parts' materials found.
 #[test]
 fn the_bar_draws_its_characters() {
@@ -520,7 +522,7 @@ fn the_bar_draws_its_characters() {
     let cpp_frame = dump_frame(&tree, "bar-entry").expect("v1's bar-entry dump");
     assert!(made > 0, "the C++ bar makes characters: {made}");
     let user = user_folder("bar-characters");
-    copy_dir(&root.join("s2").join("user"), &user);
+    copy_dir(&root.join("v1").join("user-start"), &user);
     let mut judged = None;
     let mut dumps = 0;
     drive(
@@ -562,7 +564,9 @@ fn the_bar_draws_its_characters() {
     );
     assert!(camera, "the bar's room camera draws the frame");
     assert_eq!(listed, made, "each character the bar made is in its scene");
-    assert!(in_view > 0, "the room camera sees characters: {in_view}");
+    // The start script has run out and given the room camera back
+    // (`Camera_0`), which sees the whole bar, as v1's bar-entry shot does.
+    assert_eq!(in_view, made, "the room camera sees each character");
     assert_eq!(
         visible, in_view,
         "each character in the camera's view submits triangles"
