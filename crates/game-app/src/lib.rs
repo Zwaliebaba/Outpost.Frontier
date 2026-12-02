@@ -369,9 +369,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         oracle: oracle.is_some(),
     };
     let started = std::time::Instant::now();
+    // The oracle paces at 1/30 s and steps exactly 1/30 s (`TickFrameTimer`).
+    let mut client_clock = timing::ClientTiming::new(InstantClock::new());
+    if oracle.is_some() {
+        client_clock.set_oracle_frame(Some(oracle::script::FRAME_SECONDS));
+    }
     let mut cx = client::ClientContext::new(
         engine,
-        timing::ClientTiming::new(InstantClock::new()),
+        client_clock,
         oracle,
         start_server,
         request,
@@ -476,14 +481,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         cx.core.clock.update(true, 0, || {
             std::thread::sleep(std::time::Duration::from_millis(1))
         });
-        // The oracle's step: 1/30 s paced in real time, reported exactly.
-        let mut dt = cx.core.clock.frame_time_capped();
-        if cx.core.oracle.is_some() {
-            std::thread::sleep(std::time::Duration::from_secs_f64(
-                oracle::script::FRAME_SECONDS,
-            ));
-            dt = oracle::script::FRAME_SECONDS;
-        }
+        // The oracle's step: at least 1/30 s, reported exactly (the clock's
+        // oracle frame).
+        let dt = cx.core.clock.frame_time_capped();
         let frame_ms = cx.core.clock.frame_timestamp_ms();
         mark(&mut timer, 0);
         // PumpMessages through GameApp's router.

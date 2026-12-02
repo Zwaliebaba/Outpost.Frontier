@@ -808,6 +808,8 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
+          # The port's frame phase split at each run's end (oracle/timing.rs).
+          OUTPOST_ORACLE_TIMING: '1'
         run: |
           $run = "$env:RUNNER_TEMP\run"
           $exe = "$run\OutpostFrontierPort.exe"
