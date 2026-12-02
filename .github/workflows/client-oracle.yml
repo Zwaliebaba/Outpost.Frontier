@@ -824,6 +824,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
+          # Each port run prints its frames' phase times at quit (pace, pump, tick, draw; the
+          # oracle's phase timer, #401), which the step's last lines of the run's output show.
+          OUTPOST_ORACLE_TIMING: "1"
         run: |
           $run = "$env:RUNNER_TEMP\run"
           $exe = "$run\OutpostFrontierPort.exe"
