@@ -73,7 +73,22 @@ impl CharacterLod {
         let low_lod = game.rtc_slider.is_enabled(b"low_character_lod", reports);
         let meshes = parts.map(|p| p.filter(|p| !p.mesh.is_empty()).map(|p| p.mesh.clone()));
         let mut lod = CharacterLod::default();
-        let Some(body) = engine.and_then(|e| e.create_character(&meshes, low_lod)) else {
+        let Some(engine) = engine else {
+            return lod;
+        };
+        // A material-library reference per bodypart mesh while the body
+        // loads (its face groups find their materials by CRC), released
+        // after it.
+        let entries: Vec<_> = meshes
+            .iter()
+            .flatten()
+            .filter_map(|mesh| engine.resolve_material_entry(mesh))
+            .collect();
+        let made = engine.create_character(&meshes, low_lod);
+        for entry in entries {
+            engine.release_material_entry(entry);
+        }
+        let Some(body) = made else {
             return lod;
         };
         lod.body = Some(body.id);
@@ -672,6 +687,57 @@ fn costume_gender(game: &GameData, parts: &[u32; 4], reports: &mut Reports) -> i
 /// The bytes before a terminator.
 fn c_text(text: &[u8]) -> &[u8] {
     neuron_core::hash::c_str(text)
+}
+
+/// `FCharacterObject::PickLods`: per body part with levels, the first level
+/// whose switch distance is not below the distance the part's table adjusts
+/// (`adjust_distance(distance, half_fov)`), none (-1) past the last; with
+/// `low_character_lod` and the adjusted distance beyond the table's 100%
+/// switch distance, one level coarser, or past the last: the body keeps
+/// its last level, the other parts none. The picks are packed, the rest -1.
+#[must_use]
+pub fn pick_lods(
+    lod: &CharacterLod,
+    tables: &[game_sim::data::costume::DetailSwitchTable],
+    distance: f32,
+    half_fov: f32,
+    low_lod: bool,
+) -> [i32; 4] {
+    let mut picks = [-1; 4];
+    let mut written = 0;
+    for part in 0..4 {
+        let count = lod.counts[part];
+        if count <= 0 {
+            continue;
+        }
+        let table = lod.tables[part].and_then(|t| tables.get(t));
+        let adjusted = table.map_or(distance, |t| t.adjust_distance(distance, half_fov));
+        let mut pick = -1;
+        // Not less (`TEST AH,1`): a NaN is a hit.
+        let index = (0..count).find(|&i| {
+            lod.switch[part][i as usize].partial_cmp(&adjusted) != Some(std::cmp::Ordering::Less)
+        });
+        if let Some(index) = index {
+            pick = index;
+            if low_lod {
+                let full = table
+                    .and_then(|t| t.switch_distance(100.0))
+                    .map_or(0.0, |d| d as f32);
+                if full < adjusted {
+                    pick = if index + 1 < count {
+                        index + 1
+                    } else if part == 0 {
+                        lod.counts[0] - 1
+                    } else {
+                        -1
+                    };
+                }
+            }
+        }
+        picks[written] = pick;
+        written += 1;
+    }
+    picks
 }
 
 /// `ReleaseSharedCharacterLod`: the shared body destroyed and its tables
