@@ -66,6 +66,7 @@ pub mod space_effects;
 pub mod space_frame;
 pub mod space_scene;
 pub mod space_state;
+pub mod star_sphere;
 pub mod star_system;
 pub mod startup_config;
 pub mod story_star_model;
