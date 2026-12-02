@@ -151,12 +151,10 @@ where
     // `new FClientShipGameobj()` first.
     let _ = link.receiver.objects.construct_ship();
     let id = link.receiver.player.character_id;
-    let archetype = link
-        .receiver
-        .login
-        .selected
-        .as_ref()
-        .map_or(0, |r| r.ship_archetype);
+    // `Archetype::GetShip(GetPlayerShipArchetypeIdbaseline())`
+    // (`player_spawn.cpp:369-375`): the archetype `SendServerSetShipArch`
+    // last wrote, not the selected character's saved record.
+    let archetype = link.receiver.player.ship_arch;
     let world: Option<&mut World> = session.map(|s| s.world());
     let handle = world.map(|w| {
         let spawned = player_ship_spawn(link, w, id, archetype)
@@ -331,6 +329,11 @@ pub fn update_scene<T>(
             .data_source()
             .and_then(|source| crate::star_system::StarSystemFile::load(source, &path));
         app.scene.set_system(file.as_ref(), &path);
+        let star_arch = world
+            .data_source()
+            .and_then(|source| source.read(crate::star_sphere::STAR_ARCH));
+        app.scene
+            .set_stars(file.as_ref(), &path, star_arch.as_deref());
     }
     let objects = &link.receiver.objects;
     let frame = crate::space_scene::SceneFrame {
@@ -348,6 +351,9 @@ pub fn update_scene<T>(
         fields: app.effects.field_frame.as_ref(),
     };
     app.scene.update(models, &frame);
+    app.effects
+        .star_billboards
+        .clone_from(&app.scene.star_billboards);
 }
 
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
@@ -357,6 +363,7 @@ fn star_sys_music(
     app: &mut SpaceApp,
     world: &World,
     ship: Option<game_sim::object::ObjHandle>,
+    commands: &[crate::receiver::MusicCommand],
     dt: f32,
 ) {
     use game_sim::ai::world::AiWorld;
@@ -370,6 +377,14 @@ fn star_sys_music(
             .unwrap_or_default();
         crate::star_system::SystemMusicState::enter(tracks)
     });
+    // The override's calls from the deliveries since the last update, in
+    // order (`IClientImpl::SendServerSetMusic`, `SendServerCancelMusic`).
+    for command in commands {
+        match command {
+            crate::receiver::MusicCommand::Set(m) => music.set_server_music(m),
+            crate::receiver::MusicCommand::Cancel => music.clear_override(),
+        }
+    }
     let data = world.data();
     let position = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
     let zone_music = position
@@ -487,6 +502,8 @@ pub struct SpaceApp {
     /// The live effects, walked in the frame's draw phase
     /// (`SpaceEffectsDrawFrame`).
     pub effects: crate::space_effects::SpaceEffects,
+    /// The destroyed objects' explosions and debris.
+    pub destruction: crate::destruction::Destruction,
     /// The client's launchers and bolts (P5.6).
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
@@ -494,6 +511,8 @@ pub struct SpaceApp {
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
+    /// The objects' fuses (P5.6).
+    pub fuses: crate::client_fuse::ClientFuses,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
@@ -574,9 +593,11 @@ impl SpaceApp {
             rand: neuron_core::rng::CrtRand::default(),
             camera_warning: None,
             effects: crate::space_effects::SpaceEffects::default(),
+            destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
+            fuses: crate::client_fuse::ClientFuses::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             fields: SpaceFields::default(),
@@ -769,8 +790,26 @@ where
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
+        // The deaths this frame's delivery queued (`Slot19c`).
+        let deaths = std::mem::take(&mut link.receiver.deaths);
+        run_destruction(app, link, world, &mut weapons, |d, cx| {
+            for death in deaths {
+                d.die(death, cx);
+            }
+        });
         // The shots this frame's delivery queued (`slot_34`).
         remote_fire(app, link, world, &mut weapons, single_player);
+        // The fuses this frame's delivery lit or put out (`Slot1c0`,
+        // `Slot1c4`).
+        let messages = std::mem::take(&mut link.receiver.fuse_messages);
+        if !messages.is_empty() {
+            let fuses = app.weapon_data.fuses.clone();
+            run_fuses(app, link, world, &mut weapons, |f, cx| {
+                for m in &messages {
+                    f.receive(&fuses, m, cx);
+                }
+            });
+        }
     }
     if !skip_local_server_tick {
         let mut hits = Vec::new();
@@ -786,6 +825,9 @@ where
         for m in reports {
             link.send(ToServer::Client(m));
         }
+        // The explosions' and the debris' updates (the client objects'
+        // `ActionDB` and `FClientDebrisGameobj::update`).
+        run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
     let ship = link
         .receiver
@@ -868,7 +910,8 @@ where
         }
         // StarSysUpdate's music part (its dust, nebulae, panels and
         // asteroids are the environment's, P5.8).
-        star_sys_music(app, world, ship, dt);
+        let music = std::mem::take(&mut link.receiver.player.music);
+        star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
@@ -908,6 +951,71 @@ where
     );
     app.refresh_effect_camera();
     next_state(app, link)
+}
+
+/// `f` on the objects' fuses with their context: the world, the client's
+/// objects, the effects with the weapons' effect archetypes, the particle
+/// system and the client's `rand()`.
+fn run_fuses<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    f: impl FnOnce(&mut crate::client_fuse::ClientFuses, &mut crate::client_fuse::FuseCx<'_>),
+) {
+    let data = app.weapon_data.clone();
+    // The client's `rand()` lives in its objects: taken out for the call
+    // and put back (it stays linked to the shared one).
+    let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+    let mut cx = crate::client_fuse::FuseCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        rng: &mut rng,
+    };
+    f(&mut app.fuses, &mut cx);
+    link.receiver.objects.rand = rng;
+}
+
+/// `f` on the space state's destruction with its context: the world, the
+/// client's objects, the effects with the weapons' effect archetypes, the
+/// particle system, the player's ship and the client's `rand()`. The
+/// debris archetypes come from the weapons' data.
+fn run_destruction<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    f: impl FnOnce(&mut crate::destruction::Destruction, &mut crate::destruction::DestructionCx<'_>),
+) {
+    let data = app.weapon_data.clone();
+    if app.destruction.debris_db.is_none() {
+        app.destruction.debris_db = Some(data.debris.clone());
+    }
+    let player = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    // The client's `rand()` lives in its objects: taken out for the call
+    // and put back (it stays linked to the shared one).
+    let objects = &mut link.receiver.objects;
+    let mut rng = std::mem::take(&mut objects.rand);
+    let mut cx = crate::destruction::DestructionCx {
+        world,
+        objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        player,
+        rng: &mut rng,
+    };
+    f(&mut app.destruction, &mut cx);
+    link.receiver.objects.rand = rng;
 }
 
 /// `ProcessPendingSystemSwitch`'s landing (`space_state.cpp:829-838`): a
@@ -1219,6 +1327,11 @@ pub fn sweep_weapons<T, S>(
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
     }
+    let mut weapons = weapons;
+    // The objects' fuses burn (the last pass of `FClientEquippedObj::update`).
+    run_fuses(app, link, session.world(), &mut weapons, |f, cx| {
+        f.burn(dt, cx)
+    });
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;
@@ -1269,4 +1382,37 @@ pub fn follow_sounds(
             .unwrap_or(neuron_core::math::Vector::ZERO);
         Some((transform.to_words(), velocity.to_words()))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use game_sim::protocol::to_client::CharacterRecord;
+    use neuron_core::net::transport::loopback;
+
+    use crate::receiver::ClientReceiver;
+
+    /// The player's ship takes the archetype `SendServerSetShipArch` set
+    /// (`GetPlayerShipArchetypeIdbaseline`), as after a purchase, where it
+    /// differs from the selected character's record.
+    #[test]
+    fn the_players_ship_takes_the_archetype_the_server_set() {
+        let (client, _server) = loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(false));
+        link.receiver.player.character_id = 11;
+        link.receiver.login.selected = Some(CharacterRecord {
+            ship_archetype: 0x1111,
+            ..CharacterRecord::default()
+        });
+        link.receiver.player.ship_arch = 0x2222;
+        spawn_player_ship::<_, dyn Session>(&mut link, None);
+        let (_, ship) = link
+            .receiver
+            .objects
+            .find(11, 1)
+            .expect("the player's ship");
+        assert_eq!(ship.kind, ClientObjectKind::Ship);
+        assert_eq!(ship.archetype, 0x2222);
+    }
 }

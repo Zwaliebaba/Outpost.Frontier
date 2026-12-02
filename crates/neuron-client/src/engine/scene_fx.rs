@@ -29,7 +29,45 @@ const RS_DITHERENABLE: u32 = 26;
 pub trait SceneEffects<B: Backend + 'static> {
     /// The owner's effects for this frame.
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>);
+
+    /// The owner's backdrop fans for this frame, drawn after the star
+    /// sphere and before the models ([`SceneFan`]): the suns' billboards
+    /// (`FStarSphere::DrawBillboard`). `camera` is the frame's camera.
+    fn backdrop_fans(&mut self, camera: &mut dyn Camera) -> Vec<SceneFan> {
+        let _ = camera;
+        Vec::new()
+    }
 }
+
+/// A textured triangle fan in world space for the backdrop pass
+/// ([`SceneEffects::backdrop_fans`]): drawn as `Win3DBegin(TRIANGLE_FAN)`
+/// with blending on and the given blend factors, through the frame's
+/// camera with its far plane at [`BACKDROP_FAR`], without culling, depth
+/// test or depth writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneFan {
+    /// The texture's handle (`Win3DBindTexture`).
+    pub texture: u32,
+    /// `Win3DSetBlendFunc(src, dest)`.
+    pub blend: (u32, u32),
+    /// The fan's vertices, the centre first.
+    pub vertices: Vec<FanVertex>,
+}
+
+/// A vertex of a [`SceneFan`]: `Win3DColor4f`, `Win3DTexCoord2f` and
+/// `Win3DVertex3f`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FanVertex {
+    /// The world position.
+    pub position: [f32; 3],
+    /// Red, green, blue and alpha.
+    pub color: [f32; 4],
+    /// The texture coordinates.
+    pub uv: [f32; 2],
+}
+
+/// The far plane of the backdrop pass (`DrawBillboard`'s 250000).
+pub const BACKDROP_FAR: f32 = 250_000.0;
 
 /// What a [`SceneEffects`] draw phase reaches: the engine's particle
 /// system, the frame's camera and its time.
