@@ -6,9 +6,8 @@
 //! a triangle fan facing the camera (`DrawBillboard`,
 //! `StarGlowDrawBillboard`), drawn without depth after the star sphere.
 //!
-//! The lens glow's corona, its occlusion and the fades are
-//! [`crate::sun_effect`]'s. Not yet ported (D1427): the lens flare and the
-//! spines' draws (`DrawFlare`, `SpinesDraw`), and the in-nebula draw
+//! The lens glow's corona, the spines, the lens flare and the fades are
+//! [`crate::sun_effect`]'s. Not yet ported (D1427): the in-nebula draw
 //! through the field controller's factors (`DrawBillboard(cam, A, B)` from
 //! `DrainMeshAndAsteroids`).
 

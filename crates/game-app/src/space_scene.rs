@@ -645,18 +645,25 @@ impl SpaceScene {
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
             if !ship && let Some(star) = self.stars.get(&object.id).cloned() {
-                let corona = self
-                    .sun_effects
-                    .get(&object.id)
-                    .map(|effect| effect.glow.shape.clone());
-                if let Some(corona) = corona {
+                let names = self.sun_effects.get(&object.id).map(|effect| {
+                    (
+                        effect.glow.shape.clone(),
+                        effect.spines.shape.clone(),
+                        effect.flare.shape.clone(),
+                    )
+                });
+                if let Some((corona, spines, flare)) = names {
                     let corona_shape = self.star_shape(models, &corona);
+                    let spines_shape = self.star_shape(models, &spines);
+                    let flare_shape = self.star_shape(models, &flare);
                     self.sun_frame.push(crate::space_effects::SunFrame {
                         id: object.id,
                         position: pose.position.to_words(),
                         radius: star.radius,
                         zone_target: 0.0,
                         corona_shape,
+                        spines_shape,
+                        flare_shape,
                     });
                 }
                 if drawn && options.sun {
