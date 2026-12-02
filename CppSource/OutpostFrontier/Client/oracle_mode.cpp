@@ -669,6 +669,50 @@ namespace
         return true;
     }
 
+    // charpos (P5.9): each character of the current room, as its last update left it -- its record
+    // key, its engine instance's position and its hotspot's rectangle -- as a charpos layout
+    // record; the note counts them.
+    bool DoCharPos(std::string* Note)
+    {
+        unsigned const Room = GetClientLocationCurrentRoom();
+        unsigned Count = 0;
+        std::list<FRoomObject*>& Objects = GetRoomObjectList();
+        for (std::list<FRoomObject*>::iterator It = Objects.begin(); It != Objects.end(); ++It)
+        {
+            FCharacterObject* const Character = dynamic_cast<FCharacterObject*>(*It);
+            if (Character == nullptr || Character->Owner == nullptr)
+                continue;
+            if (GetRoomRuntimeRoomId(Character->Owner) != Room)
+                continue;
+            ++Count;
+            FOracleJson J;
+            J.Uint("frame", G.Frame);
+            J.Str("rec", "charpos");
+            J.Uint("room", Room);
+            J.Uint("key", Character->Props.Key);
+            // (-1 is the character's no-instance value.)
+            void* const Instance = Character->GetEngineInstance();
+            bool const bInstance = Instance != reinterpret_cast<void*>(static_cast<intptr_t>(-1));
+            J.Bool("instance", bInstance);
+            if (bInstance)
+                J.FloatArray("pos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+            if (Character->Hotspot != nullptr)
+            {
+                Rect const& R = Character->Hotspot->ScreenRect;
+                J.Int("left", R.Left);
+                J.Int("top", R.Top);
+                J.Int("width", R.Width);
+                J.Int("height", R.Height);
+                J.Bool("offscreen", Character->Hotspot->bOffscreen != 0);
+            }
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
+        char Text[32];
+        sprintf(Text, "chars=%u", Count);
+        *Note = Text;
+        return true;
+    }
+
     bool DoRow(std::string const& Rest, std::string* Note)
     {
         std::string IndexText;
@@ -924,6 +968,8 @@ namespace
             return DoClickAt(Rest, Note);
         if (Command == "clickchar")
             return DoClickChar(Rest, Note);
+        if (Command == "charpos")
+            return DoCharPos(Note);
         if (Command == "row")
             return DoRow(Rest, Note);
         if (Command == "state")
