@@ -3229,6 +3229,24 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The hotspot events of the interface update's input, and their
+    /// `GFObjSelect`, before the local server's tick (D1723).
+    fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        if cx.core.quit_requested || !self.state.base_entered {
+            return;
+        }
+        let pending = {
+            let events = cx.core.events.borrow();
+            let tracker = events.hotspots.borrow();
+            !tracker.events.is_empty()
+        };
+        if !pending {
+            return;
+        }
+        let _ = self.with_location(cx, |_state, controller, server, host| {
+            crate::base::gameflow::base_input(controller, server, host);
+        });
+    }
     /// The current room's camera, which `RoomControlDraw` draws the room
     /// through.
     fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {

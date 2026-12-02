@@ -486,9 +486,16 @@ pub struct MaterialBatcher<S: ?Sized> {
     bin_order: [u32; 2],
     selected: usize,
     events: Option<Box<dyn BatcherEvents>>,
+    /// What an events sink does on the services at a record's start
+    /// ([`MaterialBatcher::set_record_hook`]).
+    record_hook: Option<Box<RecordHook<S>>>,
     record_tag: usize,
     record_tag_context: usize,
 }
+
+/// A sink's `BeginRecord` on the services: the record's tag and tag
+/// context.
+pub type RecordHook<S> = dyn FnMut(&mut S, usize, usize);
 
 impl<S: ?Sized> std::fmt::Debug for MaterialBatcher<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -532,6 +539,7 @@ impl<S: ?Sized> MaterialBatcher<S> {
             bin_order: [0, 1],
             selected: 0,
             events: None,
+            record_hook: None,
             record_tag: 0,
             record_tag_context: 0,
         };
@@ -722,6 +730,14 @@ impl<S: ?Sized> MaterialBatcher<S> {
     /// `GetEvents` (slot 15).
     pub fn events_mut(&mut self) -> Option<&mut (dyn BatcherEvents + 'static)> {
         self.events.as_deref_mut()
+    }
+
+    /// The services' side of an events sink: `hook` runs where the sink's
+    /// `BeginRecord` does (before a record whose tag differs from the last
+    /// one's, or is 0), with the services the flush draws through (the
+    /// room's sink sets the record's object's fog and lights there).
+    pub fn set_record_hook(&mut self, hook: Option<Box<RecordHook<S>>>) {
+        self.record_hook = hook;
     }
 
     /// `SetRecordTag` (slot 16): the tag queued records carry.
@@ -1045,11 +1061,15 @@ impl<S: BatchDevice + ?Sized> MaterialBatcher<S> {
                     object.batch_bind(services, &record.context());
                 }
             }
-            if let Some(events) = self.events.as_deref_mut()
-                && (record.tag == 0 || active_tag != record.tag)
-            {
-                events.begin_record(item.material, record.tag, record.tag_context);
-                active_tag = record.tag;
+            if record.tag == 0 || active_tag != record.tag {
+                if let Some(events) = self.events.as_deref_mut() {
+                    events.begin_record(item.material, record.tag, record.tag_context);
+                    active_tag = record.tag;
+                }
+                if let Some(hook) = self.record_hook.as_deref_mut() {
+                    hook(services, record.tag, record.tag_context);
+                    active_tag = record.tag;
+                }
             }
             previous = Some(item.record);
             if let Some(face) = active

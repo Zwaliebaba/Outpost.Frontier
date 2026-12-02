@@ -274,6 +274,57 @@ fn end_scene<B: Backend>(layer: &mut Win3dLayer, pipe: &mut FfPipeline<'_, B>) {
     layer.enable(pipe, capability::CULL_FACE);
 }
 
+/// `RoomBatcherEnd` with the room's sink (`FRoomBatcherSink`): every
+/// bin flushed now, after the room's opaque pass, each record's object
+/// lit as it was drawn (fog off, then `ApplyObjectLighting`'s fog
+/// enable, lights and ambient for the tagged object); then the sink
+/// off and the translucent bin out of the flush order.
+fn room_batcher_end<B: Backend + 'static>(
+    lights: &mut super::lights::EngineLights,
+    services: &mut StackAppearance<'_, B>,
+    objects: &[super::RoomObjectDraw],
+    view: neuron_core::math::Transform,
+) {
+    use crate::render::material::MaterialServices;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let tagged: Vec<(bool, Option<super::light::ModelLighting>)> = objects
+        .iter()
+        .map(|o| (o.fog, o.lighting.clone()))
+        .collect();
+    let registry = Rc::new(RefCell::new(std::mem::take(lights)));
+    let hook_registry = Rc::clone(&registry);
+    let hook =
+        move |stack: &mut crate::render::stack::RenderStack<B>, tag: usize, _context: usize| {
+            MaterialServices::set_render_state(stack, RS_FOGENABLE, 0);
+            let Some((fog, lighting)) = tag.checked_sub(1).and_then(|i| tagged.get(i)) else {
+                return;
+            };
+            MaterialServices::set_render_state(stack, RS_FOGENABLE, u32::from(*fog));
+            if let Some(lighting) = lighting {
+                let mut registry = hook_registry.borrow_mut();
+                let pipe = &mut stack.shading.device.lights;
+                registry.clear_registered(pipe);
+                for (key, data) in &lighting.lights {
+                    pipe.set_light(*key, camera_rewrite(*data, &view));
+                    registry.link(pipe, *key);
+                }
+                MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
+            }
+        };
+    let _ = services
+        .stack
+        .with_batcher(|b, _| b.set_record_hook(Some(Box::new(hook))));
+    services.stack.flush_all(1);
+    let _ = services.stack.with_batcher(|b, _| {
+        b.set_record_hook(None);
+        b.set_bin_order(1, -1)
+    });
+    *lights = Rc::try_unwrap(registry)
+        .map(RefCell::into_inner)
+        .unwrap_or_default();
+}
+
 /// `RoomControlDraw`'s states through the immediate-mode layer: `LESS`,
 /// the depth test, depth write, back faces culled, blending with
 /// `SRCALPHA` / `INVSRCALPHA`; then, when `fog` is given, the room's fog
@@ -623,7 +674,14 @@ impl<B: Backend + 'static> Engine<B> {
                 let objects = &room_scene.objects;
                 let mut order: Vec<usize> = (0..objects.len()).collect();
                 order.sort_by_key(|&i| objects[i].layer);
+                // `RoomBatcherBegin`: the translucent bin in the flush
+                // order; each object's queued records tagged with it.
+                let _ = services.stack.with_batcher(|b, _| b.set_bin_order(1, 1));
                 for i in order {
+                    let _ = services.stack.with_batcher(|b, _| {
+                        b.set_record_tag(i + 1);
+                        b.set_record_tag_context(1)
+                    });
                     let object = &objects[i];
                     services.set_render_state(RS_FOGENABLE, u32::from(object.fog));
                     if let Some(lighting) = &object.lighting {
@@ -669,6 +727,11 @@ impl<B: Backend + 'static> Engine<B> {
                     }
                     report.room_objects += 1;
                 }
+                let _ = services.stack.with_batcher(|b, _| {
+                    b.set_record_tag(0);
+                    b.set_record_tag_context(0)
+                });
+                room_batcher_end(&mut self.lights, &mut services, objects, view);
                 {
                     let shading = &mut services.stack.shading;
                     let mut pipe = FfPipeline {
