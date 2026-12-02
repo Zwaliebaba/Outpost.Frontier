@@ -459,6 +459,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut frame_state = frame::FrameState::default();
     // The previous frame's engine-made effects in a space frame (D1405).
     let mut warned_unowned = 0;
+    // The phase timer (`OUTPOST_ORACLE_TIMING`, a measurement only).
+    let mut timer = oracle::timing::PhaseTimer::from_env();
+    let mark = |timer: &mut Option<oracle::timing::PhaseTimer>, phase: usize| {
+        if let Some(t) = timer.as_mut() {
+            t.mark(phase);
+        }
+    };
+    let report_timing = |timer: &Option<oracle::timing::PhaseTimer>, out: &mut dyn Write| {
+        for line in timer.iter().flat_map(oracle::timing::PhaseTimer::summary) {
+            let _ = writeln!(out, "{line}");
+        }
+    };
     loop {
         // UpdateClientTiming.
         cx.core.clock.update(true, 0, || {
@@ -473,6 +485,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             dt = oracle::script::FRAME_SECONDS;
         }
         let frame_ms = cx.core.clock.frame_timestamp_ms();
+        mark(&mut timer, 0);
         // PumpMessages through GameApp's router.
         if let Some(w) = window.as_mut() {
             let (cursor, wheel, buttons) = w
@@ -510,6 +523,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
+                    report_timing(&timer, &mut out);
                     return finish(&mut states, &mut cx, &mut out);
                 }
                 Pump::Events(events) => {
@@ -523,14 +537,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         } else if let Pump::Quit(code, _) = pump() {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
+            report_timing(&timer, &mut out);
             return finish(&mut states, &mut cx, &mut out);
         }
 
         // TickClientFrame: the oracle's tick, the interface update, the
         // local server and the state's update; the state's draw is the
         // engine's frame after it (its interface update already ran).
+        mark(&mut timer, 1);
         frame::tick_client_frame(&mut frame_state, &mut states, &mut cx, dt);
+        mark(&mut timer, 2);
         if cx.core.quit_posted {
+            report_timing(&timer, &mut out);
             return finish(&mut states, &mut cx, &mut out);
         }
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
@@ -589,6 +607,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 None => &mut camera,
             };
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
+        mark(&mut timer, 3);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run
