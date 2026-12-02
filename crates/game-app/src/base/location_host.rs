@@ -1102,6 +1102,12 @@ impl LocationHost for ClientLocationHost<'_> {
             );
         }
     }
+    fn stop_all_sounds(&mut self) {
+        self.sound.stop_all_except(0);
+    }
+    fn shutdown_scripts(&mut self) {
+        self.destroy_all_sequences();
+    }
     fn arrival_text_destroy(&mut self) {
         if let (Some(ui), Some(window)) = (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
         {

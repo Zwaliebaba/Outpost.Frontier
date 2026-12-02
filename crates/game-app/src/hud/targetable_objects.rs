@@ -120,6 +120,9 @@ pub struct HudTargetableObjects {
     pub scene: Option<contacts::ContactScene>,
     /// The waypoints the rebuild reads (none kept yet).
     pub nav: contacts::NavInputs,
+    /// The comm's watched speakers (`HudCommIsWatchedObjectId`), set each
+    /// frame from the receiver.
+    pub comm_watched: [u32; 2],
     /// What the draw leaves the pick (`G_HudHoverRecord`,
     /// `G_HudPickOverrideId`).
     pub hover: pick::PickHover,
@@ -327,6 +330,7 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         handles: &handles,
         contacts: &contacts_state,
         nav: &nav,
+        comm_watched: t.comm_watched,
         listener: scene.listener.world_transform(),
         cursor: (cx, cy),
         frame_time: dt,

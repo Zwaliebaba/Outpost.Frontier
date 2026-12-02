@@ -113,7 +113,7 @@ pub use frame::{FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
-pub use scene_fx::{SceneDraw, SceneEffects};
+pub use scene_fx::{BACKDROP_FAR, FanVertex, SceneDraw, SceneEffects, SceneFan};
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
     SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
@@ -121,7 +121,7 @@ pub use scene_host::{
 };
 pub use shapes::StackShapes;
 pub use sound::{SoundId, SoundInfo, SoundTables};
-pub use space_fx::EngineFx;
+pub use space_fx::{EngineFx, StarShape};
 
 /// The interface's shared mesh and material file (`Win3DStartupManager`).
 const INTERFACE_GENERIC: &[u8] = b"interface\\interface.generic.vms";
@@ -522,6 +522,9 @@ pub struct Engine<B: Backend + 'static> {
     /// `G_EffectShapeDB`: the `[Data] effect_shapes` files' shapes
     /// (`WarmUpEffectShapes`), which the beams' texture comes from.
     effect_shape_db: ShapeDb,
+    /// `G_StarSphereShapeDB`: `solar\\StarArch.ini`'s shapes, the suns'
+    /// glows and centres ([`Engine::load_star_shapes`]).
+    star_shape_db: ShapeDb,
     ime: Option<ImeBoxes>,
     /// The game options the draw reads, at the reference's defaults until
     /// the game sets them (P5).
@@ -998,6 +1001,7 @@ impl<B: Backend + 'static> Engine<B> {
             cursors,
             ui_shape_db,
             effect_shape_db: ShapeDb::new(),
+            star_shape_db: ShapeDb::new(),
             ime: Some(ime),
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
@@ -1929,6 +1933,7 @@ impl<B: Backend + 'static> Engine<B> {
             montage.clear(&mut lib);
             self.ui_shape_db.clear(&mut lib);
             self.effect_shape_db.clear(&mut lib);
+            self.star_shape_db.clear(&mut lib);
             self.cursors.shapes.clear(&mut lib);
         }
         log(Stage::Ui);
