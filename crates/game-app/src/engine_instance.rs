@@ -197,6 +197,28 @@ pub trait InstanceEngine {
     }
     /// `IDeformable::Destroy`.
     fn destroy_character(&mut self, _body: DeformableId) {}
+    /// An `.anm` file's animations loaded (`OpenScript`): the script and
+    /// its animations' names; `None` when the file does not load.
+    fn load_character_animations(
+        &mut self,
+        _path: &[u8],
+    ) -> Option<(neuron_client::engine::AnimationsId, Vec<Vec<u8>>)> {
+        None
+    }
+    /// `IDeformable::Play` (slot 7): the animation `name` of `animations`
+    /// played on the body; the playback handle, `None` when it did not
+    /// start.
+    fn play_character_motion(
+        &mut self,
+        _body: DeformableId,
+        _animations: neuron_client::engine::AnimationsId,
+        _name: &[u8],
+        _play: &neuron_client::engine::DeformablePlay,
+    ) -> Option<u32> {
+        None
+    }
+    /// `IDeformable::DestroyHandle` (slot 10): the body's playback stopped.
+    fn stop_character_motion(&mut self, _body: DeformableId, _handle: u32) {}
     /// The room the frames that follow draw
     /// ([`neuron_client::engine::Engine::set_room_scene`]).
     fn set_room_scene(&mut self, _scene: neuron_client::engine::RoomScene) {}
@@ -230,6 +252,24 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn destroy_character(&mut self, body: DeformableId) {
         self.destroy_deformable(body);
+    }
+    fn load_character_animations(
+        &mut self,
+        path: &[u8],
+    ) -> Option<(neuron_client::engine::AnimationsId, Vec<Vec<u8>>)> {
+        self.load_animations(path).ok()
+    }
+    fn play_character_motion(
+        &mut self,
+        body: DeformableId,
+        animations: neuron_client::engine::AnimationsId,
+        name: &[u8],
+        play: &neuron_client::engine::DeformablePlay,
+    ) -> Option<u32> {
+        self.play_deformable(body, animations, name, play).ok()
+    }
+    fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
+        self.destroy_deformable_motion(body, handle);
     }
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(EngineInstances::scene_handle(self))
@@ -317,6 +357,24 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn destroy_character(&mut self, body: DeformableId) {
         self.destroy_deformable(body);
+    }
+    fn load_character_animations(
+        &mut self,
+        path: &[u8],
+    ) -> Option<(neuron_client::engine::AnimationsId, Vec<Vec<u8>>)> {
+        self.load_animations(path).ok()
+    }
+    fn play_character_motion(
+        &mut self,
+        body: DeformableId,
+        animations: neuron_client::engine::AnimationsId,
+        name: &[u8],
+        play: &neuron_client::engine::DeformablePlay,
+    ) -> Option<u32> {
+        self.play_deformable(body, animations, name, play).ok()
+    }
+    fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
+        self.destroy_deformable_motion(body, handle);
     }
     fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
         Engine::set_room_scene(self, scene);

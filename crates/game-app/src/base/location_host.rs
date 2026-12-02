@@ -42,7 +42,7 @@ use super::room_data::{Frame, RoomData};
 use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{CameraWrite, ScriptArch, SharedPool, SoundCommand};
+use super::scene_components::{CameraWrite, MotionCommand, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
 };
@@ -154,6 +154,11 @@ pub struct ClientLocationHost<'a> {
     pub sequences: &'a mut ScriptManager,
     /// `G_SharedCharacterLod`: the body every pc character shares.
     pub shared_character: &'a mut CharacterLod,
+    /// `G_CharacterInfoDb`: the characters' animations.
+    pub character_info: &'a mut super::character_info::CharacterInfoDb,
+    /// The scripts' characters' motions playing: by the DEFORMABLE's slot,
+    /// the body and its playback (none when the animation did not start).
+    pub motions: &'a mut BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
@@ -209,6 +214,10 @@ pub struct LocationParts {
     pub sequences: ScriptManager,
     /// `G_SharedCharacterLod`.
     pub shared_character: CharacterLod,
+    /// `G_CharacterInfoDb`.
+    pub character_info: super::character_info::CharacterInfoDb,
+    /// The scripts' characters' motions playing.
+    pub motions: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: bool,
 }
@@ -241,6 +250,8 @@ impl LocationParts {
             script_sources: &mut self.script_sources,
             sequences: &mut self.sequences,
             shared_character: &mut self.shared_character,
+            character_info: &mut self.character_info,
+            motions: &mut self.motions,
             landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
@@ -714,7 +725,43 @@ impl ClientLocationHost<'_> {
             return;
         };
         for c in commands {
-            engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
+            match c.motion {
+                None => {
+                    engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
+                }
+                Some(MotionCommand::Start {
+                    slot,
+                    script,
+                    animation,
+                    play,
+                }) => {
+                    if !self.character_info.is_loaded()
+                        && let Some(game) = self.game
+                    {
+                        self.character_info
+                            .load(&game.costumes.animation_names, &mut *engine);
+                    }
+                    let Some((animations, name)) = self.character_info.acquire(script) else {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::WARNING,
+                            &format!(
+                                "{}(331) : *** WARNING: Animation ({}) does not exist, skipping\n",
+                                super::scene_components::SCRIPT_DEFORMABLE,
+                                String::from_utf8_lossy(&animation)
+                            ),
+                        );
+                        continue;
+                    };
+                    let handle = engine.play_character_motion(c.body, animations, &name, &play);
+                    self.motions.insert(slot, (c.body, handle));
+                }
+                Some(MotionCommand::Stop { slot, script }) => {
+                    if let Some((body, Some(handle))) = self.motions.remove(&slot) {
+                        engine.stop_character_motion(body, handle);
+                    }
+                    self.character_info.release(script);
+                }
+            }
         }
         for character in dead {
             character.borrow_mut().destroy(engine);
