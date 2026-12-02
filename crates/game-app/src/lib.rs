@@ -14,10 +14,12 @@ pub mod chat;
 pub mod cinema;
 pub mod cli_arch;
 pub mod client;
+pub mod client_fuse;
 pub mod client_services;
 pub mod client_state;
 pub mod debris;
 pub mod debris_arch;
+pub mod destruction;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
@@ -27,6 +29,7 @@ pub mod explosion;
 pub mod flash_light;
 pub mod frame;
 pub mod fx_host;
+pub mod gf_fog;
 pub mod gf_light;
 pub mod hit_effects;
 pub mod hud;
@@ -43,6 +46,7 @@ pub mod machine_warning;
 pub mod movies;
 pub mod neuronet;
 pub mod nn_preferences;
+pub mod nn_voice;
 pub mod objects;
 pub mod oracle;
 pub mod perf_options;
@@ -64,8 +68,10 @@ pub mod space_effects;
 pub mod space_frame;
 pub mod space_scene;
 pub mod space_state;
+pub mod star_sphere;
 pub mod star_system;
 pub mod startup_config;
+pub mod story_star_model;
 pub mod table_layouts;
 pub mod timing;
 pub mod weapons_fx;
@@ -193,6 +199,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let hud_ini = ini
         .as_deref()
         .and_then(|ini| hud::hud_ini(ini, &config.data_path));
+    // `LoadClientIniData` reads the same file for its `intro` key.
+    let client_ini = ini.clone();
 
     // InitializeEngine's render mode: PerfOptions.ini's [Display], the
     // low-machine warning, the display switches, SelectInitialRenderMode.
@@ -315,6 +323,42 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // `rand.jsonl`: the thread's draws from here on (D1421).
         neuron_core::rng::log_draws(true);
     }
+    // `srand(timeGetTime())`, then `OracleSeedRandom`'s
+    // `srand(kOracleRandSeed)`: the client thread's CRT state until the
+    // single-player server's start seeds it again (D1421).
+    let mut thread_rand = neuron_core::rng::CrtRand::with_seed(if oracle.is_some() {
+        oracle::script::RAND_SEED
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| {
+                u32::try_from(d.as_millis() & 0xFFFF_FFFF).unwrap_or(0)
+            })
+    });
+    // `LoadClientIniData`'s `intro` key (`LoadIntroConfigFromIni`, decision
+    // F18): the path resolved against the data root twice, so the shipped
+    // relative data path leaves `intro.ini` unread; an absolute one reads
+    // it and draws the intro base's pick (D1107, D1108).
+    let mut intro_config = intro::config::IntroConfigState::default();
+    if let Ok(host) = neuron_core::vfs::Host::current() {
+        let root = intro::config::data_root(&host, &config.data_path);
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|d| d.to_string_lossy().into_owned().into_bytes());
+        intro::config::load_client_intro_config(
+            &mut intro_config,
+            client_ini.as_deref(),
+            root.as_deref(),
+            &mut intro::config::host_open(&host),
+            &mut thread_rand,
+            &mut |o| {
+                if let Some(run) = oracle.as_mut() {
+                    run.script
+                        .note_intro_config(&o.path, o.opened, cwd.as_deref());
+                }
+            },
+        );
+    }
 
     // The client's state (record 0009 point 1). The single-player server
     // starts when the intro connects (`StartServer`).
@@ -334,6 +378,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         Box::new(move || started.elapsed().as_secs_f64()),
     );
     cx.core.hud_ini = hud_ini;
+    cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).

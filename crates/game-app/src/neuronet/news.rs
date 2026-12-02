@@ -40,7 +40,7 @@ use neuron_client::ui::widescreen::equivalent_surface_width;
 use neuron_core::math::{Matrix, Vector};
 
 use super::arrival_text::{char_upper, ids_text};
-use super::repair::format_grouped_number;
+use super::repair::format_grouped_number_in;
 use crate::base::market::{self as client_market, ClientMarket};
 
 /// The factory class and the window's name.
@@ -144,11 +144,27 @@ pub struct NewsInput {
 /// (`%R`) writes nothing (D1212). A string without a mad-lib is empty; the
 /// text stops one short of `chars`.
 pub(crate) fn fmt_sprintf(ui: &Ui, fmt: &FmtStr, chars: usize) -> Vec<u16> {
+    fmt_sprintf_in(
+        ui.catalogs.as_deref(),
+        &|tag, id| ui.services.fmt_name_ids(tag, id),
+        fmt,
+        chars,
+    )
+}
+
+/// [`fmt_sprintf`] over the string tables `catalogs` (none: empty texts)
+/// and the name escapes' lookup `names` (`fmt_name_ids`).
+pub(crate) fn fmt_sprintf_in(
+    catalogs: Option<&neuron_core::catalog::TextCatalogs>,
+    names: &dyn Fn(u16, u32) -> Option<u32>,
+    fmt: &FmtStr,
+    chars: usize,
+) -> Vec<u16> {
     let mut out = Vec::new();
     if chars == 0 || fmt.mad_lib_id == 0 {
         return out;
     }
-    let template = ids_text(ui.catalogs.as_deref(), fmt.mad_lib_id, 0x1000);
+    let template = ids_text(catalogs, fmt.mad_lib_id, 0x1000);
     let limit = chars - 1;
     let push = |out: &mut Vec<u16>, text: &[u16]| {
         let room = limit.saturating_sub(out.len());
@@ -193,23 +209,23 @@ pub(crate) fn fmt_sprintf(ui: &Ui, fmt: &FmtStr, chars: usize) -> Vec<u16> {
             .find(|v| v.tag() == code && v.flags() == index);
         match (code, found) {
             (0x73, Some(FmtValue::Value { value, .. })) if *value != 2 => {
-                let text = ids_text(ui.catalogs.as_deref(), *value, 0x400);
+                let text = ids_text(catalogs, *value, 0x400);
                 push(&mut out, &text);
             }
             (0x64, Some(FmtValue::Value { value, .. })) => {
-                let text = format_grouped_number(ui, value.cast_signed(), 0x1f);
+                let text = format_grouped_number_in(catalogs, value.cast_signed(), 0x1f);
                 if out.len() + text.len() < limit + 1 {
                     push(&mut out, &text);
                 }
             }
             (0x21, Some(FmtValue::Nested { fmt: nested, .. })) => {
                 let room = chars - out.len();
-                let text = fmt_sprintf(ui, nested, room);
+                let text = fmt_sprintf_in(catalogs, names, nested, room);
                 push(&mut out, &text);
             }
             (_, Some(found)) => {
-                for ids in escape_ids(ui, code, variant, found) {
-                    let text = ids_text(ui.catalogs.as_deref(), ids, 0x400);
+                for ids in escape_ids(names, code, variant, found) {
+                    let text = ids_text(catalogs, ids, 0x400);
                     push(&mut out, &text);
                 }
             }
@@ -222,8 +238,12 @@ pub(crate) fn fmt_sprintf(ui: &Ui, fmt: &FmtStr, chars: usize) -> Vec<u16> {
 /// The text ids `FmtStrSprintf` appends for a value of the name escapes
 /// (`S`, `B`, `G`, `F`, `Z`, `N`, `I`, `L`), in order; none for an unknown
 /// name or another escape.
-fn escape_ids(ui: &Ui, code: u16, variant: i32, value: &FmtValue) -> Vec<u32> {
-    let names = |tag: u16, id: u32| ui.services.fmt_name_ids(tag, id);
+fn escape_ids(
+    names: &dyn Fn(u16, u32) -> Option<u32>,
+    code: u16,
+    variant: i32,
+    value: &FmtValue,
+) -> Vec<u32> {
     let grid = |first: u32, id: u32| vec![first, 1, (id & 7) + 0x514, ((id >> 3) & 7) + 0x506];
     let page = variant.max(0).cast_unsigned();
     match (code, value) {
@@ -1287,7 +1307,9 @@ mod fmt_tests {
     #[test]
     fn the_name_escapes_give_their_text_ids() {
         let (ui, _) = ui();
-        let ids = |code: u16, variant: i32, v: FmtValue| escape_ids(&ui, code, variant, &v);
+        let ids = |code: u16, variant: i32, v: FmtValue| {
+            escape_ids(&|t, i| ui.services.fmt_name_ids(t, i), code, variant, &v)
+        };
         assert_eq!(ids(0x53, -1, value(0x53, 7)), [0x100]);
         assert_eq!(ids(0x42, -1, value(0x42, 8)), [0x200]);
         assert_eq!(ids(0x47, -1, value(0x47, 9)), [0x300]);

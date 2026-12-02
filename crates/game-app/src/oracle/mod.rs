@@ -168,6 +168,12 @@ pub trait OracleDevice {
     /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
     /// ...)`: false when either post failed (or there is no window).
     fn post_key(&mut self, vk: u32) -> bool;
+    /// `SetClientSoftwareCursor(x, y)` on the window's mouse (`DoClickAt`):
+    /// the software cursor the frame draws and later motion starts from.
+    /// False when there is no window to reach (the default).
+    fn set_software_cursor(&mut self, _x: i32, _y: i32) -> bool {
+        false
+    }
 }
 
 /// The device of a client without an engine or a window: no scene to
@@ -333,9 +339,14 @@ impl script::OracleHost for ClientHost<'_> {
             None => Err("not found".into()),
         }
     }
+    /// `DoClickAt(spec)`: the cursor reaches both the interface and the
+    /// window's software cursor, so the drawn cursor stays where it was put.
     fn click_at(&mut self, spec: &str) -> Result<String, String> {
+        let device = &mut *self.device;
         match self.ui.as_deref_mut() {
-            Some(ui) => tree::click_at(ui, spec),
+            Some(ui) => tree::click_at(ui, spec, &mut |(x, y)| {
+                device.set_software_cursor(x, y);
+            }),
             None => Err("not found".into()),
         }
     }
