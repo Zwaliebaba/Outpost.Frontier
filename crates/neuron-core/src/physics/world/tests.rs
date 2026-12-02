@@ -669,3 +669,226 @@ fn the_game_filter_reads_the_client_classes() {
     assert_eq!(run(0x503), 0, "two ships pass through each other");
     assert_eq!(run(0xa7), 1, "a missile hits the ship");
 }
+
+/// A box ledge (`part`) of half size `half` about `center`: twelve
+/// triangles wound so that each one's Hesse vector points out, with every
+/// edge's opposite resolved.
+fn box_ledge(part: i32, center: [f32; 3], half: f32) -> crate::sur::CompactLedge {
+    use crate::sur::{CompactEdge, CompactLedge, CompactTriangle, EdgeRef, PolyPoint};
+    let corner = |i: usize| {
+        let s = |bit: usize| if i & bit != 0 { half } else { -half };
+        [center[0] + s(1), center[1] + s(2), center[2] + s(4)]
+    };
+    // Per face: the axis, the side and its four corners in a loop.
+    let faces: [(usize, f32, [usize; 4]); 6] = [
+        (0, -1.0, [0, 2, 6, 4]),
+        (0, 1.0, [1, 3, 7, 5]),
+        (1, -1.0, [0, 1, 5, 4]),
+        (1, 1.0, [2, 3, 7, 6]),
+        (2, -1.0, [0, 1, 3, 2]),
+        (2, 1.0, [4, 5, 7, 6]),
+    ];
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for (axis, side, q) in faces {
+        for mut t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            let (p0, p1, p2) = (corner(t[0]), corner(t[1]), corner(t[2]));
+            let a = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let b = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let n = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            if n[axis] * side < 0.0 {
+                t.swap(1, 2);
+            }
+            tris.push(t);
+        }
+    }
+    let opposite = |from: usize, to: usize| {
+        for (ti, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                if t[k] == to && t[(k + 1) % 3] == from {
+                    return EdgeRef {
+                        triangle: ti,
+                        edge: k as u8,
+                    };
+                }
+            }
+        }
+        panic!("open box");
+    };
+    let triangles = tris
+        .iter()
+        .enumerate()
+        .map(|(ti, t)| CompactTriangle {
+            tri_info: ti as u32,
+            edges: [0, 1, 2].map(|k| CompactEdge {
+                data: t[k] as u32,
+                opposite: opposite(t[k], t[(k + 1) % 3]),
+            }),
+        })
+        .collect();
+    CompactLedge {
+        offset: 0,
+        point_offset: 0,
+        client_data: part,
+        size_and_flags: 0,
+        unknown_0x0e: 0,
+        triangles,
+        points: (0..8)
+            .map(|i| PolyPoint {
+                position: Vector::from_words(corner(i)),
+                hesse_val: 0.0,
+            })
+            .collect(),
+    }
+}
+
+/// Two boxes of side 20, part 1 about the origin and part 2 about
+/// (-30, 0, 0), under one ledge-tree root.
+fn two_box_surface() -> crate::sur::CompactSurface {
+    use crate::sur::{CompactSurface, LedgeTreeNode};
+    let node = |center: [f32; 3], radius: f32, sons: Option<(usize, usize)>, ledge| LedgeTreeNode {
+        offset: 0,
+        offset_right_node: i32::from(sons.is_some()) * 28,
+        offset_compact_ledge: 0,
+        center: Vector::from_words(center),
+        radius,
+        box_sizes: [0; 3],
+        free_0: 0,
+        left: sons.map(|s| s.0),
+        right: sons.map(|s| s.1),
+        ledge,
+    };
+    CompactSurface {
+        mass_center: Vector::new(-15.0, 0.0, 0.0),
+        rotation_inertia: Vector::new(1.0, 1.0, 1.0),
+        upper_limit_radius: 35.0,
+        max_deviation_and_size: 0,
+        offset_ledgetree_root: 0,
+        nodes: vec![
+            node([-15.0, 0.0, 0.0], 35.0, Some((1, 2)), None),
+            node([0.0, 0.0, 0.0], 17.4, None, Some(0)),
+            node([-30.0, 0.0, 0.0], 17.4, None, Some(1)),
+        ],
+        ledges: vec![
+            box_ledge(1, [0.0, 0.0, 0.0], 10.0),
+            box_ledge(2, [-30.0, 0.0, 0.0], 10.0),
+        ],
+    }
+}
+
+fn vsub(a: Vector, b: Vector) -> Vector {
+    Vector::new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+fn vadd(a: Vector, b: Vector) -> Vector {
+    Vector::new(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+fn vlen(a: Vector) -> f32 {
+    (a.x * a.x + a.y * a.y + a.z * a.z).sqrt()
+}
+
+/// A ray against a compact surface walks IVP's ledges
+/// (`check_ray_against_compact_ledge_os`): it hits the face it crosses
+/// whatever its length and at the same point, so a bullet's short ray
+/// each frame hits the face on the frame it crosses it. Parts behind come
+/// after the nearest; a detached part is skipped; a ray that starts in a
+/// ledge passes out of it.
+#[test]
+fn rays_walk_a_compact_surfaces_ledges() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let origin = Vector::new(3600.0, 1000.0, -21000.0);
+    // A quarter turn about y: the object's +z is the world's +x.
+    let orientation = Matrix::from_words([0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0]);
+    let station = world.create_body(BodyDesc {
+        user_key: 9,
+        geometry: Geometry::from_surface(&two_box_surface()),
+        parms: parms(0.0, b"9"),
+        position: origin,
+        orientation,
+        pin_mass_center: false,
+    });
+    let (rows, _) = world.object_matrix(station).unwrap();
+    let to_world = |p: [f32; 3]| {
+        let m = rows;
+        Vector::new(
+            m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + origin.x,
+            m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + origin.y,
+            m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + origin.z,
+        )
+    };
+    // Along the object's -x, slightly askew, from 60 out.
+    let dir_os = {
+        let d = [-1.0f32, 0.1, 0.05];
+        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        d.map(|c| c / n)
+    };
+    let along = |s: f32| vsub(to_world(dir_os.map(|c| c * s)), to_world([0.0; 3]));
+    let from = to_world([60.0, -6.0, -3.0]);
+    let at = |s: f32| vadd(from, along(s));
+
+    let long = world.find_ray_collisions(from, at(200.0), 8);
+    assert_eq!(long.len(), 1, "{long:?}");
+    assert_eq!(long[0].part_id, 1);
+    let d = long[0].distance;
+    assert!(
+        (d - 50.0 * (1.0f32 + 0.01 + 0.0025).sqrt()).abs() < 0.01,
+        "{d}"
+    );
+    let normal = long[0].normal;
+    let out = vsub(to_world([1.0, 0.0, 0.0]), to_world([0.0; 3]));
+    assert!(vlen(vsub(normal, out)) < 1e-4, "{normal:?} {out:?}");
+
+    let mut length = d - 0.5;
+    while length < d + 20.0 {
+        let hits = world.find_ray_collisions(from, at(length), 8);
+        if length < d - 0.01 {
+            assert!(hits.is_empty(), "length {length}: {hits:?}");
+        } else if length > d + 0.01 {
+            assert_eq!(hits.len(), 1, "length {length}: {hits:?}");
+            assert!((hits[0].distance - d).abs() < 0.01, "{length}: {hits:?}");
+            assert!(vlen(vsub(hits[0].point, long[0].point)) < 0.01);
+        }
+        length += 0.0731;
+    }
+
+    // A bullet's 3.634 steps: the one step across the face hits it.
+    let mut crossings = 0;
+    let mut s = 0.0f32;
+    while s < d + 10.0 {
+        let hits = world.find_ray_collisions(at(s), at(s + 3.634), 8);
+        if s < d && s + 3.634 > d {
+            crossings += 1;
+            assert_eq!(hits.len(), 1, "step from {s}");
+            assert_eq!(hits[0].part_id, 1);
+        } else if s + 3.634 < d {
+            assert!(hits.is_empty(), "step from {s}: {hits:?}");
+        }
+        s += 3.634;
+    }
+    assert_eq!(crossings, 1);
+
+    // Part 1 detached: the ray goes on to part 2.
+    world.set_part_attached(station, 1, false);
+    let behind = world.find_ray_collisions(from, at(200.0), 8);
+    assert_eq!(behind[0].part_id, 2);
+    assert!((behind[0].distance - 80.0 * (1.0f32 + 0.01 + 0.0025).sqrt()).abs() < 0.01);
+    world.set_part_attached(station, 1, true);
+
+    // From inside part 1 the beam passes out of it and hits part 2.
+    let event = world
+        .generate_beam_collision(&BeamQuery {
+            user_key: 7,
+            start: to_world([0.0, 0.0, 0.0]),
+            direction: along(1.0),
+            length: 30.0,
+            collision_group: Vec::new(),
+            velocity: Vector::ZERO,
+        })
+        .unwrap();
+    assert_eq!((event.object_a, event.part_id_a), (9, 2));
+    assert_eq!(world.take_beam_starts_inside(), vec![9]);
+}

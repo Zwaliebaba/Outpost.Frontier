@@ -25,6 +25,7 @@
 pub mod core;
 pub mod math;
 pub mod psi;
+pub mod ray;
 
 use self::core::{Core, MOVEMENT_FROZEN};
 use self::math::{IvpTime, e, r};

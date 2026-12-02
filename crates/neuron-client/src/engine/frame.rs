@@ -156,6 +156,8 @@ pub struct FrameReport {
     /// game: every space effect is the walk's).
     pub unowned_effects: usize,
     /// Model instance trees drawn (the backdrop and star sphere included).
+    /// The scene owner's backdrop fans drawn ([`SceneEffects::backdrop_fans`]).
+    pub backdrop_fans: usize,
     pub models: usize,
     /// Room objects drawn ([`Engine::set_room_scene`]).
     pub room_objects: usize,
@@ -272,7 +274,7 @@ impl<B: Backend + 'static> Engine<B> {
         input: FrameInput<'_>,
         camera: &mut dyn Camera,
         frame_mouse: Option<&mut dyn FrameMouse>,
-        scene: Option<&mut dyn SceneEffects<B>>,
+        mut scene: Option<&mut dyn SceneEffects<B>>,
     ) -> FrameReport {
         let mut report = FrameReport::default();
         self.frame_index += 1;
@@ -409,6 +411,19 @@ impl<B: Backend + 'static> Engine<B> {
                         appearance.draw_backdrop(&mut services, camera, instance);
                     }
                     report.models += 1;
+                }
+            }
+            // The owner's backdrop fans (the suns' billboards).
+            if let Some(scene) = scene.as_deref_mut() {
+                let fans = scene.backdrop_fans(camera);
+                if !fans.is_empty() {
+                    let shading = &mut services.stack.shading;
+                    let mut pipe = FfPipeline {
+                        device: &mut shading.device,
+                        handles: &shading.handles,
+                    };
+                    draw_backdrop_fans(&mut self.win3d, &mut pipe, camera, &fans);
+                    report.backdrop_fans += fans.len();
                 }
             }
             // The models in their passes (`DrawScene`'s buckets): the far
@@ -799,6 +814,43 @@ impl Camera for ClippedCamera<'_> {
     fn view_transform(&mut self) -> [f32; 12] {
         self.inner.view_transform()
     }
+}
+
+/// `FStarSphere::DrawBillboard`'s pass around each fan: no culling, no
+/// depth test and no depth writes, the camera's far plane at
+/// [`super::BACKDROP_FAR`]; each fan with blending on, its blend factors
+/// and texture; then the camera back and the three states on again.
+fn draw_backdrop_fans<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    camera: &mut dyn Camera,
+    fans: &[super::SceneFan],
+) {
+    use crate::ui::immediate::{capability, primitive};
+    layer.disable(pipe, capability::CULL_FACE);
+    layer.disable(pipe, capability::DEPTH_TEST);
+    layer.set_depth_write(pipe, 0);
+    let mut far = ClippedCamera {
+        inner: &mut *camera,
+        far: Some(super::BACKDROP_FAR),
+    };
+    apply_camera(layer, pipe, &mut far);
+    for fan in fans {
+        layer.enable(pipe, capability::BLEND);
+        layer.set_blend_func(pipe, fan.blend.0, fan.blend.1);
+        layer.bind_texture(fan.texture);
+        layer.begin(primitive::TRIANGLE_FAN);
+        for v in &fan.vertices {
+            layer.color4f(v.color[0], v.color[1], v.color[2], v.color[3]);
+            layer.tex_coord(v.uv[0], v.uv[1]);
+            layer.vertex(v.position[0], v.position[1], v.position[2]);
+        }
+        layer.end(pipe);
+    }
+    apply_camera(layer, pipe, camera);
+    layer.set_depth_write(pipe, 1);
+    layer.enable(pipe, capability::DEPTH_TEST);
+    layer.enable(pipe, capability::CULL_FACE);
 }
 
 fn apply_camera<B: Backend>(

@@ -52,6 +52,17 @@ pub trait SoundCalls {
     fn play_voice_line(&mut self, _voice: u32, _msg: u32, _attenuation: f32) -> Option<SourceKey> {
         None
     }
+    /// `PlayClientSoundArchIfIdle` of a voice line (the NeuroNet's voice
+    /// queue): nothing while a source plays the line; the play key's flag
+    /// bit 2 when asked; the source's handle, `None` when it did not start.
+    fn play_voice_line_if_idle(
+        &mut self,
+        _voice: u32,
+        _msg: u32,
+        _key_bit2: bool,
+    ) -> Option<SourceKey> {
+        None
+    }
     /// The source's `IsFinished` (a released source is finished).
     fn source_finished(&self, _key: SourceKey) -> bool {
         true
@@ -595,6 +606,29 @@ impl SoundCalls for SoundLayer<'_, '_> {
             None
         }
     }
+    fn play_voice_line_if_idle(
+        &mut self,
+        voice: u32,
+        msg: u32,
+        key_bit2: bool,
+    ) -> Option<SourceKey> {
+        let arch = self.sound.voice_line(voice, msg)?;
+        let key = PlayKey {
+            flags: if key_bit2 { 4 } else { 0 },
+            ..PlayKey::default()
+        };
+        let (started, handle) = self
+            .sound
+            .play_if_idle(&mut self.env, arch, Some(&key), true);
+        if started {
+            handle
+        } else {
+            if let Some(h) = handle {
+                self.sound.release(&mut self.env, h);
+            }
+            None
+        }
+    }
     fn source_finished(&self, key: SourceKey) -> bool {
         self.sound.source(key).is_none_or(|s| s.is_finished())
     }
@@ -714,6 +748,14 @@ impl SoundCalls for Logged<'_> {
     }
     fn play_voice_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceKey> {
         self.inner.play_voice_line(voice, msg, attenuation)
+    }
+    fn play_voice_line_if_idle(
+        &mut self,
+        voice: u32,
+        msg: u32,
+        key_bit2: bool,
+    ) -> Option<SourceKey> {
+        self.inner.play_voice_line_if_idle(voice, msg, key_bit2)
     }
     fn source_finished(&self, key: SourceKey) -> bool {
         self.inner.source_finished(key)
