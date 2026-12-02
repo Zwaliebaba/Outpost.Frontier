@@ -14,7 +14,10 @@
 //! The C++ applies an option through a callback per option, most of them
 //! into the game's objects and the renderer's settings (P5). Here
 //! [`PerfOptions::apply_changed`] records each option's applied value and
-//! returns the options it applied, for the caller to act on.
+//! returns the options it applied, for the caller to act on: the mouse
+//! speed and `high_detail_textures` (the renderer's material records,
+//! texture slot and pipeline state) at startup, the scene's options at
+//! space entry.
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
 //! `optlist.ini`'s defaults and the machine's graphics score) belongs to the
 //! options menu (P5) and is not run (divergence D533).

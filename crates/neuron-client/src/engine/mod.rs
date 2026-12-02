@@ -1049,6 +1049,16 @@ impl<B: Backend + 'static> Engine<B> {
         self.render.borrow_mut()
     }
 
+    /// The `high_detail_textures` performance option
+    /// ([`RenderStack::apply_high_detail_textures`]); the port's devices
+    /// do not answer the video memory query, so it is never low.
+    pub fn apply_high_detail_textures(&self, value: f32) {
+        self.render
+            .borrow_mut()
+            .stack
+            .apply_high_detail_textures(value, false);
+    }
+
     /// The render device (through the render side).
     pub fn device(&self) -> RefMut<'_, Device<B>> {
         RefMut::map(self.render.borrow_mut(), |s| &mut s.stack.shading.device)
