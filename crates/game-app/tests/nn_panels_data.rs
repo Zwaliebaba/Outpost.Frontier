@@ -568,8 +568,9 @@ fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMap
         player_system_hidden: navmap::HIDDEN_SYSTEMS
             .iter()
             .any(|n| create_id(n) == base.system),
-        waypoint_count: 0,
-        best_path_count: 0,
+        player_system_nav_map_scale: Some(system.nav_map_scale),
+        waypoints: Vec::new(),
+        route: None,
     }
 }
 
@@ -884,6 +885,108 @@ fn the_panels_equal_the_cpp_clients_dumps() {
     // USER_PAUSE, then the pause menu's fifth row (quit), which raises the
     // "quit?" box under it; USER_CANCEL closes the menu and the box.
     confirm_quit(&mut engine, &events, &text);
+}
+
+/// The navigation map's objective rows and the info panel the rows sit
+/// beside, by name: the three boxes, their scroll bar and texts, the
+/// "clear all waypoints" button and caption, the abort button and caption
+/// and the info title.
+const NAVMAP_ROW_NODES: [&str; 12] = [
+    "NavMapMissionObjective1",
+    "NavMapMissionObjective2",
+    "NavMapMissionObjective3",
+    "NavMapMissionObjectiveScroll",
+    "NavMapMissionObjectiveText1",
+    "NavMapMissionObjectiveText2",
+    "NavMapMissionObjectiveText3",
+    "NavMapClearAllWaypointsButton",
+    "NavMapClearAllWaypointsText",
+    "NavMapAbortMissionButton",
+    "NavMapAbortMissionText",
+    "NavMapInfoTitle",
+];
+
+/// The navigation map of the bar's run (`nn_bar.txt`, run b1, the first
+/// base loaded from its save; `OUTPOST_CLIENT_ORACLE_ROOT`'s `b1`): opened
+/// through `USER_NAV_MAP` with the run's input and its window compared
+/// with the dump labelled `nn-navmap`. The run's
+/// server sets the mission objectives without records and the player has
+/// no waypoints, so the objective rows are hidden in both; their nodes
+/// (`NAVMAP_ROW_NODES`) are checked by name as well.
+#[test]
+fn the_navigation_map_equals_the_bar_runs_dump() {
+    let Some(dir) =
+        std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(|r| PathBuf::from(r).join("b1"))
+    else {
+        println!(
+            "notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; the navigation map of b1 was not compared"
+        );
+        return;
+    };
+    let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let session = fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    let base = run_base(&dir);
+    let data = game_data();
+    let Some((mut engine, events)) = bar_engine() else {
+        return;
+    };
+    let (dump, cpp) = cpp_nodes(&text, "nn-navmap");
+    let input = navmap_input(&dir, &data, base, dump_frame(&text, dump));
+    assert!(input.waypoints.is_empty() && input.route.is_none());
+    let inputs = Rc::new(RefCell::new(PanelInputs {
+        navmap: input,
+        ..PanelInputs::default()
+    }));
+    {
+        let ui = engine.ui_mut().unwrap();
+        ui.cursor_drawn = true;
+        let bar = ui.find_by_name(main_button::CLASS);
+        main_button::set_gates(
+            ui,
+            bar,
+            BarGates {
+                docked: true,
+                ..BarGates::default()
+            },
+        );
+        main_button::set_panel_maker(ui, bar, Box::new(SharedPanelMaker(Rc::clone(&inputs))));
+    }
+    // The rows' nodes of the C++ dump, by name.
+    let theirs = subtree(&cpp, "NeuroNetNavMap");
+    for name in NAVMAP_ROW_NODES {
+        assert!(
+            theirs
+                .iter()
+                .any(|l| field(l, "name") == format!("\"{name}\"")),
+            "{name} in the C++ dump {dump}"
+        );
+    }
+    // Opened at the script's frame and compared at the dump's.
+    let start = script_frame(&session, "command USER_NAV_MAP");
+    let mut at = start;
+    check_gates(&mut engine, &session, start, 0x63);
+    events.borrow_mut().record.down = true;
+    assert!(
+        dispatch(engine.ui_mut().unwrap(), &events, 0x63, 1),
+        "the bar takes USER_NAV_MAP"
+    );
+    run_to(&mut engine, &mut at, dump_frame(&text, dump));
+    let port = dump_nodes(engine.ui_mut().unwrap(), dump).nodes;
+    let ours = subtree(&port, "NeuroNetNavMap");
+    let by_name = |lines: &[String], name: &str| {
+        lines
+            .iter()
+            .find(|l| field(l, "name") == format!("\"{name}\""))
+            .cloned()
+    };
+    for name in NAVMAP_ROW_NODES {
+        assert_eq!(by_name(&ours, name), by_name(&theirs, name), "{name}");
+    }
+    println!(
+        "tree.jsonl dump {dump} (nn-navmap): the {} objective row and info nodes are equal",
+        NAVMAP_ROW_NODES.len()
+    );
+    compare_window(&mut engine, &text, "nn-navmap", "NeuroNetNavMap", 108);
 }
 
 /// The pause menu's quit and its yes/no box (`NN_Confirm`) against the
