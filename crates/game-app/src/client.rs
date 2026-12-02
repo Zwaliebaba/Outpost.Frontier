@@ -873,6 +873,27 @@ impl PageLogin for NoServer {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// What the Gf script manager's face reads when an event reaches it
+    /// (`FGfScriptManager::OnEvent`): whether a sequence is letterboxed,
+    /// and the arrival caption. Set before the frame's dispatches (the
+    /// message pump's and the oracle's commands).
+    pub fn publish_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        events.gf_script.letterboxed = self.location_parts.sequences.letterboxed();
+        events.gf_script.arrival_text = self.nn_arrival_text;
+    }
+
+    /// After the dispatches: a `USER_CANCEL` the manager took marks the
+    /// letterboxed sequences that play and may be skipped
+    /// (`ScriptManager::skip`), and the caption its hurry deleted is gone.
+    pub fn apply_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        if std::mem::take(&mut events.gf_script.skip) {
+            self.location_parts.sequences.skip();
+            self.nn_arrival_text = events.gf_script.arrival_text;
+        }
+    }
+
     /// The loading screen's start, which the menu asked for, handed to the
     /// interface.
     fn sync_loading_screen(&mut self, ui: &mut Ui) {
@@ -1699,6 +1720,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         let core = &mut self.core;
         core.frame += 1;
+        // What the script manager's face reads when a command reaches it.
+        core.publish_script_events();
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
@@ -1755,6 +1778,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
             self.core.quit_requested = true;
         }
+        // A `USER_CANCEL` the script manager took.
+        self.core.apply_script_events();
         // The HUD's commands the script's lines gave, where the
         // reference's handlers act on them.
         self.apply_hud_commands();
@@ -1946,15 +1971,21 @@ impl IntroFocus {
     /// (`SetFadeImmediate(1.0)`, `SetFadeTarget(0, 1 / GetFadeDuration())`),
     /// then the controller reset, the base entered at its start room
     /// (`EnterClientLocationBase`) and the navigation bar destroyed
-    /// (`NavBarDestroy`). Not ported (D1107): the audio mode, the script
-    /// manager's events, and the tick's rest (`+0x230`), which the scene's
-    /// per-frame tick reads.
+    /// (`NavBarDestroy`). The Gf script manager registers for
+    /// `USER_CANCEL` (`RegisterEvents`, `client_state.cpp:215`) between the
+    /// fade and the controller's reset. Not ported (D1107): the audio mode
+    /// and the tick's rest (`+0x230`), which the scene's per-frame tick
+    /// reads.
     fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let core = &mut cx.core;
         core.location.no_server_notify = true;
         let base = neuron_core::id::create_id(core.intro_config.intro_base().as_bytes());
         self.nav.flag_22c = false;
         fade_from_black(&mut core.cinema.fade);
+        core.events.borrow_mut().register_handler(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
         let _ = with_location_host(cx, |controller, server, host| {
             controller.reset();
             controller.enter_base(base, server, host);
@@ -1964,8 +1995,9 @@ impl IntroFocus {
 
     /// `LeaveIntroBase` (`menu_enter_state.cpp`, inlined in the driver at
     /// three places): the base left (`LeaveClientLocationBase`), the
-    /// script manager shut down (its sequences destroyed), the fade from
-    /// black again, and the location controller back to its server calls.
+    /// script manager shut down (`Shutdown`: its sequences destroyed, then
+    /// its `USER_CANCEL` unregistered), the fade from black again, and the
+    /// location controller back to its server calls.
     /// The player's base and location were cleared when the menu asked
     /// ([`ClientCore`]'s `MenuHost::leave_intro_base`).
     fn leave_intro_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
@@ -1973,6 +2005,10 @@ impl IntroFocus {
             controller.leave_base(server, host);
             host.destroy_all_sequences();
         });
+        cx.core.events.borrow_mut().unregister_handler_event(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
         fade_from_black(&mut cx.core.cinema.fade);
         cx.core.location.no_server_notify = false;
     }
@@ -3068,6 +3104,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
+        host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
         failed = host.sync_failed;

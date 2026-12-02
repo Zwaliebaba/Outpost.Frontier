@@ -167,6 +167,9 @@ pub struct ClientLocationHost<'a> {
     /// The offer boxes' answers for the server (`IServer::MissionResponse`:
     /// the argument, the mission, accepted), in order.
     pub mission_responses: Vec<(u32, u32, bool)>,
+    /// The HUD command dispatcher's registry the script manager's face
+    /// registers with, when the client keeps one.
+    pub events: Option<&'a RefCell<crate::hud_events::HudEvents>>,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -230,6 +233,7 @@ impl LocationParts {
             effects: GameflowEffects::default(),
             obj_selects: Vec::new(),
             mission_responses: Vec::new(),
+            events: None,
         }
     }
 }
@@ -1063,6 +1067,22 @@ impl LocationHost for ClientLocationHost<'_> {
     }
     fn set_landing_pending(&mut self, pending: bool) {
         *self.landing_pending = pending;
+    }
+    fn register_script_events(&mut self) {
+        if let Some(events) = self.events {
+            events.borrow_mut().register_handler(
+                crate::hud_events::Handler::GfScriptManager,
+                crate::hud_events::EVENT_CANCEL,
+            );
+        }
+    }
+    fn unregister_script_events(&mut self) {
+        if let Some(events) = self.events {
+            events.borrow_mut().unregister_handler_event(
+                crate::hud_events::Handler::GfScriptManager,
+                crate::hud_events::EVENT_CANCEL,
+            );
+        }
     }
     /// The scene sequences advanced; what they do to the rest of the
     /// client is not the host's yet (divergence D1705).

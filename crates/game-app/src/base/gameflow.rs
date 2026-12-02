@@ -10,7 +10,7 @@
 //! Not yet ported, and so not done here: the loading screen and fade calls,
 //! the flashlight textures, the sound preloads and the audio mode, the
 //! hotspot tracking and cursor, the Gf script manager (whose millisecond
-//! tick is kept, [`GameflowState::ms_remainder`], and its events), the room
+//! tick is kept, [`GameflowState::ms_remainder`]), the room
 //! objects' updates, the room letterbox, the arrival caption
 //! (`NnArrivalTextShowBase`), the frame cap, and the base frame's drawing.
 //! They come with the room runtime and the base screens.
@@ -90,7 +90,8 @@ impl GameflowState {
 }
 
 /// `EnterGameflowBase(Base, Location, FromIntro)`: the controller reset and
-/// in transition, the player's base and location set, the flags cleared,
+/// in transition, the player's base and location set, the script
+/// manager's `USER_CANCEL` registered, the flags cleared,
 /// the next room's audio kept; then the base entered at its start location
 /// (no location) or at the given one, after its audio. True.
 pub fn enter_gameflow_base(
@@ -105,6 +106,8 @@ pub fn enter_gameflow_base(
     controller.in_transition = true;
     state.arrival_delay_ms = 0;
     host.base_changed(base, location);
+    // `G_GfScriptManager.RegisterEvents()` (`gameflow.cpp:715`, O54 (1)).
+    host.register_script_events();
     state.ms_remainder = 0.0;
     state.mission_briefing = false;
     state.state_five = false;
@@ -122,14 +125,18 @@ pub fn enter_gameflow_base(
     true
 }
 
-/// `LeaveGameflowBase`: the base left through the controller, then the
-/// player's base and location cleared.
+/// `LeaveGameflowBase`: the base left through the controller, the script
+/// manager's `USER_CANCEL` unregistered, then the player's base and
+/// location cleared.
 pub fn leave_gameflow_base(
     controller: &mut LocationController,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
     controller.leave_base(server, host);
+    // `G_GfScriptManager.Shutdown()`'s `UnregisterEvent(0xf)`
+    // (`gameflow.cpp:777`, O54 (1)).
+    host.unregister_script_events();
     host.base_changed(0, 0);
 }
 
