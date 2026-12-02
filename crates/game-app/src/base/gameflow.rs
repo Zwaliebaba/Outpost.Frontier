@@ -319,6 +319,13 @@ pub fn base_frame(
     if let Some(click) = host.take_nav_click() {
         nav_button_clicked(&click, controller, server, host);
     }
+    // The characters' hotspot events of the input before this frame
+    // (`FHotspot::SendEvent`: `Slot10`, `Slot11`, `Slot12`; D1712).
+    for (character, event) in host.take_hotspot_events() {
+        with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+            nav.character_hotspot_event(ui, &character, event, room, calls);
+        });
+    }
     with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
         nav.run_update_actions(ui, room, calls);
     });

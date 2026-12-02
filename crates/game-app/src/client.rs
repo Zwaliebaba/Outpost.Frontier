@@ -3078,6 +3078,10 @@ impl Gameflow {
         }
         if let Some(locked) = effects.hotspot_lock {
             self.state.hotspot_lock = locked;
+            // `G_HotspotInputLock`, which the gameflow's hotspot handler
+            // reads.
+            let hotspots = Rc::clone(&cx.core.events.borrow().hotspots);
+            hotspots.borrow_mut().locked = locked;
         }
         Some(out)
     }

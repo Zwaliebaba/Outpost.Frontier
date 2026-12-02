@@ -1,0 +1,35 @@
+# Oracle script (P0.5, P5.9): the first base's bar, and Juni clicked through her hotspot.
+# Run after bar_screens.txt's predecessors, from the same user folder as bar_screens.txt (run v1's).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\bar_juni.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# m01a's chs_juni_bar (Cnd_CharSelect juni, Bar, he01_01_Base) answers her click: the client plays
+# her behaviour's script (scripts\story\s004x_nrml_juni_li_01_Bar_01.thn, the server's script
+# behaviour) and sends GFObjSelect. The owner's report (2026-12-02): she could not be selected.
+# clickchar puts the software cursor on the current room's character's hotspot centre and sends a
+# left button-down through the gameflow's hotspot handler (OracleClickHotspotAt).
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The bar (ButtonControl2, bar.3db); its start script has run out by the dump.
+clickat ButtonControl2
+wait 300
+dump bar-entry
+
+# Juni (record key 7 in this save's bar).
+clickchar 7
+wait 90
+dump juni-clicked
+wait 300
+dump juni-scene

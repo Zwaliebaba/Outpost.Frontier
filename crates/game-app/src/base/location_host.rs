@@ -695,6 +695,53 @@ impl ClientLocationHost<'_> {
 
     /// The pool's queued writes (with the sequences' restores), in order,
     /// applied to the rooms' cameras.
+    /// Every character's hotspot (`G_Hotspots`): the rooms' characters,
+    /// then their sequences' own, each with its rectangle and enable flag.
+    fn hotspot_characters(&self) -> Vec<SharedCharacter> {
+        let mut all: Vec<SharedCharacter> = self
+            .runtimes
+            .values()
+            .flat_map(|r| r.character_objects.iter().flatten().cloned())
+            .collect();
+        for (_, s) in self.sequences.sequences() {
+            for (c, _) in &s.characters.borrow().own {
+                if !all.iter().any(|a| Rc::ptr_eq(a, c)) {
+                    all.push(c.clone());
+                }
+            }
+        }
+        all
+    }
+
+    /// The hotspots the draw left, to the gameflow's tracker, which then
+    /// lets go of a hovered one that went and tests the last cursor point
+    /// again (`RefreshHoveredHotspot`).
+    fn publish_hotspots(&mut self, room: u32) {
+        let Some(events) = self.events else {
+            return;
+        };
+        let entries = self
+            .hotspot_characters()
+            .iter()
+            .map(|c| {
+                let b = c.borrow();
+                super::hotspot::HotspotEntry {
+                    key: Rc::as_ptr(c) as *const () as usize,
+                    rect: b.hotspot_rect,
+                    enabled: b.hotspot_enabled,
+                    character_key: b.props.key,
+                    room: b.room,
+                }
+            })
+            .collect();
+        let hotspots = Rc::clone(&events.borrow().hotspots);
+        let mut tracker = hotspots.borrow_mut();
+        tracker.hotspots = entries;
+        tracker.current_room = room;
+        tracker.forget_missing();
+        tracker.refresh();
+    }
+
     fn apply_camera_writes(&mut self) {
         let writes = self.sequences.pool.borrow_mut().take_writes();
         for (room, write) in writes {
@@ -1407,8 +1454,24 @@ impl LocationHost for ClientLocationHost<'_> {
                     .is_enabled(b"low_character_lod", self.reports);
                 let tables = &game.costumes.detail_switch_tables;
                 let list = scene.characters.get_or_insert_with(Vec::new);
-                for character in &characters {
-                    let character = character.borrow();
+                for shared in &characters {
+                    // `Hotspot->UpdateScreenRect(RoomCamera)`: the unit
+                    // sphere at the root bone through the room camera.
+                    let root = shared.borrow().root;
+                    let root_pos = root.and_then(|root| {
+                        self.engine.as_deref_mut().map(|e| {
+                            let t = e.instance_transform(Some(root)).translation;
+                            [t.x, t.y, t.z]
+                        })
+                    });
+                    if let Some(pos) = root_pos {
+                        let (rect, offscreen) =
+                            super::hotspot::character_screen_rect(&mut runtime.camera, pos);
+                        let mut c = shared.borrow_mut();
+                        c.hotspot_rect = rect;
+                        c.hotspot_offscreen = offscreen;
+                    }
+                    let character = shared.borrow();
                     let Some(body) = character.lod.body else {
                         continue;
                     };
@@ -1457,6 +1520,7 @@ impl LocationHost for ClientLocationHost<'_> {
         if let Some(engine) = self.engine.as_deref_mut() {
             engine.set_room_scene(scene);
         }
+        self.publish_hotspots(room);
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the
@@ -1464,6 +1528,29 @@ impl LocationHost for ClientLocationHost<'_> {
     /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
     /// scenes count as run either way. The camera move, the flashlights
     /// and the buttons of the same update are not the host's yet.
+    fn take_hotspot_events(&mut self) -> Vec<(SharedCharacter, super::hotspot::HotspotEvent)> {
+        let Some(events) = self.events else {
+            return Vec::new();
+        };
+        let taken = {
+            let hotspots = Rc::clone(&events.borrow().hotspots);
+            let mut tracker = hotspots.borrow_mut();
+            tracker.take_events()
+        };
+        if taken.is_empty() {
+            return Vec::new();
+        }
+        let characters = self.hotspot_characters();
+        taken
+            .into_iter()
+            .filter_map(|(key, event)| {
+                characters
+                    .iter()
+                    .find(|c| Rc::as_ptr(c) as *const () as usize == key)
+                    .map(|c| (c.clone(), event))
+            })
+            .collect()
+    }
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         let ui = self.ui.as_deref_mut()?;
         let id = ui.find_by_name(super::nav_bar::NAME)?;
@@ -1485,6 +1572,7 @@ impl LocationHost for ClientLocationHost<'_> {
         let cameras = rooms.room_data(room).map_or(&[][..], |d| &d.cameras[..]);
         let mut calls = NavCalls {
             runtime: self.runtimes.get_mut(&room),
+            behaviors: db.room(room).map(|r| &r.script_behaviors),
             cameras,
             dealer_input: self.dealer_input.as_ref(),
             notify: Vec::new(),
@@ -1733,6 +1821,10 @@ impl LocationHost for ClientLocationHost<'_> {
 /// opened in the interface the bar is lent with.
 struct NavCalls<'b> {
     runtime: Option<&'b mut RoomRuntime>,
+    /// The room's script behaviours
+    /// (`GetClientLocationRoomScriptBehaviors`).
+    behaviors:
+        Option<&'b crate::receiver::location::MirrorBucket<game_sim::ai::script::ScriptBehavior>>,
     /// The room's cameras (`RoomData::cameras`).
     cameras: &'b [RoomCamera],
     dealer_input: Option<&'b InventoryInput>,
@@ -1764,6 +1856,15 @@ enum NavStart {
 }
 
 impl NavBarCalls for NavCalls<'_> {
+    /// `FindBehaviorNode`: the room's behaviour with the id.
+    fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
+        let b = self
+            .behaviors?
+            .items
+            .values()
+            .find(|b| b.behavior_id.cast_unsigned() == behavior)?;
+        Some((b.flag_0a, b.field_220))
+    }
     fn camera_moving(&self) -> bool {
         self.runtime.as_ref().is_some_and(|r| r.camera_move.moving)
     }
