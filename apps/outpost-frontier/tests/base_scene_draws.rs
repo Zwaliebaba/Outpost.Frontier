@@ -505,7 +505,8 @@ fn dump_frame(tree: &str, label: &str) -> Option<u32> {
 /// At the script's `dump bar-entry` (the C++ run's frame) every character
 /// the bar's runtime and scripts made (`charobj`) is in the room's scene,
 /// the room camera sees each one, and each submits triangles: its body
-/// posed where its script put it and its parts' materials found.
+/// posed where its script put it and its parts' materials found, and
+/// standing in its script's motion.
 #[test]
 fn the_bar_draws_its_characters() {
     let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
@@ -546,13 +547,21 @@ fn the_bar_draws_its_characters() {
                 drawn.report.deformables_in_view,
                 drawn.report.deformables_visible,
                 drawn.report.deformable_triangles,
+                cx.interface
+                    .room_character_bodies()
+                    .into_iter()
+                    .filter_map(|b| cx.interface.deformable_skinned_bounds(b))
+                    .collect::<Vec<_>>(),
             ));
             true
         },
     );
     let _ = fs::remove_dir_all(&user);
-    let (frame, camera, listed, in_view, visible, triangles) =
+    let (frame, camera, listed, in_view, visible, triangles, bodies) =
         judged.expect("the run reached the bar-entry dump");
+    for (lo, hi) in &bodies {
+        println!("body bounds {lo:?} .. {hi:?}");
+    }
     println!(
         "bar-entry at frame {frame} (the C++ run's {cpp_frame}): {listed} characters in the room, \
          {in_view} in the camera's view, {visible} with triangles ({triangles}), \
@@ -572,4 +581,17 @@ fn the_bar_draws_its_characters() {
         "each character in the camera's view submits triangles"
     );
     assert!(triangles > 0, "the characters' triangles reach the device");
+    // Their scripts' motions stand them up (`StartMotion`): each body's
+    // skinned extent is tallest along the world's y, at least 0.9 (the
+    // seated extras' too), and its top clears the bar's counter, where the
+    // skeleton's rest pose lies the body along z at the floor.
+    assert_eq!(bodies.len(), made, "each character's body has its bounds");
+    for (lo, hi) in &bodies {
+        let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        assert!(
+            extent[1] >= 0.9 && extent[1] > extent[0] && extent[1] > extent[2],
+            "the body stands: extent {extent:?}"
+        );
+        assert!(hi[1] >= 1.2, "the body's top clears the counter: {hi:?}");
+    }
 }

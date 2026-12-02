@@ -2093,12 +2093,14 @@ impl ScriptSequence {
                     pos: Some(save.frame.pos),
                     orient: Some(save.frame.orient),
                     height: None,
+                    motion: None,
                 });
                 deforms.push(DeformCommand {
                     body,
                     pos: None,
                     orient: None,
                     height: Some(save.height),
+                    motion: None,
                 });
             }
             c.height = save.height;

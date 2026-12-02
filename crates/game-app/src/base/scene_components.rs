@@ -447,15 +447,51 @@ fn d3d_into_props(d: &D3dLight8, props: &mut LightProps) {
 }
 
 /// A pose write of a script's character to its body
-/// (`IDeformable::SetPosePos`, `SetPoseOri`, `SetHeight`), which the host
-/// makes after each step, in order.
+/// (`IDeformable::SetPosePos`, `SetPoseOri`, `SetHeight`), or one of its
+/// motions started or stopped, which the host makes after each step, in
+/// order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeformCommand {
     pub body: DeformableId,
     pub pos: Option<[f32; 3]>,
     pub orient: Option<[f32; 9]>,
     pub height: Option<f32>,
+    /// A motion of the body's script (`StartMotion`, `StopMotion`).
+    pub motion: Option<MotionCommand>,
 }
+
+/// A script's character motion (`FSceneScriptDeformable::StartMotion`,
+/// `StopMotion`) for the host, which keeps each slot's playback.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MotionCommand {
+    /// `CharacterInfoDb::AcquireScript` of the animation, then
+    /// `IDeformable::Play` with the event's times, weight, flags and
+    /// heading into the slot (the DEFORMABLE's serial and the slot).
+    Start {
+        slot: (u32, usize),
+        script: u32,
+        animation: Vec<u8>,
+        play: neuron_client::engine::DeformablePlay,
+    },
+    /// `IDeformable::DestroyHandle` of the slot's playback, then
+    /// `CharacterInfoDb::ReleaseScript`.
+    Stop { slot: (u32, usize), script: u32 },
+}
+
+/// `kMotionSlots` of `FSceneScriptDeformable`.
+const DEFORMABLE_MOTION_SLOTS: usize = 32;
+
+/// One of a DEFORMABLE's motions (`FMotionSlot`): the event and the
+/// animation's id while active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MotionSlot {
+    active: bool,
+    event: i32,
+    script: u32,
+}
+
+/// The DEFORMABLEs made, for their motion slots' keys.
+static NEXT_DEFORMABLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// The scripts' deformable commands, for the host.
 pub type SharedDeforms = Rc<RefCell<Vec<DeformCommand>>>;
@@ -474,6 +510,10 @@ pub struct Deformable {
     pub release: bool,
     scene: Option<SceneHandle>,
     deforms: SharedDeforms,
+    /// The serial that keys its motion slots in the host.
+    serial: u32,
+    /// `Motions`.
+    motions: [MotionSlot; DEFORMABLE_MOTION_SLOTS],
 }
 
 impl Deformable {
@@ -494,6 +534,78 @@ impl Deformable {
             release,
             scene,
             deforms,
+            serial: NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            motions: [MotionSlot::default(); DEFORMABLE_MOTION_SLOTS],
+        }
+    }
+
+    /// `StartMotion`: the first idle slot takes the event and the
+    /// animation's id (`CreateID`), and the host plays the animation on
+    /// the body with the event's start time, transition, time scale,
+    /// weight, flags and heading. With all 32 slots busy the reference
+    /// plays into slot -1 (`Motions[-1]`); the port plays nothing (D1713).
+    /// A locked bone is not blocked (D1713).
+    pub fn start_motion(&mut self, event: i32, flags: i32, motion: &MotionArgs<'_>) {
+        let script = neuron_core::id::create_id(motion.animation);
+        let Some(slot) = self.motions.iter().position(|m| !m.active) else {
+            return;
+        };
+        self.motions[slot] = MotionSlot {
+            active: true,
+            event,
+            script,
+        };
+        let Some(body) = self.character.borrow().lod.body else {
+            return;
+        };
+        self.deforms.borrow_mut().push(DeformCommand {
+            body,
+            pos: None,
+            orient: None,
+            height: None,
+            motion: Some(MotionCommand::Start {
+                slot: (self.serial, slot),
+                script,
+                animation: motion.animation.to_vec(),
+                play: neuron_client::engine::DeformablePlay {
+                    time: motion.start_time,
+                    blend: motion.trans_time,
+                    speed: motion.time_scale,
+                    scale: motion.weight,
+                    flags: flags.cast_unsigned(),
+                    twist: motion.heading,
+                },
+            }),
+        });
+    }
+
+    /// `StopMotion`: the active slot of the event has its playback
+    /// destroyed, its animation released and is reset; none, nothing (the
+    /// reference reads `Motions[-1]`).
+    pub fn stop_motion(&mut self, event: i32) {
+        let Some(slot) = self
+            .motions
+            .iter()
+            .position(|m| m.active && m.event == event)
+        else {
+            return;
+        };
+        self.stop_slot(slot);
+    }
+
+    fn stop_slot(&mut self, slot: usize) {
+        let m = std::mem::take(&mut self.motions[slot]);
+        if let Some(body) = self.character.borrow().lod.body {
+            self.deforms.borrow_mut().push(DeformCommand {
+                body,
+                pos: None,
+                orient: None,
+                height: None,
+                motion: Some(MotionCommand::Stop {
+                    slot: (self.serial, slot),
+                    script: m.script,
+                }),
+            });
         }
     }
 
@@ -516,6 +628,7 @@ impl Deformable {
                 pos,
                 orient,
                 height,
+                motion: None,
             });
         }
     }
@@ -587,11 +700,17 @@ impl Deformable {
         xform[9..].copy_from_slice(&frame.pos_to_frame(pos));
     }
 
-    /// `Stop` (slot 14): the actor name freed, the character's light
-    /// group, layer and render mode cleared, and its script state reset
-    /// with the owning script's flag.
+    /// `Stop` (slot 14): the actor name freed, every active motion's
+    /// playback destroyed and its animation released, the character's
+    /// light group, layer and render mode cleared, and its script state
+    /// reset with the owning script's flag.
     pub fn stop(&mut self) {
         self.actor_name = None;
+        for slot in 0..DEFORMABLE_MOTION_SLOTS {
+            if self.motions[slot].active {
+                self.stop_slot(slot);
+            }
+        }
         let mut c = self.character.borrow_mut();
         c.light_group = 0;
         c.layer = 0;
@@ -1176,6 +1295,8 @@ pub struct MotionArgs<'a> {
     pub trans_time: f32,
     pub weight: f32,
     pub trans_scale: f32,
+    /// The heading about y; below 0 the root bone's own.
+    pub heading: f32,
 }
 
 /// A spawned object (`FSceneScriptComponent`): the script's frame, the
@@ -1700,6 +1821,7 @@ impl EntityControls for Controls {
             weight,
             animation,
             trans_scale,
+            heading,
             ..
         } = &event.desc.payload
         {
@@ -1710,22 +1832,23 @@ impl EntityControls for Controls {
                 trans_time: *trans_time,
                 weight: *weight,
                 trans_scale: *trans_scale,
+                heading: *heading,
             };
             let flags = event.desc.common.event_flags;
-            self.with(|c, _| {
-                if let ComponentKind::Compound(k) = &mut c.kind {
-                    k.start_motion(event.id, flags, &args);
-                }
+            self.with(|c, _| match &mut c.kind {
+                ComponentKind::Compound(k) => k.start_motion(event.id, flags, &args),
+                ComponentKind::Deformable(d) => d.start_motion(event.id, flags, &args),
+                _ => {}
             });
         }
         0
     }
 
     fn stop_motion(&mut self, event: EventRef<'_>) {
-        self.with(|c, _| {
-            if let ComponentKind::Compound(k) = &mut c.kind {
-                k.stop_motion(event.id);
-            }
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Compound(k) => k.stop_motion(event.id),
+            ComponentKind::Deformable(d) => d.stop_motion(event.id),
+            _ => {}
         });
     }
 
@@ -1816,7 +1939,7 @@ impl EntityControls for Controls {
 const SCRIPT_COMPOUND: &str = "Client\\Gf\\ScriptCompound.cpp";
 
 /// `GScriptDeformableFile`.
-const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
+pub(crate) const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
 
 impl Controls {
     fn camera_set(&self, write: CameraWrite) {
@@ -1928,6 +2051,7 @@ mod tests {
             trans_time: 0.0,
             weight: 1.0,
             trans_scale: 1.0,
+            heading: -1.0,
         };
         let mut k = Compound::new(None, None, 6, true, Frame::IDENTITY, None);
         k.start_motion(7, 0, &args);

@@ -27,8 +27,8 @@ use super::scene_host::{
     RenderSide, SceneDeformHost, SharedAnimation, SharedDeformables, SharedLinks, SharedScene,
     pull_bones,
 };
+use super::{AnimationsId, CharacterBody, DeformableId, DeformablePlay, EngineError};
 use super::{ArchiveLoad, Engine, Loaded, apply_extents, load_libraries};
-use super::{CharacterBody, DeformableId, EngineError};
 use crate::render::deformable::{Deformable, LodDesc, PartDesc};
 use crate::render::ff::device::Backend;
 use crate::render::mesh::vmesh::SharedRegistry;
@@ -364,6 +364,99 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         self.deform_host.set_current(Some(id.index()));
         let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
         self.deform.destroy(instance, &mut services);
+        self.deform_host.set_current(None);
+    }
+
+    /// The animations of an `.anm` file of the data (`OpenScript`,
+    /// [`Engine::load_animations`]): the script and the names of its
+    /// animations.
+    ///
+    /// # Errors
+    ///
+    /// The file does not open or holds no `Animation` node.
+    pub fn load_animations(
+        &mut self,
+        path: &[u8],
+    ) -> Result<(AnimationsId, Vec<Vec<u8>>), EngineError> {
+        let lossy = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+        let mut fs = self
+            .open_file(path)
+            .ok_or_else(|| EngineError::Open(lossy(path)))?;
+        let script = neuron_core::anim::AnimScript::open(&mut fs)
+            .map_err(|e| EngineError::Animation(format!("{}: {e:?}", lossy(path))))?
+            .ok_or_else(|| EngineError::Animation(format!("{}: no animations", lossy(path))))?;
+        let names = script.entries().map(|(_, e)| e.name.clone()).collect();
+        let handle = self.deform_host.add_script(std::sync::Arc::new(script));
+        Ok((AnimationsId(handle as usize), names))
+    }
+
+    /// `IDeformable::Play` (`PlayInstanceAnim`, [`Engine::play_deformable`]):
+    /// the animation `name` of `animations` played on the model's skeleton
+    /// under its root bone and put on the model's list. The playback
+    /// handle.
+    ///
+    /// # Errors
+    ///
+    /// No such model or script; the script has no such animation, or it
+    /// did not start.
+    pub fn play_deformable(
+        &mut self,
+        id: DeformableId,
+        animations: AnimationsId,
+        name: &[u8],
+        play: &DeformablePlay,
+    ) -> Result<u32, EngineError> {
+        let script = u32::try_from(animations.0).unwrap_or(0);
+        if self.deform_host.script(script).is_none() {
+            return Err(EngineError::Animation(
+                "no such animation script".to_owned(),
+            ));
+        }
+        let anim = self.deform_host.names.intern(name);
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return Err(EngineError::Animation(
+                "no such deformable model".to_owned(),
+            ));
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        let handle = instance.play(
+            script,
+            anim,
+            play.time,
+            play.blend.to_bits(),
+            play.speed,
+            play.scale.to_bits(),
+            play.flags,
+            play.twist,
+            0,
+            &mut services,
+        );
+        drop(services);
+        self.deform_host.set_current(None);
+        if handle == -1 {
+            return Err(EngineError::Animation(format!(
+                "{} did not start",
+                String::from_utf8_lossy(name)
+            )));
+        }
+        Ok(handle.cast_unsigned())
+    }
+
+    /// `IDeformable::DestroyHandle` (slot 10): the model's animation with
+    /// the playback handle stops and leaves its list.
+    pub fn destroy_deformable_motion(&mut self, id: DeformableId, handle: u32) {
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        instance.destroy_handle(handle.cast_signed(), &mut services);
+        drop(services);
         self.deform_host.set_current(None);
     }
 
