@@ -843,6 +843,7 @@ fn the_banners_end_pops_its_objective_and_deletes_it_when_served() {
         for pop in [false, true] {
             parts.serve(
                 &mut cx.interface,
+                None,
                 Box::new(ClientRequest::EndObjectiveBanner { window: id, pop }),
             );
         }

@@ -179,16 +179,24 @@ pub trait Interface {
 
 /// The engine's [`crate::oracle::OracleDevice`]: its render device's
 /// `PrintScreen` and, on Windows, the game window's posted keys.
-struct EngineOracleDevice<'a> {
+struct EngineOracleDevice<'a, B: Backend + 'static> {
     screenshot: &'a mut dyn FnMut(
         &str,
     ) -> Result<
         Vec<u8>,
         neuron_client::render::ff::screenshot::ScreenshotError,
     >,
+    /// The engine, with its interface taken out, for the effects host.
+    engine: Option<&'a mut Engine<B>>,
 }
 
-impl crate::oracle::OracleDevice for EngineOracleDevice<'_> {
+impl<B: Backend + 'static> crate::oracle::OracleDevice for EngineOracleDevice<'_, B> {
+    fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
+        match self.engine.as_deref_mut() {
+            Some(engine) => f(&mut crate::fx_host::EngineHosts(engine.effects_host())),
+            None => f(&mut crate::fx_host::no_fx()),
+        }
+    }
     fn screenshot(&mut self, name: &str) -> Option<Vec<u8>> {
         (self.screenshot)(name).ok()
     }
@@ -266,9 +274,32 @@ impl<B: Backend + 'static> Interface for Engine<B> {
         &mut self,
         f: &mut dyn FnMut(Option<&mut Ui>, &mut dyn crate::oracle::OracleDevice),
     ) {
-        self.with_ui_and_screenshot(|ui, screenshot| {
-            f(ui, &mut EngineOracleDevice { screenshot });
+        // The interface taken out for the call, so the device can lend the
+        // effects host (which borrows the whole engine) beside it.
+        let mut shot = self.screenshotter();
+        let mut f = Some(f);
+        let ran = self.with_ui_taken(|ui, engine| {
+            if let Some(f) = f.take() {
+                f(
+                    Some(ui),
+                    &mut EngineOracleDevice {
+                        screenshot: &mut shot,
+                        engine: Some(engine),
+                    },
+                );
+            }
         });
+        if ran.is_none()
+            && let Some(f) = f.take()
+        {
+            f(
+                None,
+                &mut EngineOracleDevice::<B> {
+                    screenshot: &mut shot,
+                    engine: None,
+                },
+            );
+        }
     }
 }
 
@@ -908,6 +939,13 @@ pub enum ClientRequest {
     },
 }
 
+/// The client's server of the windows' requests with the engine's
+/// particle system and sounds when its caller can lend them (the input
+/// router's dispatch, the oracle's lines; decision O70): the HUD's fire
+/// commands spawn their effects through them.
+pub type ServeFx<'a> =
+    dyn FnMut(&mut Ui, Option<&mut dyn crate::fx_host::FxHost>, Box<dyn std::any::Any>) + 'a;
+
 /// The client's fields the requests act on, each its own `&mut`, so the
 /// caller can lend them beside the ones it keeps (the input router's key
 /// route, the oracle's script host).
@@ -936,7 +974,13 @@ pub struct RequestParts<'p> {
 impl RequestParts<'_> {
     /// One request served with the interface back (a request of another
     /// type is not the client's and is dropped).
-    pub fn serve(&mut self, ui: &mut Ui, request: Box<dyn std::any::Any>) {
+    pub fn serve(
+        &mut self,
+        ui: &mut Ui,
+        fx: Option<&mut dyn crate::fx_host::FxHost>,
+        request: Box<dyn std::any::Any>,
+    ) {
+        let _ = &fx;
         let Ok(request) = request.downcast::<ClientRequest>() else {
             return;
         };
@@ -1912,8 +1956,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             nn_arrival_text: core.nn_arrival_text,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
-            let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
-                parts.serve(ui, request);
+            let mut serve = |ui: &mut Ui,
+                             fx: Option<&mut dyn crate::fx_host::FxHost>,
+                             request: Box<dyn std::any::Any>| {
+                parts.serve(ui, fx, request);
             };
             run.script.frame_tick(&mut ClientHost {
                 device,
@@ -2061,7 +2107,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             return;
         };
         let mut parts = self.core.request_parts();
-        ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, request));
+        ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
         self.core.serve_load_game_page(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.

@@ -586,8 +586,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     nn_arrival_text: cx.core.nn_arrival_text,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
+                                 fx: Option<&mut dyn fx_host::FxHost>,
                                  request: Box<dyn std::any::Any>| {
-                    parts.serve(ui, request);
+                    parts.serve(ui, fx, request);
                 };
                 let mut router = input_router::GameRouter::new(
                     &mut cx.interface,

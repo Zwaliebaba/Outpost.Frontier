@@ -57,6 +57,22 @@ pub trait InputTarget {
     fn ime_char(&mut self, unit: u16, ime: &mut dyn ImeContext) -> bool;
     /// `IMEFocus::OnSetFocus` (`gained`) or `OnKillFocus`.
     fn window_focus(&mut self, gained: bool, ime: &mut dyn ImeContext);
+    /// `f` on the interface and the engine's particle system and sounds
+    /// together, for a dispatch whose served requests act on both (the
+    /// HUD's fire commands, decision O70); false without an interface. The
+    /// default lends no effects.
+    fn with_ui_and_fx(
+        &mut self,
+        f: &mut dyn FnMut(&mut Ui, &mut dyn crate::fx_host::FxHost),
+    ) -> bool {
+        match self.ui() {
+            Some(ui) => {
+                f(ui, &mut crate::fx_host::no_fx());
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// The engine's boxes use the IME context the engine was given (the same
@@ -64,6 +80,20 @@ pub trait InputTarget {
 impl<B: Backend + 'static> InputTarget for Engine<B> {
     fn ui(&mut self) -> Option<&mut Ui> {
         self.ui_mut()
+    }
+
+    /// The interface taken out of the engine for the call
+    /// ([`Engine::with_ui_taken`]), so the effects host, which borrows the
+    /// whole engine, can stand beside it.
+    fn with_ui_and_fx(
+        &mut self,
+        f: &mut dyn FnMut(&mut Ui, &mut dyn crate::fx_host::FxHost),
+    ) -> bool {
+        self.with_ui_taken(|ui, engine| {
+            let mut fx = crate::fx_host::EngineHosts(engine.effects_host());
+            f(ui, &mut fx);
+        })
+        .is_some()
     }
 
     fn input_done(&mut self) {
@@ -114,7 +144,7 @@ pub struct GameRouter<'a> {
     pub taken: usize,
     /// The client's server of the windows' requests (decision O70), run
     /// after each handler of a dispatch; none leaves them queued.
-    serve: Option<&'a mut neuron_client::ui::tree::Serve<'a>>,
+    serve: Option<&'a mut crate::client::ServeFx<'a>>,
 }
 
 /// `BindingMatchesState`: the command's state bits for the record's key
@@ -165,7 +195,7 @@ impl<'a> GameRouter<'a> {
     /// returns (decision O70), as the reference's handler made the call
     /// inside it.
     #[must_use]
-    pub fn serving(mut self, serve: &'a mut neuron_client::ui::tree::Serve<'a>) -> Self {
+    pub fn serving(mut self, serve: &'a mut crate::client::ServeFx<'a>) -> Self {
         self.serve = Some(serve);
         self
     }
@@ -173,11 +203,22 @@ impl<'a> GameRouter<'a> {
     /// `HudDispatchCommand(msg, mode)` on the interface.
     fn dispatch(&mut self, msg: u32, mode: i32) -> bool {
         let events = self.route.events;
-        let serve = self.serve.as_deref_mut();
-        let taken = self
-            .target
-            .ui()
-            .is_some_and(|ui| hud_events::dispatch_serving(ui, events, msg, mode, serve));
+        let taken = match self.serve.as_deref_mut() {
+            None => self
+                .target
+                .ui()
+                .is_some_and(|ui| hud_events::dispatch(ui, events, msg, mode)),
+            Some(serve) => {
+                let mut taken = false;
+                self.target.with_ui_and_fx(&mut |ui, fx| {
+                    let mut each = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+                        serve(ui, Some(&mut *fx), request);
+                    };
+                    taken = hud_events::dispatch_serving(ui, events, msg, mode, Some(&mut each));
+                });
+                taken
+            }
+        };
         self.target.input_done();
         taken
     }
@@ -511,7 +552,9 @@ mod tests {
             held: &mut held,
         };
         let served = RefCell::new(Vec::new());
-        let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+        let mut serve = |ui: &mut Ui,
+                         _: Option<&mut dyn crate::fx_host::FxHost>,
+                         request: Box<dyn std::any::Any>| {
             let pending = ui.pending_requests();
             served
                 .borrow_mut()
