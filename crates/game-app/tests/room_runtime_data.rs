@@ -28,6 +28,17 @@
 //! recording backend and `outdir/`'s data, the rooms in the run's order: a PetalDB
 //! prop's load comes just before its `roompropload` record, an archetype's
 //! just after it (a ship's loadout loads after that, and is not judged).
+//!
+//! The ships on the pads (`FRoomShipPadTable::Build`'s `FObjectShip` and
+//! `FDealerShipObject`) load between the room's `roomanims` and
+//! `roompads` records: each of the port's ships' engine instances equals,
+//! in order, the C++ run's `engineinst` record of a ship model
+//! (`ships\...`) there, and the counts are equal (their loadouts' loads
+//! are not judged).
+//!
+//! A room entered again in the run (r1's equipment room) has its props'
+//! records judged, but not their engine instances: the C++ finds the
+//! models still loaded and the port loads them again (D1434).
 
 use std::path::PathBuf;
 
@@ -150,15 +161,33 @@ fn room_runtime_records_equal_the_cpp_client() {
         .collect();
     // The `roompropload` records just before each `roompads` record: the
     // runtime's props (a scene script's spawned props load elsewhere).
+    // The ship models' `engineinst` records between each runtime's
+    // `roomanims` and `roompads` records: its pads' ships.
     let mut prop_loads: Vec<Vec<(usize, &str)>> = Vec::new();
+    let mut ship_loads: Vec<Vec<&str>> = Vec::new();
     let mut pending: Vec<(usize, &str)> = Vec::new();
+    let mut ships: Option<Vec<&str>> = None;
     for (i, l) in lines.iter().enumerate() {
         if l.contains("\"rec\":\"roompropload\"") {
             pending.push((i, l));
+        } else if l.contains("\"rec\":\"roomanims\"") {
+            ships = Some(Vec::new());
+        } else if l.contains("\"rec\":\"engineinst\",\"file\":\"ships\\\\")
+            && let Some(ships) = ships.as_mut()
+        {
+            ships.push(l);
         } else if l.contains("\"rec\":\"roompads\"") {
             prop_loads.push(std::mem::take(&mut pending));
+            ship_loads.push(ships.take().unwrap_or_default());
         }
     }
+    let mut ship_records = 0;
+    // The rooms already built: a re-entered room's props find their
+    // models still loaded in the C++ (`found`, nothing kept), which the
+    // port's engine does not (D1434), so their engine instances are judged
+    // at a room's first entry only.
+    let mut built = std::collections::BTreeSet::new();
+    let mut reentries = 0;
     let mut engine = engine(&root, surface);
     let mut prop_records = 0;
     let mut instances = 0;
@@ -205,6 +234,10 @@ fn room_runtime_records_equal_the_cpp_client() {
             Some(&mut engine),
             &mut reports,
         );
+        let first_entry = built.insert(id);
+        if !first_entry {
+            reentries += 1;
+        }
         let loads = prop_loads.get(runtimes).cloned().unwrap_or_default();
         let tail = &loads[loads.len().saturating_sub(runtime.props.len())..];
         assert_eq!(
@@ -225,6 +258,9 @@ fn room_runtime_records_equal_the_cpp_client() {
             let (Some(mesh), Some(loaded)) = (prop.mesh.as_deref(), prop.loaded.as_ref()) else {
                 continue;
             };
+            if !first_entry {
+                continue;
+            }
             let record = instance_record(&lines, at, prop)
                 .unwrap_or_else(|| panic!("room {id}: the prop {name} has no engineinst record"));
             let cpp_frame = uint_field(record, "frame").expect("a frame");
@@ -234,6 +270,27 @@ fn room_runtime_records_equal_the_cpp_client() {
                 "room {id}: the prop {name}'s engine instance"
             );
             instances += 1;
+        }
+        let cpp_ships = ship_loads.get(runtimes).cloned().unwrap_or_default();
+        let port_ships: Vec<String> = runtime
+            .ships
+            .iter()
+            .filter_map(|ship| {
+                let mesh = ship.object.mesh.as_deref()?;
+                let loaded = ship.object.loaded.as_ref()?;
+                Some(engine_instance_line(frame, mesh, loaded, None, true))
+            })
+            .collect();
+        assert_eq!(
+            port_ships.len(),
+            cpp_ships.len(),
+            "room {id}: the C++ run loaded {} ship models on its pads, the port {}:\n  C++:  {cpp_ships:#?}\n  port: {port_ships:#?}",
+            cpp_ships.len(),
+            port_ships.len()
+        );
+        for (c, p) in cpp_ships.iter().zip(&port_ships) {
+            assert_eq!(p.as_str(), *c, "room {id}: a pad's ship model");
+            ship_records += 1;
         }
         port.push(room_animations_line(frame, &runtime, &room_data));
         port.push(room_pads_line(frame, &runtime));
@@ -254,7 +311,199 @@ fn room_runtime_records_equal_the_cpp_client() {
     assert!(runtimes > 0, "the run made no room runtime");
     assert!(instances > 0, "no prop made an engine instance");
     println!(
-        "layout.jsonl: {runtimes} room runtimes, {} records equal ({flashlights} flashlights), {prop_records} prop loads and {instances} engine instances equal",
+        "layout.jsonl: {runtimes} room runtimes, {} records equal ({flashlights} flashlights), {prop_records} prop loads, {instances} engine instances and {ship_records} pad ships equal ({reentries} re-entered rooms' instances not judged, D1434)",
         cpp.len()
     );
+}
+
+/// Liberty's ship dealer (the owner's bug of 2026-12-03: no ship in the
+/// hangar): over `outdir/`'s data, each for-sale pad the base's market
+/// fills gets its package's hull ship as a model, placed so that its
+/// `HpMount` lies on the pad (`GfShipPlaceOnMount`), and the runtime's
+/// teardown destroys it.
+#[test]
+fn the_ship_dealers_pads_hold_their_packages_ships() {
+    use game_app::engine_instance::InstanceEngine;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    let goods: Vec<ListGood> = data
+        .goods
+        .goods()
+        .iter()
+        .map(|g| ListGood {
+            id: g.id,
+            price: g.price,
+        })
+        .collect();
+    // The first base's ship dealer: three for-sale pads, whose hull ships
+    // C++ run r1 loads when it enters the room.
+    const SHIP_DEALER: u32 = 2_882_771_458;
+    let (base, room) = data
+        .bases
+        .bases
+        .iter()
+        .find_map(|b| {
+            b.rooms
+                .iter()
+                .flatten()
+                .find(|r| r.room_id == SHIP_DEALER)
+                .map(|r| (b, r))
+        })
+        .expect("the ship dealer's room is in the base list");
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+    let mut client_market = ClientMarket::new();
+    market::fill(
+        &mut client_market,
+        base.price_variance,
+        &base.market,
+        &goods,
+        &mut || 0,
+    );
+    let inputs = RuntimeInputs {
+        game: &data,
+        market: Some(&client_market),
+        player_ship_archetype: 0,
+        surface: (1024, 768),
+    };
+    let mut engine = engine(&root, (1024, 768));
+    let mut runtime = room_runtime::create(
+        SHIP_DEALER,
+        room.base_id,
+        &room_data,
+        &inputs,
+        Some(&mut engine),
+        &mut reports,
+    );
+    let filled: Vec<usize> = runtime
+        .pads
+        .pads
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.sale != 0)
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!filled.is_empty(), "the dealer's market fills no pad");
+    let pads: Vec<usize> = runtime.ships.iter().map(|s| s.pad).collect();
+    assert_eq!(pads, filled, "one ship per filled pad, in pad order");
+    for ship in &runtime.ships {
+        assert!(!ship.player);
+        let instance = ship.object.instance().expect("the ship's model");
+        let placed = engine.instance_transform(Some(instance));
+        let mount = engine
+            .hardpoints(Some(instance))
+            .entries
+            .into_iter()
+            .find(|e| e.instance == Some(instance) && e.name.eq_ignore_ascii_case(b"HpMount"))
+            .map(|e| e.info.position())
+            .unwrap_or(neuron_core::math::Vector::ZERO);
+        let r = placed.rotation.m;
+        let t = placed.translation;
+        let world = [
+            r[0][0] * mount.x + r[0][1] * mount.y + r[0][2] * mount.z + t.x,
+            r[1][0] * mount.x + r[1][1] * mount.y + r[1][2] * mount.z + t.y,
+            r[2][0] * mount.x + r[2][1] * mount.y + r[2][2] * mount.z + t.z,
+        ];
+        let pad = room_data.ships[ship.pad].frame.pos;
+        for axis in 0..3 {
+            assert!(
+                (world[axis] - pad[axis]).abs() < 1.0e-3,
+                "pad {}: the ship's HpMount is at {world:?}, the pad at {pad:?}",
+                ship.pad
+            );
+        }
+    }
+    println!(
+        "the ship dealer: {} ships on pads {pads:?}",
+        runtime.ships.len()
+    );
+    runtime.destroy(&mut engine);
+    assert!(runtime.ships.iter().all(|s| s.object.instance().is_none()));
+}
+
+/// The owner's case (2026-12-03: the launch failed with a ship): Manhattan's
+/// cityscape with a player ship archetype. With `player_ship` enabled the
+/// player's pad holds the player's ship (the launch's `GfObjectShip`), and
+/// the pad names the launching script `PlayLaunchScript` plays; without it
+/// the pad stays empty and the launch asks for the briefing at once.
+#[test]
+fn the_cityscape_pad_holds_the_players_ship_and_its_launching_script() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    const CITYSCAPE: u32 = 2_695_128_518;
+    let (_, room) = data
+        .bases
+        .bases
+        .iter()
+        .find_map(|b| {
+            b.rooms
+                .iter()
+                .flatten()
+                .find(|r| r.room_id == CITYSCAPE)
+                .map(|r| (b, r))
+        })
+        .expect("Manhattan's cityscape is in the base list");
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+    // A ship archetype of the data: the starflier the first mission gives
+    // when the data has it, else any.
+    let starflier = neuron_core::id::create_id(b"ge_fighter");
+    let ship = if data.archetypes.ships.contains_key(&starflier) {
+        starflier
+    } else {
+        *data
+            .archetypes
+            .ships
+            .keys()
+            .next()
+            .expect("a ship archetype")
+    };
+    let inputs = RuntimeInputs {
+        game: &data,
+        market: None,
+        player_ship_archetype: ship,
+        surface: (1024, 768),
+    };
+    let mut engine = engine(&root, (1024, 768));
+    let runtime = room_runtime::create(
+        CITYSCAPE,
+        room.base_id,
+        &room_data,
+        &inputs,
+        Some(&mut engine),
+        &mut reports,
+    );
+    let enabled = data.rtc_slider.is_enabled(b"player_ship", &mut reports);
+    let player: Vec<_> = runtime.ships.iter().filter(|s| s.player).collect();
+    if enabled {
+        assert_eq!(player.len(), 1, "the player's ship on its pad");
+        let pad = &room_data.ships[player[0].pad];
+        assert!(player[0].object.instance().is_some(), "its model");
+        assert!(
+            pad.launching_script.is_some(),
+            "the pad's launching script, which the launch plays"
+        );
+        println!(
+            "the cityscape: the player's ship on pad {}, launching script {}",
+            player[0].pad,
+            String::from_utf8_lossy(pad.launching_script.as_deref().unwrap_or_default())
+        );
+    } else {
+        assert!(player.is_empty(), "player_ship off: no ship on the pad");
+        println!("the cityscape: player_ship is off; the launch asks for the briefing");
+    }
 }

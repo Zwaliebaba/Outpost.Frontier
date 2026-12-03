@@ -980,6 +980,12 @@ pub trait NavBarCalls {
     fn mark_base_visit(&mut self, _flag: u8) {}
     /// `NnInventoryOpenDealer(trade_mode, 0, 0, 0)`.
     fn open_dealer(&mut self, _ui: &mut Ui, _trade_mode: i32) {}
+    /// `OnButtonClicked`'s launch (type 4): `CheckLaunchEquipment` (an
+    /// equipped engine, power plant and scanner), a player ship archetype,
+    /// then `GfObjectShip()->PlayLaunchScript()` or, without the Gf ship,
+    /// `RequestGameflowMissionBriefing`, and the bar and its room controls
+    /// destroyed. Nothing without a launch.
+    fn launch(&mut self) {}
 }
 
 /// What the bar's clicks read of the current room: its hotspots, which
@@ -1246,8 +1252,8 @@ impl NavBar {
     /// the desk and types 9 and 10 do nothing; type 11 and every type
     /// outside 2 to 12 close a shown inventory (`HudPostCommand(0x6b)`) and tells
     /// the room's buttons. The virtual rooms, `SelectRoomButton`, the
-    /// news, missions, ship dealer and repair services and the launch are
-    /// not ported (D1710).
+    /// news, missions, ship dealer and repair services are not ported
+    /// (D1710); the launch tab launches ([`NavBarCalls::launch`]).
     pub fn on_button_clicked(
         &mut self,
         ui: &mut Ui,
@@ -1279,7 +1285,8 @@ impl NavBar {
             return;
         }
         match kind {
-            4 | 6 | 9 | 0xa => {}
+            4 => calls.launch(),
+            6 | 9 | 0xa => {}
             5 | 8 => {
                 calls.mark_base_visit(if kind == 5 { 4 } else { 8 });
                 calls.open_dealer(ui, if kind == 5 { 1 } else { 3 });
@@ -1581,6 +1588,7 @@ mod tests {
         behaviors: Vec<(u32, u32)>,
         selects: Vec<u32>,
         notified: Vec<i32>,
+        launches: u32,
     }
 
     impl Calls {
@@ -1610,6 +1618,7 @@ mod tests {
                 behaviors: Vec::new(),
                 selects: Vec::new(),
                 notified: Vec::new(),
+                launches: 0,
             }
         }
 
@@ -1657,6 +1666,9 @@ mod tests {
         }
         fn notify_room_buttons(&mut self, value: i32) {
             self.notified.push(value);
+        }
+        fn launch(&mut self) {
+            self.launches += 1;
         }
         fn find_character_by_role(&self, role: i32) -> Option<SharedCharacter> {
             self.characters
@@ -1734,6 +1746,25 @@ mod tests {
         assert!(ui.cursor_drawn);
         assert_eq!(calls.visits, [4], "the base's commodity visit flag");
         assert_eq!(calls.dealers, [1], "the commodity dealer");
+    }
+
+    /// The launch tab (type 4, not a room switch) launches; nothing else
+    /// is told.
+    #[test]
+    fn the_launch_tab_launches() {
+        let mut ui = ui();
+        let mut bar = dealer_bar(&mut ui);
+        bar.buttons[1].kind = 4;
+        bar.buttons[1].room_switch = false;
+        bar.buttons[1].hotspot = None;
+        let room = NavRoom {
+            hotspots: &[],
+            location: 0x1234,
+        };
+        let mut calls = Calls::new();
+        bar.on_button_clicked(&mut ui, 1, &room, &mut calls);
+        assert_eq!(calls.launches, 1);
+        assert!(calls.notified.is_empty() && calls.dealers.is_empty());
     }
 
     /// `From`'s state transition naming `To`'s state plays the script after

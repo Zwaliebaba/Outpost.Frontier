@@ -36,6 +36,9 @@ pub enum CameraDone {
     /// character's role, which `Load` fixed, so the role stands in for the
     /// character the reference keeps (`CallbackA`).
     CharacterBehaviorStopped { role: i32 },
+    /// `FObjectShip::OnScriptStopped` after `PlayLaunchScript` (script
+    /// state 1): `RequestGameflowMissionBriefing`.
+    LaunchScriptStopped,
 }
 
 /// The move's state on the runtime (`+0x1338` to `+0x13a4`).
