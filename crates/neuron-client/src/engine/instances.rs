@@ -129,6 +129,12 @@ impl SceneHandle {
         self.scene.borrow_mut().destroy_instance(instance);
     }
 
+    /// `IEngine::DestroyJoint(parent, child)`: `child` taken off its
+    /// parent; true when it was joined (the reference's 1).
+    pub fn destroy_joint(&self, child: Option<InstanceId>) -> bool {
+        self.scene.borrow_mut().destroy_joint(child)
+    }
+
     /// `IEngine::GetInstancePosition` (the origin for -1).
     #[must_use]
     pub fn instance_position(&self, instance: Option<InstanceId>) -> neuron_core::math::Vector {

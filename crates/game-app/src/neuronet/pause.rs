@@ -323,6 +323,10 @@ impl Widget for NnPause {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
+        // `NavBarCloseService(true)`: the navigation bar's open service tab
+        // (the bar panel's close and the rollover's hide before and after
+        // it are D1180's).
+        crate::base::nav_services::close_open_service(ui, true);
         let actions = row_actions(self.input);
         let single_player = self.input.single_player;
         let mut made = Made::default();

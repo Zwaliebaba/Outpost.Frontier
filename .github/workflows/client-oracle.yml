@@ -50,10 +50,11 @@ permissions:
 env:
   # The port runs a branch runs and compares (owner, 2026-12-02: "the full set on main, a
   # subset on branches"): the short runs, basic play, the bar's characters (port-v1) and
-  # three story missions, about a third of the run time. Main and a manual run take every
+  # three story missions, about a third of the run time. port-neb1, a short run, gives
+  # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1' || '' }}
 
 jobs:
   client:
@@ -150,7 +151,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v2-${{ hashFiles('CppSource/**') }}
+          key: client-oracle-runs-v3-${{ hashFiles('CppSource/**') }}
           path: ${{ runner.temp }}/oracle-out
 
       - name: Run the oracle scripts
@@ -183,6 +184,10 @@ jobs:
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
         #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
+        #   f2     hud_fire.txt: a fresh space save, the HUD's USER_FIRE_FORWARD twice, for the
+        #          port run port-f2 (the fire before the local server's tick, D1287, O70)
+        #   neb1   environment_visit.txt after SpaceSave has put the player inside he01's
+        #          Badlands nebula: Gate G5.4's nebula shot (decision O62)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -378,11 +383,17 @@ jobs:
           $result += RunOracle 't1' 'hud_target.txt' 'none'
           SpaceSave
           $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
+          SpaceSave
+          $result += RunOracle 'f2' 'hud_fire.txt' 'none'
           # The cargo scanner in flight (P5.11): SpaceSave with the player about 1 km from he01's
           # parked ships (4495,709..723,-21608..-21633), inside the new player's scanner's cargo
           # scan range of 2000.
           SpaceSave '4495,700,-22600'
           $result += RunOracle 'n1' 'hud_scanner.txt' 'none'
+          # Gate G5.4's nebula (decision O62): SpaceSave with the player at the centre of he01's
+          # Zone_he01_Badlands_Nebula (-7460,0,63000; an ellipsoid of 55000, 20000, 35000).
+          SpaceSave '-7460,0,63000'
+          $result += RunOracle 'neb1' 'environment_visit.txt' 'none'
           # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
           # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
           # them, and five units of commodity_water (in he01_01_Base's market); the base stays.
@@ -599,10 +610,10 @@ jobs:
           cargo test --locked -p game-app --test neuronet_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # t1's system-entry rand() draws (D1421): the static solars' lights and the asteroid
-          # billboards' rocks against the C++ run's rand.jsonl.
+          # billboards' rocks and the nebulae's clouds against the C++ run's rand.jsonl.
           cargo test --locked -p game-app --test system_lights -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p game-app --test billboard_rocks -- --nocapture
+          cargo test --locked -p game-app --test entry_fields -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The base's repair window (P5.10) against run r1's tree dump labelled repair.
           cargo test --locked -p game-app --test repair_data -- --nocapture
@@ -657,10 +668,14 @@ jobs:
           cargo test --locked -p game-app --test location_audio -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The room runtimes' props, buttons and ship pads (P5.9): the first base's rooms in
-          # run s1, the loaded save's base in run l1.
+          # run s1, the loaded save's base in run l1, and in run r1 the ship dealer, whose three
+          # for-sale pads' ship models (D1430) load between its roomanims and roompads.
           cargo test --locked -p game-app --test room_runtime_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\l1"
+          cargo test --locked -p game-app --test room_runtime_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\r1"
           cargo test --locked -p game-app --test room_runtime_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The asteroid fields' and nebulae's files as the client reads them (P5.8), in
@@ -856,7 +871,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
@@ -980,6 +995,23 @@ jobs:
         run: |
           cargo test --locked -p game-app --test mission_runs_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compare the screenshot set
+        # Gate G5.4 (decision O62): the fixed scenes of game-app's tests/fixtures/screenshot_set.txt,
+        # the port runs' screenshots against the C++ runs' by record 0004's Tier C metric, in
+        # tests/screenshot_set.rs. Its report and the scenes' side-by-side images go to
+        # oracle-out\screenshot-set (kept in the trial's artifact); the report is added to the
+        # run's summary for the owner's review.
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
+        run: |
+          cargo test --locked -p game-app --test screenshot_set -- --nocapture
+          $code = $LASTEXITCODE
+          $report = "$env:RUNNER_TEMP\oracle-out\screenshot-set\report.md"
+          if (Test-Path $report) { Get-Content $report | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+          if ($code -ne 0) { exit $code }
 
       - name: Compare the runs
         if: ${{ always() }}

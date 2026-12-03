@@ -277,6 +277,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     for notice in &engine.notices[notices..] {
         writeln!(out, "engine: {notice}")?;
     }
+    match engine.audio_device() {
+        Some(device) => writeln!(
+            out,
+            "audio: device with {} output channels (mask 0x{:x}) at {} Hz, X3DAudio {}, reverb {}",
+            device.output_channels(),
+            device.channel_mask(),
+            device.sample_rate(),
+            device.has_x3daudio(),
+            device.has_reverb()
+        )?,
+        None => writeln!(out, "audio: no device")?,
+    }
     // InitializeEngine's interface windows: the briefing's parent, the
     // group-request window, the tool tip and the rollover.
     if let Some(ui) = engine.ui_mut() {
@@ -309,6 +321,49 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // makes it on entering a room).
         base::nav_bar::register(&mut ui.factory);
         boot_interface::create(ui);
+    }
+    // InitializeEngine's first run (no current PerfOptions.ini):
+    // `SeedGraphicsDefaults` and `ApplyChangedPerfOptions`, so the options
+    // take optlist.ini's defaults under the machine's graphics score (the
+    // RtcSlider's rtc_performance among them). The port's renderer answers
+    // the score's and the rows' device questions as a Direct3D 12 device
+    // does: hardware transform and lighting, a gamma ramp (the final blit,
+    // T1) and environment maps; the machine's speed is taken as above
+    // 1000 MHz, unmeasured (D533).
+    if applied.is_none()
+        && let Some(ui) = engine.ui_mut()
+    {
+        let before = perf.clone();
+        let list = ui.services.data_file(b"interface/optlist.ini");
+        let ctx = nn_preferences::PreferencesContext {
+            perf: perf.clone(),
+            transform_ability: 1,
+            gamma_ability: 1,
+            environment_map_ability: 1,
+            ..nn_preferences::PreferencesContext::default()
+        };
+        let score =
+            perf_options::machine_graphics_level(1, 0, perf_options::SEED_MACHINE_SPEED_MHZ);
+        perf = nn_preferences::PreferencesState::seed_graphics_defaults(
+            ui,
+            ctx,
+            list.as_deref(),
+            score,
+        );
+        let _ = perf.apply_changed();
+        let changed = |name: &[u8]| {
+            perf_options::PerfOptions::find(name).filter(|&i| {
+                before.options[i].applied.to_bits() != perf.options[i].applied.to_bits()
+            })
+        };
+        // The options the start-up applies, as the seed changed them.
+        if let Some(index) = changed(b"mouse_speed") {
+            let speed = perf.options[index].applied;
+            window.with_mouse(|m, _| m.apply_speed_option(speed));
+        }
+        if let Some(index) = changed(b"high_detail_textures") {
+            engine.apply_high_detail_textures(perf.options[index].applied);
+        }
     }
     // SavePerfOptions with the mode the device took.
     if let Err(e) = paths
@@ -540,6 +595,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
                     report_timing(&timer, &mut out);
+                    if let Some(line) = cx
+                        .interface
+                        .audio_device()
+                        .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                    {
+                        writeln!(out, "{line}")?;
+                    }
                     return finish(&mut states, &mut cx, &mut out);
                 }
                 Pump::Events(events) => {
@@ -554,6 +616,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
 
@@ -565,6 +634,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         mark(&mut timer, 2);
         if cx.core.quit_posted {
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
@@ -646,6 +722,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         cx.interface.device().rasterize = rasterize;
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         cx.interface.device().rasterize = true;
+        // The audio device's failed calls, the first of each (the console
+        // is the only place they show).
+        if let Some(device) = cx.interface.audio_device_mut() {
+            for line in device.take_failure_reports() {
+                writeln!(out, "{line}")?;
+            }
+        }
         mark(&mut timer, 3);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned

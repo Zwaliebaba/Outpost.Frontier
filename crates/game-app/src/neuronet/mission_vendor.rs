@@ -492,7 +492,7 @@ impl NnMissionVendor {
     }
 
     /// The selected offer, when it is one of the offers (the reference
-    /// reads past the array for a selection outside it; D1211).
+    /// reads past the array for a selection outside it; D1298).
     fn selected_offer(&self) -> Option<&MissionVendorProperties> {
         usize::try_from(self.selected)
             .ok()
@@ -773,7 +773,8 @@ impl Widget for NnMissionVendor {
                 msg: 0x26, from, ..
             } => {
                 if Some(from) == self.close_button {
-                    // The callback and `NavBarCloseService(false)`: D1211.
+                    // The result callback: D1211.
+                    crate::base::nav_services::close_open_service(ui, false);
                     ui.lend(id, self, |ui| delete_self(ui, id));
                 } else if Some(from) == self.accept_button {
                     // The accept (the callback and `IServer::MissionResponse`
@@ -818,12 +819,13 @@ pub fn open(ui: &mut Ui, input: MissionVendorInput) -> Option<NodeId> {
 
 /// `NN_MissionVendor::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s
 /// close (0x10, which the cancel stack sends) deletes the window with its
-/// children; any other event is not taken. (The callback and
-/// `NavBarCloseService(false)` before it: D1211.)
+/// children after the navigation bar's close (`NavBarCloseService(false)`);
+/// any other event is not taken. (The result callback before them: D1211.)
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
     }
+    crate::base::nav_services::close_open_service(ui, false);
     delete_self(ui, id);
     true
 }

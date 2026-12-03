@@ -187,6 +187,9 @@ impl RoomButtonHost for ButtonCx<'_> {
     }
     /// The ship's launch script is not the host's yet (D1710).
     fn play_launch_script(&mut self) {}
+    fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+        self.host.open_vendor_window(name, close_first);
+    }
 }
 
 /// `RoomControlUpdateButtons` on every loaded room's runtime
@@ -284,6 +287,8 @@ fn run_callback(
             CameraDone::CharacterBehaviorStopped { role } => {
                 nav.open_role_dealer(ui, role, room, calls);
             }
+            // `tick_room_scene` takes the launch script's stop itself.
+            CameraDone::LaunchScriptStopped => {}
         },
     );
 }
@@ -321,6 +326,12 @@ pub(crate) fn tick_room_scene(
     // Then the sequences' stop callbacks (`NavBar::ScriptDone`,
     // `OnBehaviorScriptStopped`).
     for done in host.take_sequence_callbacks() {
+        if done == CameraDone::LaunchScriptStopped {
+            // `RequestGameflowMissionBriefing`.
+            host.set_fade_immediate(1.0);
+            mission_briefing = true;
+            continue;
+        }
         run_callback(done, controller, server, host);
     }
     // `IServer::MissionResponse` of each offer box answered.
@@ -351,6 +362,7 @@ pub(crate) fn tick_room_scene(
         run_callback(done, controller, server, host);
     }
     host.update_rooms(server.db(), &*controller);
+    host.update_flashlights(dt as f32);
     update_room_buttons(dt as f32, controller, host);
     host.update_cinema(controller.current_room, dt as f32);
     host.publish_room_scene(controller.current_room);
@@ -413,6 +425,13 @@ pub fn base_frame(
     with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
         nav.run_update_actions(ui, room, calls);
     });
+    // The launch tab's `RequestGameflowMissionBriefing`, or the launch
+    // script's `RequestGameflowStateFive`.
+    match host.take_launch() {
+        Some(super::location_controller::Launch::Briefing) => state.mission_briefing = true,
+        Some(super::location_controller::Launch::Script) => state.state_five = true,
+        None => {}
+    }
     if !skip_local_server_tick
         && tick_room_scene(&mut state.ms_remainder, controller, dt, server, host)
     {
@@ -460,6 +479,9 @@ mod tests {
         events: Vec<String>,
         sound: Silent,
         location_change: Option<u32>,
+        launch: Option<crate::base::location_controller::Launch>,
+        callbacks: Vec<CameraDone>,
+        fade: Option<f32>,
     }
 
     impl LocationHost for Host {
@@ -511,6 +533,57 @@ mod tests {
             self.events.push("obj selects".into());
             vec![9]
         }
+        fn take_launch(&mut self) -> Option<crate::base::location_controller::Launch> {
+            self.launch.take()
+        }
+        fn take_sequence_callbacks(&mut self) -> Vec<CameraDone> {
+            std::mem::take(&mut self.callbacks)
+        }
+        fn set_fade_immediate(&mut self, level: f32) {
+            self.fade = Some(level);
+        }
+    }
+
+    /// The launch script's start answers 5 once (`RequestGameflowStateFive`);
+    /// its stop (`OnScriptStopped`, script state 1) answers the briefing
+    /// with the screen faded at once; a launch without the script answers
+    /// the briefing at once.
+    #[test]
+    fn the_launch_answers_five_then_the_briefing_at_the_scripts_stop() {
+        use crate::base::location_controller::Launch;
+        let mut state = GameflowState::default();
+        let mut controller = LocationController::default();
+        let mut server = Server::default();
+        let mut host = Host {
+            launch: Some(Launch::Script),
+            ..Host::default()
+        };
+        let frame = |state: &mut GameflowState,
+                     server: &mut Server,
+                     host: &mut Host,
+                     c: &mut LocationController| {
+            base_frame(state, c, 20, 0.1, false, server, host)
+        };
+        assert_eq!(
+            frame(&mut state, &mut server, &mut host, &mut controller),
+            5
+        );
+        assert_eq!(
+            frame(&mut state, &mut server, &mut host, &mut controller),
+            0
+        );
+        host.callbacks.push(CameraDone::LaunchScriptStopped);
+        assert_eq!(
+            frame(&mut state, &mut server, &mut host, &mut controller),
+            8
+        );
+        assert_eq!(host.fade, Some(1.0));
+        let mut state = GameflowState::default();
+        host.launch = Some(Launch::Briefing);
+        assert_eq!(
+            frame(&mut state, &mut server, &mut host, &mut controller),
+            8
+        );
     }
 
     /// The shared tick's order, which the gameflow's base frame and the

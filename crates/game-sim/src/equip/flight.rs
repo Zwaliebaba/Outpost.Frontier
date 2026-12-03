@@ -13,6 +13,7 @@
 
 use neuron_core::math::{Matrix, Transform, Vector, inverse_rotate, rotate};
 use neuron_core::physics::ControllerContext;
+use neuron_core::scene::InstanceId;
 
 use crate::data::archetype::equipment::{Equipment, EquipmentKind};
 use crate::data::constants::EngineEquipConsts;
@@ -160,6 +161,9 @@ pub struct Nozzle {
     pub position: Vector,
     /// Its orientation.
     pub orientation: Matrix,
+    /// The instance the hardpoint was found in (`ParentInstance`), whose
+    /// part the exhaust effects attach to.
+    pub instance: Option<InstanceId>,
 }
 
 /// `CEEngine`'s own state (+0x20..+0x54).

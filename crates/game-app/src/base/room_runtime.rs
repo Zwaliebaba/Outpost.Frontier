@@ -12,7 +12,10 @@
 //! - The ship pads (`FRoomShipPadTable::Build`): the player's pad (the
 //!   first player placement) gets the player's ship when there is one and
 //!   `player_ship` is enabled; then each ship package of the base's market
-//!   goes on the first free for-sale pad.
+//!   goes on the first free for-sale pad. Each ship on a pad is a room
+//!   object ([`RoomShip`]: `FObjectShip`, `FDealerShipObject`): the ship
+//!   archetype's model with its companion's materials, placed with its
+//!   `HpMount` on the pad (`GfShipPlaceOnMount`).
 //!
 //! - The room's lights: one [`GfLightWrapper`] per room light
 //!   (`GfLightWrapperCreate` with the light's frame, `D3DLIGHT8`,
@@ -39,7 +42,7 @@ use game_sim::object::bounds::HardpointSummary;
 use game_sim::object::csys::csys_interpolate;
 use neuron_client::engine::MaterialEntry;
 use neuron_client::engine::camera::ViewCamera;
-use neuron_core::math::{Transform, Vector, mul_transform};
+use neuron_core::math::{Matrix, Transform, Vector, mul_transform, transpose_transform};
 use neuron_core::scene::InstanceId;
 
 use super::character_object::SharedCharacter;
@@ -148,6 +151,9 @@ pub trait RoomButtonHost {
     fn queue_location_change(&mut self, location: u32);
     /// `GfObjectShip()->PlayLaunchScript()`.
     fn play_launch_script(&mut self);
+    /// `WinFactoryCreate(name, name, 0, 0)`, the news closing one already
+    /// up first (`close_first`).
+    fn open_vendor_window(&mut self, name: &[u8], close_first: bool);
 }
 
 impl RoomButton {
@@ -158,10 +164,22 @@ impl RoomButton {
     }
 
     /// `Activate`: a door from idle starts fading out, the software cursor
-    /// off and the location's audio applied. The news and mission vendor
-    /// buttons (2, 3) open their NeuroNet windows, which the port does not
-    /// yet (D1710); the others do nothing.
+    /// off and the location's audio applied. The news vendor (2) closes a
+    /// news window already up and opens one; the mission vendor (3) opens
+    /// its window and draws the cursor; the others do nothing.
     pub fn activate(&mut self, host: &mut dyn RoomButtonHost) {
+        match self.behavior {
+            2 => {
+                host.open_vendor_window(crate::neuronet::news::CLASS, true);
+                return;
+            }
+            3 => {
+                host.open_vendor_window(crate::neuronet::mission_vendor::CLASS, false);
+                host.cursor_draw(true);
+                return;
+            }
+            _ => {}
+        }
         if !self.is_door() || self.state != 0 {
             return;
         }
@@ -228,6 +246,26 @@ pub struct ShipPads {
     pub pads: Vec<ShipPad>,
 }
 
+/// A ship on a pad as `FRoomShipPad::CreatePlayerShip` (`FObjectShip`) or
+/// `CreateForSaleShip` (`FDealerShipObject`) made it: the ship archetype's
+/// model and the `FRoomObject` flags its `Load` leaves (light group 3,
+/// layer 0, render 0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomShip {
+    /// The pad it stands on.
+    pub pad: usize,
+    /// The player's ship (`FObjectShip`); else a package's
+    /// (`FDealerShipObject`).
+    pub player: bool,
+    /// The ship archetype.
+    pub archetype: u32,
+    /// The shadow's height (`SetFloat1C`): the pad's `y`, a dealer ship's
+    /// less 1.6.
+    pub shadow_height: f32,
+    /// The model and the room object's flags, as a prop carries them.
+    pub object: RuntimeProp,
+}
+
 /// A room's runtime, its data side.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomRuntime {
@@ -241,6 +279,10 @@ pub struct RoomRuntime {
     pub buttons: Vec<RoomButton>,
     /// `+0x1020`.
     pub pads: ShipPads,
+    /// The ships on the pads (`FRoomShipPad` `+0x08` and `+0x0c`): the
+    /// player's first, then the packages' in pad order, as `Build` makes
+    /// them.
+    pub ships: Vec<RoomShip>,
     /// `+0xe4`, `+0x2e4`.
     pub lights: Vec<GfLightWrapper>,
     /// `+0x2e8`, `+0x4e8`: the frame's lights (`CollectRoomLights`).
@@ -828,6 +870,149 @@ fn ship_pads(room: &RoomData, inputs: &RuntimeInputs<'_>, reports: &mut Reports)
     }
 }
 
+/// The ship models `FRoomShipPadTable::Build` makes on its pads: the
+/// player's ship on the player's pad (`CreatePlayerShip`, with the player's
+/// ship archetype), then each package's hull ship on its pad
+/// (`CreateForSaleShip`: the package's hull good's ship). Each loads the
+/// ship's `DA_archetype` with its companion's material files (no script
+/// set) and is placed with its `HpMount` on the pad. Without an engine no
+/// model is made.
+fn ship_objects(
+    room: &RoomData,
+    pads: &ShipPads,
+    inputs: &RuntimeInputs<'_>,
+    mut engine: Option<&mut (dyn InstanceEngine + '_)>,
+    reports: &mut Reports,
+) -> Vec<RoomShip> {
+    let game = inputs.game;
+    let player = pads
+        .pads
+        .iter()
+        .position(|p| p.player)
+        .map(|i| (i, true, inputs.player_ship_archetype));
+    let sale = pads.pads.iter().enumerate().filter_map(|(i, p)| {
+        let package = game.goods.find_by_id(p.sale)?;
+        let hull = game.goods.find_by_id(package.hull_good_id)?;
+        Some((i, false, hull.ship_arch_id))
+    });
+    let mut out = Vec::new();
+    for (pad, player, archetype) in player.into_iter().chain(sale) {
+        let Some(place) = room.ships.get(pad) else {
+            continue;
+        };
+        let mut object = load_ship_model(
+            archetype,
+            place.nickname.as_deref().unwrap_or_default(),
+            game,
+            engine.as_deref_mut(),
+            reports,
+        );
+        if let (Some(engine), Some(instance)) = (engine.as_deref_mut(), object.instance()) {
+            place_on_mount(engine, instance, &place.frame);
+        }
+        object.light_group = 3;
+        let y = place.frame.pos[1];
+        let shadow_height = if player {
+            y
+        } else {
+            // `Height - 1.6f`, evaluated in `f64` and stored to a float.
+            (f64::from(y) - f64::from(1.6f32)) as f32
+        };
+        out.push(RoomShip {
+            pad,
+            player,
+            archetype,
+            shadow_height,
+            object,
+        });
+    }
+    out
+}
+
+/// `MiscUtilLoadEngineInstance` on a ship archetype's model, as the ship
+/// objects' `Load` makes it: its `DA_archetype` with its companion's
+/// material files, no script set, the material entries kept. The flags
+/// are the room object's as constructed (visible, lit, fogged).
+fn load_ship_model(
+    archetype: u32,
+    name: &[u8],
+    game: &GameData,
+    engine: Option<&mut (dyn InstanceEngine + '_)>,
+    reports: &mut Reports,
+) -> RuntimeProp {
+    let root = game
+        .archetypes
+        .ships
+        .get(&archetype)
+        .map(|s| &s.eq_obj.root);
+    let mesh = root.map(|r| game.strings.get(r.da_archetype).to_vec());
+    let materials: Vec<Vec<u8>> = root
+        .map(|r| {
+            r.material_paths
+                .iter()
+                .map(|&(p, _)| game.strings.get(p).to_vec())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut entries = Vec::new();
+    let loaded = engine.and_then(|engine| {
+        let mesh = mesh.as_deref()?;
+        Some(engine.load_instance(mesh, None, &materials, Some(&mut entries), reports))
+    });
+    RuntimeProp {
+        name: name.to_vec(),
+        template: Vec::new(),
+        id: archetype,
+        found: root.is_some(),
+        mesh,
+        materials,
+        category: 1,
+        main: false,
+        visible: true,
+        lit: true,
+        fog: true,
+        running_lights: false,
+        light_group: 0,
+        layer: 0,
+        render: 0,
+        loaded,
+        scripts: ScriptSet::default(),
+        entries,
+    }
+}
+
+/// `GfShipPlaceOnMount`: the model placed so that its root archetype's
+/// `HpMount` lies on `frame` (the frame times the mount's inverse; a model
+/// without the hardpoint at the origin with no turn).
+fn place_on_mount(engine: &mut (dyn InstanceEngine + '_), instance: InstanceId, frame: &Frame) {
+    let summary = engine.hardpoints(Some(instance));
+    let (rotation, position) = summary
+        .entries
+        .iter()
+        .find(|e| e.instance == Some(instance) && e.name.eq_ignore_ascii_case(b"HpMount"))
+        .map_or((Matrix::IDENTITY, Vector::ZERO), |e| {
+            (e.info.orientation(), e.info.position())
+        });
+    // `ShipInverseFrame`: the transposed rotation and `-(R^T P)`.
+    let rotated = transpose_transform(&rotation, position);
+    let mut transposed = Matrix::IDENTITY;
+    for row in 0..3 {
+        for col in 0..3 {
+            transposed.m[row][col] = rotation.m[col][row];
+        }
+    }
+    let inverse = Transform {
+        rotation: transposed,
+        translation: Vector {
+            x: -rotated.x,
+            y: -rotated.y,
+            z: -rotated.z,
+        },
+    };
+    let placed = mul_transform(&instance_matrix(frame.pos, frame.orient), &inverse);
+    engine.place_instance(Some(instance), &placed);
+}
+
 /// `CreateRoomRuntime`'s data side for `room` (its ids `room_id` in
 /// `base_id`), in the reference's order: the props, the ship pads, the
 /// buttons.
@@ -860,7 +1045,7 @@ pub fn create(
     {
         scripts.load(Some(script));
     }
-    let animations = start_animations(room, &scripts, main_instance, engine);
+    let animations = start_animations(room, &scripts, main_instance, engine.as_deref_mut());
     let room_camera_info = setup_camera(room);
     let lights = room
         .lights
@@ -882,6 +1067,7 @@ pub fn create(
         })
         .collect();
     let pads = ship_pads(room, inputs, reports);
+    let ships = ship_objects(room, &pads, inputs, engine, reports);
     let buttons = buttons(room, base_id);
     RoomRuntime {
         camera_move: super::room_camera::CameraMove::default(),
@@ -890,6 +1076,7 @@ pub fn create(
         props,
         buttons,
         pads,
+        ships,
         lights,
         frame_lights: Vec::new(),
         frame_ambient: [0.0; 3],
@@ -1067,7 +1254,8 @@ impl RoomRuntime {
         for object in self.character_objects.iter_mut().filter_map(Option::take) {
             object.borrow_mut().destroy(engine);
         }
-        for prop in &mut self.props {
+        let ships = self.ships.iter_mut().map(|s| &mut s.object);
+        for prop in self.props.iter_mut().chain(ships) {
             if let Some(instance) = prop.instance() {
                 engine.destroy_instance(instance);
             }
@@ -1174,6 +1362,32 @@ mod tests {
         fn play_launch_script(&mut self) {
             self.0.push("launch".into());
         }
+        fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+            self.0.push(format!(
+                "open {} {close_first}",
+                String::from_utf8_lossy(name)
+            ));
+        }
+    }
+
+    #[test]
+    fn the_vendor_buttons_open_their_windows() {
+        let mut host = Doors::default();
+        for behavior in [2, 3, 5] {
+            let mut b = RoomButton {
+                behavior,
+                ..RoomButton::default()
+            };
+            b.activate(&mut host);
+        }
+        assert_eq!(
+            host.0,
+            [
+                "open NN_News true",
+                "open NN_MissionVendor false",
+                "cursor true"
+            ]
+        );
     }
 
     #[test]

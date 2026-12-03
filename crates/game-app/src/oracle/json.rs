@@ -135,6 +135,18 @@ impl OracleJson {
         self
     }
 
+    /// `Bytes(nullptr, value)` (`HexBytes` of an element): lower-case hex,
+    /// as an element of the open array.
+    pub fn item_bytes(&mut self, value: &[u8]) -> &mut Self {
+        self.sep(None);
+        self.text.push('"');
+        for b in value {
+            let _ = write!(self.text, "{b:02x}");
+        }
+        self.text.push('"');
+        self
+    }
+
     /// `BeginObject`.
     pub fn begin_object(&mut self, name: &str) -> &mut Self {
         self.sep(Some(name));
