@@ -226,6 +226,18 @@ fn the_engine_draws_frames_of_the_original_data() {
     engine.ui_mut().expect("the interface").cursor_drawn = true;
     let shown = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
     assert!(shown.cursor, "the arrow again once the flag is up");
+    // Nor while the interface option (6) or "DRAW MOUSE" (0xe) is off.
+    for option in [
+        neuron_client::engine::options::INTERFACE,
+        neuron_client::engine::options::DRAW_MOUSE,
+    ] {
+        engine.options.set(option, 0);
+        let off = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
+        assert!(!off.cursor, "no cursor while option {option:#x} is off");
+        engine.options.set(option, 1);
+    }
+    let back = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
+    assert!(back.cursor, "the arrow again with both options on");
     assert!(engine.ui().is_some_and(|u| u.cursor_requests.is_empty()));
 
     // A ship through the scene engine (its materials and textures from
@@ -380,9 +392,10 @@ fn the_engine_draws_frames_of_the_original_data() {
         String::from_utf8_lossy(&played),
         events.len()
     );
-    // The five frames of the mouse check, the three of the fade and the
-    // six of the scene (one of them letterboxed).
-    assert_eq!(presents, 14);
+    // The eight frames of the mouse check (three of them the cursor's
+    // options), the three of the fade and the six of the scene (one of
+    // them letterboxed).
+    assert_eq!(presents, 17);
     assert!(ship_packets > 0, "the ship draws");
     assert!(character_packets > 0, "the character draws");
     for report in &reports {

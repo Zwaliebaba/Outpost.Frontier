@@ -907,6 +907,7 @@ impl<B: Backend + 'static> Engine<B> {
             position,
             self.ui.as_ref(),
             self.data.as_ref(),
+            &self.options,
             self.elapsed,
             &mut side.stack,
         );
@@ -1096,6 +1097,7 @@ fn draw_cursor<B: Backend + 'static>(
     position: Option<(i32, i32)>,
     ui: Option<&crate::ui::tree::Ui>,
     data: Option<&neuron_core::vfs::Host>,
+    options: &super::options::GameOptions,
     elapsed: f64,
     stack: &mut crate::render::stack::RenderStack<B>,
 ) -> Result<String, String> {
@@ -1121,6 +1123,11 @@ fn draw_cursor<B: Backend + 'static>(
     let Some(shape) = cursors.animate(elapsed as f32) else {
         return Err("the cursor's shape was not found".into());
     };
+    // Then nothing unless the interface option (6) and "DRAW MOUSE"
+    // (0xe) are on; the animation above has run either way.
+    if options.get(super::options::INTERFACE) == 0 || options.get(super::options::DRAW_MOUSE) == 0 {
+        return Err("the interface or DRAW MOUSE option is off".into());
+    }
     let Some(cursor) = cursors.current() else {
         return Err("no cursor selected".into());
     };
