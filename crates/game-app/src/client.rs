@@ -16,11 +16,12 @@
 //!
 //! - [`IntroFocus`] (client state 6): `Init`, `Destroy` and `Update` of
 //!   `client_state.cpp`'s `IntroFocus`, with the intro base entered at
-//!   `Init` and left by the menu (`LeaveIntroBase`) without the server.
-//!   Not ported: the intro base's per-frame tick and draw, its audio mode
-//!   and script events (D1107), the logo image (`Nav.LogoImage`) and its
-//!   fade (D1108); the mission-offer reset and the login manager's server
-//!   lists have no state yet.
+//!   `Init` and left by the menu (`LeaveIntroBase`) without the server,
+//!   its scene ticked and drawn behind the menu, the audio mode and the
+//!   sound mixer's tick in each menu frame, and the logo image
+//!   (`Nav.LogoImage`) loaded, drawn and released (D1108). Not ported: the
+//!   script events and the fade's draw (D1107); the mission-offer reset
+//!   and the login manager's server lists have no state yet.
 //! - [`SpaceEnvironment`] (client state 2, `SpaceApp`):
 //!   [`crate::space_state::enter_space`], then stream B's
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
@@ -142,6 +143,29 @@ pub trait Interface {
     fn effect_shape_handle(&mut self, _name: &[u8], _frame: i32) -> Option<u32> {
         None
     }
+    /// `SetClientAudioMode(mode)` on the client's sounds.
+    fn set_client_audio_mode(&mut self, mode: i32) {
+        self.with_sound(&mut |s| s.set_audio_mode(mode));
+    }
+    /// `TickClientSoundMixer(nullptr, dt)` at the state's place in its
+    /// update: whether the client's sounds were ticked (the engine's frame
+    /// then leaves them, [`neuron_client::engine::FrameInput::sounds_ticked`]);
+    /// nothing without an engine.
+    fn tick_sound_mixer(&mut self, _dt: f32) -> bool {
+        false
+    }
+    /// The intro menu's logo (`IntroFocus +0x210`, `Image::Load`): the
+    /// picture `name` under the data root's directory `dir` (the intro
+    /// configuration's `TgaPath`); whether one is loaded. None without an
+    /// engine.
+    fn load_logo(&mut self, _dir: &[u8], _name: &[u8]) -> bool {
+        false
+    }
+    /// `Image::Draw` of the logo in this frame's draw, between the room
+    /// and the interface; nothing without a logo.
+    fn draw_logo(&mut self) {}
+    /// `Image::Release` of the logo.
+    fn release_logo(&mut self) {}
     /// `f` on the UI manager beside the oracle mode's device (the
     /// renderer's screenshot, the window's posted keys); without an engine
     /// a device that has neither.
@@ -222,6 +246,21 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     }
     fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
         Engine::effect_shape_handle(self, name, frame)
+    }
+    fn tick_sound_mixer(&mut self, dt: f32) -> bool {
+        self.tick_client_sound_mixer(dt);
+        true
+    }
+    fn load_logo(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        self.load_screen_image(dir, name)
+    }
+    /// With the reference build's widescreen support the menu's logo goes
+    /// with the column to the left edge (`ImageSetWidescreenAlign(-1)`).
+    fn draw_logo(&mut self) {
+        self.draw_screen_image(neuron_client::engine::screen_image::ImageAlign::Left);
+    }
+    fn release_logo(&mut self) {
+        self.release_screen_image();
     }
     fn with_oracle_device(
         &mut self,
@@ -329,6 +368,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
     pub skip_frame_draw: bool,
+    /// The state's update ran the client's sound tick this frame
+    /// (`TickClientSoundMixer` in `MenuStateDriverUpdate`): the engine's
+    /// frame after it leaves the sounds ([`Interface::tick_sound_mixer`]).
+    pub sounds_ticked: bool,
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
@@ -407,7 +450,7 @@ pub struct ClientCore<'a, C: Clock> {
     ),
     start_server: StartLocalServer<'a>,
     request: LocalServerRequest,
-    now: Box<dyn FnMut() -> f64 + 'a>,
+    pub(crate) now: Box<dyn FnMut() -> f64 + 'a>,
 }
 
 /// The client's state (record 0009 point 1): the interface and the rest.
@@ -496,6 +539,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 scan_notice: None,
                 scan_notice_good: 0,
                 skip_frame_draw: false,
+                sounds_ticked: false,
                 hud_ini: None,
                 intro_config: crate::intro::config::IntroConfigState::default(),
                 intro_base_leave: false,
@@ -806,6 +850,44 @@ impl<C: Clock> ClientCore<'_, C> {
                 p.finish_delete(ui, &mut login);
             }
         });
+    }
+
+    /// The parts of the client the windows' requests reach, borrowed apart
+    /// from the rest (decision O70 (3)).
+    pub(crate) fn request_parts(&mut self) -> RequestParts<'_> {
+        RequestParts {
+            link: &mut self.link,
+            session: &mut self.session,
+            now: &mut *self.now,
+        }
+    }
+}
+
+/// A window's call on the client (decision O70): pushed with
+/// [`Ui::request`] where the reference's window makes the call, served by
+/// [`RequestParts::serve`] when the call that ran the window returns (the
+/// input router's dispatch, the oracle's line, a top-level window's
+/// update). The rows the channel serves add their requests here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientRequest {}
+
+/// The client's fields the requests act on, each its own `&mut`, so the
+/// caller can lend them beside the ones it keeps (the input router's key
+/// route, the oracle's script host).
+pub struct RequestParts<'p> {
+    pub link: &'p mut Option<ClientLink<LocalClientEnd>>,
+    pub session: &'p mut Option<Box<dyn Session>>,
+    pub now: &'p mut dyn FnMut() -> f64,
+}
+
+impl RequestParts<'_> {
+    /// One request served with the interface back (a request of another
+    /// type is not the client's and is dropped).
+    pub fn serve(&mut self, _ui: &mut Ui, request: Box<dyn std::any::Any>) {
+        let Ok(request) = request.downcast::<ClientRequest>() else {
+            return;
+        };
+        match *request {}
     }
 }
 
@@ -1770,7 +1852,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
         let out = run.out.clone();
+        let mut parts = RequestParts {
+            link: &mut core.link,
+            session: &mut core.session,
+            now: &mut *core.now,
+        };
         self.interface.with_oracle_device(&mut |ui, device| {
+            let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+                parts.serve(ui, request);
+            };
             run.script.frame_tick(&mut ClientHost {
                 device,
                 out: &out,
@@ -1782,6 +1872,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 nn_screen_up,
                 in_transition,
                 gates: None,
+                serve: Some(&mut serve),
             });
         });
         let frame = run.script.frame();
@@ -1915,7 +2006,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
-        ui.update_all(dt);
+        let mut parts = self.core.request_parts();
+        ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, request));
         self.core.serve_load_game_page(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The mission message's answers and its close.
@@ -2007,16 +2099,19 @@ impl IntroFocus {
     /// (`SetFadeImmediate(1.0)`, `SetFadeTarget(0, 1 / GetFadeDuration())`),
     /// then the controller reset, the base entered at its start room
     /// (`EnterClientLocationBase`) and the navigation bar destroyed
-    /// (`NavBarDestroy`); the scene tick's rest (`+0x230`) zeroed. The Gf
-    /// script manager registers for `USER_CANCEL` (`RegisterEvents`,
+    /// (`NavBarDestroy`); the scene tick's rest (`+0x230`) zeroed. The
+    /// audio mode is set to 3 (`SetClientAudioMode(3)`) before the fade.
+    /// The Gf script manager registers for `USER_CANCEL` (`RegisterEvents`,
     /// `client_state.cpp:215`) between the fade and the controller's
-    /// reset. Not ported (D1107): the audio mode.
+    /// reset.
     fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let core = &mut cx.core;
         core.location.no_server_notify = true;
         let base = neuron_core::id::create_id(core.intro_config.intro_base().as_bytes());
         self.nav.flag_22c = false;
         self.script_ms_remainder = 0.0;
+        cx.interface.set_client_audio_mode(3);
+        let core = &mut cx.core;
         fade_from_black(&mut core.cinema.fade);
         core.events.borrow_mut().register_handler(
             crate::hud_events::Handler::GfScriptManager,
@@ -2071,10 +2166,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// reset, the intro mode's request latched; latch 2 or 4 goes back to
     /// the game's return (state 0x13), 3 to the server list (5), 0 and 1 to
     /// the column (1), and every latch but 2, 3 and 4 starts single player,
-    /// state 0xd when that fails. Then the cursor, and the intro base
-    /// entered when the intro draws its scripts and the latch is not 4
-    /// ([`IntroFocus::enter_intro_base`]). The logo (D1108) is not
-    /// ported.
+    /// state 0xd when that fails. Then the logo loaded
+    /// (`Nav.LogoImage.Load(GetIntroConfigState()->Logo)`, from the
+    /// configuration's `TgaPath`: with CI's configuration the name is
+    /// empty and nothing loads), the cursor, and the intro base entered
+    /// when the intro draws its scripts and the latch is not 4
+    /// ([`IntroFocus::enter_intro_base`]).
     fn init(&mut self, cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
         let core = &mut cx.core;
         core.shutdown_server_connection();
@@ -2095,6 +2192,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             }
         }
         self.nav.active_page = None;
+        // The result is not read.
+        let config = &cx.core.intro_config;
+        let _ = cx
+            .interface
+            .load_logo(config.tga_path.text(), config.logo.text());
         // MouseSetCursor("Arrow", true); SetClientMouseCursorDrawFlag(1).
         if let Some(ui) = cx.interface.ui() {
             ui.set_mouse_cursor(b"Arrow", true);
@@ -2108,21 +2210,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     }
 
     /// `IntroFocus::Destroy`: the shown page released, then the column and
-    /// the pages destroyed.
+    /// the pages destroyed, and the logo released (`Image::Release`).
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
         self.room_camera = None;
-        let Some(ui) = cx.interface.ui() else {
-            return;
-        };
-        self.nav.release_active_page(ui);
-        let pages = [
-            self.nav.column,
-            cx.core.load_game_page,
-            cx.core.options_page,
-        ];
-        for page in pages.into_iter().flatten() {
-            ui.destroy(page);
+        if let Some(ui) = cx.interface.ui() {
+            self.nav.release_active_page(ui);
+            let pages = [
+                self.nav.column,
+                cx.core.load_game_page,
+                cx.core.options_page,
+            ];
+            for page in pages.into_iter().flatten() {
+                ui.destroy(page);
+            }
         }
+        cx.interface.release_logo();
     }
 
     /// Slot 10 is a bare `RET`.
@@ -2135,14 +2237,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     }
 
     /// `MenuStateDriverUpdate`: the driver (with `LeaveIntroBase`), the
+    /// audio mode and the sound mixer's tick (`SetClientAudioMode(3)`,
+    /// `TickClientSoundMixer(nullptr, dt)` with the uncapped time), the
     /// early return of a call that entered a state (its frame is not
     /// drawn), then the intro scene's tick when the intro draws its
     /// scripts: the frame time capped at 0.2, the room scene's tick
     /// ([`crate::base::gameflow::tick_room_scene`]) with the `+0x230`
     /// rest. The menu's draw is the engine's frame after it: the room
-    /// through its camera, then the interface. Not ported (D1107): the
-    /// audio mode and the sound mixer's tick (`SetClientAudioMode(3)`,
-    /// `TickClientSoundMixer`) and the logo; `DrawFade` (D1714).
+    /// through its camera, the logo (`Nav->LogoImage.Draw()`), then the
+    /// interface. Not ported: `DrawFade` (D1714).
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let ClientContext { interface, core } = &mut *cx;
         let Some(ui) = interface.ui() else {
@@ -2155,9 +2258,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         if std::mem::take(&mut cx.core.intro_base_leave) {
             self.leave_intro_base(cx);
         }
+        cx.interface.set_client_audio_mode(3);
+        if cx.interface.tick_sound_mixer(dt) {
+            cx.core.sounds_ticked = true;
+        }
         if self.nav.entered {
             return code;
         }
+        cx.interface.draw_logo();
         if cx.core.intro_config.draw_scripts {
             let dt = intro_scene_dt(dt);
             let remainder = &mut self.script_ms_remainder;
@@ -2539,6 +2647,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if entry != SpaceEntry::Entered {
             return false;
         }
+        // `FadeIn(true)` (`space_state.cpp:966`, after the cameras' load):
+        // the screen covered and fading in, whatever fade the state before
+        // left (the launch script's fade to black).
+        core.cinema.fade.fade_in(true);
         let system = space_state::player_system(link);
         let surface = cx
             .interface
@@ -2764,8 +2876,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 skip,
                 dt,
                 space_state::WeaponsFrame { options, fx },
+                &mut core.entry_fields,
             );
         });
+        // The sound block (`space_state.cpp:1096-1101`): the active
+        // camera's sound mode (`SetClientAudioMode(GetSoundMode())`); the
+        // mixer's tick with the camera is the engine's frame's (D521).
+        if had_camera && let Some(mode) = app.cameras.active() {
+            interface.set_client_audio_mode(mode.sound_mode());
+        }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
         for effect in std::mem::take(&mut app.script_effects) {
