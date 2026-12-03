@@ -726,15 +726,16 @@ impl Widget for NnPlayerInfo {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `NN_PlayerInfo::Draw`: nothing with the HUD option off; else the
-    /// rows, then `WinControl::Draw`. (The bars' quads and the stats
-    /// request: D1151.)
+    /// `NN_PlayerInfo::Draw` (`nn_player_info.cpp:429`): nothing with the
+    /// HUD option off; else the rows, then `WinControl::Draw` (:486): the
+    /// info window's frame mesh `Create` set (:182), then the children.
+    /// (The bars' quads after it and the stats request: D1151.)
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.game_option(GAME_OPT_HUD) == 0 {
             return;
         }
         self.draw_rows(ui);
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)

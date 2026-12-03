@@ -568,8 +568,9 @@ fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMap
         player_system_hidden: navmap::HIDDEN_SYSTEMS
             .iter()
             .any(|n| create_id(n) == base.system),
-        waypoint_count: 0,
-        best_path_count: 0,
+        player_system_nav_map_scale: Some(system.nav_map_scale),
+        waypoints: Vec::new(),
+        route: None,
     }
 }
 
@@ -732,6 +733,7 @@ fn run_roster(dir: &Path, catalogs: &TextCatalogs) -> Roster {
                     ship_name: None,
                     location_name: None,
                 },
+                character_id: Vec::new(),
             })
         })
         .collect();
@@ -883,6 +885,108 @@ fn the_panels_equal_the_cpp_clients_dumps() {
     // USER_PAUSE, then the pause menu's fifth row (quit), which raises the
     // "quit?" box under it; USER_CANCEL closes the menu and the box.
     confirm_quit(&mut engine, &events, &text);
+}
+
+/// The navigation map's objective rows and the info panel the rows sit
+/// beside, by name: the three boxes, their scroll bar and texts, the
+/// "clear all waypoints" button and caption, the abort button and caption
+/// and the info title.
+const NAVMAP_ROW_NODES: [&str; 12] = [
+    "NavMapMissionObjective1",
+    "NavMapMissionObjective2",
+    "NavMapMissionObjective3",
+    "NavMapMissionObjectiveScroll",
+    "NavMapMissionObjectiveText1",
+    "NavMapMissionObjectiveText2",
+    "NavMapMissionObjectiveText3",
+    "NavMapClearAllWaypointsButton",
+    "NavMapClearAllWaypointsText",
+    "NavMapAbortMissionButton",
+    "NavMapAbortMissionText",
+    "NavMapInfoTitle",
+];
+
+/// The navigation map of the bar's run (`nn_bar.txt`, run b1, the first
+/// base loaded from its save; `OUTPOST_CLIENT_ORACLE_ROOT`'s `b1`): opened
+/// through `USER_NAV_MAP` with the run's input and its window compared
+/// with the dump labelled `nn-navmap`. The run's
+/// server sets the mission objectives without records and the player has
+/// no waypoints, so the objective rows are hidden in both; their nodes
+/// (`NAVMAP_ROW_NODES`) are checked by name as well.
+#[test]
+fn the_navigation_map_equals_the_bar_runs_dump() {
+    let Some(dir) =
+        std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(|r| PathBuf::from(r).join("b1"))
+    else {
+        println!(
+            "notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; the navigation map of b1 was not compared"
+        );
+        return;
+    };
+    let text = fs::read_to_string(dir.join("tree.jsonl")).expect("tree.jsonl");
+    let session = fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
+    let base = run_base(&dir);
+    let data = game_data();
+    let Some((mut engine, events)) = bar_engine() else {
+        return;
+    };
+    let (dump, cpp) = cpp_nodes(&text, "nn-navmap");
+    let input = navmap_input(&dir, &data, base, dump_frame(&text, dump));
+    assert!(input.waypoints.is_empty() && input.route.is_none());
+    let inputs = Rc::new(RefCell::new(PanelInputs {
+        navmap: input,
+        ..PanelInputs::default()
+    }));
+    {
+        let ui = engine.ui_mut().unwrap();
+        ui.cursor_drawn = true;
+        let bar = ui.find_by_name(main_button::CLASS);
+        main_button::set_gates(
+            ui,
+            bar,
+            BarGates {
+                docked: true,
+                ..BarGates::default()
+            },
+        );
+        main_button::set_panel_maker(ui, bar, Box::new(SharedPanelMaker(Rc::clone(&inputs))));
+    }
+    // The rows' nodes of the C++ dump, by name.
+    let theirs = subtree(&cpp, "NeuroNetNavMap");
+    for name in NAVMAP_ROW_NODES {
+        assert!(
+            theirs
+                .iter()
+                .any(|l| field(l, "name") == format!("\"{name}\"")),
+            "{name} in the C++ dump {dump}"
+        );
+    }
+    // Opened at the script's frame and compared at the dump's.
+    let start = script_frame(&session, "command USER_NAV_MAP");
+    let mut at = start;
+    check_gates(&mut engine, &session, start, 0x63);
+    events.borrow_mut().record.down = true;
+    assert!(
+        dispatch(engine.ui_mut().unwrap(), &events, 0x63, 1),
+        "the bar takes USER_NAV_MAP"
+    );
+    run_to(&mut engine, &mut at, dump_frame(&text, dump));
+    let port = dump_nodes(engine.ui_mut().unwrap(), dump).nodes;
+    let ours = subtree(&port, "NeuroNetNavMap");
+    let by_name = |lines: &[String], name: &str| {
+        lines
+            .iter()
+            .find(|l| field(l, "name") == format!("\"{name}\""))
+            .cloned()
+    };
+    for name in NAVMAP_ROW_NODES {
+        assert_eq!(by_name(&ours, name), by_name(&theirs, name), "{name}");
+    }
+    println!(
+        "tree.jsonl dump {dump} (nn-navmap): the {} objective row and info nodes are equal",
+        NAVMAP_ROW_NODES.len()
+    );
+    compare_window(&mut engine, &text, "nn-navmap", "NeuroNetNavMap", 108);
 }
 
 /// The pause menu's quit and its yes/no box (`NN_Confirm`) against the
@@ -1401,8 +1505,8 @@ fn the_arrival_caption_waits_types_holds_and_goes() {
 /// `newplayer.fl`, no ship, and with `OUTPOST_CLIENT_ORACLE_BASE_DIR` set
 /// the run's base, visit map (`SendCommonSetVisitedState`, as the receiver
 /// reads it) and mission log. They are the inputs the comparison above gives
-/// the panels, but the dealers' rank and feeling, which the own inventory
-/// does not read (D1260). Without a run the base is the first base of the
+/// the panels, with no rank answer (rank 0) and no vibe store (feeling 1),
+/// which only the dealers read. Without a run the base is the first base of the
 /// saves (`he01_01_Base`), with an empty visit map and log.
 #[test]
 fn the_clients_panel_sources_give_the_compared_inputs() {
@@ -1451,18 +1555,24 @@ fn the_clients_panel_sources_give_the_compared_inputs() {
             source: Some(&host),
             server: 1,
             player: Some(&player),
+            story_star: None,
             base_id: base,
             base_loads: 1,
             market: Some(&market),
             space_system: 0,
             single_player: true,
+            vibes: None,
+            player_vibe: -1,
         },
         &mut inputs,
     );
 
+    // No rank answer arrived (`G_PlayerRankLevel`'s 0; run r1 answers 0 at
+    // each dealer); without the session's vibe store the feeling is 1, as
+    // the store answers for a missing record.
     let expected = InventoryInput {
         rank_level: 0,
-        base_feeling: 0.0,
+        base_feeling: 1.0,
         ..inventory_input(&data, base)
     };
     assert_eq!(inputs.inventory, expected);

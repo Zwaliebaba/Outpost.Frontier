@@ -6,6 +6,7 @@
 
 #include "content.h"   // IDLL, CreateInstance / DestroyInstance, pub::Controller::EMessage
 #include "rpc_iclient.h"
+#include "common_reputation.h"  // Costume (SimStubCostume)
 
 #include <windows.h>
 
@@ -240,6 +241,15 @@ void SimStubUintArray(FOracleJson& J, char const* Name, unsigned int const* Valu
     for (int Index = 0; Index < Count; ++Index)
         J.Uint(nullptr, Values[Index]);
     J.EndArray();
+}
+
+void SimStubCostume(FOracleJson& J, char const* Name, Costume const& Value)
+{
+    Costume Defined = Value;
+    unsigned const Count = Value.AccessoryCount < 8u ? Value.AccessoryCount : 8u;
+    for (unsigned Index = Count; Index < 8u; ++Index)
+        Defined.AccessoryIds[Index] = 0;
+    J.Bytes(Name, &Defined, sizeof(Defined));
 }
 
 // GetClientInterface is declared dllexport by rpc_iclient.h; the others are exported by

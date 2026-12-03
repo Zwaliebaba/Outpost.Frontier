@@ -165,3 +165,34 @@ fn the_fire_step_fires_the_first_frame_without_a_list_and_counts_the_broadcasts(
     assert!(!cam.fire_held);
     assert_eq!(cam.fire_broadcasts, 2);
 }
+
+#[test]
+fn the_cinematic_latch_needs_a_watched_ship() {
+    let world = World::new(Arc::new(GameData::default()), WorldConfig::default());
+    assert_eq!(cinematic_latch(&world, None, false), None);
+}
+
+#[test]
+fn the_latch_hides_the_cursor_and_brings_the_bars_in_only_when_they_are_out() {
+    // Excluded: the cursor off; the bars to 1 unless they show.
+    assert_eq!(
+        apply_latch(CinematicLatch::Excluded, false),
+        (false, Some(1.0))
+    );
+    assert_eq!(apply_latch(CinematicLatch::Excluded, true), (false, None));
+    // Not excluded: the cursor on; the bars to 0 only while they show.
+    assert_eq!(apply_latch(CinematicLatch::Clear, true), (true, Some(0.0)));
+    assert_eq!(apply_latch(CinematicLatch::Clear, false), (true, None));
+}
+
+#[test]
+fn the_fire_command_is_ignored_while_the_cursor_is_the_arrow() {
+    let mut ui = ui();
+    let mut cam = HudCameraEvents::default();
+    ui.current_cursor = Some(b"ARROW".to_vec());
+    assert!(!on_event(&mut ui, &mut cam, EVENT_FIRE, &record(true)));
+    assert!(!cam.fire_held && !cam.fire_changed, "the arrow ignores it");
+    ui.current_cursor = Some(b"Cross".to_vec());
+    assert!(!on_event(&mut ui, &mut cam, EVENT_FIRE, &record(true)));
+    assert!(cam.fire_held && cam.fire_changed);
+}

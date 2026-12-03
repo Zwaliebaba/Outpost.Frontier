@@ -233,6 +233,39 @@ pub fn make_path(dir: &[u8], fname: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `GetFileSysPath(dest, rel_or_abs, filesys)` (`common_misc.cpp`). `root`
+/// is what the file system (`filesys`, else `NeuronRuntime::Data`) gives
+/// as its root through `GetFileSysPath(root, 0x104)`
+/// ([`super::FileSystem::file_sys_path`] with [`JOIN_CHARS`]); `None` when
+/// both are null.
+///
+/// * A null `rel_or_abs` gives the empty string.
+/// * An absolute one, a leading `\`, or a non-empty name whose second byte
+///   is `:`, is copied as it is (a leading `/` is not absolute here).
+/// * Otherwise, without a file system, the empty string; with one,
+///   [`make_path`] of the root and the name: `.\` prefixes and `..` stay as
+///   they are, so a name the function already resolved against a relative
+///   root is joined to it a second time.
+///
+/// The C++ copies and joins into the caller's `MAX_PATH` buffer without a
+/// bound; a result longer than 259 bytes overruns it there, and is kept
+/// whole here.
+#[must_use]
+pub fn get_file_sys_path(rel_or_abs: Option<&[u8]>, root: Option<&[u8]>) -> Vec<u8> {
+    let Some(rel_or_abs) = rel_or_abs.map(c_str) else {
+        return Vec::new();
+    };
+    let abs_slash = rel_or_abs.first() == Some(&b'\\');
+    let abs_drive = !rel_or_abs.is_empty() && rel_or_abs.get(1) == Some(&b':');
+    if abs_slash || abs_drive {
+        return rel_or_abs.to_vec();
+    }
+    match root {
+        Some(root) => make_path(root, rel_or_abs),
+        None => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +347,46 @@ mod tests {
         assert_eq!(make_path(b"dir", b"x.utf"), b"dir\\x.utf");
         assert_eq!(make_path(b"dir/", b"x.utf"), b"dir/x.utf");
         assert_eq!(make_path(b"", b"x.utf"), b"x.utf");
+    }
+
+    #[test]
+    fn file_sys_paths() {
+        let p = |rel: Option<&[u8]>, root: Option<&[u8]>| {
+            String::from_utf8(get_file_sys_path(rel, root)).unwrap()
+        };
+        let data: Option<&[u8]> = Some(b".\\data");
+        // The shipped data path: one resolution, then the second one the
+        // intro configuration makes (dataconfig_progress.cpp).
+        let once = p(Some(b"interface\\intro.ini"), data);
+        assert_eq!(once, ".\\data\\interface\\intro.ini");
+        assert_eq!(
+            p(Some(once.as_bytes()), data),
+            ".\\data\\.\\data\\interface\\intro.ini"
+        );
+        // Absolute names are left alone, against any root.
+        assert_eq!(p(Some(b"\\abs\\x.ini"), data), "\\abs\\x.ini");
+        assert_eq!(p(Some(b"C:\\data\\x.ini"), data), "C:\\data\\x.ini");
+        assert_eq!(p(Some(b"C:x.ini"), None), "C:x.ini");
+        assert_eq!(p(Some(b"9:x"), data), "9:x");
+        // An absolute data root: the second resolution keeps the first's.
+        let abs: Option<&[u8]> = Some(b"C:\\Game\\data");
+        let once = p(Some(b"interface\\intro.ini"), abs);
+        assert_eq!(once, "C:\\Game\\data\\interface\\intro.ini");
+        assert_eq!(p(Some(once.as_bytes()), abs), once);
+        // A `/` is not absolute; the root's own separator is kept.
+        assert_eq!(p(Some(b"/x.ini"), data), ".\\data\\/x.ini");
+        assert_eq!(p(Some(b"x.ini"), Some(b"data/")), "data/x.ini");
+        assert_eq!(p(Some(b"x.ini"), Some(b"")), "x.ini");
+        // `.\` and `..` are not folded.
+        assert_eq!(p(Some(b".\\x.ini"), data), ".\\data\\.\\x.ini");
+        assert_eq!(p(Some(b"..\\x.ini"), data), ".\\data\\..\\x.ini");
+        // Null name, empty name, no file system.
+        assert_eq!(p(None, data), "");
+        assert_eq!(p(Some(b""), data), ".\\data\\");
+        assert_eq!(p(Some(b"x.ini"), None), "");
+        assert_eq!(p(Some(b"\\x.ini"), None), "\\x.ini");
+        // A one-byte name has no second byte; the name ends at a NUL.
+        assert_eq!(p(Some(b":"), data), ".\\data\\:");
+        assert_eq!(p(Some(b"a\0:b"), data), ".\\data\\a");
     }
 }
