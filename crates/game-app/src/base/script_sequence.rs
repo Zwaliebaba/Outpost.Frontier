@@ -915,6 +915,27 @@ impl GfScript {
         }
     }
 
+    /// The engine the script's props live in.
+    #[must_use]
+    pub fn scene(&self) -> Option<&neuron_client::engine::SceneHandle> {
+        self.scene.as_ref()
+    }
+
+    /// The instances of the script's props that are detached
+    /// (`FObjectProp::bDetached`, set by the hardpoint connections): their
+    /// own draw and their teardown leave them alone.
+    #[must_use]
+    pub fn detached_instances(&self) -> Vec<neuron_core::scene::InstanceId> {
+        self.spawned
+            .iter()
+            .flatten()
+            .filter_map(|o| match &o.borrow().kind {
+                ComponentKind::Compound(k) if k.detached => k.instance,
+                _ => None,
+            })
+            .collect()
+    }
+
     /// `Teardown`, once: every spawned object stopped and detached from
     /// the engine, both names freed.
     fn teardown(
@@ -938,10 +959,15 @@ impl GfScript {
                 engine.player.detach(index as i32);
             }
         }
-        // `ClearProps`: each prop deleted with its instance; its material
-        // entries stay counted (D1708).
+        // `ClearProps`: each prop deleted with its instance, unless the prop
+        // is detached (`~FObjectProp`: joined to another object, whose
+        // instance tree it now belongs to); its material entries stay
+        // counted (D1708).
+        let detached = self.detached_instances();
         for prop in self.props.drain(..) {
-            if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance()) {
+            if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance())
+                && !detached.contains(&instance)
+            {
                 scene.destroy_instance(instance);
             }
         }
@@ -1245,6 +1271,7 @@ impl GfScript {
                             let mut c = Controls {
                                 component: o.clone(),
                                 pool: sc.pool.clone(),
+                                spawned: None,
                             };
                             c.set_position(info.frame.pos);
                             c.set_orientation(info.frame.orient);
@@ -1337,6 +1364,9 @@ impl GfScript {
                 snd.resolve_voice(voice, talker.as_deref(), &mut bgcs, &mut draw);
             }
         }
+        // `SetSpawnTable`: every object's controls reach the others by
+        // index (the hardpoint connections).
+        let table: super::scene_components::SpawnTable = Rc::new(spawned.clone());
         for (index, object) in spawned.iter().enumerate() {
             if let Some(o) = object {
                 engine.player.attach(
@@ -1344,6 +1374,7 @@ impl GfScript {
                     Box::new(Controls {
                         component: o.clone(),
                         pool: sc.pool.clone(),
+                        spawned: Some(table.clone()),
                     }),
                 );
             }
@@ -1376,6 +1407,7 @@ impl GfScript {
             let mut c = Controls {
                 component: o.clone(),
                 pool: sc.pool.clone(),
+                spawned: None,
             };
             if snap.kind == entity::CAMERA {
                 c.set_fov(snap.camera[0]);

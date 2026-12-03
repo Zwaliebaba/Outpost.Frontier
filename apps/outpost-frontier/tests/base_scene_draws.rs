@@ -11,6 +11,14 @@
 //!   `ApplyObjectLighting`): props are drawn with room lights linked, and
 //!   scene draws reach the backend with lights enabled. The room's five
 //!   characters are drawn, out of the story scene's view.
+//! - `the_smokers_cigarette_follows_his_hand`: the first base's arrival
+//!   scene (Sinclair's, `s002xe_nrml_sinclair_li_01_cityscape_01.thn`)
+//!   connects its PDA and, about 9.8 s in, its cigarette to the extras'
+//!   hands (`CONNECT_HARDPOINTS`, the owner's report of a missing
+//!   cigarette, 2026-12-03): both props are detached (their own draw skips
+//!   them) and the cigarette's instance is a child in the smoker's tree,
+//!   which the character's draw renders. `basic_play.txt` waits 400 more
+//!   frames for it.
 //! - `the_bar_draws_its_characters` (`OUTPOST_CLIENT_ORACLE_ROOT`):
 //!   `bar_screens.txt` from v1's user folder into the bar, whose
 //!   characters are drawn and, where the room camera sees them, submit
@@ -218,10 +226,21 @@ fn drive(
     last_frame: u32,
     judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
 ) {
+    drive_with(script, |text| text, user, last_frame, judge);
+}
+
+/// [`drive`] over the script's text as `edit` leaves it.
+fn drive_with(
+    script: &str,
+    edit: impl FnOnce(String) -> String,
+    user: &Path,
+    last_frame: u32,
+    judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
+) {
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../CppSource/OutpostFrontier/oracle")
         .join(script);
-    let text = fs::read_to_string(&script_path).expect("the oracle script");
+    let text = edit(fs::read_to_string(&script_path).expect("the oracle script"));
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -438,8 +457,10 @@ fn the_first_base_draws_its_room() {
     assert_eq!(backdrops, 9, "the room's backdrops draw as backdrops");
     // The room's 27 props and the scenes' 9 script props (`FObjectProp`s
     // in `G_RoomObjects`): the sky domes, and the story scene's armoured
-    // transport, maglev, two ships and three small props.
-    assert_eq!(rooms, 36, "the scenes' props are room objects");
+    // transport, maglev, two ships, cigarette and PDA. The PDA is already
+    // joined to an extra's hand (detached), so its own draw skips it
+    // (`FObjectProp::DrawOpaque`) and 35 are drawn.
+    assert_eq!(rooms, 35, "the scenes' props are room objects");
     assert!(camera, "the gameflow state's room camera draws the frame");
     assert!(
         letterboxed >= rooms,
@@ -750,4 +771,86 @@ fn the_bar_places_its_characters() {
             );
         }
     }
+}
+
+/// The frame the cigarette is judged in: Sinclair's scene joins it about
+/// 9.8 s after the landing's 2175.
+const CIGARETTE_FRAME: u32 = 2520;
+
+#[test]
+fn the_smokers_cigarette_follows_his_hand() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("cigarette");
+    let mut judged = None;
+    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    drive_with(
+        "basic_play.txt",
+        longer,
+        &user,
+        CIGARETTE_FRAME,
+        &mut |cx, _| {
+            if cx.core.frame != CIGARETTE_FRAME {
+                return false;
+            }
+            let sequences = &cx.core.location_parts.sequences;
+            let found = sequences
+                .sequences()
+                .flat_map(|(_, s)| s.entries.iter())
+                .filter_map(|e| e.script.as_ref())
+                .find(|s| {
+                    s.script_file.as_deref().is_some_and(|f| {
+                        String::from_utf8_lossy(f)
+                            .to_ascii_lowercase()
+                            .contains("s002xe_nrml_sinclair")
+                    })
+                })
+                .map(|script| {
+                    let detached = script.detached_instances();
+                    script
+                        .props
+                        .iter()
+                        .filter_map(|p| {
+                            let instance = p.instance()?;
+                            let parent = script
+                                .scene()
+                                .and_then(|s| s.with_scene(|e| e.instance_parent(Some(instance))));
+                            Some((
+                                String::from_utf8_lossy(&p.name).into_owned(),
+                                detached.contains(&instance),
+                                parent.is_some(),
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                });
+            judged = found;
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let props = judged.expect("Sinclair's scene plays in the first base");
+    println!("frame {CIGARETTE_FRAME}: the scene's props (name, detached, joined) {props:?}");
+    assert!(
+        props
+            .iter()
+            .any(|(n, detached, joined)| n == "prop_cigarette_2" && *detached && *joined),
+        "the cigarette is joined to the smoker's hand: {props:?}"
+    );
+    // The PDA's connect came earlier: its prop is detached (the join's
+    // instance is the one holding its hardpoint, as the reference's).
+    assert!(
+        props
+            .iter()
+            .any(|(n, detached, _)| n == "Char_Extra_04_pda_2" && *detached),
+        "the PDA is detached: {props:?}"
+    );
+    assert!(
+        props
+            .iter()
+            .filter(|(n, ..)| n.starts_with("Prop_") || n.starts_with("rtcprop"))
+            .all(|(_, detached, joined)| !detached && !joined),
+        "the vehicles stay free: {props:?}"
+    );
 }
