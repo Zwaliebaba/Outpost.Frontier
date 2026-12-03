@@ -16,10 +16,12 @@ use neuron_client::render::appearance::Camera;
 use neuron_client::render::deformable::AimDesc;
 use neuron_client::render::ff::device::RecordingBackend;
 use neuron_client::render::ff::screenshot::ScreenshotError;
+use neuron_client::render::ff::state::PipelineProperty;
 use neuron_client::render::particles::PoolKind;
 use neuron_client::render::stack::StackEngine;
 use neuron_client::text::font::fake::FakeBackend;
 use neuron_client::window::DisplayMode;
+use neuron_core::image::format::PixelFormat;
 use neuron_core::scene::InstanceId;
 
 /// A camera 60 units behind the origin on +z, looking down -z.
@@ -1398,6 +1400,46 @@ fn the_effect_shapes_give_the_beam_texture() {
     let handle = engine.effect_shape_handle(b"code_beam", 0);
     assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
     assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
+}
+
+/// The suns' shapes keep their 32-bit textures at the lowest texture
+/// detail (`LoadSolarStarArchIni` turns pipeline state 4 on around the
+/// load): `sunglow` is A8R8G8B8, as the C++ client's `texformat` record has
+/// it on CI's options, and the state is restored after.
+#[test]
+fn the_star_shapes_load_with_32_bit_textures() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(base.join("data"), mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine.apply_high_detail_textures(0.0);
+    let allow = |e: &Engine<RecordingBackend>| {
+        e.device()
+            .state
+            .pipeline(PipelineProperty::TextureAllow32Bit)
+    };
+    assert_eq!(allow(&engine), 0);
+    assert!(engine.load_star_shapes(b"solar\\stararch.ini"));
+    assert_eq!(allow(&engine), 0, "restored");
+    assert_eq!(
+        engine.star_shape_format(b"sunglow"),
+        Some(PixelFormat::A8R8G8B8)
+    );
 }
 
 /// The owner's glass domes (2026-12-01): `freeport7_space_dome`'s glass

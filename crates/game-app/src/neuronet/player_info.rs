@@ -74,7 +74,7 @@ pub const IDS_MISSION: u32 = 0x620;
 const GAME_OPT_HUD: u32 = 10;
 
 /// `G_NnPaletteArgb_679ba8`, `_679b84` and `_679bac`: red, white and green.
-const PALETTE_RED: u32 = 0xff26_26ff;
+const PALETTE_RED: u32 = 0xff1d_1dbf;
 const PALETTE_WHITE: u32 = 0xffff_ffff;
 const PALETTE_GREEN: u32 = 0xff1d_bf3b;
 
