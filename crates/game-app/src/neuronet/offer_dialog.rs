@@ -295,7 +295,7 @@ impl NnOfferDialog {
     /// Decline and Close and centres Accept with its caption.
     ///
     /// The reference reads the title table without a range check; the
-    /// port leaves the title alone for a type above 4.
+    /// port leaves the title alone for a type above 4 (D2032).
     fn open(&mut self, ui: &mut Ui, kind: i32, text: &FmtStr, single: bool) {
         if kind != 1 {
             reveal(ui, text);

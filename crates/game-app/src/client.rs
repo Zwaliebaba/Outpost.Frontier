@@ -342,9 +342,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
-    /// The client's asteroid fields (`cli_asteroid.cpp`'s registry) and
-    /// the `Asteroids` option's detail; the space entry makes the fields.
-    pub asteroids: crate::environment::billboards::ClientAsteroids,
+    /// The client's asteroid fields and nebula clouds of the system, and
+    /// the `Asteroids` and `Nebula` options' details; the space entry
+    /// makes them.
+    pub entry_fields: crate::environment::entry::EntryFields,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
     /// What the bar's panels read as `OnScaleFinished` makes them, kept
@@ -364,7 +365,7 @@ pub struct ClientCore<'a, C: Clock> {
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
     /// The HUD's fire commands (`hud::apply_commands`), for the space
-    /// state's next update (D1287).
+    /// state's `after_interface`, before the server's tick (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
     /// The status panel's last mouse-flight states
     /// (`G_StatusLastMouseFlightUnlocked`,
@@ -499,7 +500,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_config: crate::intro::config::IntroConfigState::default(),
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
-                asteroids: crate::environment::billboards::ClientAsteroids::default(),
+                entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
@@ -2520,14 +2521,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let Some(link) = core.link.as_mut() else {
             return false;
         };
-        // `CliAsteroidApplyGlobalDetail`'s scalar: the option's last apply.
-        core.asteroids
-            .set_detail_from_option(core.preferences.perf.applied(b"Asteroids"));
+        // `AsteroidDetailScalar` and `G_NebulaDetail`: the options' last
+        // applies (`CliAsteroidApplyGlobalDetail`, `NebulaApplyGlobalDetail`).
+        let perf = &core.preferences.perf;
+        core.entry_fields
+            .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
         let entry = space_state::enter_space(
             link,
             core.session.as_deref_mut(),
             &mut core.gate_tunnels,
-            &mut core.asteroids,
+            &mut core.entry_fields,
             &mut *core.now,
         );
         if entry == SpaceEntry::Quit {
@@ -2631,7 +2634,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
         // The asteroid fields go with the system (`StarSysLeave`).
-        cx.core.asteroids.fields.clear();
+        cx.core.entry_fields.clear();
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,
@@ -2651,6 +2654,55 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The fires the frame's dispatch asked for, before the local server's
+    /// tick, where the reference's `CliShipFireWeapons` runs inside the
+    /// dispatch (D1287): the oracle's `fire` lines (`DoFire`) and the
+    /// HUD's fire commands, in that order. Nothing without the space app or
+    /// the client's link.
+    fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let (interface, core) = (&mut cx.interface, &mut cx.core);
+        let (Some(app), Some(link)) = (self.app.as_mut(), core.link.as_mut()) else {
+            return;
+        };
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
+            particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
+        };
+        if let Some(distance) = core.oracle_fire.take()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
+            let mut lines = Vec::new();
+            interface.with_fx(&mut |fx| {
+                lines = space_state::oracle_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    distance,
+                    at,
+                );
+            });
+            if let Some(run) = core.oracle.as_mut() {
+                run.effects.extend(lines);
+            }
+        }
+        // The HUD's fire commands.
+        let fires = std::mem::take(&mut core.hud_fires);
+        if !fires.is_empty()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            interface.with_fx(&mut |fx| {
+                space_state::hud_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    &fires,
+                );
+            });
+        }
+    }
     /// `UpdateSpaceState`: 0 to stay, 6 to leave space.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let skip = cx.core.clock.skip_local_server_tick(!cx.core.multiplayer);
@@ -2689,46 +2741,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         interface.with_sound(&mut |s| {
             app.background_music_finished = s.background_music_finished();
         });
-        // The client's weapons (P5.6): the oracle's `fire` before the
-        // frame's simulation, the bolts' sweep after it.
+        // The client's weapons (P5.6): the shots were fired before the
+        // local server's tick (`after_interface`, D1287); the bolts' sweep
+        // follows the frame's simulation.
         let options = crate::effect_spawn::SpawnOptions {
             effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
         };
-        if let Some(distance) = core.oracle_fire.take()
-            && let Some(session) = core.session.as_deref_mut()
-        {
-            let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
-            let mut lines = Vec::new();
-            interface.with_fx(&mut |fx| {
-                lines = space_state::oracle_fire(
-                    app,
-                    link,
-                    session,
-                    space_state::WeaponsFrame { options, fx },
-                    distance,
-                    at,
-                );
-            });
-            if let Some(run) = core.oracle.as_mut() {
-                run.effects.extend(lines);
-            }
-        }
-        // The HUD's fire commands (D1287), before the frame's simulation.
-        let fires = std::mem::take(&mut core.hud_fires);
-        if !fires.is_empty()
-            && let Some(session) = core.session.as_deref_mut()
-        {
-            interface.with_fx(&mut |fx| {
-                space_state::hud_fire(
-                    app,
-                    link,
-                    session,
-                    space_state::WeaponsFrame { options, fx },
-                    &fires,
-                );
-            });
-        }
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();

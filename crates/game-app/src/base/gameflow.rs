@@ -187,6 +187,9 @@ impl RoomButtonHost for ButtonCx<'_> {
     }
     /// The ship's launch script is not the host's yet (D1710).
     fn play_launch_script(&mut self) {}
+    fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+        self.host.open_vendor_window(name, close_first);
+    }
 }
 
 /// `RoomControlUpdateButtons` on every loaded room's runtime
@@ -351,6 +354,7 @@ pub(crate) fn tick_room_scene(
         run_callback(done, controller, server, host);
     }
     host.update_rooms(server.db(), &*controller);
+    host.update_flashlights(dt as f32);
     update_room_buttons(dt as f32, controller, host);
     host.update_cinema(controller.current_room, dt as f32);
     host.publish_room_scene(controller.current_room);
