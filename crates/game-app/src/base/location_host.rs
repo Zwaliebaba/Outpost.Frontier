@@ -196,9 +196,8 @@ pub struct ClientLocationHost<'a> {
     /// `CheckLaunchEquipment`'s finds in the player's equipment: an
     /// equipped engine, power plant and scanner (none without the list).
     pub launch_equipment: LaunchEquipment,
-    /// The NavBar launched (`RequestGameflowMissionBriefing`) since the
-    /// last take.
-    pub launched: bool,
+    /// The NavBar's launch since the last take.
+    pub launched: Option<super::location_controller::Launch>,
 }
 
 /// What `CheckLaunchEquipment` finds among the player's equipped items.
@@ -304,7 +303,7 @@ impl LocationParts {
             dealer_input: None,
             events: None,
             launch_equipment: LaunchEquipment::default(),
-            launched: false,
+            launched: None,
         }
     }
 }
@@ -1606,8 +1605,8 @@ impl LocationHost for ClientLocationHost<'_> {
             })
             .collect()
     }
-    fn take_launch(&mut self) -> bool {
-        std::mem::take(&mut self.launched)
+    fn take_launch(&mut self) -> Option<super::location_controller::Launch> {
+        self.launched.take()
     }
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         let ui = self.ui.as_deref_mut()?;
@@ -1651,10 +1650,26 @@ impl LocationHost for ClientLocationHost<'_> {
             ..
         } = calls;
         if launch {
-            // `RequestGameflowMissionBriefing` (no Gf ship, D1706), then the
-            // bar destroyed with its room controls, which are its children.
-            self.set_fade_immediate(1.0);
-            self.launched = true;
+            // `GfObjectShip()`: the player's ship on the room's pad. With
+            // its pad's launching script, `PlayLaunchScript`; else
+            // `RequestGameflowMissionBriefing`. Then the bar destroyed with
+            // its room controls, which are its children.
+            let script = self.runtimes.get(&room).and_then(|r| {
+                let ship = r.ships.iter().find(|s| s.player)?;
+                rooms
+                    .room_data(room)?
+                    .ships
+                    .get(ship.pad)?
+                    .launching_script
+                    .clone()
+            });
+            if let Some(script) = script {
+                self.play_launch_script(room, &script, rooms);
+                self.launched = Some(super::location_controller::Launch::Script);
+            } else {
+                self.set_fade_immediate(1.0);
+                self.launched = Some(super::location_controller::Launch::Briefing);
+            }
             self.nav_bar_destroy();
         }
         for start in starts {
@@ -2110,6 +2125,65 @@ impl ClientLocationHost<'_> {
             s.restore_camera = false;
             s.priority = 1;
             s.callback = Some(CameraDone::NavBarScriptDone);
+            s.play(&mut cx);
+        }
+        for r in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&r) {
+                runtime.scene_flags[2] = true;
+            }
+        }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+
+    /// `FObjectShip::PlayLaunchScript` on `room`: a sequence with the
+    /// ship's launching script at the identity frame, bind mode 0, the
+    /// letterbox and fade, spatial on, no camera restore, priority 1,
+    /// `+0x16` set, and `OnScriptStopped` (script state 1) at its stop;
+    /// then what the start did applied, as after [`Self::play_nav_script`].
+    fn play_launch_script(&mut self, room: u32, name: &[u8], rooms: &dyn RoomSource) {
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        let mut cx = ScriptCx {
+            source: self.source,
+            module: self.scripts,
+            reports: self.reports,
+            host: &mut host,
+            game: self.game,
+            rooms: &HostRooms {
+                rooms,
+                runtimes: self.runtimes,
+            },
+            engine: self
+                .engine
+                .as_deref_mut()
+                .map(|e| -> &mut dyn InstanceEngine { e }),
+            rand: Some(self.rand),
+        };
+        let id = self.sequences.create_sequence(Some(room), false);
+        if let Some(s) = self.sequences.sequence_mut(id) {
+            s.add_script(name, 0, Frame::IDENTITY, None, &mut cx);
+            s.bind_mode = 0;
+            s.letterbox = true;
+            s.fade = true;
+            s.apply_spatial = true;
+            s.restore_camera = false;
+            s.priority = 1;
+            s.field_16 = true;
+            s.callback = Some(CameraDone::LaunchScriptStopped);
             s.play(&mut cx);
         }
         for r in std::mem::take(&mut host.character_scripts) {

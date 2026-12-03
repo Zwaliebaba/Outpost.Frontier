@@ -66,6 +66,17 @@ pub trait LocationServer {
     fn wait(&mut self, done: &dyn Fn(&LocationDb) -> bool) -> bool;
 }
 
+/// What the NavBar's launch asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// `RequestGameflowMissionBriefing`: no Gf ship, or one without a
+    /// launching script.
+    Briefing,
+    /// `PlayLaunchScript`'s `RequestGameflowStateFive`: the Gf ship's
+    /// launching script plays, and its stop asks for the briefing.
+    Script,
+}
+
 /// What the controller's steps do outside it.
 pub trait LocationHost {
     /// `RoomData::load` of a room's file.
@@ -131,10 +142,9 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
-    /// Whether the NavBar launched since the last take
-    /// (`RequestGameflowMissionBriefing`).
-    fn take_launch(&mut self) -> bool {
-        false
+    /// The NavBar's launch since the last take, if any.
+    fn take_launch(&mut self) -> Option<Launch> {
+        None
     }
     /// The NavBar's click this frame, if any ([`super::nav_bar::NavBar::take_click`]).
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
