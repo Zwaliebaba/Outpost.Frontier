@@ -618,6 +618,49 @@ to run and from one comm to the next (`SendServerSendComm` of client-oracle
 runs 46641839183, 46663115927 and 46659932808). The game's own value is not
 changed; only the record leaves the undefined bytes out.
 
+#### Undefined bytes in the records
+
+The records that copy a C++ block's bytes carry only the bytes the C++
+defines (P5.7, 2026-12-01). A block can hold four kinds of undefined bytes:
+alignment padding, array slots past a count, fields the sender never writes,
+and the bytes after a string's terminator. Each is whatever the sender's
+storage held, so it can differ from run to run, as the costume's slots did
+(D2020). The recorders copy the block, write those bytes as zeros, and
+record the copy. The game's own values are not changed. The port writes
+zeros in the same places, so a comparison judges only defined bytes.
+
+| Recorder | Block | Undefined bytes written as zeros | Class |
+|---|---|---|---|
+| `oracle_iclient_args.cpp` (`ORACLE_HEX_ARG`, through `OracleDefine`) | `XActivateEquip`, `XActivateCruise`, `XActivateThrusters`, `XSetTarget`, `XGoTradelane`, `XJettisonCargo` | their `Pad_*` fields | padding (D2026) |
+| same | `FServerCreateProjectileInfo`, `FServerCreateGuidedInfo` | `Pad0e`; `Pad26`, `Pad36` | padding (D2026) |
+| same | `FCommonUpdateObjectInfo`, `FServerDestroyObjectInfo`, `FPayloadServerActivateObject`, `FServerMissionObjectiveStateInfo`, `FPayloadServerCfgInterfaceNotification`, `FServerRepairObjectInfo`, `FServerBurnFuseInfo`, `FPayloadServerSetDirective` | their `Pad_*` fields | padding (D2026) |
+| same, `FServerCreateLootRequest`'s items | `FServerLootDesc` | `Pad47` | padding (D2026) |
+| same | `FServerCharSelectVerifiedInfo` | `Unused_0x04` | never written (D2027) |
+| same | `FServerRequestSpaceScriptInfo` | `Name` after its terminator | after a terminator (D2028) |
+| same, `OracleArg(FServerSetGroupFeelingsInfo)` | `Name[0x10]` | after its terminator | after a terminator (D2028) |
+| same, `OracleArg(Costume)` | `Costume` | `AccessoryIds` past `AccessoryCount` | past a count (D2020) |
+| `SimClientStub` (`SimStubCostume`, which `make_sim_client_stub.py` emits for a `Costume`) | `SendServerSendComm`'s `CommCostume` | `AccessoryIds` past `AccessoryCount` | past a count (D2020) |
+| `oracle_sim_ai.cpp` (`DefinedPersonality`) | the behaviour manager's `pub::AI::Personality` (0x3d8 bytes) | its 14 alignment holes after byte fields (`kPersonalityHoles`) | padding (D2026) |
+
+`ORACLE_HEX_ARG`'s other blocks (`FMineExplosion`,
+`FServerSystemSwitchOutInfo`, `FPayloadServerSystemSwitchIn`,
+`FServerLandInfo`, `FServerLaunchInfo`, `FPayloadServerItemTractored`,
+`FPayloadServerUseItem`, `FPayloadServerAdjustAttitude`,
+`FPayloadServerSetCamera`) are whole written dwords and floats, so their
+records are unchanged. Neither are the byte blocks the protocol carries with
+their size (`Data`, `Size`): the server flattens them from defined values. The
+vector suites' hex records (`oracle_protocol.cpp`, `oracle_net.cpp`,
+`oracle_scene.cpp`, `oracle_sur.cpp`, `oracle_vfs.cpp`,
+`oracle_ui_immediate.cpp`, `oracle_ai.cpp`'s default personality, which
+`OracleAiDefaultPersonality` builds in zeroed storage) are unchanged too:
+they hex buffers they fill whole, and the vectors job compares every one.
+
+The padding in each block is listed from the block's declaration, where
+every pad is a named member. The personality's holes were found from its
+layout: every member's offset and size, from clang's record layout of
+`common_pub.h` for i686 with MSVC's alignment, and the bytes no member
+covers. The port's `Personality::to_bytes` leaves exactly those bytes zero.
+
 ## 9. Renderer traces (`RenderTrace`)
 
 The `RenderTrace` project in the solution's `Tools` folder builds

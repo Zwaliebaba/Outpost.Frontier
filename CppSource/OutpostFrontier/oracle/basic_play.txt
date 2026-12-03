@@ -29,6 +29,45 @@ waitscreen client 2 300
 wait 150
 dump opening
 
+# Stream D's segment: the opening's second and third comms (P5.7). In s1 and bp1 the comms
+# start at frames 270, 392, 604, 816, 1117 and 1270 (`SendServerSendComm`); `opening` is at
+# frame 269. Each comm gets two dumps at hud_comm.txt's offsets from its start (11 frames, the
+# window opening, and 31, the window playing): frames 403 and 423, then 615 and 635. The
+# segment ends long before the base (about frame 2206), so `first-base` keeps its frame.
+# The escorts' approach (owner, 2026-12-03: the escorts are missing while the camera follows
+# the convoy toward the station, and show up only shortly before it explodes): the three
+# escorts are created at frame 270, after `opening`; approach-319 splits the wait below, and
+# approach-835, -1035 and -1235 split the fight's, so every other dump keeps its frame.
+wait 50
+dump approach-319
+wait 84
+dump comm-2-open
+wait 20
+dump comm-2-later
+wait 192
+dump comm-3-open
+wait 20
+dump comm-3-later
+
+# Stream B's segment: the opening's fight (owner, 2026-12-02: the station does not break up
+# and the attack looks wrong). Three dumps on both sides: frame 1350, the bolts and their hits;
+# 1455, the first solar's death and explosion (1452); 1515, its debris. The dumps are numbered
+# in order, so these are shots 9 to 11 and the later ones move up by three; every check finds
+# a dump by its label. The base still docks at about frame 2206, about 690 frames into the
+# wait below.
+wait 200
+dump approach-835
+wait 200
+dump approach-1035
+wait 200
+dump approach-1235
+wait 115
+dump fight-hits
+wait 105
+dump fight-explosion
+wait 60
+dump fight-debris
+
 # The opening: its script camera holds the player's ship (the latch and the letterbox) for
 # about 2259 frames (75 s, stream B's figure) and its first comm plays under it; a flight
 # command must wait for the camera to finish (stream B). The skeleton only waits. The

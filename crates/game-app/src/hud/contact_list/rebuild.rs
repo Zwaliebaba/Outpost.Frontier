@@ -36,7 +36,9 @@ pub struct ContactObject {
     /// `get_physical_radius_r`: the centre and the radius.
     pub center: Vector,
     pub radius: f32,
-    /// `GetCachedAttitude`: -1 hostile.
+    /// `GetAttitudeClass(player, object)` when the object was read: -1
+    /// hostile. The rebuild reads it through
+    /// [`ContactSource::cached_attitude`].
     pub attitude: i32,
     /// `Reputation::Vibe::GetAffiliation` of a ship's vibe: `None` when it
     /// fails or gives no group (0xffffffff).
@@ -49,6 +51,8 @@ pub struct ContactObject {
     pub unvisited: bool,
     /// `IsLargeSolarCandidate` (the spatial pass leaves it out).
     pub large_solar: bool,
+    /// The client object's registration, which holds its attitude cache.
+    pub client_key: Option<crate::objects::GameobjKey>,
 }
 
 /// The player, as the rebuild reads it.
@@ -83,6 +87,67 @@ pub trait ContactSource {
     fn spatial(&self, center: Vector, radius: f32) -> Vec<ContactObject>;
     /// `ClientObjDb_FindObject(id, 0)`.
     fn find(&self, id: u32) -> Option<ContactObject>;
+    /// `GetPlayerStarSystemIdbaseline`.
+    fn player_system(&self) -> u32 {
+        0
+    }
+    /// The player's waypoints (`GetPlayerWaypointbaseline`), in order.
+    fn player_waypoints(&self) -> Vec<NavWaypoint> {
+        Vec::new()
+    }
+    /// The best path's first point (`BestPathGetWaypoint(0)`) as its
+    /// resolvers answer, `None` without a best path.
+    fn best_path_first(&self) -> Option<NavPoint> {
+        None
+    }
+    /// The HUD waypoint's position while it is live and targeted
+    /// (`GetHudWaypoint()->IsWaypointAt`'s side).
+    fn hud_waypoint(&self) -> Option<Vector> {
+        None
+    }
+    /// The client's watch list (`GameobjWatchList`), in its order: each
+    /// watched object still there.
+    fn watch_list(&self) -> Vec<ContactObject> {
+        Vec::new()
+    }
+    /// `FClientGameobj::GetCachedAttitude` of the object, called where the
+    /// rebuild calls it (each call may advance the object's cache). The
+    /// default is the attitude read.
+    fn cached_attitude(&self, o: &ContactObject) -> i32 {
+        o.attitude
+    }
+}
+
+/// `HUD_Waypoint::IsWaypointAt(pos)` against the live waypoint at `at`:
+/// x unrounded, y and z as floats, each below 2.
+fn is_waypoint_at(at: Option<Vector>, pos: Vector) -> bool {
+    let Some(w) = at else {
+        return false;
+    };
+    let dx = f64::from(w.x) - f64::from(pos.x);
+    let dy = w.y - pos.y;
+    let dz = w.z - pos.z;
+    dx.abs() < 2.0 && f64::from(dy).abs() < 2.0 && f64::from(dz).abs() < 2.0
+}
+
+/// A player waypoint as the list reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavWaypoint {
+    pub pos: Vector,
+    pub system: u32,
+    /// The record's object id, 0 for none.
+    pub object_id: u32,
+    /// That object (`ClientObjDb_FindObject(id, 0)`), when found.
+    pub object: Option<ContactObject>,
+}
+
+/// A best-path point as the list reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavPoint {
+    /// `BestPathWaypointResolveObject`.
+    pub object: Option<ContactObject>,
+    /// `BestPathWaypointResolvePosition`: the position and its system.
+    pub position: Option<(Vector, u32)>,
 }
 
 /// `FHudContactEntry`: a row of the list.
@@ -110,9 +175,97 @@ struct Builder {
     target_id: u32,
     target_listed: bool,
     entries: Vec<ContactEntry>,
+    hud_waypoint: Option<Vector>,
 }
 
 impl Builder {
+    /// `FHudContactEntry(4, null, 0, 0, index)`: a player waypoint, its
+    /// distance from the player (an object's truncated, less its radius);
+    /// listed as the target when the HUD's waypoint sits on it or its
+    /// record's object is the target (`IsEntryTarget`).
+    fn push_waypoint(&mut self, index: i32, w: &NavWaypoint) {
+        let p = self.player_pos;
+        let dx = f64::from(w.pos.x) - f64::from(p.x);
+        let dy = f64::from(w.pos.y) - f64::from(p.y);
+        let dz = f64::from(w.pos.z) - f64::from(p.z);
+        #[allow(clippy::cast_possible_truncation)]
+        let mut distance = (dz * dz + dy * dy + dx * dx).sqrt() as f32;
+        if w.object_id != 0
+            && let Some(o) = &w.object
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            {
+                distance = distance as i32 as f32;
+                distance = (f64::from(distance) - f64::from(o.radius)) as f32;
+            }
+        }
+        if !self.target_listed
+            && (is_waypoint_at(self.hud_waypoint, w.pos)
+                || (w.object_id != 0 && w.object_id == self.target_id))
+        {
+            self.target_listed = true;
+        }
+        self.entries.push(ContactEntry {
+            kind: 4,
+            object: None,
+            distance: if distance < 0.0 { 0.0 } else { distance },
+            id: 0,
+            index,
+            watch_listed: false,
+        });
+    }
+
+    /// `FHudContactEntry(3, null, 0, 0, index)`: a best-path point; the
+    /// target latch first (the HUD's waypoint on its resolved position, or
+    /// its resolved object the target), then
+    /// the distance to its position in the player's system (an object's
+    /// truncated, less its radius), 0 without one.
+    fn push_best_path(&mut self, index: i32, point: &NavPoint, system: u32) {
+        if !self.target_listed
+            && (point
+                .position
+                .is_some_and(|(p, _)| is_waypoint_at(self.hud_waypoint, p))
+                || point
+                    .object
+                    .as_ref()
+                    .is_some_and(|o| o.id == self.target_id))
+        {
+            self.target_listed = true;
+        }
+        let mut distance = 0.0;
+        if let Some((pos, s)) = point.position
+            && s == system
+        {
+            let p = self.player_pos;
+            let dx = f64::from(pos.x) - f64::from(p.x);
+            let dy = f64::from(pos.y) - f64::from(p.y);
+            let dz = f64::from(pos.z) - f64::from(p.z);
+            #[allow(clippy::cast_possible_truncation)]
+            let (dxf, dyf, dzf) = (dx as f32, dy as f32, dz as f32);
+            #[allow(clippy::cast_possible_truncation)]
+            let mut d = (dz * f64::from(dzf)
+                + f64::from(dyf) * f64::from(dyf)
+                + f64::from(dxf) * f64::from(dxf))
+            .sqrt() as f32;
+            if let Some(o) = &point.object {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                {
+                    d = d as i32 as f32;
+                    d = (f64::from(d) - f64::from(o.radius)) as f32;
+                }
+            }
+            distance = if d < 0.0 { 0.0 } else { d };
+        }
+        self.entries.push(ContactEntry {
+            kind: 3,
+            object: None,
+            distance,
+            id: 0,
+            index,
+            watch_listed: false,
+        });
+    }
+
     /// `FHudContactEntry(kind, object, 0, 0, 0)` pushed back.
     fn push(&mut self, kind: i32, object: &ContactObject) {
         let id = object.id;
@@ -187,6 +340,7 @@ fn ship_kind(o: &ContactObject) -> i32 {
 /// differences and its "all or loot" test for the 0x2000 type.
 fn solar_entry(
     o: &ContactObject,
+    attitude: i32,
     me: Vector,
     filter: i32,
     solars_shown: bool,
@@ -206,7 +360,7 @@ fn solar_entry(
         )
     };
     let dist_sq = dx * dx + dy * dy + dz * dz;
-    let near = o.attitude == -1 && filter == 0 && dist_sq < NEAR_RANGE_SQ;
+    let near = attitude == -1 && filter == 0 && dist_sq < NEAR_RANGE_SQ;
     let shown = solars_shown || near;
     let bits = o.type_bits.unwrap_or(0);
     if bits & 0x60_0de3 != 0 {
@@ -233,7 +387,7 @@ fn solar_entry(
         return None;
     }
     if o.veilborn && filter != 3 {
-        return (o.attitude == -1 || solars_shown).then_some(0xa);
+        return (attitude == -1 || solars_shown).then_some(0xa);
     }
     if bits & 0x9010 != 0 {
         return (!o.unvisited && shown).then_some(0xc);
@@ -251,9 +405,8 @@ fn solar_entry(
 
 /// `RebuildContacts`: `None` while the local server's tick is skipped (the
 /// list keeps its rows). `filter` is `FilterMode`, `panel_mode` the
-/// target panel's `GetMode(false)`. The best path, the player's waypoints
-/// and the client's watch list are not kept by the client yet (D2003):
-/// none is listed.
+/// target panel's `GetMode(false)`. The client's watch list is not kept
+/// yet (D2003): none is listed.
 #[must_use]
 pub fn rebuild(
     src: &dyn ContactSource,
@@ -274,11 +427,17 @@ pub fn rebuild(
         target_id: 0,
         target_listed: false,
         entries: Vec::new(),
+        hud_waypoint: src.hud_waypoint(),
     };
-    // The best path's first point's object is left out (D2003: none).
-    let exclude = 0u32;
+    let best_path = src.best_path_first();
+    // The best path's first point's object is left out: its row is the
+    // best path's.
+    let mut exclude = 0u32;
     if filter == 0 || filter == 4 {
         b.target_id = player.target.unwrap_or(0);
+        if let Some(o) = best_path.as_ref().and_then(|p| p.object.as_ref()) {
+            exclude = o.id;
+        }
     }
     let range = player.scanner_range.unwrap_or(DEFAULT_RADAR_RANGE);
     let (limited, limit) = if range < DEFAULT_RADAR_RANGE {
@@ -315,6 +474,7 @@ pub fn rebuild(
                 if !in_range && (!ship.is_player || is_me) {
                     continue;
                 }
+                let attitude = src.cached_attitude(&ship);
                 if !ship.is_player && ship.affiliation.is_none() {
                     continue;
                 }
@@ -336,7 +496,7 @@ pub fn rebuild(
                 } else {
                     0
                 };
-                if ship.attitude == -1 || filter == 1 || filter == 4 {
+                if attitude == -1 || filter == 1 || filter == 4 {
                     b.push(kind, &ship);
                 }
             }
@@ -373,7 +533,8 @@ pub fn rebuild(
                 if limited && gap_beyond(&solar, me, limit, true) {
                     continue;
                 }
-                if let Some(kind) = solar_entry(&solar, me, filter, solars_shown, true) {
+                let attitude = src.cached_attitude(&solar);
+                if let Some(kind) = solar_entry(&solar, attitude, me, filter, solars_shown, true) {
                     b.push(kind, &solar);
                 }
             }
@@ -390,15 +551,71 @@ pub fn rebuild(
                 if limited && gap_beyond(&o, me, limit, false) {
                     continue;
                 }
-                if let Some(kind) = solar_entry(&o, me, filter, solars_shown, false) {
+                let attitude = src.cached_attitude(&o);
+                if let Some(kind) = solar_entry(&o, attitude, me, filter, solars_shown, false) {
                     b.push(kind, &o);
                 }
             }
         }
-        // The waypoints (D2003: none).
+        // The waypoints: the first of the player's in this system, then
+        // the best path's first point on an object or in this system.
+        if filter == 0 || filter == 4 {
+            let system = src.player_system();
+            if let Some((i, w)) = src
+                .player_waypoints()
+                .iter()
+                .enumerate()
+                .find(|(_, w)| w.system == system)
+            {
+                b.push_waypoint(i32::try_from(i).unwrap_or(i32::MAX), w);
+            }
+            if let Some(point) = &best_path
+                && (point.object.is_some() || point.position.is_some_and(|(_, s)| s == system))
+            {
+                b.push_best_path(0, point, system);
+            }
+        }
     }
 
-    // The client's watch list (D2003: none).
+    // The client's watch list: a watched object the filter allows gets a
+    // row (at distance 0, as `FHudContactEntry(kind, object, 0, 0, 0)`
+    // makes it), or the watch-list byte of the row already listing it.
+    for o in src.watch_list() {
+        if o.id == exclude {
+            continue;
+        }
+        let Some(kind) = classify(&o) else {
+            continue;
+        };
+        let allowed = match filter {
+            3 => kind == 0xb,
+            1 => matches!(kind, 0 | 5 | 8 | 9 | 0xa),
+            2 => matches!(kind, 1 | 2 | 6 | 7 | 0xc | 0xd),
+            _ => true,
+        };
+        if !allowed {
+            continue;
+        }
+        if let Some(e) = b
+            .entries
+            .iter_mut()
+            .find(|e| e.object.as_ref().is_some_and(|x| x.id == o.id))
+        {
+            e.watch_listed = true;
+        } else {
+            if o.id == b.target_id {
+                b.target_listed = true;
+            }
+            b.entries.push(ContactEntry {
+                kind,
+                object: Some(o.clone()),
+                distance: 0.0,
+                id: o.id,
+                index: 0,
+                watch_listed: true,
+            });
+        }
+    }
 
     // The player's target when nothing listed it.
     if panel_mode != 2
@@ -470,9 +687,17 @@ pub fn range_text(distance: f32) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[derive(Default)]
     struct Fixed {
         player: ContactPlayer,
         solars: Vec<ContactObject>,
+        system: u32,
+        waypoints: Vec<NavWaypoint>,
+        best: Option<NavPoint>,
+        hud: Option<Vector>,
+        /// Found by id but outside the query.
+        far: Vec<ContactObject>,
+        watch: Vec<ContactObject>,
     }
 
     impl ContactSource for Fixed {
@@ -495,7 +720,26 @@ mod tests {
             self.solars.clone()
         }
         fn find(&self, id: u32) -> Option<ContactObject> {
-            self.solars.iter().find(|o| o.id == id).cloned()
+            self.solars
+                .iter()
+                .chain(&self.far)
+                .find(|o| o.id == id)
+                .cloned()
+        }
+        fn player_system(&self) -> u32 {
+            self.system
+        }
+        fn player_waypoints(&self) -> Vec<NavWaypoint> {
+            self.waypoints.clone()
+        }
+        fn best_path_first(&self) -> Option<NavPoint> {
+            self.best.clone()
+        }
+        fn hud_waypoint(&self) -> Option<Vector> {
+            self.hud
+        }
+        fn watch_list(&self) -> Vec<ContactObject> {
+            self.watch.clone()
         }
     }
 
@@ -509,6 +753,84 @@ mod tests {
             unvisited,
             ..ContactObject::default()
         }
+    }
+
+    /// One NPC ship whose attitude read is `attitude`, through a cache.
+    struct CachedShip {
+        attitude: std::cell::Cell<i32>,
+        cache: crate::objects::AttitudeCache,
+        key: crate::objects::GameobjKey,
+    }
+
+    impl ContactSource for CachedShip {
+        fn paused(&self) -> bool {
+            false
+        }
+        fn player(&self) -> Option<ContactPlayer> {
+            Some(ContactPlayer {
+                id: 1,
+                ..ContactPlayer::default()
+            })
+        }
+        fn ships(&self) -> Vec<ContactObject> {
+            vec![ContactObject {
+                id: 2,
+                ship: true,
+                position: Vector::new(100.0, 0.0, 0.0),
+                center: Vector::new(100.0, 0.0, 0.0),
+                attitude: self.attitude.get(),
+                affiliation: Some(5),
+                client_key: Some(self.key),
+                ..ContactObject::default()
+            }]
+        }
+        fn loot(&self) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn large_solars(&self) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn spatial(&self, _: Vector, _: f32) -> Vec<ContactObject> {
+            Vec::new()
+        }
+        fn find(&self, _: u32) -> Option<ContactObject> {
+            None
+        }
+        fn cached_attitude(&self, o: &ContactObject) -> i32 {
+            self.cache.get(o.client_key.unwrap(), o.attitude)
+        }
+    }
+
+    #[test]
+    fn the_important_filter_lists_a_ship_by_its_cached_attitude() {
+        let mut objects = crate::objects::ClientObjects::default();
+        let key = objects.register(
+            crate::objects::ClientObject {
+                id: 2,
+                kind: crate::objects::ClientObjectKind::Ship,
+                archetype: 0,
+                handle: None,
+                remote_physics: false,
+            },
+            &(),
+        );
+        let src = CachedShip {
+            attitude: std::cell::Cell::new(-1),
+            cache: objects.attitude_cache.share(),
+            key,
+        };
+        let listed = || rebuild(&src, 0, 0, true).unwrap().len();
+        assert_eq!(listed(), 1);
+        // No longer hostile: the cache keeps it for one more rebuild after
+        // its first refresh, then refreshes and keeps it for eight.
+        src.attitude.set(0);
+        assert_eq!(listed(), 1);
+        assert_eq!(listed(), 0);
+        src.attitude.set(-1);
+        for _ in 0..8 {
+            assert_eq!(listed(), 0);
+        }
+        assert_eq!(listed(), 1);
     }
 
     #[test]
@@ -533,12 +855,127 @@ mod tests {
                 solar(12, 0x100, 2000.0, 100.0, true),
                 solar(13, 0x80, 15_000.0, 100.0, false),
             ],
+            ..Fixed::default()
         };
         let rows = rebuild(&src, 4, 0, true).expect("not paused");
         let ids: Vec<(i32, u32, f32)> = rows.iter().map(|e| (e.kind, e.id, e.distance)).collect();
         assert_eq!(ids, [(7, 11, 800.0), (2, 10, 2500.0)]);
         // The "important" filter shows neither.
         assert!(rebuild(&src, 0, 0, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_first_waypoint_in_the_system_and_the_best_paths_point_are_listed() {
+        let station = solar(20, 0x100, 5000.0, 300.0, false);
+        let src = Fixed {
+            player: ContactPlayer {
+                id: 1,
+                target: Some(20),
+                ..ContactPlayer::default()
+            },
+            system: 7,
+            waypoints: vec![
+                NavWaypoint {
+                    pos: Vector::new(100.0, 0.0, 0.0),
+                    system: 8,
+                    ..NavWaypoint::default()
+                },
+                NavWaypoint {
+                    pos: Vector::new(0.0, 300.0, 400.0),
+                    system: 7,
+                    ..NavWaypoint::default()
+                },
+            ],
+            // The best path's point on the station: its row is the point's,
+            // and the station itself is left out.
+            solars: vec![station.clone()],
+            best: Some(NavPoint {
+                object: Some(station),
+                position: Some((Vector::new(5000.0, 0.0, 0.0), 7)),
+            }),
+            ..Fixed::default()
+        };
+        let rows = rebuild(&src, 4, 0, true).expect("not paused");
+        let got: Vec<(i32, i32, f32)> =
+            rows.iter().map(|e| (e.kind, e.index, e.distance)).collect();
+        // The second waypoint (index 1, 500 away), then the point: 5000
+        // truncated, less the station's 300.
+        assert_eq!(got, [(4, 1, 500.0), (3, 0, 4700.0)]);
+        // The "ships" filter lists no waypoint.
+        assert!(
+            rebuild(&src, 1, 0, true)
+                .unwrap()
+                .iter()
+                .all(|e| e.kind != 3 && e.kind != 4)
+        );
+    }
+
+    #[test]
+    fn the_hud_waypoint_on_a_listed_waypoint_latches_the_target() {
+        // The target (a solar outside the query) is listed at the end
+        // unless a row latched it: here the HUD's waypoint sits on the
+        // player waypoint (within 2 on each axis).
+        let unlatched = Fixed {
+            player: ContactPlayer {
+                id: 1,
+                target: Some(30),
+                ..ContactPlayer::default()
+            },
+            system: 7,
+            waypoints: vec![NavWaypoint {
+                pos: Vector::new(0.0, 300.0, 400.0),
+                system: 7,
+                ..NavWaypoint::default()
+            }],
+            far: vec![solar(30, 0x100, 90_000.0, 10.0, false)],
+            ..Fixed::default()
+        };
+        let kinds = |src: &Fixed| -> Vec<(i32, u32)> {
+            rebuild(src, 4, 0, true)
+                .unwrap()
+                .iter()
+                .map(|e| (e.kind, e.id))
+                .collect()
+        };
+        let before = kinds(&unlatched);
+        assert_eq!(before.iter().filter(|e| e.1 == 30).count(), 1, "{before:?}");
+        let latched = Fixed {
+            hud: Some(Vector::new(1.9, 301.0, 398.5)),
+            ..unlatched
+        };
+        let after = kinds(&latched);
+        assert_eq!(after.iter().filter(|e| e.1 == 30).count(), 0, "{after:?}");
+        assert_eq!(after, [(4, 0)]);
+    }
+
+    #[test]
+    fn a_watched_object_gets_a_row_at_distance_zero_or_marks_its_listed_row() {
+        let near = solar(20, 0x100, 500.0, 10.0, false);
+        let far = solar(30, 0x100, 90_000.0, 10.0, false);
+        let src = Fixed {
+            player: ContactPlayer {
+                id: 1,
+                ..ContactPlayer::default()
+            },
+            solars: vec![near.clone()],
+            watch: vec![far, near],
+            ..Fixed::default()
+        };
+        let rows: Vec<(u32, f32, bool)> = rebuild(&src, 4, 0, true)
+            .unwrap()
+            .iter()
+            .map(|e| (e.id, e.distance, e.watch_listed))
+            .collect();
+        // The query's row for 20 is marked; 30 is added at 0 and sorts
+        // first.
+        assert_eq!(rows, [(30, 0.0, true), (20, 490.0, true)]);
+        // The "ships" filter (1) leaves the watched solar out.
+        assert!(
+            rebuild(&src, 1, 0, true)
+                .unwrap()
+                .iter()
+                .all(|e| e.id != 30)
+        );
     }
 
     #[test]

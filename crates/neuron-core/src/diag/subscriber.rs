@@ -41,6 +41,12 @@ impl ChannelSubscriber {
         f(&mut channels)
     }
 
+    /// Installs the subscriber as the process's `tracing` default (the
+    /// `FDUMP` hook for every thread); false when one is already set.
+    pub fn install_global(self) -> bool {
+        tracing::subscriber::set_global_default(self).is_ok()
+    }
+
     /// The channels, for `deactivate`.
     #[must_use]
     pub fn into_channels(self) -> LogChannels {

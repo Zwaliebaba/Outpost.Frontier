@@ -95,6 +95,7 @@ pub fn tick_client_frame<C: FrameHost>(
     }
 
     cx.update_interface(dt);
+    states.after_interface_current(cx);
     // `(float)dt`: the C++ narrows the frame time for the server and the
     // states.
     #[allow(clippy::cast_possible_truncation)]

@@ -547,6 +547,10 @@ impl<B: Backend + 'static> Engine<B> {
             registry: &self.registry,
             data: self.data.as_ref(),
             material_cache: &mut self.material_cache,
+            room_scene: &self.room_scene,
+            deform: &mut self.deform,
+            deform_host: &mut self.deform_host,
+            deformables: &self.deformables,
         };
         f(ui, client, env, instances)
     }
@@ -651,14 +655,24 @@ impl<B: Backend + 'static> Engine<B> {
     }
 
     /// The frame's sound step: the manager's clock moves by the frame's
-    /// time (divergence D520), the client's sound tick runs
-    /// (`TickClientSoundMixer` without a camera: the manager keeps its
-    /// listener, divergence D521), and a reverb the scene scripts changed
-    /// goes to the device.
-    pub(super) fn tick_sounds(&mut self, dt: f64) {
+    /// time (divergence D520), the client's sound tick runs unless the
+    /// state ran it (`TickClientSoundMixer` without a camera: the manager
+    /// keeps its listener, divergence D521), and a reverb the scene
+    /// scripts changed goes to the device.
+    pub(super) fn tick_sounds(&mut self, dt: f64, tick: bool) {
         self.sound.clock_ms += dt * 1000.0;
-        #[allow(clippy::cast_possible_truncation)]
-        let dt = dt as f32;
+        if tick {
+            #[allow(clippy::cast_possible_truncation)]
+            self.tick_client_sound_mixer(dt as f32);
+        }
+        self.apply_reverb();
+    }
+
+    /// `TickClientSoundMixer(nullptr, dt)` at the caller's place in its
+    /// update (the intro menu's frame): the client's sound tick without a
+    /// camera, at the manager's clock as the last frame left it. The
+    /// frame after it is told so ([`super::FrameInput::sounds_ticked`]).
+    pub fn tick_client_sound_mixer(&mut self, dt: f32) {
         let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let mut env = SoundEnv {
             mixer,
@@ -669,7 +683,6 @@ impl<B: Backend + 'static> Engine<B> {
             attachments: &attachments,
         };
         client.tick(&mut env, None, dt, &attachments);
-        self.apply_reverb();
     }
 
     /// The teardown of the client's sounds (`StopAllClientSounds`,

@@ -41,6 +41,7 @@ mod tests {
             &mut Logged {
                 inner: &mut Silent {
                     music_fade_time: 2.0,
+                    ..Silent::default()
                 },
                 log: &mut log,
                 frame: 3,

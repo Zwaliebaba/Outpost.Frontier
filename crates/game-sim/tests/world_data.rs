@@ -142,6 +142,48 @@ fn guns_fire_bullets_that_hit_a_target() {
     );
 }
 
+/// In single player the bullets are the client's (D651): the server's
+/// tick leaves them alone, so the client's update alone ages them, once a
+/// frame. Before, the server's tick aged them too, and the attackers' slow
+/// torpedoes (15 s) died at 7.5 s, short of the station they were fired at
+/// (the client-oracle's bp1, frames 1343 to 1376).
+#[test]
+fn the_single_player_server_leaves_the_bullets_to_the_client() {
+    let config = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing to fire");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let bullet = world
+        .create_bullet(
+            system,
+            &game_sim::object::world::ProjectileSpawn {
+                archetype: create_id(b"veilborn_torpedo01_rtc_ammo"),
+                owner: 77,
+                position: Vector::new(15000.0, 3000.0, -25000.0),
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(0.0, 0.0, -100.0),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the bullet");
+    let lifetime = |w: &game_sim::object::World| match w.get(bullet).map(|o| &o.data) {
+        Some(game_sim::object::KindData::Beam(b)) => b.projectile.lifetime,
+        _ => f32::NAN,
+    };
+    let before = lifetime(&world);
+    for _ in 0..30 {
+        world.step(system, 1.0 / 30.0);
+    }
+    assert_eq!(lifetime(&world), before, "the server's ticks do not age it");
+}
+
 #[test]
 fn a_bullet_has_a_beam_arch_instance_that_follows_it() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
@@ -1483,4 +1525,157 @@ fn an_object_reads_its_radius_from_its_root_instance() {
     assert!(radius(sun) > 200.0, "the sun's radius: {}", radius(sun));
     let sized = solars.iter().filter(|&&h| radius(h) > 0.0).count();
     println!("{sized} of {} solars have a radius", solars.len());
+}
+
+/// Ship 16's bullet in the opening's fight at Freeport 7 (m01a's
+/// `fp7base`): each frame's ray, 3.634 long, from where the bullet was to
+/// where it is. The one that crosses the outer part's face hits that part
+/// (as the C++ client does), not the part behind it a few frames later.
+#[test]
+fn a_bullets_short_rays_hit_the_freeport_part_they_cross() {
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no freeport");
+        return;
+    };
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let station = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7"),
+                nickname: create_id(b"test_fp7"),
+                position: Vector::new(3600.0, 1000.0, -21000.0),
+                orientation: Matrix::IDENTITY,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the freeport spawns");
+    let system = world.get(station).unwrap().physical.system;
+    let physics = world.physics(system).expect("its physics");
+    // The bullet's positions on frames 1330 to 1336 of the trial.
+    let path = [
+        (3745.696, 949.8238, -21110.094),
+        (3742.7842, 950.6933, -21108.102),
+        (3739.8723, 951.5628, -21106.11),
+        (3736.9604, 952.4323, -21104.117),
+        (3734.0486, 953.3018, -21102.125),
+        (3731.1367, 954.1713, -21100.133),
+        (3728.2249, 955.0408, -21098.14),
+    ]
+    .map(|(x, y, z)| Vector::new(x, y, z));
+    let mut hit_frames = Vec::new();
+    for (frame, ray) in (1331..).zip(path.windows(2)) {
+        let hits = physics.find_ray_collisions(ray[0], ray[1], 8);
+        if let Some(h) = hits.first() {
+            hit_frames.push((frame, h.part_id));
+        }
+    }
+    assert_eq!(hit_frames, vec![(1335, 52_548_902)]);
+}
+
+/// A collision group destroyed with the separated fate splits off its
+/// owner (`CArchGroup::Destroy`, `PhySys_SplitInstance`): Freeport 7's
+/// group 5, as the opening's fight breaks it at frame 1375, becomes a
+/// piece of its own with a body of its part, the parts the base no longer
+/// has, flung by the group's child impulse.
+#[test]
+fn a_separated_group_splits_off_its_owner() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no freeport");
+        return;
+    };
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let station = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7"),
+                nickname: create_id(b"test_fp7"),
+                position: Vector::new(3600.0, 1000.0, -21000.0),
+                orientation: Matrix::IDENTITY,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the freeport spawns");
+    let parts_before = world.get(station).unwrap().physical.part_map.len();
+    let list = DamageList {
+        entries: vec![DamageEntry {
+            sub_obj_id: 5,
+            hit_pts: 0.0,
+            fate: Fate::Separated,
+        }],
+        ..DamageList::default()
+    };
+    // The server's part in single player writes the hit points only.
+    world.apply_damage_list(station, &list);
+    let separations = world.client_destroy_groups(station, &list);
+    assert_eq!(separations.len(), 1, "{separations:?}");
+    let s = separations[0];
+    assert_eq!((s.owner, s.group), (station, 5));
+    assert_ne!(s.debris_type, 0);
+    let piece = world.get(s.piece).expect("the piece");
+    assert!(piece.physical.body.is_some(), "the piece's body");
+    let moved = piece.physical.part_map.len();
+    assert!(moved > 0);
+    assert_eq!(
+        world.get(station).unwrap().physical.part_map.len(),
+        parts_before - moved
+    );
+    // The child impulse (700 up for this group) moves it from the next
+    // step on.
+    world.step(system, 1.0 / 30.0);
+    let speed = world.velocity(s.piece);
+    assert!(speed.y > 1.0, "the child impulse: {speed:?}");
+    // A second list for the same group does nothing.
+    assert!(world.client_destroy_groups(station, &list).is_empty());
+}
+
+/// Outside single player a group destroyed with the separated fate leaves
+/// its owner in place (D1083, until the server's split comes with P6): the
+/// server's list destroys it at once, its parts go, and no piece is made.
+#[test]
+fn outside_single_player_a_separated_group_goes_in_place() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no freeport");
+        return;
+    };
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let station = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7"),
+                nickname: create_id(b"test_fp7"),
+                position: Vector::new(3600.0, 1000.0, -21000.0),
+                orientation: Matrix::IDENTITY,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the freeport spawns");
+    let parts_before = world.get(station).unwrap().physical.part_map.len();
+    let objects_before = world.objects_in(system).len();
+    let list = DamageList {
+        entries: vec![DamageEntry {
+            sub_obj_id: 5,
+            hit_pts: 0.0,
+            fate: Fate::Separated,
+        }],
+        ..DamageList::default()
+    };
+    world.apply_damage_list(station, &list);
+    assert!(world.get(station).unwrap().physical.part_map.len() < parts_before);
+    assert_eq!(world.objects_in(system).len(), objects_before, "no piece");
 }

@@ -66,6 +66,16 @@ impl Session for Server {
                             save_failure_count: 0,
                         });
                     }
+                    ClientMessage::DestroyChar(d) => {
+                        self.calls.borrow_mut().push(format!(
+                            "destroy {}",
+                            String::from_utf8_lossy(&d.character_id)
+                        ));
+                        self.reply(CharacterInfo {
+                            records: Vec::new(),
+                            save_failure_count: 0,
+                        });
+                    }
                     m => self.calls.borrow_mut().push(format!("{m:?}")),
                 },
                 _ => {}
@@ -437,4 +447,312 @@ fn the_ship_cameras_are_empty_without_the_worlds_data() {
             crate::space_camera_third::ShipCameraTable::default()
         );
     });
+}
+
+/// The Load Game page's calls reach the client after the interface update
+/// and before the local server's tick: Delete Game's "yes" sends the
+/// delete and the page takes the list the answer brought (D1103), and the
+/// load's started loading screen becomes `G_LoadingScreenStarted` (D1105).
+#[test]
+fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interface_update() {
+    use crate::intro::char_select_single::{PageCharacterSelectSingle, RosterRow, make_page};
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            let page = make_page(&mut cx.interface);
+            cx.core.load_game_page = Some(page);
+            {
+                let p = cx
+                    .interface
+                    .widget_mut::<PageCharacterSelectSingle>(page)
+                    .unwrap();
+                p.roster.rows = vec![RosterRow {
+                    data: 1,
+                    ..RosterRow::default()
+                }];
+                p.delete_victim = Some(b"Save01.fl".to_vec());
+                p.loading_screen_started = true;
+            }
+            assert!(!cx.core.loading_screen.started);
+            calls.borrow_mut().clear();
+            frames(states, cx, 1);
+            let calls = calls.borrow().clone();
+            let destroy = calls.iter().position(|c| c == "destroy Save01.fl");
+            let elapse = calls.iter().position(|c| c == "elapse");
+            assert!(destroy.is_some(), "{calls:?}");
+            assert!(destroy < elapse, "{calls:?}");
+            let p = cx
+                .interface
+                .widget::<PageCharacterSelectSingle>(page)
+                .unwrap();
+            assert!(p.delete_victim.is_none());
+            assert!(p.roster.rows.is_empty(), "the answer's list");
+            assert_eq!(p.result, 0, "a delete that answered 1");
+            assert!(!p.loading_screen_started);
+            assert!(cx.core.loading_screen.started);
+        },
+    );
+}
+
+#[test]
+fn the_unported_counts_are_listed_by_kind_and_name() {
+    let calls: Calls = Rc::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "", &calls, &mut start, |_, cx| {
+        assert!(cx.core.unported_lines().is_empty());
+        cx.core
+            .unported_kept
+            .0
+            .insert("FLPACKET_SERVER_SETNUMKILLS", 2);
+        cx.core.unported_kept.1.insert("SendServerDamageObject", 6);
+        cx.core.unported_kept.1.insert("PlayOrRewindUiSoundSlot", 1);
+        assert_eq!(
+            cx.core.unported_lines(),
+            [
+                r#"{"rec":"unported","kind":"message","name":"FLPACKET_SERVER_SETNUMKILLS","count":2}"#,
+                r#"{"rec":"unported","kind":"effect","name":"PlayOrRewindUiSoundSlot","count":1}"#,
+                r#"{"rec":"unported","kind":"effect","name":"SendServerDamageObject","count":6}"#,
+            ]
+        );
+    });
+}
+
+/// The intro scene's frame time (`menu_enter_state.cpp`'s cap): above 0.2
+/// it is 0.2 (the `float` 0.2 included, which is above the `double`), at
+/// or below it the frame's own, an unordered time kept.
+#[test]
+fn the_intro_scene_caps_its_frame_time_at_a_fifth_of_a_second() {
+    assert_eq!(intro_scene_dt(0.5), 0.2);
+    assert_eq!(intro_scene_dt(0.2), 0.2);
+    assert_eq!(intro_scene_dt(0.199_999_99), f64::from(0.199_999_99f32));
+    assert_eq!(intro_scene_dt(1.0 / 30.0), f64::from(1.0f32 / 30.0));
+    assert!(intro_scene_dt(f32::NAN).is_nan());
+}
+
+/// A plain interface that records the intro's logo and sound calls.
+struct Recording {
+    ui: Ui,
+    calls: Calls,
+}
+
+impl Interface for Recording {
+    fn ui(&mut self) -> Option<&mut Ui> {
+        Some(&mut self.ui)
+    }
+    fn set_client_audio_mode(&mut self, mode: i32) {
+        self.calls.borrow_mut().push(format!("mode {mode}"));
+    }
+    fn tick_sound_mixer(&mut self, dt: f32) -> bool {
+        self.calls.borrow_mut().push(format!("tick {dt}"));
+        true
+    }
+    fn load_logo(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        self.calls.borrow_mut().push(format!(
+            "load {:?} {:?}",
+            String::from_utf8_lossy(dir),
+            String::from_utf8_lossy(name)
+        ));
+        false
+    }
+    fn draw_logo(&mut self) {
+        self.calls.borrow_mut().push("draw".into());
+    }
+    fn release_logo(&mut self) {
+        self.calls.borrow_mut().push("release".into());
+    }
+}
+
+/// `IntroFocus::Init` loads the logo of the intro configuration (CI's:
+/// empty directory and name) before it enters the intro base, which sets
+/// the audio mode to 3 (`client_state.cpp:185`, `:209`); each menu frame
+/// sets the mode and ticks the sound mixer with the uncapped frame time
+/// after the driver and before the entered frame's early return
+/// (`menu_enter_state.cpp:864-865`), and draws the logo only in a frame it
+/// draws (`:928`); `Destroy` releases it (`:243`).
+#[test]
+fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
+    let calls = Calls::default();
+    let log = Calls::default();
+    let mut start = starter(&calls);
+    let mut t = 0.0;
+    let mut cx = ClientContext::new(
+        Recording {
+            ui: plain_ui(),
+            calls: Rc::clone(&log),
+        },
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        Some(oracle("waitscreen menu 1 900\nwait 1000\n")),
+        &mut start,
+        request(),
+        Box::new(move || {
+            t += 0.001;
+            t
+        }),
+    );
+    let mut states = client_states();
+    states.enter(&mut cx, 6);
+    assert_eq!(*log.borrow(), [r#"load "" """#, "mode 3"]);
+    log.borrow_mut().clear();
+
+    let mut frame = FrameState::default();
+    let dt = crate::oracle::script::FRAME_SECONDS;
+    let tick = format!("tick {}", dt as f32);
+    // Frame 1 enters the column: no draw.
+    tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+    assert!(cx.core.skip_frame_draw);
+    assert_eq!(*log.borrow(), ["mode 3", tick.as_str()]);
+    assert!(std::mem::take(&mut cx.core.sounds_ticked));
+    log.borrow_mut().clear();
+    // Frame 2 settles and is drawn.
+    cx.core.skip_frame_draw = false;
+    tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+    assert!(!cx.core.skip_frame_draw);
+    assert_eq!(*log.borrow(), ["mode 3", tick.as_str(), "draw"]);
+    assert!(cx.core.sounds_ticked);
+    log.borrow_mut().clear();
+
+    let mut focus = IntroFocus::default();
+    Environment::destroy(&mut focus, &mut cx);
+    assert_eq!(*log.borrow(), ["release"]);
+}
+
+/// The script's quit (state 1) destroys the current state in the frame;
+/// the exit's teardown (`ClientAtExitTeardown`) then has none to destroy,
+/// shuts the server down and stops every sound (`main.cpp:474`), which
+/// `audio.jsonl` logs at the quit's frame.
+#[test]
+fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "quit\n", &calls, &mut start, |states, cx| {
+        let mut n = 0;
+        while !cx.core.quit_posted {
+            frames(states, cx, 1);
+            n += 1;
+            assert!(n < 100, "the script quits");
+        }
+        assert_eq!(states.current(), None);
+        let quit = cx.core.frame;
+        let run = cx.core.oracle.as_ref().unwrap();
+        assert!(
+            run.script
+                .session()
+                .iter()
+                .any(|l| l.starts_with(&format!(r#"{{"frame":{quit},"rec":"quit""#))),
+            "{:#?}",
+            run.script.session()
+        );
+        let before = run.audio.lines.len();
+        client_at_exit_teardown(states, cx);
+        assert!(cx.core.link.is_none());
+        assert_eq!(states.current(), None);
+        let run = cx.core.oracle.as_ref().unwrap();
+        assert_eq!(
+            run.audio.lines[before..],
+            [format!(
+                r#"{{"frame":{quit},"rec":"snd","seq":{},"m":"StopAllClientSoundsExceptArch","a":[0],"r":null}}"#,
+                before + 1
+            )]
+        );
+    });
+}
+
+/// The Gf script manager's `USER_CANCEL` (`FGfScriptManager::RegisterEvents`
+/// at `IntroFocus::Init`, `OnEvent`): the intro entry registers it; an
+/// oracle command reaching it with a letterboxed sequence marks the ones
+/// that play and may be skipped and hurries the arrival caption; the intro
+/// base's leave unregisters it. (Without a letterboxed sequence it falls
+/// through: `hud_events`' tests.)
+#[test]
+fn the_intro_base_registers_the_script_manager_for_the_cancel() {
+    use crate::hud_events::{EVENT_CANCEL, Handler};
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    let mut ui = plain_ui();
+    crate::neuronet::arrival_text::register(&mut ui.factory);
+    let script = "command USER_CANCEL\nwait 1000\n";
+    run_with(ui, script, &calls, &mut start, |states, cx| {
+        let registered = |cx: &Cx<'_>| {
+            cx.core
+                .events
+                .borrow()
+                .handlers(EVENT_CANCEL, 0)
+                .contains(&Handler::GfScriptManager)
+        };
+        assert!(registered(cx), "IntroFocus::Init's RegisterEvents");
+        // A letterboxed sequence that plays, one that does not, and one
+        // without the letterbox.
+        let parts = &mut cx.core.location_parts.sequences;
+        let (playing, held, quiet) = (
+            parts.create_sequence(None, false),
+            parts.create_sequence(None, false),
+            parts.create_sequence(None, false),
+        );
+        parts.sequence_mut(playing).expect("made").playing = true;
+        let q = parts.sequence_mut(quiet).expect("made");
+        q.letterbox = false;
+        q.playing = true;
+        let ui = cx.interface.ui().expect("the interface");
+        let caption = crate::neuronet::arrival_text::ensure(ui, &mut cx.core.nn_arrival_text)
+            .expect("the caption");
+        frames(states, cx, 1);
+        let session = cx
+            .core
+            .oracle
+            .as_ref()
+            .expect("run")
+            .script
+            .session()
+            .to_vec();
+        assert!(
+            session
+                .iter()
+                .any(|l| l.contains("USER_CANCEL") && l.contains("down=1")),
+            "{session:#?}"
+        );
+        let parts = &cx.core.location_parts.sequences;
+        assert!(parts.sequence(playing).expect("kept").skip);
+        assert!(!parts.sequence(held).expect("kept").skip);
+        assert!(!parts.sequence(quiet).expect("kept").skip);
+        let ui = cx.interface.ui().expect("the interface");
+        // `NnArrivalTextHurry` cut the delay of 4 to 1; the frame's
+        // interface update then counted one frame off it.
+        let delay = ui
+            .widget::<crate::neuronet::arrival_text::NnArrivalText>(caption)
+            .expect("live")
+            .delay;
+        assert!(delay > 0.9 && delay < 1.0, "{delay}");
+        assert!(!cx.core.events.borrow().gf_script.skip, "taken");
+        // LeaveIntroBase's Shutdown.
+        IntroFocus::default().leave_intro_base(cx);
+        assert!(!registered(cx));
+    });
+}
+
+/// `MissionBriefing::Update`'s first frame: no route to brief without a
+/// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
+/// text names its mission is briefed (not ported, D1431).
+#[test]
+fn the_briefing_is_skipped_without_a_route_to_brief() {
+    use crate::best_path::{BestPath, BestPathWaypoint, BestPaths};
+    let mut paths = BestPaths::default();
+    assert!(super::mission_briefing_skipped(&paths), "no best path");
+    let mut path = BestPath::default();
+    paths.paths.insert(1, path.clone());
+    assert!(super::mission_briefing_skipped(&paths), "no waypoint");
+    path.waypoints.push(BestPathWaypoint::default());
+    for (mad_lib, skipped) in [(0, false), (1, true), (2, true), (0x1234, false)] {
+        path.text.mad_lib_id = mad_lib;
+        paths.paths.insert(1, path.clone());
+        assert_eq!(
+            super::mission_briefing_skipped(&paths),
+            skipped,
+            "mad-lib {mad_lib}"
+        );
+    }
 }

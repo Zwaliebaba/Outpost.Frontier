@@ -2,8 +2,9 @@
 //! (`common_csys.cpp:207`), `RandomVector` (`common_misc.cpp:481`),
 //! `random_inside_sphere` (`common_misc.cpp:527`), `random_inside_ring`
 //! (`common_misc.cpp:601`) and
-//! `RotateWorldToObjectSpace` (`common_cobject_internal.h`) and
-//! `Csys_interpolate` (`common_csys.cpp:676`).
+//! `RotateWorldToObjectSpace` (`common_cobject_internal.h`),
+//! `Csys_interpolate` (`common_csys.cpp:676`) and `GetDirectionMatrix`
+//! (`common_csys.cpp:454`).
 
 use neuron_core::math::{
     Matrix, Transform, Vector, matrix_to_quaternion, quat_slerp, quaternion_to_matrix,
@@ -147,9 +148,96 @@ pub fn csys_interpolate(a: &Transform, b: &Transform, t: f32) -> Transform {
     }
 }
 
+/// `GetDirectionMatrix(xform, target)`: the transform's rotation turned so
+/// that its third column is the unit vector from `target` back to the
+/// transform's position, the other two columns rebuilt around it from the
+/// rotation's second column (or its first, when the second's dot with the
+/// direction truncates to a non-zero integer). Three exact zeros of the
+/// difference keep the rotation.
+#[must_use]
+pub fn direction_matrix(xform: &Transform, target: Vector) -> Matrix {
+    let base = xform.rotation.m;
+    let p = xform.translation;
+    let delta = Vector::new(p.x - target.x, p.y - target.y, p.z - target.z);
+    // `TEST AH,0x44; JP`: unordered goes on to the rebuild.
+    #[allow(clippy::float_cmp)]
+    if delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 {
+        return xform.rotation;
+    }
+    let (dx, dy, dz) = (e(delta.x), e(delta.y), e(delta.z));
+    let inv_len = 1.0 / ((dz * dz + dy * dy) + dx * dx).sqrt();
+    let dir = [r(dx * inv_len), r(dy * inv_len), r(inv_len * dz)];
+    let (dir_x, dir_y, dir_z) = (e(dir[0]), e(dir[1]), e(dir[2]));
+    let dot = (e(base[1][1]) * dir_y + e(base[2][1]) * dir_z) + e(base[0][1]) * dir_x;
+    // `_ftol` (64 bits, the low dword) and the integer `abs`.
+    let truncated = neuron_core::num::trunc_to_i32_via_i64(dot).wrapping_abs();
+    let ortho_unit = |reference: [f32; 3]| {
+        let along =
+            r((e(reference[2]) * dir_z + e(reference[1]) * dir_y) + e(reference[0]) * dir_x);
+        let o = [
+            r(e(reference[0]) - e(along) * dir_x),
+            r(e(reference[1]) - e(along) * dir_y),
+            r(e(reference[2]) - e(along) * dir_z),
+        ];
+        let (ox, oy, oz) = (e(o[0]), e(o[1]), e(o[2]));
+        let inv = 1.0 / ((ox * ox + oy * oy) + oz * oz).sqrt();
+        [r(ox * inv), r(oy * inv), r(oz * inv)]
+    };
+    let (col0, col1) = if f64::from(truncated) <= 0.98 {
+        let col1 = ortho_unit([base[0][1], base[1][1], base[2][1]]);
+        let (c1x, c1y, c1z) = (e(col1[0]), e(col1[1]), e(col1[2]));
+        let col0 = [
+            r(c1y * dir_z - c1z * dir_y),
+            r(c1z * dir_x - c1x * dir_z),
+            r(c1x * dir_y - c1y * dir_x),
+        ];
+        (col0, col1)
+    } else {
+        let col0 = ortho_unit([base[0][0], base[1][0], base[2][0]]);
+        let (c0x, c0y, c0z) = (e(col0[0]), e(col0[1]), e(col0[2]));
+        let col1 = [
+            r(c0z * dir_y - c0y * dir_z),
+            r(c0x * dir_z - c0z * dir_x),
+            r(c0y * dir_x - c0x * dir_y),
+        ];
+        (col0, col1)
+    };
+    Matrix::from_rows([
+        [col0[0], col1[0], dir[0]],
+        [col0[1], col1[1], dir[1]],
+        [col0[2], col1[2], dir[2]],
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_direction_matrix_turns_its_third_column_away_from_the_target() {
+        let xform = Transform::new(Matrix::IDENTITY, Vector::new(0.0, 0.0, 10.0));
+        let m = direction_matrix(&xform, Vector::ZERO);
+        // The third column points from the target back to the position.
+        assert_eq!([m.m[0][2], m.m[1][2], m.m[2][2]], [0.0, 0.0, 1.0]);
+        // Column 1 kept from the identity's (its dot truncates to 0 ... 0.98),
+        // column 0 their cross product.
+        assert_eq!([m.m[0][1], m.m[1][1], m.m[2][1]], [0.0, 1.0, 0.0]);
+        assert_eq!([m.m[0][0], m.m[1][0], m.m[2][0]], [1.0, 0.0, 0.0]);
+        // At the target itself the rotation stays.
+        let same = direction_matrix(&xform, Vector::new(0.0, 0.0, 10.0));
+        assert_eq!(same, Matrix::IDENTITY);
+    }
+
+    #[test]
+    fn the_direction_matrix_takes_column_0_when_column_1_is_along_the_direction() {
+        // Looking along y: the identity's column 1 is the direction itself.
+        let xform = Transform::new(Matrix::IDENTITY, Vector::new(0.0, 5.0, 0.0));
+        let m = direction_matrix(&xform, Vector::ZERO);
+        assert_eq!([m.m[0][2], m.m[1][2], m.m[2][2]], [0.0, 1.0, 0.0]);
+        assert_eq!([m.m[0][0], m.m[1][0], m.m[2][0]], [1.0, 0.0, 0.0]);
+        // Column 1 = direction x column 0 = (0, 0, -1).
+        assert_eq!([m.m[0][1], m.m[1][1], m.m[2][1]], [0.0, 0.0, -1.0]);
+    }
 
     #[test]
     fn look_matrix_points_minus_z_along_the_direction() {

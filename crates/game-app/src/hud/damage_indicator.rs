@@ -5,16 +5,17 @@
 //! Its window has no children; `Update` shows it while the cursor is drawn
 //! and there is a player ship, and fades the four flashes.
 //!
-//! The port so far: the constructor (whose reader is not read), the four
-//! arrows' placement, `Create`, `Update` and `UpdateInactive`. The arrows'
-//! meshes are kept by their path; the hits (`Flash*`) and `Draw` come with
-//! the HUD's draw (divergence D1117).
+//! The constructor (whose reader is not read) with the four arrows'
+//! meshes and placement, `Create`, `Update`, `UpdateInactive`, `Draw` and
+//! the hits (`FlashFromPosition`, `FlashAlongRay`, `FlashTowards`). The
+//! client's callers of the hits (a ship's contact and munition hit, an
+//! explosion reaching the player) are not wired yet (D1117).
 
-use neuron_client::ui::control::{WinControl, base};
+use neuron_client::ui::control::{ControlMesh, WinControl, base};
 use neuron_client::ui::message::MouseButton;
-use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_client::ui::tree::{ACTIVE, DrawHost, MeshPass, NodeId, Payload, Property, Ui, Widget};
 use neuron_core::ini::IniReader;
-use neuron_core::math::{Matrix, Transform, Vector};
+use neuron_core::math::{Matrix, Transform, Vector, inverse_transform, rotate};
 
 use super::HudItem;
 use super::waypoint::cursor_and_player;
@@ -25,6 +26,101 @@ pub const SECTION: &[u8] = b"DamageIndicator";
 pub const NAME: &[u8] = b"HUD_DamageIndicator";
 /// `kDamageBottomMesh`, every arrow's mesh.
 pub const MESH: &[u8] = b"interface\\hud\\HUD_damagebottom.3db";
+
+/// `kFlashSeconds`: a hit's flash, and `Draw`'s divisor.
+const FLASH_SECONDS: f32 = 0.7;
+/// `kFlashAhead`: a hit from straight ahead adds this to every arrow.
+const FLASH_AHEAD: f32 = 0.35;
+/// `kAlphaMax`.
+const ALPHA_MAX: f32 = 0.8;
+/// `kQuadrantTurn` (pi/8).
+const QUADRANT_TURN: f64 = 0.392_699_092_626_571_66;
+/// `kInv255`.
+const INV_255: f64 = 0.003_921_568_627_450_98;
+/// `G_NnPaletteArgb_679ba8` (`nn_ui_pulse.cpp`), the red: the bytes BF,
+/// 1D, 1D, FF.
+const PALETTE_RED: u32 = 0xff1d_1dbf;
+/// `kGameOptInterfaceGroup`, `kGameOptHud`.
+const OPT_INTERFACE_GROUP: u32 = 6;
+const OPT_HUD: u32 = 0xa;
+
+/// An arrow's loaded instance.
+pub struct PartMesh(pub Box<dyn ControlMesh>);
+
+impl std::fmt::Debug for PartMesh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PartMesh")
+    }
+}
+
+/// `AddFlash`: the unrounded sum kept below 1, anything else (NaN too) 1.
+fn add_flash(flash: &mut f32, amount: f32) {
+    let sum = f64::from(amount) + f64::from(*flash);
+    *flash = if sum < 1.0 { sum as f32 } else { 1.0 };
+}
+
+/// `FlashAlpha`: flash / 0.7 when above zero, capped at 0.8; `None` when
+/// the arrow is not drawn.
+fn flash_alpha(flash: f32) -> Option<f32> {
+    let ratio = f64::from(flash) / f64::from(FLASH_SECONDS);
+    if !matches!(ratio.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater)) {
+        return None;
+    }
+    Some(if ratio < f64::from(ALPHA_MAX) {
+        ratio as f32
+    } else {
+        ALPHA_MAX
+    })
+}
+
+/// `ClampByte` of a truncated value.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn byte(v: f64) -> u8 {
+    (v as i32).clamp(0, 0xff) as u8
+}
+
+/// `InlineColour`: the palette's bytes 0, 2 and 1 and the alpha; byte 0's
+/// round trip through /255 x255 stays unrounded, bytes 1 and 2 pass
+/// through a float.
+fn inline_colour(alpha: f32) -> [u8; 4] {
+    let [b0, b1, b2, _] = PALETTE_RED.to_le_bytes();
+    let b1f = (f64::from(b1) * INV_255) as f32;
+    let b2f = (f64::from(b2) * INV_255) as f32;
+    [
+        byte(f64::from(b0) * INV_255 * 255.0),
+        byte(f64::from(b2f) * 255.0),
+        byte(f64::from(b1f) * 255.0),
+        byte(f64::from(alpha) * 255.0),
+    ]
+}
+
+/// `CalledColour`: the same bytes, each rounded to a float first.
+fn called_colour(alpha: f32) -> [u8; 4] {
+    let [b0, b1, b2, _] = PALETTE_RED.to_le_bytes();
+    let f = |b: u8| f64::from((f64::from(b) * INV_255) as f32) * 255.0;
+    [
+        byte(f(b0)),
+        byte(f(b2)),
+        byte(f(b1)),
+        byte(f64::from(alpha) * 255.0),
+    ]
+}
+
+/// The quadrant turn about Z both hits build.
+fn quadrant_matrix() -> Matrix {
+    let (c, s) = (QUADRANT_TURN.cos() as f32, QUADRANT_TURN.sin() as f32);
+    Matrix::from_rows([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+}
+
+/// `TransposeTransform(out, m, v)`: `v` by the matrix's transpose.
+fn transpose_transform(m: &Matrix, v: Vector) -> Vector {
+    let d = |c: usize| {
+        (f64::from(m.m[0][c]) * f64::from(v.x)
+            + f64::from(m.m[1][c]) * f64::from(v.y)
+            + f64::from(m.m[2][c]) * f64::from(v.z)) as f32
+    };
+    Vector::new(d(0), d(1), d(2))
+}
 
 /// `FHudDamageIndicatorPart`: one arrow, its mesh and its flash timer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -77,6 +173,9 @@ pub struct HudDamageIndicator {
     pub part_0: Part,
     pub part_minus_90: Part,
     pub part_90: Part,
+    /// The four arrows' instances, in the parts' order (180, 0, -90, 90),
+    /// their matrices set by the constructor.
+    pub meshes: [Option<PartMesh>; 4],
 }
 
 impl HudDamageIndicator {
@@ -88,7 +187,93 @@ impl HudDamageIndicator {
             part_0: Part::new(MESH, 0.0),
             part_minus_90: Part::new(MESH, -90.0),
             part_90: Part::new(MESH, 90.0),
+            meshes: [None, None, None, None],
         }
+    }
+
+    /// The quadrant pick both hits end with: the point turned by pi/8,
+    /// then by the signs of its y and x (zero and NaN count as not above).
+    fn flash_quadrant(&mut self, local: Vector) {
+        let turned = transpose_transform(&quadrant_matrix(), local);
+        let part = match (turned.y > 0.0, turned.x > 0.0) {
+            (true, true) => &mut self.part_180,
+            (true, false) => &mut self.part_minus_90,
+            (false, true) => &mut self.part_90,
+            (false, false) => &mut self.part_0,
+        };
+        add_flash(&mut part.flash, FLASH_SECONDS);
+    }
+
+    /// `FlashFromPosition`: the arrow towards a world point in the player
+    /// ship's frame.
+    pub fn flash_from_position(&mut self, ship: &Transform, world: Vector) {
+        self.flash_quadrant(inverse_transform(ship, world));
+    }
+
+    /// `FlashAlongRay`: the point 1000 back along the direction from the
+    /// origin, then [`Self::flash_towards`].
+    pub fn flash_along_ray(
+        &mut self,
+        ship: &Transform,
+        radius: f32,
+        center: Vector,
+        origin: Vector,
+        direction: Vector,
+    ) {
+        let k = -1000.0_f64;
+        let z_scaled = (f64::from(direction.z) * k) as f32;
+        let point = Vector::new(
+            (f64::from(direction.x) * k + f64::from(origin.x)) as f32,
+            (f64::from(direction.y) * k + f64::from(origin.y)) as f32,
+            (f64::from(z_scaled) + f64::from(origin.z)) as f32,
+        );
+        self.flash_towards(ship, radius, center, point);
+    }
+
+    /// `FlashTowards` (and `FlashTowardsPoint`): the point in the frame of
+    /// the ship's rotation at the back of its physical sphere; from
+    /// straight ahead all four arrows gain 0.35 (from behind nothing
+    /// happens), then the quadrant's arrow.
+    pub fn flash_towards(&mut self, ship: &Transform, radius: f32, center: Vector, point: Vector) {
+        let mut frame = Transform::new(ship.rotation, center);
+        let back = rotate(&frame, Vector::new(0.0, 0.0, -radius));
+        frame.translation = Vector::new(
+            back.x + frame.translation.x,
+            back.y + frame.translation.y,
+            back.z + frame.translation.z,
+        );
+        let local = inverse_transform(&frame, point);
+        let (ax, ay, az) = (local.x.abs(), local.y.abs(), local.z.abs());
+        if az > ax && az > ay {
+            if local.z < 0.0 {
+                return;
+            }
+            add_flash(&mut self.part_180.flash, FLASH_AHEAD);
+            add_flash(&mut self.part_0.flash, FLASH_AHEAD);
+            add_flash(&mut self.part_minus_90.flash, FLASH_AHEAD);
+            add_flash(&mut self.part_90.flash, FLASH_AHEAD);
+        }
+        self.flash_quadrant(local);
+    }
+
+    /// `Draw`'s arrows in its order (0, 180, -90, 90) with their colours:
+    /// the mesh index and the tint of each one drawn.
+    #[must_use]
+    pub fn draws(&self) -> Vec<(usize, [u8; 4])> {
+        let mut out = Vec::new();
+        if let Some(a) = flash_alpha(self.part_0.flash) {
+            out.push((1, inline_colour(a)));
+        }
+        if let Some(a) = flash_alpha(self.part_180.flash) {
+            out.push((0, inline_colour(a)));
+        }
+        if let Some(a) = flash_alpha(self.part_minus_90.flash) {
+            out.push((2, called_colour(a)));
+        }
+        if let Some(a) = flash_alpha(self.part_90.flash) {
+            out.push((3, called_colour(a)));
+        }
+        out
     }
 
     /// The four fades of `Update` and `UpdateInactive`, in their order.
@@ -165,8 +350,22 @@ impl Widget for HudDamageIndicator {
         self.fade(ui.frame_time);
         ui.base_update_inactive(id);
     }
-    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+    /// `HUD_DamageIndicator::Draw`: with the interface and HUD options on
+    /// and a player ship, each flashing arrow in the palette's red at its
+    /// alpha (`ClientMeshHolderSetColor`, `RenderInstance`). The window has
+    /// no children.
+    fn draw(&mut self, ui: &mut Ui, _id: NodeId, host: &mut dyn DrawHost) {
+        if ui.services.game_option(OPT_INTERFACE_GROUP) == 0
+            || ui.services.game_option(OPT_HUD) == 0
+            || !ui.services.player_ship()
+        {
+            return;
+        }
+        for (index, tint) in self.draws() {
+            if let Some(PartMesh(mesh)) = &self.meshes[index] {
+                host.submit_mesh(&**mesh, MeshPass::Holder { tint, flags: 0 });
+            }
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -201,7 +400,27 @@ impl HudItem for HudDamageIndicatorItem {
 /// arrows, `Create`'s body (`Create(0, 0)`), the window's name and class
 /// name. The flags are not touched.
 pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> {
-    let id = ui.alloc(Some(Box::new(HudDamageIndicator::new())));
+    let mut indicator = HudDamageIndicator::new();
+    // Each part's `ClientMeshLoadFromPath(path, 0, 1)` and its matrix
+    // (`SetInstanceMatrix`, `UpdateInstance`); a missing one is the
+    // reference's `FDUMP` "HUD_DamageIndicator is missing".
+    let transforms = [
+        indicator.part_180.transform,
+        indicator.part_0.transform,
+        indicator.part_minus_90.transform,
+        indicator.part_90.transform,
+    ];
+    for (slot, transform) in indicator.meshes.iter_mut().zip(transforms) {
+        *slot = ui
+            .mesh_loader
+            .as_mut()
+            .and_then(|l| l.load(MESH, b""))
+            .map(|mut m| {
+                m.set_transform(transform);
+                PartMesh(m)
+            });
+    }
+    let id = ui.alloc(Some(Box::new(indicator)));
     ui.with_widget(id, false, |w, ui| {
         w.create(ui, id, None, &mut Payload::None)
     });
@@ -286,5 +505,66 @@ mod tests {
         assert_eq!(ui.node(id).unwrap().flags, 0x0b);
         let w = ui.widget::<HudDamageIndicator>(id).unwrap();
         assert_eq!(w.part_90.flash, 0.375);
+    }
+}
+
+#[cfg(test)]
+mod draw_tests {
+    use super::*;
+
+    #[test]
+    fn a_hit_flashes_its_quadrant_and_fades() {
+        let mut d = HudDamageIndicator::new();
+        let ship = Transform::IDENTITY;
+        // Above and right (after the pi/8 turn): the 180 arrow.
+        d.flash_from_position(&ship, Vector::new(10.0, 10.0, 0.0));
+        assert_eq!(d.part_180.flash, FLASH_SECONDS);
+        // Below and left: the 0 arrow; twice is capped at 1.
+        d.flash_from_position(&ship, Vector::new(-10.0, -10.0, 0.0));
+        d.flash_from_position(&ship, Vector::new(-10.0, -10.0, 0.0));
+        assert_eq!(d.part_0.flash, 1.0);
+        assert_eq!(d.part_minus_90.flash, 0.0);
+        d.fade(0.5);
+        assert!((d.part_0.flash - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_hit_from_ahead_flashes_all_four_and_from_behind_none() {
+        let mut d = HudDamageIndicator::new();
+        let ship = Transform::IDENTITY;
+        // Ahead (+z beyond the ship's back at z = -5): all four by 0.35,
+        // then its quadrant.
+        d.flash_towards(&ship, 5.0, Vector::ZERO, Vector::new(0.1, 0.0, 100.0));
+        let flashes = [
+            d.part_180.flash,
+            d.part_0.flash,
+            d.part_minus_90.flash,
+            d.part_90.flash,
+        ];
+        assert_eq!(flashes.iter().filter(|&&f| f == FLASH_AHEAD).count(), 3);
+        assert_eq!(flashes.iter().filter(|&&f| f == 1.0).count(), 1);
+        // Behind: nothing.
+        let mut d = HudDamageIndicator::new();
+        d.flash_towards(&ship, 5.0, Vector::ZERO, Vector::new(0.0, 0.0, -100.0));
+        assert_eq!(d.draws(), []);
+    }
+
+    #[test]
+    fn the_draw_takes_the_arrows_in_order_with_the_reds_alpha() {
+        let mut d = HudDamageIndicator::new();
+        d.part_90.flash = 0.35;
+        d.part_0.flash = 1.0;
+        let draws = d.draws();
+        // 0 first (mesh 1), then 90 (mesh 3).
+        assert_eq!(draws.len(), 2);
+        assert_eq!(draws[0].0, 1);
+        assert_eq!(draws[1].0, 3);
+        // Alpha capped at 0.8 (204), and 0.35 / 0.7 = 0.5 (127).
+        assert_eq!(draws[0].1[3], 204);
+        assert_eq!(draws[1].1[3], 127);
+        // The red's bytes 0, 2 and 1 (0xbf survives the unrounded /255 x255
+        // round trip; the reference notes 24 byte values that do not).
+        assert_eq!(&draws[0].1[..3], &[0xbf, 0x1d, 0x1d]);
+        assert_eq!(&draws[1].1[..3], &[0xbf, 0x1d, 0x1d]);
     }
 }
