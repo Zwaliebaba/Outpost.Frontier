@@ -628,7 +628,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 Some(c) => c,
                 None => &mut camera,
             };
+        // The oracle mode rasterizes only a frame a screenshot may read
+        // (D1295): one whose next two ticks may take one (two, for a next
+        // frame that is not drawn). The rest of the frame runs as ever, so
+        // its records and `rand` draws stay.
+        let rasterize = cx
+            .core
+            .oracle
+            .as_ref()
+            .is_none_or(|r| r.script.shot_within(2));
+        cx.interface.device().rasterize = rasterize;
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
+        cx.interface.device().rasterize = true;
         mark(&mut timer, 3);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
