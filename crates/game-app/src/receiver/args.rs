@@ -14,7 +14,7 @@ use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
     BurnFuse, CharSelectVerified, CreateCounter, CreateGuided, CreateMine, DestroyObject,
     ExplodeAsteroidMine, ItemTractored, Launch, RequestSpaceScript, SetMissionObjectives,
-    SetReputation, UseItem,
+    SetReputation, SystemSwitchIn, SystemSwitchOut, UseItem,
 };
 
 use crate::oracle::json::OracleJson;
@@ -388,6 +388,28 @@ pub fn explode_asteroid_mine(info: &ExplodeAsteroidMine) -> Vec<u8> {
     let mut out = Vec::with_capacity(0x10);
     out.extend_from_slice(&info.field_00.to_le_bytes());
     for v in info.position {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// `FServerSystemSwitchOutInfo` (8 bytes): the ship and the gate.
+#[must_use]
+pub fn system_switch_out(info: &SystemSwitchOut) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.field_00.to_le_bytes());
+    out.extend_from_slice(&info.field_04.to_le_bytes());
+    out
+}
+
+/// `FPayloadServerSystemSwitchIn` (0x24 bytes): the object, the jump type
+/// bits, the position and the orientation (`w`, `x`, `y`, `z`).
+#[must_use]
+pub fn system_switch_in(info: &SystemSwitchIn) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x24);
+    out.extend_from_slice(&info.field_00.to_le_bytes());
+    out.extend_from_slice(&info.field_04.to_le_bytes());
+    for v in info.position.iter().chain(&info.orientation) {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out

@@ -25,7 +25,7 @@
 use game_sim::data::DataSource;
 use game_sim::object::World;
 
-use crate::environment::billboards::ClientAsteroids;
+use crate::environment::entry::EntryFields;
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
@@ -116,6 +116,16 @@ pub struct ZoneFile {
     pub zone: Vec<u8>,
 }
 
+/// An `[Asteroids]` or `[Nebula]` section of a system file, by its index in
+/// its own list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldSection {
+    /// `StarSystemFile::asteroids[i]`.
+    Asteroids(usize),
+    /// `StarSystemFile::nebulae[i]`.
+    Nebula(usize),
+}
+
 /// The system file as `StarSysLoadIni` reads it.
 #[derive(Clone, Debug, Default)]
 pub struct StarSystemFile {
@@ -153,6 +163,10 @@ pub struct StarSystemFile {
     /// several `file` keys makes a nebula for each and keeps the last
     /// (the earlier ones are dropped, as the C++ drops them).
     pub nebulae: Vec<ZoneFile>,
+    /// The `[Asteroids]` and made `[Nebula]` sections in the file's order,
+    /// as indexes into [`Self::asteroids`] and [`Self::nebulae`]: the order
+    /// their loads draw from the shared `rand`.
+    pub fields: Vec<FieldSection>,
     /// The warnings the C++ writes while reading, without the source-file
     /// prefix.
     pub reports: Vec<String>,
@@ -228,11 +242,14 @@ impl StarSystemFile {
                     }
                 }
             } else if reader.is_header(b"Asteroids") {
+                file.fields
+                    .push(FieldSection::Asteroids(file.asteroids.len()));
                 file.asteroids.push(zone_file(&mut reader, None));
             } else if reader.is_header(b"Nebula") {
                 let mut made = false;
                 let nebula = zone_file(&mut reader, Some(&mut made));
                 if made {
+                    file.fields.push(FieldSection::Nebula(file.nebulae.len()));
                     file.nebulae.push(nebula);
                 }
             }
@@ -317,9 +334,10 @@ pub fn system_file_path(world: &World, system: u32) -> Option<Vec<u8>> {
 /// `StarSysEnter(system)`'s part over the world and the object database:
 /// the system's physics started (`PhySys::Startup`, so creates are taken),
 /// then `StarSysLoadIni`: the spatial set freed, the client's asteroid
-/// fields made (their billboards' rocks draw from the objects' shared
-/// `rand`; every system file has its `[Asteroids]` before its first
-/// `[Object]`, so they draw before the solars' lights), every `[Object]` solar
+/// fields and the nebulae's clouds made in the file's order (their rocks
+/// and puffs draw from the objects' shared `rand`; every system file has
+/// its `[Asteroids]` and `[Nebula]` before its first `[Object]`, so they
+/// draw before the solars' lights), every `[Object]` solar
 /// made in file order (`SpawnWorldSolarFromObjectSection`; in single
 /// player these are the solars the server's `load_solars` wraps),
 /// registered with its active lights' wrappers made (their blink draws),
@@ -329,20 +347,20 @@ pub fn system_file_path(world: &World, system: u32) -> Option<Vec<u8>> {
 pub fn enter_system(
     world: &mut World,
     objects: &mut ClientObjects,
-    asteroids: &mut ClientAsteroids,
+    fields: &mut EntryFields,
     system: u32,
 ) -> Option<StarSystemFile> {
     world.load_system(system);
     objects.physics_active = true;
     objects.free_spatial();
-    asteroids.fields.clear();
+    fields.clear();
     let file = system_file_path(world, system).and_then(|path| {
         let source = world.data_source()?;
         StarSystemFile::load(source, &path)
     });
     if let Some(file) = &file {
-        // `CliAsteroidCreateAndLoad` for each `[Asteroids]`.
-        let _ = asteroids.load_system(world, system, file, &mut objects.rand);
+        // `CliAsteroidCreateAndLoad` and `FNebulaEffect::Load`'s clouds.
+        fields.load_system(world, system, file, &mut objects.rand);
         for h in world.load_system_solars(system) {
             let Some(o) = world.get(h) else { continue };
             let object = ClientObject {
@@ -665,6 +683,10 @@ file = n2\nzone = z3\n";
         assert_eq!(
             (f.nebulae[0].file.as_slice(), f.nebulae[0].zone.as_slice()),
             (b"n2".as_slice(), b"z3".as_slice())
+        );
+        assert_eq!(
+            f.fields,
+            [FieldSection::Asteroids(0), FieldSection::Nebula(0)]
         );
         assert_eq!(f.reports.len(), 3);
 

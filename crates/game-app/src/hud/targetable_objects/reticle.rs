@@ -215,7 +215,7 @@ pub fn draw_contact_markers(
         let (Some(look), Some(Some(h))) = (entry, frame.handles.get(index)) else {
             continue;
         };
-        // The scan index doubles as the record's (D1283).
+        // The scan index doubles as the record's (D1300).
         let Some(record) = frame.contacts.contacts.get(index) else {
             continue;
         };
