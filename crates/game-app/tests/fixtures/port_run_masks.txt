@@ -10,6 +10,3 @@
 # rand state lands) may mask the records that differ for that reason, once a real run shows them.
 #
 # run      dump           node                key   row
-port-t1    maneuver-dock  ReticleRangeText    pos   D2007
-port-t1    maneuver-dock  ReticleRangeText    text  D2007
-port-t1    maneuver-dock  CruiseProgressText  text  D2008

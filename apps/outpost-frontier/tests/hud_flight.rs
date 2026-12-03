@@ -81,14 +81,9 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// key's value left out of both sides wherever the node is (each counted
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
-/// The dock maneuver turns the ship towards the ring and runs ahead of the
-/// reference's: the reticle's labels follow the target on screen a little
-/// ahead (D2007) and the cruise engine starts charging one frame early
-/// (D2008).
-const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
-    ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
-    ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
-];
+/// None: with t1's shared `rand` sequence the C++'s draw for draw, the
+/// dock maneuver's cruise and the reticle's labels are the reference's.
+const HUD_MASKS: &[(&str, &str, &str, &str)] = &[];
 
 /// One run of the whole client against the C++ client's: the oracle
 /// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
@@ -104,6 +99,11 @@ struct FlightRun {
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// The dumps judged, by label; empty judges every dump in space.
     judged: &'static [&'static str],
+    /// The thread's `rand` draws (the client's and the in-process server's
+    /// shared sequence, D1421) judged against the C++ run's `rand.jsonl`
+    /// draw for draw (frame and value), and the player engine's cruise
+    /// records against its `cruise` records (D2008's chain).
+    shared_rand: bool,
 }
 
 fn outdir() -> PathBuf {
@@ -371,10 +371,11 @@ fn player_cruise<I: game_app::client::Interface, C: neuron_core::time::Clock>(
 }
 
 /// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
-/// against the port's, reported, not judged: the frames the cruise starts
-/// and its charge's first steps (D2008's trace). Nothing when the C++ run
-/// has none (a run before the record existed).
-fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
+/// against the port's: the frames the cruise starts and the first differing
+/// record are reported, and whether all are equal returned (a run with
+/// `shared_rand` judges it). True when the C++ run has none (a run before
+/// the record existed).
+fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) -> bool {
     let cpp: Vec<(u32, (bool, u32))> = lines(run_dir, "server.jsonl")
         .iter()
         .filter(|l| l.contains("\"rec\":\"cruise\""))
@@ -394,7 +395,7 @@ fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
             "cruise: the C++ run has no cruise records; the port's cruise starts at frame {:?}",
             start(ours)
         );
-        return;
+        return true;
     }
     println!(
         "cruise: {} C++ records, {} port records; the cruise starts at frame {:?} (C++) and {:?} (port)",
@@ -409,6 +410,7 @@ fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
             break;
         }
     }
+    cpp == ours
 }
 
 /// The first `n` differing lines, for the failure's message.
@@ -431,6 +433,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
         judged: &[],
+        shared_rand: true,
     });
 }
 
@@ -446,6 +449,7 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
         judged: &[],
+        shared_rand: false,
     });
 }
 
@@ -461,6 +465,7 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &[],
+        shared_rand: false,
     });
 }
 
@@ -479,6 +484,7 @@ fn basic_play_comms_run_through_the_whole_client() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &["comm-2-open", "comm-2-later", "comm-3-open", "comm-3-later"],
+        shared_rand: false,
     });
 }
 
@@ -962,9 +968,74 @@ fn run_flight(spec: &FlightRun) {
         root.display(),
         spec.run
     );
+    neuron_core::rng::log_draws(spec.shared_rand);
     let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
-    report_cruise(&run_dir, &run.cruise);
+    neuron_core::rng::log_draws(false);
+    let cruise_equal = report_cruise(&run_dir, &run.cruise);
+    if spec.shared_rand {
+        judge_rand(&run_dir, &run.rand);
+        assert!(
+            cruise_equal,
+            "{}: the cruise records differ from the C++ run's",
+            spec.run
+        );
+    }
     compare_flight(spec, &run_dir, &run.session, &run.tree);
+}
+
+/// A `rand.jsonl` record's frame and value.
+fn draw_of(line: &str) -> Option<(u32, i32)> {
+    let frame = frame_of(line)?;
+    let at = line.find("\"v\":")? + 4;
+    let rest = &line[at..];
+    let end = rest.find([',', '}'])?;
+    Some((frame, rest[..end].parse().ok()?))
+}
+
+/// The port's draws against the C++ run's `rand.jsonl`, draw for draw: the
+/// same values in the same frames, to the C++ run's last draw. On a
+/// difference, the first differing draw and each frame's counts around it.
+fn judge_rand(run_dir: &Path, ours: &[String]) {
+    let cpp: Vec<(u32, i32)> = lines(run_dir, "rand.jsonl")
+        .iter()
+        .filter_map(|l| draw_of(l))
+        .collect();
+    let port: Vec<(u32, i32)> = ours.iter().filter_map(|l| draw_of(l)).collect();
+    assert!(!cpp.is_empty(), "the C++ run has no draws");
+    let count = |list: &[(u32, i32)], frame: u32| list.iter().filter(|d| d.0 == frame).count();
+    if let Some(i) = (0..cpp.len()).find(|&i| port.get(i) != Some(&cpp[i])) {
+        let frame = cpp[i].0;
+        panic!(
+            "the shared rand sequence differs at draw {} (1-based): C++ {:?}, port {:?}; \
+             frame {frame} draws {} (C++) and {} (port); {} and {} draws in all",
+            i + 1,
+            cpp[i],
+            port.get(i),
+            count(&cpp, frame),
+            count(&port, frame),
+            cpp.len(),
+            port.len()
+        );
+    }
+    println!(
+        "rand: the port's first {} draws equal the C++ run's, frame and value ({} at \
+         system entry, frame {}); the port drew {} in all",
+        cpp.len(),
+        count(
+            &cpp,
+            cpp.iter()
+                .map(|d| d.0)
+                .filter(|&f| f > 0)
+                .min()
+                .unwrap_or(0)
+        ),
+        cpp.iter()
+            .map(|d| d.0)
+            .filter(|&f| f > 0)
+            .min()
+            .unwrap_or(0),
+        port.len()
+    );
 }
 
 /// What a run of the whole client left: its oracle lines, and the
