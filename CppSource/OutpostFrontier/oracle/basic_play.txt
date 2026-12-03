@@ -34,7 +34,13 @@ dump opening
 # frame 269. Each comm gets two dumps at hud_comm.txt's offsets from its start (11 frames, the
 # window opening, and 31, the window playing): frames 403 and 423, then 615 and 635. The
 # segment ends long before the base (about frame 2206), so `first-base` keeps its frame.
-wait 134
+# The escorts' approach (owner, 2026-12-03: the escorts are missing while the camera follows
+# the convoy toward the station, and show up only shortly before it explodes): the three
+# escorts are created at frame 270, after `opening`; approach-319 splits the wait below, and
+# approach-835, -1035 and -1235 split the fight's, so every other dump keeps its frame.
+wait 50
+dump approach-319
+wait 84
 dump comm-2-open
 wait 20
 dump comm-2-later
@@ -49,7 +55,13 @@ dump comm-3-later
 # in order, so these are shots 9 to 11 and the later ones move up by three; every check finds
 # a dump by its label. The base still docks at about frame 2206, about 690 frames into the
 # wait below.
-wait 715
+wait 200
+dump approach-835
+wait 200
+dump approach-1035
+wait 200
+dump approach-1235
+wait 115
 dump fight-hits
 wait 105
 dump fight-explosion
