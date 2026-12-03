@@ -150,6 +150,7 @@ fn draw(sun: &mut SunEffect, blocked: bool, zone: f32) -> Vec<ScreenBatch> {
         rays: &mut rays,
         excluded: [Some(1), None],
         corona_shape: shape(),
+        spines_shape: None,
     };
     sun.draw(&mut camera, &mut world)
 }
@@ -206,6 +207,7 @@ fn a_sun_ahead_draws_its_corona_and_fades_with_what_blocks_it() {
         rays: &mut rays,
         excluded: [Some(1), None],
         corona_shape: shape(),
+        spines_shape: None,
     };
     let _ = excluded.draw(&mut camera, &mut world);
     assert_eq!(excluded.glow.ring[0].alpha, 1.0);
@@ -239,6 +241,7 @@ fn a_sun_behind_the_camera_fades_its_corona() {
         rays: &mut rays,
         excluded: [None, None],
         corona_shape: shape(),
+        spines_shape: None,
     };
     // Fully visible (`hidden` 0): the corona fades toward 0 off screen.
     assert!(sun.draw(&mut camera, &mut world).is_empty());
@@ -263,6 +266,7 @@ fn a_near_sun_draws_the_band_and_the_inner_fan() {
         rays: &mut rays,
         excluded: [None, None],
         corona_shape: shape(),
+        spines_shape: None,
     };
     let batches = sun.draw(&mut camera, &mut world);
     // Over 60 pixels: level 5, capped at `max_LOD` 4.
@@ -274,4 +278,94 @@ fn a_near_sun_draws_the_band_and_the_inner_fan() {
     assert_eq!(batches[1].vertices.len(), 14);
     // Everything visible: the middle ring in its colour at full alpha.
     assert_eq!(batches[1].vertices[1].color, [0.75, 0.5, 0.25, 0.5]);
+}
+
+#[test]
+fn spines_draw_three_quads_each_before_the_corona() {
+    let mut sun = loaded();
+    sun.apply_quality(1.0);
+    sun.update_intensity(0.1);
+    let mut camera = ViewCamera::new((640, 480), 35.0, 0.25, 1_000_000.0);
+    let mut rays = |_: Vector, _: Vector| Vec::new();
+    let mut world = SunWorld {
+        position: [0.0, 0.0, -10_000.0],
+        radius: 3000.0,
+        zone_target: 0.0,
+        rays: &mut rays,
+        excluded: [None, None],
+        corona_shape: shape(),
+        spines_shape: Some(StarShape {
+            texture: 9,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            has_alpha: true,
+        }),
+    };
+    let batches = sun.draw(&mut camera, &mut world);
+    assert_eq!(batches.len(), 3);
+    let spines = &batches[0];
+    assert_eq!(
+        (spines.texture, spines.blend, spines.primitive),
+        (9, (5, 2), primitive::QUADS)
+    );
+    assert_eq!(spines.vertices.len(), 24);
+    // The base at alpha 0 in the inner colour; the tip in the outer one.
+    assert_eq!(spines.vertices[0].color, [1.0, 1.0, 1.0, 0.0]);
+    assert_eq!(spines.vertices[9].color[..3], [0.0, 0.0, 0.0]);
+    // The first spine points along +x from the sun: its tip at the sun
+    // plus its length (8 times the clamped pixel radius).
+    let tip_x = spines.vertices[9].position[0];
+    let expect = sun.screen[0] + 8.0 * sun.pixel_scale.min(1000.0);
+    assert!((tip_x - expect).abs() < 0.01, "{tip_x} {expect}");
+    // Every sample visible and full intensity: alpha = spine alpha 1.
+    assert!((spines.vertices[9].color[3] - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_spines_intensity_averages_the_corona_around_it() {
+    let mut sun = loaded();
+    for (i, s) in sun.glow.ring.iter_mut().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let a = i as f32 / 12.0;
+        s.alpha = a;
+    }
+    sun.glow.lod = 2;
+    assert!((sun.spine_intensity(3, 12) - 4.0 / 12.0).abs() < 1e-6);
+    // Six spines: (2 * outer(b+1) + outer(b) + outer(b+2)) / 4, b = 2i.
+    let expect = (2.0 * 5.0 + 4.0 + 6.0) / 12.0 / 4.0;
+    assert!((sun.spine_intensity(2, 6) - expect).abs() < 1e-6);
+    assert_eq!(sun.spine_intensity(0, 3), 0.0);
+}
+
+#[test]
+fn the_flare_strings_its_beads_through_the_screens_middle() {
+    let mut sun = loaded();
+    sun.apply_quality(1.0);
+    sun.update_intensity(0.1);
+    let mut camera = ViewCamera::new((640, 480), 35.0, 0.25, 1_000_000.0);
+    let mut rays = |_: Vector, _: Vector| Vec::new();
+    let mut world = SunWorld {
+        position: [20_000.0, 0.0, -100_000.0],
+        radius: 3000.0,
+        zone_target: 0.0,
+        rays: &mut rays,
+        excluded: [None, None],
+        corona_shape: shape(),
+        spines_shape: None,
+    };
+    let _ = sun.draw(&mut camera, &mut world);
+    let vp = camera.viewport();
+    assert!(sun.draw_flare(0.0, vp, 1.0, shape()).is_none());
+    let flare = sun.draw_flare(1.0, vp, 1.0, shape()).expect("a flare");
+    assert_eq!((flare.blend, flare.primitive), ((5, 2), primitive::QUADS));
+    assert_eq!(flare.vertices.len(), 8);
+    // The first bead halfway along three times sun -> middle.
+    let mid_x = f64::from(vp[0] + vp[2]) * 0.5;
+    let cx = (flare.vertices[0].position[0] + flare.vertices[1].position[0]) / 2.0;
+    let expect = f64::from(sun.screen[0]) + (mid_x - f64::from(sun.screen[0])) * 1.5;
+    assert!((f64::from(cx) - expect).abs() < 0.01, "{cx} {expect}");
+    // Far from the middle the beads are not faded: alpha 0.5.
+    assert_eq!(flare.vertices[0].color, [1.0, 1.0, 1.0, 0.5]);
+    // A sun behind the camera draws no flare.
+    sun.view_pos[2] = 1.0;
+    assert!(sun.draw_flare(1.0, vp, 1.0, shape()).is_none());
 }

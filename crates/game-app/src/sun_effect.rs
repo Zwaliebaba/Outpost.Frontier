@@ -7,11 +7,11 @@
 //! the lens flare and spines take (`UpdateIntensity`).
 //!
 //! The star's `lens_glow`, `lens_flare` and `spines` sections load with the
-//! star (`FStarSphere::Load`). Drawn here: the corona, in the screen pass
-//! the engine runs after the scene's effects
-//! ([`neuron_client::engine::SceneDraw::draw_screen_batches`]). Not yet
-//! drawn (D1427): the spines (`SpinesDraw`) and the lens flare
-//! (`LensFlareDraw`, `DrawFlare`).
+//! star (`FStarSphere::Load`). Drawn here, in the screen pass the engine
+//! runs after the scene's effects
+//! ([`neuron_client::engine::SceneDraw::draw_screen_batches`]): the spines
+//! (`SpinesDraw`) and the corona in `Draw`, then the lens flare
+//! (`LensFlareDraw`) in `DrawFlare`.
 //!
 //! Everything runs only with the game options 0x25, 0x24 and 0x28 on and
 //! a positive sun-effect quality (`ApplySunEffect` of the `SunEffect`
@@ -578,6 +578,8 @@ pub struct SunWorld<'a> {
     pub excluded: [Option<u32>; 2],
     /// The corona's shape (`ResolveNamedShape` of the lens glow's name).
     pub corona_shape: Option<StarShape>,
+    /// The spines' shape.
+    pub spines_shape: Option<StarShape>,
 }
 
 impl SunEffect {
@@ -643,8 +645,8 @@ impl SunEffect {
 
     /// `FStarSphere::Draw` with the options and the quality already
     /// tested: the zone occlusion's step, the sun's projection, the
-    /// occlusion of the corona's samples, and the corona's batches (the
-    /// spines are not drawn yet, D1427). `camera` is the frame's.
+    /// occlusion of the corona's samples, and the spines' and the corona's
+    /// batches. `camera` is the frame's.
     pub fn draw(&mut self, camera: &mut dyn Camera, world: &mut SunWorld<'_>) -> Vec<ScreenBatch> {
         let target = e(world.zone_target);
         if target > e(self.zone_occlusion) {
@@ -737,11 +739,317 @@ impl SunEffect {
             }
         }
         let mut batches = Vec::new();
+        let intensity = r(1.0 - e(self.zone_occlusion));
+        if spines_on {
+            batches.extend(self.spines_batch(world.spines_shape, intensity));
+        }
         if body_on {
-            let intensity = r(1.0 - e(self.zone_occlusion));
             batches.extend(self.corona(world.corona_shape, intensity));
         }
         batches
+    }
+
+    /// `SpineIntensityFromCorona(index, count, _, sphere)`: a spine's
+    /// share of the corona's alphas around it, for 2, 4, 6 or 12 spines
+    /// (0 for any other count), with the middle ring's above level 2.
+    #[must_use]
+    pub fn spine_intensity(&self, index: i32, count: usize) -> f64 {
+        let g = &self.glow;
+        let outer = |slot: i32| e(g.ring[usize::try_from(slot).unwrap_or(0).min(12)].alpha);
+        let inner = |slot: i32| e(g.mid[usize::try_from(slot).unwrap_or(0).min(11)].alpha);
+        match count {
+            12 => {
+                let mut next = index + 1;
+                if next > 12 {
+                    next -= 12;
+                }
+                let sum = outer(next);
+                if g.lod <= 2 {
+                    return sum / 1.0;
+                }
+                (sum + inner(index)) / 2.0
+            }
+            4 | 6 => {
+                let scaled = if count == 6 {
+                    f64::from(index) + f64::from(index)
+                } else {
+                    f64::from(index) * 3.0
+                };
+                let base = ftol(scaled);
+                let wrap12 = |v: i32| if v > 12 { v - 12 } else { v };
+                let (plus1, plus2) = (wrap12(base + 1), wrap12(base + 2));
+                let mut sum = outer(plus1);
+                sum += sum;
+                sum += outer(base);
+                sum += outer(plus2);
+                if g.lod <= 2 {
+                    return sum / 4.0;
+                }
+                let minus1 = if base - 1 < 0 {
+                    base - 1 + 12
+                } else {
+                    base - 1
+                };
+                let plus1_inner = if base + 1 > 11 {
+                    base + 1 - 12
+                } else {
+                    base + 1
+                };
+                sum += inner(minus1);
+                sum += inner(base) * 3.0;
+                sum += inner(plus1_inner);
+                sum / 9.0
+            }
+            2 => {
+                let base = ftol(f64::from(index) * 6.0);
+                let (minus1_raw, plus1_raw, plus2_raw) = (base - 1, base + 1, base + 2);
+                let minus1 = if minus1_raw < 1 {
+                    minus1_raw + 12
+                } else {
+                    minus1_raw
+                };
+                let plus1 = if plus1_raw > 12 {
+                    plus1_raw - 12
+                } else {
+                    plus1_raw
+                };
+                let plus2 = if plus2_raw > 12 {
+                    plus2_raw - 12
+                } else {
+                    plus2_raw
+                };
+                let twice = outer(base) + outer(base);
+                let mut sum = outer(minus1) + twice;
+                sum += outer(plus1) * 4.0;
+                sum += outer(plus2) + outer(plus2);
+                sum += outer(plus2);
+                if g.lod <= 2 {
+                    return sum / 10.0;
+                }
+                let wrap_low = |v: i32| if v < 0 { v + 12 } else { v };
+                let wrap_high = |v: i32| if v > 11 { v - 12 } else { v };
+                sum += inner(wrap_low(base - 2));
+                sum += inner(wrap_low(minus1_raw)) * 3.0;
+                sum += inner(base) * 6.0;
+                sum += inner(wrap_high(plus1_raw)) * 3.0;
+                sum += inner(wrap_high(plus2_raw));
+                sum / 24.0
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// `SpinesDraw(cam, sphere, intensity)`: per spine three quads out
+    /// of the sun along its angle (base to the corona's middle ring, to
+    /// its midpoint with the outer ring, to the tip), its colour from
+    /// inner to outer, its alpha the intensity and the corona around it
+    /// blended 0.2 to 0.8, faded in from 0 at the base.
+    fn spines_batch(&self, shape: Option<StarShape>, intensity_mul: f32) -> Option<ScreenBatch> {
+        const SPINE_BLEND: f32 = 0.8;
+        let shape = shape?;
+        let [u0, v0, u1, v1] = shape.uv;
+        let sp = &self.spines;
+        let mut scale = self.pixel_scale;
+        if scale > sp.max_radius {
+            scale = sp.max_radius;
+        } else if scale < sp.min_radius {
+            scale = sp.min_radius;
+        }
+        let [sun_x, sun_y] = self.screen;
+        let (sun_x, sun_y) = (e(sun_x), e(sun_y));
+        let tween = e(self.glow.interior_tween);
+        let body_scale = e(self.glow.radius_scale);
+        let inner_r = r(tween * body_scale * e(scale));
+        let outer_r = r(e(scale) * body_scale * (tween + 1.0) * 0.5);
+        let alpha0 = self.glow.ring[0].alpha;
+        let count = sp.spines.len();
+        let mut vertices = Vec::with_capacity(count * 12);
+        let v = |x: f32, y: f32, color: [f32; 4], uv: [f32; 2]| FanVertex {
+            position: [x, y, 0.0],
+            color,
+            uv,
+        };
+        for (index, el) in sp.spines.iter().enumerate() {
+            let (cos, sin) = (e(el[0]), e(el[1]));
+            let length = e(scale) * e(el[2]);
+            let half_w = e(scale) * e(el[3]) * 0.5;
+            let neg_half_w = -half_w;
+            let neg_half_w_f = e(r(neg_half_w));
+            let inv_length = 1.0 / length;
+            let t0 = r(e(inner_r) * inv_length);
+            let t1 = r(inv_length * e(outer_r));
+            let cos_zero = e(r(cos * 0.0));
+            let sin_zero = e(r(sin * 0.0));
+            let cos_inner = e(r(cos * e(inner_r)));
+            let sin_inner = e(r(sin * e(inner_r)));
+            let cos_outer = e(r(cos * e(outer_r)));
+            let sin_outer = e(r(sin * e(outer_r)));
+            let cos_tip = e(r(cos * length));
+            let sin_tip = e(r(sin * length));
+            let base_neg = [
+                r((sin * neg_half_w + sun_x) + cos_zero),
+                r((neg_half_w * cos - sin_zero) + sun_y),
+            ];
+            let inner_neg = [
+                r((neg_half_w_f * sin + sun_x) + cos_inner),
+                r((neg_half_w_f * cos - sin_inner) + sun_y),
+            ];
+            let outer_neg = [
+                r((neg_half_w_f * sin + sun_x) + cos_outer),
+                r((neg_half_w_f * cos - sin_outer) + sun_y),
+            ];
+            let tip_neg = [
+                r((neg_half_w_f * sin + cos_tip) + sun_x),
+                r((neg_half_w_f * cos - sin_tip) + sun_y),
+            ];
+            let sin_half_w = sin * half_w;
+            let sin_half_w_f = e(r(sin_half_w));
+            let cos_half_w = cos * half_w;
+            let base_pos = [
+                r((sin_half_w + sun_x) + cos_zero),
+                r((cos_half_w - sin_zero) + sun_y),
+            ];
+            let inner_pos = [
+                r((sin_half_w_f + sun_x) + cos_inner),
+                r((cos_half_w - sin_inner) + sun_y),
+            ];
+            let outer_pos = [
+                r((sin_half_w_f + sun_x) + cos_outer),
+                r((cos_half_w - sin_outer) + sun_y),
+            ];
+            let tip_pos = [
+                r((sin_half_w_f + cos_tip) + sun_x),
+                r((cos_half_w - sin_tip) + sun_y),
+            ];
+            let spine = self.spine_intensity(i32::try_from(index).unwrap_or(0), count);
+            let blend = e(SPINE_BLEND);
+            let alpha = r(((1.0 - blend) * e(self.intensity) + spine * blend)
+                * e(el[10])
+                * e(intensity_mul));
+            let one_minus_t0 = 1.0 - e(t0);
+            let u_inner = r(e(t0) * e(u1) + e(u0) * one_minus_t0);
+            let one_minus_t1 = 1.0 - e(t1);
+            let u_outer = r(e(t1) * e(u1) + e(u0) * one_minus_t1);
+            let inner_col = [
+                r(one_minus_t0 * e(el[4]) + e(t0) * e(el[7])),
+                r(e(r(one_minus_t0 * e(el[5]))) + e(t0) * e(el[8])),
+                r(e(r(one_minus_t0 * e(el[6]))) + e(r(e(t0) * e(el[9])))),
+            ];
+            let outer_col = [
+                r(one_minus_t1 * e(el[4]) + e(r(e(t1) * e(el[7])))),
+                r(e(r(one_minus_t1 * e(el[5]))) + e(r(e(t1) * e(el[8])))),
+                r(e(r(one_minus_t1 * e(el[6]))) + e(r(e(t1) * e(el[9])))),
+            ];
+            let inner_alpha = r(e(alpha) * e(alpha0));
+            let base_c = [el[4], el[5], el[6], 0.0];
+            let in_c = [inner_col[0], inner_col[1], inner_col[2], inner_alpha];
+            let out_c = [outer_col[0], outer_col[1], outer_col[2], alpha];
+            let tip_c = [el[7], el[8], el[9], alpha];
+            vertices.extend([
+                v(base_neg[0], base_neg[1], base_c, [u0, v0]),
+                v(inner_neg[0], inner_neg[1], in_c, [u_inner, v0]),
+                v(inner_pos[0], inner_pos[1], in_c, [u_inner, v1]),
+                v(base_pos[0], base_pos[1], base_c, [u0, v1]),
+                v(inner_neg[0], inner_neg[1], in_c, [u_inner, v0]),
+                v(outer_neg[0], outer_neg[1], out_c, [u_outer, v0]),
+                v(outer_pos[0], outer_pos[1], out_c, [u_outer, v1]),
+                v(inner_pos[0], inner_pos[1], in_c, [u_inner, v1]),
+                v(outer_neg[0], outer_neg[1], out_c, [u_outer, v0]),
+                v(tip_neg[0], tip_neg[1], tip_c, [u1, v0]),
+                v(tip_pos[0], tip_pos[1], tip_c, [u1, v1]),
+                v(outer_pos[0], outer_pos[1], out_c, [u_outer, v1]),
+            ]);
+        }
+        Some(ScreenBatch {
+            texture: shape.texture,
+            blend: (5, 2),
+            primitive: primitive::QUADS,
+            vertices,
+        })
+    }
+
+    /// `FStarSphere::DrawFlare(cam, dt)` with the options already
+    /// tested: nothing without a positive quality, with the zone or the
+    /// intensity at 0, or with the sun behind the camera at the last
+    /// `Draw`; else `LensFlareDraw(cam, sphere, (1 - zone) * dt)`: a quad
+    /// per bead along the line from the sun through the screen's middle
+    /// (three times as long), its size the clamped pixel radius times the
+    /// brightness `1 - (1 - intensity)^2`, faded near the middle.
+    pub fn draw_flare(
+        &self,
+        quality: f32,
+        viewport: [i32; 4],
+        dt: f32,
+        shape: Option<StarShape>,
+    ) -> Option<ScreenBatch> {
+        if quality <= 0.0 {
+            return None;
+        }
+        let faded_ext = (1.0 - e(self.zone_occlusion)) * e(dt);
+        let faded = r(faded_ext);
+        if !(faded_ext * e(self.intensity) > 0.0) {
+            return None;
+        }
+        if !(self.view_pos[2] < 0.0) {
+            return None;
+        }
+        let shape = shape?;
+        let fl = &self.flare;
+        let [sun_x, sun_y] = self.screen;
+        let sun_z = 0.0f32;
+        let mid_x = f64::from(viewport[0] + viewport[2]) * 0.5;
+        let mid_y = r(f64::from(viewport[3] + viewport[1]) * 0.5);
+        let one_minus = 1.0 - e(self.intensity);
+        let brightness = 1.0 - one_minus * one_minus;
+        let mut scale = self.pixel_scale;
+        if scale > fl.max_radius {
+            scale = fl.max_radius;
+        } else if scale < fl.min_radius {
+            scale = fl.min_radius;
+        }
+        let half_base = r(e(scale) * brightness * e(faded));
+        let dx = mid_x - e(sun_x);
+        let dy = e(mid_y) - e(sun_y);
+        let dz = -e(sun_z);
+        let tenth = f64::from(viewport[2] - viewport[0]) * 0.1;
+        let limit = r(tenth * tenth);
+        let dist_sq = (dz * dz + dy * dy) + dx * dx;
+        let fade = if dist_sq < e(limit) {
+            r(dist_sq / e(limit))
+        } else {
+            1.0
+        };
+        let axis_x = r(dx * e(3.0f32));
+        let axis_y = r(dy * e(3.0f32));
+        let mut vertices = Vec::with_capacity(fl.beads.len() * 4);
+        for bead in &fl.beads {
+            let color = [bead[2], bead[3], bead[4], r(e(fade) * e(bead[5]))];
+            let along = e(bead[0]);
+            let along_y = r(e(axis_y) * along);
+            let cx = r(e(axis_x) * along + e(sun_x));
+            let cy = r(e(along_y) + e(sun_y));
+            let half = r(e(half_base) * e(bead[1]));
+            let (y0, x0) = (r(e(cy) - e(half)), r(e(cx) - e(half)));
+            let (x1, y1) = (r(e(cx) + e(half)), r(e(cy) + e(half)));
+            for (x, y, uv) in [
+                (x0, y0, [0.0, 0.0]),
+                (x1, y0, [1.0, 0.0]),
+                (x1, y1, [1.0, 1.0]),
+                (x0, y1, [0.0, 1.0]),
+            ] {
+                vertices.push(FanVertex {
+                    position: [x, y, 0.0],
+                    color,
+                    uv,
+                });
+            }
+        }
+        Some(ScreenBatch {
+            texture: shape.texture,
+            blend: (5, 2),
+            primitive: primitive::QUADS,
+            vertices,
+        })
     }
 
     /// `SunRayIsOccluded`: whether an object the ray from `from` to `to`

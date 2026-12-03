@@ -100,6 +100,10 @@ pub struct SunFrame {
     pub zone_target: f32,
     /// The corona's shape.
     pub corona_shape: Option<neuron_client::engine::StarShape>,
+    /// The spines' shape.
+    pub spines_shape: Option<neuron_client::engine::StarShape>,
+    /// The lens flare's shape.
+    pub flare_shape: Option<neuron_client::engine::StarShape>,
 }
 
 /// The sun effects' frame-wide inputs.
@@ -589,9 +593,8 @@ impl SpaceEffects {
     /// (`SpaceEnvFxBeginCockpitPass`): with the options 0x25, 0x24 and
     /// 0x28 on, every sun's `Draw`, or fully inside a field its zone
     /// occlusion set to 1; each `Draw` returns at once without a positive
-    /// sun-effect quality. The batches go through the engine's screen
-    /// pass. The flare's half (`SpaceEnvFxEndCockpitPass`, `DrawFlare`) is
-    /// not drawn yet (D1427).
+    /// sun-effect quality; then (`SpaceEnvFxEndCockpitPass`) every sun's
+    /// `DrawFlare`. The batches go through the engine's screen pass.
     pub fn draw_suns<B: Backend + 'static>(
         &mut self,
         scene: &mut SceneDraw<'_, B>,
@@ -625,10 +628,22 @@ impl SpaceEffects {
                 rays: &mut rays,
                 excluded: [Some(sun.id), inputs.cockpit_player],
                 corona_shape: sun.corona_shape,
+                spines_shape: sun.spines_shape,
             };
             batches.extend(effect.draw(scene.camera(), &mut world));
         }
         scene.draw_screen_batches(&batches);
+        // `SpaceEnvFxEndCockpitPass`: every sun's `DrawFlare(cam, 1)`.
+        let viewport = scene.camera().viewport();
+        let flares: Vec<_> = self
+            .sun_frame
+            .iter()
+            .filter_map(|sun| {
+                let effect = self.suns.get(&sun.id)?;
+                effect.draw_flare(inputs.quality, viewport, 1.0, sun.flare_shape)
+            })
+            .collect();
+        scene.draw_screen_batches(&flares);
     }
 }
 
