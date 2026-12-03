@@ -47,6 +47,14 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The port runs a branch runs and compares (owner, 2026-12-02: "the full set on main, a
+  # subset on branches"): the short runs, basic play, the bar's characters (port-v1) and
+  # three story missions, about a third of the run time. Main and a manual run take every
+  # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
+  # skip a run not named.
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06' || '' }}
+
 jobs:
   client:
     name: C++ client +oracle on a hosted runner
@@ -162,6 +170,8 @@ jobs:
         #          the port run port-bp1 (Phase 5's gate check of basic play); the user folder
         #          s2 left is put back afterwards, so l1 and the runs after it start from it
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
+        #   nb1    navbar_rooms.txt: the same save, then the navigation bar's commodity room
+        #          button clicked (P5.9, D1710)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
         #   b1     nn_bar.txt: the same save, then the NeuroNet bar's five panels opened through
@@ -173,6 +183,8 @@ jobs:
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
         #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
+        #   f2     hud_fire.txt: a fresh space save, the HUD's USER_FIRE_FORWARD twice, for the
+        #          port run port-f2 (the fire before the local server's tick, D1287, O70)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -322,6 +334,10 @@ jobs:
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
           $result += RunOracle 'b1' 'nn_bar.txt' 'none'
           $result += RunOracle 'v1' 'bar_screens.txt' 'none'
+          # j1: the bar's lady clicked (bar_juni.txt, D1723, owner 2026-12-02), after v1 from
+          # the user folder v1 leaves (port-j1 starts from j1's user-start).
+          $result += RunOracle 'j1' 'bar_juni.txt' 'none'
+          $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
           # point 2.5 km past Dock_Ring_he01_01 from its planet. The opening scene leaves the
@@ -364,6 +380,8 @@ jobs:
           $result += RunOracle 't1' 'hud_target.txt' 'none'
           SpaceSave
           $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
+          SpaceSave
+          $result += RunOracle 'f2' 'hud_fire.txt' 'none'
           # The cargo scanner in flight (P5.11): SpaceSave with the player about 1 km from he01's
           # parked ships (4495,709..723,-21608..-21633), inside the new player's scanner's cargo
           # scan range of 2000.
@@ -584,6 +602,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p game-app --test neuronet_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # t1's system-entry rand() draws (D1421): the static solars' lights and the asteroid
+          # billboards' rocks and the nebulae's clouds against the C++ run's rand.jsonl.
+          cargo test --locked -p game-app --test system_lights -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p game-app --test entry_fields -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The base's repair window (P5.10) against run r1's tree dump labelled repair.
           cargo test --locked -p game-app --test repair_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -674,6 +698,11 @@ jobs:
           # the cargo scanner (P5.11): hud_scanner.txt from n1's user folder against run n1;
           # and the comm receiver (P5.7): hud_comm.txt's new game from c1's user-start.
           cargo test --locked -p outpost-frontier --test hud_flight -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The bar's characters (P5.9, D1712): bar_screens.txt from v1's user-start folder into
+          # the bar, whose characters (v1's charobj records) are made, in the room camera's view
+          # and drawn with triangles at v1's bar-entry frame; bp1's first base lists its five.
+          cargo test --locked -p outpost-frontier --test base_scene_draws -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compare the port's client with the C++ client
@@ -808,6 +837,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
+          # Each port run prints its frames' phase times at quit (pace, pump, tick, draw; the
+          # oracle's phase timer, #401), which the step's last lines of the run's output show.
+          OUTPOST_ORACLE_TIMING: "1"
         run: |
           $run = "$env:RUNNER_TEMP\run"
           $exe = "$run\OutpostFrontierPort.exe"
@@ -817,10 +849,38 @@ jobs:
           $env:RUST_BACKTRACE = '1'
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $list = @(Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') })
-          # This shard's lines: every SHARDS-th line from line SHARD, so each shard takes a
-          # share of the mission runs.
+          # This shard's lines, balanced by each run's time (owner, 2026-12-02: rebalance the
+          # three jobs rather than add a fourth): longest first, each line to the shard with the
+          # least time so far. The seconds are the runs' times in run 46787464433 (taking every
+          # SHARDS-th line gave 45, 46 and 28 minutes; port-v1's is an estimate until its first run);
+          # a run not listed counts as 300 s. Each
+          # shard computes the same assignment from the same list.
+          $secs = @{ 'port-m01b' = 526; 'port-m10' = 510; 'port-m07' = 510; 'port-m13' = 506
+            'port-m06' = 506; 'port-m12' = 505; 'port-m09' = 504; 'port-m01a' = 416
+            'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
+            'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
+            'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
+            'port-v1' = 370; 'port-j1' = 400 }
+          if ($env:OUTPOST_PORT_RUNS) {
+            $only = $env:OUTPOST_PORT_RUNS -split '\s+'
+            $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
+            Write-Host "port runs on this branch: $($only -join ', ')"
+          }
           $shard = [int]$env:SHARD; $shards = [int]$env:SHARDS
-          $list = @(for ($i = $shard; $i -lt $list.Count; $i += $shards) { $list[$i] })
+          $weighed = @(for ($i = 0; $i -lt $list.Count; $i++) {
+            $n = ($list[$i].Trim() -split '\s+')[0]
+            $s = if ($secs.ContainsKey($n)) { $secs[$n] } else { 300 }
+            [pscustomobject]@{ Line = $list[$i]; Secs = $s; Order = $i }
+          })
+          $load = @(0) * $shards; $mine = @()
+          foreach ($w in @($weighed | Sort-Object @{ Expression = 'Secs'; Descending = $true }, @{ Expression = 'Order'; Ascending = $true })) {
+            $least = 0
+            for ($k = 1; $k -lt $shards; $k++) { if ($load[$k] -lt $load[$least]) { $least = $k } }
+            $load[$least] += $w.Secs
+            if ($least -eq $shard) { $mine += $w }
+          }
+          $list = @($mine | Sort-Object Order | ForEach-Object { $_.Line })
+          Write-Host "shard loads (s): $($load -join ', ')"
           Write-Host "shard $($shard + 1) of ${shards}: $(@($list | ForEach-Object { ($_.Trim() -split '\s+')[0] }) -join ', ')"
           foreach ($line in $list) {
             $f = $line.Trim() -split '\s+'

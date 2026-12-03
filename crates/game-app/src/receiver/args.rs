@@ -12,8 +12,9 @@ use game_sim::protocol::common::{
 };
 use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
-    BurnFuse, CharSelectVerified, DestroyObject, ItemTractored, Launch, RequestSpaceScript,
-    SetMissionObjectives, SetReputation, UseItem,
+    BurnFuse, CharSelectVerified, CreateCounter, CreateGuided, CreateMine, DestroyObject,
+    ExplodeAsteroidMine, ItemTractored, Launch, RequestSpaceScript, SetMissionObjectives,
+    SetReputation, SystemSwitchIn, SystemSwitchOut, UseItem,
 };
 
 use crate::oracle::json::OracleJson;
@@ -289,9 +290,227 @@ pub fn damage_list(j: &mut OracleJson, name: &str, damage: &DamageList) {
     j.end_array().end_object();
 }
 
+/// `FServerCreateProjectileInfo` (0x48 bytes) as rpclocal's receivers
+/// rebuild it: the object, the archetype, the owner, the sub-object and a
+/// zero pad word, the position, the orientation (`w`, `x`, `y`, `z`), the
+/// velocity, the third vector and `Field_0x44`.
+#[allow(clippy::too_many_arguments)]
+fn projectile_info(
+    obj_id: u32,
+    archetype: u32,
+    owner_id: u32,
+    sub_obj_id: u16,
+    position: [f32; 3],
+    orientation: [f32; 4],
+    velocity: [f32; 3],
+    field_38: [f32; 3],
+    field_44: u32,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x48);
+    out.extend_from_slice(&obj_id.to_le_bytes());
+    out.extend_from_slice(&archetype.to_le_bytes());
+    out.extend_from_slice(&owner_id.to_le_bytes());
+    out.extend_from_slice(&sub_obj_id.to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
+    for v in position
+        .iter()
+        .chain(&orientation)
+        .chain(&velocity)
+        .chain(&field_38)
+    {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&field_44.to_le_bytes());
+    out
+}
+
+/// `CREATEMINE`'s `FServerCreateProjectileInfo` (`DeliverCreateMine`):
+/// `archetype` is the large id. The builder leaves `Field_0x44` 0, which
+/// the packet does not carry.
+#[must_use]
+pub fn create_mine(info: &CreateMine, archetype: u32) -> Vec<u8> {
+    projectile_info(
+        info.obj_id,
+        archetype,
+        info.owner_id,
+        info.sub_obj_id,
+        info.position,
+        info.orientation,
+        info.velocity,
+        info.field_38,
+        0,
+    )
+}
+
+/// `CREATECOUNTER`'s `FServerCreateProjectileInfo`
+/// (`DeliverCreateCounter`: `Field_0x44` from the packet's `Field_0x08`).
+#[must_use]
+pub fn create_counter(info: &CreateCounter) -> Vec<u8> {
+    projectile_info(
+        info.obj_id,
+        info.archetype,
+        info.owner_id,
+        info.sub_obj_id,
+        info.position,
+        info.orientation,
+        info.velocity,
+        info.field_3c,
+        info.field_08,
+    )
+}
+
+/// `FServerCreateGuidedInfo` (0x38 bytes, `DeliverCreateGuided`): the
+/// object, the position, the orientation (`w`, `x`, `y`, `z`, the single
+/// player floats), the target and its sub-object and a zero pad word, the
+/// archetype (`archetype`, the large id), `Field_0x2c` (0 from the
+/// builder), the owner and the sub-object and a zero pad word.
+#[must_use]
+pub fn create_guided(info: &CreateGuided, archetype: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x38);
+    out.extend_from_slice(&info.obj_id.to_le_bytes());
+    for v in info.position.iter().chain(&info.orientation_sp) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&info.target_id.to_le_bytes());
+    out.extend_from_slice(&info.target_sub_obj_id.to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out.extend_from_slice(&archetype.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&info.owner_id.to_le_bytes());
+    out.extend_from_slice(&info.sub_obj_id.to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out
+}
+
+/// `FMineExplosion` (0x10 bytes): the mine and the offset.
+#[must_use]
+pub fn explode_asteroid_mine(info: &ExplodeAsteroidMine) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x10);
+    out.extend_from_slice(&info.field_00.to_le_bytes());
+    for v in info.position {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// `FServerSystemSwitchOutInfo` (8 bytes): the ship and the gate.
+#[must_use]
+pub fn system_switch_out(info: &SystemSwitchOut) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.field_00.to_le_bytes());
+    out.extend_from_slice(&info.field_04.to_le_bytes());
+    out
+}
+
+/// `FPayloadServerSystemSwitchIn` (0x24 bytes): the object, the jump type
+/// bits, the position and the orientation (`w`, `x`, `y`, `z`).
+#[must_use]
+pub fn system_switch_in(info: &SystemSwitchIn) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x24);
+    out.extend_from_slice(&info.field_00.to_le_bytes());
+    out.extend_from_slice(&info.field_04.to_le_bytes());
+    for v in info.position.iter().chain(&info.orientation) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// `FServerLootDesc` (0x48 bytes) as the C++ server fills it and the
+/// client takes it by address in single player: the loot, the contents'
+/// and the container's archetypes (`contents`, `container`: the large
+/// ids), the hit points, the units, the name, the position, the
+/// orientation (`w`, `x`, `y`, `z`: the packet's `x` and `y` swapped back,
+/// as rpclocal's marshaller swapped them), the velocity, then `Field_0x44`
+/// (1), `bTemporary`, `bMarkedBy` and a zero pad byte.
+#[must_use]
+pub fn loot_desc(
+    r: &game_sim::protocol::to_client::LootRecord,
+    contents: u32,
+    container: u32,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x48);
+    out.extend_from_slice(&r.loot_id.to_le_bytes());
+    out.extend_from_slice(&contents.to_le_bytes());
+    out.extend_from_slice(&r.contents_hit_points.to_le_bytes());
+    out.extend_from_slice(&u32::from(r.units).to_le_bytes());
+    out.extend_from_slice(&container.to_le_bytes());
+    out.extend_from_slice(&r.hit_points.to_le_bytes());
+    out.extend_from_slice(&r.name_override.to_le_bytes());
+    let [w, y, x, z] = r.orientation;
+    for v in r.position.iter().chain(&[w, x, y, z]).chain(&r.velocity) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&[1, r.temporary, r.marked_by, 0]);
+    out
+}
+
+/// `FServerCreateLootRequest` as the oracle writes it: the owner, the
+/// kind, the request's `bMarkedBy` (the last item's, as
+/// `SystemPlayerView_CreateLootForPlayer` leaves it) and `bTemporary` (0),
+/// the count and each item's `FServerLootDesc` bytes (`items`).
+pub fn create_loot_request(
+    j: &mut OracleJson,
+    name: &str,
+    info: &game_sim::protocol::to_client::CreateLoot,
+    items: &[Vec<u8>],
+) {
+    let marked = info.loot.last().map_or(0, |r| r.marked_by);
+    j.begin_object(name)
+        .uint("OwnerId", info.owner_id)
+        .uint("Kind", u32::from(info.kind))
+        .uint("bMarkedBy", u32::from(marked))
+        .uint("bTemporary", 0)
+        .uint("Count", u32::try_from(items.len()).unwrap_or(u32::MAX));
+    j.begin_array("Items");
+    for item in items {
+        j.item_bytes(item);
+    }
+    j.end_array();
+    j.end_object();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `FServerLootDesc`: 0x48 bytes, the large ids, the orientation's
+    /// `x` and `y` back in their places, `Field_0x44` 1, then
+    /// `bTemporary`, `bMarkedBy` and a zero pad.
+    #[test]
+    fn a_loot_desc_is_0x48_bytes_with_the_orientation_unswapped() {
+        use game_sim::protocol::to_client::LootRecord;
+        let r = LootRecord {
+            loot_id: 7,
+            contents: 3,
+            contents_hit_points: 1.5,
+            units: 2,
+            container: 4,
+            hit_points: 10.0,
+            name_override: 9,
+            position: [1.0, 2.0, 3.0],
+            velocity: [4.0, 5.0, 6.0],
+            // `w`, then the packet's swapped `y` and `x`, then `z`.
+            orientation: [0.5, 0.25, 0.125, 0.75],
+            marked_by: 1,
+            temporary: 1,
+        };
+        let b = loot_desc(&r, 0x1111, 0x2222);
+        assert_eq!(b.len(), 0x48);
+        let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let float = |at: usize| f32::from_bits(word(at));
+        assert_eq!(
+            (word(0), word(4), word(0xc), word(0x10), word(0x18)),
+            (7, 0x1111, 2, 0x2222, 9)
+        );
+        assert_eq!((float(8), float(0x14)), (1.5, 10.0));
+        assert_eq!(
+            [float(0x28), float(0x2c), float(0x30), float(0x34)],
+            [0.5, 0.125, 0.25, 0.75],
+            "w, x, y, z"
+        );
+        assert_eq!(float(0x38), 4.0);
+        assert_eq!(&b[0x44..], &[1, 1, 1, 0]);
+    }
 
     #[test]
     fn hex_structs_have_the_cpp_sizes_and_layouts() {
@@ -404,5 +623,75 @@ mod tests {
             j.finish(),
             r#"{"Damage":{"Count":1,"bDestroyed":false,"Cause":2,"InflictorId":18,"InflictorOwner":0,"Entries":[[1,"456fd000",0]]}}"#
         );
+    }
+
+    #[test]
+    fn the_munition_records_lay_out_as_rpclocal_rebuilds_them() {
+        use game_sim::protocol::to_client::{CreateCounter, CreateGuided, ExplodeAsteroidMine};
+        let counter = CreateCounter {
+            archetype: 0xaabb_ccdd,
+            obj_id: 0x11,
+            field_08: 5,
+            owner_id: 0x22,
+            sub_obj_id: 0x33,
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            position: [2.0, 3.0, 4.0],
+            velocity: [5.0, 6.0, 7.0],
+            field_3c: [0.0; 3],
+        };
+        let b = create_counter(&counter);
+        assert_eq!(b.len(), 0x48);
+        assert_eq!(&b[..4], &0x11u32.to_le_bytes());
+        assert_eq!(&b[4..8], &0xaabb_ccddu32.to_le_bytes());
+        assert_eq!(&b[0x0c..0x10], &[0x33, 0, 0, 0]);
+        assert_eq!(
+            &b[0x10..0x14],
+            &2.0f32.to_le_bytes(),
+            "the position at +0x10"
+        );
+        assert_eq!(&b[0x1c..0x20], &1.0f32.to_le_bytes(), "w first at +0x1c");
+        assert_eq!(
+            &b[0x2c..0x30],
+            &5.0f32.to_le_bytes(),
+            "the velocity at +0x2c"
+        );
+        assert_eq!(
+            &b[0x44..],
+            &5u32.to_le_bytes(),
+            "Field_0x44 from Field_0x08"
+        );
+
+        let guided = CreateGuided {
+            archetype: 1,
+            owner_id: 0x22,
+            sub_obj_id: 0x33,
+            target_id: 0x44,
+            target_sub_obj_id: 0x55,
+            obj_id: 0x11,
+            position: [2.0, 3.0, 4.0],
+            orientation: [0; 4],
+            orientation_sp: [0.5, -0.5, 0.25, 0.75],
+        };
+        let b = create_guided(&guided, 0xdead_beef);
+        assert_eq!(b.len(), 0x38);
+        assert_eq!(
+            &b[0x04..0x08],
+            &2.0f32.to_le_bytes(),
+            "the position at +0x04"
+        );
+        assert_eq!(&b[0x10..0x14], &0.5f32.to_le_bytes(), "w first at +0x10");
+        assert_eq!(&b[0x1c..0x20], &0.75f32.to_le_bytes());
+        assert_eq!(&b[0x20..0x28], &[0x44, 0, 0, 0, 0x55, 0, 0, 0]);
+        assert_eq!(&b[0x28..0x2c], &0xdead_beefu32.to_le_bytes());
+        assert_eq!(&b[0x2c..0x30], &[0; 4]);
+        assert_eq!(&b[0x30..], &[0x22, 0, 0, 0, 0x33, 0, 0, 0]);
+
+        let mine = ExplodeAsteroidMine {
+            field_00: 9,
+            position: [1.0, 0.0, -1.0],
+        };
+        let b = explode_asteroid_mine(&mine);
+        assert_eq!(b.len(), 0x10);
+        assert_eq!(&b[0x0c..], &(-1.0f32).to_le_bytes());
     }
 }

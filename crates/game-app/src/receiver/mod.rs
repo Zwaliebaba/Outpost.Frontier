@@ -14,7 +14,7 @@
 //! `SendServerLaunch` (60),
 //! `SendServerRequestCreateShipResp` (61), `SendServerRequestSpaceScript`
 //! (62), `SendServerSetReputation` (66), `SendServerSetMissionObjectives`
-//! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98),
+//! (72), `SendServerSetMissionObjectiveState` (73), `SendServerLoadHint` (81), the common blocks (1, 91, 92, 97, 98, 99),
 //! `SendCommonSetTarget` (4),
 //! the seven `MISCOBJUPDATE` slots (113 to 120), `SendServerSetMusic` (122)
 //! and `SendServerPlaySoundEffect` (124), the story's `SendServerMissionSaveA`
@@ -39,14 +39,15 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
 //! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
 //! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94, 96 and 99 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`, `RequestRankLevel`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here.
 
 pub mod args;
+mod damage;
 pub mod location;
 pub mod tractor;
 
@@ -54,18 +55,20 @@ use std::collections::BTreeMap;
 
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, PopUpDialog, SetInterfaceState, SetMissionLog,
-    SetTarget, SetVisitedState, SetWeaponGroup,
+    ActivateCruise, ActivateEquip, FireWeapon, PopUpDialog, RequestRankLevel, SetInterfaceState,
+    SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
 };
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified, CharacterInfo,
-    CharacterRecord, DestroyObject, FormationUpdate, Land, Launch, LoadHint, MarkObj,
-    MiscObjUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective, RequestCreateShipResp,
-    RequestReturned, RequestSpaceScript, SetCollisionGroups, SetGroupFeelings, SetMissionMessage,
-    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation,
+    CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine, DestroyObject,
+    ExplodeAsteroidMine, FormationUpdate, Land, Launch, LoadHint, MarkObj, MiscObjUpdate,
+    RemoteObjectCargoUpdate, ReplaceMissionObjective, RequestCreateShipResp, RequestReturned,
+    RequestSpaceScript, SetCollisionGroups, SetGroupFeelings, SetGuidedTarget, SetMissionMessage,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation, SystemSwitchIn,
+    SystemSwitchOut,
 };
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
@@ -82,8 +85,24 @@ pub const SLOT_FIRE_WEAPON: i32 = 0;
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
 /// `IClient` slot 2.
 pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 48, `SendServerCreateLoot`.
+pub const SLOT_CREATE_LOOT: i32 = 48;
+/// `IClient` slot 49.
+pub const SLOT_CREATE_MINE: i32 = 49;
+/// `IClient` slot 50.
+pub const SLOT_CREATE_GUIDED: i32 = 50;
+/// `IClient` slot 51.
+pub const SLOT_CREATE_COUNTER: i32 = 51;
+/// `IClient` slot 52.
+pub const SLOT_EXPLODE_ASTEROID_MINE: i32 = 52;
+/// `IClient` slot 53.
+pub const SLOT_SET_GUIDED_TARGET: i32 = 53;
 /// `IClient` slot 55.
 pub const SLOT_DESTROY_OBJECT: i32 = 55;
+/// `IClient` slot 57.
+pub const SLOT_SYSTEM_SWITCH_OUT: i32 = 57;
+/// `IClient` slot 58.
+pub const SLOT_SYSTEM_SWITCH_IN: i32 = 58;
 /// `IClient` slot 63.
 pub const SLOT_DAMAGE_OBJECT: i32 = 63;
 /// `IClient` slot 87.
@@ -140,6 +159,8 @@ pub const SLOT_SET_MISSION_LOG: i32 = 97;
 pub const SLOT_REQUEST_BEST_PATH: i32 = 93;
 /// `IClient` slot 98.
 pub const SLOT_SET_INTERFACE_STATE: i32 = 98;
+/// `IClient` slot 99.
+pub const SLOT_REQUEST_RANK_LEVEL: i32 = 99;
 /// `IClient` slot 122.
 pub const SLOT_SET_MUSIC: i32 = 122;
 /// `IClient` slot 124.
@@ -218,6 +239,10 @@ pub struct PlayerState {
     pub create_ship_result: u8,
     /// `G_PlayerCharacterId`: the player's ship id from the answer.
     pub character_id: u32,
+    /// `G_PendingJumpSystem`: the system a gate without a jump effect leads
+    /// to (`SetPendingJumpSystem`, from `RequestSystemSwitch`); 0 for none.
+    /// The space state's switch to it is not ported yet (D1425).
+    pub pending_jump_system: u32,
     /// `G_bPlayerLaunchAcknowledged`: the player's ship launched
     /// (`SendServerLaunch` found it).
     pub launch_acknowledged: bool,
@@ -230,6 +255,10 @@ pub struct PlayerState {
     /// The game session flags (`AssignGameSessionFlags`, the interface
     /// state's first dword).
     pub session_flags: u32,
+    /// `G_PlayerRankLevel` (`GetPlayerRankLevelbaseline`): 0 at load, -1
+    /// while a rank request is pending ([`PlayerState::request_rank_refresh`]),
+    /// then the server's answer (`SendCommonRequestRankLevel`, slot 99).
+    pub rank_level: i32,
     /// The visit flags by id (`SetPlayerVisitFlags`).
     pub visited: BTreeMap<u32, u8>,
     /// The player's weapon groups (`G_WeaponGroups`), read from the
@@ -243,8 +272,9 @@ pub struct PlayerState {
     /// The music override's calls since the space frame last took them,
     /// in order (`StarSysSetMusicOverride`, `StarSysClearMusicOverride`).
     pub music: Vec<MusicCommand>,
-    /// The sound effects asked for, in order (`PlayClientSoundArch`; the
-    /// sounds are P5.5's).
+    /// The sound effects asked for, in order (`PlayClientSoundArch`), which
+    /// the client plays right after the delivery
+    /// (`ClientContext::tick_local_server`).
     pub sound_effects: Vec<u32>,
     /// The script camera's requests (`SetupSpaceScriptCamera`), in order,
     /// for the in-flight controller to take.
@@ -339,6 +369,10 @@ pub struct ClientReceiver {
     /// The fuse messages `SendServerBurnFuse` queued for the space frame
     /// (`Slot1c0` and `Slot1c4`, [`crate::client_fuse`]).
     pub fuse_messages: Vec<crate::client_fuse::FuseMessage>,
+    /// The damage lists `SendServerDamageObject` queued for the space
+    /// frame in single player, by object (`Slot198`'s
+    /// `destroy_sub_objs(Damage, true)`, [`crate::destruction`]).
+    pub damage_messages: Vec<(crate::objects::GameobjKey, DamageList)>,
     /// What the slots ask of the server (`LocalServer()`'s calls, which
     /// rpclocal queues for the server as the client's packets), in order,
     /// for the link to send when the slot returns.
@@ -373,6 +407,7 @@ impl ClientReceiver {
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
+            damage_messages: Vec::new(),
             outbox: Vec::new(),
             catalogs: None,
             fmt_names: None,
@@ -480,6 +515,16 @@ impl ClientReceiver {
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
+                ServerMessage::CreateLoot(m) => self.create_loot(world.as_deref(), c, &m),
+                ServerMessage::CreateMine(m) => self.create_mine(world.as_deref(), c, &m),
+                ServerMessage::CreateGuided(m) => self.create_guided(world.as_deref(), c, &m),
+                ServerMessage::CreateCounter(m) => self.create_counter(world.as_deref(), c, &m),
+                ServerMessage::ExplodeAsteroidMine(m) => self.explode_asteroid_mine(c, &m),
+                ServerMessage::SetGuidedTarget(m) => self.set_guided_target(c, &m),
+                ServerMessage::SystemSwitchOut(m) => {
+                    self.system_switch_out(world.as_deref(), c, &m)
+                }
+                ServerMessage::SystemSwitchIn(m) => self.system_switch_in(world, c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -509,6 +554,7 @@ impl ClientReceiver {
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
+                CommonMessage::RequestRankLevel(m) => self.request_rank_level(c, &m),
                 CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
                 CommonMessage::TractorObjects(m) => self.tractor_objects(c, &m),
                 m => self.unported_message(m.name()),
@@ -651,7 +697,7 @@ impl ClientReceiver {
         };
         // The ship's equipment wrappers: its active lights' blink init.
         if let (Some(world), Some(h)) = (world, ship) {
-            let _ = self.objects.activate_ship_lights(world, h);
+            let _ = self.objects.activate_lights(world, h);
         }
         self.unported_effect(method);
     }
@@ -1399,7 +1445,8 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerPlaySoundEffect` (slot 124): the sound
-    /// archetype played, queued for the sounds (P5.5).
+    /// archetype played; queued for the client, which has the sounds and
+    /// plays it right after the delivery.
     fn play_sound_effect(&mut self, client_id: u32, sound: u32) {
         self.call(SLOT_PLAY_SOUND_EFFECT, "SendServerPlaySoundEffect", |a| {
             a.uint("ClientId", client_id).uint("SoundId", sound);
@@ -1634,10 +1681,10 @@ impl ClientReceiver {
     /// arms the death camera; any other object is taken over by the client
     /// (`connect(GetClientObjDb())`): in single player its record follows
     /// the world's hold (decision O64). Then its death (`Slot19c`): in
-    /// single player type 1 queues it for the space frame, which explodes
-    /// it ([`crate::destruction`]); type 0's vanish and every death outside
-    /// single player are not ported yet. Outside single player type 0's
-    /// record goes.
+    /// single player types 0 and 1 queue it for the space frame, which
+    /// lets type 0's go and explodes type 1's ([`crate::destruction`]);
+    /// every death outside single player is not ported yet. Outside single
+    /// player type 0's record goes.
     fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
         let bytes = args::destroy_object(info);
         self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
@@ -1653,9 +1700,10 @@ impl ClientReceiver {
             && let Some(o) = self.objects.get_mut(key)
         {
             o.handle = Some(held);
-            if info.field_04 == 1 {
+            if info.field_04 <= 1 {
                 self.deaths.push(crate::destruction::Death {
                     id: info.object_id,
+                    destroy_type: info.field_04,
                     key,
                     handle: held,
                 });
@@ -1669,8 +1717,9 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage (`Slot198`) and, for the player's ship, the
-    /// HUD's equipment, collision groups and hull are not ported yet.
+    /// the object. Its damage slot's groups ([`Self::queue_damage`]); the
+    /// rest of `Slot198` and, for the player's ship, the HUD's equipment,
+    /// collision groups and hull are not ported yet.
     fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
         self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
             a.uint("ClientId", client_id).uint("ObjectId", object_id);
@@ -1678,6 +1727,244 @@ impl ClientReceiver {
         });
         if self.objects.find(object_id, 0).is_some() {
             self.unported_effect("SendServerDamageObject");
+        }
+        self.queue_damage(object_id, damage);
+    }
+
+    /// `CreateDroppedProjectile` and `SendServerCreateGuided`'s body after
+    /// the line: nothing while no system is entered (`PhySys::AnyActive`).
+    /// In single player the object is the shared world's (`find`); a miss
+    /// makes no record. The record is registered with the object, and the
+    /// launcher that let it go fires toward it (`FindRemoteLauncher`,
+    /// `FireDirect`). The archetype's companion, the instance materials,
+    /// `Slot170`'s effects and the launcher's fire are not ported yet;
+    /// outside single player the object is made by P6.1.
+    fn create_projectile(
+        &mut self,
+        world: Option<&World>,
+        method: &'static str,
+        kind: ClientObjectKind,
+        obj_id: u32,
+        archetype: u32,
+    ) {
+        if !self.objects.physics_active {
+            return;
+        }
+        if !self.single_player {
+            self.unported_effect(method);
+            return;
+        }
+        let Some(world) = world else {
+            return;
+        };
+        if let Some(handle) = world.find(obj_id) {
+            let object = ClientObject {
+                id: obj_id,
+                kind,
+                archetype,
+                handle: Some(handle),
+                remote_physics: false,
+            };
+            self.objects.register(object, world);
+        }
+        self.unported_effect(method);
+    }
+
+    /// `IClientImpl::SendServerCreateLoot` (slot 48): nothing while no
+    /// system is entered (`PhySys::AnyActive`). In single player each
+    /// container is the shared world's object of its loot id (`find`); a
+    /// miss is warned of and the next follows; a found one is registered
+    /// with the client's objects as a loot record. Its companion's load,
+    /// the instance materials, `Slot170`'s effects, its watch-list mark
+    /// and a jettison's cargo sound (kind 1) are not ported, nor its draw
+    /// (D1432); outside single player the containers are made by P6.1.
+    fn create_loot(&mut self, world: Option<&World>, client_id: u32, info: &CreateLoot) {
+        let large = |small: u16| world.map_or(0, |w| w.data().archetypes.small_to_large(small));
+        let items: Vec<Vec<u8>> = info
+            .loot
+            .iter()
+            .map(|r| args::loot_desc(r, large(r.contents), large(r.container)))
+            .collect();
+        self.call(SLOT_CREATE_LOOT, "SendServerCreateLoot", |a| {
+            a.uint("ClientId", client_id);
+            args::create_loot_request(a, "Info", info, &items);
+        });
+        if !self.objects.physics_active {
+            return;
+        }
+        if !self.single_player {
+            self.unported_effect("SendServerCreateLoot");
+            return;
+        }
+        let Some(world) = world else {
+            return;
+        };
+        for r in &info.loot {
+            let Some(handle) = world.find(r.loot_id) else {
+                diag::dump(
+                    DumpFlags::WARNING,
+                    &format!("{ICLIENT_S_CPP}(380) : *** WARNING: LootCreate - CObject not found."),
+                );
+                continue;
+            };
+            let object = ClientObject {
+                id: r.loot_id,
+                kind: ClientObjectKind::Loot,
+                archetype: large(r.container),
+                handle: Some(handle),
+                remote_physics: false,
+            };
+            self.objects.register(object, world);
+        }
+        self.unported_effect("SendServerCreateLoot");
+    }
+
+    /// `IClientImpl::SendServerCreateMine` (slot 49): the mine's record
+    /// ([`Self::create_projectile`]).
+    fn create_mine(&mut self, world: Option<&World>, client_id: u32, info: &CreateMine) {
+        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+        let bytes = args::create_mine(info, archetype);
+        self.call(SLOT_CREATE_MINE, "SendServerCreateMine", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateMine",
+            ClientObjectKind::Mine,
+            info.obj_id,
+            archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
+    /// record ([`Self::create_projectile`]).
+    fn create_guided(&mut self, world: Option<&World>, client_id: u32, info: &CreateGuided) {
+        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+        let bytes = args::create_guided(info, archetype);
+        self.call(SLOT_CREATE_GUIDED, "SendServerCreateGuided", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateGuided",
+            ClientObjectKind::Guided,
+            info.obj_id,
+            archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerCreateCounter` (slot 51): the
+    /// countermeasure's record ([`Self::create_projectile`]).
+    fn create_counter(&mut self, world: Option<&World>, client_id: u32, info: &CreateCounter) {
+        let bytes = args::create_counter(info);
+        self.call(SLOT_CREATE_COUNTER, "SendServerCreateCounter", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateCounter",
+            ClientObjectKind::CounterMeasure,
+            info.obj_id,
+            info.archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerExplodeAsteroidMine` (slot 52): the asteroid
+    /// mine (bucket 8) explodes at its position plus the offset
+    /// (`Slot1b0`); the explosion is not ported yet.
+    fn explode_asteroid_mine(&mut self, client_id: u32, info: &ExplodeAsteroidMine) {
+        let bytes = args::explode_asteroid_mine(info);
+        self.call(
+            SLOT_EXPLODE_ASTEROID_MINE,
+            "SendServerExplodeAsteroidMine",
+            |a| {
+                a.uint("ClientId", client_id).bytes("Info", &bytes);
+            },
+        );
+        if self.objects.find(info.field_00, 8).is_some() {
+            self.unported_effect("SendServerExplodeAsteroidMine");
+        }
+    }
+
+    /// `IClientImpl::SendServerSetGuidedTarget` (slot 53): `RET 0x10`, the
+    /// call only.
+    fn set_guided_target(&mut self, client_id: u32, info: &SetGuidedTarget) {
+        self.call(SLOT_SET_GUIDED_TARGET, "SendServerSetGuidedTarget", |a| {
+            a.uint("ClientId", client_id)
+                .uint("GuidedId", info.field_20)
+                .uint("TargetId", info.field_24)
+                .uint("TargetSubObjId", u32::from(info.field_28));
+        });
+    }
+
+    /// `IClientImpl::SendServerSystemSwitchOut` (slot 57): nothing without
+    /// the ship (bucket 1). A missing gate (bucket 2) is an error and one
+    /// that is no solar a warning; the C++ goes on through the null gate,
+    /// the port stops there. A gate of type bit 0x40 or 0x800 (a jump gate
+    /// or hole) starts the ship's jump out (`BeginJumpOut`, the jump
+    /// effect); any other asks for the system switch at once
+    /// (`RequestSystemSwitch`: the gate's destination becomes the pending
+    /// jump system). The player's behaviour event, another ship's hand-over
+    /// and control exclusion and the jump out are not ported yet (D1425).
+    fn system_switch_out(&mut self, world: Option<&World>, client_id: u32, info: &SystemSwitchOut) {
+        let bytes = args::system_switch_out(info);
+        self.call(SLOT_SYSTEM_SWITCH_OUT, "SendServerSystemSwitchOut", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        if self.objects.find(info.field_00, 1).is_none() {
+            return;
+        }
+        let gate = self
+            .objects
+            .find(info.field_04, 2)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.and_then(|w| w.get(h)));
+        let Some(gate) = gate else {
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "{ICLIENT_S_CPP}(1358) : *** ERROR: No facilitator found for SystemSwitchOut"
+                ),
+            );
+            return;
+        };
+        let jump = gate.simple.type_bits & (0x40 | 0x800) != 0;
+        if jump {
+            self.unported_effect("SendServerSystemSwitchOut(jump out)");
+        } else if let game_sim::object::KindData::Solar(solar) = &gate.data {
+            self.player.pending_jump_system = solar.dest_system;
+        }
+        self.unported_effect("SendServerSystemSwitchOut");
+    }
+
+    /// `IClientImpl::SendServerSystemSwitchIn` (slot 58): nothing without
+    /// the object. Jump type bit 0x40 or 0x800 starts its jump in
+    /// (`BeginJumpIn`: the jump effect's exit frame), which is not ported
+    /// yet (D1425); any other arrives through the airlock at the pose
+    /// (`CShip::airlock_in` on the shared world's ship).
+    fn system_switch_in(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &SystemSwitchIn,
+    ) {
+        let bytes = args::system_switch_in(info);
+        self.call(SLOT_SYSTEM_SWITCH_IN, "SendServerSystemSwitchIn", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some((_, object)) = self.objects.find(info.field_00, 0) else {
+            return;
+        };
+        if info.field_04 & (0x40 | 0x800) != 0 {
+            self.unported_effect("SendServerSystemSwitchIn(jump in)");
+            return;
+        }
+        let [w, x, y, z] = info.orientation;
+        let orientation =
+            neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion { w, x, y, z });
+        let position = neuron_core::math::Vector::from_words(info.position);
+        if let (Some(world), Some(h)) = (world, object.handle) {
+            world.airlock_in(h, position, orientation);
         }
     }
 
@@ -1843,6 +2130,32 @@ impl ClientReceiver {
             },
         );
         self.player.session_flags = u32::from_le_bytes(dword(&m.data, 0));
+    }
+
+    /// `IClientImpl::SendCommonRequestRankLevel` (slot 99,
+    /// `client_iclient_space.cpp` 1765-1769): `SetPlayerRankLevelbaseline`
+    /// with the block's first dword, the server's answer to the dealers'
+    /// rank request (`IServerImpl::RequestRankLevel`).
+    fn request_rank_level(&mut self, client_id: u32, m: &RequestRankLevel) {
+        self.call(SLOT_REQUEST_RANK_LEVEL, "SendCommonRequestRankLevel", |a| {
+            a.uint("ClientId", client_id)
+                .bytes("Data", &m.data)
+                .uint("Size", block_size(&m.data));
+        });
+        self.player.rank_level = i32::from_le_bytes(dword(&m.data, 0));
+    }
+}
+
+impl PlayerState {
+    /// `HudMessageQueueRequestRankRefresh` (`menu_ui_widgets.cpp` 28-35,
+    /// called by the dealer's constructor and `NN_ShipTrader::Create` in
+    /// single player): the rank level becomes -1, pending, and the request
+    /// with a zeroed four-byte block is returned for the caller to send
+    /// (`IServer::RequestRankLevel`, slot 78).
+    #[must_use]
+    pub fn request_rank_refresh(&mut self) -> RequestRankLevel {
+        self.rank_level = -1;
+        RequestRankLevel { data: vec![0; 4] }
     }
 }
 
@@ -2351,6 +2664,34 @@ mod tests {
     }
 
     #[test]
+    fn a_munition_is_logged_and_waits_for_a_system() {
+        let mut r = ClientReceiver::new(true);
+        let counter = game_sim::protocol::to_client::CreateCounter {
+            obj_id: 0x21,
+            ..Default::default()
+        };
+        r.deliver(None, 1, ToClient::Server(counter.into()));
+        let target = game_sim::protocol::to_client::SetGuidedTarget {
+            field_20: 0x22,
+            field_24: 0x11,
+            field_28: 0xffff,
+        };
+        r.deliver(None, 1, ToClient::Server(target.into()));
+        assert!(r.unported.is_empty(), "{:?}", r.unported);
+        // No system entered: no record, nothing counted.
+        assert!(r.objects.find(0x21, 0).is_none());
+        assert!(r.unported_effects.is_empty());
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(r#""slot":51,"m":"SendServerCreateCounter""#));
+        assert!(lines[0].contains(r#""Info":"21000000"#));
+        assert_eq!(
+            lines[1],
+            r#"{"frame":0,"seq":2,"slot":53,"m":"SendServerSetGuidedTarget","a":{"ClientId":1,"GuidedId":34,"TargetId":17,"TargetSubObjId":65535}}"#
+        );
+    }
+
+    #[test]
     fn an_unhandled_message_is_counted_and_writes_no_line() {
         let mut r = ClientReceiver::new(true);
         for _ in 0..2 {
@@ -2389,6 +2730,43 @@ mod tests {
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
             [
                 r#"{"frame":0,"seq":1,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"12000000ffff00000c000000ffff0000"}}"#,
+            ]
+        );
+    }
+
+    /// `HudMessageQueueRequestRankRefresh` makes the rank pending (-1) and
+    /// asks with a zeroed block; slot 99's answer (as run r1 of
+    /// `base_screens.txt` logs it at each dealer's open) stores its first
+    /// dword (`SetPlayerRankLevelbaseline`).
+    #[test]
+    fn the_rank_answer_sets_the_rank_level_as_the_cpp_client_logs_it() {
+        let mut r = ClientReceiver::new(true);
+        assert_eq!(r.player.rank_level, 0);
+        let request = r.player.request_rank_refresh();
+        assert_eq!(request.data, [0; 4]);
+        assert_eq!(r.player.rank_level, -1);
+        let answer = RequestRankLevel {
+            data: vec![0, 0, 0, 0],
+        };
+        r.deliver(None, 1, ToClient::Common(answer.into()));
+        assert_eq!(r.player.rank_level, 0);
+        r.deliver(
+            None,
+            1,
+            ToClient::Common(
+                RequestRankLevel {
+                    data: 7i32.to_le_bytes().to_vec(),
+                }
+                .into(),
+            ),
+        );
+        assert_eq!(r.player.rank_level, 7);
+        assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+        assert_eq!(
+            r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
+            [
+                r#"{"frame":0,"seq":1,"slot":99,"m":"SendCommonRequestRankLevel","a":{"ClientId":1,"Data":"00000000","Size":4}}"#,
+                r#"{"frame":0,"seq":2,"slot":99,"m":"SendCommonRequestRankLevel","a":{"ClientId":1,"Data":"07000000","Size":4}}"#,
             ]
         );
     }

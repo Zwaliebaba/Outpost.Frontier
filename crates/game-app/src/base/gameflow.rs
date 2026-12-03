@@ -10,13 +10,17 @@
 //! Not yet ported, and so not done here: the loading screen,
 //! the flashlight textures, the sound preloads and the audio mode, the
 //! hotspot tracking and cursor, the Gf script manager (whose millisecond
-//! tick is kept, [`GameflowState::ms_remainder`], and its events), the room
+//! tick is kept, [`GameflowState::ms_remainder`]), the room
 //! objects' updates, the room letterbox, the frame cap, and the base
 //! frame's drawing.
 //! They come with the room runtime and the base screens.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
+use super::nav_bar::{NavBar, NavBarCalls, NavBarClick, NavRoom};
+use super::room_camera::CameraDone;
+use super::room_runtime::RoomButtonHost;
 use game_sim::protocol::to_server::{ClientMessage, GfSelectObject, MissionResponse, RtcDone};
+use neuron_client::ui::tree::Ui;
 
 /// GF's flags (`+0x04..+0x06`) and the gameflow globals its base flow
 /// reads.
@@ -91,9 +95,9 @@ pub fn script_milliseconds(remainder: &mut f32, dt: f64) -> i32 {
 
 /// `EnterGameflowBase(Base, Location, FromIntro)`: the controller reset and
 /// in transition, the player's base and location set, the screen faded in,
-/// the flags cleared, the next room's audio kept; then the base entered at
-/// its start location (no location) or at the given one, after its audio.
-/// True.
+/// the script manager's `USER_CANCEL` registered, the flags cleared, the
+/// next room's audio kept; then the base entered at its start location (no
+/// location) or at the given one, after its audio. True.
 pub fn enter_gameflow_base(
     state: &mut GameflowState,
     controller: &mut LocationController,
@@ -109,6 +113,8 @@ pub fn enter_gameflow_base(
     // `SetClientAudioMode(3)` (`gameflow.cpp:704`).
     host.sound().set_audio_mode(3);
     host.fade_in_base();
+    // `G_GfScriptManager.RegisterEvents()` (`gameflow.cpp:715`, O54 (1)).
+    host.register_script_events();
     state.ms_remainder = 0.0;
     state.mission_briefing = false;
     state.state_five = false;
@@ -137,17 +143,154 @@ pub fn enter_gameflow_base(
 
 /// `LeaveGameflowBase`: the base left through the controller, the Gf script
 /// manager shut down (`G_GfScriptManager.Shutdown`: every sequence stopped,
-/// a ducked one's sounds restored, and deleted), every client sound stopped
-/// (`StopAllClientSounds`), then the player's base and location cleared.
+/// a ducked one's sounds restored, and deleted, then `USER_CANCEL`
+/// unregistered), every client sound stopped (`StopAllClientSounds`), then
+/// the player's base and location cleared.
 pub fn leave_gameflow_base(
     controller: &mut LocationController,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
     controller.leave_base(server, host);
+    // `G_GfScriptManager.Shutdown()` (`gameflow.cpp:777`): every sequence
+    // deleted, then `UnregisterEvent(0xf)` (O54 (1)).
     host.shutdown_scripts();
+    host.unregister_script_events();
     host.stop_all_sounds();
     host.base_changed(0, 0);
+}
+
+/// A room button's calls on the client: the fade and the cursor through
+/// the host, the location's audio and its queued change through the
+/// controller.
+struct ButtonCx<'a> {
+    controller: &'a mut LocationController,
+    host: &'a mut dyn LocationHost,
+}
+
+impl RoomButtonHost for ButtonCx<'_> {
+    fn fade_duration(&self) -> f32 {
+        self.host.fade_duration()
+    }
+    fn set_fade_target(&mut self, target: f32, speed: f32) {
+        self.host.set_fade_target(target, speed);
+    }
+    fn set_fade_immediate(&mut self, level: f32) {
+        self.host.set_fade_immediate(level);
+    }
+    fn cursor_draw(&mut self, on: bool) {
+        self.host.set_cursor_draw(on);
+    }
+    fn apply_location_audio(&mut self, location: u32) {
+        self.controller.apply_audio(location, self.host);
+    }
+    fn queue_location_change(&mut self, location: u32) {
+        self.controller.queue_change(location, 0.0, false);
+    }
+    /// The ship's launch script is not the host's yet (D1710).
+    fn play_launch_script(&mut self) {}
+    fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+        self.host.open_vendor_window(name, close_first);
+    }
+}
+
+/// `RoomControlUpdateButtons` on every loaded room's runtime
+/// (`FRoomRuntime::Update`'s button step, the frame's time as a float).
+fn update_room_buttons(dt: f32, controller: &mut LocationController, host: &mut dyn LocationHost) {
+    for room in host.loaded_rooms() {
+        let mut buttons = host.room_buttons(room);
+        let mut cx = ButtonCx {
+            controller: &mut *controller,
+            host: &mut *host,
+        };
+        for b in &mut buttons {
+            b.update(dt, &mut cx);
+        }
+        host.set_room_buttons(room, buttons);
+    }
+}
+
+/// `RoomControlNotifyControllers(room, -1, 3, value)`: each of the room's
+/// buttons whose location or behaviour is `value` activated.
+fn notify_room_buttons(
+    room: u32,
+    value: i32,
+    controller: &mut LocationController,
+    host: &mut dyn LocationHost,
+) {
+    let mut buttons = host.room_buttons(room);
+    let mut cx = ButtonCx { controller, host };
+    for b in &mut buttons {
+        if b.location.cast_signed() == value || b.behavior == value {
+            b.activate(&mut cx);
+        }
+    }
+    cx.host.set_room_buttons(room, buttons);
+}
+
+/// `f` on the NavBar with the current room's hotspots and location and
+/// the bar's calls on its runtime; then the room notifications `f` asked
+/// for, in order (the bar's calls end with them, so running them after
+/// keeps the reference's order).
+fn with_nav_bar(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+    f: &mut dyn FnMut(&mut NavBar, &mut Ui, &NavRoom<'_>, &mut dyn NavBarCalls),
+) {
+    let room = controller.current_room;
+    let notify = {
+        let hotspots = controller.room(room).map_or(&[][..], |r| &r.hotspots[..]);
+        let nav_room = NavRoom {
+            hotspots,
+            location: room,
+        };
+        host.with_nav_bar(room, &*controller, server.db(), &mut |nav, ui, calls| {
+            f(nav, ui, &nav_room, calls);
+        })
+    };
+    for value in notify {
+        notify_room_buttons(room, value, controller, host);
+    }
+}
+
+/// `NavBar::SetProperty(0x26)`'s action on the click the bar took
+/// ([`NavBar::click`]): a dealer tab's character clicked, else
+/// `ActivateButton` for a stateful hotspot, else `OnButtonClicked`, whose
+/// room switch tells the current room's buttons (the door fades out and
+/// queues the change). The virtual rooms, `SelectRoomButton` and the
+/// service tabs are D1710.
+fn nav_button_clicked(
+    click: &NavBarClick,
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+        nav.click(ui, click.index, room, calls);
+    });
+}
+
+/// A finished camera move's or a stopped sequence's callback:
+/// `NavBar::ScriptDone`, or `OnBehaviorScriptStopped`'s `OpenRoleDealer`
+/// (nothing without a bar, as `NavBarOpenButton`).
+fn run_callback(
+    done: CameraDone,
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    with_nav_bar(
+        controller,
+        server,
+        host,
+        &mut |nav, ui, room, calls| match done {
+            CameraDone::NavBarScriptDone => nav.script_done(ui, room, calls),
+            CameraDone::CharacterBehaviorStopped { role } => {
+                nav.open_role_dealer(ui, role, room, calls);
+            }
+        },
+    );
 }
 
 /// `RoomControlRunStartScript`'s `IServer::GFObjSelect(key, session)` of
@@ -180,6 +323,11 @@ pub(crate) fn tick_room_scene(
     for id in host.take_rtc_done() {
         server.send(ClientMessage::RtcDone(RtcDone { value: id }));
     }
+    // Then the sequences' stop callbacks (`NavBar::ScriptDone`,
+    // `OnBehaviorScriptStopped`).
+    for done in host.take_sequence_callbacks() {
+        run_callback(done, controller, server, host);
+    }
     // `IServer::MissionResponse` of each offer box answered.
     for (arg, mission_id, accepted) in host.take_mission_responses() {
         server.send(ClientMessage::MissionResponse(MissionResponse {
@@ -203,11 +351,44 @@ pub(crate) fn tick_room_scene(
     }
     controller.tick(dt as f32, server, host);
     // The room objects' updates (`FRoomRuntime::Update`).
+    // The callbacks of the moves that ended: `NavBar::ScriptDone`.
+    for (_, done) in host.update_camera_moves(dt as f32) {
+        run_callback(done, controller, server, host);
+    }
     host.update_rooms(server.db(), &*controller);
+    host.update_flashlights(dt as f32);
+    update_room_buttons(dt as f32, controller, host);
     host.update_cinema(controller.current_room, dt as f32);
     host.publish_room_scene(controller.current_room);
     send_obj_selects(server, host);
     mission_briefing
+}
+
+/// The characters' hotspot events of the input (`FHotspot::SendEvent`:
+/// `Slot10`, `Slot11`, `Slot12`; D1723).
+fn run_hotspot_events(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    for (character, event) in host.take_hotspot_events() {
+        with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+            nav.character_hotspot_event(ui, &character, event, room, calls);
+        });
+    }
+}
+
+/// The gameflow's hotspot handler's work inside the interface update's
+/// input dispatch: the characters' hotspot events run, and a click's
+/// `GFObjSelect` is sent before the local server's tick, as the
+/// reference's `Slot12` sends it from inside the dispatch (D1723).
+pub fn base_input(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    run_hotspot_events(controller, server, host);
+    send_obj_selects(server, host);
 }
 
 /// `UpdateGameflowBaseFrame`'s step and answer: the frame's time (0 until
@@ -227,6 +408,17 @@ pub fn base_frame(
     } else {
         0.0
     };
+    // The NavBar's click of the interface update before this frame, then
+    // what that update's `NavBar::Update` left (D1721).
+    if let Some(click) = host.take_nav_click() {
+        nav_button_clicked(&click, controller, server, host);
+    }
+    // The characters' hotspot events the interface update left after
+    // `base_input` ran (none in a frame that ran it).
+    run_hotspot_events(controller, server, host);
+    with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+        nav.run_update_actions(ui, room, calls);
+    });
     if !skip_local_server_tick
         && tick_room_scene(&mut state.ms_remainder, controller, dt, server, host)
     {

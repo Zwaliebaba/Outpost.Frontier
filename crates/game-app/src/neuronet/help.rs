@@ -328,8 +328,11 @@ impl Widget for NnHelp {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `NN_Help` has no `Draw` of its own: `WinControl::Draw`, the info
+    /// window's frame mesh `Create` set (`nn_help.cpp:356`), then the
+    /// children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)

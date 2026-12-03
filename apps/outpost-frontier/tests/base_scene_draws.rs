@@ -9,9 +9,22 @@
 //!   draws the room's props: many draw packets beyond the interface's.
 //!   The room pass sets the props' lights (`CollectRoomLights`,
 //!   `ApplyObjectLighting`): props are drawn with room lights linked, and
-//!   scene draws reach the backend with lights enabled.
+//!   scene draws reach the backend with lights enabled. The room's five
+//!   characters are drawn, out of the story scene's view.
+//! - `the_smokers_cigarette_follows_his_hand`: the first base's arrival
+//!   scene (Sinclair's, `s002xe_nrml_sinclair_li_01_cityscape_01.thn`)
+//!   connects its PDA and, about 9.8 s in, its cigarette to the extras'
+//!   hands (`CONNECT_HARDPOINTS`, the owner's report of a missing
+//!   cigarette, 2026-12-03): both props are detached (their own draw skips
+//!   them) and the cigarette's instance is a child in the smoker's tree,
+//!   which the character's draw renders. `basic_play.txt` waits 400 more
+//!   frames for it.
+//! - `the_bar_draws_its_characters` (`OUTPOST_CLIENT_ORACLE_ROOT`):
+//!   `bar_screens.txt` from v1's user folder into the bar, whose
+//!   characters are drawn and, where the room camera sees them, submit
+//!   triangles.
 //!
-//! Without the data it prints a notice.
+//! Without the data or the variable they print a notice.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,9 +39,9 @@ use game_app::oracle::script::{FRAME_SECONDS, OracleScript, RAND_SEED};
 use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
 use game_app::timing::ClientTiming;
 use game_logic::startup::LocalStartupInfo;
-use neuron_client::engine::{Engine, EngineConfig, FrameInput};
+use neuron_client::engine::{Engine, EngineConfig, FrameInput, FrameReport};
 use neuron_client::render::appearance::Camera;
-use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::render::ff::device::{DrawPacket, RecordingBackend};
 use neuron_client::text::font::fake::FakeBackend;
 use neuron_client::ui::services::UiServices;
 use neuron_client::ui::tree::Ui;
@@ -124,6 +137,8 @@ fn setup_ui(ui: &mut Ui) {
     ui.services = Box::new(DataFiles(outdir().join("data")));
     game_app::boot_interface::register(&mut ui.factory);
     game_app::neuronet::register(&mut ui.factory);
+    // `WINFACTORY<NavBar>`, as `run` registers it.
+    game_app::base::nav_bar::register(&mut ui.factory);
     game_app::boot_interface::create(ui);
 }
 
@@ -189,18 +204,43 @@ impl KeyMapFiles for KeyMapData<'_> {
     }
 }
 
-#[test]
-fn the_first_base_draws_its_room() {
-    if !outdir().join("data").join("SHIPS").is_dir() {
-        println!("notice: outdir/ has no data; nothing was run");
-        return;
-    }
-    let user = std::env::temp_dir().join(format!("outpost-base-draws-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&user);
-    fs::create_dir_all(&user).expect("the user folder");
+/// The client's context the tests drive: the engine on the recording
+/// backend and the oracle's manual clock.
+type Cx<'a> = ClientContext<'a, Engine<RecordingBackend>, ManualClock>;
+
+/// One drawn frame as the judge sees it: whether the gameflow state's room
+/// camera drew it, the engine's report and the frame's draw packets.
+struct Drawn<'r> {
+    camera: bool,
+    report: &'r FrameReport,
+    packets: &'r [DrawPacket],
+}
+
+/// `script` (an oracle script of `CppSource/OutpostFrontier/oracle/`) run
+/// from `user` through the client's context and this package's in-process
+/// server on `outdir/`, each frame drawn as `run` draws it, until `judge`
+/// answers `true` or the client quits or reaches `last_frame`.
+fn drive(
+    script: &str,
+    user: &Path,
+    last_frame: u32,
+    judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
+) {
+    drive_with(script, |text| text, user, last_frame, judge);
+}
+
+/// [`drive`] over the script's text as `edit` leaves it.
+fn drive_with(
+    script: &str,
+    edit: impl FnOnce(String) -> String,
+    user: &Path,
+    last_frame: u32,
+    judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
+) {
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../CppSource/OutpostFrontier/oracle/basic_play.txt");
-    let script = fs::read_to_string(&script_path).expect("basic_play.txt");
+        .join("../../CppSource/OutpostFrontier/oracle")
+        .join(script);
+    let text = edit(fs::read_to_string(&script_path).expect("the oracle script"));
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -213,7 +253,7 @@ fn the_first_base_draws_its_room() {
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
-        script: OracleScript::start(&script, "basic_play.txt", "out"),
+        script: OracleScript::start(&text, script, "out"),
         out: "out".into(),
         keymap: Vec::new(),
         layout: Vec::new(),
@@ -229,7 +269,7 @@ fn the_first_base_draws_its_room() {
         &mut start,
         LocalServerRequest {
             install_dir: outdir(),
-            user_data: user.clone(),
+            user_data: user.to_path_buf(),
             seed: RAND_SEED,
             oracle: true,
         },
@@ -259,8 +299,7 @@ fn the_first_base_draws_its_room() {
     assert_eq!(group, GroupResult::Done);
 
     let mut frame = FrameState::default();
-    let mut judged = None;
-    while !cx.core.quit_posted && cx.core.frame < JUDGED_FRAME {
+    while !cx.core.quit_posted && cx.core.frame < last_frame {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         // The engine's frame as `run` draws it.
         let mut scene_camera = states.scene_camera();
@@ -292,51 +331,100 @@ fn the_first_base_draws_its_room() {
                 .interface
                 .frame_scene(input, &mut Viewer, None, space.as_mut()),
         };
-        if cx.core.frame == JUDGED_FRAME {
-            // The story scene's caption (`NnArrivalTextShowRaw`): its text's
-            // length (property `0x20`).
-            let window = cx.core.nn_arrival_text;
-            let caption_length = window.and_then(|w| {
-                let ui = cx.interface.ui_mut()?;
-                let caption = ui
-                    .widget_mut::<game_app::neuronet::arrival_text::NnArrivalText>(w)?
-                    .caption?;
-                Some(ui.property(
-                    caption,
-                    neuron_client::ui::tree::Property::Other(0x20, 0, 0),
-                ))
-            });
-            let packets = &cx.interface.device().backend.draws[before..];
-            let lit_draws = packets
-                .iter()
-                .filter(|p| {
-                    p.constants
-                        .lighting
-                        .as_ref()
-                        .is_some_and(|l| !l.lights.is_empty())
-                })
-                .count();
-            let fogged_draws = packets.iter().filter(|p| p.constants.fog.is_some()).count();
-            // The opening's start behaviour is letterboxed: the room's draws
-            // render between the bars (`Win3DSetViewport(Runtime->Camera)`).
-            let letterboxed_draws = packets
-                .iter()
-                .filter(|p| p.viewport.y > 0 && p.viewport.y + p.viewport.height < 768)
-                .count();
-            judged = Some((
-                scene_camera.is_some(),
-                report.room_objects,
-                report.room_lit_objects,
-                report.room_backdrops,
-                packets.len() - report.ui_draws,
-                lit_draws,
-                fogged_draws,
-                letterboxed_draws,
-                cx.core.cinema.fade.level,
-                caption_length,
-            ));
+        let camera = scene_camera.is_some();
+        let packets = cx.interface.device().backend.draws[before..].to_vec();
+        if judge(
+            &mut cx,
+            Drawn {
+                camera,
+                report: &report,
+                packets: &packets,
+            },
+        ) {
+            break;
         }
     }
+}
+
+/// A fresh user folder in the temporary directory.
+fn user_folder(name: &str) -> PathBuf {
+    let user = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&user);
+    fs::create_dir_all(&user).expect("the user folder");
+    user
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("the user folder copy");
+    for entry in fs::read_dir(from).expect("the user folder") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("its type").is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("a file copied");
+        }
+    }
+}
+
+#[test]
+fn the_first_base_draws_its_room() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("base-draws");
+    let mut judged = None;
+    drive("basic_play.txt", &user, JUDGED_FRAME, &mut |cx, drawn| {
+        if cx.core.frame != JUDGED_FRAME {
+            return false;
+        }
+        let report = drawn.report;
+        // The story scene's caption (`NnArrivalTextShowRaw`): its text's
+        // length (property `0x20`).
+        let window = cx.core.nn_arrival_text;
+        let caption_length = window.and_then(|w| {
+            let ui = cx.interface.ui_mut()?;
+            let caption = ui
+                .widget_mut::<game_app::neuronet::arrival_text::NnArrivalText>(w)?
+                .caption?;
+            Some(ui.property(
+                caption,
+                neuron_client::ui::tree::Property::Other(0x20, 0, 0),
+            ))
+        });
+        let packets = drawn.packets;
+        let lit_draws = packets
+            .iter()
+            .filter(|p| {
+                p.constants
+                    .lighting
+                    .as_ref()
+                    .is_some_and(|l| !l.lights.is_empty())
+            })
+            .count();
+        let fogged_draws = packets.iter().filter(|p| p.constants.fog.is_some()).count();
+        // The opening's start behaviour is letterboxed: the room's draws
+        // render between the bars (`Win3DSetViewport(Runtime->Camera)`).
+        let letterboxed_draws = packets
+            .iter()
+            .filter(|p| p.viewport.y > 0 && p.viewport.y + p.viewport.height < 768)
+            .count();
+        judged = Some((
+            drawn.camera,
+            report.room_objects,
+            report.room_lit_objects,
+            report.room_backdrops,
+            packets.len() - report.ui_draws,
+            lit_draws,
+            fogged_draws,
+            letterboxed_draws,
+            cx.core.cinema.fade.level,
+            caption_length,
+            (report.room_characters, report.deformables_visible),
+        ));
+        true
+    });
     let _ = fs::remove_dir_all(&user);
     let (
         camera,
@@ -349,11 +437,13 @@ fn the_first_base_draws_its_room() {
         letterboxed,
         fade,
         caption,
+        (characters, characters_visible),
     ) = judged.expect("the run reached the judged frame");
     println!(
         "frame {JUDGED_FRAME}: {rooms} room objects ({lit_rooms} with lights, \
          {backdrops} backdrops), {scene_draws} scene draws ({lit_draws} lit, \
-         {fogged_draws} fogged, {letterboxed} between the letterbox's bars), fade {fade}, caption {caption:?}"
+         {fogged_draws} fogged, {letterboxed} between the letterbox's bars), fade {fade}, \
+         caption {caption:?}, {characters} characters ({characters_visible} in view)"
     );
     // The story scene's `TextStart` and `TextString` show the arrival
     // caption ("PLANET WHITEHARBOR, CINDERWELL SYSTEM.").
@@ -368,8 +458,10 @@ fn the_first_base_draws_its_room() {
     assert_eq!(backdrops, 9, "the room's backdrops draw as backdrops");
     // The room's 27 props and the scenes' 9 script props (`FObjectProp`s
     // in `G_RoomObjects`): the sky domes, and the story scene's armoured
-    // transport, maglev, two ships and three small props.
-    assert_eq!(rooms, 36, "the scenes' props are room objects");
+    // transport, maglev, two ships, cigarette and PDA. The PDA is already
+    // joined to an extra's hand (detached), so its own draw skips it
+    // (`FObjectProp::DrawOpaque`) and 35 are drawn.
+    assert_eq!(rooms, 35, "the scenes' props are room objects");
     assert!(camera, "the gameflow state's room camera draws the frame");
     assert!(
         letterboxed >= rooms,
@@ -387,5 +479,379 @@ fn the_first_base_draws_its_room() {
     assert!(
         lit_draws > 0,
         "the props' draws are lit: {lit_draws} of {scene_draws}"
+    );
+    // The room's five characters (the C++ run's five `charobj` records at
+    // the landing: the player's body and four extras) are in the room's
+    // scene; the story scene has posed the extras at a mark
+    // 462 units off (-208.5, 1, 419) and the player's body under the
+    // city (0, -2000, 20000), out of the camera's view, as the C++
+    // first-base shot shows nobody.
+    assert_eq!(characters, 5, "the room's characters are in its scene");
+    assert_eq!(
+        characters_visible, 0,
+        "the story scene's characters are out of view"
+    );
+}
+
+/// The bar's room (`li_01_bar`).
+const BAR_ROOM: u32 = 2_284_315_719;
+
+/// The `charobj` records of `room` in a C++ run's `layout.jsonl`: the
+/// character objects its runtime and scripts made.
+fn char_objects(layout: &str, room: u32) -> usize {
+    let room = format!("\"room\":{room},");
+    layout
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"charobj\"") && l.contains(&room))
+        .count()
+}
+
+/// The frame a C++ run's `tree.jsonl` dumped `label` in.
+fn dump_frame(tree: &str, label: &str) -> Option<u32> {
+    let label = format!("\"label\":\"{label}\"");
+    let line = tree
+        .lines()
+        .find(|l| l.contains("\"rec\":\"dump\"") && l.contains(&label))?;
+    let at = line.find("\"frame\":")? + 8;
+    let end = line[at..].find(|c: char| !c.is_ascii_digit())?;
+    line[at..at + end].parse().ok()
+}
+
+/// The bar's characters (the owner's report of characters drawn nowhere,
+/// 2026-12-02): `bar_screens.txt` from the first base's save, as the
+/// client-oracle job's run v1 plays it. `OUTPOST_CLIENT_ORACLE_ROOT` names
+/// the job's output folder: `v1/user-start` is the user folder v1 started
+/// from (the earlier runs have taken the bar's story scene, so m01a's
+/// `lce_bar` is behind it), `v1` the C++ run, whose bar-entry shot shows
+/// the bar's people.
+/// At the script's `dump bar-entry` (the C++ run's frame) every character
+/// the bar's runtime and scripts made (`charobj`) is in the room's scene,
+/// the room camera sees each one, and each submits triangles: its body
+/// posed where its script put it and its parts' materials found, and
+/// standing in its script's motion.
+#[test]
+fn the_bar_draws_its_characters() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is unset; nothing was run");
+        return;
+    };
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let layout = fs::read_to_string(root.join("v1").join("layout.jsonl")).expect("v1's layout");
+    let tree = fs::read_to_string(root.join("v1").join("tree.jsonl")).expect("v1's tree");
+    let made = char_objects(&layout, BAR_ROOM);
+    let cpp_frame = dump_frame(&tree, "bar-entry").expect("v1's bar-entry dump");
+    assert!(made > 0, "the C++ bar makes characters: {made}");
+    let user = user_folder("bar-characters");
+    copy_dir(&root.join("v1").join("user-start"), &user);
+    let mut judged = None;
+    let mut sequences = None;
+    let mut dumps = 0;
+    drive(
+        "bar_screens.txt",
+        &user,
+        cpp_frame + 600,
+        &mut |cx, drawn| {
+            let tree = cx.core.oracle.as_ref().map_or(&[][..], |o| o.script.tree());
+            let new = &tree[dumps.min(tree.len())..];
+            dumps = tree.len();
+            if !new
+                .iter()
+                .any(|l| l.contains("\"rec\":\"dump\"") && l.contains("\"label\":\"bar-entry\""))
+            {
+                return false;
+            }
+            let rooms = cx
+                .core
+                .location_parts
+                .sequences
+                .sequences()
+                .map(|(_, s)| s.room)
+                .collect::<Vec<_>>();
+            let audio = cx
+                .core
+                .oracle
+                .as_ref()
+                .map_or_else(Vec::new, |o| o.audio.lines.clone());
+            sequences = Some((rooms, audio));
+            judged = Some((
+                cx.core.frame,
+                drawn.camera,
+                drawn.report.room_characters,
+                drawn.report.deformables_in_view,
+                drawn.report.deformables_visible,
+                drawn.report.deformable_triangles,
+                cx.interface
+                    .room_character_bodies()
+                    .into_iter()
+                    .filter_map(|b| cx.interface.deformable_skinned_bounds(b))
+                    .collect::<Vec<_>>(),
+            ));
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let (frame, camera, listed, in_view, visible, triangles, bodies) =
+        judged.expect("the run reached the bar-entry dump");
+    for (lo, hi) in &bodies {
+        println!("body bounds {lo:?} .. {hi:?}");
+    }
+    println!(
+        "bar-entry at frame {frame} (the C++ run's {cpp_frame}): {listed} characters in the room, \
+         {in_view} in the camera's view, {visible} with triangles ({triangles}), \
+         {made} made by the C++ bar"
+    );
+    assert_eq!(
+        frame, cpp_frame,
+        "the bar-entry dump's frame is the C++ run's"
+    );
+    assert!(camera, "the bar's room camera draws the frame");
+    assert_eq!(listed, made, "each character the bar made is in its scene");
+    // The start script has run out and given the room camera back
+    // (`Camera_0`), which sees the whole bar, as v1's bar-entry shot does.
+    assert_eq!(in_view, made, "the room camera sees each character");
+    assert_eq!(
+        visible, in_view,
+        "each character in the camera's view submits triangles"
+    );
+    assert!(triangles > 0, "the characters' triangles reach the device");
+    // Their scripts' motions stand them up (`StartMotion`): each body's
+    // skinned extent is tallest along the world's y, at least 0.9 (the
+    // seated extras' too), and its top clears the bar's counter, where the
+    // skeleton's rest pose lies the body along z at the floor.
+    assert_eq!(bodies.len(), made, "each character's body has its bounds");
+    for (lo, hi) in &bodies {
+        let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        assert!(
+            extent[1] >= 0.9 && extent[1] > extent[0] && extent[1] > extent[2],
+            "the body stands: extent {extent:?}"
+        );
+        assert!(hi[1] >= 1.2, "the body's top clears the counter: {hi:?}");
+    }
+    // The cityscape's scenes (its ambience and its traffic, whose ships'
+    // engines loop) stopped when the player left it: `~FRoomRuntime`
+    // deletes every sequence (`DestroyAll`), so only the bar's run.
+    let (rooms, audio) = sequences.expect("the sequences at bar-entry");
+    println!("bar-entry's sequences by room: {rooms:?}");
+    assert!(!rooms.is_empty(), "the bar's scenes run");
+    assert!(
+        rooms.iter().all(|r| *r == Some(BAR_ROOM)),
+        "only the bar's sequences run in the bar: {rooms:?}"
+    );
+    // The client's background audio to the bar entry is v1's: the
+    // cityscape's ambience replaced by the bar's.
+    let cpp_audio = fs::read_to_string(root.join("v1").join("audio.jsonl")).expect("v1's audio");
+    let upto = |line: &&str| {
+        line.find("\"frame\":")
+            .and_then(|at| {
+                let rest = &line[at + 8..];
+                rest[..rest.find(',')?].parse::<u32>().ok()
+            })
+            .is_some_and(|f| f <= cpp_frame)
+    };
+    let cpp_audio = cpp_audio.lines().filter(upto).collect::<Vec<_>>();
+    let port_audio = audio
+        .iter()
+        .map(String::as_str)
+        .filter(upto)
+        .collect::<Vec<_>>();
+    assert!(!cpp_audio.is_empty(), "v1 recorded its audio");
+    assert_eq!(
+        port_audio, cpp_audio,
+        "the audio records to bar-entry are v1's"
+    );
+}
+
+/// One `charpos` record of a C++ run's `layout.jsonl`: the frame, the
+/// character's record key and its instance's position (none without one).
+fn char_positions(layout: &str, room: u32) -> Vec<(u32, u32, Option<[f32; 3]>)> {
+    let room = format!("\"room\":{room},");
+    let number = |line: &str, field: &str| -> Option<u32> {
+        let at = line.find(&format!("\"{field}\":"))? + field.len() + 3;
+        let end = line[at..].find(|c: char| !c.is_ascii_digit())?;
+        line[at..at + end].parse().ok()
+    };
+    layout
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"charpos\"") && l.contains(&room))
+        .filter_map(|l| {
+            let frame = number(l, "frame")?;
+            let key = number(l, "key")?;
+            let pos = l.find("\"pos\":[").map(|at| {
+                let list = &l[at + 7..];
+                let list = &list[..list.find(']').unwrap_or(list.len())];
+                let mut out = [0.0f32; 3];
+                for (slot, word) in out.iter_mut().zip(list.split(',')) {
+                    let hex = word.trim_matches('"');
+                    *slot = f32::from_bits(u32::from_str_radix(hex, 16).expect("a float's bits"));
+                }
+                out
+            });
+            Some((frame, key, pos))
+        })
+        .collect()
+}
+
+/// Where the bar's people stand (the owner's report of the lady at the
+/// bar's origin, 2026-12-02): `bar_juni.txt` from the first base's save,
+/// as the client-oracle job's run j1 plays it. `charpos`, after the
+/// bar-entry dump, writes each character's key and its instance's
+/// position in the C++ run. As the frame before left them, each of the port's characters
+/// (the room's hotspots) is the C++'s, keyed alike, and stands within
+/// 0.1 of the C++'s place on each axis: its placement's frame, or, for a
+/// story script's character with none (Juni, the diplomat), the spot its
+/// own script's entity names (`Spawn`'s spatial writes).
+#[test]
+fn the_bar_places_its_characters() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is unset; nothing was run");
+        return;
+    };
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let layout = fs::read_to_string(root.join("j1").join("layout.jsonl")).expect("j1's layout");
+    let cpp = char_positions(&layout, BAR_ROOM);
+    assert!(!cpp.is_empty(), "j1 wrote the bar's charpos records");
+    let frame = cpp[0].0;
+    assert!(
+        cpp.iter().all(|c| c.0 == frame),
+        "one charpos command wrote them"
+    );
+    let user = user_folder("bar-places");
+    copy_dir(&root.join("j1").join("user-start"), &user);
+    let mut port = None;
+    // The script's lines of that frame (`dump`, `charpos`, `clickchar`)
+    // run before its update, so `charpos` sees the places the frame
+    // before left; the click then starts Juni's scene, which moves them.
+    drive("bar_juni.txt", &user, frame + 60, &mut |cx, _drawn| {
+        if cx.core.frame + 1 != frame {
+            return false;
+        }
+        let hotspots = Rc::clone(&cx.core.events.borrow().hotspots);
+        let tracker = hotspots.borrow();
+        let room = tracker.current_room;
+        port = Some((
+            room,
+            tracker
+                .hotspots
+                .iter()
+                .filter(|h| h.room == room)
+                .map(|h| (h.character_key, h.root))
+                .collect::<Vec<_>>(),
+        ));
+        true
+    });
+    let _ = fs::remove_dir_all(&user);
+    let (room, mut port) = port.expect("the run reached the frame before charpos");
+    assert_eq!(
+        room, BAR_ROOM,
+        "the port is in the bar on j1's charpos frame"
+    );
+    let mut cpp: Vec<_> = cpp.into_iter().map(|(_, k, p)| (k, p)).collect();
+    cpp.sort_by_key(|c| c.0);
+    port.sort_by_key(|c| c.0);
+    for ((key, theirs), (_, ours)) in cpp.iter().zip(&port) {
+        println!("key {key}: C++ {theirs:?}, port {ours:?}");
+    }
+    assert_eq!(
+        port.iter().map(|c| c.0).collect::<Vec<_>>(),
+        cpp.iter().map(|c| c.0).collect::<Vec<_>>(),
+        "the bar's characters are the C++'s, by key"
+    );
+    for ((key, theirs), (_, ours)) in cpp.iter().zip(&port) {
+        let theirs = theirs.expect("the C++ character has an instance");
+        let ours = ours.unwrap_or_else(|| panic!("character {key} has a root in the port"));
+        for axis in 0..3 {
+            assert!(
+                (ours[axis] - theirs[axis]).abs() <= 0.1,
+                "character {key} stands at {ours:?}, the C++'s at {theirs:?}"
+            );
+        }
+    }
+}
+
+/// The frame the cigarette is judged in: Sinclair's scene joins it about
+/// 9.8 s after the landing's 2175.
+const CIGARETTE_FRAME: u32 = 2520;
+
+#[test]
+fn the_smokers_cigarette_follows_his_hand() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("cigarette");
+    let mut judged = None;
+    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    drive_with(
+        "basic_play.txt",
+        longer,
+        &user,
+        CIGARETTE_FRAME,
+        &mut |cx, _| {
+            if cx.core.frame != CIGARETTE_FRAME {
+                return false;
+            }
+            let sequences = &cx.core.location_parts.sequences;
+            let found = sequences
+                .sequences()
+                .flat_map(|(_, s)| s.entries.iter())
+                .filter_map(|e| e.script.as_ref())
+                .find(|s| {
+                    s.script_file.as_deref().is_some_and(|f| {
+                        String::from_utf8_lossy(f)
+                            .to_ascii_lowercase()
+                            .contains("s002xe_nrml_sinclair")
+                    })
+                })
+                .map(|script| {
+                    let detached = script.detached_instances();
+                    script
+                        .props
+                        .iter()
+                        .filter_map(|p| {
+                            let instance = p.instance()?;
+                            let parent = script
+                                .scene()
+                                .and_then(|s| s.with_scene(|e| e.instance_parent(Some(instance))));
+                            Some((
+                                String::from_utf8_lossy(&p.name).into_owned(),
+                                detached.contains(&instance),
+                                parent.is_some(),
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                });
+            judged = found;
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let props = judged.expect("Sinclair's scene plays in the first base");
+    println!("frame {CIGARETTE_FRAME}: the scene's props (name, detached, joined) {props:?}");
+    assert!(
+        props
+            .iter()
+            .any(|(n, detached, joined)| n == "prop_cigarette_2" && *detached && *joined),
+        "the cigarette is joined to the smoker's hand: {props:?}"
+    );
+    // The PDA's connect came earlier: its prop is detached (the join's
+    // instance is the one holding its hardpoint, as the reference's).
+    assert!(
+        props
+            .iter()
+            .any(|(n, detached, _)| n == "Char_Extra_04_pda_2" && *detached),
+        "the PDA is detached: {props:?}"
+    );
+    assert!(
+        props
+            .iter()
+            .filter(|(n, ..)| n.starts_with("Prop_") || n.starts_with("rtcprop"))
+            .all(|(_, detached, joined)| !detached && !joined),
+        "the vehicles stay free: {props:?}"
     );
 }

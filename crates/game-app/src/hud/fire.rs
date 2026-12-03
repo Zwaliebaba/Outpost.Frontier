@@ -4,8 +4,8 @@
 //! what point. Each becomes a [`FireRequest`], the arguments of the
 //! ship's `IObjAffect` slot 13 (`CliShipFireWeapons`), which the space
 //! state fires through its weapons (`WeaponsFx::fire_weapons`, the
-//! client's launchers, bolts and sounds) at the start of its next update
-//! (D1287).
+//! client's launchers, bolts and sounds) after the interface update and
+//! before the local server's tick (its `after_interface`, D1287).
 
 use game_sim::equip::{EquipKind, types};
 use game_sim::object::{ObjHandle, World, class};

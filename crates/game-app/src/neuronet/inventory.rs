@@ -2938,9 +2938,12 @@ impl Widget for NnInventory {
             self.inventory_update(ui, id);
         }
     }
-    /// `NN_Inventory::Draw`: nothing before the bind or without the HUD;
-    /// the rows' draw layers, the two wire columns joined, `WinControl`'s
-    /// draw. (The hold's bar quads: D1148.)
+    /// `NN_Inventory::Draw` (`nn_inventory.cpp:2190`): nothing before the
+    /// bind or without the HUD; the rows' draw layers, the two wire columns
+    /// joined, `WinControl::Draw` (:2244): the frame mesh `Create` set
+    /// (the own window's `CHAR_infowindow.cmp`, a dealer's
+    /// `INV_biginforcard.cmp`, :1763-1784), then the children. (The hold's
+    /// bar quads after it: D1148.)
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.game_option(GAME_OPT_HUD) == 0 || self.need_bind {
             return;
@@ -2978,7 +2981,7 @@ impl Widget for NnInventory {
         if views.len() == ROWS {
             join_column(ui, &views);
         }
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)

@@ -38,6 +38,7 @@ use neuron_core::rng::CrtRand;
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
 };
+use super::room_camera::CameraDone;
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
@@ -302,6 +303,15 @@ fn resolve_character(
                 shared: &mut no_shared,
             },
         );
+        // The rest of `FCharacterObject::Load` (`gf_character_object.cpp:
+        // 665-675`): no self-update, no idle script (the costume's
+        // properties name none), and the random fraction drawn
+        // (`rand() / 32768`) whether or not there is a script to run on.
+        let mut object = object;
+        object.no_update = true;
+        if let Some(rand) = cx.rand.as_deref_mut() {
+            let _ = rand.rand();
+        }
         let made = Rc::new(RefCell::new(object));
         characters
             .borrow_mut()
@@ -381,6 +391,8 @@ pub trait SequenceHost {
     fn request_character_scripts(&mut self, _room: u32) {}
     /// `IServer::RTCDone(session, id)`.
     fn rtc_done(&mut self, _id: u32) {}
+    /// The stop's callback (`Callback(CallbackA, CallbackB, bArg)`).
+    fn sequence_done(&mut self, _callback: CameraDone) {}
     /// Slot 29 (`IsFinished`) of the source a script sound's token holds;
     /// false without one.
     fn script_sound_finished(&mut self, _token: u32) -> bool {
@@ -903,6 +915,27 @@ impl GfScript {
         }
     }
 
+    /// The engine the script's props live in.
+    #[must_use]
+    pub fn scene(&self) -> Option<&neuron_client::engine::SceneHandle> {
+        self.scene.as_ref()
+    }
+
+    /// The instances of the script's props that are detached
+    /// (`FObjectProp::bDetached`, set by the hardpoint connections): their
+    /// own draw and their teardown leave them alone.
+    #[must_use]
+    pub fn detached_instances(&self) -> Vec<neuron_core::scene::InstanceId> {
+        self.spawned
+            .iter()
+            .flatten()
+            .filter_map(|o| match &o.borrow().kind {
+                ComponentKind::Compound(k) if k.detached => k.instance,
+                _ => None,
+            })
+            .collect()
+    }
+
     /// `Teardown`, once: every spawned object stopped and detached from
     /// the engine, both names freed.
     fn teardown(
@@ -926,10 +959,15 @@ impl GfScript {
                 engine.player.detach(index as i32);
             }
         }
-        // `ClearProps`: each prop deleted with its instance; its material
-        // entries stay counted (D1708).
+        // `ClearProps`: each prop deleted with its instance, unless the prop
+        // is detached (`~FObjectProp`: joined to another object, whose
+        // instance tree it now belongs to); its material entries stay
+        // counted (D1708).
+        let detached = self.detached_instances();
         for prop in self.props.drain(..) {
-            if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance()) {
+            if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance())
+                && !detached.contains(&instance)
+            {
                 scene.destroy_instance(instance);
             }
         }
@@ -1233,6 +1271,7 @@ impl GfScript {
                             let mut c = Controls {
                                 component: o.clone(),
                                 pool: sc.pool.clone(),
+                                spawned: None,
                             };
                             c.set_position(info.frame.pos);
                             c.set_orientation(info.frame.orient);
@@ -1325,6 +1364,9 @@ impl GfScript {
                 snd.resolve_voice(voice, talker.as_deref(), &mut bgcs, &mut draw);
             }
         }
+        // `SetSpawnTable`: every object's controls reach the others by
+        // index (the hardpoint connections).
+        let table: super::scene_components::SpawnTable = Rc::new(spawned.clone());
         for (index, object) in spawned.iter().enumerate() {
             if let Some(o) = object {
                 engine.player.attach(
@@ -1332,6 +1374,7 @@ impl GfScript {
                     Box::new(Controls {
                         component: o.clone(),
                         pool: sc.pool.clone(),
+                        spawned: Some(table.clone()),
                     }),
                 );
             }
@@ -1344,7 +1387,14 @@ impl GfScript {
                 continue;
             };
             if snap.flags & 1 != 0
-                || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND | entity::SOUND)
+                || !matches!(
+                    snap.kind,
+                    entity::CAMERA
+                        | entity::COMPOUND
+                        | entity::SOUND
+                        | entity::DEFORMABLE
+                        | entity::PSYS
+                )
             {
                 continue;
             }
@@ -1357,6 +1407,7 @@ impl GfScript {
             let mut c = Controls {
                 component: o.clone(),
                 pool: sc.pool.clone(),
+                spawned: None,
             };
             if snap.kind == entity::CAMERA {
                 c.set_fov(snap.camera[0]);
@@ -1368,6 +1419,9 @@ impl GfScript {
             if self.apply_spatial {
                 c.set_position(snap.pos);
                 c.set_orientation(snap.orient);
+                if snap.kind == entity::DEFORMABLE {
+                    c.set_floor_height(snap.floor_height);
+                }
             }
         }
         // The oracle's `gfspawn` state, as `Spawn` leaves it.
@@ -1564,6 +1618,10 @@ pub struct ScriptSequence {
     pub info_dialog: Option<NodeId>,
     /// `+0x120`.
     pub name: Option<Vec<u8>>,
+    /// `Callback` (with `CallbackA` and `CallbackB`): called at the end of
+    /// the stop. The only one the port keeps is the bar's
+    /// (`NavBar::StartScript`); the others are D1705's.
+    pub callback: Option<CameraDone>,
     /// Its handle in the manager.
     pub id: SequenceId,
     /// The manager's camera pool.
@@ -1642,6 +1700,7 @@ impl ScriptSequence {
             offer_dialog: None,
             info_dialog: None,
             name: None,
+            callback: None,
         }
     }
 
@@ -2076,12 +2135,14 @@ impl ScriptSequence {
                     pos: Some(save.frame.pos),
                     orient: Some(save.frame.orient),
                     height: None,
+                    motion: None,
                 });
                 deforms.push(DeformCommand {
                     body,
                     pos: None,
                     orient: None,
                     height: Some(save.height),
+                    motion: None,
                 });
             }
             c.height = save.height;
@@ -2109,6 +2170,9 @@ impl ScriptSequence {
         self.stopped = true;
         if self.rtc_id != 0 {
             host.rtc_done(self.rtc_id);
+        }
+        if let Some(callback) = self.callback {
+            host.sequence_done(callback);
         }
     }
 
@@ -2257,6 +2321,12 @@ impl ScriptManager {
             .any(|(_, s)| s.letterbox && !s.field_15)
     }
 
+    /// A sequence is letterboxed: `OnEvent(0xf)` takes the event.
+    #[must_use]
+    pub fn letterboxed(&self) -> bool {
+        self.sequences.iter().any(|(_, s)| s.letterbox)
+    }
+
     /// `OnEvent(0xf)`: every letterboxed sequence that plays and can be
     /// skipped is marked to skip; whether there was a letterboxed one.
     pub fn skip(&mut self) -> bool {
@@ -2330,6 +2400,9 @@ mod tests {
         fn rtc_done(&mut self, id: u32) {
             self.0.push(format!("rtc {id}"));
         }
+        fn sequence_done(&mut self, callback: CameraDone) {
+            self.0.push(format!("{callback:?}"));
+        }
     }
 
     fn sequence(kinds: &[i32]) -> ScriptSequence {
@@ -2398,6 +2471,7 @@ mod tests {
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
             s.add_script(b"", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
             s.rtc_id = 9;
+            s.callback = Some(CameraDone::NavBarScriptDone);
             s.play(&mut cx);
             assert_eq!(s.current, 0);
             assert!(s.active && s.playing && !s.stopped);
@@ -2412,7 +2486,15 @@ mod tests {
         assert!(manager.sequence(id).is_none(), "both scripts ran out");
         assert_eq!(
             host.0,
-            ["letterbox 1", "hold", "hold", "letterbox 0", "rtc 9"]
+            [
+                "letterbox 1",
+                "hold",
+                "hold",
+                "letterbox 0",
+                "rtc 9",
+                "NavBarScriptDone"
+            ],
+            "the callback last, once"
         );
         assert_eq!(reports.0.len(), 2);
     }
@@ -2590,6 +2672,7 @@ mod tests {
         let b = manager.create_sequence(None, false);
         manager.sequence_mut(a).expect("a").playing = true;
         manager.sequence_mut(b).expect("b").letterbox = false;
+        assert!(manager.letterboxed());
         assert!(manager.can_skip_all());
         assert!(manager.skip());
         assert!(manager.sequence(a).expect("a").skip);
@@ -2598,5 +2681,6 @@ mod tests {
         assert!(!manager.can_skip_all());
         manager.destroy_all(&mut NoHost);
         assert_eq!(manager.sequences().count(), 0);
+        assert!(!manager.letterboxed());
     }
 }

@@ -45,6 +45,7 @@ pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
     tunnels: &mut GateTunnels,
+    fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
 ) -> SpaceEntry
 where
@@ -81,7 +82,12 @@ where
     let system = player_system(link);
     match session.as_deref_mut() {
         Some(s) => {
-            let _ = crate::star_system::enter_system(s.world(), &mut link.receiver.objects, system);
+            let _ = crate::star_system::enter_system(
+                s.world(),
+                &mut link.receiver.objects,
+                fields,
+                system,
+            );
         }
         None => link.receiver.objects.physics_active = true,
     }
@@ -173,7 +179,7 @@ where
         Some((_, world)) => {
             link.receiver.objects.register(object, world);
             if let Some(h) = ship {
-                let _ = link.receiver.objects.activate_ship_lights(world, h);
+                let _ = link.receiver.objects.activate_lights(world, h);
             }
         }
         None => {
@@ -261,6 +267,45 @@ fn player_ship_spawn<T>(
     Some((player_system(link), spawn))
 }
 
+/// `StarSysUpdate`'s dust (`SpaceDustUpdate`, P5.8), before its music:
+/// the system's `[Dust]` names set at the first frame
+/// (`SpaceDustSetSystemDust` from `StarSysLoadIni`), then the dust placed
+/// on the active camera with the detail and background option, the zone
+/// dust from the smallest zone flagged 0x200000 at the dust frame.
+fn star_sys_dust(app: &mut SpaceApp, world: &World, weapons: &mut WeaponsFrame<'_>) {
+    let system = app.system;
+    if !app.dust_loaded {
+        app.dust_loaded = true;
+        let file = crate::star_system::system_file_path(world, system)
+            .and_then(|path| crate::star_system::StarSystemFile::load(world.data_source()?, &path));
+        for name in file.iter().flat_map(|f| f.dust.iter()) {
+            app.dust.set_system_dust(name);
+        }
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    let data = world.data();
+    let zone_at = |p| crate::environment::dust::dust_zone_at(data, system, p);
+    let mut fx = crate::space_effects::DustFx {
+        effects: &mut app.effects,
+        db: &app.weapon_data.effects,
+        fx: &mut *weapons.fx,
+        particles: weapons.options.particles,
+    };
+    app.dust.update(
+        &transform,
+        app.dust_detail,
+        app.dust_background,
+        zone_at,
+        &mut fx,
+    );
+}
+
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
 /// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
 /// system's far clip), each nebula's fog updated around the active camera
@@ -314,6 +359,7 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
 /// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
 /// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
 /// sphere and the client objects' models updated for the active camera.
+#[allow(clippy::too_many_arguments)]
 pub fn update_scene<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
@@ -322,6 +368,7 @@ pub fn update_scene<T>(
     options: crate::space_scene::SceneOptions,
     lighting: crate::scene_lights::LightingOptions,
     now: f32,
+    dt: f32,
 ) {
     if !app.scene.background_read() {
         let path = crate::star_system::system_file_path(world, app.system).unwrap_or_default();
@@ -350,10 +397,79 @@ pub fn update_scene<T>(
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
     };
+    let player = frame.player;
+    let first_person = frame.first_person;
+    let camera = frame.camera;
     app.scene.update(models, &frame);
     app.effects
         .star_billboards
         .clone_from(&app.scene.star_billboards);
+    update_suns(app, link, world, player, first_person, camera, dt);
+}
+
+/// The suns' effects for the frame: each star's kept state made from what
+/// it loaded (with the quality's level drop, as its constructor does),
+/// `UpdateIntensity(dt)` (the solar's update), and what the draw reads:
+/// the zone occlusion factor (`StarZoneOcclusionFactor`: the player in a
+/// trade lane, or a nebula's zone between the camera and the sun; the
+/// asteroid fields' zones are not tested, as the client's fields are not
+/// ported, D1428), the system the rays are cast in, the player's ship
+/// from the cockpit, and whether a field fully encloses the camera.
+fn update_suns<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    player: Option<crate::objects::GameobjKey>,
+    first_person: bool,
+    camera: Option<neuron_core::math::Vector>,
+    dt: f32,
+) {
+    let quality = app.effects.sun_inputs.quality;
+    let templates = &app.scene.sun_effects;
+    app.effects.suns.retain(|id, _| templates.contains_key(id));
+    for (id, template) in templates {
+        app.effects.suns.entry(*id).or_insert_with(|| {
+            let mut effect = template.clone();
+            effect.apply_quality(quality);
+            effect
+        });
+    }
+    let ship = player
+        .and_then(|key| link.receiver.objects.get(key))
+        .and_then(|o| o.handle);
+    let lane = ship.is_some_and(|h| world.is_using_tradelane(h));
+    let mut frame = app.scene.sun_frame.clone();
+    for sun in &mut frame {
+        let hidden = lane
+            || camera.is_some_and(|cam| {
+                let mut reports = game_sim::data::Reports::default();
+                app.nebulae.iter().flatten().any(|n| {
+                    n.zone
+                        .intersect(
+                            cam,
+                            neuron_core::math::Vector::from_words(sun.position),
+                            &mut reports,
+                        )
+                        .is_some()
+                })
+            });
+        sun.zone_target = if hidden { 1.0 } else { 0.0 };
+        if let Some(effect) = app.effects.suns.get_mut(&sun.id) {
+            effect.update_intensity(dt);
+        }
+    }
+    app.effects.sun_frame = frame;
+    app.effects.sun_inputs.system = app.system;
+    app.effects.sun_inputs.cockpit_player = if first_person {
+        ship.and_then(|h| world.get(h)).map(|o| o.simple.id)
+    } else {
+        None
+    };
+    app.effects.sun_inputs.enclosed = app
+        .effects
+        .field_frame
+        .as_ref()
+        .is_some_and(|f| f.fields.enclosure == 2);
 }
 
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
@@ -513,10 +629,22 @@ pub struct SpaceApp {
     pub equip_fx: crate::equip_fx::EquipFx,
     /// The objects' fuses (P5.6).
     pub fuses: crate::client_fuse::ClientFuses,
+    /// The camera-particles flashes and the fades they ask of the client.
+    pub flashes: crate::camera_particles::CameraFlashes,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
     pub nebulae: Option<Vec<SpaceNebula>>,
+    /// The space dust around the camera (`space_dust.cpp`), its system
+    /// dust read at the first frame.
+    pub dust: crate::environment::dust::SpaceDust<neuron_client::render::effects::set::EffectId>,
+    /// The system's dust was read.
+    pub dust_loaded: bool,
+    /// `G_SpaceDustDetail` (perf option `space_dust_detail`, 1 by
+    /// default).
+    pub dust_detail: f32,
+    /// The `[BACKGROUND]` option, set by the caller before [`update`].
+    pub dust_background: bool,
     /// The field controller of the frame (`SelectFieldControllers`).
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
@@ -598,8 +726,13 @@ impl SpaceApp {
             hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
+            flashes: crate::camera_particles::CameraFlashes::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
+            dust: crate::environment::dust::SpaceDust::default(),
+            dust_loaded: false,
+            dust_detail: 1.0,
+            dust_background: true,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
                 effects: true,
@@ -790,6 +923,17 @@ where
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
+        // The damage lists this frame's delivery queued (`Slot198`'s
+        // `destroy_sub_objs`): the groups they destroy, and the debris of
+        // those that separate.
+        let damages = std::mem::take(&mut link.receiver.damage_messages);
+        if !damages.is_empty() {
+            run_destruction(app, link, world, &mut weapons, |d, cx| {
+                for (key, list) in &damages {
+                    d.receive_damage(*key, list, cx);
+                }
+            });
+        }
         // The deaths this frame's delivery queued (`Slot19c`).
         let deaths = std::mem::take(&mut link.receiver.deaths);
         run_destruction(app, link, world, &mut weapons, |d, cx| {
@@ -810,6 +954,10 @@ where
                 }
             });
         }
+        // The objects' fuses burn (`FClientEquippedObj::update`'s last
+        // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
+        // collisions, whose hit effects come after them (D2031).
+        run_fuses(app, link, world, &mut weapons, |f, cx| f.burn(dt, cx));
     }
     if !skip_local_server_tick {
         let mut hits = Vec::new();
@@ -908,9 +1056,10 @@ where
                 dt,
             );
         }
-        // StarSysUpdate's music part (its dust, nebulae, panels and
-        // asteroids are the environment's, P5.8).
+        // StarSysUpdate: the dust, the music and the nebulae (its panels
+        // and asteroids are the environment's, P5.8).
         let music = std::mem::take(&mut link.receiver.player.music);
+        star_sys_dust(app, world, &mut weapons);
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, dt);
     }
@@ -967,6 +1116,11 @@ fn run_fuses<T>(
     // The client's `rand()` lives in its objects: taken out for the call
     // and put back (it stays linked to the shared one).
     let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+    let camera = app
+        .cameras
+        .active()
+        .zip(app.cameras.active_camera())
+        .map(|(mode, c)| (crate::cinema::space_camera_key(mode), c.camera.world_pos));
     let mut cx = crate::client_fuse::FuseCx {
         world,
         objects: &link.receiver.objects,
@@ -975,6 +1129,8 @@ fn run_fuses<T>(
         fx: &mut *weapons.fx,
         options: weapons.options,
         rng: &mut rng,
+        flashes: &mut app.flashes,
+        camera,
     };
     f(&mut app.fuses, &mut cx);
     link.receiver.objects.rand = rng;
@@ -1090,8 +1246,8 @@ pub struct WeaponsFrame<'a> {
     pub fx: &'a mut dyn crate::fx_host::FxHost,
 }
 
-/// The oracle's `fire` command at the start of the space update, before
-/// the frame's simulation: the player's ship fires (`DoFire`) and the
+/// The oracle's `fire` command after the interface update, before the
+/// local server's tick (the space state's `after_interface`): the player's ship fires (`DoFire`) and the
 /// requests go to the server; the `effects.jsonl` lines. Nothing without
 /// the player's ship.
 pub fn oracle_fire<T, S>(
@@ -1232,8 +1388,8 @@ fn munition_hits<T>(
     link.receiver.objects.rand = rng;
 }
 
-/// The HUD's fire commands at the start of the space update, before the
-/// frame's simulation (D1287): each request fired by the player's ship
+/// The HUD's fire commands after the interface update, before the local
+/// server's tick (the space state's `after_interface`, D1287): each request fired by the player's ship
 /// (`CliShipFireWeapons` with the player's connection) and the requests
 /// sent to the server. Nothing without the player's ship.
 pub fn hud_fire<T, S>(
@@ -1327,11 +1483,6 @@ pub fn sweep_weapons<T, S>(
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
     }
-    let mut weapons = weapons;
-    // The objects' fuses burn (the last pass of `FClientEquippedObj::update`).
-    run_fuses(app, link, session.world(), &mut weapons, |f, cx| {
-        f.burn(dt, cx)
-    });
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;

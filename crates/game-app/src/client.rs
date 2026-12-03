@@ -385,6 +385,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
+    /// The client's asteroid fields and nebula clouds of the system, and
+    /// the `Asteroids` and `Nebula` options' details; the space entry
+    /// makes them.
+    pub entry_fields: crate::environment::entry::EntryFields,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
     /// What the bar's panels read as `OnScaleFinished` makes them, kept
@@ -404,7 +408,7 @@ pub struct ClientCore<'a, C: Clock> {
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
     /// The HUD's fire commands (`hud::apply_commands`), for the space
-    /// state's next update (D1287).
+    /// state's `after_interface`, before the server's tick (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
     /// The status panel's last mouse-flight states
     /// (`G_StatusLastMouseFlightUnlocked`,
@@ -540,6 +544,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_config: crate::intro::config::IntroConfigState::default(),
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
+                entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
@@ -623,6 +628,12 @@ impl<C: Clock> ClientCore<'_, C> {
             market: self.location.market(base_id),
             space_system,
             single_player: !self.multiplayer,
+            vibes: world.map(game_sim::object::World::vibe_store),
+            player_vibe: self
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.char_select.as_ref())
+                .map_or(-1, |c| c.rep_instance.cast_signed()),
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
@@ -917,6 +928,27 @@ impl PageLogin for NoServer {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// What the Gf script manager's face reads when an event reaches it
+    /// (`FGfScriptManager::OnEvent`): whether a sequence is letterboxed,
+    /// and the arrival caption. Set before the frame's dispatches (the
+    /// message pump's and the oracle's commands).
+    pub fn publish_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        events.gf_script.letterboxed = self.location_parts.sequences.letterboxed();
+        events.gf_script.arrival_text = self.nn_arrival_text;
+    }
+
+    /// After the dispatches: a `USER_CANCEL` the manager took marks the
+    /// letterboxed sequences that play and may be skipped
+    /// (`ScriptManager::skip`), and the caption its hurry deleted is gone.
+    pub fn apply_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        if std::mem::take(&mut events.gf_script.skip) {
+            self.location_parts.sequences.skip();
+            self.nn_arrival_text = events.gf_script.arrival_text;
+        }
+    }
+
     /// The loading screen's start, which the menu asked for, handed to the
     /// interface.
     fn sync_loading_screen(&mut self, ui: &mut Ui) {
@@ -1743,6 +1775,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         let core = &mut self.core;
         core.frame += 1;
+        // What the script manager's face reads when a command reaches it.
+        core.publish_script_events();
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
@@ -1799,6 +1833,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
             self.core.quit_requested = true;
         }
+        // A `USER_CANCEL` the script manager took.
+        self.core.apply_script_events();
         // The HUD's commands the script's lines gave, where the
         // reference's handlers act on them.
         self.apply_hud_commands();
@@ -1969,6 +2005,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
         }
+        // `SendServerPlaySoundEffect`'s `PlayClientSoundArch(arch, 0, 0, 0)`:
+        // each sound the delivery asked for, in order; its random pitch is a
+        // CRT draw (D1421).
+        let sounds = std::mem::take(&mut link.receiver.player.sound_effects);
+        if !sounds.is_empty() {
+            self.interface.with_fx(&mut |fx| {
+                for &id in &sounds {
+                    fx.play_2d(id);
+                }
+            });
+        }
         self.apply_story_events();
         self.open_pop_ups();
     }
@@ -2006,7 +2053,9 @@ impl IntroFocus {
     /// (`EnterClientLocationBase`) and the navigation bar destroyed
     /// (`NavBarDestroy`); the scene tick's rest (`+0x230`) zeroed. The
     /// audio mode is set to 3 (`SetClientAudioMode(3)`) before the fade.
-    /// Not ported (D1107): the script manager's events.
+    /// The Gf script manager registers for `USER_CANCEL` (`RegisterEvents`,
+    /// `client_state.cpp:215`) between the fade and the controller's
+    /// reset.
     fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let core = &mut cx.core;
         core.location.no_server_notify = true;
@@ -2016,6 +2065,10 @@ impl IntroFocus {
         cx.interface.set_client_audio_mode(3);
         let core = &mut cx.core;
         fade_from_black(&mut core.cinema.fade);
+        core.events.borrow_mut().register_handler(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
         let _ = with_location_host(cx, |controller, server, host| {
             controller.reset();
             controller.enter_base(base, server, host);
@@ -2025,8 +2078,9 @@ impl IntroFocus {
 
     /// `LeaveIntroBase` (`menu_enter_state.cpp`, inlined in the driver at
     /// three places): the base left (`LeaveClientLocationBase`), the
-    /// script manager shut down (its sequences destroyed), the fade from
-    /// black again, and the location controller back to its server calls.
+    /// script manager shut down (`Shutdown`: its sequences destroyed, then
+    /// its `USER_CANCEL` unregistered), the fade from black again, and the
+    /// location controller back to its server calls.
     /// The player's base and location were cleared when the menu asked
     /// ([`ClientCore`]'s `MenuHost::leave_intro_base`). From then on the
     /// frame draws no room, as `DrawClientLocation` finds none current:
@@ -2037,6 +2091,10 @@ impl IntroFocus {
             host.destroy_all_sequences();
             host.publish_room_scene(controller.current_room);
         });
+        cx.core.events.borrow_mut().unregister_handler_event(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
         self.room_camera = None;
         fade_from_black(&mut cx.core.cinema.fade);
         cx.core.location.no_server_notify = false;
@@ -2523,10 +2581,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let Some(link) = core.link.as_mut() else {
             return false;
         };
+        // `AsteroidDetailScalar` and `G_NebulaDetail`: the options' last
+        // applies (`CliAsteroidApplyGlobalDetail`, `NebulaApplyGlobalDetail`).
+        let perf = &core.preferences.perf;
+        core.entry_fields
+            .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
         let entry = space_state::enter_space(
             link,
             core.session.as_deref_mut(),
             &mut core.gate_tunnels,
+            &mut core.entry_fields,
             &mut *core.now,
         );
         if entry == SpaceEntry::Quit {
@@ -2563,10 +2627,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
         }
+        if let Some(value) = cx.core.preferences.perf.applied(b"space_dust_detail")
+            && value >= 0.0
+        {
+            app.dust_detail = value;
+        }
         if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
             && value >= 0.0
         {
             app.scene.apply_detail(value);
+        }
+        // `ApplySunEffect`: the quality the suns' effects draw at.
+        if let Some(value) = cx.core.preferences.perf.applied(b"SunEffect")
+            && value >= 0.0
+        {
+            app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
         }
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
@@ -2618,6 +2693,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
+        // The asteroid fields go with the system (`StarSysLeave`).
+        cx.core.entry_fields.clear();
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,
@@ -2637,6 +2714,55 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The fires the frame's dispatch asked for, before the local server's
+    /// tick, where the reference's `CliShipFireWeapons` runs inside the
+    /// dispatch (D1287): the oracle's `fire` lines (`DoFire`) and the
+    /// HUD's fire commands, in that order. Nothing without the space app or
+    /// the client's link.
+    fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let (interface, core) = (&mut cx.interface, &mut cx.core);
+        let (Some(app), Some(link)) = (self.app.as_mut(), core.link.as_mut()) else {
+            return;
+        };
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
+            particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
+        };
+        if let Some(distance) = core.oracle_fire.take()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
+            let mut lines = Vec::new();
+            interface.with_fx(&mut |fx| {
+                lines = space_state::oracle_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    distance,
+                    at,
+                );
+            });
+            if let Some(run) = core.oracle.as_mut() {
+                run.effects.extend(lines);
+            }
+        }
+        // The HUD's fire commands.
+        let fires = std::mem::take(&mut core.hud_fires);
+        if !fires.is_empty()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            interface.with_fx(&mut |fx| {
+                space_state::hud_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    &fires,
+                );
+            });
+        }
+    }
     /// `UpdateSpaceState`: 0 to stay, 6 to leave space.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let skip = cx.core.clock.skip_local_server_tick(!cx.core.multiplayer);
@@ -2675,49 +2801,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         interface.with_sound(&mut |s| {
             app.background_music_finished = s.background_music_finished();
         });
-        // The client's weapons (P5.6): the oracle's `fire` before the
-        // frame's simulation, the bolts' sweep after it.
+        // The client's weapons (P5.6): the shots were fired before the
+        // local server's tick (`after_interface`, D1287); the bolts' sweep
+        // follows the frame's simulation.
         let options = crate::effect_spawn::SpawnOptions {
             effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
         };
-        if let Some(distance) = core.oracle_fire.take()
-            && let Some(session) = core.session.as_deref_mut()
-        {
-            let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
-            let mut lines = Vec::new();
-            interface.with_fx(&mut |fx| {
-                lines = space_state::oracle_fire(
-                    app,
-                    link,
-                    session,
-                    space_state::WeaponsFrame { options, fx },
-                    distance,
-                    at,
-                );
-            });
-            if let Some(run) = core.oracle.as_mut() {
-                run.effects.extend(lines);
-            }
-        }
-        // The HUD's fire commands (D1287), before the frame's simulation.
-        let fires = std::mem::take(&mut core.hud_fires);
-        if !fires.is_empty()
-            && let Some(session) = core.session.as_deref_mut()
-        {
-            interface.with_fx(&mut |fx| {
-                space_state::hud_fire(
-                    app,
-                    link,
-                    session,
-                    space_state::WeaponsFrame { options, fx },
-                    &fires,
-                );
-            });
-        }
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
+        app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -2785,6 +2879,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 dt,
             );
         }
+        // The space frame's `UpdateFade(dt)`, with a positive step and the
+        // server's tick running; its `DrawFade` is the engine frame's.
+        if dt > 0.0 && !core.clock.server_tick_paused() {
+            core.cinema.fade.update(dt);
+        }
         core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
@@ -2808,6 +2907,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     dt,
                 );
             });
+        }
+        if !skip {
+            // The camera-particles flashes: the fades their starts asked
+            // for, then their draw ticks (`FCameraParticles::TickDraw`) and
+            // the fades back in.
+            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
+            let camera = app.cameras.active().map(crate::cinema::space_camera_key);
+            app.flashes.tick(dt, camera, core.cinema.fade.opaque());
+            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
         }
         // What the HUD reads of the player's ship at the next interface
         // update (`GetPlayerObjRW`; nothing changes the world before it).
@@ -2949,17 +3057,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         listener,
                         system: app.system,
                         objects: &mut link.receiver.objects,
+                        visited: Some(&link.receiver.player.visited),
                     }),
                     _ => None,
                 };
                 // The waypoint's route state (decision O66).
-                let player = &mut link.receiver.player;
+                // The player's fields are borrowed one by one: the scene
+                // holds its visit flags.
                 let waypoint_frame = crate::hud::WaypointFrame {
-                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    cleared: std::mem::take(&mut link.receiver.player.waypoints.cleared),
                     route: crate::hud::waypoint::WaypointRoute {
-                        waypoints: &mut player.waypoints,
-                        best_paths: &player.best_paths,
-                        resolver: &mut player.base_resolver,
+                        waypoints: &mut link.receiver.player.waypoints,
+                        best_paths: &link.receiver.player.best_paths,
+                        resolver: &mut link.receiver.player.base_resolver,
                     },
                     system: app.system,
                     paused: core.clock.skip_local_server_tick(!core.multiplayer),
@@ -2997,9 +3107,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             };
             #[allow(clippy::cast_possible_truncation)]
             let now = core.clock.elapsed() as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let dt = frame.frame_time as f32;
             let world = session.world();
             interface.with_scene(&mut |models| {
-                space_state::update_scene(app, link, world, models, options, lighting, now);
+                space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
         }
         if let Some(change) = app.music_change.take() {
@@ -3128,6 +3240,10 @@ impl Gameflow {
         }
         if let Some(locked) = effects.hotspot_lock {
             self.state.hotspot_lock = locked;
+            // `G_HotspotInputLock`, which the gameflow's hotspot handler
+            // reads.
+            let hotspots = Rc::clone(&cx.core.events.borrow().hotspots);
+            hotspots.borrow_mut().locked = locked;
         }
         Some(out)
     }
@@ -3220,6 +3336,9 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
+        host.skip_latch = core.preferences.perf.skip_transition_latch();
+        host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
+        host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
         failed = host.sync_failed;
@@ -3263,6 +3382,24 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The hotspot events of the interface update's input, and their
+    /// `GFObjSelect`, before the local server's tick (D1723).
+    fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        if cx.core.quit_requested || !self.state.base_entered {
+            return;
+        }
+        let pending = {
+            let events = cx.core.events.borrow();
+            let tracker = events.hotspots.borrow();
+            !tracker.events.is_empty()
+        };
+        if !pending {
+            return;
+        }
+        let _ = self.with_location(cx, |_state, controller, server, host| {
+            crate::base::gameflow::base_input(controller, server, host);
+        });
+    }
     /// The current room's camera, which `RoomControlDraw` draws the room
     /// through.
     fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
@@ -3346,6 +3483,58 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBri
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     fn update(&mut self, _cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
         0
+    }
+}
+
+/// `ClientAtExitTeardown` (`main.cpp`, run from `atexit` once `WinMain`
+/// returns), the steps of it the game's side has, in its order: the
+/// current state's `Destroy` (none after the script's quit, whose state 1
+/// destroyed it in the frame), `ShutdownServerConnection`, each state
+/// object's `Shutdown` (slot 9), `NnSystemShutdown`, then
+/// `StopAllClientSounds` (logged in the oracle mode, at the quit's
+/// frame). The engine's part (`ClearButtonMontage`,
+/// `Win3DShutdownManager`, the sounds' archetypes, ...) is its teardown
+/// when it drops, after this (D1717).
+pub fn client_at_exit_teardown<'a, I: Interface, C: Clock>(
+    states: &mut ClientStates<ClientContext<'a, I, C>>,
+    cx: &mut ClientContext<'a, I, C>,
+) {
+    // `CGunWrapper::Shutdown`, `LoadingScreenShutdown`, `Async::Shutdown`:
+    // nothing the port keeps.
+    states.destroy_current_at_exit(cx);
+    cx.core.shutdown_server_connection();
+    // `G_LoginMgr.Reset` and `DestroyGun`: the link went with the
+    // connection.
+    states.shutdown_all(cx);
+    // `ShutdownCharacterInfo`, the tool tip's and the rollover's
+    // `Destroy`, `ChatShutdown`: the interface's, at the engine's teardown.
+    nn_system_shutdown(cx);
+    // `ClearButtonMontage`, `Win3DShutdownManager`,
+    // `ShutdownUiSoundTable`: the engine's teardown (D1717).
+    cx.stop_all_client_sounds();
+}
+
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `StopAllClientSounds`: `StopAllClientSoundsExceptArch(0)`, logged
+    /// in the oracle mode (`audio.jsonl`).
+    pub fn stop_all_client_sounds(&mut self) {
+        let frame = self.core.frame;
+        let oracle = &mut self.core.oracle;
+        self.interface.with_sound(&mut |s| {
+            let mut logged;
+            let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                Some(r) => {
+                    logged = crate::audio::Logged {
+                        inner: s,
+                        log: &mut r.audio,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => s,
+            };
+            s.stop_all_except(0);
+        });
     }
 }
 
@@ -3450,6 +3639,21 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
             ui.reparent(id, None);
             ui.delete_tree(id);
             crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
+        }
+    }
+}
+
+/// The fades the camera-particles flashes asked for, in order
+/// (`FadeOutColoured`, `FadeInColoured` in white over 0.4 s).
+fn apply_flash_fades(
+    fade: &mut crate::cinema::FadeToBlack,
+    flashes: &mut crate::camera_particles::CameraFlashes,
+) {
+    use crate::camera_particles::{FADE_TIME, FlashFade, WHITE};
+    for request in std::mem::take(&mut flashes.fades) {
+        match request {
+            FlashFade::Out => fade.fade_out_coloured(WHITE, FADE_TIME),
+            FlashFade::In { start_opaque } => fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque),
         }
     }
 }

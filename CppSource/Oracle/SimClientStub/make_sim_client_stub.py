@@ -47,7 +47,10 @@ SCALARS = {
 BUFFERS = {"const unsigned char*", "unsigned char*", "const void*"}
 STRINGS = {"const wchar_t*": "WStr", "const char*": "Str"}
 # Plain structs passed by value or reference whose bytes are recorded.
-HEX_TYPES = {"CHAT_ID", "Costume", "const Vector&"}
+HEX_TYPES = {"CHAT_ID", "const Vector&"}
+# Structs whose record leaves out undefined bytes (design/reference-build.md section 8), each
+# through its recorder in sim_client_stub.cpp.
+DEFINED_TYPES = {"Costume": "SimStubCostume"}
 
 # P3.3 (decision record 0007 point 11): the slots whose calls also go to replication.jsonl,
 # each through its function of sim_client_stub_replication.h, called after the call is
@@ -100,6 +103,8 @@ def record_lines(params):
             if "TextCount" not in names:
                 sys.exit(f"make_sim_client_stub: array {name} has no count parameter")
             lines.append(f'SimStubUintArray(J, "{name}", {name}, TextCount);')
+        elif ptype in DEFINED_TYPES:
+            lines.append(f'{DEFINED_TYPES[ptype]}(J, "{name}", {name});')
         elif ptype in HEX_TYPES:
             lines.append(f'J.Bytes("{name}", &{name}, sizeof({name}));')
         elif ptype.endswith("*"):

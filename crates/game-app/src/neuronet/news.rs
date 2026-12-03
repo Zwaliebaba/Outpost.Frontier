@@ -839,7 +839,7 @@ impl NnNews {
     }
 
     /// The selected item, when it is one of the news (the reference reads
-    /// past the array for a selection outside it; D1210).
+    /// past the array for a selection outside it; D1297).
     fn selected_item(&self) -> Option<&NewsBroadcastProperties> {
         usize::try_from(self.selected)
             .ok()

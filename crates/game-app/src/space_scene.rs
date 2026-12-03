@@ -321,6 +321,12 @@ pub struct SpaceScene {
     /// The stars to draw this frame, in the object pass's order
     /// (`FClientSolarGameobj::Slot188`'s `DrawSimple`).
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
+    /// The stars' effects as they load (`FStarSphere::Load`'s
+    /// `lens_glow`, `lens_flare` and `spines`), by their solar's id.
+    pub sun_effects: BTreeMap<u32, crate::sun_effect::SunEffect>,
+    /// The stars this frame, drawn or not (the star list), for their
+    /// effects.
+    pub sun_frame: Vec<crate::space_effects::SunFrame>,
 }
 
 impl Default for SpaceScene {
@@ -342,6 +348,8 @@ impl Default for SpaceScene {
             star_shapes: BTreeMap::new(),
             star_shapes_loaded: false,
             star_billboards: Vec::new(),
+            sun_effects: BTreeMap::new(),
+            sun_frame: Vec::new(),
         }
     }
 }
@@ -374,13 +382,17 @@ impl SpaceScene {
         star_arch: Option<&[u8]>,
     ) {
         self.stars.clear();
+        self.sun_effects.clear();
         let (Some(system), Some(arch)) = (system, star_arch) else {
             return;
         };
         for (nickname, star) in crate::star_sphere::system_stars(&system.contents, path) {
             let (sphere, _) = crate::star_sphere::StarSphere::load(arch, &star);
-            self.stars
-                .insert(neuron_core::id::create_id(&nickname), sphere);
+            let id = neuron_core::id::create_id(&nickname);
+            self.stars.insert(id, sphere);
+            let mut effect = crate::sun_effect::SunEffect::default();
+            effect.load(arch, &star);
+            self.sun_effects.insert(id, effect);
         }
     }
 
@@ -444,6 +456,7 @@ impl SpaceScene {
             models.load_star_shapes(crate::star_sphere::STAR_ARCH);
         }
         self.star_billboards.clear();
+        self.sun_frame.clear();
         self.update_star_sphere(models, frame);
         self.update_objects(models, frame);
     }
@@ -632,6 +645,27 @@ impl SpaceScene {
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
             if !ship && let Some(star) = self.stars.get(&object.id).cloned() {
+                let names = self.sun_effects.get(&object.id).map(|effect| {
+                    (
+                        effect.glow.shape.clone(),
+                        effect.spines.shape.clone(),
+                        effect.flare.shape.clone(),
+                    )
+                });
+                if let Some((corona, spines, flare)) = names {
+                    let corona_shape = self.star_shape(models, &corona);
+                    let spines_shape = self.star_shape(models, &spines);
+                    let flare_shape = self.star_shape(models, &flare);
+                    self.sun_frame.push(crate::space_effects::SunFrame {
+                        id: object.id,
+                        position: pose.position.to_words(),
+                        radius: star.radius,
+                        zone_target: 0.0,
+                        corona_shape,
+                        spines_shape,
+                        flare_shape,
+                    });
+                }
                 if drawn && options.sun {
                     let glow_shape = self.star_shape(models, &star.glow.shape);
                     let center_shape = match &star.center {

@@ -271,7 +271,9 @@ impl<B: Backend + ExBackend> Device<B> {
         // A failed selection ends the pass at once (the drop), as
         // `BeginExPass` runs `ExEndPassInternal`.
         pass.set_target(desc.target, desc.keep_depth)?;
-        if let Some(color) = desc.clear {
+        if let Some(color) = desc.clear
+            && pass.device.rasterize
+        {
             pass.device.backend.ex_clear(pass.target, color);
         }
         Ok(pass)
@@ -548,7 +550,9 @@ impl<B: Backend + ExBackend> Pass<'_, B> {
         };
         // Device textures the draw samples reach the backend first.
         self.device.sync_resources();
-        self.device.backend.ex_draw(draw);
+        if self.device.rasterize {
+            self.device.backend.ex_draw(draw);
+        }
         Ok(())
     }
 }
