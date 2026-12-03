@@ -11,6 +11,7 @@
 //! asteroids are not made here (D1724).
 
 use game_sim::data::asteroid_field::{AsteroidField, FieldCx};
+use game_sim::data::universe::Universe;
 use game_sim::data::{Reports, open_ini};
 use game_sim::object::World;
 use neuron_core::id::create_id;
@@ -18,7 +19,6 @@ use neuron_core::num::trunc_to_i32_via_i64;
 use neuron_core::rng::CrtRand;
 
 use super::asteroid_field::{AsteroidFieldFile, Billboards};
-use crate::star_system::StarSystemFile;
 
 /// The billboards' `rand()` scale, 1/32768.
 const RAND_SCALE: f64 = 3.051_757_812_5e-5;
@@ -154,120 +154,77 @@ pub struct ClientAsteroidField {
     pub billboards: Option<BillboardBlock>,
 }
 
-/// The client's asteroid fields (`cli_asteroid.cpp`'s registry) and the
-/// asteroid detail they are made at.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClientAsteroids {
-    /// `AsteroidDetailScalar`: the `Asteroids` performance option's last
-    /// applied value; 1 before it is applied.
-    pub detail: f32,
-    /// The active system's fields, in the file's order (a field whose zone
-    /// is missing is reported by the reference and left without a load;
-    /// it is not kept here).
-    pub fields: Vec<ClientAsteroidField>,
+/// What the fields of one system entry share: the world's data source and
+/// game data, and a copy of the universe whose zone loot the common fields'
+/// loads set (the world keeps the server's).
+pub struct FieldLoad<'a> {
+    pub world: &'a World,
+    pub system: u32,
+    pub universe: Universe,
+    pub reports: Reports,
 }
 
-impl Default for ClientAsteroids {
-    fn default() -> Self {
-        ClientAsteroids {
-            detail: 1.0,
-            fields: Vec::new(),
-        }
-    }
-}
-
-impl ClientAsteroids {
-    /// The detail from the `Asteroids` option's applied value (-1, not yet
-    /// applied, keeps 1).
-    pub fn set_detail_from_option(&mut self, applied: Option<f32>) {
-        if let Some(value) = applied
-            && value >= 0.0
-        {
-            self.detail = value;
-        }
-    }
-
-    /// `StarSysLoadIni`'s `[Asteroids]` sections: each field made in the
-    /// file's order (`CliAsteroidCreateAndLoad`), its file read, its
-    /// common field's exclusion zones loaded, and its billboards' rocks
-    /// built from `rand`. The fields of an earlier system are dropped.
-    /// Returns the number of fields made.
-    pub fn load_system(
-        &mut self,
-        world: &World,
-        system: u32,
-        file: &StarSystemFile,
+impl ClientAsteroidField {
+    /// `CliAsteroidCreateAndLoad(file, zone)` at the asteroid detail
+    /// `detail`: `None` for a zone the system does not have (the reference
+    /// reports it and loads nothing). The file is read, its common field's
+    /// exclusion zones loaded, and its billboards' rocks built from `rand`.
+    pub fn load(
+        cx: &mut FieldLoad<'_>,
+        path: &[u8],
+        zone_name: &[u8],
+        detail: f32,
         rand: &mut CrtRand,
-    ) -> usize {
-        self.fields.clear();
-        let Some(source) = world.data_source() else {
-            return 0;
-        };
-        let data = world.data();
-        // The common fields' load sets the loot of the zones it names; the
-        // client's copy is dropped (the world keeps the server's).
-        let mut universe = data.universe.clone();
-        let mut reports = Reports::default();
-        let detail = f64::from(self.detail);
-        // `CliAsteroidApplyDetail` before the load: `Scale230`.
-        let scale = ((1.0 - detail) * f64::from(0.65_f32) + detail) as f32;
-        for section in &file.asteroids {
-            let zone = create_id(&section.zone);
-            if !universe.zones.contains_key(&zone) {
-                continue;
-            }
-            let field_file = AsteroidFieldFile::load(source, &section.file);
-            let mut billboards = field_file
-                .billboards
-                .clone()
-                .map(|b| BillboardBlock::new(b, self.detail));
-            // The common field (`CAsteroidField::load` from the file's
-            // start): its exclusion manager.
-            let mut common = AsteroidField::default();
-            common.set_system(system);
-            common.set_zone(Some(zone));
-            if let Some(mut reader) = open_ini(source, &section.file) {
-                let mut cx = FieldCx {
-                    universe: &mut universe,
-                    archetypes: &data.archetypes,
-                    reports: &mut reports,
-                };
-                common.load(&mut reader, field_file.field.cube_size, &mut cx);
-            }
-            if let Some(block) = billboards.as_mut() {
-                match common.exclusion.as_mut() {
-                    Some(mgr) => {
-                        let old = block.count;
-                        let used = block.count.max(mgr.max_billboard_count());
-                        block.count = used;
-                        block.density_scale = (f64::from(old) / f64::from(used)) as f32;
-                        mgr.normalize_billboard_density(used);
-                    }
-                    None => block.density_scale = 1.0,
-                }
-                block.ensure_rocks(rand);
-                let fill = (f64::from(field_file.field.fill_dist) * f64::from(scale)) as f32;
-                let far = (f64::from(field_file.field.cube_size) * 1.25 + f64::from(fill)) as f32;
-                block.set_fade_planes(fill, far);
-            }
-            self.fields.push(ClientAsteroidField {
-                path: section.file.clone(),
-                zone,
-                file: field_file,
-                billboards,
-            });
+    ) -> Option<Self> {
+        let zone = create_id(zone_name);
+        if !cx.universe.zones.contains_key(&zone) {
+            return None;
         }
-        self.fields.len()
-    }
-
-    /// The rocks of every field, for the tests.
-    #[must_use]
-    pub fn rock_count(&self) -> usize {
-        self.fields
-            .iter()
-            .filter_map(|f| f.billboards.as_ref())
-            .map(|b| b.rocks.len())
-            .sum()
+        let source = cx.world.data_source()?;
+        let data = cx.world.data();
+        let d = f64::from(detail);
+        // `CliAsteroidApplyDetail` before the load: `Scale230`.
+        let scale = ((1.0 - d) * f64::from(0.65_f32) + d) as f32;
+        let file = AsteroidFieldFile::load(source, path);
+        let mut billboards = file
+            .billboards
+            .clone()
+            .map(|b| BillboardBlock::new(b, detail));
+        // The common field (`CAsteroidField::load` from the file's start):
+        // its exclusion manager.
+        let mut common = AsteroidField::default();
+        common.set_system(cx.system);
+        common.set_zone(Some(zone));
+        if let Some(mut reader) = open_ini(source, path) {
+            let mut fcx = FieldCx {
+                universe: &mut cx.universe,
+                archetypes: &data.archetypes,
+                reports: &mut cx.reports,
+            };
+            common.load(&mut reader, file.field.cube_size, &mut fcx);
+        }
+        if let Some(block) = billboards.as_mut() {
+            match common.exclusion.as_mut() {
+                Some(mgr) => {
+                    let old = block.count;
+                    let used = block.count.max(mgr.max_billboard_count());
+                    block.count = used;
+                    block.density_scale = (f64::from(old) / f64::from(used)) as f32;
+                    mgr.normalize_billboard_density(used);
+                }
+                None => block.density_scale = 1.0,
+            }
+            block.ensure_rocks(rand);
+            let fill = (f64::from(file.field.fill_dist) * f64::from(scale)) as f32;
+            let far = (f64::from(file.field.cube_size) * 1.25 + f64::from(fill)) as f32;
+            block.set_fade_planes(fill, far);
+        }
+        Some(ClientAsteroidField {
+            path: path.to_vec(),
+            zone,
+            file,
+            billboards,
+        })
     }
 }
 
