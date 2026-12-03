@@ -1,0 +1,32 @@
+# Oracle script (P5.7, decision O70): the HUD's fire command in flight. Load the space save
+# environment_visit.txt loads (the client-oracle job's edited AutoSave.fl: he01, newplayer.fl's
+# ship) and fire forward through the target panel's USER_FIRE_FORWARD (HudTarget::OnEvent,
+# CliShipFireWeapons inside the command's dispatch, before the frame's local server tick), so
+# the shot's FireWeapon reaches the server in the frame it was fired (D1287).
+# Run after weapons_fire.txt, from a fresh SpaceSave (.github/workflows/client-oracle.yml, step
+# "Run the oracle scripts"). No save is committed: it is made from the game data (AGENTS.md,
+# decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\hud_fire.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump space
+
+# USER_FIRE_FORWARD (HudTarget::OnEvent): every active launcher along its barrels; the refire
+# delay has long passed by the second.
+command USER_FIRE_FORWARD
+wait 60
+command USER_FIRE_FORWARD
+wait 60
+dump fired-forward
+
+quit

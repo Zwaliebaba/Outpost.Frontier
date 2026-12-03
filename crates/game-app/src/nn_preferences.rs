@@ -660,6 +660,52 @@ impl PreferencesState {
         }
     }
 
+    /// `NnPreferences::SeedGraphicsDefaults`, `InitializeEngine`'s first
+    /// run (no current `PerfOptions.ini`): a bare screen in seed mode reads
+    /// `optlist.ini` (`text`; `None` when it does not open), whose defaults
+    /// seed the options, which are then applied; with a `score` not below 0
+    /// (NaN goes on) `default_graphics` and `general_graphics` take it,
+    /// `advanced_graphics` takes 0, and `ApplyPercent(ftol(score * 100))`
+    /// gives every row its default and the graphics preset the score.
+    /// Answers the options as the seed left them.
+    #[must_use]
+    pub fn seed_graphics_defaults(
+        ui: &mut Ui,
+        ctx: PreferencesContext,
+        text: Option<&[u8]>,
+        score: f32,
+    ) -> PerfOptions {
+        let mut state = PreferencesState::new(ctx);
+        state.lists.seed_mode = true;
+        {
+            // `ParseOptLine`'s seed: the option of the row's id takes
+            // `float(default * 0.01)`, unapplied.
+            let perf = &mut state.ctx.perf;
+            let mut seed = |id: i32, value: f32| {
+                if let Some(index) = u32::try_from(id).ok().and_then(PerfOptions::find_by_ids) {
+                    perf.options[index].value = value;
+                }
+            };
+            let _ = state.lists.load_opt_list(text, OPT_LIST_PATH, &mut seed);
+        }
+        // `LoadOptList` in seed mode ends with `ApplyChangedPerfOptions`.
+        let _ = state.ctx.perf.apply_changed();
+        if score < 0.0 {
+            return state.ctx.perf;
+        }
+        for (name, value) in [
+            (&b"default_graphics"[..], score),
+            (&b"general_graphics"[..], score),
+            (&b"advanced_graphics"[..], 0.0),
+        ] {
+            if let Some(index) = PerfOptions::find(name) {
+                let _ = state.ctx.perf.set_value(index, value);
+            }
+        }
+        state.apply_percent(ui, trunc_to_i32(f64::from(score) * 100.0));
+        state.ctx.perf
+    }
+
     /// The column in `Update`'s order: interface, keymap, video, audio,
     /// credits (from the main menu only), main menu.
     fn column(&self) -> ([Option<NodeId>; 6], [Option<NodeId>; 6]) {

@@ -415,9 +415,102 @@ pub fn system_switch_in(info: &SystemSwitchIn) -> Vec<u8> {
     out
 }
 
+/// `FServerLootDesc` (0x48 bytes) as the C++ server fills it and the
+/// client takes it by address in single player: the loot, the contents'
+/// and the container's archetypes (`contents`, `container`: the large
+/// ids), the hit points, the units, the name, the position, the
+/// orientation (`w`, `x`, `y`, `z`: the packet's `x` and `y` swapped back,
+/// as rpclocal's marshaller swapped them), the velocity, then `Field_0x44`
+/// (1), `bTemporary`, `bMarkedBy` and a zero pad byte.
+#[must_use]
+pub fn loot_desc(
+    r: &game_sim::protocol::to_client::LootRecord,
+    contents: u32,
+    container: u32,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x48);
+    out.extend_from_slice(&r.loot_id.to_le_bytes());
+    out.extend_from_slice(&contents.to_le_bytes());
+    out.extend_from_slice(&r.contents_hit_points.to_le_bytes());
+    out.extend_from_slice(&u32::from(r.units).to_le_bytes());
+    out.extend_from_slice(&container.to_le_bytes());
+    out.extend_from_slice(&r.hit_points.to_le_bytes());
+    out.extend_from_slice(&r.name_override.to_le_bytes());
+    let [w, y, x, z] = r.orientation;
+    for v in r.position.iter().chain(&[w, x, y, z]).chain(&r.velocity) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&[1, r.temporary, r.marked_by, 0]);
+    out
+}
+
+/// `FServerCreateLootRequest` as the oracle writes it: the owner, the
+/// kind, the request's `bMarkedBy` (the last item's, as
+/// `SystemPlayerView_CreateLootForPlayer` leaves it) and `bTemporary` (0),
+/// the count and each item's `FServerLootDesc` bytes (`items`).
+pub fn create_loot_request(
+    j: &mut OracleJson,
+    name: &str,
+    info: &game_sim::protocol::to_client::CreateLoot,
+    items: &[Vec<u8>],
+) {
+    let marked = info.loot.last().map_or(0, |r| r.marked_by);
+    j.begin_object(name)
+        .uint("OwnerId", info.owner_id)
+        .uint("Kind", u32::from(info.kind))
+        .uint("bMarkedBy", u32::from(marked))
+        .uint("bTemporary", 0)
+        .uint("Count", u32::try_from(items.len()).unwrap_or(u32::MAX));
+    j.begin_array("Items");
+    for item in items {
+        j.item_bytes(item);
+    }
+    j.end_array();
+    j.end_object();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `FServerLootDesc`: 0x48 bytes, the large ids, the orientation's
+    /// `x` and `y` back in their places, `Field_0x44` 1, then
+    /// `bTemporary`, `bMarkedBy` and a zero pad.
+    #[test]
+    fn a_loot_desc_is_0x48_bytes_with_the_orientation_unswapped() {
+        use game_sim::protocol::to_client::LootRecord;
+        let r = LootRecord {
+            loot_id: 7,
+            contents: 3,
+            contents_hit_points: 1.5,
+            units: 2,
+            container: 4,
+            hit_points: 10.0,
+            name_override: 9,
+            position: [1.0, 2.0, 3.0],
+            velocity: [4.0, 5.0, 6.0],
+            // `w`, then the packet's swapped `y` and `x`, then `z`.
+            orientation: [0.5, 0.25, 0.125, 0.75],
+            marked_by: 1,
+            temporary: 1,
+        };
+        let b = loot_desc(&r, 0x1111, 0x2222);
+        assert_eq!(b.len(), 0x48);
+        let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let float = |at: usize| f32::from_bits(word(at));
+        assert_eq!(
+            (word(0), word(4), word(0xc), word(0x10), word(0x18)),
+            (7, 0x1111, 2, 0x2222, 9)
+        );
+        assert_eq!((float(8), float(0x14)), (1.5, 10.0));
+        assert_eq!(
+            [float(0x28), float(0x2c), float(0x30), float(0x34)],
+            [0.5, 0.125, 0.25, 0.75],
+            "w, x, y, z"
+        );
+        assert_eq!(float(0x38), 4.0);
+        assert_eq!(&b[0x44..], &[1, 1, 1, 0]);
+    }
 
     #[test]
     fn hex_structs_have_the_cpp_sizes_and_layouts() {

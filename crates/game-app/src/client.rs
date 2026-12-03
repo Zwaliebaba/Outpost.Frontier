@@ -30,8 +30,8 @@
 //!   first frame enters the player's base through the location controller
 //!   (`crate::base::gameflow`), each later frame steps it, and `Destroy`
 //!   leaves the base.
-//! - [`MissionBriefing`] (client state 8): a stub that does not start
-//!   (P5.10 brings it).
+//! - [`MissionBriefing`] (client state 8): its first frame leaves for
+//!   space; a mission route's briefing is not shown yet (D1431).
 //!
 //! The client's first two frames run at the x87's 24 bits (D1400's client
 //! side): the context counts the frames ([`ClientCore::frame`]) and answers
@@ -365,7 +365,7 @@ pub struct ClientCore<'a, C: Clock> {
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
     /// The HUD's fire commands (`hud::apply_commands`), for the space
-    /// state's next update (D1287).
+    /// state's `after_interface`, before the server's tick (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
     /// The status panel's last mouse-flight states
     /// (`G_StatusLastMouseFlightUnlocked`,
@@ -2654,6 +2654,55 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The fires the frame's dispatch asked for, before the local server's
+    /// tick, where the reference's `CliShipFireWeapons` runs inside the
+    /// dispatch (D1287): the oracle's `fire` lines (`DoFire`) and the
+    /// HUD's fire commands, in that order. Nothing without the space app or
+    /// the client's link.
+    fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let (interface, core) = (&mut cx.interface, &mut cx.core);
+        let (Some(app), Some(link)) = (self.app.as_mut(), core.link.as_mut()) else {
+            return;
+        };
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
+            particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
+        };
+        if let Some(distance) = core.oracle_fire.take()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
+            let mut lines = Vec::new();
+            interface.with_fx(&mut |fx| {
+                lines = space_state::oracle_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    distance,
+                    at,
+                );
+            });
+            if let Some(run) = core.oracle.as_mut() {
+                run.effects.extend(lines);
+            }
+        }
+        // The HUD's fire commands.
+        let fires = std::mem::take(&mut core.hud_fires);
+        if !fires.is_empty()
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            interface.with_fx(&mut |fx| {
+                space_state::hud_fire(
+                    app,
+                    link,
+                    session,
+                    space_state::WeaponsFrame { options, fx },
+                    &fires,
+                );
+            });
+        }
+    }
     /// `UpdateSpaceState`: 0 to stay, 6 to leave space.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let skip = cx.core.clock.skip_local_server_tick(!cx.core.multiplayer);
@@ -2692,46 +2741,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         interface.with_sound(&mut |s| {
             app.background_music_finished = s.background_music_finished();
         });
-        // The client's weapons (P5.6): the oracle's `fire` before the
-        // frame's simulation, the bolts' sweep after it.
+        // The client's weapons (P5.6): the shots were fired before the
+        // local server's tick (`after_interface`, D1287); the bolts' sweep
+        // follows the frame's simulation.
         let options = crate::effect_spawn::SpawnOptions {
             effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
         };
-        if let Some(distance) = core.oracle_fire.take()
-            && let Some(session) = core.session.as_deref_mut()
-        {
-            let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
-            let mut lines = Vec::new();
-            interface.with_fx(&mut |fx| {
-                lines = space_state::oracle_fire(
-                    app,
-                    link,
-                    session,
-                    space_state::WeaponsFrame { options, fx },
-                    distance,
-                    at,
-                );
-            });
-            if let Some(run) = core.oracle.as_mut() {
-                run.effects.extend(lines);
-            }
-        }
-        // The HUD's fire commands (D1287), before the frame's simulation.
-        let fires = std::mem::take(&mut core.hud_fires);
-        if !fires.is_empty()
-            && let Some(session) = core.session.as_deref_mut()
-        {
-            interface.with_fx(&mut |fx| {
-                space_state::hud_fire(
-                    app,
-                    link,
-                    session,
-                    space_state::WeaponsFrame { options, fx },
-                    &fires,
-                );
-            });
-        }
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
@@ -3194,15 +3210,21 @@ fn with_location_host<I: Interface, C: Clock, R>(
     }
     let single_player = !core.multiplayer;
     let frame = core.frame;
+    // `GetPlayerShipArchetypeId`: the player's ship archetype as the
+    // server last set it (`SendServerSetShipArch`), not the selected
+    // character's record, which the story's later changes leave stale.
     let player_ship_archetype = core
         .link
         .as_ref()
-        .and_then(|l| l.receiver.login.selected.as_ref())
-        .map_or(0, |r| r.ship_archetype);
+        .map_or(0, |l| l.receiver.player.ship_arch);
     let player_connection = core
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // `CheckLaunchEquipment`'s finds in the player's equipment.
+    let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
+        crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
+    });
     let mut f = Some(f);
     let mut out = None;
     let mut change = None;
@@ -3256,6 +3278,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.cinema = Some(&mut core.cinema);
         host.skip_latch = core.preferences.perf.skip_transition_latch();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
+        host.launch_equipment = launch_equipment;
         host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
@@ -3385,22 +3408,68 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     }
 }
 
-/// Client state 8 (the mission briefing): a stub that does not start; the
-/// briefing comes with the NeuroNet screens (P5.10).
-#[derive(Debug, Default)]
-pub struct MissionBriefing;
+/// Client state 8 (the mission briefing, `mission_briefing.cpp`): `Init`
+/// starts it and its first frame leaves for space (2) when the player has
+/// no mission route to brief (`BestPathGetWaypointCount` 0, no best path,
+/// or the first path's text mad-lib 1 or 2). A route's briefing (the nav
+/// map in `BriefingParentWindow` until the player continues) is not
+/// ported: the frame leaves for space at once (D1431).
+#[derive(Debug)]
+pub struct MissionBriefing {
+    /// `+0x04`: `PreInit` sets it; the briefing's first frame clears it.
+    first_frame_pending: bool,
+    /// `+0x14`: `PreInit` sets it; `Init` clears it.
+    idle: bool,
+}
+
+impl Default for MissionBriefing {
+    /// As `PreInit` leaves it.
+    fn default() -> Self {
+        Self {
+            first_frame_pending: true,
+            idle: true,
+        }
+    }
+}
+
+/// `MissionBriefing::Update`'s first-frame test: no route to brief (no
+/// waypoint, no best path, or the first path's text mad-lib 1 or 2).
+#[must_use]
+pub fn mission_briefing_skipped(paths: &crate::best_path::BestPaths) -> bool {
+    paths.waypoint_count() == 0
+        || paths
+            .first()
+            .is_none_or(|p| matches!(p.text.mad_lib_id, 1 | 2))
+}
 
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBriefing {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::MissionBriefing
     }
+    /// `Init`: no longer idle; true.
     fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
-        false
+        self.idle = false;
+        true
     }
     fn destroy(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
-    fn update(&mut self, _cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
-        0
+    /// `Update`: nothing while idle; the first frame leaves for space (2)
+    /// without a route to brief, and, the briefing not being ported, with
+    /// one too (D1431).
+    fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
+        if self.idle {
+            return 0;
+        }
+        let skipped = cx
+            .core
+            .link
+            .as_ref()
+            .is_none_or(|l| mission_briefing_skipped(&l.receiver.player.best_paths));
+        if !skipped {
+            // The route's briefing (D1431).
+            self.first_frame_pending = false;
+        }
+        2
     }
 }
 
@@ -3464,7 +3533,7 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
         Box::new(SpaceEnvironment::default()),
         Box::new(Gameflow::default()),
         Box::new(IntroFocus::default()),
-        Box::new(MissionBriefing),
+        Box::new(MissionBriefing::default()),
     )
 }
 

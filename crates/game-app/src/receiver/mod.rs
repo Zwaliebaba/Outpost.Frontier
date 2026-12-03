@@ -63,10 +63,10 @@ use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified, CharacterInfo,
-    CharacterRecord, CreateCounter, CreateGuided, CreateMine, DestroyObject, ExplodeAsteroidMine,
-    FormationUpdate, Land, Launch, LoadHint, MarkObj, MiscObjUpdate, RemoteObjectCargoUpdate,
-    ReplaceMissionObjective, RequestCreateShipResp, RequestReturned, RequestSpaceScript,
-    SetCollisionGroups, SetGroupFeelings, SetGuidedTarget, SetMissionMessage,
+    CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine, DestroyObject,
+    ExplodeAsteroidMine, FormationUpdate, Land, Launch, LoadHint, MarkObj, MiscObjUpdate,
+    RemoteObjectCargoUpdate, ReplaceMissionObjective, RequestCreateShipResp, RequestReturned,
+    RequestSpaceScript, SetCollisionGroups, SetGroupFeelings, SetGuidedTarget, SetMissionMessage,
     SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation, SystemSwitchIn,
     SystemSwitchOut,
 };
@@ -85,6 +85,8 @@ pub const SLOT_FIRE_WEAPON: i32 = 0;
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
 /// `IClient` slot 2.
 pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 48, `SendServerCreateLoot`.
+pub const SLOT_CREATE_LOOT: i32 = 48;
 /// `IClient` slot 49.
 pub const SLOT_CREATE_MINE: i32 = 49;
 /// `IClient` slot 50.
@@ -513,6 +515,7 @@ impl ClientReceiver {
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
+                ServerMessage::CreateLoot(m) => self.create_loot(world.as_deref(), c, &m),
                 ServerMessage::CreateMine(m) => self.create_mine(world.as_deref(), c, &m),
                 ServerMessage::CreateGuided(m) => self.create_guided(world.as_deref(), c, &m),
                 ServerMessage::CreateCounter(m) => self.create_counter(world.as_deref(), c, &m),
@@ -1765,6 +1768,55 @@ impl ClientReceiver {
             self.objects.register(object, world);
         }
         self.unported_effect(method);
+    }
+
+    /// `IClientImpl::SendServerCreateLoot` (slot 48): nothing while no
+    /// system is entered (`PhySys::AnyActive`). In single player each
+    /// container is the shared world's object of its loot id (`find`); a
+    /// miss is warned of and the next follows; a found one is registered
+    /// with the client's objects as a loot record. Its companion's load,
+    /// the instance materials, `Slot170`'s effects, its watch-list mark
+    /// and a jettison's cargo sound (kind 1) are not ported, nor its draw
+    /// (D1432); outside single player the containers are made by P6.1.
+    fn create_loot(&mut self, world: Option<&World>, client_id: u32, info: &CreateLoot) {
+        let large = |small: u16| world.map_or(0, |w| w.data().archetypes.small_to_large(small));
+        let items: Vec<Vec<u8>> = info
+            .loot
+            .iter()
+            .map(|r| args::loot_desc(r, large(r.contents), large(r.container)))
+            .collect();
+        self.call(SLOT_CREATE_LOOT, "SendServerCreateLoot", |a| {
+            a.uint("ClientId", client_id);
+            args::create_loot_request(a, "Info", info, &items);
+        });
+        if !self.objects.physics_active {
+            return;
+        }
+        if !self.single_player {
+            self.unported_effect("SendServerCreateLoot");
+            return;
+        }
+        let Some(world) = world else {
+            return;
+        };
+        for r in &info.loot {
+            let Some(handle) = world.find(r.loot_id) else {
+                diag::dump(
+                    DumpFlags::WARNING,
+                    &format!("{ICLIENT_S_CPP}(380) : *** WARNING: LootCreate - CObject not found."),
+                );
+                continue;
+            };
+            let object = ClientObject {
+                id: r.loot_id,
+                kind: ClientObjectKind::Loot,
+                archetype: large(r.container),
+                handle: Some(handle),
+                remote_physics: false,
+            };
+            self.objects.register(object, world);
+        }
+        self.unported_effect("SendServerCreateLoot");
     }
 
     /// `IClientImpl::SendServerCreateMine` (slot 49): the mine's record

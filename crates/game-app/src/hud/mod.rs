@@ -1117,7 +1117,7 @@ pub fn apply_commands(
         }
     }
     // The target panel's `USER_FIRE_FORWARD`: every active launcher along
-    // its barrels, fired by the space state (D1287).
+    // its barrels, fired by the space state before the server's tick (D1287).
     let forward = ui
         .find_by_name(target::NAME)
         .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
