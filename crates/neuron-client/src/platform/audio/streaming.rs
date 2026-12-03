@@ -121,7 +121,8 @@ impl StreamVoice for DeviceStreamVoice {
                 self.channel_mask,
                 pan,
             );
-            self.voice.set_matrix(&matrix);
+            // A stream that cannot take its matrix keeps XAudio2's own.
+            let _ = self.voice.set_matrix(&matrix);
         }
     }
 }

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Core, Failures, SourceVoice};
+use super::{AudioError, Core, Failures, SourceVoice};
 use crate::audio::listener::Listener;
 use crate::audio::mix::{frequency_ratio, volume_to_amplitude};
 use crate::audio::mixer::{Archetype, ArchetypeId, Emitter, PcmFormat, VoiceCaps, VoiceId};
@@ -155,9 +155,13 @@ impl ArchetypeVoices {
         };
         // A new buffer plays at full volume, its own rate and the centre.
         live.voice.set_volume(1.0);
-        live.voice.set_ratio(1.0);
+        let mut result = live.voice.set_ratio(1.0);
         if !caps.spatial {
-            Self::apply_pan(&self.core, &mut live);
+            result = result.and(Self::apply_pan(&self.core, &mut live));
+        }
+        if let Err(e) = result {
+            self.failures
+                .error(&e, || describe(key.format, key.spatial));
         }
         if let Some(old) = self.live.insert(id, live) {
             self.retire(old);
@@ -185,19 +189,20 @@ impl ArchetypeVoices {
         }
     }
 
-    fn apply_pan(core: &Core, live: &mut Live) {
+    fn apply_pan(core: &Core, live: &mut Live) -> Result<(), AudioError> {
         let matrix = pan_matrix(
             u32::from(live.key.format.channels),
             core.output_channels,
             core.channel_mask,
             live.pan,
         );
-        Self::apply_matrix(live, matrix);
+        Self::apply_matrix(live, matrix)
     }
 
-    fn apply_matrix(live: &mut Live, matrix: Vec<f32>) {
-        live.voice.set_matrix(&matrix);
+    fn apply_matrix(live: &mut Live, matrix: Vec<f32>) -> Result<(), AudioError> {
+        let result = live.voice.set_matrix(&matrix);
         live.matrix = matrix;
+        result
     }
 
     /// Stops the voice and empties its queue. When the flush has not
@@ -222,9 +227,12 @@ impl ArchetypeVoices {
         };
         live.voice = voice;
         live.voice.set_volume(live.amplitude);
-        Self::apply_ratio(live);
+        let mut result = Self::apply_ratio(live);
         if !live.matrix.is_empty() {
-            live.voice.set_matrix(&live.matrix);
+            result = result.and(live.voice.set_matrix(&live.matrix));
+        }
+        if let Err(e) = result {
+            failures.error(&e, || describe(live.key.format, live.key.spatial));
         }
         true
     }
@@ -232,8 +240,11 @@ impl ArchetypeVoices {
     pub(crate) fn set_pan(&mut self, id: VoiceId, pan: i32) {
         if let Some(live) = self.live.get_mut(&id) {
             live.pan = pan;
-            if !live.caps.spatial {
-                Self::apply_pan(&self.core, live);
+            if !live.caps.spatial
+                && let Err(e) = Self::apply_pan(&self.core, live)
+            {
+                self.failures
+                    .error(&e, || describe(live.key.format, live.key.spatial));
             }
         }
     }
@@ -245,15 +256,18 @@ impl ArchetypeVoices {
         }
     }
 
-    fn apply_ratio(live: &Live) {
+    fn apply_ratio(live: &Live) -> Result<(), AudioError> {
         live.voice
-            .set_ratio(voice_ratio(live.pitch_ratio, live.doppler, live.max_ratio));
+            .set_ratio(voice_ratio(live.pitch_ratio, live.doppler, live.max_ratio))
     }
 
     pub(crate) fn set_frequency(&mut self, id: VoiceId, frequency: u32) {
         if let Some(live) = self.live.get_mut(&id) {
             live.pitch_ratio = frequency_ratio(frequency, live.archetype.format.rate);
-            Self::apply_ratio(live);
+            if let Err(e) = Self::apply_ratio(live) {
+                self.failures
+                    .error(&e, || describe(live.key.format, live.key.spatial));
+            }
         }
     }
 
@@ -354,6 +368,7 @@ impl ArchetypeVoices {
             listener.rolloff_factor,
         );
         let core = &self.core;
+        let matrix_result;
         match &core.x3d {
             Some(x3d) => {
                 let calculated = x3d.calculate(
@@ -364,7 +379,7 @@ impl ArchetypeVoices {
                     &curve,
                 );
                 live.doppler = calculated.doppler;
-                Self::apply_matrix(live, calculated.matrix);
+                matrix_result = Self::apply_matrix(live, calculated.matrix);
             }
             None => {
                 let offset: [f64; 3] = core::array::from_fn(|i| {
@@ -384,10 +399,13 @@ impl ArchetypeVoices {
                         .map(|g| g * gain)
                         .collect();
                 live.doppler = 1.0;
-                Self::apply_matrix(live, matrix);
+                matrix_result = Self::apply_matrix(live, matrix);
             }
         }
-        Self::apply_ratio(live);
+        if let Err(e) = matrix_result.and(Self::apply_ratio(live)) {
+            self.failures
+                .error(&e, || describe(live.key.format, live.key.spatial));
+        }
     }
 }
 

@@ -585,20 +585,24 @@ impl SourceVoice {
         let _ = unsafe { self.voice.SetVolume(amplitude, XAUDIO2_COMMIT_NOW) };
     }
 
-    fn set_ratio(&self, ratio: f32) {
+    fn set_ratio(&self, ratio: f32) -> Result<(), AudioError> {
         // SAFETY: as above; the ratio is within the voice's maximum.
-        let _ = unsafe { self.voice.SetFrequencyRatio(ratio, XAUDIO2_COMMIT_NOW) };
+        unsafe { self.voice.SetFrequencyRatio(ratio, XAUDIO2_COMMIT_NOW) }.at("SetFrequencyRatio")
     }
 
     /// The matrix to the mastering voice (`destination * sources + source`).
-    fn set_matrix(&self, matrix: &[f32]) {
+    /// A matrix of another size is refused as `E_INVALIDARG`.
+    fn set_matrix(&self, matrix: &[f32]) -> Result<(), AudioError> {
         let outputs = self.core.output_channels;
         if matrix.len() != (self.channels * outputs) as usize {
-            return;
+            return Err(AudioError {
+                call: "SetOutputMatrix (size)",
+                code: windows::Win32::Foundation::E_INVALIDARG.0,
+            });
         }
         let master = self.core.master_voice();
         // SAFETY: the matrix has sources * destinations entries.
-        let _ = unsafe {
+        unsafe {
             self.voice.SetOutputMatrix(
                 &master,
                 self.channels,
@@ -606,7 +610,8 @@ impl SourceVoice {
                 matrix.as_ptr(),
                 XAUDIO2_COMMIT_NOW,
             )
-        };
+        }
+        .at("SetOutputMatrix")
     }
 }
 
