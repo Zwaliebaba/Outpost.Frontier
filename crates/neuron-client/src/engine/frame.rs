@@ -1040,7 +1040,7 @@ fn draw_backdrop_fans<B: Backend>(
     layer.enable(pipe, capability::CULL_FACE);
 }
 
-fn apply_camera<B: Backend>(
+pub(super) fn apply_camera<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
     camera: &mut dyn Camera,

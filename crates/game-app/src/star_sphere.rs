@@ -6,10 +6,10 @@
 //! a triangle fan facing the camera (`DrawBillboard`,
 //! `StarGlowDrawBillboard`), drawn without depth after the star sphere.
 //!
-//! Not yet ported (D1427): the lens glow and corona (`SunBodyDrawCorona`),
-//! the lens flare, the spines, the zone occlusion and the intensity fades
-//! (`FStarSphere::Draw`, `DrawFlare`), and the in-nebula draw through the
-//! field controller's factors (`DrawBillboard(cam, A, B)` from
+//! The lens glow's corona, its occlusion and the fades are
+//! [`crate::sun_effect`]'s. Not yet ported (D1427): the lens flare and the
+//! spines' draws (`DrawFlare`, `SpinesDraw`), and the in-nebula draw
+//! through the field controller's factors (`DrawBillboard(cam, A, B)` from
 //! `DrainMeshAndAsteroids`).
 
 use neuron_client::engine::{FanVertex, SceneFan, StarShape};
