@@ -244,6 +244,12 @@ fn the_screenshot_set_matches_the_cpp_clients() {
                     }
                     Err(e) => println!("{}: the image was not written ({e:?})", s.name),
                 }
+                if let (true, Verdict::Reported(row)) = (r.passed, &s.verdict) {
+                    println!(
+                        "{}: passes; set its verdict to judged and remove {row}",
+                        s.name
+                    );
+                }
                 if !r.passed && s.verdict == Verdict::Judged {
                     failed.push(format!(
                         "{}: {share:.3} % of the pixels do not match, mean error {:.3}",
