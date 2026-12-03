@@ -30,8 +30,8 @@
 //!   first frame enters the player's base through the location controller
 //!   (`crate::base::gameflow`), each later frame steps it, and `Destroy`
 //!   leaves the base.
-//! - [`MissionBriefing`] (client state 8): a stub that does not start
-//!   (P5.10 brings it).
+//! - [`MissionBriefing`] (client state 8): its first frame leaves for
+//!   space; a mission route's briefing is not shown yet (D1431).
 //!
 //! The client's first two frames run at the x87's 24 bits (D1400's client
 //! side): the context counts the frames ([`ClientCore::frame`]) and answers
@@ -3221,6 +3221,10 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // `CheckLaunchEquipment`'s finds in the player's equipment.
+    let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
+        crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
+    });
     let mut f = Some(f);
     let mut out = None;
     let mut change = None;
@@ -3274,6 +3278,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.cinema = Some(&mut core.cinema);
         host.skip_latch = core.preferences.perf.skip_transition_latch();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
+        host.launch_equipment = launch_equipment;
         host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
@@ -3403,22 +3408,68 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     }
 }
 
-/// Client state 8 (the mission briefing): a stub that does not start; the
-/// briefing comes with the NeuroNet screens (P5.10).
-#[derive(Debug, Default)]
-pub struct MissionBriefing;
+/// Client state 8 (the mission briefing, `mission_briefing.cpp`): `Init`
+/// starts it and its first frame leaves for space (2) when the player has
+/// no mission route to brief (`BestPathGetWaypointCount` 0, no best path,
+/// or the first path's text mad-lib 1 or 2). A route's briefing (the nav
+/// map in `BriefingParentWindow` until the player continues) is not
+/// ported: the frame leaves for space at once (D1431).
+#[derive(Debug)]
+pub struct MissionBriefing {
+    /// `+0x04`: `PreInit` sets it; the briefing's first frame clears it.
+    first_frame_pending: bool,
+    /// `+0x14`: `PreInit` sets it; `Init` clears it.
+    idle: bool,
+}
+
+impl Default for MissionBriefing {
+    /// As `PreInit` leaves it.
+    fn default() -> Self {
+        Self {
+            first_frame_pending: true,
+            idle: true,
+        }
+    }
+}
+
+/// `MissionBriefing::Update`'s first-frame test: no route to brief (no
+/// waypoint, no best path, or the first path's text mad-lib 1 or 2).
+#[must_use]
+pub fn mission_briefing_skipped(paths: &crate::best_path::BestPaths) -> bool {
+    paths.waypoint_count() == 0
+        || paths
+            .first()
+            .is_none_or(|p| matches!(p.text.mad_lib_id, 1 | 2))
+}
 
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBriefing {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::MissionBriefing
     }
+    /// `Init`: no longer idle; true.
     fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
-        false
+        self.idle = false;
+        true
     }
     fn destroy(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
-    fn update(&mut self, _cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
-        0
+    /// `Update`: nothing while idle; the first frame leaves for space (2)
+    /// without a route to brief, and, the briefing not being ported, with
+    /// one too (D1431).
+    fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
+        if self.idle {
+            return 0;
+        }
+        let skipped = cx
+            .core
+            .link
+            .as_ref()
+            .is_none_or(|l| mission_briefing_skipped(&l.receiver.player.best_paths));
+        if !skipped {
+            // The route's briefing (D1431).
+            self.first_frame_pending = false;
+        }
+        2
     }
 }
 
@@ -3482,7 +3533,7 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
         Box::new(SpaceEnvironment::default()),
         Box::new(Gameflow::default()),
         Box::new(IntroFocus::default()),
-        Box::new(MissionBriefing),
+        Box::new(MissionBriefing::default()),
     )
 }
 
