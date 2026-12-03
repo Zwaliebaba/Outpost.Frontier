@@ -662,6 +662,14 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         };
         cruise_progress::set_input(ui, window, input);
     }
+    // The gauge window's ship (`HUD_Core::Draw`'s reads).
+    if let Some(window) = window(core::SECTION) {
+        let input = match (player.world.as_deref(), ship) {
+            (Some(world), Some(h)) => core::read_input(world, h),
+            _ => None,
+        };
+        core::set_input(ui, window, input);
+    }
     // The target panel's player target (`SyncPlayerTarget`).
     if let Some(window) = window(target::SECTION) {
         let empty = std::collections::BTreeMap::new();
