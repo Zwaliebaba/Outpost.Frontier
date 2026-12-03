@@ -599,10 +599,10 @@ jobs:
           cargo test --locked -p game-app --test neuronet_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # t1's system-entry rand() draws (D1421): the static solars' lights and the asteroid
-          # billboards' rocks against the C++ run's rand.jsonl.
+          # billboards' rocks and the nebulae's clouds against the C++ run's rand.jsonl.
           cargo test --locked -p game-app --test system_lights -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p game-app --test billboard_rocks -- --nocapture
+          cargo test --locked -p game-app --test entry_fields -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The base's repair window (P5.10) against run r1's tree dump labelled repair.
           cargo test --locked -p game-app --test repair_data -- --nocapture

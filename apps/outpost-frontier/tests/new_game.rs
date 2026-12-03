@@ -148,7 +148,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
             &mut link,
             Some(&mut session),
             &mut tunnels,
-            &mut game_app::environment::billboards::ClientAsteroids::default(),
+            &mut game_app::environment::entry::EntryFields::default(),
             &mut now,
         ),
         SpaceEntry::Entered

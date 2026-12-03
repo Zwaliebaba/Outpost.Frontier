@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use game_app::environment::billboards::ClientAsteroids;
+use game_app::environment::entry::EntryFields;
 use game_app::objects::ClientObjects;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::World;
@@ -78,11 +78,11 @@ fn he01s_solar_lights_draw_as_the_oracle_draws() {
     let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
     let mut objects = ClientObjects::default();
     log_draws(true);
-    let mut asteroids = ClientAsteroids::default();
+    let mut fields = EntryFields::default();
     let file = game_app::star_system::enter_system(
         &mut world,
         &mut objects,
-        &mut asteroids,
+        &mut fields,
         create_id(b"he01"),
     );
     let draws = take_draws();
