@@ -263,10 +263,10 @@ Answered by the owner on 2026-11-26, each as recommended.
 
 ## Amendment 1 (2026-12-01): the client during the interface update
 
-Status: proposed by stream A on 2026-12-01; the conductor agreed the
-direction (one mechanism, not one hook per row), with this note, the
-`UiServices` coordination with stream D and a comparison per removed row as
-conditions.
+Status: accepted by the owner on 2026-12-03; decision O70. Proposed by
+stream A on 2026-12-01; the conductor agreed the direction (one mechanism,
+not one hook per row), with this note, the `UiServices` coordination with
+stream D and a comparison per removed row as conditions.
 
 **Problem.** A window gets `&mut Ui` only. What it must reach in the C++
 during `Win3DUpdateAll` or the HUD dispatch lives in `ClientCore` or in a
