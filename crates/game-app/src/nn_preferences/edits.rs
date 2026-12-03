@@ -1051,6 +1051,44 @@ impl PreferencesState {
         }
     }
 
+    /// `ApplyPercent(percent)`: every row of the three sections with a
+    /// default (`OptionsA`, `OptionsB`, `OptionsC` in that order) takes it,
+    /// sliders through `SetSliderOption` and toggles through
+    /// `SetToggleOption`, both with row -1; then the graphics preset takes
+    /// `percent` (-1: `default_graphics`' applied value in hundredths).
+    pub(super) fn apply_percent(&mut self, ui: &mut Ui, percent: i32) {
+        for section in 0..3 {
+            let mut index = 0;
+            loop {
+                let list = match section {
+                    0 => &self.lists.interface,
+                    1 => &self.lists.audio,
+                    _ => &self.lists.video,
+                };
+                // The size is read again every pass.
+                let Some(entry) = list.get(index).copied() else {
+                    break;
+                };
+                index += 1;
+                if entry.default == -1 {
+                    continue;
+                }
+                if entry.slider {
+                    self.set_slider_option(ui, entry.id, entry.default, -1);
+                } else {
+                    self.set_toggle_option(ui, entry.id, entry.default, -1);
+                }
+            }
+        }
+        let percent = if percent == -1 {
+            let graphics = self.ctx.perf.applied(b"default_graphics").unwrap_or(0.0);
+            trunc_to_i32(f64::from(graphics) * 100.0)
+        } else {
+            percent
+        };
+        self.set_slider_option(ui, 0x767, percent, -1);
+    }
+
     /// The defaults button of an option page: every row's default, the
     /// graphics preset's, and on the general page the device's default
     /// video mode.
