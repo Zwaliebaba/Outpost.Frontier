@@ -691,6 +691,14 @@ fn a_launch_from_a_base_fades_into_space() {
         "{script} {briefing} {space}"
     );
 
+    // The player's ship is registered and in the world from the entry on
+    // (its engine's cruise state, which needs both, is read from then).
+    assert!(
+        run.cruise.first().is_some_and(|(f, _)| *f > briefing),
+        "the player's ship in space: {:?}",
+        run.cruise.first()
+    );
+
     // The launch script fades to black; space fades back in.
     let at = |frame: u32| {
         run.frames
