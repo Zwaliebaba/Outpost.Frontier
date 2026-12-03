@@ -657,10 +657,14 @@ jobs:
           cargo test --locked -p game-app --test location_audio -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The room runtimes' props, buttons and ship pads (P5.9): the first base's rooms in
-          # run s1, the loaded save's base in run l1.
+          # run s1, the loaded save's base in run l1, and in run r1 the ship dealer, whose three
+          # for-sale pads' ship models (D1430) load between its roomanims and roompads.
           cargo test --locked -p game-app --test room_runtime_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\l1"
+          cargo test --locked -p game-app --test room_runtime_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OUTPOST_CLIENT_ORACLE_DIR = "${{ runner.temp }}\oracle-out\r1"
           cargo test --locked -p game-app --test room_runtime_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The asteroid fields' and nebulae's files as the client reads them (P5.8), in

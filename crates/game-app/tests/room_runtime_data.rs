@@ -324,8 +324,8 @@ fn the_ship_dealers_pads_hold_their_packages_ships() {
             price: g.price,
         })
         .collect();
-    // The first base's ship dealer: three for-sale pads (C++ run bp1's
-    // `roomship` records list them).
+    // The first base's ship dealer: three for-sale pads, whose hull ships
+    // C++ run r1 loads when it enters the room.
     const SHIP_DEALER: u32 = 2_882_771_458;
     let (base, room) = data
         .bases
