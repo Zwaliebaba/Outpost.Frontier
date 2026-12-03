@@ -1216,11 +1216,12 @@ impl Widget for NnShipTrader {
             self.refresh_rows(ui);
         }
     }
-    /// `NN_ShipTrader::Draw`: the layers and the columns, `WinControl`'s
-    /// draw; the view's drag is D1143's.
+    /// `NN_ShipTrader::Draw` (`nn_ship_trader.cpp:604`): the layers and the
+    /// columns, `WinControl::Draw` (:628): the background mesh `Create` set
+    /// (:132), then the children; the view's drag after it is D1143's.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         self.draw_state(ui, id);
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)

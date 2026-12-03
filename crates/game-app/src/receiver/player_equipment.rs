@@ -8,7 +8,7 @@
 //! The list holds the server's records (`EquipRecord`), whose hardpoint is
 //! its name: where the C++ compares the string cache's handles, which the
 //! cache interns without letter case, the port compares the names without
-//! letter case, the cargo bay (an empty name) with `BAY` (D1717).
+//! letter case, the cargo bay (an empty name) with `BAY` (D1725).
 //!
 //! The slots that call these are `SendServerSetAddItem` (26),
 //! `SendServerSetRemoveItem` (27) and `SendServerObjectCargoUpdate` (86).
@@ -38,7 +38,7 @@ pub fn same_hardpoint(a: &[u8], b: &[u8]) -> bool {
 /// (`common_equipdesc.cpp:464-517`): folded into the first item of the
 /// archetype when `combinable` (1), else appended (0). The records carry no
 /// mission flag or owner, so only the hardpoint can differ: the C++ then
-/// scans again for ever, the port appends the item (D1717).
+/// scans again for ever, the port appends the item (D1725).
 fn add_item(items: &mut Vec<EquipRecord>, desc: &EquipRecord, combinable: bool) -> i32 {
     if combinable
         && let Some(found) = items.iter_mut().find(|i| i.arch_id == desc.arch_id)

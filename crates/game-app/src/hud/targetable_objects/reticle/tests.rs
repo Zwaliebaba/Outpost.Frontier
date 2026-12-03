@@ -117,7 +117,9 @@ struct Fixture {
     handles: Vec<Option<ObjHandle>>,
     contacts: ContactState,
     nav: NavInputs,
+    comm_watched: [u32; 2],
     cursor: (i32, i32),
+    target_label: Option<LabelObject>,
 }
 
 impl Fixture {
@@ -142,7 +144,9 @@ impl Fixture {
             handles,
             contacts,
             nav: NavInputs::default(),
+            comm_watched: [0; 2],
             cursor: (-1000, -1000),
+            target_label: None,
         }
     }
 
@@ -152,9 +156,12 @@ impl Fixture {
             handles: &self.handles,
             contacts: &self.contacts,
             nav: &self.nav,
+            comm_watched: self.comm_watched,
             listener: Transform::IDENTITY,
             cursor: self.cursor,
             frame_time: 0.1,
+            target_label: self.target_label.as_ref(),
+            system: None,
         }
     }
 }
@@ -166,6 +173,8 @@ struct Outs {
     leads: Vec<LeadMarker>,
     tiles: Tiles,
     boxes: Boxes,
+    captions: Captions,
+    labels: TargetLabels,
 }
 
 impl Outs {
@@ -177,6 +186,13 @@ impl Outs {
             leads: Vec::new(),
             tiles: tiles(),
             boxes: boxes(),
+            captions: Captions {
+                target_name: Some(super::super::draw::new_label_text()),
+                target_info: Some(super::super::draw::new_label_text()),
+                toughness: Some(super::super::draw::new_label_text()),
+                ..Captions::default()
+            },
+            labels: TargetLabels::default(),
         }
     }
 
@@ -188,6 +204,8 @@ impl Outs {
             leads: &mut self.leads,
             tiles: &self.tiles,
             boxes: &self.boxes,
+            captions: &mut self.captions,
+            labels: &mut self.labels,
         }
     }
 }
@@ -218,6 +236,31 @@ fn the_contact_markers_fade_with_distance_and_lead_hostile_ships() {
     assert_eq!(o.leads.len(), 1);
     assert_eq!(o.leads[0].target, h(100));
     assert_eq!(o.leads[0].lead_screen, Vector::new(210.0, 300.0, 0.5));
+}
+
+#[test]
+fn a_contact_the_comm_watches_is_amber_with_its_fade() {
+    let (ui, _) = ui();
+    let (ship, record) = on_screen(7, 0x1_0000, 200.0, 300.0, 2000.0);
+    let mut fixture = Fixture::new(vec![(ship, record)]);
+    // Channel A's speaker (the array's second id), as the receiver gives it.
+    fixture.comm_watched = [0, 7];
+    let mut o = Outs::new();
+    draw_contact_markers(&ui, &fixture.frame(), &mut o.out(), false);
+    let lines = o.list.lines();
+    let mut amber = palette::AMBER.to_le_bytes();
+    amber[3] = (255.0 * 0.45_f64) as u8;
+    assert_eq!((lines[0].2, lines[0].3), line_colours(amber));
+    // Another id: the reputation's green.
+    fixture.comm_watched = [9, 0];
+    let mut o = Outs::new();
+    draw_contact_markers(&ui, &fixture.frame(), &mut o.out(), false);
+    let mut green = palette::GREEN.to_le_bytes();
+    green[3] = (255.0 * 0.45_f64) as u8;
+    assert_eq!(
+        (o.list.lines()[0].2, o.list.lines()[0].3),
+        line_colours(green)
+    );
 }
 
 #[test]
@@ -482,4 +525,80 @@ fn the_waypoint_object_follows_the_player_waypoint_and_the_best_path() {
     };
     assert!(is_waypoint_object_id(&nav, None, 6));
     assert!(is_waypoint_object_id(&nav, Some(Vector::ZERO), 1));
+}
+
+#[test]
+fn the_on_screen_target_draws_its_caption_and_toughness_at_their_places() {
+    let (mut ui, label) = ui();
+    let (mut ship, record) = on_screen(7, 0x1_0000, 512.0, 384.0, 1000.0);
+    ship.ship = true;
+    ship.affiliated = true;
+    let mut fixture = Fixture::new(vec![(ship, record)]);
+    fixture.scene.target = Some((h(100), ship));
+    fixture.target_label = Some(LabelObject {
+        id: 7,
+        loot_units: 1,
+        ship: true,
+        toughness: 12,
+        caption: crate::hud::caption::CaptionObject {
+            type_bits: 0x1_0000,
+            ids_name: 50,
+            ..crate::hud::caption::CaptionObject::default()
+        },
+        ..LabelObject::default()
+    });
+    let mut o = Outs::new();
+    o.state.last_target_id = 7;
+    o.state.select_pulse = 1.0;
+    draw_target_reticle(&mut ui, label, &fixture.frame(), &mut o.out());
+    let labels: Vec<(LabelText, Vector)> = o
+        .list
+        .items
+        .iter()
+        .filter_map(|i| match *i {
+            DrawItem::Label { text, point } => Some((text, point)),
+            _ => None,
+        })
+        .collect();
+    let kinds: Vec<LabelText> = labels.iter().map(|l| l.0).collect();
+    assert_eq!(
+        kinds,
+        [
+            LabelText::Range,
+            LabelText::TargetName,
+            LabelText::Toughness
+        ]
+    );
+    // The scale is 0.8 (radius 20) and the reticle 0.1 high and wide: the
+    // caption 0.55 of the height above the centre, the toughness 0.34
+    // below and 0.37 of the width to the right.
+    let (centre, caption, toughness) = (labels[0].1, labels[1].1, labels[2].1);
+    assert!(
+        (caption.y - (0.1 * 0.55 * 0.8 + 0.0)).abs() < 1e-6,
+        "{caption:?}"
+    );
+    assert_eq!(caption.x, centre.x);
+    assert!(
+        (toughness.y - 0.1 * 0.34 * 0.8).abs() < 1e-6,
+        "{toughness:?}"
+    );
+    assert!(
+        (toughness.x - 0.1 * 0.37 * 0.8).abs() < 1e-6,
+        "{toughness:?}"
+    );
+    // The cache took the target, and the toughness string its value.
+    assert_eq!(o.labels.cache_id, 7);
+    assert_eq!(o.labels.toughness_key, 12);
+    let toughness_text = o
+        .captions
+        .text(LabelText::Toughness)
+        .map(String::from_utf16_lossy);
+    assert_eq!(toughness_text.as_deref(), Some("12"));
+    // Another object's label is not read for the target.
+    fixture.target_label.as_mut().unwrap().id = 8;
+    let mut o = Outs::new();
+    o.state.last_target_id = 7;
+    o.state.select_pulse = 1.0;
+    draw_target_reticle(&mut ui, label, &fixture.frame(), &mut o.out());
+    assert_eq!(o.labels.toughness_key, -1);
 }

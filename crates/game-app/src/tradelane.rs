@@ -32,7 +32,7 @@
 //! tunnel forms, the companions' stops, the glow's intensity) are counted
 //! in [`TradeLanes::effects`] by name and not played; a created companion
 //! counts as alive until its stop. The exit's lane name for the NeuroNet
-//! arrival text is kept in [`TradeLanes::arrival_text`] (D1722).
+//! arrival text is kept in [`TradeLanes::arrival_text`] (D1726).
 
 use std::collections::BTreeMap;
 
@@ -310,11 +310,11 @@ pub struct TradeLanes {
     hardpoints: Option<(Vector, Vector)>,
     companions: BTreeMap<u32, TradeLaneCompanion>,
     /// The effect calls made, by name, with their count (not played,
-    /// D1722).
+    /// D1726).
     pub effects: BTreeMap<&'static str, u32>,
     /// The lane's space name the last exit announced
     /// (`NnArrivalTextShowNamed`), for the NeuroNet arrival text to take
-    /// (D1722).
+    /// (D1726).
     pub arrival_text: Option<u32>,
 }
 
@@ -393,7 +393,7 @@ impl TradeLanes {
 
     /// `TlTradeLaneCompanion`: the ring solar's first trade-lane item's
     /// companion; the constructor's values where the reference reads
-    /// through null (D1722).
+    /// through null (D1726).
     fn companion(&self, view: &LaneView<'_>, ring: Option<GameobjKey>) -> TradeLaneCompanion {
         ring.and_then(|k| view.handle(k))
             .and_then(|h| view.world.get(h))
@@ -693,7 +693,7 @@ impl TradeLanes {
     /// `TlLeaveOneshot14f20`: leaving a lane early unless the exit ran:
     /// the player's tunnel stopped, a live lane effect off the ship; a ring
     /// with no ship using the lane (`FClientSolarGameobj` +0x1f0, the
-    /// constructor's 1 here, D1722) makes it a normal exit without the
+    /// constructor's 1 here, D1726) makes it a normal exit without the
     /// name, else the disrupt effect. `+0x185` bits 0 and 2 set.
     fn leave_oneshot(&mut self, view: &LaneView<'_>, r: RingIndex, ship: GameobjKey) {
         if self.flags_185(ship) & F185_EXIT != 0 {

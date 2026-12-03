@@ -522,8 +522,8 @@ impl NnMainButton {
         if Some(button) == self.open_button {
             return;
         }
-        // `NavBarCloseService(true)`: the navigation bar's service tab
-        // (D1135).
+        // `NavBarCloseService(true)`: the navigation bar's open service tab.
+        crate::base::nav_services::close_open_service(ui, true);
         if self.open_button.is_some() {
             self.queued_panel_id = panel_id;
             self.queued_button = Some(button);
@@ -1024,6 +1024,28 @@ pub fn has_active_panel(ui: &Ui, window: Option<NodeId>) -> bool {
     window
         .and_then(|id| ui.widget::<NnMainButton>(id))
         .is_some_and(NnMainButton::has_active_panel)
+}
+
+/// `NN_MainButton::ResetPanel` on the bar (`G_NnMainButton`, found by its
+/// name): the open button hidden and forgotten, the scaled background
+/// deleted. The panel's window stays. (The mover's `Finish`, which jumps
+/// a running slide to its end, is D2023's.)
+pub fn reset_panel(ui: &mut Ui) {
+    let Some(bar) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    let Some((open, background)) = ui
+        .widget_mut::<NnMainButton>(bar)
+        .map(|b| (b.open_button.take(), b.scaled_background.take()))
+    else {
+        return;
+    };
+    if let Some(n) = open.and_then(|id| ui.node_mut(id)) {
+        n.flags &= 0xfc;
+    }
+    if let Some(background) = background {
+        ui.delete_tree(background);
+    }
 }
 
 /// `NN_MainButton::FreeScaledBackground` on the bar (`G_NnMainButton`, found

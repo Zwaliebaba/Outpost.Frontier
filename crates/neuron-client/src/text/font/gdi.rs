@@ -10,7 +10,9 @@
 //! fixed point). A face with a `VDMX` table (Arial, Segoe UI and most
 //! Windows core faces) is realised from that table instead: its records
 //! give the em size whose hinted extent fits the cell height, and the
-//! ascent and descent at it ([`Vdmx`], Wine's `load_VDMX`).
+//! ascent and descent at it ([`Vdmx`], Wine's `load_VDMX`). Below the
+//! group's smallest extent GDI departs from Wine
+//! ([`FaceTables::realise_below_vdmx`]).
 //! The DirectWrite backend applies it to the em size and to the
 //! GDI-compatible advances DirectWrite gives (divergence D290).
 
@@ -95,22 +97,66 @@ impl FaceTables {
     }
 
     /// The em size and text metrics GDI realises `lf_height` at: from the
-    /// `VDMX` group when the face has one that covers the height, from
-    /// [`FaceTables::ppem_for_height`] and [`FaceTables::text_metrics`]
-    /// otherwise.
+    /// `VDMX` group when the face has one that covers the height; below the
+    /// group's smallest extent, as [`FaceTables::realise_below_vdmx`]
+    /// does; from [`FaceTables::ppem_for_height`] and
+    /// [`FaceTables::text_metrics`] otherwise.
     #[must_use]
     pub fn realise(&self, vdmx: Option<&Vdmx>, lf_height: i32) -> (u32, TextMetrics) {
-        if let Some(r) = vdmx.and_then(|v| v.for_height(lf_height)) {
-            let ppem = u32::from(r.ppem.max(1));
-            let mut tm = self.text_metrics(ppem);
-            tm.ascent = i32::from(r.y_max);
-            tm.descent = -i32::from(r.y_min);
-            tm.height = tm.ascent + tm.descent;
-            tm.internal_leading = tm.height - ppem.cast_signed();
-            return (ppem, tm);
+        if let Some(v) = vdmx {
+            if let Some(r) = v.for_height(lf_height) {
+                let ppem = u32::from(r.ppem.max(1));
+                let mut tm = self.text_metrics(ppem);
+                tm.ascent = i32::from(r.y_max);
+                tm.descent = -i32::from(r.y_min);
+                tm.height = tm.ascent + tm.descent;
+                tm.internal_leading = tm.height - ppem.cast_signed();
+                return (ppem, tm);
+            }
+            if let Some(realised) = self.realise_below_vdmx(v, lf_height) {
+                return realised;
+            }
         }
         let ppem = self.ppem_for_height(lf_height);
         (ppem, self.text_metrics(ppem))
+    }
+
+    /// A cell height below the extent of the `VDMX` group's first record
+    /// (Arial's group starts at an 8-pixel em, 10 pixels tall). GDI, as
+    /// recorded on CI's runner (`tests/vectors/gdi_fonts.jsonl`, Arial at
+    /// cell heights 6 to 9), scales the em from the cell height
+    /// ([`FaceTables::ppem_for_height`]) but takes no em the group lists
+    /// with a taller extent than the cell: lfHeight 9 scales to an 8-pixel
+    /// em, whose record is 10 pixels tall, and is realised at 7, with the
+    /// advances of lfHeight 8. The ascent and descent are the design ones
+    /// scaled to the cell height and rounded, `MulDiv(height, winAscent,
+    /// winAscent + winDescent)` and likewise (lfHeight 9: 7 and 2, where
+    /// the 7-pixel em's own are 6 and 1). Wine scales from the em alone.
+    /// `None` for an em height, a cell height the group does not start
+    /// above, or a face without `winAscent + winDescent`.
+    #[must_use]
+    pub fn realise_below_vdmx(&self, vdmx: &Vdmx, lf_height: i32) -> Option<(u32, TextMetrics)> {
+        let height = if lf_height == 0 { 16 } else { lf_height };
+        let first = vdmx.records.first()?;
+        let win = i32::from(self.win_ascent) + i32::from(self.win_descent);
+        if height <= 0 || win == 0 || first.extent() <= height {
+            return None;
+        }
+        let mut ppem = self.ppem_for_height(height);
+        while ppem > 1
+            && vdmx
+                .records
+                .iter()
+                .any(|r| u32::from(r.ppem) == ppem && r.extent() > height)
+        {
+            ppem -= 1;
+        }
+        let mut tm = self.text_metrics(ppem);
+        tm.ascent = mul_div(height, i32::from(self.win_ascent), win);
+        tm.descent = mul_div(height, i32::from(self.win_descent), win);
+        tm.height = tm.ascent + tm.descent;
+        tm.internal_leading = tm.height - ppem.cast_signed();
+        Some((ppem, tm))
     }
 
     /// FreeType's scale for `ppem`: 26.6 pixels per design unit in 16.16.
@@ -158,6 +204,14 @@ pub struct VdmxRecord {
     pub ppem: u16,
     pub y_max: i16,
     pub y_min: i16,
+}
+
+impl VdmxRecord {
+    /// The record's hinted cell height, `yMax - yMin`.
+    #[must_use]
+    pub fn extent(&self) -> i32 {
+        i32::from(self.y_max) - i32::from(self.y_min)
+    }
 }
 
 /// The `VDMX` group GDI uses on a 1:1 (96 x 96 DPI) device, in the
@@ -397,6 +451,35 @@ mod tests {
         // Beyond the group, the design metrics scale.
         assert_eq!(a.realise(Some(&v), 40).0, a.ppem_for_height(40));
         assert_eq!(a.realise(None, 16).0, 14);
+    }
+
+    /// Below the group: Arial's cell heights 6 to 9 as GDI realised them on
+    /// the CI runner (`gdi_fonts.jsonl`, `Agency FB` substituted by Arial):
+    /// tm 6 5 1 1, 7 6 1 1, 8 6 2 1 and 9 7 2 2, the last at the 7-pixel em
+    /// of lfHeight 8 (the same advances), lfHeight 10 at the group's 8.
+    #[test]
+    fn below_the_vdmx_group_no_em_taller_than_the_cell() {
+        let v = Vdmx::parse(&vdmx_bytes(&[(8, 8, -2), (9, 9, -3), (10, 10, -3)])).unwrap();
+        let a = arial();
+        for (height, ppem, tm) in [
+            (6, 5, (6, 5, 1, 1)),
+            (7, 6, (7, 6, 1, 1)),
+            (8, 7, (8, 6, 2, 1)),
+            (9, 7, (9, 7, 2, 2)),
+            (10, 8, (10, 8, 2, 2)),
+        ] {
+            let (p, m) = a.realise(Some(&v), height);
+            assert_eq!(
+                (p, (m.height, m.ascent, m.descent, m.internal_leading)),
+                (ppem, tm),
+                "lfHeight {height}"
+            );
+        }
+        // Not below the group: an em height, or no group at all.
+        assert_eq!(a.realise_below_vdmx(&v, 10), None);
+        assert_eq!(a.realise_below_vdmx(&v, -7), None);
+        assert_eq!(a.realise_below_vdmx(&Vdmx::default(), 9), None);
+        assert_eq!(a.realise(None, 9).0, 8);
     }
 
     #[test]

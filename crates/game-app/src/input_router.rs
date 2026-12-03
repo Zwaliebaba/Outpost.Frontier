@@ -542,7 +542,10 @@ mod tests {
         let focus = Ui::new(Surface::new(8, 8)).alloc(None);
         events.push_input_focus(focus);
         assert_eq!(events.handlers(1, 1), Vec::<Handler>::new());
-        assert_eq!(events.handlers(5, 0), [Handler::Win3DInput]);
+        assert_eq!(
+            events.handlers(5, 0),
+            [Handler::GameflowHotspot, Handler::Win3DInput]
+        );
     }
 
     #[test]

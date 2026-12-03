@@ -66,6 +66,17 @@ pub trait LocationServer {
     fn wait(&mut self, done: &dyn Fn(&LocationDb) -> bool) -> bool;
 }
 
+/// What the NavBar's launch asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// `RequestGameflowMissionBriefing`: no Gf ship, or one without a
+    /// launching script.
+    Briefing,
+    /// `PlayLaunchScript`'s `RequestGameflowStateFive`: the Gf ship's
+    /// launching script plays, and its stop asks for the briefing.
+    Script,
+}
+
 /// What the controller's steps do outside it.
 pub trait LocationHost {
     /// `RoomData::load` of a room's file.
@@ -104,6 +115,11 @@ pub trait LocationHost {
     fn nav_bar_destroy(&mut self);
     /// `NnArrivalTextDestroy`.
     fn arrival_text_destroy(&mut self);
+    /// `StopAllClientSounds`: every client sound stopped.
+    fn stop_all_sounds(&mut self) {}
+    /// `G_GfScriptManager.Shutdown()`: every scene sequence stopped (a
+    /// ducked one's ambience and music restored) and deleted.
+    fn shutdown_scripts(&mut self) {}
     /// `NotifyInventoryLocationLeft`.
     fn inventory_location_left(&mut self);
     /// A base change's player state: `SetPlayerBaseId`,
@@ -112,14 +128,122 @@ pub trait LocationHost {
     fn base_changed(&mut self, base: u32, location: u32);
     /// `OracleNoteScreen("room", location)` at the start of a change.
     fn screen_room(&mut self, location: u32);
+    /// `EnterGameflowBase`'s `SetFadeImmediate(1)` and
+    /// `SetFadeTarget(0, 1 / GetFadeDuration())`: the screen covered, then
+    /// opened at the fade's current duration.
+    fn fade_in_base(&mut self) {}
     /// `RoomControlSetLandingPending`.
     fn set_landing_pending(&mut self, _pending: bool) {}
+    /// `G_GfScriptManager.RegisterEvents()`: the script manager's face
+    /// registered for `USER_CANCEL` (0xf).
+    fn register_script_events(&mut self) {}
+    /// `G_GfScriptManager.Shutdown()`'s `UnregisterEvent(0xf)`.
+    fn unregister_script_events(&mut self) {}
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// The NavBar's launch since the last take, if any.
+    fn take_launch(&mut self) -> Option<Launch> {
+        None
+    }
+    /// The NavBar's click this frame, if any ([`super::nav_bar::NavBar::take_click`]).
+    fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
+        None
+    }
+    /// The hotspot events the gameflow's handler sent since the last base
+    /// frame, with their characters, in order (`FHotspot::SendEvent`).
+    fn take_hotspot_events(
+        &mut self,
+    ) -> Vec<(
+        super::character_object::SharedCharacter,
+        super::hotspot::HotspotEvent,
+    )> {
+        Vec::new()
+    }
+    /// `f` on the "NavBar" window, the interface and the bar's calls on
+    /// the room runtime of `room` ([`super::nav_bar::NavBarCalls`]), with
+    /// the rooms' data for the bar's cameras and scripts and the rooms'
+    /// mirrors for the characters' behaviours; a script or a character's
+    /// behaviour script the bar starts plays once `f` is done (the
+    /// behaviour's character then selected on the server). The values of
+    /// the room notifications `f` asked for (`RoomControlNotifyControllers`),
+    /// in order, for the caller to run. Nothing without a bar.
+    fn with_nav_bar(
+        &mut self,
+        _room: u32,
+        _rooms: &dyn RoomSource,
+        _db: &LocationDb,
+        _f: &mut dyn FnMut(
+            &mut super::nav_bar::NavBar,
+            &mut neuron_client::ui::tree::Ui,
+            &mut dyn super::nav_bar::NavBarCalls,
+        ),
+    ) -> Vec<i32> {
+        Vec::new()
+    }
+    /// The stop callbacks of the sequences that stopped since the last
+    /// take, in order: the bar's scripts' `NavBar::ScriptDone` and the
+    /// clicked characters' `OnBehaviorScriptStopped`.
+    fn take_sequence_callbacks(&mut self) -> Vec<super::room_camera::CameraDone> {
+        Vec::new()
+    }
+    /// The rooms whose runtimes are loaded.
+    fn loaded_rooms(&self) -> Vec<u32> {
+        Vec::new()
+    }
+    /// `room`'s buttons (`+0x1134`), copied out.
+    fn room_buttons(&mut self, _room: u32) -> Vec<super::room_runtime::RoomButton> {
+        Vec::new()
+    }
+    /// `room`'s buttons written back.
+    fn set_room_buttons(&mut self, _room: u32, _buttons: Vec<super::room_runtime::RoomButton>) {}
+    /// `GetFadeDuration`.
+    fn fade_duration(&self) -> f32 {
+        0.0
+    }
+    /// `SetFadeTarget`.
+    fn set_fade_target(&mut self, _target: f32, _speed: f32) {}
+    /// `SetFadeImmediate`.
+    fn set_fade_immediate(&mut self, _level: f32) {}
+    /// `SetClientMouseCursorDrawFlag`.
+    fn set_cursor_draw(&mut self, _on: bool) {}
+    /// A vendor button's window (`WinFactoryCreate(name, name, 0, 0)`):
+    /// the news first closes one already up (`NavBarCloseService(false)`
+    /// and the window deleted with its children).
+    fn open_vendor_window(&mut self, _name: &[u8], _close_first: bool) {}
+    /// `FRoomRuntime::Update`'s first step on each room runtime:
+    /// `RoomControlUpdateCameraMove`, with the skip latch. The callbacks of
+    /// the moves that ended, by room.
+    fn update_camera_moves(&mut self, _dt: f32) -> Vec<(u32, super::room_camera::CameraDone)> {
+        Vec::new()
+    }
+    /// `EnterGameflowBase`'s arrival caption (`gameflow.cpp:740-754`) in
+    /// `base`, entered at `room`, after `delay_ms` (`G_GameflowArrivalDelayMs`):
+    /// none when the room runtime's `+0x517` is set; a runtime without a
+    /// landing script zeroes the delay first; then `NnArrivalTextShowBase`.
+    fn show_base_arrival(
+        &mut self,
+        _room: u32,
+        _base: u32,
+        _delay_ms: u32,
+        _rooms: &dyn RoomSource,
+    ) {
+    }
+    /// The arrival delay a sequence asked for in this step
+    /// (`SetGameflowArrivalDelayMs`), not yet applied to the state.
+    fn pending_arrival_delay(&self) -> Option<u32> {
+        None
+    }
+    /// What `RoomControlDraw` draws of `room` from the next frame on: its
+    /// props' engine instances by layer (none for a room without a
+    /// runtime, 0 included).
+    fn publish_room_scene(&mut self, _room: u32) {}
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
+    /// `FRoomRuntime::Update`'s flashlights: with `[EFFECTS]` on and
+    /// `FLASHLIGHTS` above 0, every room's flashlights advanced by `dt`.
+    fn update_flashlights(&mut self, _dt: f32) {}
     /// `TickGameflow`'s tail: `UpdateRoomLetterbox` on the current room's
     /// camera, `UpdateFade`, and the software cursor drawn again once the
     /// letterbox and the fade are all clear.
@@ -746,6 +870,8 @@ impl LocationController {
         if base & ID_MASK == 0 {
             return;
         }
+        // The frames after this one draw no room of the base.
+        host.publish_room_scene(0);
         if self.current_room & ID_MASK != 0 {
             self.leave_current_room(server, host);
         }
@@ -888,12 +1014,27 @@ mod tests {
         fn nav_bar_destroy(&mut self) {
             self.events.push("navbar destroy".to_owned());
         }
+        fn publish_room_scene(&mut self, room: u32) {
+            self.events.push(format!("room scene {room}"));
+        }
         fn arrival_text_destroy(&mut self) {}
+        fn stop_all_sounds(&mut self) {
+            self.events.push("stop all sounds".to_owned());
+        }
+        fn shutdown_scripts(&mut self) {
+            self.events.push("scripts shut down".to_owned());
+        }
         fn inventory_location_left(&mut self) {}
         fn base_changed(&mut self, base: u32, location: u32) {
             self.events.push(format!("base changed {base} {location}"));
         }
         fn screen_room(&mut self, _: u32) {}
+        fn register_script_events(&mut self) {
+            self.events.push("script events on".to_owned());
+        }
+        fn unregister_script_events(&mut self) {
+            self.events.push("script events off".to_owned());
+        }
     }
 
     fn list() -> BaseDataList {
@@ -1001,9 +1142,24 @@ mod tests {
         assert_eq!(c.ref_counts(10, 12), (0, 0));
         assert!(c.room(11).is_none(), "the old base's rooms unloaded");
 
-        // Leaving the base.
+        // Leaving the base (`LeaveGameflowBase`): no room of it is drawn
+        // from the next frame; every sound stopped, then no base.
         server.sent.clear();
-        c.leave_base(&mut server, &mut host);
+        host.events.clear();
+        crate::base::gameflow::leave_gameflow_base(&mut c, &mut server, &mut host);
+        assert_eq!(
+            host.events.first().map(String::as_str),
+            Some("room scene 0")
+        );
+        assert_eq!(
+            host.events[host.events.len().saturating_sub(4)..],
+            [
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
+        );
         assert_eq!(
             server.sent,
             [
@@ -1049,5 +1205,44 @@ mod tests {
         assert_eq!(c.current_room, 11);
         assert!(host.events.contains(&"entered 11".to_owned()));
         assert!(!host.events.contains(&"loaded 10".to_owned()));
+    }
+
+    #[test]
+    fn the_gameflow_base_registers_the_script_manager_at_entry_and_leave() {
+        use crate::base::gameflow::{GameflowState, enter_gameflow_base, leave_gameflow_base};
+        let (mut c, mut server, mut host) = setup(true);
+        let mut state = GameflowState::default();
+        assert!(enter_gameflow_base(
+            &mut state,
+            &mut c,
+            10,
+            0,
+            &mut server,
+            &mut host
+        ));
+        assert_eq!(
+            host.events[..3],
+            ["base changed 10 0", "script events on", "read f11"]
+        );
+        assert_eq!(
+            host.events
+                .iter()
+                .filter(|e| e.starts_with("script events"))
+                .count(),
+            1
+        );
+        host.events.clear();
+        leave_gameflow_base(&mut c, &mut server, &mut host);
+        let tail = &host.events[host.events.len() - 5..];
+        assert_eq!(
+            tail,
+            [
+                "navbar destroy",
+                "scripts shut down",
+                "script events off",
+                "stop all sounds",
+                "base changed 0 0"
+            ]
+        );
     }
 }

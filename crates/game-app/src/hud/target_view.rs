@@ -8,10 +8,13 @@ use std::collections::BTreeMap;
 use game_sim::equip::{EquipKind, types};
 use game_sim::object::{KindData, ObjHandle, World, class};
 
-use neuron_core::math::Vector;
+use neuron_core::math::{Transform, Vector, inverse_transform, transform_xform};
+use neuron_core::scene::InstanceId;
 
 use super::caption::{CaptionObject, CaptionSystem, VibeNames};
 use super::target::TargetView;
+use super::target::pick::{PartSphere, PickPart};
+use super::target::view_camera::ViewGeometry;
 
 /// The solars' `ids_name` of a system (`CSimple::get_name`, read from the
 /// system file's `[Object]`s), by object id.
@@ -214,6 +217,16 @@ pub fn read(
         keys.into_iter().collect()
     });
     let sub_target_name = eq.map_or(0, |e| sub_target_ids(e, sub_target));
+    // `HudTarget::Update`'s clear: a ship cloaked to at least 1, else (no
+    // object is watch-listed: the client keeps no watch list, D2003) one
+    // more than 10 km from the player's ship.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    let cloaked = o.is(class::SHIP) && eq.is_some_and(|e| !(e.cloak_percent < 1.0));
+    let far = {
+        let d = |to: f32, from: f32| f64::from(to - from);
+        let (dx, dy, dz) = (d(me.x, p.x), d(me.y, p.y), d(me.z, p.z));
+        (dx * dx + dz * dz) + dy * dy > f64::from(FAR_TARGET_SQUARED)
+    };
     let unvisited = o.is(class::SOLAR)
         && solar.is_some_and(|s| (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0);
     Some(TargetView {
@@ -233,7 +246,176 @@ pub fn read(
         toughness: toughness as f32,
         distance,
         cargo_scan_range,
+        cloaked,
+        far,
+        geometry: view_geometry(world, ship, target),
     })
+}
+
+/// `kFarTargetSquared`: 10 km, squared.
+const FAR_TARGET_SQUARED: f32 = 1.0e8;
+
+/// What the target view's camera and its pick read of the object `target`
+/// and the player's ship `ship` ([`ViewGeometry`]).
+pub fn view_geometry(world: &mut World, ship: ObjHandle, target: ObjHandle) -> ViewGeometry {
+    let ship_transform = world
+        .get(ship)
+        .filter(|o| o.is(class::SHIP))
+        .map(|o| Transform::new(o.engine.orientation, o.engine.position));
+    let Some(o) = world.get(target) else {
+        return ViewGeometry::default();
+    };
+    let transform = Transform::new(o.engine.orientation, o.engine.position);
+    let root = o.engine.instance;
+    let bounds = root.map(|root| instance_bounds(world, target, root, &transform));
+    let parts = pick_parts(world, target);
+    ViewGeometry {
+        transform,
+        ship_transform,
+        bounds,
+        parts,
+    }
+}
+
+/// `FHudInstanceBounds(root, xform, false)` with `GetCenter` and
+/// `SetViewObject`'s radius: the box in the object's space (`xform`) round
+/// the root instance's subtree sphere and, recursively, every child's that
+/// is not a shield part (a shield part's children are left out with it);
+/// answers the box's centre and half its wider span of x and z.
+fn instance_bounds(
+    world: &mut World,
+    object: ObjHandle,
+    root: InstanceId,
+    xform: &Transform,
+) -> (Vector, f32) {
+    fn e(v: f32) -> f64 {
+        f64::from(v)
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    fn r(v: f64) -> f32 {
+        v as f32
+    }
+    // `GetPartSphere`: the subtree sphere's centre through the instance's
+    // transform.
+    fn part_sphere(world: &mut World, instance: InstanceId) -> (f32, Vector) {
+        let (radius, center) = world.instance_extent(Some(instance), 0);
+        let t = world.scene().instance_transform(Some(instance));
+        (radius, transform_xform(&t, center))
+    }
+    fn expand(
+        world: &mut World,
+        object: ObjHandle,
+        instance: InstanceId,
+        xform: &Transform,
+        min: &mut [f32; 3],
+        max: &mut [f32; 3],
+    ) {
+        let mut child = world.scene().related_instance(Some(instance), 1, None);
+        while let Some(at) = child {
+            let shield = world
+                .get(object)
+                .is_some_and(|o| o.is_shield_part(o.inst_to_part(Some(at))));
+            if !shield {
+                let (radius, center) = part_sphere(world, at);
+                let local = inverse_transform(xform, center).to_words();
+                for a in 0..3 {
+                    let low = r(e(local[a]) - e(radius));
+                    if low < min[a] {
+                        min[a] = low;
+                    }
+                    let high = r(e(local[a]) + e(radius));
+                    if high > max[a] {
+                        max[a] = high;
+                    }
+                }
+                expand(world, object, at, xform, min, max);
+            }
+            child = world.scene().related_instance(Some(instance), 1, Some(at));
+        }
+    }
+    let (radius, center) = part_sphere(world, root);
+    let local = inverse_transform(xform, center).to_words();
+    let mut min: [f32; 3] = core::array::from_fn(|a| r(e(local[a]) - e(radius)));
+    let mut max: [f32; 3] = core::array::from_fn(|a| r(e(local[a]) + e(radius)));
+    expand(world, object, root, xform, &mut min, &mut max);
+    let centre = Vector::new(
+        r((e(min[0]) + e(max[0])) * 0.5),
+        r((e(min[1]) + e(max[1])) * 0.5),
+        r((e(min[2]) + e(max[2])) * 0.5),
+    );
+    let span_x = r(e(max[0]) - e(min[0]));
+    let span_z = r(e(max[2]) - e(min[2]));
+    let span = if span_x > span_z { span_x } else { span_z };
+    (centre, r(e(span) * 0.5))
+}
+
+/// The spheres of the subtree at `instance` in `FHudSpherePick::Test`'s
+/// order: each child's subtree first, then the instance's own sphere
+/// (`GetInstanceExtent(instance, 1)`) with its transform.
+fn subtree_spheres(world: &World, instance: Option<InstanceId>, out: &mut Vec<PartSphere>) {
+    let scene = world.scene();
+    let mut child = scene.related_instance(instance, 1, None);
+    while let Some(at) = child {
+        subtree_spheres(world, Some(at), out);
+        child = scene.related_instance(instance, 1, Some(at));
+    }
+    let (radius, center) = scene
+        .instance_own_extent(instance)
+        .unwrap_or((-1.0, Vector::ZERO));
+    out.push(PartSphere {
+        radius,
+        center,
+        transform: scene.instance_transform(instance),
+    });
+}
+
+/// `PickSubTarget`'s parts of a `CEqObj`: the connected attached equipment
+/// (mask 0x1ee0, in the traversal's order) with its `ids_name` and count
+/// (a launcher's ammunition, else 1), then the collision groups with a
+/// root instance and their type's name.
+fn pick_parts(world: &World, target: ObjHandle) -> Vec<PickPart> {
+    let Some(o) = world.get(target).filter(|o| o.is(class::EQ_OBJ)) else {
+        return Vec::new();
+    };
+    let Some(e) = o.as_equipped() else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    for slot in e.equipment.traverse(0x1ee0, false) {
+        let Some(q) = e.equipment.get(slot) else {
+            continue;
+        };
+        if !q.is_connected() {
+            continue;
+        }
+        let root = q
+            .attached
+            .as_ref()
+            .and_then(|a| a.attachment.as_ref())
+            .and_then(game_sim::equip::Attachment::root_instance);
+        let mut spheres = Vec::new();
+        subtree_spheres(world, root, &mut spheres);
+        parts.push(PickPart {
+            sub_id: q.id,
+            ids: q.arch.ids_name.cast_unsigned(),
+            count: world.launcher_ammo_count(target, q.id).unwrap_or(1),
+            spheres,
+        });
+    }
+    for g in &e.arch_groups {
+        let Some(root) = g.root_instance else {
+            continue;
+        };
+        let mut spheres = Vec::new();
+        subtree_spheres(world, Some(root), &mut spheres);
+        parts.push(PickPart {
+            sub_id: g.id,
+            ids: collision_group_type_ids(g.group_type),
+            count: 1,
+            spheres,
+        });
+    }
+    parts
 }
 
 /// `Reputation::Vibe::GetName(vibe)`: `None` when the vibe has no record.

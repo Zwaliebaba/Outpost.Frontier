@@ -68,6 +68,55 @@ impl Camera for Viewer {
     }
 }
 
+/// [`Viewer`] between a letterbox's bars of 107 rows on 1024 by 768 (the
+/// opening's, `UpdateLetterbox`'s rectangle in inclusive edges).
+struct Letterboxed;
+
+impl Camera for Letterboxed {
+    fn position(&mut self) -> [f32; 3] {
+        Viewer.position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        Viewer.orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        [0, 107, 1023, 660]
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        Viewer.half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        Viewer.fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        Viewer.z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        Viewer.z_far()
+    }
+    fn aspect(&mut self) -> f32 {
+        1024.0 / 554.0
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        Viewer.x_scale_over_near()
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        Viewer.y_scale_over_near()
+    }
+    fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
+        Viewer.project(world, out)
+    }
+    fn unproject(&mut self, out: &mut [f32; 3], x: f32, y: f32) {
+        Viewer.unproject(out, x, y);
+    }
+    fn classify_sphere(&mut self, center: [f32; 3], radius: f32) -> i32 {
+        Viewer.classify_sphere(center, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        Viewer.view_transform()
+    }
+}
+
 /// The draw packets of one idle frame.
 fn frame_packets(engine: &mut Engine<RecordingBackend>) -> usize {
     let before = engine.device().backend.draws.len();
@@ -169,6 +218,14 @@ fn the_engine_draws_frames_of_the_original_data() {
     let selected = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
     assert!(engine.cursors().is_arrow(), "the arrow selected");
     assert!(selected.cursor, "the arrow drawn");
+    // `DrawCursor` draws nothing while the cursor draw flag is down (a
+    // script camera's switch, a cinematic), and again once it is up.
+    engine.ui_mut().expect("the interface").cursor_drawn = false;
+    let hidden = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
+    assert!(!hidden.cursor, "no cursor while the draw flag is down");
+    engine.ui_mut().expect("the interface").cursor_drawn = true;
+    let shown = engine.frame_with_mouse(FrameInput::idle(1.0 / 30.0), &mut Viewer, &mut mouse);
+    assert!(shown.cursor, "the arrow again once the flag is up");
     assert!(engine.ui().is_some_and(|u| u.cursor_requests.is_empty()));
 
     // A ship through the scene engine (its materials and textures from
@@ -194,6 +251,55 @@ fn the_engine_draws_frames_of_the_original_data() {
         .count();
     assert!(parts > 1, "the compound's parts are instances");
     let ship_packets = frame_packets(&mut engine);
+    // `DrawFade` after the interface: one quad over the whole surface,
+    // nothing at a level of 0 (or NaN).
+    let fade_packets = |engine: &mut Engine<RecordingBackend>, level: f32| {
+        let before = engine.device().backend.draws.len();
+        let mut input = FrameInput::idle(1.0 / 30.0);
+        input.fade = Some(neuron_client::engine::FadeOverlay {
+            colour: [0.0, 0.0, 0.0],
+            level,
+            rect: None,
+        });
+        engine.frame(input, &mut Viewer);
+        let draws = &engine.device().backend.draws[before..];
+        (draws.len(), draws.last().map(|d| d.viewport))
+    };
+    let (plain, _) = fade_packets(&mut engine, 0.0);
+    let (nan, _) = fade_packets(&mut engine, f32::NAN);
+    assert_eq!(nan, plain, "a NaN level draws nothing");
+    let (faded, last) = fade_packets(&mut engine, 0.5);
+    assert_eq!(faded, plain + 1, "the fade's one quad");
+    let last = last.expect("a draw");
+    assert_eq!(
+        (last.x, last.y, last.width, last.height),
+        (0, 0, 1024, 768),
+        "over the whole surface"
+    );
+    // `GameCameraBeginFrame`'s `Win3DSetViewport(camera)`: under a
+    // letterbox the scene draws between the bars, the interface over the
+    // whole surface.
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Letterboxed);
+    let rects: Vec<(u32, u32, u32, u32)> = engine.device().backend.draws[before..]
+        .iter()
+        .map(|d| {
+            (
+                d.viewport.x,
+                d.viewport.y,
+                d.viewport.width,
+                d.viewport.height,
+            )
+        })
+        .collect();
+    let banded = rects.iter().filter(|r| **r == (0, 107, 1024, 554)).count();
+    assert!(banded > 0, "the ship draws between the bars: {rects:?}");
+    assert!(
+        rects
+            .iter()
+            .all(|r| *r == (0, 107, 1024, 554) || *r == (0, 0, 1024, 768)),
+        "only the band and the whole surface: {rects:?}"
+    );
     let character = b"CHARACTERS\\BODIES\\br_bartender_body.dfm";
     let _ = engine.load_archive(character);
     let body = engine.create_deformable(character).expect("the character");
@@ -274,8 +380,9 @@ fn the_engine_draws_frames_of_the_original_data() {
         String::from_utf8_lossy(&played),
         events.len()
     );
-    // The three frames of the mouse check and the five of the scene.
-    assert_eq!(presents, 8);
+    // The five frames of the mouse check, the three of the fade and the
+    // six of the scene (one of them letterboxed).
+    assert_eq!(presents, 14);
     assert!(ship_packets > 0, "the ship draws");
     assert!(character_packets > 0, "the character draws");
     for report in &reports {
@@ -305,6 +412,25 @@ fn the_engine_draws_frames_of_the_original_data() {
     );
 
     assert!(engine.model_bounds(ship).is_some_and(|(r, _)| r > 0.0));
+    // A room's object (`set_room_scene`) draws after the models through
+    // the frame's camera, and an empty list draws none.
+    let ship_root = engine.model_root(ship).expect("the ship's root");
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root: ship_root,
+            layer: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+        }],
+        fog: None,
+        characters: None,
+    });
+    let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!((room.models, room.room_objects), (1, 1));
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
+    let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(room.room_objects, 0);
     // The engine the atmosphere's `Field20` names answers
     // `GetInstanceExtent(root, 0)`: the sphere around the compound's parts,
     // as `model_bounds`, not the root part's own sphere (flag 1), which the
@@ -1123,6 +1249,7 @@ fn the_space_effects_drive_an_engine_effect() {
             nickname: b"gf_TLR_tube".to_vec(),
             effect_crc: neuron_core::fx_data::name_hash(b"gf_TLR_tube"),
             particlefx: b"fx\\misc\\gf_tlr_tube.ale".to_vec(),
+            textures: Vec::new(),
         }),
         vis_generic: None,
     };
@@ -1271,4 +1398,211 @@ fn the_effect_shapes_give_the_beam_texture() {
     let handle = engine.effect_shape_handle(b"code_beam", 0);
     assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
     assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
+}
+
+/// The owner's glass domes (2026-12-01): `freeport7_space_dome`'s glass
+/// (`space_girder01_op`, `DcDtOcOtTwo`, a batched material) draws right
+/// after its model, as `DrawSpaceObject` flushes the batcher when the
+/// render manager drew the object: through the model pass's depth test
+/// and under its lights. The frame's last flush, after the interface with
+/// depth off, drew it before, over everything and unlit.
+#[test]
+fn a_models_batched_glass_draws_with_the_model() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("SOLAR").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Far);
+    let (count, glass): (usize, Vec<_>) = {
+        let device = engine.device();
+        let draws = &device.backend.draws[before..];
+        let glass = draws
+            .iter()
+            .filter(|d| d.key.blend.is_some() && !d.constants.pretransformed)
+            .map(|d| d.key)
+            .collect();
+        (draws.len(), glass)
+    };
+    println!("{count} draws, {} blended", glass.len());
+    assert!(!glass.is_empty(), "the dome's glass and trees blend");
+    for key in &glass {
+        assert!(
+            key.depth.is_some(),
+            "a blended face of the dome is depth tested: {key:?}"
+        );
+    }
+    engine.destroy_model(dome);
+}
+
+/// The owner's bar glass and hangar panels (2026-12-02): a room object's
+/// batched faces (the dome's glass, `DcDtOcOtTwo`) draw when the room's
+/// opaque pass ends (`RoomBatcherEnd`'s `FlushAll`), through the room
+/// camera's depth test. The frame's last flush, after the interface with
+/// depth off, drew them before, over everything.
+#[test]
+fn a_room_objects_batched_glass_draws_in_the_room_pass() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("SOLAR").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+    // Drawn only as a room object.
+    engine.set_model_visible(dome, false);
+    let root = engine.model_root(dome).expect("the dome's root");
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root,
+            layer: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+        }],
+        fog: None,
+        characters: None,
+    });
+    let before = engine.device().backend.draws.len();
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(report.room_objects, 1);
+    let glass: Vec<_> = {
+        let device = engine.device();
+        device.backend.draws[before..]
+            .iter()
+            .filter(|d| d.key.blend.is_some() && !d.constants.pretransformed)
+            .map(|d| d.key)
+            .collect()
+    };
+    println!("{} blended", glass.len());
+    assert!(!glass.is_empty(), "the dome's glass blends");
+    for key in &glass {
+        assert!(
+            key.depth.is_some(),
+            "a blended face of the room object is depth tested: {key:?}"
+        );
+    }
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
+    engine.destroy_model(dome);
+}
+
+/// The owner's missing hits and explosions (2026-12-02): a visual effect's
+/// first reference (`VisEffectArchAddRef`, as `ParticleEffect::start_effect`
+/// makes it before `CreateEffect`) loads its `.ale` and its texture
+/// libraries, so the effect library knows the effect; nothing else loads
+/// them. A hull hit's vis (`gf_br_hull_impact01`, two `.txm`) is unknown
+/// before and created after; the last release keeps the library.
+#[test]
+fn a_visual_effects_first_reference_loads_its_ale_and_textures() {
+    use neuron_client::render::effects::host::ParticleVis;
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("FX").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let vis = ParticleVis {
+        nickname: b"gf_br_hull_impact01".to_vec(),
+        effect_crc: (-189_004_341_i32).cast_unsigned(),
+        particlefx: b"fx\\hull_hits\\gf_br_hull_impact01.ale".to_vec(),
+        textures: vec![b"fx\\kioncannon.txm".to_vec(), b"fx\\sarma.txm".to_vec()],
+    };
+    assert!(
+        engine.create_effect(b"gf_br_hull_impact01").is_err(),
+        "no .ale is loaded before a reference"
+    );
+    assert_eq!(engine.vis_add_ref(&vis), Vec::<String>::new());
+    let effect = engine
+        .create_effect(b"gf_br_hull_impact01")
+        .expect("the hit, from its .ale");
+    engine.destroy_effect(effect);
+    // A second reference loads nothing again; the last release keeps the
+    // effect library (`AleLibRelease` unloads nothing).
+    assert_eq!(engine.vis_add_ref(&vis), Vec::<String>::new());
+    engine.vis_release(&vis);
+    engine.vis_release(&vis);
+    let again = engine
+        .create_effect(b"gf_br_hull_impact01")
+        .expect("still known");
+    engine.destroy_effect(again);
+    // An `.ale` that does not load is reported (a texture library that
+    // does not open is an empty cache entry, as the reference's cache
+    // keeps it).
+    let missing = ParticleVis {
+        nickname: b"no_such_vis".to_vec(),
+        effect_crc: 1,
+        particlefx: b"fx\\no_such.ale".to_vec(),
+        textures: vec![b"fx\\no_such.txm".to_vec()],
+    };
+    let reports = engine.vis_add_ref(&missing);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].contains("Failed to load fx\\no_such.ale"));
 }
