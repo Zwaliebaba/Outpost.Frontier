@@ -188,6 +188,7 @@ pub fn run(
             ui_updated: false,
             sounds_ticked: false,
             fade: None,
+            clear: None,
         });
         if let Some(e) = viewer.engine.device().backend.errors.first() {
             return Err(format!("renderer: {e}"));
