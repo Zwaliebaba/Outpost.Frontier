@@ -173,7 +173,7 @@ where
         Some((_, world)) => {
             link.receiver.objects.register(object, world);
             if let Some(h) = ship {
-                let _ = link.receiver.objects.activate_ship_lights(world, h);
+                let _ = link.receiver.objects.activate_lights(world, h);
             }
         }
         None => {

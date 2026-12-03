@@ -387,19 +387,15 @@ impl ClientObjects {
     }
 
     /// The draws of `FCliLightEquipFx::Activate`'s `CliEquipLightInit` for
-    /// each light of a newly created ship that is active, in the
+    /// each light of a newly created ship or solar that is active, in the
     /// equipment's traverse order: the blink period's jitter, then its
     /// phase (`client_equip_fx.cpp`). The light wrapper's blink itself is
     /// not ported yet; the draws keep the shared sequence in step (D1421).
     /// The number of lights is returned.
     #[track_caller]
-    pub fn activate_ship_lights(
-        &mut self,
-        world: &game_sim::object::World,
-        ship: ObjHandle,
-    ) -> usize {
+    pub fn activate_lights(&mut self, world: &game_sim::object::World, object: ObjHandle) -> usize {
         let lights = world
-            .get(ship)
+            .get(object)
             .and_then(|o| o.equipped.as_deref())
             .map_or(0, |eq| {
                 eq.equipment

@@ -317,8 +317,9 @@ pub fn system_file_path(world: &World, system: u32) -> Option<Vec<u8>> {
 /// the system's physics started (`PhySys::Startup`, so creates are taken),
 /// then `StarSysLoadIni`: the spatial set freed, every `[Object]` solar
 /// made in file order (`SpawnWorldSolarFromObjectSection`; in single
-/// player these are the solars the server's `load_solars` wraps) and
-/// registered, and the spatial set rebuilt. The file as read is returned;
+/// player these are the solars the server's `load_solars` wraps),
+/// registered with its active lights' wrappers made (their blink draws),
+/// and the spatial set rebuilt. The file as read is returned;
 /// `None` when it cannot be opened ("unknown system"), after which the
 /// set is rebuilt as the C++ does.
 pub fn enter_system(
@@ -344,6 +345,10 @@ pub fn enter_system(
                 remote_physics: false,
             };
             objects.register(object, world);
+            // `EquippedObjCreateEquipFx`: each active light's wrapper
+            // (`FCliLightEquipFx::Activate`, `CliEquipLightInit`'s two
+            // draws).
+            let _ = objects.activate_lights(world, h);
         }
     }
     objects.rebuild_spatial(world);
