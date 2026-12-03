@@ -1141,6 +1141,10 @@ pub struct Compound {
     pub hardpoints: HardpointSummary,
     /// The engine the instance lives in.
     pub scene: Option<SceneHandle>,
+    /// `FObjectProp::bDetached` of the prop the spawn made for it: joined
+    /// to another entity's hardpoint (`SetEntityPropDetached`), so the
+    /// prop's own draw and its teardown leave the instance alone.
+    pub detached: bool,
 }
 
 impl std::fmt::Debug for Compound {
@@ -1198,6 +1202,7 @@ impl Compound {
             playing: [false; MOTION_SLOTS],
             hardpoints,
             scene,
+            detached: false,
         }
     }
 
@@ -1455,10 +1460,50 @@ impl Component {
     }
 }
 
+/// The objects one script spawned, by entity index (`FGfScript::Spawned`),
+/// which a hardpoint connection reaches.
+pub type SpawnTable = Rc<Vec<Option<SharedComponent>>>;
+
 /// The controls the engine drives a spawned object through.
 pub struct Controls {
     pub component: SharedComponent,
     pub pool: SharedPool,
+    /// The script's spawned objects (`Owner->Spawned`), once its spawn
+    /// has made them all; `None` for the spawn's own initial writes.
+    pub spawned: Option<SpawnTable>,
+}
+
+/// `ScriptBase.cpp`, the hardpoint connections' reports.
+const SCRIPT_BASE_FILE: &str = "Client\\Gf\\ScriptBase.cpp";
+
+/// What a spawned object offers a hardpoint connection: its engine, the
+/// instance under its own that holds the hardpoint `name`
+/// (`HardpointSummary::find_name_instance` of `GetEngineInstance`), -1
+/// (`None`) without one, and its name. A reference answers for its target;
+/// an object without an instance has no engine.
+fn hardpoint_holder(
+    c: &SharedComponent,
+    name: &[u8],
+) -> (Option<SceneHandle>, Option<InstanceId>, Vec<u8>) {
+    let c = c.borrow();
+    let own = c.name.clone().unwrap_or_default();
+    match &c.kind {
+        ComponentKind::Compound(k) => (k.scene.clone(), k.hardpoints.find_name_instance(name), own),
+        ComponentKind::Deformable(d) => (
+            d.scene.clone(),
+            d.character.borrow().hardpoints.find_name_instance(name),
+            own,
+        ),
+        ComponentKind::Reference {
+            target: Some(target),
+        } => {
+            let target = target.clone();
+            drop(c);
+            let (scene, instance, _) = hardpoint_holder(&target, name);
+            (scene, instance, own)
+        }
+        _ => (None, None, own),
+    }
 }
 
 impl Controls {
@@ -1477,6 +1522,93 @@ impl Controls {
         let mut c = target.borrow_mut();
         let mut pool = self.pool.borrow_mut();
         Some(f(&mut c, &mut pool))
+    }
+
+    /// The script's spawned object `index`, when there is one.
+    fn spawned(&self, index: i32) -> Option<SharedComponent> {
+        let table = self.spawned.as_ref()?;
+        table.get(usize::try_from(index).ok()?).cloned().flatten()
+    }
+
+    /// `FSceneScriptComponent::ConnectEntityHardpoints(a, hp_a, b, hp_b)`:
+    /// with both objects spawned, the instance holding `hp_a` joined to the
+    /// one holding `hp_b` (`IHardpoint::ConnectHardpoints(B, hp_b, A,
+    /// hp_a)`); a failed join is reported.
+    fn connect_entities(&self, a: i32, hp_a: &[u8], b: i32, hp_b: &[u8]) {
+        let (Some(ea), Some(eb)) = (self.spawned(a), self.spawned(b)) else {
+            return;
+        };
+        let (scene, instance_a, name_a) = hardpoint_holder(&ea, hp_a);
+        let (_, instance_b, name_b) = hardpoint_holder(&eb, hp_b);
+        let joined = scene.is_some_and(|s| {
+            s.connect_hardpoints(
+                instance_b,
+                neuron_core::hash::name_crc32(hp_b),
+                instance_a,
+                neuron_core::hash::name_crc32(hp_a),
+            ) == 0
+        });
+        if !joined {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "{SCRIPT_BASE_FILE}(94) : *** ERROR: Cannot connect hardpoint {} on entity {} to hardpoint {} on entity {}",
+                    String::from_utf8_lossy(hp_b),
+                    String::from_utf8_lossy(&name_b),
+                    String::from_utf8_lossy(hp_a),
+                    String::from_utf8_lossy(&name_a),
+                ),
+            );
+        }
+    }
+
+    /// `DisconnectEntityHardpoints(a, hp_a, b, hp_b)`: the joint of the
+    /// instance holding `hp_a` under the one holding `hp_b` destroyed
+    /// (`DestroyJoint(B, A)`); one that was not there is reported.
+    fn disconnect_entities(&self, a: i32, hp_a: &[u8], b: i32, hp_b: &[u8]) {
+        let (Some(ea), Some(eb)) = (self.spawned(a), self.spawned(b)) else {
+            return;
+        };
+        let (scene, instance_a, name_a) = hardpoint_holder(&ea, hp_a);
+        let (_, _, name_b) = hardpoint_holder(&eb, hp_b);
+        if !scene.is_some_and(|s| s.destroy_joint(instance_a)) {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "{SCRIPT_BASE_FILE}(129) : *** ERROR: Cannot disconnect hardpoint {} on entity {} from hardpoint {} on entity {}",
+                    String::from_utf8_lossy(hp_b),
+                    String::from_utf8_lossy(&name_b),
+                    String::from_utf8_lossy(hp_a),
+                    String::from_utf8_lossy(&name_a),
+                ),
+            );
+        }
+    }
+
+    /// `FGfScript::SetEntityPropDetached(index, detached)`: the sequence's
+    /// prop of that object's instance marked (a COMPOUND's prop; nothing
+    /// for another object).
+    fn set_detached(&self, index: i32, detached: bool) {
+        let Some(object) = self.spawned(index) else {
+            return;
+        };
+        if let ComponentKind::Compound(k) = &mut object.borrow_mut().kind {
+            k.detached = detached;
+        }
+    }
+
+    /// The connect event's two hardpoint names.
+    fn connect_names(event: &EventRef<'_>) -> (Vec<u8>, Vec<u8>) {
+        match &event.desc.payload {
+            EventPayload::Connect {
+                hardpoint,
+                parent_hardpoint,
+            } => (
+                hardpoint.clone().unwrap_or_default(),
+                parent_hardpoint.clone().unwrap_or_default(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        }
     }
 }
 
@@ -1813,6 +1945,33 @@ impl EntityControls for Controls {
         });
     }
 
+    /// `ConnectHardpoints(desc)`: a COMPOUND joins its own hardpoint to
+    /// the secondary's parent hardpoint, a DEFORMABLE the secondary's
+    /// parent hardpoint to its own (the Compound's order swapped); either
+    /// way the primary's prop is marked detached. Always 0.
+    fn connect_hardpoints(&mut self, event: EventRef<'_>) -> i32 {
+        let (hp, parent_hp) = Self::connect_names(&event);
+        let (primary, secondary) = (event.desc.common.primary, event.desc.common.secondary);
+        if self.component.borrow().entity_type == entity::DEFORMABLE {
+            self.connect_entities(secondary, &parent_hp, primary, &hp);
+        } else {
+            self.connect_entities(primary, &hp, secondary, &parent_hp);
+        }
+        self.set_detached(primary, true);
+        0
+    }
+    /// `DisconnectHardpoints(desc)`: the connect's twin; the primary's
+    /// prop no longer detached.
+    fn disconnect_hardpoints(&mut self, event: EventRef<'_>) {
+        let (hp, parent_hp) = Self::connect_names(&event);
+        let (primary, secondary) = (event.desc.common.primary, event.desc.common.secondary);
+        if self.component.borrow().entity_type == entity::DEFORMABLE {
+            self.disconnect_entities(secondary, &parent_hp, primary, &hp);
+        } else {
+            self.disconnect_entities(primary, &hp, secondary, &parent_hp);
+        }
+        self.set_detached(primary, false);
+    }
     fn start_motion(&mut self, event: EventRef<'_>) -> i32 {
         if let EventPayload::Motion {
             start_time,
@@ -2024,6 +2183,7 @@ mod tests {
         let mut controls = Controls {
             component: reference,
             pool: pool.clone(),
+            spawned: None,
         };
         controls.set_position([1.0, 0.0, 0.0]);
         controls.set_fov(20.0);

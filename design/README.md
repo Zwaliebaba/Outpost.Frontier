@@ -11,6 +11,7 @@ Plan for migrating the C++ code base in `CppSource/` to the Rust workspace.
 | [verification.md](verification.md) | Fidelity tiers, the oracle, test data handling, CI, definition of done, gates |
 | [reference-build.md](reference-build.md) | How to build and run the C++ as the reference: DirectX 8.1 SDK, folder layout, build, run |
 | [g4-runbook.md](g4-runbook.md) | Gate G4's runs on the owner's Windows machine: renderer traces of the C++ client, their replay into the Rust renderer, audio and movies on hardware |
+| [g54-runbook.md](g54-runbook.md) | Gate G5.4's screenshot set at default detail on the owner's Windows machine: both clients on the set's scenes, compared side by side |
 | [sim-records.md](sim-records.md) | The record layouts of the scenario and replay oracle, `Oracle.exe sim` (P2.3) |
 | [facts.md](facts.md) | Facts to collect from the original installation (P0.3) |
 | [divergences.md](divergences.md) | Deliberate differences between the Rust port and the C++ |

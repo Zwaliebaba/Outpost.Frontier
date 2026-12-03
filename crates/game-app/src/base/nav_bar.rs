@@ -66,8 +66,7 @@ pub struct NavBarButton {
     /// The hotspot it came from (its index in the room's hotspots).
     pub hotspot: Option<usize>,
     pub disabled: bool,
-    /// `bOpen`: the tab's service is open (the services are not ported,
-    /// so nothing opens one yet; D1710).
+    /// `bOpen`: the tab's service is open.
     pub open: bool,
     pub position: [f32; 3],
 }
@@ -172,7 +171,7 @@ fn row_start(count: usize) -> Option<usize> {
 }
 
 /// `kAnimSeconds`, `kLayoutDelay`.
-const ANIM_SECONDS: u32 = 0x3e99_999a;
+pub(super) const ANIM_SECONDS: u32 = 0x3e99_999a;
 const LAYOUT_DELAY: u32 = 0x3e80_0000;
 
 /// `NavBar`.
@@ -200,6 +199,31 @@ pub struct NavBar {
     pub layout_delay: f32,
     /// The bar's `ButtonMover`.
     pub mover: crate::hud::button_mover::ButtonMover,
+    /// The bar's `ButtonScaler`.
+    pub scaler: crate::hud::button_mover::ButtonScaler,
+    /// `ScaledBackground`: the service's background the scaler grows or
+    /// shrinks.
+    pub scaled_background: Option<NodeId>,
+    /// `ClosingButton`: the service tab that closes.
+    pub closing: Option<usize>,
+    /// `QueuedOpen`: a service open asked while the bar animated.
+    pub queued_open: Option<usize>,
+    /// `QueuedClose`: a service close asked while the bar animated.
+    pub queued_close: Option<usize>,
+    /// `bRepairRedirect`: the repair tab opens once the bar is idle in the
+    /// equipment room.
+    pub repair_redirect: bool,
+    /// `NnRepair::PlayerNeedsRepair` as the location's entry read it.
+    pub needs_repair: bool,
+    /// `CurrentBaseId` and `GetClientLocationCurrentRoom` as the
+    /// location's entry read them.
+    pub base: u32,
+    pub location: u32,
+    /// The bar's own node, the scaled background's parent.
+    pub node: Option<NodeId>,
+    /// The service finishes' calls outside the bar, kept for the base frame
+    /// ([`NavBar::run_update_actions`]).
+    pub service_calls: Vec<super::nav_services::ServiceCall>,
     /// A button's click (`SetProperty(0x26)`) the bar took this frame, for
     /// the base frame to run ([`NavBar::take_click`]): its index in
     /// [`Self::buttons`].
@@ -233,7 +257,7 @@ pub struct NavBarClick {
 /// "StaticControl" child named `name` under `parent`, its mesh at `offset`
 /// with no hardpoint, no hit box, no wire and no clear render
 /// (`StaticControl::Init`).
-fn create_frame_mesh(
+pub(super) fn create_frame_mesh(
     ui: &mut Ui,
     parent: NodeId,
     name: &[u8],
@@ -294,6 +318,9 @@ impl NavBar {
     /// whose hotspot reads state 1 made current, then `Refresh`.
     pub fn on_location_entered(&mut self, ui: &mut Ui, id: NodeId, inputs: &LocationInputs<'_>) {
         self.return_to_desk = false;
+        self.needs_repair = inputs.needs_repair;
+        self.base = inputs.base;
+        self.location = inputs.location;
         self.rebuild(ui, id, inputs);
         self.current = self.buttons.iter().position(|b| {
             b.hotspot
@@ -540,7 +567,7 @@ impl NavBar {
     /// 0.065 below the selected room button, slid there through the mover
     /// when animating; the tab mesh and its place; the desk tab starts on
     /// the dealer tab while sliding.
-    fn layout_tabs(&mut self, ui: &mut Ui, animate: bool) {
+    pub(super) fn layout_tabs(&mut self, ui: &mut Ui, animate: bool) {
         let mut selected: Option<usize> = None;
         let mut last: Option<usize> = None;
         let mut step = 0.0f32;
@@ -750,6 +777,7 @@ impl Widget for NavBar {
             self.read_ini_values(&text);
         }
         self.default_mesh = Some(DEFAULT_MESH);
+        self.node = Some(id);
         true
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
@@ -792,10 +820,12 @@ impl Widget for NavBar {
             if self.layout_delay > 0.0 {
                 self.layout_delay = (f64::from(self.layout_delay) - ui.frame_time) as f32;
             } else {
-                let _ = self.mover.update(ui, ui.frame_time);
+                self.update_animations(ui);
             }
         }
+        self.update_repair_redirect(ui);
         self.update_character_pending(ui);
+        self.update_queued_services(ui);
     }
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
@@ -837,8 +867,7 @@ impl Widget for NavBar {
 
 impl NavBar {
     /// `Update`'s return to the desk tab, with the bar up: once the repair
-    /// tab is open or the bar idle (`IsAnimating`, the mover: the scaler
-    /// is not ported), and no dealer window (`NN_Dealer`, `NN_ShipTrader`)
+    /// tab is open or the bar idle (`IsAnimating`), and no dealer window (`NN_Dealer`, `NN_ShipTrader`)
     /// exists, no more return and the first desk tab (type 6) activated
     /// from `Current`, by the base frame ([`NavBar::run_update_actions`]).
     pub fn update_return_to_desk(&mut self, ui: &Ui) {
@@ -849,7 +878,7 @@ impl NavBar {
             .buttons
             .iter()
             .any(|b| !b.room_switch && b.open && b.kind == 0xc);
-        if (repair_open || !self.mover.is_active())
+        if (repair_open || !self.is_animating())
             && ui.find_by_name(b"NN_Dealer").is_none()
             && ui.find_by_name(b"NN_ShipTrader").is_none()
         {
@@ -903,10 +932,6 @@ pub trait NavBarCalls {
     }
     /// `NnMainButtonOnModalOpen` (D1720).
     fn main_button_on_modal_open(&mut self) {}
-    /// `NotifyServiceWindows` (D1720).
-    fn notify_service_windows(&mut self) {}
-    /// `NotifyServiceWindow(name)` (D1720).
-    fn notify_service_window(&mut self, _name: &[u8]) {}
     /// `HudPostCommand(command, 0)` (D1720).
     fn hud_post_command(&mut self, _command: u32) {}
     /// `RoomControlGetField1338`: the room's camera moves.
@@ -955,6 +980,12 @@ pub trait NavBarCalls {
     fn mark_base_visit(&mut self, _flag: u8) {}
     /// `NnInventoryOpenDealer(trade_mode, 0, 0, 0)`.
     fn open_dealer(&mut self, _ui: &mut Ui, _trade_mode: i32) {}
+    /// `OnButtonClicked`'s launch (type 4): `CheckLaunchEquipment` (an
+    /// equipped engine, power plant and scanner), a player ship archetype,
+    /// then `GfObjectShip()->PlayLaunchScript()` or, without the Gf ship,
+    /// `RequestGameflowMissionBriefing`, and the bar and its room controls
+    /// destroyed. Nothing without a launch.
+    fn launch(&mut self) {}
 }
 
 /// What the bar's clicks read of the current room: its hotspots, which
@@ -1069,7 +1100,7 @@ impl NavBar {
         match behavior {
             8 => {
                 calls.main_button_on_modal_open();
-                calls.notify_service_windows();
+                super::nav_services::notify_service_windows(ui);
                 calls.set_camera_skippable(true);
                 if calls.track_camera(b"Camera_Track_1") {
                     ui.cursor_drawn = false;
@@ -1117,7 +1148,7 @@ impl NavBar {
                 if is_shown_window(ui, b"NN_Dealer") && is_shown_window(ui, b"NN_Inventory") {
                     calls.hud_post_command(0x6b);
                 }
-                calls.notify_service_window(b"NN_ShipTrader");
+                super::nav_services::notify_service_window(ui, b"NN_ShipTrader");
                 calls.set_camera_skippable(true);
                 calls.stop_camera_move();
                 if !calls.track_camera(camera) {
@@ -1221,8 +1252,8 @@ impl NavBar {
     /// the desk and types 9 and 10 do nothing; type 11 and every type
     /// outside 2 to 12 close a shown inventory (`HudPostCommand(0x6b)`) and tells
     /// the room's buttons. The virtual rooms, `SelectRoomButton`, the
-    /// news, missions, ship dealer and repair services and the launch are
-    /// not ported (D1710).
+    /// news, missions, ship dealer and repair services are not ported
+    /// (D1710); the launch tab launches ([`NavBarCalls::launch`]).
     pub fn on_button_clicked(
         &mut self,
         ui: &mut Ui,
@@ -1230,6 +1261,7 @@ impl NavBar {
         room: &NavRoom<'_>,
         calls: &mut dyn NavBarCalls,
     ) {
+        self.repair_redirect = false;
         let Some(button) = self.buttons.get(index) else {
             return;
         };
@@ -1246,11 +1278,15 @@ impl NavBar {
         if button.room_switch && kind != 0 && hotspot.is_some() {
             self.virtual_room.clear();
             calls.notify_room_buttons(kind.cast_signed());
-            calls.notify_service_windows();
+            super::nav_services::notify_service_windows(ui);
+            return;
+        }
+        if self.click_service(ui, index, room, calls) {
             return;
         }
         match kind {
-            2 | 3 | 4 | 7 | 0xc | 6 | 9 | 0xa => {}
+            4 => calls.launch(),
+            6 | 9 | 0xa => {}
             5 | 8 => {
                 calls.mark_base_visit(if kind == 5 { 4 } else { 8 });
                 calls.open_dealer(ui, if kind == 5 { 1 } else { 3 });
@@ -1386,8 +1422,8 @@ impl NavBar {
     /// `NavBarOpenButton(type)` (`nav_bar.cpp:2022-2049`): a running slide
     /// finished first; the first button of the type (of either kind) runs
     /// its transition (`ActivateButton` from `Current`, the button itself
-    /// when none) or its action (`OnButtonClicked`). The repair redirect
-    /// that stops it is not ported (D1710), so it is never set.
+    /// when none) or its action (`OnButtonClicked`). Nothing during a
+    /// repair redirect.
     pub fn open_button(
         &mut self,
         ui: &mut Ui,
@@ -1395,6 +1431,9 @@ impl NavBar {
         room: &NavRoom<'_>,
         calls: &mut dyn NavBarCalls,
     ) {
+        if self.repair_redirect {
+            return;
+        }
         if self.mover.is_active() {
             let _ = self.mover.finish(ui);
         }
@@ -1424,6 +1463,7 @@ impl NavBar {
         {
             self.activate_button(ui, from, desk, room, calls);
         }
+        self.run_service_calls(calls);
         if std::mem::take(&mut self.character_due)
             && let Some(character) = self.pending_character.clone()
         {
@@ -1548,6 +1588,7 @@ mod tests {
         behaviors: Vec<(u32, u32)>,
         selects: Vec<u32>,
         notified: Vec<i32>,
+        launches: u32,
     }
 
     impl Calls {
@@ -1577,6 +1618,7 @@ mod tests {
                 behaviors: Vec::new(),
                 selects: Vec::new(),
                 notified: Vec::new(),
+                launches: 0,
             }
         }
 
@@ -1624,6 +1666,9 @@ mod tests {
         }
         fn notify_room_buttons(&mut self, value: i32) {
             self.notified.push(value);
+        }
+        fn launch(&mut self) {
+            self.launches += 1;
         }
         fn find_character_by_role(&self, role: i32) -> Option<SharedCharacter> {
             self.characters
@@ -1701,6 +1746,25 @@ mod tests {
         assert!(ui.cursor_drawn);
         assert_eq!(calls.visits, [4], "the base's commodity visit flag");
         assert_eq!(calls.dealers, [1], "the commodity dealer");
+    }
+
+    /// The launch tab (type 4, not a room switch) launches; nothing else
+    /// is told.
+    #[test]
+    fn the_launch_tab_launches() {
+        let mut ui = ui();
+        let mut bar = dealer_bar(&mut ui);
+        bar.buttons[1].kind = 4;
+        bar.buttons[1].room_switch = false;
+        bar.buttons[1].hotspot = None;
+        let room = NavRoom {
+            hotspots: &[],
+            location: 0x1234,
+        };
+        let mut calls = Calls::new();
+        bar.on_button_clicked(&mut ui, 1, &room, &mut calls);
+        assert_eq!(calls.launches, 1);
+        assert!(calls.notified.is_empty() && calls.dealers.is_empty());
     }
 
     /// `From`'s state transition naming `To`'s state plays the script after
