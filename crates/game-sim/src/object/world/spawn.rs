@@ -983,6 +983,7 @@ impl World {
                     index,
                     position: data.position(),
                     orientation: data.orientation(),
+                    instance: Some(instance),
                 });
             }
         }
