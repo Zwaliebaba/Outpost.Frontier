@@ -1055,9 +1055,12 @@ impl LocationHost for ClientLocationHost<'_> {
         self.effects.hold = true;
         self.effects.hotspot_lock = Some(false);
     }
-    /// `DestroyRoomRuntime`: its props' instances and material entries
-    /// given back to the engine.
+    /// `DestroyRoomRuntime`: `~FRoomRuntime` first deletes every script
+    /// sequence, of any room (`G_GfScriptManager.DestroyAll()`), so a left
+    /// room's scenes stop with their sounds; then its props' instances and
+    /// material entries are given back to the engine.
     fn destroy_room_runtime(&mut self, room: u32) {
+        self.destroy_all_sequences();
         if let Some(mut runtime) = self.runtimes.remove(&room)
             && let Some(engine) = self.engine.as_deref_mut()
         {
