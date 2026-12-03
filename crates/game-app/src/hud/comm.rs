@@ -8,9 +8,11 @@
 //!
 //! What a slot reads of the world and plays goes through a [`CommHost`]:
 //! the voice profiles' messages and priorities, the sound sources, the
-//! objects' positions and the player's id. The talking head (the window,
-//! `Appearance`, the portrait's draw), the static, the pan and the duck's
-//! fade come with the HUD's draw (D1115).
+//! objects' positions and the player's id. The comm's duck (`G_CommDuck`,
+//! `PushCommDuck`, `FCommDuck::Release`) fades channel B's lines down while
+//! a ducking line plays, and a positional line pans by its speaker's place
+//! in the listener's frame (`FCommVoice::Pan`). The talking head's portrait
+//! comes with the HUD's draw (D1115).
 
 use std::collections::VecDeque;
 
@@ -25,6 +27,161 @@ pub const LINE_RETRY_SECONDS: f32 = 3.0;
 
 /// UI sound slot 0x2c, the talking head's chirp.
 pub const TALKING_HEAD_SOUND: u32 = 0x2c;
+
+/// `kPanPitchLimit`: a speaker this steeply above or below is not panned.
+const PAN_PITCH_LIMIT: f32 = 0.174_532_94;
+/// `kPanMinDistance`.
+const PAN_MIN_DISTANCE: f64 = 0.1;
+/// `kPanRangeScale` (1/180).
+const PAN_RANGE_SCALE: f64 = 0.005_555_555_555_555_556;
+/// `kPanFloorScale`.
+const PAN_FLOOR_SCALE: f64 = 0.01;
+/// `kPanScale`.
+const PAN_SCALE: f64 = 100.0;
+
+/// The `[Ducking]` and dialogue values the comm reads (`GetClientCommDuck*`,
+/// `GetClientDialoguePan*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommSound {
+    pub duck_down_by: f32,
+    pub duck_down_time: f32,
+    pub duck_up_time: f32,
+    pub pan_range: f32,
+    pub pan_factor: f32,
+}
+
+impl Default for CommSound {
+    /// The sound configuration's defaults.
+    fn default() -> Self {
+        let c = neuron_client::audio::client::config::SoundConfig::default();
+        CommSound::from(&c)
+    }
+}
+
+impl From<&neuron_client::audio::client::config::SoundConfig> for CommSound {
+    fn from(c: &neuron_client::audio::client::config::SoundConfig) -> Self {
+        CommSound {
+            duck_down_by: c.comm_down_by,
+            duck_down_time: c.comm_down_time,
+            duck_up_time: c.comm_up_time,
+            pan_range: c.dialogue_pan_range,
+            pan_factor: c.dialogue_pan_factor,
+        }
+    }
+}
+
+/// `FCommDuck` (`G_CommDuck`): the decibels channel B's lines are ducked
+/// by, fading toward the target while the fade runs (-1: none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommDuck {
+    pub current_db: f32,
+    pub target_db: f32,
+    pub fade_remaining: f32,
+    pub ref_count: u32,
+}
+
+impl Default for CommDuck {
+    /// `{0, 0, -1, 0}`, as the receiver resets it.
+    fn default() -> Self {
+        CommDuck {
+            current_db: 0.0,
+            target_db: 0.0,
+            fade_remaining: -1.0,
+            ref_count: 0,
+        }
+    }
+}
+
+impl CommDuck {
+    /// `PushCommDuck`'s duck part: the first push fades down.
+    fn push(&mut self, sound: &CommSound) {
+        if self.ref_count == 0 {
+            self.target_db = sound.duck_down_by;
+            self.fade_remaining = sound.duck_down_time;
+        }
+        self.ref_count += 1;
+    }
+
+    /// `FCommDuck::Release`: the last release fades back up.
+    fn release(&mut self, sound: &CommSound) {
+        self.ref_count = self.ref_count.wrapping_sub(1);
+        if self.ref_count == 0 {
+            self.target_db = 0.0;
+            self.fade_remaining = sound.duck_up_time;
+        }
+    }
+
+    /// `ClientSoundFadeDb(current, target, dt, &fade, &current)`.
+    fn fade(&mut self, dt: f32) {
+        let _ = fade_db(
+            self.current_db,
+            self.target_db,
+            dt,
+            &mut self.fade_remaining,
+            &mut self.current_db,
+        );
+    }
+}
+
+/// `ClientSoundFadeDb`: a running fade (`remaining` not below 0) moves
+/// `out` from `from` toward `to` in power ratio by `dt / remaining` of the
+/// way, ending on `to` (and `remaining` -1) when its time is up; at or
+/// below 2.5e-10 the result is -96 dB. False when no fade runs.
+pub fn fade_db(from: f32, to: f32, dt: f32, remaining: &mut f32, out: &mut f32) -> bool {
+    if *remaining < 0.0 {
+        return false;
+    }
+    let new_remaining = f64::from(*remaining) - f64::from(dt);
+    *remaining = new_remaining as f32;
+    if new_remaining.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        *remaining = -1.0;
+        *out = to;
+        return true;
+    }
+    let k = f64::from(0.230_258_51_f32);
+    let from = (f64::from(from) * k).exp();
+    let to = (f64::from(to) * k).exp();
+    let linear = from + (to - from) * (f64::from(dt) / (new_remaining + f64::from(dt)));
+    if linear.partial_cmp(&f64::from(2.511_89e-10_f32)) != Some(std::cmp::Ordering::Greater) {
+        *out = -96.0;
+        return true;
+    }
+    *out = (linear.log10() * 10.0) as f32;
+    true
+}
+
+/// `FCommVoice::Pan`: the pan of a speaker at `(x, y, z)` in the
+/// listener's frame. None (0) for a speaker steeply above or below, or
+/// within 0.1 of the listener's axis; otherwise the factor times the sine
+/// of the bearing scaled to the pan range, over its cosine (floored at a
+/// hundredth of the factor), times 100.
+#[must_use]
+pub fn pan(x: f32, y: f32, z: f32, sound: &CommSound) -> f32 {
+    let planar = (f64::from(x) * f64::from(x) + f64::from(y) * f64::from(y)).sqrt();
+    let distance = planar as f32;
+    if (f64::from(z) * f64::from(PAN_PITCH_LIMIT)).abs() > planar {
+        return 0.0;
+    }
+    if f64::from(distance) <= PAN_MIN_DISTANCE {
+        return 0.0;
+    }
+    let inverse = 1.0 / f64::from(distance);
+    let normal_x = (f64::from(x) * inverse) as f32;
+    let mut normal_y = f64::from(y) * inverse;
+    if normal_y < 0.0 {
+        normal_y = -normal_y;
+    }
+    let angle =
+        (-f64::from(normal_x)).atan2(normal_y) * (f64::from(sound.pan_range) * PAN_RANGE_SCALE);
+    let factor = sound.pan_factor;
+    let neg_sin = (-angle.sin()) as f32;
+    let mut cosine = angle.cos();
+    let floor = (f64::from(factor) * PAN_FLOOR_SCALE) as f32;
+    if cosine < f64::from(floor) {
+        cosine = f64::from(floor);
+    }
+    (f64::from(factor) * f64::from(neg_sin) * PAN_SCALE / cosine) as f32
+}
 
 /// `CommResult`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,6 +280,11 @@ pub type SourceId = u32;
 
 /// What the comm reads of the client and plays.
 pub trait CommHost {
+    /// `GetPerfOptionSlot(5) > 0.0` (`USE_DYNAMIC_COMM_HEAD`): the talking
+    /// head draws its portrait.
+    fn dynamic_comm_head(&self) -> bool {
+        false
+    }
     /// `LookupClientVoice(voice)` found a profile.
     fn has_voice(&self, voice: u32) -> bool;
     /// The profile's message `msg` (`FindMessage`) and its priority
@@ -135,6 +297,30 @@ pub trait CommHost {
     fn is_finished(&self, source: SourceId) -> bool;
     /// `SetAttenuation` (dB).
     fn set_attenuation(&mut self, source: SourceId, attenuation: f32);
+    /// `SetPan`.
+    fn set_pan(&mut self, _source: SourceId, _pan: f32) {}
+    /// The sound listener's orientation, nine rotation floats then its
+    /// position (`GetClientSoundListenerObject`'s `GetOrientation`), `None`
+    /// without one.
+    fn listener(&self) -> Option<[f32; 12]> {
+        None
+    }
+    /// `GetSpaceScriptCameraLatch`: a space script's camera is up.
+    fn space_script_camera(&self) -> bool {
+        false
+    }
+    /// The duck's and the pan's configuration.
+    fn sound(&self) -> CommSound {
+        CommSound::default()
+    }
+    /// The caption's names of the speaker, `None` without them.
+    fn speaker_names(&self, _id: u32) -> Option<SpeakerNames> {
+        None
+    }
+    /// `GetIdsStringWWithRawFallback` (0x100 units).
+    fn ids_text(&self, _ids: u32) -> Vec<u16> {
+        Vec::new()
+    }
     /// `Stop` and `Release`.
     fn stop(&mut self, source: SourceId);
     /// `PushClientSoundDucking`, `PopClientSoundDucking`.
@@ -200,11 +386,88 @@ pub struct CommChannel {
     was_busy: bool,
     /// What `CommComplete` reports.
     complete: (u32, u32, u32),
+    /// `bNoPortrait`: `Appearance` found the portrait detail off.
+    pub no_portrait: bool,
     /// The talking head's window (`FCommWindow`'s `bOpen`,
     /// `bOpenRequest`, `bCloseRequest`; its layout and draw are D1115's).
     pub window_open: bool,
     pub window_open_request: bool,
     pub window_close_request: bool,
+    /// `FCommWindow::OpenFraction` as the last tick left it (1 open, 0
+    /// closed).
+    pub window_fraction: f32,
+    /// The last tick ran past its open test, so the window's `Layout` (and
+    /// the camera's viewport) is due with [`Self::window_fraction`].
+    pub window_layout_due: bool,
+    /// The caption control (`CommText`) exists.
+    caption: bool,
+    /// What the receiver does to the caption control, in order.
+    pub caption_ops: Vec<CaptionOp>,
+}
+
+/// A change to the comm's caption control (`CommText`, a "TextControl"
+/// under the receiver), which the receiver's window applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptionOp {
+    /// `Win3DDeleteTree(CommText)`.
+    Delete,
+    /// `WinFactoryCreate("CommText", "TextControl", receiver)`, shown and
+    /// set up (`Init`, multi-line, the HUD's chrome colour), with its text
+    /// when there is one (`SetText`).
+    Create(Option<Vec<u16>>),
+    /// `CloseWindow`: hidden (flags without 3).
+    Hide,
+}
+
+/// What the caption reads of the speaker (`Appearance`'s name lines).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpeakerNames {
+    /// `GetShipPilotName` (a ship's `get_pilot_name`), `None` or empty
+    /// without one.
+    pub pilot: Option<Vec<u16>>,
+    /// A ship's `get_group_name`, `None` for another object.
+    pub group_ids: Option<u32>,
+    /// `GetObjectIdsName`.
+    pub object_ids: u32,
+}
+
+/// `Appearance`'s caption text: the speaker's pilot name, its group's name
+/// (a ship), else the object's name; then the message's name ids while
+/// fewer than two lines; `None` with no line.
+#[must_use]
+pub fn caption_text(
+    speaker: Option<&SpeakerNames>,
+    name_ids: u32,
+    ids: &mut dyn FnMut(u32) -> Vec<u16>,
+) -> Option<Vec<u16>> {
+    let newline = u16::from(b'\n');
+    let mut text = Vec::new();
+    let mut lines = 0;
+    if let Some(s) = speaker {
+        if let Some(pilot) = s.pilot.as_ref().filter(|p| !p.is_empty()) {
+            text.extend_from_slice(pilot);
+            lines = 1;
+        }
+        if let Some(group) = s.group_ids.filter(|&g| g != 0) {
+            if lines > 0 {
+                text.push(newline);
+            }
+            text.extend(ids(group));
+            lines += 1;
+        }
+        if lines == 0 && s.object_ids != 0 {
+            text.extend(ids(s.object_ids));
+            lines = 1;
+        }
+    }
+    if name_ids != 0 && lines < 2 {
+        if lines > 0 {
+            text.push(newline);
+        }
+        text.extend(ids(name_ids));
+        lines += 1;
+    }
+    (lines > 0).then_some(text)
 }
 
 /// `IServer::CommComplete`'s arguments: the sender, the receiver, the
@@ -253,11 +516,14 @@ impl CommChannel {
         self.positional = true;
     }
 
-    /// `FCommChannel::Reset`.
+    /// `FCommChannel::Reset` (and `PlayNoPortrait`'s head): the voice
+    /// stopped, the portrait flag cleared.
     pub fn reset(&mut self, host: &mut dyn CommHost) {
+        self.delete_caption();
         self.stop_voice(host);
         self.was_busy = false;
         self.complete = (0, 0, 0);
+        self.no_portrait = false;
     }
 
     /// `FCommVoice::Play`: the lines in the play order (the permutation
@@ -355,8 +621,17 @@ impl CommChannel {
             self.stop_voice(host);
         } else {
             let current = self.lines[self.cursor];
+            let mut pan_value = 0.0;
+            if !host.space_script_camera()
+                && self.positional
+                && let (Some((speaker, _)), Some(view)) =
+                    (host.object(self.speaker), host.listener())
+            {
+                pan_value = speaker_pan(speaker, &view, &host.sound());
+            }
             let atten = (f64::from(self.duck_db) + f64::from(self.attenuation)) as f32;
             if let Some(s) = current.source {
+                host.set_pan(s, pan_value);
                 host.set_attenuation(s, atten);
             }
             if current.source.is_some_and(|s| host.is_finished(s)) {
@@ -416,11 +691,26 @@ impl CommChannel {
     fn close_window(&mut self) {
         self.window_open_request = false;
         self.window_close_request = true;
+        if self.caption {
+            self.caption_ops.push(CaptionOp::Hide);
+        }
     }
 
-    /// `Appearance`'s window half: the voice stopped, the speaker watched,
-    /// the window opening.
-    fn appearance(&mut self, host: &mut dyn CommHost, speaker: u32) {
+    /// `Win3DDeleteTree(CommText)` when there is one.
+    fn delete_caption(&mut self) {
+        if self.caption {
+            self.caption_ops.push(CaptionOp::Delete);
+            self.caption = false;
+        }
+    }
+
+    /// `Appearance` without the body: the caption deleted, the voice
+    /// stopped, the speaker watched, the window opening; without the
+    /// portrait detail the channel has no portrait (`bNoPortrait`; the
+    /// body with it is D1115's); the caption made with the speaker's and
+    /// the message's names.
+    fn appearance(&mut self, host: &mut dyn CommHost, speaker: u32, name_ids: u32) {
+        self.delete_caption();
         self.stop_voice(host);
         self.was_busy = false;
         self.complete = (0, 0, 0);
@@ -428,21 +718,33 @@ impl CommChannel {
         self.window_open_request = true;
         self.window_close_request = false;
         self.window_open = true;
+        self.no_portrait = !host.dynamic_comm_head();
+        // The caption: the speaker's names while it is there, then the
+        // message's.
+        let names = host.object(speaker).and(host.speaker_names(speaker));
+        let text = caption_text(names.as_ref(), name_ids, &mut |ids| host.ids_text(ids));
+        self.caption_ops.push(CaptionOp::Create(text));
+        self.caption = true;
     }
 
-    /// `FCommChannel::WindowTick` without the layout, the viewport and
-    /// the body: an open window takes its open or close request, and one
-    /// whose watched speaker is gone starts closing.
+    /// `FCommChannel::WindowTick` without the body: an open window takes
+    /// its open request (fully open) or close request (shut), its layout is
+    /// due ([`Self::window_layout_due`], which the receiver's window runs),
+    /// and one whose watched speaker is gone starts closing.
     pub fn window_tick(&mut self, host: &dyn CommHost) {
+        self.window_layout_due = false;
         if !self.window_open {
             return;
         }
         if self.window_open_request {
+            self.window_fraction = 1.0;
             self.window_open_request = false;
         } else if self.window_close_request {
+            self.window_fraction = 0.0;
             self.window_close_request = false;
             self.window_open = false;
         }
+        self.window_layout_due = true;
         if !self.window_open {
             return;
         }
@@ -490,12 +792,119 @@ pub struct CommSlot {
     pub deferred: bool,
 }
 
+/// The speaker in the listener's frame (the view's columns, `y` negated),
+/// then [`pan`].
+fn speaker_pan(speaker: Vector, view: &[f32; 12], sound: &CommSound) -> f32 {
+    let dx = f64::from((f64::from(speaker.x) - f64::from(view[9])) as f32);
+    let dy = f64::from((f64::from(speaker.y) - f64::from(view[10])) as f32);
+    let dz = f64::from((f64::from(speaker.z) - f64::from(view[11])) as f32);
+    let v = |i: usize| f64::from(view[i]);
+    let x = (dz * v(6) + dy * v(3) + dx * v(0)) as f32;
+    let y = (-(dz * v(7) + dy * v(4) + dx * v(1))) as f32;
+    let z = (dz * v(8) + dy * v(5) + dx * v(2)) as f32;
+    pan(x, y, z, sound)
+}
+
 /// The receiver's two slots: A over the player's inbox (with the talking
-/// head), B over the others'.
+/// head), B over the others'; and the comm's duck.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CommSlots {
     pub a: CommSlot,
     pub b: CommSlot,
+    pub duck: CommDuck,
+}
+
+impl CommSlots {
+    /// The two channels' watched speakers (`ChannelB.Speaker`, then
+    /// `ChannelA.Speaker`), 0 for none: what `HudCommIsWatchedObjectId`
+    /// compares an object's id with.
+    #[must_use]
+    pub fn watched_ids(&self) -> [u32; 2] {
+        [self.b.channel.speaker, self.a.channel.speaker]
+    }
+}
+
+/// `HudCommIsWatchedObjectId(id)` over [`CommSlots::watched_ids`].
+#[must_use]
+pub fn is_watched_object_id(watched: [u32; 2], id: u32) -> bool {
+    id != 0 && watched.contains(&id)
+}
+
+/// The host the slots run over: the client's, with `PushCommDuck` and
+/// `FCommDuck::Release` keeping the comm's duck beside the sound's ducking.
+struct DuckHost<'a> {
+    inner: &'a mut dyn CommHost,
+    duck: &'a mut CommDuck,
+}
+
+impl CommHost for DuckHost<'_> {
+    fn dynamic_comm_head(&self) -> bool {
+        self.inner.dynamic_comm_head()
+    }
+    fn has_voice(&self, voice: u32) -> bool {
+        self.inner.has_voice(voice)
+    }
+    fn message_priority(&self, voice: u32, msg: u32) -> Option<i32> {
+        self.inner.message_priority(voice, msg)
+    }
+    fn play_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceId> {
+        self.inner.play_line(voice, msg, attenuation)
+    }
+    fn is_finished(&self, source: SourceId) -> bool {
+        self.inner.is_finished(source)
+    }
+    fn set_attenuation(&mut self, source: SourceId, attenuation: f32) {
+        self.inner.set_attenuation(source, attenuation);
+    }
+    fn set_pan(&mut self, source: SourceId, pan: f32) {
+        self.inner.set_pan(source, pan);
+    }
+    fn listener(&self) -> Option<[f32; 12]> {
+        self.inner.listener()
+    }
+    fn space_script_camera(&self) -> bool {
+        self.inner.space_script_camera()
+    }
+    fn sound(&self) -> CommSound {
+        self.inner.sound()
+    }
+    fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
+        self.inner.speaker_names(id)
+    }
+    fn ids_text(&self, ids: u32) -> Vec<u16> {
+        self.inner.ids_text(ids)
+    }
+    fn stop(&mut self, source: SourceId) {
+        self.inner.stop(source);
+    }
+    fn push_ducking(&mut self) {
+        self.inner.push_ducking();
+        let sound = self.inner.sound();
+        self.duck.push(&sound);
+    }
+    fn pop_ducking(&mut self) {
+        self.inner.pop_ducking();
+        let sound = self.inner.sound();
+        self.duck.release(&sound);
+    }
+    fn ids_string(&self, ids: u32) -> Option<Vec<u16>> {
+        self.inner.ids_string(ids)
+    }
+    fn object(&self, id: u32) -> Option<(Vector, f32)> {
+        self.inner.object(id)
+    }
+    fn player(&self) -> Option<(u32, Vector)> {
+        self.inner.player()
+    }
+    fn letterbox(&self) -> bool {
+        self.inner.letterbox()
+    }
+    fn play_ui_sound(&mut self, slot: u32) {
+        self.inner.play_ui_sound(slot);
+    }
+    fn constants(&self) -> CommConstants {
+        self.inner.constants()
+    }
 }
 
 /// `MaxVoicePriority`: the highest priority of the message's lines in its
@@ -522,26 +931,33 @@ impl CommSlots {
         single_player: bool,
     ) -> Vec<CommCompleted> {
         let mut completed = Vec::new();
-        update_slot(
-            &mut self.a,
-            &mut inboxes.player,
-            host,
-            dt,
-            single_player,
-            true,
-            &mut completed,
-        );
-        update_slot(
-            &mut self.b,
-            &mut inboxes.other,
-            host,
-            dt,
-            single_player,
-            false,
-            &mut completed,
-        );
-        // The duck's fade into channel B's duck (D1115), then channel A's
-        // window.
+        {
+            let mut host = DuckHost {
+                inner: &mut *host,
+                duck: &mut self.duck,
+            };
+            update_slot(
+                &mut self.a,
+                &mut inboxes.player,
+                &mut host,
+                dt,
+                single_player,
+                true,
+                &mut completed,
+            );
+            update_slot(
+                &mut self.b,
+                &mut inboxes.other,
+                &mut host,
+                dt,
+                single_player,
+                false,
+                &mut completed,
+            );
+        }
+        // The duck's fade into channel B's lines, then channel A's window.
+        self.duck.fade(dt);
+        self.b.channel.duck_db = self.duck.current_db;
         self.a.channel.window_tick(host);
         completed
     }
@@ -702,7 +1118,7 @@ fn dispatch(
         channel.reset(host);
         host.play_ui_sound(TALKING_HEAD_SOUND);
         // `Appearance`: the window (its portrait is D1115's).
-        channel.appearance(host, msg.sender);
+        channel.appearance(host, msg.sender, msg.caption_ids);
         channel.play(host, &msg, true, false);
         channel.linger = msg.linger;
         return;
@@ -726,9 +1142,19 @@ pub struct ClientComm<'a> {
     pub letterbox: bool,
     pub ui_sounds: Vec<u32>,
     pub ids: &'a dyn Fn(u32) -> Vec<u16>,
+    /// `GetPerfOptionSlot(5) > 0.0`.
+    pub dynamic_comm_head: bool,
+    /// The sound listener (the active space camera): its orientation and
+    /// position.
+    pub listener: Option<[f32; 12]>,
+    /// `GetIdsStringWWithRawFallback(ids, buffer, 0x100)`.
+    pub ids_text: &'a dyn Fn(u32) -> Vec<u16>,
 }
 
 impl CommHost for ClientComm<'_> {
+    fn dynamic_comm_head(&self) -> bool {
+        self.dynamic_comm_head
+    }
     fn has_voice(&self, voice: u32) -> bool {
         self.sound.has_voice(voice)
     }
@@ -747,6 +1173,39 @@ impl CommHost for ClientComm<'_> {
     fn set_attenuation(&mut self, source: SourceId, attenuation: f32) {
         self.sound
             .set_source_attenuation(neuron_client::audio::client::SourceKey(source), attenuation);
+    }
+    fn set_pan(&mut self, source: SourceId, pan: f32) {
+        self.sound
+            .set_source_pan(neuron_client::audio::client::SourceKey(source), pan);
+    }
+    fn listener(&self) -> Option<[f32; 12]> {
+        self.listener
+    }
+    fn sound(&self) -> CommSound {
+        CommSound::from(&self.sound.sound_config())
+    }
+    /// A ship's group name and its archetype's `ids_name`; the port's ships
+    /// have no pilot name, and another object's own name is not read
+    /// (D1115).
+    fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
+        let world = self.world?;
+        let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
+        let o = world.get(h)?;
+        let ship = o.as_ship()?;
+        let object_ids = world
+            .data()
+            .archetypes
+            .ships
+            .get(&o.archetype)
+            .map_or(0, |a| a.eq_obj.root.ids_name.cast_unsigned());
+        Some(SpeakerNames {
+            pilot: None,
+            group_ids: Some(ship.group_name_id),
+            object_ids,
+        })
+    }
+    fn ids_text(&self, ids: u32) -> Vec<u16> {
+        (self.ids_text)(ids)
     }
     fn stop(&mut self, source: SourceId) {
         self.sound

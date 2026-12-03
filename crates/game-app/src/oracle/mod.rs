@@ -15,6 +15,7 @@ pub mod layout;
 pub mod port_runs;
 pub mod room;
 pub mod script;
+pub mod timing;
 pub mod tree;
 
 use std::cell::RefCell;
@@ -33,7 +34,7 @@ pub const DISPLAY: (u32, u32, i32) = (0x400, 0x300, 0x20);
 
 /// The files of one run (`kStreamFiles`), in stream order, without the
 /// C++'s `server.jsonl`.
-pub const FILES: [&str; 7] = [
+pub const FILES: [&str; 8] = [
     "session.jsonl",
     "tree.jsonl",
     "keymap.jsonl",
@@ -41,6 +42,7 @@ pub const FILES: [&str; 7] = [
     "iclient.jsonl",
     "audio.jsonl",
     "effects.jsonl",
+    "rand.jsonl",
 ];
 
 /// One oracle run of the port's client: the script, the output folder and
@@ -56,10 +58,12 @@ pub struct OracleRun {
     pub keymap: Vec<String>,
     /// `layout.jsonl`.
     pub layout: Vec<String>,
-    /// `audio.jsonl` (`oracle::audio::AudioLog`'s lines).
-    pub audio: Vec<String>,
+    /// `audio.jsonl`.
+    pub audio: audio::AudioLog,
     /// `effects.jsonl` (`oracle::effects`' lines).
     pub effects: Vec<String>,
+    /// `rand.jsonl`: the thread's `rand` draws ([`Self::take_draws`]).
+    pub rand: Vec<String>,
 }
 
 impl OracleRun {
@@ -89,8 +93,9 @@ impl OracleRun {
             out: PathBuf::from(out.trim_end_matches(['\\', '/'])),
             keymap: Vec::new(),
             layout: Vec::new(),
-            audio: Vec::new(),
+            audio: audio::AudioLog::new(),
             effects: Vec::new(),
+            rand: Vec::new(),
         })
     }
 
@@ -109,20 +114,39 @@ impl OracleRun {
         );
     }
 
-    /// The seven files written, each line ended by `\n`.
+    /// The thread's `rand` draws since the last call, as `rand.jsonl`'s
+    /// `rand` records (frame, rec, i, v, at: the call site, linked: the
+    /// generator draws from the shared state). The C++'s records carry
+    /// the caller's module, RVA and function instead of `at` and `linked`.
+    pub fn take_draws(&mut self) {
+        for d in neuron_core::rng::take_draws() {
+            let mut j = json::OracleJson::new();
+            let i = u32::try_from(self.rand.len() + 1).unwrap_or(u32::MAX);
+            j.uint("frame", d.frame)
+                .str("rec", "rand")
+                .uint("i", i)
+                .int("v", d.value)
+                .str("at", &format!("{}:{}", d.at.file(), d.at.line()))
+                .bool("linked", d.linked);
+            self.rand.push(j.finish());
+        }
+    }
+
+    /// The eight files written, each line ended by `\n`.
     ///
     /// # Errors
     ///
     /// When a file cannot be written.
     pub fn write(&self, iclient: &[String]) -> std::io::Result<()> {
-        let streams: [&[String]; 7] = [
+        let streams: [&[String]; 8] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
             &self.layout,
             iclient,
-            &self.audio,
+            &self.audio.lines,
             &self.effects,
+            &self.rand,
         ];
         for (name, lines) in FILES.iter().zip(streams) {
             let mut file = std::fs::File::create(self.out.join(name))?;
@@ -145,6 +169,12 @@ pub trait OracleDevice {
     /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
     /// ...)`: false when either post failed (or there is no window).
     fn post_key(&mut self, vk: u32) -> bool;
+    /// `SetClientSoftwareCursor(x, y)` on the window's mouse (`DoClickAt`):
+    /// the software cursor the frame draws and later motion starts from.
+    /// False when there is no window to reach (the default).
+    fn set_software_cursor(&mut self, _x: i32, _y: i32) -> bool {
+        false
+    }
 }
 
 /// The device of a client without an engine or a window: no scene to
@@ -310,11 +340,36 @@ impl script::OracleHost for ClientHost<'_> {
             None => Err("not found".into()),
         }
     }
+    /// `DoClickAt(spec)`: the cursor reaches both the interface and the
+    /// window's software cursor, so the drawn cursor stays where it was put.
     fn click_at(&mut self, spec: &str) -> Result<String, String> {
+        let device = &mut *self.device;
         match self.ui.as_deref_mut() {
-            Some(ui) => tree::click_at(ui, spec),
+            Some(ui) => tree::click_at(ui, spec, &mut |(x, y)| {
+                device.set_software_cursor(x, y);
+            }),
             None => Err("not found".into()),
         }
+    }
+    /// `DoClickChar(key)`: the software cursor put on the hotspot's
+    /// centre, then the button-down; the note gives whether a hotspot took
+    /// it.
+    fn click_char(&mut self, rest: &str) -> Result<String, String> {
+        let key = script::parse_unsigned(rest.trim()).ok_or("usage: clickchar <key>")?;
+        let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
+        let ((x, y), hit) = hotspots
+            .borrow_mut()
+            .click_character(key)
+            .ok_or("not found")?;
+        self.device.set_software_cursor(x, y);
+        Ok(format!("hit={}", u8::from(hit)))
+    }
+    fn char_pos(&mut self) -> Result<String, String> {
+        let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
+        let tracker = hotspots.borrow();
+        let room = tracker.current_room;
+        let count = tracker.hotspots.iter().filter(|h| h.room == room).count();
+        Ok(format!("chars={count}"))
     }
     fn row(&mut self, rest: &str) -> Result<String, String> {
         match self.ui.as_deref_mut() {

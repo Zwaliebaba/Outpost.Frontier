@@ -15,10 +15,21 @@
 //! [`super::target_view`]): `SetViewObject` with `Slot16`, the names in
 //! the two labels (`Slot15`, the caption of [`super::caption`]) and the
 //! view's buttons (the sub-target arrows, the rank line, the scan, tractor,
-//! comm and request group buttons). The formation, a trade in progress, the
-//! hit test and the sub-target tool tip follow (divergence D1125), other
-//! players' display names are D2004's, and the target view's draw
-//! (`Slot14`) and the rank line's text come with the HUD's draw.
+//! comm and request group buttons), single player's formation (the
+//! formation button for a player's ship in formation or with followers,
+//! [`crate::player_behavior::formation_available`]), the trade button's
+//! test (`UpdateTradeButton`), the game session flags (bit 1, the panel
+//! open: read from the client's word, written through the interface's
+//! services, `SetGameSessionFlags` with the server's `SetInterfaceState`,
+//! [`crate::session_flags`]), the sub-target tool tip
+//! (`UpdateSubTargetToolTip`, [`tool_tip`]) over `PickSubTarget`'s ray
+//! through the view camera at the view object's parts ([`pick`]), the
+//! camera the target view's draw (`Slot14`) points with `SetupViewCamera`
+//! ([`view_camera`]), and the update's clear of a cloaked target or one
+//! beyond 10 km. Still to come (divergence D1125): the target view's 3D
+//! draw itself (the wire sphere, the part cache, the scan sweep and the
+//! sub-target's bracket) and with it the rank line's text; other players'
+//! display names are D2004's, multiplayer's group and trades P6.1's.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, create_button_control, create_static_control,
@@ -33,6 +44,15 @@ use neuron_core::math::{Matrix, Vector};
 
 use super::HudItem;
 use super::button_mover::{ButtonMover, ButtonScaler};
+
+pub mod pick;
+pub mod tool_tip;
+pub mod view_camera;
+
+/// `GetGameOption` 0xb (`SHIP WIRES`): the target view is drawn.
+const OPT_SHIP_WIRES: u32 = 0x0b;
+/// `GetGameOption` 0xc (`TARGET WINDOW LOCK`): the view's fixed orbit.
+const OPT_TARGET_WINDOW_LOCK: u32 = 0x0c;
 
 /// The factory's section and the element's name.
 pub const SECTION: &[u8] = b"Target";
@@ -236,10 +256,31 @@ pub struct HudTarget {
     pub pending_fire_forward: bool,
     /// `bFirstUpdate`.
     pub first_update: bool,
-    /// The game session flags (`GSessionFlags`, `TestGameSessionFlags`):
-    /// the panel's own word, 3 as the reference's starts, until the HUD
-    /// reads the client's (D1125).
+    /// The client's game session flags as the client last handed them
+    /// (`TestGameSessionFlags`, [`set_client_state`]; 3, the reference's
+    /// first word, until then), with the panel's own writes.
     pub session_flags: u32,
+    /// Single player's formation test of the player's ship
+    /// ([`crate::player_behavior::formation_available`]), handed by the
+    /// client each frame.
+    pub player_formation: bool,
+    /// `GetPlayerConnectionId`, for the trade button's test.
+    pub connection_id: u32,
+    /// `bSubTargetPickEnabled` (`+0x4b0`): set by `SetupViewCamera`, which
+    /// the target view's draw (`Slot14`) runs; until then `PickSubTarget`
+    /// answers nothing.
+    pub sub_target_pick_enabled: bool,
+    /// `ViewCamera` (`+0x3b8`), pointed at the view object by
+    /// `SetupViewCamera`.
+    pub view_camera: neuron_client::ui::camera::Camera,
+    /// `ViewCenter` and `ViewRadius` (`+0x38c`, `+0x388`), set by
+    /// `SetViewObject` from the view object's instance bounds.
+    pub view_center: Vector,
+    pub view_radius: f32,
+    /// The update's clear of the player's target (`ClearTargetOf`): the
+    /// id of the target found cloaked or beyond 10 km, for the client to
+    /// clear when it is still the ship's target (`hud::apply_commands`).
+    pub pending_lost_clear: Option<u32>,
 }
 
 /// The static controls' arguments (`0, 0, 0, 1, 0, 0, 1, 0, 0, 0`): no
@@ -559,6 +600,13 @@ pub struct TargetView {
     /// (`None` without a scanner).
     pub distance: f32,
     pub cargo_scan_range: Option<f32>,
+    /// A ship cloaked to at least 1 (`CloakPercent`).
+    pub cloaked: bool,
+    /// More than 10 km from the player's ship (the squared distance above
+    /// `kFarTargetSquared`).
+    pub far: bool,
+    /// What the view camera and the sub-target pick read.
+    pub geometry: view_camera::ViewGeometry,
 }
 
 /// Hands the panel the player's ship's target for its next update
@@ -568,6 +616,28 @@ pub fn set_player_target(ui: &mut Ui, window: NodeId, target: Option<Option<Targ
         t.player_target = target;
     }
 }
+
+/// Hands the panel what it reads of the client for its next update: the
+/// game session flags, single player's formation test of the player's
+/// ship and the player's connection id.
+pub fn set_client_state(
+    ui: &mut Ui,
+    window: NodeId,
+    session_flags: u32,
+    formation: bool,
+    connection_id: u32,
+) {
+    if let Some(t) = ui.widget_mut::<HudTarget>(window) {
+        t.session_flags = session_flags;
+        t.player_formation = formation;
+        t.connection_id = connection_id;
+    }
+}
+
+/// `kTradeRange`.
+const TRADE_RANGE: f32 = 1500.0;
+/// `kScanDefaultDistance`: the trade test's distance without a ship view.
+const SCAN_DEFAULT_DISTANCE: f32 = 999_999.0;
 
 impl HudTarget {
     /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
@@ -712,14 +782,102 @@ impl HudTarget {
         self.mode = mode;
     }
 
-    /// `SetGameSessionFlags`: the bits of `mask` set or cleared (the
-    /// server's copy, `SetInterfaceState`, waits for D1125's removal).
-    pub fn set_game_session_flags(&mut self, mask: u32, set: bool) {
-        if set {
-            self.session_flags |= mask;
-        } else {
-            self.session_flags &= !mask;
+    /// `SetGameSessionFlags`: the bits of `mask` set or cleared in the
+    /// panel's copy and, through the interface's services, in the client's
+    /// word, which the client sends the server (`SetInterfaceState`).
+    pub fn set_game_session_flags(&mut self, ui: &mut Ui, mask: u32, set: bool) {
+        let _ = crate::session_flags::set_game_session_flags(&mut self.session_flags, mask, set);
+        ui.services.set_game_session_flags(mask, set);
+    }
+
+    /// `PickSubTarget`: nothing until `SetupViewCamera` has enabled the
+    /// pick, without a view object that is a `CEqObj` (class 0x103), or
+    /// when the Win3D camera's ray at the cursor misses the panel
+    /// (`HitTest`); else the view camera's ray at the cursor over the view
+    /// object's parts ([`pick::pick_parts`]), a pick without a name (ids 0)
+    /// when no part is hit.
+    pub fn pick_sub_target(&self, ui: &mut Ui, id: NodeId) -> Option<tool_tip::SubTargetPick> {
+        if !self.sub_target_pick_enabled {
+            return None;
         }
+        let view = self.view_object()?;
+        if !view.caption.eq_obj {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let cursor = (ui.cursor.0 as f32, ui.cursor.1 as f32);
+        let (from, to) = view_camera::view_ray(&self.view_camera, cursor);
+        let direction = ui.camera.unproject(cursor.0, cursor.1);
+        if !self.base_hit_test(ui, id, direction) {
+            return None;
+        }
+        Some(pick::pick_parts(&view.geometry.parts, from, to))
+    }
+
+    /// The object the panel views (`ViewObject`): the player's ship's
+    /// target the client handed, when it is the view.
+    fn view_object(&self) -> Option<&TargetView> {
+        self.player_target
+            .as_ref()?
+            .as_ref()
+            .filter(|v| Some(v.id) == self.view_id)
+    }
+
+    /// `HUD_Target_Base::HitTest`: false without the drawn cursor, without
+    /// the player's object or with the letterbox up; open, the box round
+    /// `HitCenter` first, then `WinControl::HitTest`.
+    fn base_hit_test(&self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
+        super::target_base_hit_gate(ui)
+            && (super::target_base_hit_box(
+                self.expanded,
+                self.hit_center,
+                self.hit_half_width,
+                self.hit_half_height,
+                ray,
+            ) || base::hit_test(ui, id, &self.control, ray))
+    }
+
+    /// `HUD_Target::Slot14`'s camera, run by the draw right after the view
+    /// panel's: with the view object, the player's ship, the target view
+    /// drawn (option 0xb) and mode 1, `SetupViewCamera` (the fixed orbit
+    /// with option 0xc), which enables the pick; a view with type bits 7
+    /// (drawn as a wire sphere) then sets the camera's vertical angle to
+    /// 45. The view's 3D draw itself is not made (D1125).
+    fn slot14(&mut self, ui: &mut Ui) {
+        if self.view_object().is_none()
+            || ui.services.game_option(OPT_SHIP_WIRES) == 0
+            || self.mode != 1
+        {
+            return;
+        }
+        let fixed_orbit = ui.services.game_option(OPT_TARGET_WINDOW_LOCK) != 0;
+        let hit = view_camera::HitBox {
+            center: self.hit_center,
+            half_width: self.hit_half_width,
+            half_height: self.hit_half_height,
+        };
+        let (center, radius) = (self.view_center, self.view_radius);
+        let mut camera = self.view_camera;
+        let Some(view) = self.view_object() else {
+            return;
+        };
+        let set = view_camera::setup_view_camera(
+            &mut camera,
+            &ui.camera,
+            hit,
+            fixed_orbit,
+            &view.geometry,
+            (center, radius),
+            view.loot,
+        );
+        let wire = view.caption.type_bits & 7 != 0;
+        if set.is_some() {
+            self.sub_target_pick_enabled = true;
+            if wire {
+                camera.set_fov_y(view_camera::WIRE_FOV_Y);
+            }
+        }
+        self.view_camera = camera;
     }
 
     /// `ButtonMover::IsActive() || ButtonScaler::IsActive()`.
@@ -845,7 +1003,7 @@ impl HudTarget {
             return;
         }
         self.expanded = false;
-        self.set_game_session_flags(1, false);
+        self.set_game_session_flags(ui, 1, false);
         self.check_mode_buttons(ui, true);
         self.set_hit_box([0.109, 0.02], [-0.402, -0.371]);
         self.label_refresh_timer = 1.0;
@@ -858,7 +1016,7 @@ impl HudTarget {
         let c = self.c;
         if !self.expanded {
             self.expanded = true;
-            self.set_game_session_flags(1, true);
+            self.set_game_session_flags(ui, 1, true);
             set_pos(ui, c.next_enemy_button, -0.465, TOP_Y, 0.0);
             set_pos(ui, c.scan_button, -0.397, TOP_Y, 0.0);
             set_pos(ui, c.tractor_button, -0.397, TOP_Y, 0.0);
@@ -960,13 +1118,19 @@ impl HudTarget {
     }
 
     /// `HUD_Target_Base::Update`: the children, the slide, then (open) the
-    /// sub-target under the mouse, which the view object's parts give
-    /// (none without one, D1125).
+    /// sub-target tool tip over the part under the mouse
+    /// (`UpdateSubTargetToolTip` with `PickSubTarget`).
     fn base_update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         self.update_mover(ui, id);
         if self.expanded {
-            self.sub_target_id = SUBOBJ_ID_NONE;
+            let blocked = super::contact_list::mouse_pick_blocked(ui);
+            let pick = if blocked {
+                None
+            } else {
+                self.pick_sub_target(ui, id)
+            };
+            self.sub_target_id = tool_tip::update_sub_target_tool_tip(ui, blocked, pick);
         }
     }
 
@@ -1188,11 +1352,24 @@ impl HudTarget {
         self.sub_target_count = view.map_or(0, sub_target_total);
     }
 
-    /// `UpdateTradeButton`: a trade is offered to another player's ship in
-    /// range; without a view object (D1125) the button is hidden (and no
-    /// trade is open to withdraw).
+    /// `UpdateTradeButton`: the button shown for another player's ship
+    /// within 1500 of the player while no trade window is open. Out of
+    /// range (or without a ship view) a requested or open trade would be
+    /// withdrawn (`WithdrawTrade`); single player has neither, as the
+    /// request (`G_bTradeRequested`, `OnEvent` 0xca) needs another
+    /// player's ship and the trade window opens only for multiplayer's
+    /// trades (P6.1).
     fn update_trade_button(&self, ui: &mut Ui) {
-        hide(ui, self.c.trade_button, true);
+        let view = self.player_target.as_ref().and_then(Option::as_ref);
+        let ship = view.filter(|v| v.ship);
+        let distance = ship.map_or(SCAN_DEFAULT_DISTANCE, |v| v.distance);
+        let trade_open = ui.find_by_name(b"NN_Trade").is_some();
+        let enable = !trade_open
+            && distance <= TRADE_RANGE
+            && ship.is_some_and(|v| {
+                v.caption.owner_player != 0 && v.caption.owner_player != self.connection_id
+            });
+        hide(ui, self.c.trade_button, !enable);
     }
 }
 
@@ -1234,18 +1411,9 @@ impl Widget for HudTarget {
     }
     /// `HUD_Target_Base::HitTest`: false without the drawn cursor, without
     /// the player's object or with the letterbox up; open, the box round
-    /// `HitCenter` first, then `WinControl::HitTest`. The HUD has no
-    /// player object yet (D1125), so it is always false.
-    /// `HudTargetBase::HitTest`.
+    /// `HitCenter` first, then `WinControl::HitTest`.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
-        super::target_base_hit_gate(ui)
-            && (super::target_base_hit_box(
-                self.expanded,
-                self.hit_center,
-                self.hit_half_width,
-                self.hit_half_height,
-                ray,
-            ) || base::hit_test(ui, id, &self.control, ray))
+        self.base_hit_test(ui, id, ray)
     }
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);
@@ -1290,8 +1458,16 @@ impl Widget for HudTarget {
                 self.slot12(ui);
             }
         }
-        // `SyncPlayerTarget` and the far or cloaked target's clear need the
-        // player's ship (D1125).
+        // `SyncPlayerTarget`, then the clear of a target that is a ship
+        // cloaked to at least 1 or more than 10 km away (`ClearTargetOf`):
+        // the panel sees the target gone at once, the client clears it
+        // after the interface's update, before the server's tick.
+        if let Some(Some(view)) = self.player_target.as_ref()
+            && (view.cloaked || view.far)
+        {
+            self.pending_lost_clear = Some(view.id);
+            self.player_target = Some(None);
+        }
         let c = self.c;
         if self.animating() {
             hide(
@@ -1305,9 +1481,9 @@ impl Widget for HudTarget {
             return;
         }
         if self.expanded {
-            // The formation button needs the player's ship in formation or
-            // with followers (D1125).
-            let formation = false;
+            // The formation button: the player's ship in formation or with
+            // followers (single player's test; multiplayer's group, P6.1).
+            let formation = self.player_formation;
             hide(ui, c.formation_button, !formation);
             if !formation && self.mode == 2 {
                 self.mode = 0;
@@ -1327,6 +1503,11 @@ impl Widget for HudTarget {
             if id != self.view_id {
                 self.view_id = id;
                 self.slot16(ui, target.as_ref());
+                // The view's instance bounds: its centre and radius.
+                if let Some((center, radius)) = target.as_ref().and_then(|t| t.geometry.bounds) {
+                    self.view_center = center;
+                    self.view_radius = radius;
+                }
             }
             self.had_view_object = target.is_some();
         }
@@ -1398,15 +1579,57 @@ impl Widget for HudTarget {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `HudTarget::Draw` (the space state's initialisation gate aside,
+    /// D1286): nothing behind the letterbox; while either animation runs
+    /// the trade button draws when shown, and while the scaler runs only
+    /// the view panel draws; otherwise `HUD_Target_Base::Draw` draws the
+    /// shown children, with the cursor drawn, a player ship and no
+    /// letterbox, and open and not sliding, the target view's camera
+    /// (`Slot14`) after the view panel's draw.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if ui.services.letterbox_visible() {
+            return;
+        }
+        let animating = self.mover.is_active() || self.scaler.is_active();
+        if animating
+            && let Some(trade) = self.c.trade_button
+            && ui.node(trade).is_some_and(|n| n.flags & VISIBLE != 0)
+        {
+            ui.draw_node(trade, host);
+        }
+        if self.scaler.is_active() {
+            if let Some(panel) = self.c.view_panel {
+                ui.draw_node(panel, host);
+            }
+            return;
+        }
+        if !crate::hud::target_base_hit_gate(ui) {
+            return;
+        }
         ui.draw_children(id, host);
+        let panel_visible = self
+            .c
+            .view_panel
+            .and_then(|v| ui.node(v))
+            .is_some_and(|n| n.flags & VISIBLE != 0);
+        if self.expanded && !self.mover.is_active() && panel_visible {
+            self.slot14(ui);
+        }
     }
-    /// `HudTarget::MouseEvent`: a release (`Field0 == -1`) hides the tool
-    /// tip (the sub-target's camera command needs a picked sub-target, none
-    /// without the view object); every event is taken.
+    /// `HudTarget::MouseEvent`: a left button event (`Field0 == -1`) hides
+    /// the tool tip; with a picked sub-target, its press (`Field1 == 2`)
+    /// plays UI sound 0x18 and picks that sub-target of the view for the
+    /// client to send (the camera's command 0x1c). Every event is taken.
     fn mouse_event(&mut self, ui: &mut Ui, _id: NodeId, event: MouseButton) -> bool {
-        if event.index == 0 {
+        if event.field0() == -1 {
             ui.hide_tooltip();
+            if self.sub_target_id != SUBOBJ_ID_NONE
+                && event.field1() == 2
+                && let Some(view) = self.view_id
+            {
+                ui.services.play_or_rewind_ui_sound_slot(0x18);
+                self.pending_sub_target = Some((view, self.sub_target_id));
+            }
         }
         true
     }
@@ -1483,3 +1706,5 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;

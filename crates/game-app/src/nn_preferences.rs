@@ -19,15 +19,15 @@
 //! abilities. The lists come from `keylist.ini` and `optlist.ini` through
 //! [`crate::preferences`].
 //!
-//! Not ported yet (D1106): the option rows' edits (the sliders, the
-//! toggles, the apply and defaults buttons, the graphics preset), the key
-//! binding (capture, conflict and confirm dialogs, `KeyEvent`,
-//! `MouseEvent`), the "apply changes?" dialog and the video mode change with
-//! its countdown, and the tooltips of the rows; the window takes only the
-//! clicks of the column, the key groups' tabs and the credits' restart. The
-//! in-game opener (a null payload: the game paused, the black plane, the
-//! close button) has no caller yet; its construction is here, its pause and
-//! its close come with it.
+//! The rows' edits, the dialogs and the key binding are in `edits`: what
+//! the reference writes to the client's globals there is done on the
+//! window's context and handed to the client through
+//! [`PreferencesState::changes`]. The renderer does not take the video mode
+//! the window sets (D1106). The in-game opener (a null payload: the game
+//! paused, the black plane, the close button) has no caller yet; its
+//! construction is here, its pause and its close come with it.
+
+mod edits;
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, load_ids};
 use neuron_client::ui::children::{
@@ -40,7 +40,7 @@ use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::scroll::UiScroll;
 use neuron_client::ui::controls::text_control::{TextControl, TextControlWidget};
 use neuron_client::ui::controls::wire::{WireControl, WireWidget};
-use neuron_client::ui::message::MouseButton;
+use neuron_client::ui::message::{KeyMods, MouseButton};
 use neuron_client::ui::page::EntryPayload;
 use neuron_client::ui::pulse::palette;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
@@ -137,6 +137,33 @@ pub struct PreferencesContext {
     pub single_player: bool,
     /// `GetMaxSubmittedSounds()`.
     pub max_submitted_sounds: i32,
+    /// `QueryDeviceAbility(4)`: hardware transform and lighting.
+    pub transform_ability: u32,
+    /// `UserKeyMap.ini` in the user folder (`EnsureUserKeyMapPath`), `None`
+    /// when it does not open.
+    pub user_keymap: Option<Vec<u8>>,
+    /// `BindClientBackgroundMusic` finds a background music source: the
+    /// music slider plays no preview.
+    pub background_music: bool,
+}
+
+/// What the window asks of the client around it, taken by the host
+/// ([`crate::intro::menu::MenuHost::preferences_changed`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreferencesChanges {
+    /// The performance options or the key map changed (`SetPerfOptionValue`,
+    /// `UpdateKeyCmdBinding`, `LoadUserKeyMapIni`): the client's copies
+    /// follow the window's.
+    pub client: bool,
+    /// `SaveUserKeyMapIni(EnsureUserKeyMapPath())`: the file's bytes.
+    pub user_keymap: Option<Vec<u8>>,
+    /// `SetRenderModeWithFallback(g_client.window, &Mode)`, in order.
+    pub video_modes: Vec<DisplayMode>,
+    /// `ResetGameflowRoomLetterbox` (a video mode tried from the menu).
+    pub reset_room_letterbox: bool,
+    /// `G_Server->ReqDifficultyScale(scale, GetPlayerConnectionId())`,
+    /// asked while the server and a connection are there.
+    pub difficulty_scale: Option<f32>,
 }
 
 /// `FPrefVideoMode`.
@@ -241,6 +268,25 @@ pub struct PreferencesState {
     pub screen_up: bool,
     /// `SavePerfOptions(kPerfOptionsFile)` asked for; the client saves.
     pub save_perf_options_requested: bool,
+    /// The window's own node (`this` for `Win3DPushCapture`).
+    pub window: Option<NodeId>,
+    /// `CaptureRow`, `bCaptureAlt`: the key row being bound and which of
+    /// its keys.
+    pub capture_row: KeyRow,
+    pub capture_alt: bool,
+    /// `ConflictRow`, `ConflictCategory`, `ConflictCommand`, `bConflictAlt`:
+    /// the row whose key the captured one is.
+    pub conflict_row: i32,
+    pub conflict_category: i32,
+    pub conflict_command: u32,
+    pub conflict_alt: bool,
+    /// `ConfirmCountdown`: the seconds left to keep a new video mode.
+    pub confirm_countdown: f64,
+    /// What the client is asked to do.
+    pub changes: PreferencesChanges,
+    /// A toggle row clicked by its own activation, with its option: its
+    /// state is read from the flip it tells next (D1289).
+    pub pending_toggle: Option<(usize, i32)>,
 }
 
 /// `NnPreferences`.
@@ -690,23 +736,12 @@ impl PreferencesState {
         }
     }
 
-    /// `FindVideoMode`: whether a device mode of that width, height and bpp
-    /// (each 0 for any; widescreen build: at least as wide as 4:3) exists.
+    /// `FindVideoMode` with the display's mode: whether a device mode of
+    /// that width, height and bpp (each 0 for any; widescreen build: at
+    /// least as wide as 4:3) exists.
     fn find_video_mode(&self, width: i32, height: i32, bpp: i32) -> bool {
-        let display_bpp = self.ctx.display.color_bpp;
-        self.ctx.device_modes.iter().any(|m| {
-            !m.unknown_format
-                && (width == 0 || width == m.width)
-                && (height == 0 || height == m.height)
-                && (if bpp > 0 {
-                    bpp == m.bpp
-                } else {
-                    display_bpp == m.bpp
-                })
-                && m.width * 3 >= m.height * 4
-                && m.width != 0
-                && m.height != 0
-        })
+        self.device_mode_size(width, height, bpp, self.ctx.display.color_bpp)
+            .is_some()
     }
 
     /// `ProbeModes`: the big-VRAM flag (more than 16 MB) and each mode's
@@ -2249,10 +2284,10 @@ impl PreferencesState {
         }
     }
 
-    /// `LeaveKeyMapPage` (a changed page asks first: `ShowConfirmDialog`,
-    /// which comes with the option edits).
+    /// `LeaveKeyMapPage` (a changed page asks first: `ShowConfirmDialog`).
     fn leave_key_map_page(&mut self, ui: &mut Ui) {
         if self.dirty {
+            self.show_confirm_dialog(ui, true);
             return;
         }
         let c = self.c.clone();
@@ -2292,6 +2327,7 @@ impl PreferencesState {
     /// `LeaveInterfacePage`.
     fn leave_interface_page(&mut self, ui: &mut Ui) {
         if self.dirty {
+            self.show_confirm_dialog(ui, true);
             return;
         }
         for i in 0..OPTION_ROWS {
@@ -2314,6 +2350,7 @@ impl PreferencesState {
     /// `LeaveVideoPage`.
     fn leave_video_page(&mut self, ui: &mut Ui) {
         if self.dirty {
+            self.show_confirm_dialog(ui, true);
             return;
         }
         for i in 0..OPTION_ROWS {
@@ -2327,6 +2364,7 @@ impl PreferencesState {
     /// `LeaveAudioPage`.
     fn leave_audio_page(&mut self, ui: &mut Ui) {
         if self.dirty {
+            self.show_confirm_dialog(ui, true);
             return;
         }
         for i in 0..OPTION_ROWS {
@@ -2393,64 +2431,6 @@ impl PreferencesState {
             }
             _ => {}
         }
-    }
-
-    /// `SetProperty`: the clicks (0x26) of the column, the key groups' tabs
-    /// and the credits' restart. The rest of the reference's messages (the
-    /// rows' tooltips, the sliders, the toggles, the dialogs) are not ported
-    /// yet (D1106).
-    fn child_property(&mut self, ui: &mut Ui, msg: i32, from: NodeId) -> isize {
-        if msg == 0x4f && self.anim < 0.0 {
-            return 1;
-        }
-        if self.flipping {
-            return 0;
-        }
-        if self.confirm_mode || self.video_confirm || self.key_capture {
-            return 0;
-        }
-        if msg != 0x26 {
-            return 0;
-        }
-        let source = Some(from);
-        match self.cur_page {
-            0 => {
-                for group in 0..3 {
-                    if source == self.c.group_buttons[group] {
-                        self.select_group(ui, i32::try_from(group).unwrap_or(0));
-                    }
-                }
-            }
-            4 if source == self.c.defaults_button => {
-                self.credits_scroll = 0.0;
-            }
-            _ => {}
-        }
-        for page in 0..5 {
-            if source != self.c.page_buttons[page] {
-                continue;
-            }
-            let page = i32::try_from(page).unwrap_or(0);
-            if self.cur_page != page {
-                self.req_page = page;
-                self.leave_current_page(ui);
-                if !self.dirty {
-                    self.goto_requested_page(ui);
-                }
-            }
-            break;
-        }
-        if source.is_some() && (source == self.c.close_button || source == self.c.page_buttons[5]) {
-            if self.cur_page == 5 {
-                return 0;
-            }
-            self.req_page = 5;
-            self.leave_current_page(ui);
-            if !self.dirty {
-                self.goto_requested_page(ui);
-            }
-        }
-        0
     }
 
     /// One step of the column's slide (`X = (6 - i) * 0.1 + anim`).
@@ -2562,8 +2542,7 @@ impl PreferencesState {
                 });
             }
         }
-        // The video mode's confirm countdown comes with the video mode
-        // change (D1106).
+        self.count_down(ui, dt);
     }
 }
 
@@ -2615,6 +2594,7 @@ impl Widget for NnPreferences {
         _payload: &mut Payload<'_>,
     ) -> bool {
         let mut state = std::mem::take(&mut self.state);
+        state.window = Some(id);
         ui.lend(id, self, |ui| state.build(ui, id));
         self.state = state;
         base::set_offset(ui, id, self, v3(0.0, 0.0, -1.0));
@@ -2645,19 +2625,30 @@ impl Widget for NnPreferences {
         self.state.update(ui);
     }
 
-    /// `Draw`: every visible child in order (the overlay batch flushes
-    /// before the children and before the key dialog's frame are the
-    /// renderer's, D1106).
+    /// `Draw`: the overlay batch flushed (`Win3DFlushBeforeOverlayDraw`),
+    /// then every visible child in order, the key dialog's frame after
+    /// another flush.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        host.flush_before_overlay();
         for child in ui.children(id) {
             if ui.node(child).is_some_and(|n| n.flags & VISIBLE != 0) {
+                if Some(child) == self.state.c.set_key_frame {
+                    host.flush_before_overlay();
+                }
                 ui.draw_node(child, host);
             }
         }
     }
 
-    fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
-        base::mouse_event(ui, id, self, event)
+    /// `MouseEvent`: the captured key's binding (the reference's override
+    /// does not reach `WinControl`'s).
+    fn mouse_event(&mut self, ui: &mut Ui, _id: NodeId, event: MouseButton) -> bool {
+        self.state.mouse_event(ui, event)
+    }
+
+    /// `KeyEvent`.
+    fn key_event(&mut self, ui: &mut Ui, _id: NodeId, key: u32, mods: &mut KeyMods) -> bool {
+        self.state.key_event(ui, key, *mods)
     }
 
     /// `Slot23`: nothing ("OnMessage").
@@ -2670,8 +2661,13 @@ impl Widget for NnPreferences {
         // reaches `WinControl`'s.
         let _ = id;
         match property {
-            Property::FromChild { msg, from, .. } => self.state.child_property(ui, msg, from),
-            Property::ChildToolTip(_) => isize::from(self.state.anim < 0.0),
+            Property::FromChild { msg, from, value } => {
+                self.state.message(ui, msg, Some(from), value)
+            }
+            Property::ChildHit(from) => self.state.message(ui, 0x25, Some(from), 0),
+            Property::ChildToolTip(from) => self.state.message(ui, 0x4f, Some(from), 0),
+            Property::ChildButtonUp(from) => self.state.message(ui, 0x29, Some(from), 0),
+            Property::ScrollChanged(from, value) => self.state.message(ui, 0x3e, Some(from), value),
             _ => 0,
         }
     }

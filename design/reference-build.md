@@ -382,7 +382,13 @@ whose asteroid fields and nebulae the client then reads; the job edits the
 runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
 scene leaves the player without one, and commits no save, decision O15), and
 `weapons_fire.txt` (the same space save, the player's guns fired twice with
-`fire`).
+`fire`), and `mission_start.txt` (Gate G5.3: the same load, of each story
+mission's start save, which the job's `MissionSave` recipe makes from the
+first base's save by dropping its mission sections and writing `[StoryInfo]`
+with the mission and its chapter's slot; runs `m01a` to `m13`, dumps at
+frames 779, 1379 and 1979). The C++ runs enter the intro base at frame 0
+although the job's `intro.ini` sets `bDrawScripts = false` (room
+`3060605825`, `Cityscape` of `Intro1_Base`).
 
 ### Output
 
@@ -402,6 +408,7 @@ written during start-up have frame 0.
 | `server.jsonl` | `clock` per frame from frame 1, at the start of the frame before its script lines: `t`, the in-process server's clock as `pub::GetRwTime` reads it (`g_ElapsedTimeAccum + GServerTimeBase`, a double), so the clock the earlier frames' `ElapseTime` calls left; nothing before Server.dll is loaded (P5.3, to trace the server time the new game's `SendServerCharSelectVerified` carries) |
 | `audio.jsonl` | `snd` per call the game makes into the client's sound layer, written as the call returns (`SetClientAudioFade` as it is entered): frame, seq (call number from 1), m (the method: `SetClientBackgroundMusic`, `SetClientBackgroundAmbient`, `FadeClientBackgroundMusic`, `FadeClientBackgroundAmbient`, `PushClientSoundDucking`, `PopClientSoundDucking`, `StopAllClientSoundsExceptArch` (`StopAllClientSounds` writes it with 0), `PauseAllClientSounds`, `ResumePausedClientSounds`, `SnapClientAudioFade`, `SetClientAudioFade`, `SetClientAudioFadeTargetRate`), a (the unsigned arguments, then the float ones as their bits; the background sets' nickname id, flags and fade, stop-all's kept `[Sound]` id or 0), r (the result, null for none); `locaudio` at the start of `ApplyLocationAudio` (loc: the location id, keep: the keep-audio flag). The runner's client has no sound, so every background set answers false |
 | `effects.jsonl` | `fire` per `fire` command (P5.6): ship (its id), pos, ori (row-major), vel, angvel and aim, the ship as the command found it; `gun` per gun of the ship, in the equipment traverser's order: id, active, yaw and pitch (the turret joints' current angles), barrelpos and barreldir (barrel 0 in world space); `bolt` per barrel `CliLauncherFireProjectiles` launches, after `CliBeamActivateEffects`: barrel, owner (the shooter's id), look (the bolt looks along its barrel: the player's own launcher), pos, ori (row-major) and vel (the launch record), denom (the beam's progress denominator, -1 without a beam) |
+| `rand.jsonl` | `rand` per `rand()` the main thread makes, from the seed on (P5.3, divergence D1421), written as the CRT's own `rand` returns: i (draw number from 1), v (the value), mod (the caller's module), rva (the return address less the module's base), fn and off (the function DbgHelp names for it from the module's PDB, and the offset in it; `""` and 0 without one). The port writes the same file from its generators' log (`neuron_core::rng`), with at (the call site, `file:line`) and linked (the generator draws from the single-player shared state) in place of mod, rva, fn and off; the two files are diffed on frame, i and v |
 | `shot_NNNN_<label>.bmp` | screenshots through `IRPTexture::PrintScreen`, NNNN from 0001: the window's client area, 1024x768, 24-bit (D3DX 8.1 saves no PNG) |
 
 IClient arguments: scalars by value; `const unsigned int&` dereferenced;
@@ -595,6 +602,64 @@ in through `oracle_audio_client.cpp`, has an empty `OracleOnSoundCall`),
 `ui_page_desc.cpp`, `wincontrol_base.cpp`, `nn_preferences.cpp` and
 `hud_element_list.cpp` (layout dumps), `win3d.cpp` and `win3d.h`
 (`Win3DForEachRegistered`, a read-only registry walk).
+
+`rand.jsonl`'s hook is in `oracle_mode.cpp` alone (P5.3, D1421). When the
+mode sets the seed it points every loaded module's import of the CRT's
+`rand` at a forwarder, and the CRT's own export too, so the DLLs loaded
+later (`Server.dll` and its kin) bind to it. The forwarder calls the CRT's
+`rand`, logs the result for the main thread and returns it. It draws
+nothing itself and reorders nothing, so the sequence the game sees is
+unchanged. DbgHelp is loaded at run time for the callers' names.
+
+`oracle_iclient_args.cpp`'s `Costume` recorder (P5.7, D2020) writes a
+costume's accessory slots past `AccessoryCount` as zeros. The sender fills
+only the counted slots; the others are stack bytes, which differed from run
+to run and from one comm to the next (`SendServerSendComm` of client-oracle
+runs 46641839183, 46663115927 and 46659932808). The game's own value is not
+changed; only the record leaves the undefined bytes out.
+
+#### Undefined bytes in the records
+
+The records that copy a C++ block's bytes carry only the bytes the C++
+defines (P5.7, 2026-12-01). A block can hold four kinds of undefined bytes:
+alignment padding, array slots past a count, fields the sender never writes,
+and the bytes after a string's terminator. Each is whatever the sender's
+storage held, so it can differ from run to run, as the costume's slots did
+(D2020). The recorders copy the block, write those bytes as zeros, and
+record the copy. The game's own values are not changed. The port writes
+zeros in the same places, so a comparison judges only defined bytes.
+
+| Recorder | Block | Undefined bytes written as zeros | Class |
+|---|---|---|---|
+| `oracle_iclient_args.cpp` (`ORACLE_HEX_ARG`, through `OracleDefine`) | `XActivateEquip`, `XActivateCruise`, `XActivateThrusters`, `XSetTarget`, `XGoTradelane`, `XJettisonCargo` | their `Pad_*` fields | padding (D2026) |
+| same | `FServerCreateProjectileInfo`, `FServerCreateGuidedInfo` | `Pad0e`; `Pad26`, `Pad36` | padding (D2026) |
+| same | `FCommonUpdateObjectInfo`, `FServerDestroyObjectInfo`, `FPayloadServerActivateObject`, `FServerMissionObjectiveStateInfo`, `FPayloadServerCfgInterfaceNotification`, `FServerRepairObjectInfo`, `FServerBurnFuseInfo`, `FPayloadServerSetDirective` | their `Pad_*` fields | padding (D2026) |
+| same, `FServerCreateLootRequest`'s items | `FServerLootDesc` | `Pad47` | padding (D2026) |
+| same | `FServerCharSelectVerifiedInfo` | `Unused_0x04` | never written (D2027) |
+| same | `FServerRequestSpaceScriptInfo` | `Name` after its terminator | after a terminator (D2028) |
+| same, `OracleArg(FServerSetGroupFeelingsInfo)` | `Name[0x10]` | after its terminator | after a terminator (D2028) |
+| same, `OracleArg(Costume)` | `Costume` | `AccessoryIds` past `AccessoryCount` | past a count (D2020) |
+| `SimClientStub` (`SimStubCostume`, which `make_sim_client_stub.py` emits for a `Costume`) | `SendServerSendComm`'s `CommCostume` | `AccessoryIds` past `AccessoryCount` | past a count (D2020) |
+| `oracle_sim_ai.cpp` (`DefinedPersonality`) | the behaviour manager's `pub::AI::Personality` (0x3d8 bytes) | its 14 alignment holes after byte fields (`kPersonalityHoles`) | padding (D2026) |
+
+`ORACLE_HEX_ARG`'s other blocks (`FMineExplosion`,
+`FServerSystemSwitchOutInfo`, `FPayloadServerSystemSwitchIn`,
+`FServerLandInfo`, `FServerLaunchInfo`, `FPayloadServerItemTractored`,
+`FPayloadServerUseItem`, `FPayloadServerAdjustAttitude`,
+`FPayloadServerSetCamera`) are whole written dwords and floats, so their
+records are unchanged. Neither are the byte blocks the protocol carries with
+their size (`Data`, `Size`): the server flattens them from defined values. The
+vector suites' hex records (`oracle_protocol.cpp`, `oracle_net.cpp`,
+`oracle_scene.cpp`, `oracle_sur.cpp`, `oracle_vfs.cpp`,
+`oracle_ui_immediate.cpp`, `oracle_ai.cpp`'s default personality, which
+`OracleAiDefaultPersonality` builds in zeroed storage) are unchanged too:
+they hex buffers they fill whole, and the vectors job compares every one.
+
+The padding in each block is listed from the block's declaration, where
+every pad is a named member. The personality's holes were found from its
+layout: every member's offset and size, from clang's record layout of
+`common_pub.h` for i686 with MSVC's alignment, and the bytes no member
+covers. The port's `Personality::to_bytes` leaves exactly those bytes zero.
 
 ## 9. Renderer traces (`RenderTrace`)
 

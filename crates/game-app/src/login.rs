@@ -15,7 +15,7 @@ use neuron_core::diag::{self, DumpFlags};
 use neuron_core::net::transport::Transport;
 
 use game_sim::protocol::to_client::CharacterRecord;
-use game_sim::protocol::to_server::SelectCharacter;
+use game_sim::protocol::to_server::{DestroyChar, SelectCharacter};
 
 use crate::receiver::{ClientLink, ClientReceiver};
 use crate::session::{Session, tick_modal_server};
@@ -190,6 +190,31 @@ where
     link.send(ToServer::Client(ClientMessage::RequestCharInfo(
         RequestCharInfo {},
     )));
+    wait_for_server_response(link, session, |r| r.login.character_info_arrived, now)
+}
+
+/// `CLoginMgr::DestroyCharacter` (`login_mgr.cpp:871-882`): the list
+/// freed as `RequestCharacterInfo` frees it, `IServer::DestroyCharacter`
+/// sent and the list's answer waited for (the server sends the list again
+/// after the delete); 0 without a server.
+pub fn destroy_character<T, S>(
+    link: &mut ClientLink<T>,
+    session: Option<&mut S>,
+    id: &[u8],
+    now: &mut dyn FnMut() -> f64,
+) -> i32
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+    S: Session + ?Sized,
+{
+    if session.is_none() {
+        return 0;
+    }
+    link.receiver.login.character_info_arrived = false;
+    link.receiver.login.characters = None;
+    link.send(ToServer::Client(ClientMessage::DestroyChar(DestroyChar {
+        character_id: id.to_vec(),
+    })));
     wait_for_server_response(link, session, |r| r.login.character_info_arrived, now)
 }
 

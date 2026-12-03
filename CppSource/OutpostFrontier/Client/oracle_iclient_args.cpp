@@ -20,6 +20,7 @@
 #include "oracle_json.h"
 #include "oracle_mode.h"
 
+#include <cstring>
 #include <list>
 #include <string>
 #include <vector>
@@ -66,10 +67,98 @@ namespace
     }
 }
 
+// The records of the argument blocks the reference passes by value carry
+// only the bytes the C++ defines (design/reference-build.md section 8). A
+// block's padding, the bytes after a string's terminator and fields the
+// sender never writes hold whatever the sender's stack held, so they can
+// differ from run to run. OracleDefine writes those bytes as zeros in the
+// recorder's copy; the record is the copy. Every block not listed keeps its
+// bytes as they are: none of them has such bytes (each is whole dwords, or
+// its narrow fields are all written).
+namespace
+{
+    template <class T, unsigned N>
+    void Zero(T (&Bytes)[N])
+    {
+        std::memset(Bytes, 0, sizeof(Bytes));
+    }
+
+    template <class T>
+    void Zero(T& Field)
+    {
+        std::memset(&Field, 0, sizeof(Field));
+    }
+
+    // The bytes of a fixed name after its terminator (all of it without one
+    // is left as it is: then every byte is the name's).
+    template <unsigned N>
+    void ZeroAfterTerminator(char (&Name)[N])
+    {
+        for (unsigned Index = 0; Index < N; ++Index)
+        {
+            if (Name[Index] == 0)
+            {
+                std::memset(Name + Index, 0, N - Index);
+                return;
+            }
+        }
+    }
+
+    template <class T>
+    void OracleDefine(T&)
+    {
+    }
+
+    // Padding.
+    void OracleDefine(XActivateEquip& V) { Zero(V.Pad_0x07); }
+    void OracleDefine(XActivateCruise& V) { Zero(V.Pad_0x06); }
+    void OracleDefine(XActivateThrusters& V) { Zero(V.Pad_0x05); }
+    void OracleDefine(XSetTarget& V)
+    {
+        Zero(V.Pad_0x06);
+        Zero(V.Pad_0x0e);
+    }
+    void OracleDefine(XGoTradelane& V) { Zero(V.Pad_0x0d); }
+    void OracleDefine(XJettisonCargo& V) { Zero(V.Pad_0x06); }
+    void OracleDefine(FServerCreateProjectileInfo& V) { Zero(V.Pad0e); }
+    void OracleDefine(FServerCreateGuidedInfo& V)
+    {
+        Zero(V.Pad26);
+        Zero(V.Pad36);
+    }
+    void OracleDefine(FCommonUpdateObjectInfo& V) { Zero(V.Pad_0x29); }
+    void OracleDefine(FServerDestroyObjectInfo& V) { Zero(V.Pad_0x05); }
+    void OracleDefine(FPayloadServerActivateObject& V) { Zero(V.Pad_0x05); }
+    void OracleDefine(FServerMissionObjectiveStateInfo& V) { Zero(V.Pad_0x05); }
+    void OracleDefine(FPayloadServerCfgInterfaceNotification& V) { Zero(V.Pad_0x09); }
+    void OracleDefine(FServerRepairObjectInfo& V) { Zero(V.Pad_0x06); }
+    void OracleDefine(FServerBurnFuseInfo& V)
+    {
+        Zero(V.Pad_0x0e);
+        Zero(V.Pad_0x19);
+    }
+    void OracleDefine(FPayloadServerSetDirective& V) { Zero(V.Pad_0x09); }
+    void OracleDefine(FServerLootDesc& V) { Zero(V.Pad47); }
+
+    // A field the sender's caller never writes.
+    void OracleDefine(FServerCharSelectVerifiedInfo& V) { Zero(V.Unused_0x04); }
+
+    // A name's bytes after its terminator.
+    void OracleDefine(FServerRequestSpaceScriptInfo& V) { ZeroAfterTerminator(V.Name); }
+
+    template <class T>
+    void DefinedHexBytes(FOracleJson& J, char const* Name, T const& Value)
+    {
+        T Defined = Value;
+        OracleDefine(Defined);
+        HexBytes(J, Name, Defined);
+    }
+}
+
 #define ORACLE_HEX_ARG(Type)                                                                    \
     void OracleArg(FOracleJson& J, char const* Name, Type const& Value)                        \
     {                                                                                           \
-        HexBytes(J, Name, Value);                                                               \
+        DefinedHexBytes(J, Name, Value);                                                        \
     }
 
 ORACLE_HEX_ARG(XActivateEquip)
@@ -99,9 +188,21 @@ ORACLE_HEX_ARG(FServerRepairObjectInfo)
 ORACLE_HEX_ARG(FServerBurnFuseInfo)
 ORACLE_HEX_ARG(FPayloadServerSetCamera)
 ORACLE_HEX_ARG(FPayloadServerSetDirective)
-ORACLE_HEX_ARG(Costume)
 
 #undef ORACLE_HEX_ARG
+
+// A Costume's accessory slots past AccessoryCount are not defined: the
+// sender fills only the counted ones, and the rest are whatever its stack
+// held (they differ from run to run and from one comm to the next). The
+// record writes them as zeros, so it carries only the defined bytes.
+void OracleArg(FOracleJson& J, char const* Name, Costume const& Value)
+{
+    Costume Defined = Value;
+    unsigned const Count = Value.AccessoryCount < 8u ? Value.AccessoryCount : 8u;
+    for (unsigned Index = Count; Index < 8u; ++Index)
+        Defined.AccessoryIds[Index] = 0;
+    HexBytes(J, Name, Defined);
+}
 
 void OracleArg(FOracleJson& J, char const* Name, Vector const& Value)
 {
@@ -208,7 +309,7 @@ void OracleArg(FOracleJson& J, char const* Name, FServerCreateLootRequest const&
     {
         J.BeginArray("Items");
         for (unsigned Index = 0; Index < Value.Count; ++Index)
-            HexBytes(J, nullptr, Value.Items[Index]);
+            DefinedHexBytes(J, nullptr, Value.Items[Index]);
         J.EndArray();
     }
     J.EndObject();
@@ -294,7 +395,10 @@ void OracleArg(FOracleJson& J, char const* Name, FServerSetMissionObjectivesInfo
 void OracleArg(FOracleJson& J, char const* Name, FServerSetGroupFeelingsInfo const& Value)
 {
     J.BeginObject(Name);
-    J.Bytes("Name", Value.Name, sizeof(Value.Name));
+    char DefinedName[sizeof(Value.Name)];
+    std::memcpy(DefinedName, Value.Name, sizeof(DefinedName));
+    ZeroAfterTerminator(DefinedName);
+    J.Bytes("Name", DefinedName, sizeof(DefinedName));
     J.Uint("RelationCount", Value.RelationCount);
     Relations(J, "Relations", Value.Relations, Value.RelationCount);
     J.EndObject();

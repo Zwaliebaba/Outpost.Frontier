@@ -79,6 +79,10 @@ pub const MAIN_COMMAND_EVENTS: [u32; 5] = [
 /// registers them.
 pub const WIN3D_INPUT_EVENTS: [u32; 12] = [5, 4, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2];
 
+/// `FGameflowHotspotHandler`'s events, in its constructor's order:
+/// `USER_MOVE` (5) and `USER_BUTTON0` (6).
+pub const GAMEFLOW_HOTSPOT_EVENTS: [u32; 2] = [5, 6];
+
 /// What the Win3D input handler reads beside the record: the software
 /// cursor (`GetClientSoftwareCursor`) for a move, the frame's wheel delta
 /// (`GetClientMouseWheel`) for event 4, and a button event's second flag
@@ -136,6 +140,31 @@ pub struct HudEvents {
     pub main: MainCommandState,
     /// The Win3D input handler's mouse state.
     pub win3d: Win3DInputState,
+    /// The Gf script manager's face's state.
+    pub gf_script: GfScriptEvents,
+    /// The gameflow's hotspot tracking (`FGameflowHotspotHandler`),
+    /// shared with the base's rooms.
+    pub hotspots: crate::base::hotspot::SharedHotspots,
+}
+
+/// What the Gf script manager's face (`FGfScriptManager`'s
+/// `Event::Handler`, [`Handler::GfScriptManager`]) reads of the client and
+/// writes back. The manager is the location's
+/// ([`crate::base::script_sequence::ScriptManager`]): the client sets
+/// `letterboxed` and the arrival caption before it dispatches, and takes
+/// the skip after, before the manager's next update reads it. Nothing
+/// between the dispatch and the update adds, removes or plays a sequence,
+/// so the marks are the ones `OnEvent` makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GfScriptEvents {
+    /// A sequence of the manager is letterboxed (`+0x06`).
+    pub letterboxed: bool,
+    /// `OnEvent(0xf)` took the event: the letterboxed sequences that play
+    /// and may be skipped are to be marked to skip
+    /// ([`crate::base::script_sequence::ScriptManager::skip`]).
+    pub skip: bool,
+    /// `G_NnArrivalText`, which `NnArrivalTextHurry` reads and clears.
+    pub arrival_text: Option<NodeId>,
 }
 
 /// A registered `Event::Handler` face: a window's, or the HUD camera's
@@ -148,6 +177,12 @@ pub enum Handler {
     MainCommand,
     /// `FWin3DInputHandler` (`win3d.cpp`).
     Win3DInput,
+    /// `G_GfScriptManager`'s face (`gf_script_object.cpp`), registered for
+    /// `USER_CANCEL` while a base or the intro base is entered.
+    GfScriptManager,
+    /// `FGameflowHotspotHandler` (`gameflow.cpp`): the base's hotspots'
+    /// hover and click (`USER_MOVE`, `USER_BUTTON0`).
+    GameflowHotspot,
 }
 
 impl PartialEq<NodeId> for Handler {
@@ -164,6 +199,11 @@ impl HudEvents {
     #[must_use]
     pub fn with_static_handlers() -> Self {
         let mut events = Self::default();
+        // The hotspots' handler first, so the Win3D input handler (later,
+        // so called first) keeps an event a window takes (D1712).
+        for msg in GAMEFLOW_HOTSPOT_EVENTS {
+            events.register_handler(Handler::GameflowHotspot, msg);
+        }
         for msg in WIN3D_INPUT_EVENTS {
             events.register_handler(Handler::Win3DInput, msg);
         }
@@ -191,8 +231,12 @@ impl HudEvents {
 
     /// `HudUnregisterCommand(handler, msg)`: every entry of the pair.
     pub fn unregister(&mut self, handler: NodeId, msg: u32) {
-        self.registry
-            .retain(|&(m, h)| m != msg || h != Handler::Node(handler));
+        self.unregister_handler_event(Handler::Node(handler), msg);
+    }
+
+    /// [`Self::unregister`] for any face.
+    pub fn unregister_handler_event(&mut self, handler: Handler, msg: u32) {
+        self.registry.retain(|&(m, h)| m != msg || h != handler);
     }
 
     /// `HudUnregisterCommandHandler(handler)`: every entry of the handler.
@@ -380,6 +424,28 @@ fn main_command_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32) -> 
     }
 }
 
+/// `FGfScriptManager::OnEvent` (`gf_script_object.cpp:1640-1660`): only
+/// `USER_CANCEL`, and only with a letterboxed sequence. Then each
+/// letterboxed sequence that plays and may be skipped is to be marked to
+/// skip ([`GfScriptEvents::skip`]), the arrival caption hurried
+/// (`NnArrivalTextHurry`) and the event taken.
+fn gf_script_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32) -> bool {
+    if msg != EVENT_CANCEL {
+        return false;
+    }
+    let mut window = {
+        let mut events = events.borrow_mut();
+        if !events.gf_script.letterboxed {
+            return false;
+        }
+        events.gf_script.skip = true;
+        events.gf_script.arrival_text
+    };
+    crate::neuronet::arrival_text::hurry(ui, &mut window);
+    events.borrow_mut().gf_script.arrival_text = window;
+    true
+}
+
 /// `FWin3DInputHandler::OnEvent`: the event to the interface. 1 is
 /// `Win3DDispatchKey(record)`, 2 the character (`Slot22` to the key focus,
 /// else the registered objects), 4 the wheel at the frame's delta, 5 the
@@ -436,6 +502,16 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
         }
         Handler::MainCommand => main_command_on_event(ui, events, msg),
         Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
+        Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
+        Handler::GameflowHotspot => {
+            let hotspots = Rc::clone(&events.borrow().hotspots);
+            let mut tracker = hotspots.borrow_mut();
+            match msg {
+                5 => tracker.on_move(win3d.cursor),
+                6 => tracker.on_button(win3d.cursor, record.down),
+                _ => false,
+            }
+        }
     }) {
         return true;
     }
@@ -526,6 +602,12 @@ impl UiServices for EventServices {
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.inner.knowledge_map_reveal(ids);
     }
+    fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
+        self.inner.fmt_name_ids(tag, id)
+    }
+    fn set_game_session_flags(&mut self, mask: u32, set: bool) {
+        self.inner.set_game_session_flags(mask, set);
+    }
     fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
         self.inner.data_file(path)
     }
@@ -596,6 +678,82 @@ mod tests {
         events.unregister(c, EVENT_CANCEL);
         events.unregister_all(b);
         assert_eq!(events.registry, [(15, Handler::Node(a))]);
+    }
+
+    /// The interface with the arrival caption's class, and the caption.
+    fn with_caption() -> (Ui, NodeId) {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::arrival_text::register(&mut ui.factory);
+        let mut window = None;
+        let id = crate::neuronet::arrival_text::ensure(&mut ui, &mut window).expect("caption");
+        (ui, id)
+    }
+
+    fn caption_delay(ui: &Ui, id: NodeId) -> f32 {
+        ui.widget::<crate::neuronet::arrival_text::NnArrivalText>(id)
+            .expect("live")
+            .delay
+    }
+
+    #[test]
+    fn the_script_manager_takes_a_cancel_with_a_letterboxed_sequence() {
+        let (mut ui, caption) = with_caption();
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        {
+            let mut e = events.borrow_mut();
+            e.register_handler(Handler::GfScriptManager, EVENT_CANCEL);
+            e.gf_script.letterboxed = true;
+            e.gf_script.arrival_text = Some(caption);
+            e.record.down = true;
+        }
+        // Another event is not the manager's.
+        assert!(!dispatch(&mut ui, &events, 0x10, 1));
+        assert!(!events.borrow().gf_script.skip);
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert!(events.borrow().gf_script.skip);
+        assert_eq!(caption_delay(&ui, caption), 1.0, "the caption hurried");
+        // A second press: the caption's delay is already 1.
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert_eq!(events.borrow().gf_script.arrival_text, Some(caption));
+    }
+
+    #[test]
+    fn without_a_letterboxed_sequence_the_cancel_falls_through() {
+        let (mut ui, caption) = with_caption();
+        let earlier = ui.alloc(None);
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        {
+            let mut e = events.borrow_mut();
+            e.register_handler(Handler::GfScriptManager, EVENT_CANCEL);
+            e.gf_script.arrival_text = Some(caption);
+            e.push_cancel(earlier, 0);
+            e.record.down = true;
+        }
+        // The manager declines; the cancel stack's window is popped.
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert!(events.borrow().cancel_stack().is_empty());
+        assert!(!events.borrow().gf_script.skip);
+        assert_eq!(caption_delay(&ui, caption), 4.0, "no hurry");
+        // With a letterboxed sequence the manager takes it before the stack.
+        events.borrow_mut().push_cancel(earlier, 0);
+        events.borrow_mut().gf_script.letterboxed = true;
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert_eq!(events.borrow().cancel_stack(), [earlier]);
+        // A window registered after the manager is asked first.
+        let page = ui.alloc(None);
+        events.borrow_mut().register(page, EVENT_CANCEL);
+        assert_eq!(
+            events.borrow().handlers(EVENT_CANCEL, 0),
+            [Handler::GfScriptManager, Handler::Node(page)]
+        );
+        // The input focus filters the manager out of mode 1.
+        events.borrow_mut().gf_script.skip = false;
+        events.borrow_mut().push_input_focus(page);
+        assert_eq!(events.borrow().handlers(EVENT_CANCEL, 1), [page]);
+        events
+            .borrow_mut()
+            .unregister_handler_event(Handler::GfScriptManager, EVENT_CANCEL);
+        assert_eq!(events.borrow().handlers(EVENT_CANCEL, 0), [page]);
     }
 
     #[test]
@@ -766,7 +924,7 @@ mod tests {
             ]
             .map(|m| (m, Handler::MainCommand))
         );
-        assert_eq!(events.borrow().registry.len(), 17);
+        assert_eq!(events.borrow().registry.len(), 19);
         assert_eq!(MAIN_COMMAND_EVENTS, [0xc5, 0x14, 0x15, 0x17, 0xcb]);
         // A screen registered later is called first for the same event.
         let screen = ui.alloc(None);

@@ -18,12 +18,54 @@ use neuron_core::scene::InstanceId;
 use super::spawn::ProjectileSpawn;
 use super::{DamageState, Hit, HitRule, NoServerHooks, ServerHooks, TickList, World, WorldEvent};
 
+/// A collision group split off its owner (`CArchGroup::Destroy` with the
+/// separated fate, the owner's `notify(7)`): what the client's
+/// `SpawnPartDebris` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupSeparation {
+    /// The owner.
+    pub owner: ObjHandle,
+    /// The group's sub-object id.
+    pub group: SubObjId,
+    /// The piece (`RetreiveDestroyedObj`).
+    pub piece: ObjHandle,
+    /// The group's `debris_type`.
+    pub debris_type: u32,
+    /// The group's `separation_explosion`.
+    pub separation_explosion: u32,
+}
+
 fn e(v: f32) -> f64 {
     f64::from(v)
 }
 
 fn r(v: f64) -> f32 {
     v as f32
+}
+
+fn neg(v: Vector) -> Vector {
+    Vector::new(-v.x, -v.y, -v.z)
+}
+
+/// One collision event of a system, resolved (`ResolveCollisionSide` on
+/// each side): the objects and the sub-objects hit, the contact point, the
+/// surface normal toward `a` and `a`'s velocity relative to `b`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    /// The first side.
+    pub a: ObjHandle,
+    /// Its sub-object.
+    pub sub_a: SubObjId,
+    /// The second side.
+    pub b: ObjHandle,
+    /// Its sub-object.
+    pub sub_b: SubObjId,
+    /// The contact point.
+    pub point: Vector,
+    /// The surface normal, toward `a`.
+    pub normal: Vector,
+    /// `a`'s velocity relative to `b` at the contact.
+    pub relative_velocity: Vector,
 }
 
 impl World {
@@ -122,14 +164,17 @@ impl World {
         guns: &[SubObjId],
         aim: Option<Vector>,
     ) -> Vec<(SubObjId, FireResult)> {
-        self.fire_made(h, guns, aim).0
+        self.fire_made(h, guns, aim, false).0
     }
 
     /// [`World::fire`] from the AI (`AiCommand::FireGuns`): the shot, then
     /// the server's part of it after the behaviour tick
-    /// ([`super::ServerRequest::Fired`]).
+    /// ([`super::ServerRequest::Fired`]). In single player the bullets are
+    /// left to the client, which makes its own from the fire notice
+    /// (`SrvGun::fire` launches them only outside single player, D651).
     pub(crate) fn fire_for_ai(&mut self, h: ObjHandle, guns: &[SubObjId], aim: Option<Vector>) {
-        let (results, guided) = self.fire_made(h, guns, aim);
+        let client_bullets = self.config.single_player;
+        let (results, guided) = self.fire_made(h, guns, aim, client_bullets);
         self.push_server_request(super::ServerRequest::Fired {
             ship: h,
             aim,
@@ -138,13 +183,15 @@ impl World {
         });
     }
 
-    /// [`World::fire`] with the guided munitions it made and their guns.
+    /// [`World::fire`] with the guided munitions it made and their guns;
+    /// with `client_bullets` an unguided munition launches nothing.
     #[allow(clippy::type_complexity)]
     fn fire_made(
         &mut self,
         h: ObjHandle,
         guns: &[SubObjId],
         aim: Option<Vector>,
+        client_bullets: bool,
     ) -> (Vec<(SubObjId, FireResult)>, Vec<(SubObjId, ObjHandle)>) {
         let mut out = Vec::new();
         let mut made_guided = Vec::new();
@@ -232,6 +279,9 @@ impl World {
             let Some(m) = munition else {
                 continue;
             };
+            if client_bullets && m.seeker == 0 {
+                continue;
+            }
             for shot in shots {
                 let spawn = ProjectileSpawn {
                     archetype: m.nickname,
@@ -264,6 +314,14 @@ impl World {
             log.push((owner_id, out.clone()));
         }
         (out, made_guided)
+    }
+
+    /// `CELauncher::cast(equip)->GetAmmoCount()`: the ammunition of one
+    /// launcher (a gun or a dropper) of an equipped object, -1 for a
+    /// projectile that needs none; `None` when the item is no launcher.
+    #[must_use]
+    pub fn launcher_ammo_count(&self, h: ObjHandle, id: SubObjId) -> Option<i32> {
+        self.launch_context(h, id).map(|cx| cx.ammo)
     }
 
     /// The launcher part of an object's gun or dropper.
@@ -535,6 +593,27 @@ impl World {
     /// (`PhySys::GenerateCollisions`), then every collision event, each side
     /// reporting itself (`on_collision`).
     pub(crate) fn process_collisions(&mut self, system: u32, hooks: &mut dyn ServerHooks) {
+        self.generate_beam_collisions(system, false);
+        for c in self.resolved_contacts(system) {
+            self.on_collision(c.a, c.sub_a, c.b, c.sub_b, c.point, hooks);
+            self.on_collision(c.b, c.sub_b, c.a, c.sub_a, c.point, hooks);
+        }
+    }
+
+    /// The single-player client's collision pass
+    /// (`ClientObjDb_ProcessCollisions`): every live bullet's ray, then the
+    /// collision events resolved to their objects and sub-objects, which
+    /// the client's objects answer (`Slot194` on each side). Nothing acts
+    /// here.
+    pub fn client_contacts(&mut self, system: u32) -> Vec<Contact> {
+        self.generate_beam_collisions(system, true);
+        self.resolved_contacts(system)
+    }
+
+    /// `PhySys::GenerateCollisions` of every bullet of the system that is
+    /// not dead: its ray from where it last was to where it is. The client
+    /// (`client`) also skips a bullet whose life is below 0 or NaN.
+    fn generate_beam_collisions(&mut self, system: u32, client: bool) {
         for h in self.list(system, TickList::Beams) {
             let Some(o) = self.objects.get(h) else {
                 continue;
@@ -542,7 +621,7 @@ impl World {
             let KindData::Beam(b) = &o.data else {
                 continue;
             };
-            if o.dead {
+            if o.dead || (client && !b.projectile.is_alive()) {
                 continue;
             }
             let pos = o.engine.position;
@@ -570,11 +649,19 @@ impl World {
                 let _ = world.generate_beam_collision(&query);
             }
         }
+    }
+
+    /// The system's collision events (`PhySys::GetCollisions`), each side
+    /// resolved to its object and sub-object (`ResolveCollisionSide`); an
+    /// event with a side the world does not know, or with one object on
+    /// both sides, is dropped.
+    fn resolved_contacts(&self, system: u32) -> Vec<Contact> {
         let events: Vec<_> = self
             .physics
             .world(system)
             .map(|w| w.collisions().to_vec())
             .unwrap_or_default();
+        let mut out = Vec::with_capacity(events.len());
         for ev in events {
             let (a, b) = (
                 ObjHandle::from_key(ev.object_a),
@@ -603,14 +690,64 @@ impl World {
                     .get(h)
                     .is_some_and(|o| o.kind == ObjectKind::Guided)
             };
-            let ((a, sub_a), (b, sub_b)) = if guided(self, b) && !guided(self, a) {
+            let swap = guided(self, b) && !guided(self, a);
+            let (normal, relative_velocity) = if swap {
+                (neg(ev.surface_normal), neg(ev.relative_velocity))
+            } else {
+                (ev.surface_normal, ev.relative_velocity)
+            };
+            let ((a, sub_a), (b, sub_b)) = if swap {
                 ((b, sub_b), (a, sub_a))
             } else {
                 ((a, sub_a), (b, sub_b))
             };
-            self.on_collision(a, sub_a, b, sub_b, ev.point, hooks);
-            self.on_collision(b, sub_b, a, sub_a, ev.point, hooks);
+            out.push(Contact {
+                a,
+                sub_a,
+                b,
+                sub_b,
+                point: ev.point,
+                normal,
+                relative_velocity,
+            });
         }
+        out
+    }
+
+    /// A bullet's hit on the client (`FClientBeamGameobj::Slot194`'s
+    /// zeroed velocity and its end, `Slot1b0` without an explosion): the
+    /// bullet stops and is dead, so it neither moves nor hits again; the
+    /// beam list's update lets it go. False for anything but a live bullet.
+    pub fn end_bullet(&mut self, h: ObjHandle) -> bool {
+        let Some(o) = self.objects.get_mut(h) else {
+            return false;
+        };
+        let KindData::Beam(b) = &mut o.data else {
+            return false;
+        };
+        if o.dead || !b.projectile.is_alive() {
+            return false;
+        }
+        b.velocity = Vector::ZERO;
+        b.projectile.set_dead();
+        true
+    }
+
+    /// `FClientGameobj::Slot1ac`'s damage: the speed of `own` relative to
+    /// `other` (`sqrt((x*x + z*z) + y*y)`, stored to a float), then
+    /// `Collision::CalcCollisionDamage(speed, other's mass, own mass)`.
+    #[must_use]
+    pub fn contact_damage(&self, own: ObjHandle, other: ObjHandle) -> f32 {
+        let other_vel = self.velocity(other);
+        let own_vel = self.velocity(own);
+        let rx = r(e(own_vel.x) - e(other_vel.x));
+        let ry = r(e(own_vel.y) - e(other_vel.y));
+        let rz = r(e(own_vel.z) - e(other_vel.z));
+        let own_mass = self.mass(own);
+        let other_mass = self.mass(other);
+        let speed = r(((e(rx) * e(rx) + e(rz) * e(rz)) + e(ry) * e(ry)).sqrt());
+        let factor = self.data.constants.general.collision_damage_factor;
+        calc_collision_damage_scaled(factor, speed, other_mass, own_mass)
     }
 
     /// `StarSystem_ResolveCollisionSide` (`Server/IServerImpl.cpp:3610`):
@@ -1036,12 +1173,11 @@ impl World {
             if id == SUBOBJ_ID_POWER {
                 eq.power = entry.hit_pts;
             } else if neuron_core::id::sub_object::is_arch_group_id(id) {
+                // `EqObj::apply_group_entry`: the hit points only; in
+                // single player the client destroys the group
+                // ([`World::client_destroy_groups`]).
                 if let Some(g) = eq.arch_groups.iter_mut().find(|g| g.id == id) {
                     g.hit_pts = entry.hit_pts;
-                    if single_player && (entry.fate != Fate::None || entry.hit_pts <= 0.0) {
-                        g.state = GroupState::Destroyed;
-                        g.fate = entry.fate;
-                    }
                 }
             } else if neuron_core::id::sub_object::is_equip_id(id)
                 && let Some(equip) = eq.equipment.by_id_mut(id)
@@ -1160,7 +1296,48 @@ impl World {
                 }
             }
         }
-        // `DestroyGroups`: kill, then the `DestroyDeadGroups` sweep.
+        let _ = self.destroy_groups(h, list);
+        let solar = self
+            .objects
+            .get(h)
+            .is_some_and(|o| o.kind == ObjectKind::Solar);
+        if let Some(eq) = self
+            .objects
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+        {
+            eq.equipment.clean_up(solar);
+        }
+    }
+
+    /// The client's part of a damage list in single player
+    /// (`FClientEquippedObj`'s damage slot, `client_gameobj.cpp:1411`,
+    /// `CEqObj::destroy_sub_objs(Damage, true)`), as far as the collision
+    /// groups go ([`World::destroy_groups`]): the groups the entries give a
+    /// fate are killed and destroyed, and each separation is answered for
+    /// the client's `notify(7)` (`SpawnPartDebris`). The items' part is
+    /// not run here (D1429).
+    pub fn client_destroy_groups(
+        &mut self,
+        h: ObjHandle,
+        list: &DamageList,
+    ) -> Vec<GroupSeparation> {
+        if self.objects.get(h).is_none_or(|o| o.equipped.is_none()) {
+            return Vec::new();
+        }
+        self.destroy_groups(h, list)
+    }
+
+    /// `CArchGroupManager::DestroyGroups(List)` (`common_carchgroup.cpp:
+    /// 834-866`): each entry for a group with a fate kills that group with
+    /// it unless it is dead already, then every killed group destroys its
+    /// lower groups and itself. The separations, in order.
+    pub(crate) fn destroy_groups(
+        &mut self,
+        h: ObjHandle,
+        list: &DamageList,
+    ) -> Vec<GroupSeparation> {
+        let mut out = Vec::new();
         if let Some(eq) = self
             .objects
             .get_mut(h)
@@ -1188,21 +1365,11 @@ impl World {
                 .group(h, id)
                 .is_some_and(|g| g.state == GroupState::Killed);
             if killed {
-                self.destroy_lower_groups(h, id);
-                self.destroy_group_state(h, id);
+                self.destroy_lower_groups(h, id, &mut out);
+                out.extend(self.destroy_group_state(h, id));
             }
         }
-        let solar = self
-            .objects
-            .get(h)
-            .is_some_and(|o| o.kind == ObjectKind::Solar);
-        if let Some(eq) = self
-            .objects
-            .get_mut(h)
-            .and_then(|o| o.equipped.as_deref_mut())
-        {
-            eq.equipment.clean_up(solar);
-        }
+        out
     }
 
     /// The object's collision groups' ids in the group map's order (by id).
@@ -1233,7 +1400,12 @@ impl World {
     /// it is killed or destroyed; a living one is deleted (the C++ warns).
     /// When the deleted group was the first, the walk resumes at the last
     /// one, as the C++ port's iterator does.
-    fn destroy_lower_groups(&mut self, h: ObjHandle, dead: SubObjId) {
+    fn destroy_lower_groups(
+        &mut self,
+        h: ObjHandle,
+        dead: SubObjId,
+        out: &mut Vec<GroupSeparation>,
+    ) {
         let Some(dead_group) = self.group(h, dead).cloned() else {
             return;
         };
@@ -1249,8 +1421,8 @@ impl World {
                 continue;
             }
             if g.is_dead() {
-                self.destroy_lower_groups(h, id);
-                self.destroy_group_state(h, id);
+                self.destroy_lower_groups(h, id, out);
+                out.extend(self.destroy_group_state(h, id));
             } else {
                 let first = self.group_ids(h).first() == Some(&id);
                 if let Some(eq) = self
@@ -1268,35 +1440,243 @@ impl World {
     }
 
     /// `CArchGroup::Destroy` (`common_carchgroup.cpp:186-256`): a separable
-    /// group on a live root instance leaves the object's body: with the
-    /// health proxy's or a loot fate in place (`DetachInstanceInPlace`, its
-    /// parts gone); separated (fate 2), the C++ splits it off into a debris
-    /// object with the explosive impulses, which the world does not (D1083:
-    /// its parts are gone in place too). The group is destroyed (state 3).
-    pub(crate) fn destroy_group_state(&mut self, h: ObjHandle, id: SubObjId) {
-        let Some(g) = self
+    /// group on a live root instance leaves the object's body. Separated
+    /// (fate 2) in single player (outside it the parts go in place, D1083):
+    /// `ComputeExplosiveImpulses` of its root, `DetachInstance`
+    /// (`PhySys_SplitInstance`, [`World::split_instance`]) into a piece with
+    /// the group's mass and inertia named after the owner's id, the child
+    /// push on the piece and the parent push on the owner at the point, and
+    /// the owner's `notify(7)`: the separation is answered. With the health
+    /// proxy's or a loot fate the parts go in place (`DetachInstanceInPlace`,
+    /// `notify(8)`). The group is destroyed (state 3).
+    pub(crate) fn destroy_group_state(
+        &mut self,
+        h: ObjHandle,
+        id: SubObjId,
+    ) -> Option<GroupSeparation> {
+        let g = self
             .objects
             .get_mut(h)
             .and_then(|o| o.equipped.as_deref_mut())
-            .and_then(|eq| eq.arch_groups.iter_mut().find(|g| g.id == id))
-        else {
-            return;
-        };
+            .and_then(|eq| eq.arch_groups.iter_mut().find(|g| g.id == id))?;
         let root = if g.separable {
             g.root_instance.take()
         } else {
             None
         };
         let fate = g.fate;
+        let arch = (
+            g.mass,
+            g.rotation_inertia,
+            g.parent_impulse,
+            g.child_impulse,
+            g.debris_type,
+            g.separation_explosion,
+        );
         g.state = GroupState::Destroyed;
-        if let Some(root) = root
-            && matches!(
-                fate,
-                Fate::Separated | Fate::HealthProxy | Fate::Loot | Fate::LootSilent
-            )
-        {
-            self.detach_instance_in_place(h, root);
+        let root = root?;
+        match fate {
+            // Outside single player the separated group's parts go in place
+            // until the server's split comes with P6 (D1083).
+            Fate::Separated if !self.config.single_player => {
+                self.detach_instance_in_place(h, root);
+                None
+            }
+            Fate::Separated => {
+                let (mass, inertia, parent_impulse, child_impulse, debris_type, explosion) = arch;
+                let (parent, child, point) = self.explosive_impulses(root);
+                let scale = |v: Vector, k: f32| {
+                    Vector::new(r(e(v.x) * e(k)), r(e(v.y) * e(k)), r(e(v.z) * e(k)))
+                };
+                let (parent, child) = (scale(parent, parent_impulse), scale(child, child_impulse));
+                let owner_id = self.objects.get(h).map_or(0, |o| o.simple.id);
+                let parms = neuron_core::physics::CreateParms {
+                    mass,
+                    linear_damping: 0.0,
+                    angular_damping: Vector::ZERO,
+                    name: crate::object::projectile::itoa_radix24(owner_id),
+                    enable_collisions: false,
+                    inertia: inertia.map(Vector::from_words),
+                };
+                let piece = self.split_instance(h, root, parms)?;
+                if let Some(g) = self
+                    .objects
+                    .get_mut(h)
+                    .and_then(|o| o.equipped.as_deref_mut())
+                    .and_then(|eq| eq.arch_groups.iter_mut().find(|g| g.id == id))
+                {
+                    g.destroyed_obj = Some(piece);
+                }
+                self.add_impulse_at_point(piece, child, point);
+                self.add_impulse_at_point(h, parent, point);
+                Some(GroupSeparation {
+                    owner: h,
+                    group: id,
+                    piece,
+                    debris_type,
+                    separation_explosion: explosion,
+                })
+            }
+            Fate::HealthProxy | Fate::Loot | Fate::LootSilent => {
+                self.detach_instance_in_place(h, root);
+                None
+            }
+            _ => None,
         }
+    }
+
+    /// `ComputeExplosiveImpulses(instance)` (`Common/common_misc.cpp:
+    /// 1272-1329`): the parent's push, the child's push and the point. For
+    /// a joint of types 1 to 4 the point is the joint's offset turned by
+    /// the instance's orientation and added to its position, the child's
+    /// push its origin turned by the parent's orientation, the parent's
+    /// the direction from the position to the point; otherwise the point
+    /// is the position, the child's push the offset turned by the parent's
+    /// orientation and the parent's its opposite. Both pushes are
+    /// normalised (a zero one stays).
+    pub(crate) fn explosive_impulses(&self, instance: InstanceId) -> (Vector, Vector, Vector) {
+        fn normalised(v: Vector) -> Vector {
+            let len = ((e(v.x) * e(v.x) + e(v.y) * e(v.y)) + e(v.z) * e(v.z)).sqrt();
+            if len == 0.0 {
+                return v;
+            }
+            let inv = 1.0 / len;
+            Vector::new(r(inv * e(v.x)), r(inv * e(v.y)), r(inv * e(v.z)))
+        }
+        let parent = self.scene.instance_parent(Some(instance));
+        let relative = self
+            .scene
+            .instance_relative(Some(instance))
+            .copied()
+            .unwrap_or_default();
+        let count = i32::from_ne_bytes(relative.code().to_ne_bytes());
+        let position = self.scene.instance_position(Some(instance));
+        if count > 0 && count <= 4 {
+            let orient = self.scene.instance_orientation(Some(instance));
+            let local = neuron_core::math::transform_matrix(&orient, relative.offset());
+            let point = Vector::new(
+                r(e(position.x) + e(local.x)),
+                r(e(position.y) + e(local.y)),
+                r(e(position.z) + e(local.z)),
+            );
+            let parent_orient = self.scene.instance_orientation(parent);
+            let child = normalised(neuron_core::math::transform_matrix(
+                &parent_orient,
+                relative.origin(),
+            ));
+            let position = self.scene.instance_position(Some(instance));
+            let linear = normalised(Vector::new(
+                r(e(point.x) - e(position.x)),
+                r(e(point.y) - e(position.y)),
+                r(e(point.z) - e(position.z)),
+            ));
+            return (linear, child, point);
+        }
+        let parent_orient = self.scene.instance_orientation(parent);
+        let child = normalised(neuron_core::math::transform_matrix(
+            &parent_orient,
+            relative.offset(),
+        ));
+        (Vector::new(-child.x, -child.y, -child.z), child, position)
+    }
+
+    /// `DetachInstance(instance, parms)` on a part of `owner`
+    /// (`PhySys_SplitInstance`, `Common/common_physys_build.cpp:1019-1105`):
+    /// the joint to its parent goes, and the instance becomes a plain
+    /// object of the owner's archetype at the instance's frame, with a
+    /// polygon body of its own part (the default part without one) made
+    /// from `parms`; the instances below it and their part-map entries
+    /// move to it (the owner's body drops those parts), its collisions are
+    /// on when the owner's are, and it takes the owner's velocity.
+    pub(crate) fn split_instance(
+        &mut self,
+        owner: ObjHandle,
+        instance: InstanceId,
+        parms: neuron_core::physics::CreateParms,
+    ) -> Option<ObjHandle> {
+        use crate::object::{EngineObject, Object, Physical, Simple};
+        let o = self.objects.get(owner)?;
+        let (system, archetype, kind) = (o.physical.system, o.archetype, o.kind);
+        let (orientation, position) = self.instance_frame(Some(instance));
+        self.scene.destroy_joint(Some(instance));
+        self.scene.set_instance_matrix(
+            Some(instance),
+            &neuron_core::math::Transform::new(orientation, position),
+        );
+        self.scene.update_instance(Some(instance), 0);
+        let (_, crc) = self.scene.instance_name(Some(instance));
+        let tree = self.instance_tree(Some(instance));
+        let mut moved = Vec::new();
+        if let Some(o) = self.objects.get_mut(owner) {
+            o.physical.part_map.retain(|p| {
+                if p.instance.is_some_and(|i| tree.contains(&i)) {
+                    moved.push(*p);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let obj = Object {
+            kind: ObjectKind::Object,
+            archetype,
+            arch_mass: 0.0,
+            engine: EngineObject {
+                instance: Some(instance),
+                orientation,
+                position,
+                ..EngineObject::default()
+            },
+            physical: Physical {
+                system,
+                part_map: moved,
+                ..Physical::default()
+            },
+            simple: Simple::default(),
+            equipped: None,
+            data: KindData::Object,
+            dead: false,
+            transit: None,
+        };
+        let piece = self.insert(system, obj);
+        for i in &tree {
+            if self.instances.get(i) == Some(&owner) {
+                self.instances.insert(*i, piece);
+            }
+        }
+        let path = self.archetype_path(kind, archetype);
+        let parts = self.surface_parts(archetype, &path);
+        let (geometry, _) = World::part_geometry(parts.as_ref(), crc);
+        let mass_center = geometry.mass_center;
+        let mut ledge_parts: Vec<u32> = geometry.ledges.iter().map(|l| l.part_id).collect();
+        ledge_parts.sort_unstable();
+        ledge_parts.dedup();
+        let pin = !self.config.single_player;
+        let owner_collides = self
+            .body(owner)
+            .and_then(|(s, b)| self.physics.world(s).map(|w| w.collision_state(b)))
+            .unwrap_or(false);
+        let velocity = self.velocity(owner);
+        let world = self.physics.world_mut(system)?;
+        let body = world.create_body(neuron_core::physics::BodyDesc {
+            user_key: piece.to_key(),
+            geometry,
+            parms,
+            position,
+            orientation,
+            pin_mass_center: pin,
+        });
+        world.set_client_class(body, ObjectKind::Object.class());
+        world.set_collision_state(body, owner_collides);
+        if let Some(o) = self.objects.get_mut(piece) {
+            o.physical.body = Some(body);
+            o.physical.mass_center = mass_center;
+            o.physical.ledge_parts = ledge_parts;
+        }
+        self.refresh_parts(piece);
+        self.refresh_parts(owner);
+        self.add_to_velocity(piece, velocity);
+        Some(piece)
     }
 
     /// `CAttachedEquip::Disconnect` for a destroyed item on a server

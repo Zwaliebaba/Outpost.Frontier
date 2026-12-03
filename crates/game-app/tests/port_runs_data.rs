@@ -9,12 +9,16 @@
 //!
 //! - `session.jsonl`: the screen changes, the dumps, the waits and the
 //!   script lines' results (`game_app::oracle::compare::exe_session_records`,
-//!   with its D1107 mask; the screenshots' names compared) up to and
-//!   including the `until` dump.
+//!   the screenshots' names compared) up to and including the `until` dump.
 //! - `tree.jsonl`: each listed dump's head and nodes, with the masks of the
-//!   port's menu run (`compare::PORT_RUN`) and D290's tolerance; the port's
+//!   port's menu run (`compare::PORT_RUN`) and its bounded tolerances
+//!   (`compare::PORT_RUN_TOLERANCES`, none at present); the port's
 //!   dump is renumbered to the C++ one's, since a screen the port changes
 //!   differently moves the numbers.
+//! - the line's `streams` (`iclient.jsonl`, `audio.jsonl`): every record
+//!   up to the frame of the `until` dump, inclusive (each run's own frame;
+//!   the C++ one's when the port's run has no such dump), with the stream
+//!   masks of `port_run_masks.txt`, each counted under its row.
 //!
 //! A comparison that judges nothing fails: each C++ run must have its
 //! dumps and their nodes, and the list must name a run.
@@ -23,7 +27,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use game_app::oracle::compare;
-use game_app::oracle::port_runs::{self, PortRun, PortRunMask};
+use game_app::oracle::port_runs::{self, PortRun, PortRunMask, Stream, Verdict};
 
 fn fixture(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -198,6 +202,72 @@ fn without_absent_roots(lines: &[String]) -> (Vec<String>, Vec<(&'static str, us
     (out, taken)
 }
 
+/// The frame of a session record.
+fn record_frame(line: &str) -> u32 {
+    port_runs::record_frame(line).unwrap_or_else(|| panic!("a record without a frame: {line}"))
+}
+
+/// One stream of a port run against its C++ run, each up to its own
+/// `until` frame; true when equal.
+fn compare_stream(
+    port: &Path,
+    cpp: &Path,
+    run: &PortRun,
+    stream: Stream,
+    port_until: u32,
+    cpp_until: u32,
+    masks: &[PortRunMask],
+) -> bool {
+    let file = stream.file();
+    let port_lines = if port.join(file).exists() {
+        lines(port, file)
+    } else {
+        println!("{}: the port's run wrote no {file}", run.name);
+        Vec::new()
+    };
+    let mut counts = Vec::new();
+    let cpp_records = port_runs::stream_records(
+        &lines(cpp, file),
+        cpp_until,
+        masks,
+        &run.name,
+        stream,
+        &mut counts,
+    );
+    let mut port_counts = Vec::new();
+    let port_records = port_runs::stream_records(
+        &port_lines,
+        port_until,
+        masks,
+        &run.name,
+        stream,
+        &mut port_counts,
+    );
+    for (row, n) in &counts {
+        println!("{file}: {row}: {n} C++ values masked (port_run_masks.txt)");
+    }
+    for (row, n) in &port_counts {
+        println!("{file}: {row}: {n} port values masked (port_run_masks.txt)");
+    }
+    let verdict = port_runs::judge(&port_records, &cpp_records);
+    assert!(
+        verdict != Verdict::NothingJudged,
+        "{}: {file} has no records up to frame {cpp_until} to compare",
+        run.cpp
+    );
+    // The report prints the records that differ; its answer is the verdict's.
+    let wrapped = |lines: Vec<String>| compare::Masked {
+        lines,
+        ..compare::Masked::default()
+    };
+    let _ = report(
+        &format!("{file} to frame {cpp_until}"),
+        &wrapped(port_records),
+        &wrapped(cpp_records),
+    );
+    verdict.passes()
+}
+
 /// One port run against its C++ run; true when every comparison is equal.
 fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
     println!("== {} against {}", run.name, run.cpp);
@@ -218,6 +288,12 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
         &compare::exe_session_records(&port_session[..port_upto]),
         &compare::exe_session_records(&cpp_session[..=cpp_at]),
     );
+    let cpp_until = record_frame(&cpp_session[cpp_at]);
+    let port_until = labelled_dump(&port_session, &run.until)
+        .map_or(cpp_until, |(i, _)| record_frame(&port_session[i]));
+    for stream in &run.streams {
+        equal &= compare_stream(&port, &cpp, run, *stream, port_until, cpp_until, masks);
+    }
     let heights = std::env::var_os("OUTPOST_CLIENT_ORACLE_MASK_HEIGHTS").is_none();
     for label in &run.trees {
         let (_, cpp_dump) = labelled_dump(&cpp_session, label)
@@ -251,6 +327,19 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
     equal
 }
 
+/// Whether the job ran the port run `name`: `OUTPOST_PORT_RUNS` names the
+/// runs a branch's job runs (the client-oracle workflow), and unset or empty
+/// means every run of `port_runs.txt`.
+fn selected(name: &str) -> bool {
+    let only = std::env::var("OUTPOST_PORT_RUNS").unwrap_or_default();
+    let ran =
+        only.split_whitespace().next().is_none() || only.split_whitespace().any(|n| n == name);
+    if !ran {
+        println!("{name}: not run on this branch (OUTPOST_PORT_RUNS); not compared");
+    }
+    ran
+}
+
 #[test]
 fn the_port_runs_equal_the_cpp_clients() {
     let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
@@ -262,6 +351,7 @@ fn the_port_runs_equal_the_cpp_clients() {
     };
     let differing: Vec<&str> = runs
         .iter()
+        .filter(|run| selected(&run.name))
         .filter(|run| !compare_run(&root, run, &masks))
         .map(|run| run.name.as_str())
         .collect();

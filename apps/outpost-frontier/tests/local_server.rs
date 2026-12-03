@@ -41,6 +41,9 @@ fn the_local_server_starts_on_outdir_and_answers_the_connection() {
     let (mut session, mut client) =
         start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
     assert!(session.single_player());
+    // The client takes over what the server announces as destroyed (O64);
+    // without it no death of single player explodes.
+    assert!(session.world_ref().config().client_hand_over);
 
     let mut frames = Vec::new();
     for _ in 0..3 {

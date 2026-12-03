@@ -77,7 +77,7 @@ use super::{Arena, DamageList, ObjHandle, Object};
 pub use ai::ManagerHook;
 pub use animate::ActivateResult;
 pub use cargo::{ScanResult, ScannedEquip};
-pub use combat::damage_sub_obj;
+pub use combat::{Contact, GroupSeparation, damage_sub_obj};
 pub use launch_action::{LAUNCH_ACTION_CALLBACK, LAUNCH_COAST_TIME, LAUNCH_DECEL_TIME};
 pub use sensors::{EquipStatus, EquipmentVal, equipment_val};
 pub use solar_partition::SolarPartition;
@@ -611,6 +611,18 @@ impl World {
         (&mut self.vibes, &self.reputation)
     }
 
+    /// The vibe store and the reputation registry, to read (the single
+    /// player client's reads of Common's shared store).
+    #[must_use]
+    pub fn vibe_store(
+        &self,
+    ) -> (
+        &crate::data::vibe::Vibes,
+        &crate::data::reputation::Reputation,
+    ) {
+        (&self.vibes, &self.reputation)
+    }
+
     /// The run-time reputation registry.
     #[must_use]
     pub fn reputation(&self) -> &crate::data::reputation::Reputation {
@@ -697,6 +709,17 @@ impl World {
     #[must_use]
     pub fn scene(&self) -> &Engine {
         &self.scene
+    }
+
+    /// `GetInstanceExtent(instance, flags)` on the scene: with flag 1 the
+    /// instance's own sphere, else the sphere around its subtree (cached);
+    /// the centre in the instance's space, -1 for a missing instance.
+    pub fn instance_extent(
+        &mut self,
+        instance: Option<neuron_core::scene::InstanceId>,
+        flags: u32,
+    ) -> (f32, Vector) {
+        self.scene.instance_extent(instance, flags)
     }
 
     /// `EngineObject::get_centered_radius`: the object's radius and its
@@ -800,6 +823,23 @@ impl World {
         std::mem::take(&mut self.server_requests)
     }
 
+    /// The players' notices of the AI wrappers' changes
+    /// (`ServerRequest::Changed`) not handed to the server yet, oldest
+    /// first; the world forgets them and keeps every other request in its
+    /// order. The server tells a change a call of its own made outside a
+    /// behaviour tick at once, as the C++ wrappers notify inside the call.
+    pub fn take_changed_requests(&mut self) -> Vec<(ObjHandle, AiChange)> {
+        let mut changed = Vec::new();
+        self.server_requests.retain(|r| match r {
+            ServerRequest::Changed { ship, change } => {
+                changed.push((*ship, *change));
+                false
+            }
+            _ => true,
+        });
+        changed
+    }
+
     pub(crate) fn push_server_request(&mut self, request: ServerRequest) {
         self.server_requests.push(request);
     }
@@ -883,6 +923,14 @@ impl World {
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
             world.set_collision_state(body, false);
         }
+    }
+
+    /// A client-owned object let go (decision O66: the HUD waypoint's
+    /// solar, `Slot15c(true)`): its collisions off and the object marked
+    /// dead without a destruction event, so no server hook or packet sees
+    /// it; the reap removes it.
+    pub fn retire_client_object(&mut self, h: ObjHandle) {
+        self.retire(h);
     }
 
     /// The end-of-tick reap: dead objects leave the lists, the id map, the

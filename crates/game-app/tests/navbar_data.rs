@@ -16,11 +16,11 @@
 
 use std::path::PathBuf;
 
-use game_app::base::nav_bar::{self, NavBar};
+use game_app::base::nav_bar::{self, NavBar, NavBarButton};
 use game_app::oracle::layout::win_ini_lines;
 use game_app::startup_config::{StartupConfig, file_sys_path};
 use neuron_client::ui::services::UiServices;
-use neuron_client::ui::tree::{NodeId, Ui};
+use neuron_client::ui::tree::{ACTIVE, NodeId, Ui, VISIBLE};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::vfs::Host;
 
@@ -102,6 +102,83 @@ fn the_bar_builds_its_tree() {
         Some(b"interface\\baseside\\take_off.3db".as_slice())
     );
     assert_eq!(bar.default_mesh, Some(nav_bar::DEFAULT_MESH));
+}
+
+/// A button of the bar on the control named `name`.
+fn button(ui: &Ui, bar: NodeId, name: &[u8], room_switch: bool, disabled: bool) -> NavBarButton {
+    let control = ui
+        .children(bar)
+        .into_iter()
+        .find(|&c| ui.node(c).unwrap().name() == name)
+        .expect("the control");
+    NavBarButton {
+        ids_name: Vec::new(),
+        name: name.to_vec(),
+        room_switch,
+        kind: if room_switch { 1 } else { 6 },
+        control,
+        hotspot: None,
+        disabled,
+        open: false,
+        position: [0.0; 3],
+    }
+}
+
+fn shown(ui: &Ui, id: NodeId) -> u8 {
+    ui.node(id).unwrap().flags & (ACTIVE | VISIBLE)
+}
+
+/// `NavBar::Update`: the bar hidden while the cursor is not drawn, shown
+/// again with it, the disabled tab greyed again and the tab mesh hidden
+/// without an enabled service tab.
+#[test]
+fn the_bar_hides_while_the_cursor_is_not_drawn() {
+    let Some(mut ui) = ui() else { return };
+    let (id, _) = build(&mut ui);
+    let desk = button(&ui, id, b"RoomControl1", false, true);
+    let room = button(&ui, id, b"ButtonControl1", true, false);
+    let (frame, tab) = {
+        let bar = ui.widget_mut::<NavBar>(id).unwrap();
+        bar.buttons = vec![desk.clone(), room.clone()];
+        (bar.maneuver_frame.unwrap(), bar.maneuver_tab.unwrap())
+    };
+    ui.cursor_drawn = false;
+    ui.update_all(0.0);
+    for c in [frame, tab, desk.control, room.control] {
+        assert_eq!(shown(&ui, c), 0, "hidden without the cursor");
+    }
+    ui.cursor_drawn = true;
+    ui.update_all(0.0);
+    assert_eq!(shown(&ui, frame), ACTIVE | VISIBLE);
+    assert_eq!(shown(&ui, tab), 0, "no enabled service tab");
+    assert_eq!(shown(&ui, desk.control), VISIBLE, "the desk tab greyed");
+    assert_eq!(shown(&ui, room.control), ACTIVE | VISIBLE);
+}
+
+/// `SetProperty(0x26)`: a button's click is kept for the base frame, once;
+/// a control that is no button of the bar is not the bar's.
+#[test]
+fn a_button_click_is_kept_for_the_base_frame() {
+    let Some(mut ui) = ui() else { return };
+    let (id, _) = build(&mut ui);
+    let room = button(&ui, id, b"ButtonControl1", true, false);
+    let other = button(&ui, id, b"ButtonControl2", true, false);
+    ui.widget_mut::<NavBar>(id).unwrap().buttons = vec![room.clone()];
+    let click = |ui: &mut Ui, from| {
+        ui.property(
+            id,
+            neuron_client::ui::tree::Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            },
+        )
+    };
+    assert_eq!(click(&mut ui, other.control), 0, "not a button of the bar");
+    assert_eq!(click(&mut ui, room.control), 1);
+    let bar = ui.widget_mut::<NavBar>(id).unwrap();
+    assert_eq!(bar.take_click().map(|c| c.button), Some(room));
+    assert_eq!(bar.take_click(), None, "taken once");
 }
 
 /// The record without its `rtti` field, which O53 (4) leaves out.

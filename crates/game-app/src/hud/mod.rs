@@ -80,6 +80,8 @@ pub struct RenderCx {
     pub target_panel: Option<NodeId>,
     /// What the targeting reads of the space scene, with a scene.
     pub targeting: Option<targetable_objects::targeting::TargetingInput>,
+    /// What the steering arrow reads of the frame.
+    pub steer: steer::SteerFrame,
 }
 
 /// The space scene the HUD's render reads: the shared world, the player's
@@ -90,8 +92,32 @@ pub struct RenderScene<'a> {
     pub listener: neuron_client::ui::camera::Camera,
     /// The active star system (`StarSysGetActiveSystemId`).
     pub system: u32,
-    /// The client's object database (the lead markers' bucket).
-    pub objects: &'a crate::objects::ClientObjects,
+    /// The client's object database (the lead markers' bucket; the
+    /// waypoint's solar is registered in it).
+    pub objects: &'a mut crate::objects::ClientObjects,
+    /// The player's visit flags (the targetable objects' captions).
+    pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
+}
+
+/// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
+/// besides the scene: the route state, the player's system, and whether
+/// the local server's tick is skipped.
+#[derive(Debug)]
+pub struct WaypointFrame<'a> {
+    pub route: waypoint::WaypointRoute<'a>,
+    pub system: u32,
+    pub paused: bool,
+    /// `ResetPlayerWaypointsbaseline` emptied the list since the last
+    /// render (its `HudWaypointOnPlayerWaypointsCleared`).
+    pub cleared: bool,
+}
+
+/// What the waypoint's render gave the client: the target packets for the
+/// server, in order, and the voices queued.
+#[derive(Debug, Default)]
+pub struct RenderOut {
+    pub packets: Vec<game_sim::protocol::ToServer>,
+    pub voices: u32,
 }
 
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
@@ -100,7 +126,22 @@ pub struct RenderScene<'a> {
 /// list's order. The elements' draws (the steering arrow, the waypoint's
 /// spin and the targetable objects' brackets) are D1117's; the contact
 /// list follows the target panel's mode here.
-pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderScene<'_>>) {
+pub fn render(
+    ui: &mut Ui,
+    hud: &mut HudElements,
+    dt: f32,
+    scene: Option<RenderScene<'_>>,
+    mut steer: steer::SteerFrame,
+    waypoint_frame: Option<WaypointFrame<'_>>,
+) -> RenderOut {
+    // `HudStatusIsTurretView`, `HudStatusIsRearView`.
+    if let Some(s) = ui
+        .registered()
+        .find_map(|id| ui.widget::<status::HudStatus>(id))
+    {
+        steer.turret_view = s.state.turret_view;
+        steer.rear_view = s.state.rear_view;
+    }
     let target_panel = hud
         .items
         .iter()
@@ -112,7 +153,8 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
         .iter()
         .find(|i| i.name() == targetable_objects::SECTION)
         .and_then(|i| i.window());
-    let targeting = scene.map(|mut s| {
+    let mut scene = scene;
+    let targeting = scene.as_mut().map(|s| {
         let input = targetable_objects::targeting::TargetingInput::read(
             s.world,
             s.ship,
@@ -120,7 +162,7 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
             surface,
         );
         if let Some(window) = targetable {
-            targetable_objects::update_aim(ui, window, &mut s, input.player);
+            targetable_objects::update_aim(ui, window, s, input.player);
         }
         input
     });
@@ -128,10 +170,32 @@ pub fn render(ui: &mut Ui, hud: &mut HudElements, dt: f32, scene: Option<RenderS
         dt,
         target_panel,
         targeting,
+        steer,
     };
+    let mut out = RenderOut::default();
+    let mut waypoint_frame = waypoint_frame;
     for item in &mut hud.items {
         item.render(ui, &cx);
+        if item.name() == waypoint::SECTION
+            && let (Some(window), Some(s), Some(f)) =
+                (item.window(), scene.as_mut(), waypoint_frame.take())
+        {
+            let mut host = waypoint::WorldWaypointHost {
+                world: &mut *s.world,
+                objects: &mut *s.objects,
+                ship: s.ship,
+                system: f.system,
+                route: f.route,
+                paused: f.paused,
+                packets: Vec::new(),
+                voices: 0,
+            };
+            waypoint::render(ui, window, &mut host, dt, f.cleared);
+            out.packets.append(&mut host.packets);
+            out.voices += host.voices;
+        }
     }
+    out
 }
 
 /// The Targetable_Objects element's aim point (`GetAimPoint`), which the
@@ -460,6 +524,9 @@ pub fn on_event(
 /// (`GetPlayerObjRW` and the client's player state).
 #[derive(Debug, Default)]
 pub struct PlayerView<'a> {
+    /// The route state (the player's waypoints, the best path and its base
+    /// watch), `None` without the client's.
+    pub nav: Option<crate::best_path::NavView<'a>>,
     /// The single-player world (`None` in multiplayer, whose own world is
     /// P5.10's).
     pub world: Option<&'a mut game_sim::object::World>,
@@ -467,6 +534,11 @@ pub struct PlayerView<'a> {
     pub ship: Option<game_sim::object::ObjHandle>,
     /// The game session flags (`TestGameSessionFlags`).
     pub session_flags: u32,
+    /// The status panel's mouse-flight latches the client keeps (the
+    /// reference's process statics); `None` leaves the panel's own.
+    pub status_latches: Option<status::StatusLatches>,
+    /// `GetPlayerConnectionId`.
+    pub connection_id: u32,
     /// The player's equipment list (`G_PlayerEquipDescList`).
     pub equipment: &'a [game_sim::protocol::records::EquipRecord],
     /// `IsMouseFlightUnlocked`, `IsMouseFlightHoldThresholdReached`.
@@ -482,14 +554,21 @@ pub struct PlayerView<'a> {
     pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
     /// `GetClientFrameTimeCapped`, for the frame's draw.
     pub frame_time: f64,
+    /// The key names bound to the status panel's cancel commands
+    /// ([`status::CANCEL_COMMANDS`]; `KeyMapFindActiveBinding`,
+    /// `KeyMapFormatBindingName`), each command without an active binding
+    /// left out.
+    pub key_bindings: Vec<(u32, Vec<u16>)>,
 }
 
 /// What the elements read of the player before an interface update:
 /// the maneuver bar's [`maneuvers::ManeuverFlight`], read only when its
 /// `Update` will lay the bar out (the cursor drawn, the interface and HUD
-/// options on, the ship there and no letterbox), and the status panel's
-/// [`status::StatusInput`] (its latches are the panel's own).
+/// options on, the ship there and no letterbox), the status panel's
+/// [`status::StatusInput`] (with the client's latches, when it hands
+/// them), and the target panel's player target and client state.
 pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
+    let mut nav = player.nav.take();
     let window = |name: &[u8]| {
         hud.items
             .iter()
@@ -550,6 +629,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
             repair_count: count(status::NANOBOT_ARCH),
             battery_count: count(status::SHIELD_BATTERY_ARCH),
+            bindings: player.key_bindings.clone(),
             ..status::StatusInput::default()
         };
         let input = status::StatusInput {
@@ -557,6 +637,11 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             ..input
         };
         status::update_input(ui, window, input);
+        if let Some(latches) = player.status_latches
+            && let Some(w) = ui.widget_mut::<status::HudStatus>(window)
+        {
+            w.input.latches = latches;
+        }
     }
     // The cruise caption's engine (the player ship's first engine).
     if let Some(window) = window(cruise_progress::NAME) {
@@ -590,6 +675,19 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             _ => None,
         };
         target::set_player_target(ui, window, target);
+        // The session flags, the formation (single player's test of the
+        // player's ship) and the connection for the trade button.
+        let formation = player
+            .world
+            .as_deref()
+            .is_some_and(|world| crate::player_behavior::formation_available(world, ship));
+        target::set_client_state(
+            ui,
+            window,
+            player.session_flags,
+            formation,
+            player.connection_id,
+        );
     }
     // The contact list's draw: its timers and, when due, its rebuild from
     // the client's objects.
@@ -611,6 +709,11 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             }
             _ => (0, None),
         };
+        let nav = nav.as_mut();
+        let hud_waypoint = player
+            .world
+            .as_deref()
+            .and_then(|w| waypoint::live_position(ui, w));
         let world = player.world.as_deref_mut();
         contact_list::prepare(
             ui,
@@ -620,7 +723,15 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             ids,
             || match world {
                 Some(world) => {
-                    contact_list::source::WorldContacts::read(world, objects, visited, ship, paused)
+                    let contacts = contact_list::source::WorldContacts::read(
+                        world, objects, visited, ship, paused,
+                    );
+                    match nav {
+                        Some(nav) => contacts
+                            .with_nav(world, objects, ship, nav)
+                            .with_hud_waypoint(hud_waypoint),
+                        None => contacts.with_hud_waypoint(hud_waypoint),
+                    }
                 }
                 None => contact_list::source::WorldContacts::default(),
             },
@@ -641,6 +752,37 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             contact_list::set_looks(ui, window, looks, system);
             contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
         }
+    }
+    // The targetable objects' waypoints: the player's and the best path's
+    // records, resolved.
+    if let (Some(window), Some(nav), Some(world), Some(objects)) = (
+        window(targetable_objects::SECTION),
+        nav.as_mut(),
+        player.world.as_deref(),
+        player.objects,
+    ) {
+        let system = ship
+            .and_then(|h| world.get(h))
+            .map_or(0, |o| o.physical.system);
+        let inputs = crate::best_path::nav_inputs(world, objects, system, nav);
+        if let Some(t) = ui.widget_mut::<targetable_objects::HudTargetableObjects>(window) {
+            t.nav = inputs;
+        }
+    }
+    // `HudCommIsWatchedObjectId`'s speakers, which the targetable objects'
+    // marks read.
+    let comm_watched = window(receiver::SECTION)
+        .and_then(|w| ui.widget::<receiver::HudReceiver>(w))
+        .map_or([0; 2], |r| r.slots.watched_ids());
+    if let Some(t) = window(targetable_objects::SECTION)
+        .and_then(|w| ui.widget_mut::<targetable_objects::HudTargetableObjects>(w))
+    {
+        t.comm_watched = comm_watched;
+    }
+    if let Some(l) =
+        window(contact_list::SECTION).and_then(|w| ui.widget_mut::<contact_list::HudContactList>(w))
+    {
+        l.comm_watched = comm_watched;
     }
     // The targetable objects' pick gate (`OnEvent` 6).
     if let Some(window) = window(targetable_objects::SECTION) {
@@ -1005,6 +1147,30 @@ pub fn apply_commands(
             crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
         ));
     }
+    // The target panel's update's clear of a target cloaked or beyond 10 km
+    // (`HudTarget::Update`'s `ClearTargetOf`), made after the commands its
+    // frame's input gave, as the reference's update follows their
+    // handlers: only while that object is still the ship's target.
+    let lost = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_lost_clear.take());
+    if let (Some(id), Some(ship)) = (lost, ship)
+        && world
+            .inspect(ship)
+            .and_then(|i| i.ship)
+            .and_then(|s| s.target)
+            .and_then(|t| world.get(t))
+            .is_some_and(|o| o.simple.id == id)
+        && let Some(p) = crate::player_target::set_target(
+            world,
+            ship,
+            None,
+            crate::player_target::SUBOBJ_ID_NONE,
+        )
+    {
+        common(&mut out, CommonMessage::SetTarget(p));
+    }
     out
 }
 
@@ -1090,6 +1256,77 @@ pub fn oracle_lines(frame: u32, path: &[u8], hud: &HudElements) -> Vec<String> {
         lines.push(j.finish());
     }
     lines
+}
+
+/// What the panels' first updates read of the client, handed right after
+/// the HUD's load: the game session flags (the target panel's; the status
+/// panel's come with its input) and the status panel's mouse-flight
+/// latches, which outlive a HUD in the reference.
+pub fn hand_client_state(
+    ui: &mut Ui,
+    hud: &HudElements,
+    session_flags: u32,
+    latches: status::StatusLatches,
+) {
+    for item in &hud.items {
+        let Some(window) = item.window() else {
+            continue;
+        };
+        if let Some(t) = ui.widget_mut::<target::HudTarget>(window) {
+            t.session_flags = session_flags;
+        }
+        if let Some(s) = ui.widget_mut::<status::HudStatus>(window) {
+            s.input.session_flags = session_flags;
+            s.input.latches = latches;
+        }
+    }
+}
+
+/// The status panel's mouse-flight latches as its last update left them,
+/// for the client to keep; `None` without the panel.
+#[must_use]
+pub fn status_latches(ui: &mut Ui) -> Option<status::StatusLatches> {
+    let window = ui.find_by_name(status::NAME)?;
+    ui.widget::<status::HudStatus>(window)
+        .map(|s| s.input.latches)
+}
+
+/// `HudElementListShutdown` (`hud_element_list.cpp:393`), which
+/// `DestroySpaceState` runs after the camera's release: every element's
+/// `Shutdown` (`HUDItem::Shutdown`, which no element overrides: nothing),
+/// then every element deleted in the list's order and the list emptied.
+/// An element's destructor is, for the ones with a window, the window's:
+/// `~Event::Handler` (`HudDestroyEventHandler`: the input focus popped,
+/// every registration of the handler erased, its cancel entries removed),
+/// then `~WinControl`, which destroys and deletes every child and
+/// unregisters the window. `~HUD_Receiver` (a plain `Win3D`) first deletes
+/// its low-detail comm button's tree (`Win3DDeleteTree`), since `~Win3D`
+/// destroys its children without deleting them. The static texture is
+/// never loaded and the shape database never read in the port
+/// (`G_HudStaticTexture`, `G_HudShapeDB.Clear`): nothing to release.
+pub fn shutdown(
+    ui: &mut Ui,
+    hud: &mut HudElements,
+    events: &std::cell::RefCell<crate::hud_events::HudEvents>,
+) {
+    for item in std::mem::take(&mut hud.items) {
+        let Some(window) = item.window() else {
+            continue;
+        };
+        {
+            let mut events = events.borrow_mut();
+            events.pop_input_focus(window);
+            events.unregister_all(window);
+            events.remove_cancel(window, 0);
+        }
+        if let Some(button) = ui
+            .widget::<receiver::HudReceiver>(window)
+            .and_then(|r| r.low_end_comm_button)
+        {
+            ui.delete_tree(button);
+        }
+        ui.delete(window);
+    }
 }
 
 #[cfg(test)]
