@@ -91,6 +91,54 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
+/// The device's failed calls, for the console: a line for the first
+/// failure of each call, waiting to be taken, and how often each failed. XAudio2's
+/// errors otherwise only make a sound silent, and the CI runners, which have
+/// no audio endpoint, never reach these calls.
+#[derive(Debug, Default)]
+pub(crate) struct Failures {
+    counts: std::collections::BTreeMap<&'static str, u64>,
+    pending: Vec<String>,
+}
+
+impl Failures {
+    /// One failure of `call`; its first is reported with `detail`.
+    pub(crate) fn note(
+        &mut self,
+        call: &'static str,
+        error: &str,
+        detail: impl FnOnce() -> String,
+    ) {
+        let count = self.counts.entry(call).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            self.pending
+                .push(format!("audio: {call} failed ({error}) for {}", detail()));
+        }
+    }
+
+    /// An XAudio2 call's failure.
+    pub(crate) fn error(&mut self, e: &AudioError, detail: impl FnOnce() -> String) {
+        self.note(e.call, &format!("0x{:08x}", e.code), detail);
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Each failed call with its count, when any failed.
+    pub(crate) fn counts(&self) -> Option<String> {
+        (!self.counts.is_empty()).then(|| {
+            let parts: Vec<String> = self
+                .counts
+                .iter()
+                .map(|(call, n)| format!("{call} {n}"))
+                .collect();
+            parts.join(", ")
+        })
+    }
+}
+
 trait Context<T> {
     fn at(self, call: &'static str) -> Result<T, AudioError>;
 }
@@ -537,20 +585,24 @@ impl SourceVoice {
         let _ = unsafe { self.voice.SetVolume(amplitude, XAUDIO2_COMMIT_NOW) };
     }
 
-    fn set_ratio(&self, ratio: f32) {
+    fn set_ratio(&self, ratio: f32) -> Result<(), AudioError> {
         // SAFETY: as above; the ratio is within the voice's maximum.
-        let _ = unsafe { self.voice.SetFrequencyRatio(ratio, XAUDIO2_COMMIT_NOW) };
+        unsafe { self.voice.SetFrequencyRatio(ratio, XAUDIO2_COMMIT_NOW) }.at("SetFrequencyRatio")
     }
 
     /// The matrix to the mastering voice (`destination * sources + source`).
-    fn set_matrix(&self, matrix: &[f32]) {
+    /// A matrix of another size is refused as `E_INVALIDARG`.
+    fn set_matrix(&self, matrix: &[f32]) -> Result<(), AudioError> {
         let outputs = self.core.output_channels;
         if matrix.len() != (self.channels * outputs) as usize {
-            return;
+            return Err(AudioError {
+                call: "SetOutputMatrix (size)",
+                code: windows::Win32::Foundation::E_INVALIDARG.0,
+            });
         }
         let master = self.core.master_voice();
         // SAFETY: the matrix has sources * destinations entries.
-        let _ = unsafe {
+        unsafe {
             self.voice.SetOutputMatrix(
                 &master,
                 self.channels,
@@ -558,7 +610,8 @@ impl SourceVoice {
                 matrix.as_ptr(),
                 XAUDIO2_COMMIT_NOW,
             )
-        };
+        }
+        .at("SetOutputMatrix")
     }
 }
 
@@ -568,7 +621,46 @@ pub struct AudioDevice {
     streams: Streams,
     voices: voices::ArchetypeVoices,
     core: Arc<Core>,
+    /// `OUTPOST_AUDIO_TRACE`'s console lines of the archetype voices'
+    /// calls, and how many more it may write.
+    trace: Option<Trace>,
     _com: ComGuard,
+}
+
+/// The trace of the mixer's calls on the archetype voices, for a run on a
+/// machine whose sounds stay silent without a failed call.
+#[derive(Debug)]
+struct Trace {
+    lines: Vec<String>,
+    left: usize,
+}
+
+/// The trace's length: enough for the opening's first comm lines.
+const TRACE_LINES: usize = 600;
+
+impl Trace {
+    /// A trace when `OUTPOST_AUDIO_TRACE` is set to anything but 0.
+    fn from_env() -> Option<Trace> {
+        let on = std::env::var("OUTPOST_AUDIO_TRACE").is_ok_and(|v| !v.is_empty() && v != "0");
+        on.then(|| Trace {
+            lines: Vec::new(),
+            left: TRACE_LINES,
+        })
+    }
+
+    fn line(trace: &mut Option<Trace>, text: impl FnOnce() -> String) {
+        let Some(t) = trace.as_mut() else {
+            return;
+        };
+        if t.left == 0 {
+            return;
+        }
+        t.left -= 1;
+        t.lines.push(format!("audio trace: {}", text()));
+        if t.left == 0 {
+            t.lines.push("audio trace: the trace is full".to_owned());
+        }
+    }
 }
 
 impl fmt::Debug for AudioDevice {
@@ -598,6 +690,7 @@ impl AudioDevice {
             streams,
             voices: voices::ArchetypeVoices::new(&core),
             core,
+            trace: Trace::from_env(),
             _com: com,
         };
         device.set_reverb(None)?;
@@ -692,32 +785,81 @@ impl AudioDevice {
     pub fn streams_mut(&mut self) -> &mut Streams {
         &mut self.streams
     }
+
+    /// The first failure of each device call since the last take, as
+    /// console lines: the call, its `HRESULT` (or what was missing) and
+    /// the sound's format.
+    pub fn take_failure_reports(&mut self) -> Vec<String> {
+        let mut out = self.voices.failures.take();
+        out.extend(self.streams.failures().take());
+        if let Some(t) = self.trace.as_mut() {
+            out.append(&mut t.lines);
+        }
+        out
+    }
+
+    /// The failed calls' counts, for the console at exit: the voices'
+    /// and the streams', or none when nothing failed.
+    #[must_use]
+    pub fn failure_summary(&self) -> Option<String> {
+        let voices = self.voices.failures.counts();
+        let streams = self.streams.failures().counts();
+        if voices.is_none() && streams.is_none() {
+            return None;
+        }
+        Some(format!(
+            "audio: failed calls: voices {}; streams {}",
+            voices.as_deref().unwrap_or("none"),
+            streams.as_deref().unwrap_or("none")
+        ))
+    }
 }
 
 impl VoiceBackend for AudioDevice {
     fn create(&mut self, voice: VoiceId, archetype: ArchetypeId, data: &Archetype) -> bool {
-        self.voices.create(voice, archetype, data)
+        let ok = self.voices.create(voice, archetype, data);
+        Trace::line(&mut self.trace, || {
+            format!(
+                "create {voice} archetype {archetype}: {} frames, {:?}, flags 0x{:x} -> {ok}",
+                data.frames, data.format, data.buffer_flags
+            )
+        });
+        ok
     }
     fn release(&mut self, voice: VoiceId) {
+        Trace::line(&mut self.trace, || {
+            format!("release {voice}: {}", self.voices.describe_state(voice))
+        });
         self.voices.release(voice);
     }
     fn set_pan(&mut self, voice: VoiceId, pan: i32) {
         self.voices.set_pan(voice, pan);
+        Trace::line(&mut self.trace, || format!("pan {voice} {pan}"));
     }
     fn set_volume(&mut self, voice: VoiceId, volume: i32) {
         self.voices.set_volume(voice, volume);
+        Trace::line(&mut self.trace, || format!("volume {voice} {volume}"));
     }
     fn set_frequency(&mut self, voice: VoiceId, frequency: u32) {
         self.voices.set_frequency(voice, frequency);
+        Trace::line(&mut self.trace, || format!("frequency {voice} {frequency}"));
     }
     fn set_position(&mut self, voice: VoiceId, byte: u32) {
         self.voices.set_position(voice, byte);
+        Trace::line(&mut self.trace, || format!("position {voice} {byte}"));
     }
     fn is_playing(&mut self, voice: VoiceId) -> bool {
         self.voices.is_playing(voice)
     }
     fn play(&mut self, voice: VoiceId, looping: bool) -> bool {
-        self.voices.play(voice, looping)
+        let ok = self.voices.play(voice, looping);
+        Trace::line(&mut self.trace, || {
+            format!(
+                "play {voice} looping {looping} -> {ok}: {}",
+                self.voices.describe_state(voice)
+            )
+        });
+        ok
     }
     fn set_emitter(&mut self, voice: VoiceId, listener: &Listener, emitter: &Emitter) {
         self.voices.set_emitter(voice, listener, emitter);

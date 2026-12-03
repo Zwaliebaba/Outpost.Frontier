@@ -276,6 +276,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     for notice in &engine.notices[notices..] {
         writeln!(out, "engine: {notice}")?;
     }
+    match engine.audio_device() {
+        Some(device) => writeln!(
+            out,
+            "audio: device with {} output channels (mask 0x{:x}) at {} Hz, X3DAudio {}, reverb {}",
+            device.output_channels(),
+            device.channel_mask(),
+            device.sample_rate(),
+            device.has_x3daudio(),
+            device.has_reverb()
+        )?,
+        None => writeln!(out, "audio: no device")?,
+    }
     // InitializeEngine's interface windows: the briefing's parent, the
     // group-request window, the tool tip and the rollover.
     if let Some(ui) = engine.ui_mut() {
@@ -578,6 +590,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
                     report_timing(&timer, &mut out);
+                    if let Some(line) = cx
+                        .interface
+                        .audio_device()
+                        .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                    {
+                        writeln!(out, "{line}")?;
+                    }
                     return finish(&mut states, &mut cx, &mut out);
                 }
                 Pump::Events(events) => {
@@ -592,6 +611,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
 
@@ -603,6 +629,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         mark(&mut timer, 2);
         if cx.core.quit_posted {
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
@@ -684,6 +717,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         cx.interface.device().rasterize = rasterize;
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         cx.interface.device().rasterize = true;
+        // The audio device's failed calls, the first of each (the console
+        // is the only place they show).
+        if let Some(device) = cx.interface.audio_device_mut() {
+            for line in device.take_failure_reports() {
+                writeln!(out, "{line}")?;
+            }
+        }
         mark(&mut timer, 3);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
