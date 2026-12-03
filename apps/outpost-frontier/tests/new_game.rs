@@ -141,14 +141,16 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
     );
     let mut tunnels = game_app::environment::gate_tunnel::GateTunnels {
         path: config.gate_tunnels,
+        jump_effect_path: config.jump_effect,
         ..Default::default()
     };
+    let mut fields = game_app::environment::entry::EntryFields::default();
     assert_eq!(
         enter_space(
             &mut link,
             Some(&mut session),
             &mut tunnels,
-            &mut game_app::environment::entry::EntryFields::default(),
+            &mut fields,
             &mut now,
         ),
         SpaceEntry::Entered
@@ -192,6 +194,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
                 },
                 fx: &mut game_app::fx_host::no_fx(),
             },
+            &mut fields,
         ),
         6
     );
@@ -211,6 +214,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
                 },
                 fx: &mut game_app::fx_host::no_fx(),
             },
+            &mut fields,
         ),
         0
     );
@@ -301,6 +305,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
                 },
                 fx: &mut game_app::fx_host::no_fx(),
             },
+            &mut fields,
         );
         answers.push((n, next));
         if next != 0 {

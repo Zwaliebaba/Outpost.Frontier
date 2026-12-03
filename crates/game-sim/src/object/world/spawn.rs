@@ -168,6 +168,8 @@ pub struct SolarSpawn {
     pub tradelane_space_name: u32,
     /// The voice.
     pub voice: u32,
+    /// `jump_effect` (0 none).
+    pub jump_effect: u32,
     /// `space_costume` or `comm_appr`.
     pub costume: crate::data::costume::Costume,
     /// The `anim` values (`ContinualAnims`).
@@ -204,6 +206,7 @@ impl Default for SolarSpawn {
             next_ring: 0,
             tradelane_space_name: 0,
             voice: 0,
+            jump_effect: 0,
             costume: crate::data::costume::Costume::default(),
             continual_anims: Vec::new(),
             vibe: 0,
@@ -1526,6 +1529,7 @@ impl World {
         solar.destructible = s.destructible;
         solar.loadout = s.loadout;
         solar.dest_system = s.dest_system;
+        solar.jump_effect = s.jump_effect;
         solar.atmosphere_range = s.atmosphere_range;
         solar.dest_gate = s.dest_gate;
         solar.prev_ring = s.prev_ring;
