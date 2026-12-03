@@ -685,3 +685,80 @@ fn queued_meshes_are_drawn_once_at_the_next_pass_with_their_matrices() {
     ui.draw_all(&mut host);
     assert!(host.log.is_empty(), "drawn once");
 }
+
+/// A window whose update logs itself and pushes its tag as a request.
+struct Asker {
+    tag: &'static str,
+    log: Log,
+}
+
+impl Widget for Asker {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        self.log.borrow_mut().push(format!("{}:update", self.tag));
+        ui.request(self.tag);
+        ui.base_update(id);
+    }
+}
+
+/// Decision O70: each top-level window's requests are served before the
+/// next window updates (its children's with it), and a plain update leaves
+/// them queued.
+#[test]
+fn the_requests_are_served_at_each_top_level_windows_boundary() {
+    let mut ui = ui();
+    let log = Log::default();
+    let asker = |tag, log: &Log| {
+        Box::new(Asker {
+            tag,
+            log: Rc::clone(log),
+        })
+    };
+    let a = make(&mut ui, asker("a", &log), None);
+    make(&mut ui, asker("a1", &log), Some(a));
+    make(&mut ui, asker("b", &log), None);
+    let served = Rc::clone(&log);
+    ui.update_all_serving(0.0, &mut |_, request| {
+        let tag = request.downcast::<&str>().expect("the test's type");
+        served.borrow_mut().push(format!("serve {tag}"));
+    });
+    assert_eq!(
+        taken(&log),
+        [
+            "a:update",
+            "a1:update",
+            "serve a",
+            "serve a1",
+            "b:update",
+            "serve b"
+        ]
+    );
+    assert_eq!(ui.pending_requests(), 0);
+    ui.update_all(0.0);
+    assert_eq!(ui.pending_requests(), 3);
+}
+
+/// Decision O70 (4): a request pushed while one is served is served before
+/// the ones queued after it.
+#[test]
+fn a_request_made_while_serving_is_served_first() {
+    let mut ui = ui();
+    ui.request(1_u32);
+    ui.request(2_u32);
+    let mut order = Vec::new();
+    ui.drain_requests(&mut |ui, request| {
+        let n = *request.downcast::<u32>().expect("the test's type");
+        order.push(n);
+        if n < 10 {
+            ui.request(n * 10);
+            ui.request(n * 10 + 1);
+        }
+    });
+    assert_eq!(order, [1, 10, 11, 2, 20, 21]);
+    assert_eq!(ui.pending_requests(), 0);
+}
