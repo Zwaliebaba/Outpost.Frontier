@@ -1236,6 +1236,12 @@ impl<B: Backend + 'static> Engine<B> {
         self.audio_device.as_ref()
     }
 
+    /// The audio device, when it started, to take its failure reports.
+    #[cfg(windows)]
+    pub fn audio_device_mut(&mut self) -> Option<&mut crate::platform::audio::AudioDevice> {
+        self.audio_device.as_mut()
+    }
+
     /// The frames run so far.
     #[must_use]
     pub fn frames(&self) -> u64 {

@@ -1479,6 +1479,8 @@ pub fn sweep_weapons<T, S>(
             cli: &data.cli,
             options: weapons.options,
             fx: &mut *weapons.fx,
+            dt,
+            player_id: link.receiver.player.character_id,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
