@@ -53,7 +53,7 @@ env:
   # three story missions, about a third of the run time. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06' || '' }}
 
 jobs:
   client:
@@ -183,6 +183,8 @@ jobs:
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
         #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
+        #   f2     hud_fire.txt: a fresh space save, the HUD's USER_FIRE_FORWARD twice, for the
+        #          port run port-f2 (the fire before the local server's tick, D1287, O70)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -378,6 +380,8 @@ jobs:
           $result += RunOracle 't1' 'hud_target.txt' 'none'
           SpaceSave
           $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
+          SpaceSave
+          $result += RunOracle 'f2' 'hud_fire.txt' 'none'
           # The cargo scanner in flight (P5.11): SpaceSave with the player about 1 km from he01's
           # parked ships (4495,709..723,-21608..-21633), inside the new player's scanner's cargo
           # scan range of 2000.
