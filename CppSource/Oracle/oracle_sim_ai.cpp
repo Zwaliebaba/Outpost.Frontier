@@ -72,6 +72,33 @@ namespace
     std::vector<int> GRandValues;              // rand() values drawn in this tick
     std::vector<std::string> GRandModules;     // and the DLL that drew each
     std::map<unsigned int, std::string> GLastPersonality;
+
+    // pub::AI::Personality's alignment holes (offset, length): the bytes after a byte field
+    // that no constructor, loader or assignment writes, so a copy carries whatever its
+    // storage held (design/reference-build.md section 8). The list is the layout of the
+    // 0x3d8-byte struct (common_pub.h) with every member's offset and size: the bytes no
+    // member covers.
+    struct FPersonalityHole
+    {
+        unsigned Offset;
+        unsigned Length;
+    };
+    FPersonalityHole const kPersonalityHoles[] = {
+        {0x045, 3}, {0x0b9, 3}, {0x109, 3}, {0x139, 3}, {0x1cd, 3}, {0x269, 3}, {0x272, 2},
+        {0x27a, 2}, {0x282, 2}, {0x289, 3}, {0x29d, 3}, {0x36d, 3}, {0x3cf, 1}, {0x3d6, 2},
+    };
+
+    // The personality's bytes as the record carries them: the holes written as zeros.
+    std::string DefinedPersonality(unsigned char const* Bytes, unsigned Size)
+    {
+        std::string Defined(reinterpret_cast<const char*>(Bytes), Size);
+        for (FPersonalityHole const& Hole : kPersonalityHoles)
+        {
+            if (Hole.Offset + Hole.Length <= Size)
+                Defined.replace(Hole.Offset, Hole.Length, Hole.Length, '\0');
+        }
+        return Defined;
+    }
     // The tick's target list and the gun groups' two missile angles, for the own ship's
     // equipment reads.
     IObjInspect const* GCandidates[kMaxCandidates] = {};
@@ -1034,7 +1061,7 @@ namespace
 
         if (M.bPersonality != 0)
         {
-            const std::string Bytes(reinterpret_cast<const char*>(M.Personality), sizeof(M.Personality));
+            const std::string Bytes = DefinedPersonality(M.Personality, sizeof(M.Personality));
             std::string& Last = GLastPersonality[M.ObjectId];
             if (Last != Bytes)
             {
@@ -1044,7 +1071,7 @@ namespace
                 P.Uint("tick", Tick());
                 P.Uint("seq", GOpen);
                 IdAndName(P, M.ObjectId);
-                P.Bytes("bytes", M.Personality, sizeof(M.Personality));
+                P.Bytes("bytes", Bytes.data(), static_cast<unsigned>(Bytes.size()));
                 Write(P);
             }
         }

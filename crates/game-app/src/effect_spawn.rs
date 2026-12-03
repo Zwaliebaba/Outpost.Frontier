@@ -442,6 +442,7 @@ fn particle_vis(vis: &VisEffectArch) -> ParticleVis {
         nickname: vis.nickname.clone(),
         effect_crc: vis.effect_crc,
         particlefx: vis.particlefx.clone(),
+        textures: vis.textures.clone(),
     }
 }
 

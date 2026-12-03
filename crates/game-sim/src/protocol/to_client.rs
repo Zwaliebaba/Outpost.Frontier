@@ -1150,6 +1150,10 @@ pub struct ReplaceMissionObjective {
     pub state: u32,
     /// The objective, a flattened format string.
     pub text: Vec<u8>,
+    /// The objective's type (`ObjectiveType`, the record's new `+0x18`),
+    /// which the in-process transport hands over in the info and the
+    /// wire's encoder drops. Not on the wire; `None` after a decode.
+    pub local_objective_type: Option<u32>,
 }
 
 impl Body for ReplaceMissionObjective {
@@ -1167,6 +1171,7 @@ impl Body for ReplaceMissionObjective {
             field_00: reader.get_u32()?,
             state: reader.get_u32()?,
             text: reader.get_bytes_u32()?.to_vec(),
+            local_objective_type: None,
         })
     }
 }

@@ -109,4 +109,7 @@ void ReleaseHoveredHotspot();
 // / the routine -- the field = 1 / 0: while it is set the tracking ignores the
 // mouse. Callers: 0x00455497 / 0x00449896, 0x004555b6.
 void LockHotspotInput();
+// Oracle instrumentation (P5.9): a left button-down at Point through the hotspot tracking (the
+// oracle's clickchar). True when a hotspot was clicked.
+bool OracleClickHotspotAt(int const* Point);
 void UnlockHotspotInput();

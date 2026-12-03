@@ -9,19 +9,8 @@
 //!   line (the server's messages to the client: the mission's start, its
 //!   objectives, the room's characters and behaviours);
 //! - `audio.jsonl`: every sound record before the script's `quit` (the
-//!   port's quit makes none of the C++ quit's sound calls yet, D1715), but
-//!   the intro base's at frame 0, which the port does not enter yet (D1107:
-//!   the records are left out of both runs, the count is printed and the
-//!   C++ run's `seq` numbers are taken down by it).
-//!
-//! The server's random draws differ from the C++'s once the client has
-//! drawn from the CRT's `rand`, which the C++ client and its in-process
-//! server share (D1421, temporary until the shared state is ported). Where
-//! a run reaches a record that such a draw decides, [`SHARED_RAND`] ends
-//! its IClient comparison at that frame and the test prints how many
-//! records it left out. Until D1421 closes, the later scripted steps of a
-//! run that waits on such a draw are only known to come in the same order,
-//! not at the same frame.
+//!   port's quit makes none of the C++ quit's sound calls yet, D1715), the
+//!   intro base's at frame 0 among them.
 //!
 //! A run whose scene scripts start deformable IK (not ported yet, D1713)
 //! ends its sound comparison at the first frame that IK decides
@@ -33,11 +22,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// D1421: the first frame whose IClient records a server `rand()` draw
-/// decides, per run. m03: the bar's population after the move to room
-/// 2284315719 (its fourth character's costume, script and placement).
-const SHARED_RAND: [(&str, u32); 1] = [("m03", 1695)];
 
 /// D1713: the first frame whose sound records a scene script's IK event
 /// decides, per run. The port's DEFORMABLE does not start IK, so a
@@ -94,37 +78,6 @@ fn upto(dir: &Path, file: &str, end: u32) -> Vec<String> {
         .collect()
 }
 
-/// The D1107 mask: the intro base's audio, at frame 0, left out, and the
-/// `seq` numbers of the sound calls after it taken down by the calls left
-/// out.
-fn without_intro_base(file: &str, records: Vec<String>) -> (Vec<String>, usize) {
-    if file != "audio.jsonl" {
-        return (records, 0);
-    }
-    let (masked, kept): (Vec<String>, Vec<String>) =
-        records.into_iter().partition(|l| frame(l) == Some(0));
-    let calls = masked.iter().filter(|l| l.contains("\"seq\":")).count();
-    let kept = kept.into_iter().map(|l| renumber(&l, calls)).collect();
-    (kept, masked.len())
-}
-
-/// The record with its `"seq"` number taken down by `by`.
-fn renumber(line: &str, by: usize) -> String {
-    let Some(at) = line.find("\"seq\":").map(|a| a + 6) else {
-        return line.to_string();
-    };
-    let digits = line[at..].bytes().take_while(u8::is_ascii_digit).count();
-    let Ok(seq) = line[at..at + digits].parse::<usize>() else {
-        return line.to_string();
-    };
-    format!(
-        "{}{}{}",
-        &line[..at],
-        seq.saturating_sub(by),
-        &line[at + digits..]
-    )
-}
-
 /// The first difference of two record lists, if any.
 fn first_difference(cpp: &[String], port: &[String]) -> Option<String> {
     for (i, (c, p)) in cpp.iter().zip(port).enumerate() {
@@ -152,7 +105,17 @@ fn the_mission_runs_equal_the_cpp_clients() {
     };
     let mut failures = Vec::new();
     let mut judged = 0usize;
+    // `OUTPOST_PORT_RUNS` names the port runs a branch's job runs (the
+    // client-oracle workflow); unset or empty means all of them.
+    let only = std::env::var("OUTPOST_PORT_RUNS").unwrap_or_default();
     for mission in MISSIONS {
+        let port_name = format!("port-{mission}");
+        if only.split_whitespace().next().is_some()
+            && !only.split_whitespace().any(|n| n == port_name)
+        {
+            println!("{port_name}: not run on this branch (OUTPOST_PORT_RUNS); not compared");
+            continue;
+        }
         let cpp = root.join(mission);
         let port = root.join(format!("port-{mission}"));
         let Some(end) = last_dump(&cpp) else {
@@ -162,10 +125,6 @@ fn the_mission_runs_equal_the_cpp_clients() {
         // The sound records stop before the quit (D1715).
         let audio_end = quit(&cpp).map_or(end, |q| end.min(q.saturating_sub(1)));
         for file in ["iclient.jsonl", "audio.jsonl"] {
-            let rand_cut = SHARED_RAND
-                .iter()
-                .find(|(m, _)| *m == mission)
-                .map(|&(_, f)| f);
             let ik_cut = NO_IK.iter().find(|(m, _)| *m == mission).map(|&(_, f)| f);
             let last = if file == "audio.jsonl" {
                 match ik_cut {
@@ -179,21 +138,11 @@ fn the_mission_runs_equal_the_cpp_clients() {
                     }
                     None => audio_end,
                 }
-            } else if let Some(cut) = rand_cut {
-                let left = upto(&cpp, file, end)
-                    .iter()
-                    .filter(|l| frame(l).is_some_and(|f| f >= cut))
-                    .count();
-                println!("{mission} {file} masks: D1421 {left} records from frame {cut}");
-                end.min(cut - 1)
             } else {
                 end
             };
-            let (c, c_masked) = without_intro_base(file, upto(&cpp, file, last));
-            let (p, p_masked) = without_intro_base(file, upto(&port, file, last));
-            if c_masked + p_masked > 0 {
-                println!("{mission} {file} masks: port D1107 {p_masked}; C++ D1107 {c_masked}");
-            }
+            let c = upto(&cpp, file, last);
+            let p = upto(&port, file, last);
             if file == "iclient.jsonl" && c.is_empty() {
                 failures.push(format!("{mission}: the C++ run has no IClient lines"));
                 continue;

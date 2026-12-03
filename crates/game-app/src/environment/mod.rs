@@ -2,6 +2,7 @@
 //! trade lanes, the jump tunnel and the dust.
 
 pub mod asteroid_field;
+pub mod billboards;
 pub mod dust;
 pub mod fields;
 pub mod gate_tunnel;
