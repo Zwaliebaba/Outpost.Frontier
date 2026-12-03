@@ -226,6 +226,9 @@ pub trait LocationHost {
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
+    /// `FRoomRuntime::Update`'s flashlights: with `[EFFECTS]` on and
+    /// `FLASHLIGHTS` above 0, every room's flashlights advanced by `dt`.
+    fn update_flashlights(&mut self, _dt: f32) {}
     /// `TickGameflow`'s tail: `UpdateRoomLetterbox` on the current room's
     /// camera, `UpdateFade`, and the software cursor drawn again once the
     /// letterbox and the fade are all clear.

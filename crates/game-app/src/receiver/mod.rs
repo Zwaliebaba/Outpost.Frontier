@@ -39,7 +39,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
 //! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
 //! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
@@ -63,9 +63,10 @@ use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
     AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified, CharacterInfo,
-    CharacterRecord, DestroyObject, FormationUpdate, Land, Launch, LoadHint, MarkObj,
-    MiscObjUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective, RequestCreateShipResp,
-    RequestReturned, RequestSpaceScript, SetCollisionGroups, SetGroupFeelings, SetMissionMessage,
+    CharacterRecord, CreateCounter, CreateGuided, CreateMine, DestroyObject, ExplodeAsteroidMine,
+    FormationUpdate, Land, Launch, LoadHint, MarkObj, MiscObjUpdate, RemoteObjectCargoUpdate,
+    ReplaceMissionObjective, RequestCreateShipResp, RequestReturned, RequestSpaceScript,
+    SetCollisionGroups, SetGroupFeelings, SetGuidedTarget, SetMissionMessage,
     SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation, SystemSwitchIn,
     SystemSwitchOut,
 };
@@ -84,6 +85,16 @@ pub const SLOT_FIRE_WEAPON: i32 = 0;
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
 /// `IClient` slot 2.
 pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 49.
+pub const SLOT_CREATE_MINE: i32 = 49;
+/// `IClient` slot 50.
+pub const SLOT_CREATE_GUIDED: i32 = 50;
+/// `IClient` slot 51.
+pub const SLOT_CREATE_COUNTER: i32 = 51;
+/// `IClient` slot 52.
+pub const SLOT_EXPLODE_ASTEROID_MINE: i32 = 52;
+/// `IClient` slot 53.
+pub const SLOT_SET_GUIDED_TARGET: i32 = 53;
 /// `IClient` slot 55.
 pub const SLOT_DESTROY_OBJECT: i32 = 55;
 /// `IClient` slot 57.
@@ -502,6 +513,11 @@ impl ClientReceiver {
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
+                ServerMessage::CreateMine(m) => self.create_mine(world.as_deref(), c, &m),
+                ServerMessage::CreateGuided(m) => self.create_guided(world.as_deref(), c, &m),
+                ServerMessage::CreateCounter(m) => self.create_counter(world.as_deref(), c, &m),
+                ServerMessage::ExplodeAsteroidMine(m) => self.explode_asteroid_mine(c, &m),
+                ServerMessage::SetGuidedTarget(m) => self.set_guided_target(c, &m),
                 ServerMessage::SystemSwitchOut(m) => {
                     self.system_switch_out(world.as_deref(), c, &m)
                 }
@@ -1712,6 +1728,123 @@ impl ClientReceiver {
         self.queue_damage(object_id, damage);
     }
 
+    /// `CreateDroppedProjectile` and `SendServerCreateGuided`'s body after
+    /// the line: nothing while no system is entered (`PhySys::AnyActive`).
+    /// In single player the object is the shared world's (`find`); a miss
+    /// makes no record. The record is registered with the object, and the
+    /// launcher that let it go fires toward it (`FindRemoteLauncher`,
+    /// `FireDirect`). The archetype's companion, the instance materials,
+    /// `Slot170`'s effects and the launcher's fire are not ported yet;
+    /// outside single player the object is made by P6.1.
+    fn create_projectile(
+        &mut self,
+        world: Option<&World>,
+        method: &'static str,
+        kind: ClientObjectKind,
+        obj_id: u32,
+        archetype: u32,
+    ) {
+        if !self.objects.physics_active {
+            return;
+        }
+        if !self.single_player {
+            self.unported_effect(method);
+            return;
+        }
+        let Some(world) = world else {
+            return;
+        };
+        if let Some(handle) = world.find(obj_id) {
+            let object = ClientObject {
+                id: obj_id,
+                kind,
+                archetype,
+                handle: Some(handle),
+                remote_physics: false,
+            };
+            self.objects.register(object, world);
+        }
+        self.unported_effect(method);
+    }
+
+    /// `IClientImpl::SendServerCreateMine` (slot 49): the mine's record
+    /// ([`Self::create_projectile`]).
+    fn create_mine(&mut self, world: Option<&World>, client_id: u32, info: &CreateMine) {
+        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+        let bytes = args::create_mine(info, archetype);
+        self.call(SLOT_CREATE_MINE, "SendServerCreateMine", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateMine",
+            ClientObjectKind::Mine,
+            info.obj_id,
+            archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
+    /// record ([`Self::create_projectile`]).
+    fn create_guided(&mut self, world: Option<&World>, client_id: u32, info: &CreateGuided) {
+        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+        let bytes = args::create_guided(info, archetype);
+        self.call(SLOT_CREATE_GUIDED, "SendServerCreateGuided", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateGuided",
+            ClientObjectKind::Guided,
+            info.obj_id,
+            archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerCreateCounter` (slot 51): the
+    /// countermeasure's record ([`Self::create_projectile`]).
+    fn create_counter(&mut self, world: Option<&World>, client_id: u32, info: &CreateCounter) {
+        let bytes = args::create_counter(info);
+        self.call(SLOT_CREATE_COUNTER, "SendServerCreateCounter", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateCounter",
+            ClientObjectKind::CounterMeasure,
+            info.obj_id,
+            info.archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerExplodeAsteroidMine` (slot 52): the asteroid
+    /// mine (bucket 8) explodes at its position plus the offset
+    /// (`Slot1b0`); the explosion is not ported yet.
+    fn explode_asteroid_mine(&mut self, client_id: u32, info: &ExplodeAsteroidMine) {
+        let bytes = args::explode_asteroid_mine(info);
+        self.call(
+            SLOT_EXPLODE_ASTEROID_MINE,
+            "SendServerExplodeAsteroidMine",
+            |a| {
+                a.uint("ClientId", client_id).bytes("Info", &bytes);
+            },
+        );
+        if self.objects.find(info.field_00, 8).is_some() {
+            self.unported_effect("SendServerExplodeAsteroidMine");
+        }
+    }
+
+    /// `IClientImpl::SendServerSetGuidedTarget` (slot 53): `RET 0x10`, the
+    /// call only.
+    fn set_guided_target(&mut self, client_id: u32, info: &SetGuidedTarget) {
+        self.call(SLOT_SET_GUIDED_TARGET, "SendServerSetGuidedTarget", |a| {
+            a.uint("ClientId", client_id)
+                .uint("GuidedId", info.field_20)
+                .uint("TargetId", info.field_24)
+                .uint("TargetSubObjId", u32::from(info.field_28));
+        });
+    }
+
     /// `IClientImpl::SendServerSystemSwitchOut` (slot 57): nothing without
     /// the ship (bucket 1). A missing gate (bucket 2) is an error and one
     /// that is no solar a warning; the C++ goes on through the null gate,
@@ -2476,6 +2609,34 @@ mod tests {
         update(&mut r, &mut world, 12);
         let s = world.get(me).and_then(|o| o.as_ship()).unwrap();
         assert_eq!(s.formation_leader, None);
+    }
+
+    #[test]
+    fn a_munition_is_logged_and_waits_for_a_system() {
+        let mut r = ClientReceiver::new(true);
+        let counter = game_sim::protocol::to_client::CreateCounter {
+            obj_id: 0x21,
+            ..Default::default()
+        };
+        r.deliver(None, 1, ToClient::Server(counter.into()));
+        let target = game_sim::protocol::to_client::SetGuidedTarget {
+            field_20: 0x22,
+            field_24: 0x11,
+            field_28: 0xffff,
+        };
+        r.deliver(None, 1, ToClient::Server(target.into()));
+        assert!(r.unported.is_empty(), "{:?}", r.unported);
+        // No system entered: no record, nothing counted.
+        assert!(r.objects.find(0x21, 0).is_none());
+        assert!(r.unported_effects.is_empty());
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(r#""slot":51,"m":"SendServerCreateCounter""#));
+        assert!(lines[0].contains(r#""Info":"21000000"#));
+        assert_eq!(
+            lines[1],
+            r#"{"frame":0,"seq":2,"slot":53,"m":"SendServerSetGuidedTarget","a":{"ClientId":1,"GuidedId":34,"TargetId":17,"TargetSubObjId":65535}}"#
+        );
     }
 
     #[test]
