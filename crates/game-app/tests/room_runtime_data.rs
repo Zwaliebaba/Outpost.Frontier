@@ -410,3 +410,83 @@ fn the_ship_dealers_pads_hold_their_packages_ships() {
     runtime.destroy(&mut engine);
     assert!(runtime.ships.iter().all(|s| s.object.instance().is_none()));
 }
+
+/// The owner's case (2026-12-03: the launch failed with a ship): Manhattan's
+/// cityscape with a player ship archetype. With `player_ship` enabled the
+/// player's pad holds the player's ship (the launch's `GfObjectShip`), and
+/// the pad names the launching script `PlayLaunchScript` plays; without it
+/// the pad stays empty and the launch asks for the briefing at once.
+#[test]
+fn the_cityscape_pad_holds_the_players_ship_and_its_launching_script() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    const CITYSCAPE: u32 = 2_695_128_518;
+    let (_, room) = data
+        .bases
+        .bases
+        .iter()
+        .find_map(|b| {
+            b.rooms
+                .iter()
+                .flatten()
+                .find(|r| r.room_id == CITYSCAPE)
+                .map(|r| (b, r))
+        })
+        .expect("Manhattan's cityscape is in the base list");
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+    // A ship archetype of the data: the starflier the first mission gives
+    // when the data has it, else any.
+    let starflier = neuron_core::id::create_id(b"ge_fighter");
+    let ship = if data.archetypes.ships.contains_key(&starflier) {
+        starflier
+    } else {
+        *data
+            .archetypes
+            .ships
+            .keys()
+            .next()
+            .expect("a ship archetype")
+    };
+    let inputs = RuntimeInputs {
+        game: &data,
+        market: None,
+        player_ship_archetype: ship,
+        surface: (1024, 768),
+    };
+    let mut engine = engine(&root, (1024, 768));
+    let runtime = room_runtime::create(
+        CITYSCAPE,
+        room.base_id,
+        &room_data,
+        &inputs,
+        Some(&mut engine),
+        &mut reports,
+    );
+    let enabled = data.rtc_slider.is_enabled(b"player_ship", &mut reports);
+    let player: Vec<_> = runtime.ships.iter().filter(|s| s.player).collect();
+    if enabled {
+        assert_eq!(player.len(), 1, "the player's ship on its pad");
+        let pad = &room_data.ships[player[0].pad];
+        assert!(player[0].object.instance().is_some(), "its model");
+        assert!(
+            pad.launching_script.is_some(),
+            "the pad's launching script, which the launch plays"
+        );
+        println!(
+            "the cityscape: the player's ship on pad {}, launching script {}",
+            player[0].pad,
+            String::from_utf8_lossy(pad.launching_script.as_deref().unwrap_or_default())
+        );
+    } else {
+        assert!(player.is_empty(), "player_ship off: no ship on the pad");
+        println!("the cityscape: player_ship is off; the launch asks for the briefing");
+    }
+}
