@@ -1380,13 +1380,22 @@ impl LocationHost for ClientLocationHost<'_> {
         });
         // The room's sequences' script props (`FObjectProp`s the spawn made
         // in this room), after the room's own in `G_RoomObjects`' order.
+        // A detached prop (joined to a character's hand) is drawn with the
+        // character's instance tree, not by its own draw
+        // (`FObjectProp::DrawOpaque`'s `bDetached`).
         let script_props: Vec<&super::room_runtime::RuntimeProp> = self
             .sequences
             .sequences()
             .filter(|(_, s)| s.room == Some(room))
             .flat_map(|(_, s)| s.entries.iter())
             .filter_map(|e| e.script.as_ref())
-            .flat_map(|script| script.props.iter())
+            .flat_map(|script| {
+                let detached = script.detached_instances();
+                script
+                    .props
+                    .iter()
+                    .filter(move |p| p.instance().is_none_or(|i| !detached.contains(&i)))
+            })
             .collect();
         let script_shown: Vec<bool> = script_props
             .iter()
