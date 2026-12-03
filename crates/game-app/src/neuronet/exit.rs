@@ -216,7 +216,9 @@ impl Widget for NnExit {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
-        // `NnMainButtonOnModalOpen` and `NavBarCloseService(true)`: D1190.
+        // `NnMainButtonOnModalOpen` (unless the panel is held open): D1190.
+        // `NavBarCloseService(true)`: the navigation bar's open service tab.
+        crate::base::nav_services::close_open_service(ui, true);
         if let Some(pause) = ui.find_by_name(super::pause::CLASS) {
             super::pause::close_now(ui, pause);
         }

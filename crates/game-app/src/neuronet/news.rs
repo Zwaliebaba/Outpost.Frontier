@@ -1193,7 +1193,8 @@ impl Widget for NnNews {
                 msg: 0x26, from, ..
             } => {
                 if Some(from) == self.close_button {
-                    // The callback and `NavBarCloseService(false)`: D1210.
+                    // The result callback: D1210.
+                    crate::base::nav_services::close_open_service(ui, false);
                     ui.lend(id, self, |ui| delete_self(ui, id));
                 } else {
                     self.row_clicked(ui, from);
@@ -1210,13 +1211,11 @@ pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || Box::new(NnNews::new(NewsInput::default())));
 }
 
-/// `NewsVendorButton::Activate`: an open news window closed (its tree
-/// deleted; `NavBarCloseService(false)`: D1210), then the window made with
-/// no parent, reading `input`.
+/// `NewsVendorButton::Activate`: an open news window closed through the
+/// navigation bar (`NavBarCloseService(false)`) and its tree deleted, then
+/// the window made with no parent, reading `input`.
 pub fn open(ui: &mut Ui, input: NewsInput) -> Option<NodeId> {
-    if let Some(old) = ui.find_by_name(CLASS) {
-        ui.delete_tree(old);
-    }
+    let _ = crate::base::nav_services::close_window(ui, CLASS);
     let id = ui.create(
         Box::new(NnNews::new(input)),
         Some(CLASS_NAME),
@@ -1241,12 +1240,14 @@ pub fn place(ui: &mut Ui, id: NodeId, target: Vector) {
 
 /// `NN_News::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s close
 /// (0x10, which the cancel stack sends) deletes the window with its
-/// children (`DeleteSelf`); any other event is not taken. (The callback
-/// and `NavBarCloseService(false)` before it: D1210.)
+/// children (`DeleteSelf`) after the navigation bar's close
+/// (`NavBarCloseService(false)`); any other event is not taken. (The result
+/// callback before them: D1210.)
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
     }
+    crate::base::nav_services::close_open_service(ui, false);
     delete_self(ui, id);
     true
 }

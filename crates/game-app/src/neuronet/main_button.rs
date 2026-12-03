@@ -522,8 +522,8 @@ impl NnMainButton {
         if Some(button) == self.open_button {
             return;
         }
-        // `NavBarCloseService(true)`: the navigation bar's service tab
-        // (D1135).
+        // `NavBarCloseService(true)`: the navigation bar's open service tab.
+        crate::base::nav_services::close_open_service(ui, true);
         if self.open_button.is_some() {
             self.queued_panel_id = panel_id;
             self.queued_button = Some(button);
