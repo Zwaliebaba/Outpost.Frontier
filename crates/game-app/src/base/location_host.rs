@@ -1651,6 +1651,20 @@ impl LocationHost for ClientLocationHost<'_> {
             ui.cursor_drawn = on;
         }
     }
+    fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+        let Some(ui) = self.ui.as_deref_mut() else {
+            return;
+        };
+        if close_first {
+            let _ = super::nav_services::close_window(ui, name);
+        }
+        let _ = ui.create_by_class(
+            Some(name),
+            name,
+            None,
+            &mut neuron_client::ui::tree::Payload::None,
+        );
+    }
     fn take_obj_selects(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.obj_selects)
     }

@@ -192,6 +192,10 @@ pub trait LocationHost {
     fn set_fade_immediate(&mut self, _level: f32) {}
     /// `SetClientMouseCursorDrawFlag`.
     fn set_cursor_draw(&mut self, _on: bool) {}
+    /// A vendor button's window (`WinFactoryCreate(name, name, 0, 0)`):
+    /// the news first closes one already up (`NavBarCloseService(false)`
+    /// and the window deleted with its children).
+    fn open_vendor_window(&mut self, _name: &[u8], _close_first: bool) {}
     /// `FRoomRuntime::Update`'s first step on each room runtime:
     /// `RoomControlUpdateCameraMove`, with the skip latch. The callbacks of
     /// the moves that ended, by room.

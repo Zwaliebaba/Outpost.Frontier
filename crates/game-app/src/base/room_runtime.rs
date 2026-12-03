@@ -148,6 +148,9 @@ pub trait RoomButtonHost {
     fn queue_location_change(&mut self, location: u32);
     /// `GfObjectShip()->PlayLaunchScript()`.
     fn play_launch_script(&mut self);
+    /// `WinFactoryCreate(name, name, 0, 0)`, the news closing one already
+    /// up first (`close_first`).
+    fn open_vendor_window(&mut self, name: &[u8], close_first: bool);
 }
 
 impl RoomButton {
@@ -158,10 +161,22 @@ impl RoomButton {
     }
 
     /// `Activate`: a door from idle starts fading out, the software cursor
-    /// off and the location's audio applied. The news and mission vendor
-    /// buttons (2, 3) open their NeuroNet windows, which the port does not
-    /// yet (D1710); the others do nothing.
+    /// off and the location's audio applied. The news vendor (2) closes a
+    /// news window already up and opens one; the mission vendor (3) opens
+    /// its window and draws the cursor; the others do nothing.
     pub fn activate(&mut self, host: &mut dyn RoomButtonHost) {
+        match self.behavior {
+            2 => {
+                host.open_vendor_window(crate::neuronet::news::CLASS, true);
+                return;
+            }
+            3 => {
+                host.open_vendor_window(crate::neuronet::mission_vendor::CLASS, false);
+                host.cursor_draw(true);
+                return;
+            }
+            _ => {}
+        }
         if !self.is_door() || self.state != 0 {
             return;
         }
@@ -1174,6 +1189,32 @@ mod tests {
         fn play_launch_script(&mut self) {
             self.0.push("launch".into());
         }
+        fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+            self.0.push(format!(
+                "open {} {close_first}",
+                String::from_utf8_lossy(name)
+            ));
+        }
+    }
+
+    #[test]
+    fn the_vendor_buttons_open_their_windows() {
+        let mut host = Doors::default();
+        for behavior in [2, 3, 5] {
+            let mut b = RoomButton {
+                behavior,
+                ..RoomButton::default()
+            };
+            b.activate(&mut host);
+        }
+        assert_eq!(
+            host.0,
+            [
+                "open NN_News true",
+                "open NN_MissionVendor false",
+                "cursor true"
+            ]
+        );
     }
 
     #[test]

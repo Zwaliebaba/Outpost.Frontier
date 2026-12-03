@@ -187,6 +187,9 @@ impl RoomButtonHost for ButtonCx<'_> {
     }
     /// The ship's launch script is not the host's yet (D1710).
     fn play_launch_script(&mut self) {}
+    fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+        self.host.open_vendor_window(name, close_first);
+    }
 }
 
 /// `RoomControlUpdateButtons` on every loaded room's runtime
