@@ -449,10 +449,11 @@ fn the_ship_cameras_are_empty_without_the_worlds_data() {
     });
 }
 
-/// The Load Game page's calls reach the client after the interface update
-/// and before the local server's tick: Delete Game's "yes" sends the
-/// delete and the page takes the list the answer brought (D1103), and the
-/// load's started loading screen becomes `G_LoadingScreenStarted` (D1105).
+/// The Load Game page's calls reach the client in the interface update,
+/// before the local server's tick: Delete Game's request (decision O70) is
+/// served at the page's window boundary, sending the delete, and the page
+/// takes the list the answer brought (D1103); the load's started loading
+/// screen becomes `G_LoadingScreenStarted` after the update (D1105).
 #[test]
 fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interface_update() {
     use crate::intro::char_select_single::{PageCharacterSelectSingle, RosterRow, make_page};
@@ -478,6 +479,10 @@ fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interfa
                 p.delete_victim = Some(b"Save01.fl".to_vec());
                 p.loading_screen_started = true;
             }
+            cx.interface
+                .ui()
+                .expect("the interface")
+                .request(crate::client::ClientRequest::FinishDelete { page });
             assert!(!cx.core.loading_screen.started);
             calls.borrow_mut().clear();
             frames(states, cx, 1);
