@@ -91,6 +91,42 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
+/// The device's failed calls, for the console: a line for the first
+/// failure of each call, waiting to be taken, and how often each failed. XAudio2's
+/// errors otherwise only make a sound silent, and the CI runners, which have
+/// no audio endpoint, never reach these calls.
+#[derive(Debug, Default)]
+pub(crate) struct Failures {
+    counts: std::collections::BTreeMap<&'static str, u64>,
+    pending: Vec<String>,
+}
+
+impl Failures {
+    /// One failure of `call`; its first is reported with `detail`.
+    pub(crate) fn note(
+        &mut self,
+        call: &'static str,
+        error: &str,
+        detail: impl FnOnce() -> String,
+    ) {
+        let count = self.counts.entry(call).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            self.pending
+                .push(format!("audio: {call} failed ({error}) for {}", detail()));
+        }
+    }
+
+    /// An XAudio2 call's failure.
+    pub(crate) fn error(&mut self, e: &AudioError, detail: impl FnOnce() -> String) {
+        self.note(e.call, &format!("0x{:08x}", e.code), detail);
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
 trait Context<T> {
     fn at(self, call: &'static str) -> Result<T, AudioError>;
 }
@@ -691,6 +727,15 @@ impl AudioDevice {
     /// The streams, for the client's streamed sources.
     pub fn streams_mut(&mut self) -> &mut Streams {
         &mut self.streams
+    }
+
+    /// The first failure of each device call since the last take, as
+    /// console lines: the call, its `HRESULT` (or what was missing) and
+    /// the sound's format.
+    pub fn take_failure_reports(&mut self) -> Vec<String> {
+        let mut out = self.voices.failures.take();
+        out.extend(self.streams.failures().take());
+        out
     }
 }
 

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Core, SourceVoice};
+use super::{Core, Failures, SourceVoice};
 use crate::audio::listener::Listener;
 use crate::audio::mix::{frequency_ratio, volume_to_amplitude};
 use crate::audio::mixer::{Archetype, ArchetypeId, Emitter, PcmFormat, VoiceCaps, VoiceId};
@@ -69,6 +69,8 @@ pub(crate) struct ArchetypeVoices {
     samples: HashMap<ArchetypeId, Arc<[u8]>>,
     live: HashMap<VoiceId, Live>,
     pool: Vec<Pooled>,
+    /// The failed calls, for the console.
+    pub(crate) failures: Failures,
 }
 
 impl ArchetypeVoices {
@@ -78,6 +80,7 @@ impl ArchetypeVoices {
             samples: HashMap::new(),
             live: HashMap::new(),
             pool: Vec::new(),
+            failures: Failures::default(),
         }
     }
 
@@ -102,15 +105,27 @@ impl ArchetypeVoices {
         {
             return Some(self.pool.swap_remove(i).voice);
         }
-        SourceVoice::new(&self.core, key.format, key.spatial).ok()
+        match SourceVoice::new(&self.core, key.format, key.spatial) {
+            Ok(voice) => Some(voice),
+            Err(e) => {
+                self.failures
+                    .error(&e, || describe(key.format, key.spatial));
+                None
+            }
+        }
     }
 
     pub(crate) fn create(&mut self, id: VoiceId, archetype: ArchetypeId, data: &Archetype) -> bool {
         let Some(samples) = self.samples.get(&archetype).cloned() else {
+            self.failures
+                .note("create", "no samples", || format!("archetype {archetype}"));
             return false;
         };
         let bytes = u64::from(data.frames) * u64::from(data.format.block_align);
         if (samples.len() as u64) < bytes || bytes == 0 {
+            self.failures.note("create", "short samples", || {
+                format!("archetype {archetype}: {} bytes for {bytes}", samples.len())
+            });
             return false;
         }
         let caps = VoiceCaps::from_buffer_flags(data.buffer_flags);
@@ -190,7 +205,7 @@ impl ArchetypeVoices {
     /// next pass), the voice is replaced by a new one with the same
     /// settings, so the old buffer cannot play on; the old voice is
     /// destroyed, which waits for the audio thread.
-    fn clear_queue(core: &Arc<Core>, live: &mut Live) -> bool {
+    fn clear_queue(core: &Arc<Core>, live: &mut Live, failures: &mut Failures) -> bool {
         live.voice.stop();
         live.voice.flush();
         live.submitted = false;
@@ -198,8 +213,12 @@ impl ArchetypeVoices {
         if live.voice.state().0 == 0 {
             return true;
         }
-        let Ok(voice) = SourceVoice::new(core, live.key.format, live.key.spatial) else {
-            return false;
+        let voice = match SourceVoice::new(core, live.key.format, live.key.spatial) {
+            Ok(voice) => voice,
+            Err(e) => {
+                failures.error(&e, || describe(live.key.format, live.key.spatial));
+                return false;
+            }
         };
         live.voice = voice;
         live.voice.set_volume(live.amplitude);
@@ -239,7 +258,7 @@ impl ArchetypeVoices {
     }
 
     /// Queues the samples from the voice's position.
-    fn submit(live: &mut Live, looping: bool) -> bool {
+    fn submit(live: &mut Live, looping: bool, failures: &mut Failures) -> bool {
         let Some(plan) = buffer_plan(&live.archetype, live.caps, live.position, looping) else {
             return false;
         };
@@ -250,10 +269,31 @@ impl ArchetypeVoices {
         // SAFETY: `data` is part of `live.samples`, which the voice's owner
         // keeps until the voice is destroyed or, pooled, reports no queued
         // buffer.
-        let ok = unsafe { live.voice.submit(data, plan.play_begin, plan.loop_region) }.is_ok();
+        let result = unsafe { live.voice.submit(data, plan.play_begin, plan.loop_region) };
+        if let Err(e) = &result {
+            failures.error(e, || {
+                format!(
+                    "{}, {bytes} bytes from frame {}, loop {:?}",
+                    describe(live.key.format, live.key.spatial),
+                    plan.play_begin,
+                    plan.loop_region
+                )
+            });
+        }
+        let ok = result.is_ok();
         live.submitted = ok;
         live.looping = looping;
         ok
+    }
+
+    /// `Start` on the voice, its failure noted.
+    fn start(live: &mut Live, failures: &mut Failures) -> bool {
+        let result = live.voice.start();
+        if let Err(e) = &result {
+            failures.error(e, || describe(live.key.format, live.key.spatial));
+        }
+        live.started = result.is_ok();
+        live.started
     }
 
     /// `SetCurrentPosition`: the next play starts at `byte`; a voice that
@@ -268,8 +308,11 @@ impl ArchetypeVoices {
         }
         let playing = live.started && live.voice.state().0 > 0;
         let looping = live.looping;
-        if Self::clear_queue(&self.core, live) && playing && Self::submit(live, looping) {
-            live.started = live.voice.start().is_ok();
+        if Self::clear_queue(&self.core, live, &mut self.failures)
+            && playing
+            && Self::submit(live, looping, &mut self.failures)
+        {
+            Self::start(live, &mut self.failures);
         }
     }
 
@@ -287,16 +330,15 @@ impl ArchetypeVoices {
         };
         let queued = live.voice.state().0;
         if !live.submitted || queued == 0 || live.looping != looping {
-            if queued > 0 && !Self::clear_queue(&self.core, live) {
+            if queued > 0 && !Self::clear_queue(&self.core, live, &mut self.failures) {
                 return false;
             }
-            if !Self::submit(live, looping) {
+            if !Self::submit(live, looping, &mut self.failures) {
                 live.started = false;
                 return false;
             }
         }
-        live.started = live.voice.start().is_ok();
-        live.started
+        Self::start(live, &mut self.failures)
     }
 
     /// The X3DAudio matrix and Doppler factor of a 3D voice; without
@@ -347,4 +389,15 @@ impl ArchetypeVoices {
         }
         Self::apply_ratio(live);
     }
+}
+
+/// A voice's format, as the failure lines give it.
+fn describe(format: PcmFormat, spatial: bool) -> String {
+    format!(
+        "{} Hz, {} channel(s), {} byte(s) a sample{}",
+        format.rate,
+        format.channels,
+        format.bytes_per_sample,
+        if spatial { ", 3D" } else { "" }
+    )
 }
