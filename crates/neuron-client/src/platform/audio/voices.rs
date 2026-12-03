@@ -330,6 +330,19 @@ impl ArchetypeVoices {
         }
     }
 
+    /// A voice's state for the trace: started, queued buffers, samples
+    /// played, its volume and its output matrix.
+    pub(crate) fn describe_state(&self, id: VoiceId) -> String {
+        let Some(live) = self.live.get(&id) else {
+            return "no voice".to_owned();
+        };
+        let (queued, played) = live.voice.state();
+        format!(
+            "started {}, queued {queued}, played {played}, amplitude {}, matrix {:?}",
+            live.started, live.amplitude, live.matrix
+        )
+    }
+
     pub(crate) fn is_playing(&mut self, id: VoiceId) -> bool {
         self.live
             .get(&id)
