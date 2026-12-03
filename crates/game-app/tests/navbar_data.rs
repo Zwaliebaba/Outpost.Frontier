@@ -119,6 +119,7 @@ fn button(ui: &Ui, bar: NodeId, name: &[u8], room_switch: bool, disabled: bool) 
         control,
         hotspot: None,
         disabled,
+        open: false,
         position: [0.0; 3],
     }
 }
@@ -152,6 +153,32 @@ fn the_bar_hides_while_the_cursor_is_not_drawn() {
     assert_eq!(shown(&ui, tab), 0, "no enabled service tab");
     assert_eq!(shown(&ui, desk.control), VISIBLE, "the desk tab greyed");
     assert_eq!(shown(&ui, room.control), ACTIVE | VISIBLE);
+}
+
+/// `SetProperty(0x26)`: a button's click is kept for the base frame, once;
+/// a control that is no button of the bar is not the bar's.
+#[test]
+fn a_button_click_is_kept_for_the_base_frame() {
+    let Some(mut ui) = ui() else { return };
+    let (id, _) = build(&mut ui);
+    let room = button(&ui, id, b"ButtonControl1", true, false);
+    let other = button(&ui, id, b"ButtonControl2", true, false);
+    ui.widget_mut::<NavBar>(id).unwrap().buttons = vec![room.clone()];
+    let click = |ui: &mut Ui, from| {
+        ui.property(
+            id,
+            neuron_client::ui::tree::Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            },
+        )
+    };
+    assert_eq!(click(&mut ui, other.control), 0, "not a button of the bar");
+    assert_eq!(click(&mut ui, room.control), 1);
+    let bar = ui.widget_mut::<NavBar>(id).unwrap();
+    assert_eq!(bar.take_click().map(|c| c.button), Some(room));
+    assert_eq!(bar.take_click(), None, "taken once");
 }
 
 /// The record without its `rtti` field, which O53 (4) leaves out.

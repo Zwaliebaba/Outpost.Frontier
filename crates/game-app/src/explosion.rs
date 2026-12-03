@@ -387,7 +387,9 @@ impl ExplodeAction {
         if count <= 0 || !below(0.0, self.arch.innards_debris_num) {
             return;
         }
-        let Some(system) = cx.world.get(self.owner).and_then(|o| o.simple.system) else {
+        // `StarSysGetActiveSystemId()`: the system the owner is in (a
+        // plain object, a piece, has no `CSimple` system of its own).
+        let Some(system) = cx.world.get(self.owner).map(|o| o.physical.system) else {
             return;
         };
         let group = cx.world.collision_group(self.owner);

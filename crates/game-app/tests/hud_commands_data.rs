@@ -420,6 +420,7 @@ fn the_fire_commands_pick_their_launchers() {
             create_id(b"he01"),
             1,
             1.0 / 30.0,
+            &mut Vec::new(),
         );
     }
     let mut effects = SpaceEffects {
@@ -499,4 +500,72 @@ fn the_docking_hold_caption_names_a_target_with_bit_7() {
         &mut game_app::hud::caption::UiText(&ui),
     );
     assert_eq!(Some(caption), expected);
+}
+
+/// `SendServerItemTractored` (slot 64) on the tractor the HUD's command
+/// reached with: the player's ship drops a loot whose units the take
+/// leaves at none (`CETractor::RemoveTarget`, the tractor off with its
+/// last arm); a take that leaves units, or another ship in single player,
+/// keeps the arm.
+#[test]
+fn an_item_tractored_drops_the_loot_from_the_players_tractor() {
+    use game_app::receiver::ClientReceiver;
+    use game_sim::protocol::ToClient;
+    use game_sim::protocol::to_client::ItemTractored;
+    let Some(mut f) = fixture() else {
+        println!("notice: outdir/ has no data; nothing was tractored");
+        return;
+    };
+    let ship = f.ship;
+    let ship_id = id(&f.world, ship);
+    let near = loot(&mut f, Vector::new(0.0, 0.0, -100.0), b"commodity_boron");
+    let loot_id = id(&f.world, near);
+    let (tractor_id, _) = tractor(&f.world, ship);
+    assert_eq!(
+        player_tractor::request_tractor(&mut f.world, ship, Some(near)).len(),
+        1
+    );
+    let arms = |w: &World| match &w
+        .get(ship)
+        .unwrap()
+        .as_equipped()
+        .unwrap()
+        .equipment
+        .by_id(tractor_id)
+        .unwrap()
+        .kind
+    {
+        EquipKind::Tractor(t) => t
+            .arms
+            .iter()
+            .filter(|a| a.mode != game_sim::equip::misc::ArmMode::Off)
+            .count(),
+        _ => 0,
+    };
+    assert_eq!(arms(&f.world), 1);
+    let mut r = ClientReceiver::new(false);
+    r.objects = std::mem::take(&mut f.objects);
+    let tractored = |units: u16| {
+        ToClient::Server(
+            ItemTractored {
+                loot_id,
+                ship_id,
+                tractor_id,
+                units,
+            }
+            .into(),
+        )
+    };
+    // Not the player's ship (single player): the arm stays.
+    r.deliver(Some(&mut f.world), 1, tractored(1));
+    assert_eq!(arms(&f.world), 1);
+    r.player.character_id = ship_id;
+    // The loot's one unit outlasts a take of none.
+    r.deliver(Some(&mut f.world), 1, tractored(0));
+    assert_eq!(arms(&f.world), 1);
+    assert!(tractor(&f.world, ship).1);
+    r.deliver(Some(&mut f.world), 1, tractored(1));
+    assert_eq!(arms(&f.world), 0);
+    assert!(!tractor(&f.world, ship).1);
+    assert!(r.unported.is_empty() && r.unported_effects.is_empty());
 }

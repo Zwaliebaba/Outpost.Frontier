@@ -35,17 +35,22 @@ use super::character_object::{
 };
 use super::location_controller::LocationHost;
 use super::market::ClientMarket;
-use super::nav_bar;
+use super::nav_bar::{self, NavBar, NavBarCalls};
+use super::room_camera::{CameraDone, CameraMove};
+use super::room_data::RoomCamera;
 use super::room_data::{Frame, RoomData};
+use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{CameraWrite, ScriptArch, SharedPool, SoundCommand};
+use super::scene_components::{CameraWrite, MotionCommand, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
 };
 use crate::audio::SoundCalls;
 use crate::cinema::Cinema;
 use crate::engine_instance::InstanceEngine;
+use crate::gf_fog;
+use crate::neuronet::inventory::{self, InventoryInput};
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
     char_object_line, room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
@@ -79,18 +84,25 @@ const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
 /// client's base flow to apply (`HoldGameflowTime`,
 /// `SetGameflowArrivalDelayMs`, `LockHotspotInput`,
 /// `SetClientMouseCursorDrawFlag`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GameflowEffects {
     /// The time held for two frames.
     pub hold: bool,
     /// The arrival caption's delay.
     pub arrival_delay_ms: Option<u32>,
+    /// A scene's caption (`NnArrivalTextShowRaw`): its delay's bits and
+    /// its resource id.
+    pub arrival_raw: Option<(u32, u32)>,
     /// The hotspots locked (true) or unlocked.
     pub hotspot_lock: Option<bool>,
     /// The software cursor drawn or not.
     pub cursor_draw: Option<bool>,
     /// A stopped sequence's location to move to.
     pub location_change: Option<u32>,
+    /// The stop callbacks of the sequences that stopped, in order: the
+    /// bar's scripts' `NavBar::ScriptDone` and the clicked characters'
+    /// `OnBehaviorScriptStopped`.
+    pub sequence_callbacks: Vec<CameraDone>,
 }
 
 impl GameflowEffects {
@@ -142,6 +154,11 @@ pub struct ClientLocationHost<'a> {
     pub sequences: &'a mut ScriptManager,
     /// `G_SharedCharacterLod`: the body every pc character shares.
     pub shared_character: &'a mut CharacterLod,
+    /// `G_CharacterInfoDb`: the characters' animations.
+    pub character_info: &'a mut super::character_info::CharacterInfoDb,
+    /// The scripts' characters' motions playing: by the DEFORMABLE's slot,
+    /// the body and its playback (none when the animation did not start).
+    pub motions: &'a mut BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
@@ -159,6 +176,9 @@ pub struct ClientLocationHost<'a> {
     pub rtc_done: Vec<u32>,
     /// The client's fade and letterbox, when the client keeps them.
     pub cinema: Option<&'a mut Cinema>,
+    /// `GfScriptSequenceSkipLatch`: the sequences that may be skipped run
+    /// their scripts out (the `skip_transition_scripts` option).
+    pub skip_latch: bool,
     /// What the sequences asked of the gameflow.
     pub effects: GameflowEffects,
     /// The characters whose start behaviour ran (`RoomControlRunStartScript`'s
@@ -167,6 +187,12 @@ pub struct ClientLocationHost<'a> {
     /// The offer boxes' answers for the server (`IServer::MissionResponse`:
     /// the argument, the mission, accepted), in order.
     pub mission_responses: Vec<(u32, u32, bool)>,
+    /// What the dealer windows the bar opens read
+    /// (`NnInventoryOpenDealer`), when the client keeps it.
+    pub dealer_input: Option<InventoryInput>,
+    /// The HUD command dispatcher's registry the script manager's face
+    /// registers with, when the client keeps one.
+    pub events: Option<&'a RefCell<crate::hud_events::HudEvents>>,
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -188,6 +214,10 @@ pub struct LocationParts {
     pub sequences: ScriptManager,
     /// `G_SharedCharacterLod`.
     pub shared_character: CharacterLod,
+    /// `G_CharacterInfoDb`.
+    pub character_info: super::character_info::CharacterInfoDb,
+    /// The scripts' characters' motions playing.
+    pub motions: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: bool,
 }
@@ -220,6 +250,8 @@ impl LocationParts {
             script_sources: &mut self.script_sources,
             sequences: &mut self.sequences,
             shared_character: &mut self.shared_character,
+            character_info: &mut self.character_info,
+            motions: &mut self.motions,
             landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
@@ -227,9 +259,12 @@ impl LocationParts {
             base_change: None,
             rtc_done: Vec::new(),
             cinema: None,
+            skip_latch: false,
             effects: GameflowEffects::default(),
             obj_selects: Vec::new(),
             mission_responses: Vec::new(),
+            dealer_input: None,
+            events: None,
         }
     }
 }
@@ -258,7 +293,13 @@ struct RoomCameras<'b> {
     /// The rooms whose characters' start script a stopped sequence asked
     /// for (`RoomControlRequestCharacterScripts`).
     character_scripts: Vec<u32>,
+    /// `GfScriptSequenceSkipLatch`.
+    skip_latch: bool,
 }
+
+/// `kGameOptCharacters` (`CHARACTERS`), `kGameOptLikePetal` (`LIKE_PETAL`).
+const OPT_CHARACTERS: u32 = 0x1c;
+const OPT_LIKE_PETAL: u32 = 0x3e;
 
 /// `kSequenceDuckDb`, `kSequenceDuckRate`: a slow duck's level and rate.
 const SEQUENCE_DUCK_DB: f32 = -20.0;
@@ -267,6 +308,9 @@ const SEQUENCE_DUCK_RATE: f32 = 2.5;
 const USE_DUCKING_CONFIG: f32 = 1.0e10;
 
 impl SequenceHost for RoomCameras<'_> {
+    fn skip_latch(&self) -> bool {
+        self.skip_latch
+    }
     fn duck_ambient(&mut self, slow: bool) {
         if slow {
             self.sound
@@ -351,6 +395,9 @@ impl SequenceHost for RoomCameras<'_> {
     fn set_arrival_delay(&mut self, ms: u32) {
         self.effects.arrival_delay_ms = Some(ms);
     }
+    fn arrival_text_show_raw(&mut self, delay: f32, ids: u32) {
+        self.effects.arrival_raw = Some((delay.to_bits(), ids));
+    }
     fn lock_hotspots(&mut self, locked: bool) {
         self.effects.hotspot_lock = Some(locked);
     }
@@ -378,6 +425,9 @@ impl SequenceHost for RoomCameras<'_> {
     }
     fn rtc_done(&mut self, id: u32) {
         self.rtc_done.push(id);
+    }
+    fn sequence_done(&mut self, callback: CameraDone) {
+        self.effects.sequence_callbacks.push(callback);
     }
     fn open_offer_dialog(
         &mut self,
@@ -518,6 +568,7 @@ impl ClientLocationHost<'_> {
         };
         let snapshot = runtime.clone();
         let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
             sound: &mut *self.sound,
             cinema: self.cinema.as_deref_mut(),
             effects: &mut self.effects,
@@ -644,6 +695,54 @@ impl ClientLocationHost<'_> {
 
     /// The pool's queued writes (with the sequences' restores), in order,
     /// applied to the rooms' cameras.
+    /// Every character's hotspot (`G_Hotspots`): the rooms' characters,
+    /// then their sequences' own, each with its rectangle and enable flag.
+    fn hotspot_characters(&self) -> Vec<SharedCharacter> {
+        let mut all: Vec<SharedCharacter> = self
+            .runtimes
+            .values()
+            .flat_map(|r| r.character_objects.iter().flatten().cloned())
+            .collect();
+        for (_, s) in self.sequences.sequences() {
+            for (c, _) in &s.characters.borrow().own {
+                if !all.iter().any(|a| Rc::ptr_eq(a, c)) {
+                    all.push(c.clone());
+                }
+            }
+        }
+        all
+    }
+
+    /// The hotspots the draw left, to the gameflow's tracker, which then
+    /// lets go of a hovered one that went and tests the last cursor point
+    /// again (`RefreshHoveredHotspot`).
+    fn publish_hotspots(&mut self, room: u32) {
+        let Some(events) = self.events else {
+            return;
+        };
+        let entries = self
+            .hotspot_characters()
+            .iter()
+            .map(|c| {
+                let b = c.borrow();
+                super::hotspot::HotspotEntry {
+                    key: Rc::as_ptr(c) as *const () as usize,
+                    rect: b.hotspot_rect,
+                    enabled: b.hotspot_enabled,
+                    character_key: b.props.key,
+                    room: b.room,
+                    root: b.hotspot_root,
+                }
+            })
+            .collect();
+        let hotspots = Rc::clone(&events.borrow().hotspots);
+        let mut tracker = hotspots.borrow_mut();
+        tracker.hotspots = entries;
+        tracker.current_room = room;
+        tracker.forget_missing();
+        tracker.refresh();
+    }
+
     fn apply_camera_writes(&mut self) {
         let writes = self.sequences.pool.borrow_mut().take_writes();
         for (room, write) in writes {
@@ -662,13 +761,55 @@ impl ClientLocationHost<'_> {
         {
             ui.cursor_drawn = on;
         }
+        if let Some((delay, ids)) = self.effects.arrival_raw.take()
+            && let (Some(ui), Some(window)) =
+                (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
+        {
+            crate::neuronet::arrival_text::show_raw(ui, window, f32::from_bits(delay), ids);
+        }
         let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
         let Some(engine) = self.engine.as_deref_mut() else {
             return;
         };
         for c in commands {
-            engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
+            match c.motion {
+                None => {
+                    engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
+                }
+                Some(MotionCommand::Start {
+                    slot,
+                    script,
+                    animation,
+                    play,
+                }) => {
+                    if !self.character_info.is_loaded()
+                        && let Some(game) = self.game
+                    {
+                        self.character_info
+                            .load(&game.costumes.animation_names, &mut *engine);
+                    }
+                    let Some((animations, name)) = self.character_info.acquire(script) else {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::WARNING,
+                            &format!(
+                                "{}(331) : *** WARNING: Animation ({}) does not exist, skipping\n",
+                                super::scene_components::SCRIPT_DEFORMABLE,
+                                String::from_utf8_lossy(&animation)
+                            ),
+                        );
+                        continue;
+                    };
+                    let handle = engine.play_character_motion(c.body, animations, &name, &play);
+                    self.motions.insert(slot, (c.body, handle));
+                }
+                Some(MotionCommand::Stop { slot, script }) => {
+                    if let Some((body, Some(handle))) = self.motions.remove(&slot) {
+                        engine.stop_character_motion(body, handle);
+                    }
+                    self.character_info.release(script);
+                }
+            }
         }
         for character in dead {
             character.borrow_mut().destroy(engine);
@@ -786,6 +927,30 @@ impl ClientLocationHost<'_> {
         }
     }
 
+    /// `G_GfScriptManager.Shutdown()`'s `DestroyAll` (the intro base's
+    /// leave, `LeaveIntroBase`): every sequence stopped and deleted, then
+    /// the writes, sounds and characters their release queued.
+    pub fn destroy_all_sequences(&mut self) {
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        self.sequences.destroy_all(&mut host);
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+
     /// The interface's window `name`, when there is one.
     fn find(&mut self, name: &[u8]) -> Option<(&mut Ui, NodeId)> {
         let ui = self.ui.as_deref_mut()?;
@@ -826,6 +991,15 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(game) = self.game else {
             return;
         };
+        // The runtime's constructor resets the room fog (`GfFogReset`);
+        // the fog's slider is asked here, not at each `GfFogSetOn`.
+        {
+            let slider = game.rtc_slider.is_enabled(b"fog", self.reports);
+            let mut pool = self.sequences.pool.borrow_mut();
+            pool.fog.reset();
+            pool.fog.slider = slider;
+            pool.fog.table_fog = true;
+        }
         let inputs = RuntimeInputs {
             game,
             market,
@@ -863,10 +1037,30 @@ impl LocationHost for ClientLocationHost<'_> {
             lines.push(room_flashlights_line(*frame, &runtime));
         }
         self.runtimes.insert(room, runtime);
+        // The runtime's tail (`room_control.cpp:2424-2440`): the fade
+        // opened at its duration's speed, the letterbox away, the cursor
+        // drawn, the time held and the hotspots unlocked. A scene the
+        // room's entry starts after this can take the cursor away again.
+        if let Some(c) = self.cinema.as_deref_mut() {
+            let speed = (1.0 / f64::from(c.fade.duration)) as f32;
+            c.fade.set_target(0.0, speed);
+            let opaque = c.fade.opaque();
+            c.letterbox.set_target(0.0, 3.0, opaque);
+        }
+        // Drawn now; an earlier request of this frame is overtaken.
+        self.effects.cursor_draw = None;
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.cursor_drawn = true;
+        }
+        self.effects.hold = true;
+        self.effects.hotspot_lock = Some(false);
     }
-    /// `DestroyRoomRuntime`: its props' instances and material entries
-    /// given back to the engine.
+    /// `DestroyRoomRuntime`: `~FRoomRuntime` first deletes every script
+    /// sequence, of any room (`G_GfScriptManager.DestroyAll()`), so a left
+    /// room's scenes stop with their sounds; then its props' instances and
+    /// material entries are given back to the engine.
     fn destroy_room_runtime(&mut self, room: u32) {
+        self.destroy_all_sequences();
         if let Some(mut runtime) = self.runtimes.remove(&room)
             && let Some(engine) = self.engine.as_deref_mut()
         {
@@ -917,6 +1111,7 @@ impl LocationHost for ClientLocationHost<'_> {
             };
             let snapshot = runtime.clone();
             let mut host = RoomCameras {
+                skip_latch: self.skip_latch,
                 sound: &mut *self.sound,
                 cinema: self.cinema.as_deref_mut(),
                 effects: &mut self.effects,
@@ -1009,6 +1204,59 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     /// `NnArrivalTextDestroy` on the client's arrival text window.
+    fn pending_arrival_delay(&self) -> Option<u32> {
+        self.effects.arrival_delay_ms
+    }
+    fn show_base_arrival(&mut self, room: u32, base: u32, delay_ms: u32, rooms: &dyn RoomSource) {
+        let mut delay_ms = delay_ms;
+        if let Some(runtime) = self.runtimes.get(&room) {
+            // `RoomControlGetField517`.
+            if runtime.scene_flags[3] {
+                return;
+            }
+            // `RoomControlHasLandingScript`: the player's pad's placement
+            // has a landing script.
+            let landing = usize::try_from(runtime.pads.player_pad)
+                .ok()
+                .and_then(|pad| rooms.room_data(room)?.ships.get(pad).cloned())
+                .is_some_and(|ship| ship.landing_script.is_some());
+            if !landing {
+                delay_ms = 0;
+                self.effects.arrival_delay_ms = Some(0);
+            }
+        }
+        // `FILD qword`, `FMUL 0.001f`, `FSTP float`.
+        let seconds = (f64::from(delay_ms) * f64::from(0.001f32)) as f32;
+        let (base_strid, system_strid) = self.game.map_or((0, 0), |g| {
+            g.universe.bases.get(&base).map_or((0, 0), |b| {
+                let system = g
+                    .universe
+                    .systems
+                    .get(&b.system)
+                    .map_or(0, |s| s.strid_name);
+                (b.strid_name, system)
+            })
+        });
+        // `IsPlayerDockedbaseline`: the player's base, masked.
+        let docked = base & 0x3fff_ffff != 0;
+        if let (Some(ui), Some(window)) = (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
+        {
+            crate::neuronet::arrival_text::show_base(
+                ui,
+                window,
+                docked,
+                base_strid,
+                system_strid,
+                seconds,
+            );
+        }
+    }
+    fn stop_all_sounds(&mut self) {
+        self.sound.stop_all_except(0);
+    }
+    fn shutdown_scripts(&mut self) {
+        self.destroy_all_sequences();
+    }
     fn arrival_text_destroy(&mut self) {
         if let (Some(ui), Some(window)) = (self.ui.as_deref_mut(), self.arrival_text.as_deref_mut())
         {
@@ -1038,13 +1286,38 @@ impl LocationHost for ClientLocationHost<'_> {
     fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
         std::mem::take(&mut self.mission_responses)
     }
+    fn fade_in_base(&mut self) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_immediate(1.0);
+            // `SetFadeImmediate` puts the duration back to 1 first.
+            let rate = (1.0 / f64::from(c.fade.duration)) as f32;
+            c.fade.set_target(0.0, rate);
+        }
+    }
     fn set_landing_pending(&mut self, pending: bool) {
         *self.landing_pending = pending;
+    }
+    fn register_script_events(&mut self) {
+        if let Some(events) = self.events {
+            events.borrow_mut().register_handler(
+                crate::hud_events::Handler::GfScriptManager,
+                crate::hud_events::EVENT_CANCEL,
+            );
+        }
+    }
+    fn unregister_script_events(&mut self) {
+        if let Some(events) = self.events {
+            events.borrow_mut().unregister_handler_event(
+                crate::hud_events::Handler::GfScriptManager,
+                crate::hud_events::EVENT_CANCEL,
+            );
+        }
     }
     /// The scene sequences advanced; what they do to the rest of the
     /// client is not the host's yet (divergence D1705).
     fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
         let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
             sound: &mut *self.sound,
             cinema: self.cinema.as_deref_mut(),
             effects: &mut self.effects,
@@ -1084,12 +1357,300 @@ impl LocationHost for ClientLocationHost<'_> {
         self.apply_sound_commands();
         self.apply_deform_commands();
     }
+    /// `RoomControlDraw`'s room for the frames that follow: the frame's
+    /// lights (`CollectRoomLights`), the room's fog (`GfFogApply`), and each
+    /// prop whose type its options show (`FObjectProp::DrawOpaque`'s
+    /// `IsPropTypeShown`) with its fog enable and lights
+    /// (`ApplyObjectLighting` at its instance's position). A prop's
+    /// `bVisible` does not hide it: `ApplyObjectLighting` gives a prop whose
+    /// `IsVisible` answers false a black ambient.
+    fn publish_room_scene(&mut self, room: u32) {
+        let mut option = |id: u32| -> i32 {
+            self.ui
+                .as_deref_mut()
+                .map_or(1, |ui| ui.services.game_option(id))
+        };
+        let lighting = option(room_lights::OPT_LIGHTING) != 0;
+        let fog_options = option(gf_fog::OPT_EFFECTS) != 0 && option(gf_fog::OPT_NEBULA) != 0;
+        let shown: Vec<bool> = self.runtimes.get(&room).map_or_else(Vec::new, |r| {
+            r.props
+                .iter()
+                .map(|p| room_lights::prop_type_shown(p.category, &mut option))
+                .collect()
+        });
+        // The room's sequences' script props (`FObjectProp`s the spawn made
+        // in this room), after the room's own in `G_RoomObjects`' order.
+        let script_props: Vec<&super::room_runtime::RuntimeProp> = self
+            .sequences
+            .sequences()
+            .filter(|(_, s)| s.room == Some(room))
+            .flat_map(|(_, s)| s.entries.iter())
+            .filter_map(|e| e.script.as_ref())
+            .flat_map(|script| script.props.iter())
+            .collect();
+        let script_shown: Vec<bool> = script_props
+            .iter()
+            .map(|p| room_lights::prop_type_shown(p.category, &mut option))
+            .collect();
+        // `FCharacterObject::DrawOpaque`'s options: `[OBJECTS]` and
+        // `CHARACTERS` on, `LIKE_PETAL` off.
+        let characters_on = option(room_lights::OPT_OBJECTS) != 0
+            && option(OPT_CHARACTERS) != 0
+            && option(OPT_LIKE_PETAL) == 0;
+        // The room's characters: its slots', then its sequences' own (the
+        // characters their DEFORMABLE entities made), as `G_RoomObjects`
+        // holds them.
+        let mut characters: Vec<SharedCharacter> = self
+            .runtimes
+            .get(&room)
+            .map(|r| r.character_objects.iter().flatten().cloned().collect())
+            .unwrap_or_default();
+        for (_, s) in self
+            .sequences
+            .sequences()
+            .filter(|(_, s)| s.room == Some(room))
+        {
+            characters.extend(s.characters.borrow().own.iter().map(|(c, _)| c.clone()));
+        }
+        let pool = self.sequences.pool.clone();
+        let fog_state = {
+            let mut pool = pool.borrow_mut();
+            pool.fog.options = fog_options;
+            pool.fog
+        };
+        let fog_active = fog_state.is_active();
+        let mut scene = neuron_client::engine::RoomScene {
+            objects: Vec::new(),
+            fog: fog_state.apply(),
+            characters: Some(Vec::new()),
+        };
+        if let Some(runtime) = self.runtimes.get_mut(&room) {
+            room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
+            let script = script_props.iter().copied().zip(script_shown);
+            for (prop, shown) in runtime.props.iter().zip(shown).chain(script) {
+                let Some(root) = prop.instance() else {
+                    continue;
+                };
+                if !shown {
+                    continue;
+                }
+                let pos = self.engine.as_deref_mut().map_or([0.0; 3], |e| {
+                    let t = e.instance_transform(Some(root)).translation;
+                    [t.x, t.y, t.z]
+                });
+                let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
+                scene.objects.push(neuron_client::engine::RoomObjectDraw {
+                    root,
+                    layer: prop.layer as i8,
+                    render: prop.render,
+                    fog: lit.fog,
+                    lighting: Some(lit.lighting),
+                });
+            }
+            // Each character's levels (`PickLods`) at its root bone's
+            // distance from the room camera.
+            if characters_on && let Some(game) = self.game {
+                use neuron_client::render::appearance::Camera as _;
+                let eye = runtime.camera.position();
+                let half_fov = runtime.camera.half_fov_x_deg();
+                let low_lod = game
+                    .rtc_slider
+                    .is_enabled(b"low_character_lod", self.reports);
+                let tables = &game.costumes.detail_switch_tables;
+                let list = scene.characters.get_or_insert_with(Vec::new);
+                for shared in &characters {
+                    // `Hotspot->UpdateScreenRect(RoomCamera)`: the unit
+                    // sphere at the root bone through the room camera.
+                    // (`GetEngineInstance`: the body's first bone, asked
+                    // each time.)
+                    let root_pos = self.engine.as_deref_mut().and_then(|e| {
+                        let root = shared.borrow().root(Some(&*e))?;
+                        let t = e.instance_transform(Some(root)).translation;
+                        Some([t.x, t.y, t.z])
+                    });
+                    if let Some(pos) = root_pos {
+                        let (rect, offscreen) =
+                            super::hotspot::character_screen_rect(&mut runtime.camera, pos);
+                        let mut c = shared.borrow_mut();
+                        c.hotspot_rect = rect;
+                        c.hotspot_offscreen = offscreen;
+                        c.hotspot_root = Some(pos);
+                    }
+                    let character = shared.borrow();
+                    let Some(body) = character.lod.body else {
+                        continue;
+                    };
+                    // The body's bounding sphere must touch the room
+                    // camera's view (`MiscUtilSphereInView`): its centre
+                    // through the view transform, classified 3 or more.
+                    let (radius, centre) = self
+                        .engine
+                        .as_deref_mut()
+                        .and_then(|e| e.character_bounds(body))
+                        .unwrap_or((0.0, [0.0; 3]));
+                    let view = runtime.camera.view_transform();
+                    let in_view = runtime.camera.classify_sphere(
+                        neuron_client::render::deformable::math::transform_xform12(&view, &centre),
+                        radius,
+                    ) >= 3;
+                    if !in_view {
+                        list.push(neuron_client::engine::RoomCharacterDraw { body, lods: None });
+                        continue;
+                    }
+                    let distance = self.engine.as_deref_mut().map_or(1.0, |e| {
+                        e.character_root(body).map_or(1.0, |root| {
+                            let t = e.instance_transform(Some(root)).translation;
+                            let d = [
+                                f64::from(t.x) - f64::from(eye[0]),
+                                f64::from(t.y) - f64::from(eye[1]),
+                                f64::from(t.z) - f64::from(eye[2]),
+                            ];
+                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
+                        })
+                    });
+                    let lods = super::character_object::pick_lods(
+                        &character.lod,
+                        tables,
+                        distance,
+                        half_fov,
+                        low_lod,
+                    );
+                    list.push(neuron_client::engine::RoomCharacterDraw {
+                        body,
+                        lods: Some(lods),
+                    });
+                }
+            }
+        }
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.set_room_scene(scene);
+        }
+        self.publish_hotspots(room);
+    }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the
     /// room's scenes already ran (`+0x514`), the start behaviour found
     /// (`RoomControlFindStartScript`, `RoomControlRunStartScript`); the
     /// scenes count as run either way. The camera move, the flashlights
     /// and the buttons of the same update are not the host's yet.
+    fn take_hotspot_events(&mut self) -> Vec<(SharedCharacter, super::hotspot::HotspotEvent)> {
+        let Some(events) = self.events else {
+            return Vec::new();
+        };
+        let taken = {
+            let hotspots = Rc::clone(&events.borrow().hotspots);
+            let mut tracker = hotspots.borrow_mut();
+            tracker.take_events()
+        };
+        if taken.is_empty() {
+            return Vec::new();
+        }
+        let characters = self.hotspot_characters();
+        taken
+            .into_iter()
+            .filter_map(|(key, event)| {
+                characters
+                    .iter()
+                    .find(|c| Rc::as_ptr(c) as *const () as usize == key)
+                    .map(|c| (c.clone(), event))
+            })
+            .collect()
+    }
+    fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
+        let ui = self.ui.as_deref_mut()?;
+        let id = ui.find_by_name(super::nav_bar::NAME)?;
+        ui.widget_mut::<super::nav_bar::NavBar>(id)?.take_click()
+    }
+    fn with_nav_bar(
+        &mut self,
+        room: u32,
+        rooms: &dyn RoomSource,
+        db: &LocationDb,
+        f: &mut dyn FnMut(&mut NavBar, &mut Ui, &mut dyn NavBarCalls),
+    ) -> Vec<i32> {
+        let Some(ui) = self.ui.as_deref_mut() else {
+            return Vec::new();
+        };
+        let Some(bar) = ui.find_by_name(nav_bar::NAME) else {
+            return Vec::new();
+        };
+        let cameras = rooms.room_data(room).map_or(&[][..], |d| &d.cameras[..]);
+        let mut calls = NavCalls {
+            runtime: self.runtimes.get_mut(&room),
+            behaviors: db.room(room).map(|r| &r.script_behaviors),
+            cameras,
+            dealer_input: self.dealer_input.as_ref(),
+            notify: Vec::new(),
+            starts: Vec::new(),
+        };
+        ui.with_widget(bar, (), |w, ui| {
+            if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+                f(nav, ui, &mut calls);
+            }
+        });
+        let NavCalls { notify, starts, .. } = calls;
+        for start in starts {
+            match start {
+                NavStart::Script {
+                    name,
+                    fade,
+                    letterbox,
+                } => self.play_nav_script(room, &name, fade, letterbox, rooms),
+                NavStart::Behavior {
+                    room: owner,
+                    character,
+                    behavior,
+                    role,
+                } => {
+                    self.play_behavior_script(
+                        owner,
+                        character,
+                        behavior,
+                        CameraDone::CharacterBehaviorStopped { role },
+                        db,
+                        rooms,
+                    );
+                }
+                NavStart::Select(key) => self.obj_selects.push(key),
+            }
+        }
+        notify
+    }
+    fn take_sequence_callbacks(&mut self) -> Vec<CameraDone> {
+        std::mem::take(&mut self.effects.sequence_callbacks)
+    }
+    fn loaded_rooms(&self) -> Vec<u32> {
+        self.runtimes.keys().copied().collect()
+    }
+    fn room_buttons(&mut self, room: u32) -> Vec<super::room_runtime::RoomButton> {
+        self.runtimes
+            .get(&room)
+            .map(|r| r.buttons.clone())
+            .unwrap_or_default()
+    }
+    fn set_room_buttons(&mut self, room: u32, buttons: Vec<super::room_runtime::RoomButton>) {
+        if let Some(r) = self.runtimes.get_mut(&room) {
+            r.buttons = buttons;
+        }
+    }
+    fn fade_duration(&self) -> f32 {
+        self.cinema.as_deref().map_or(0.0, |c| c.fade.duration)
+    }
+    fn set_fade_target(&mut self, target: f32, speed: f32) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_target(target, speed);
+        }
+    }
+    fn set_fade_immediate(&mut self, level: f32) {
+        if let Some(c) = self.cinema.as_deref_mut() {
+            c.fade.set_immediate(level);
+        }
+    }
+    fn set_cursor_draw(&mut self, on: bool) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.cursor_drawn = on;
+        }
+    }
     fn take_obj_selects(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.obj_selects)
     }
@@ -1108,18 +1669,33 @@ impl LocationHost for ClientLocationHost<'_> {
         cinema.letterbox.update_room(camera, surface, dt);
         cinema.fade.update(dt);
         // The cursor comes back once the letterbox and the fade are clear
-        // in a room (its runtime's `+0x1338` is not the port's, D1714).
+        // in a room whose camera does not move (`+0x1338`).
         let clear = cinema.letterbox.target == 0.0
             && cinema.letterbox.amount == 0.0
             && cinema.fade.target == 0.0
             && cinema.fade.level == 0.0;
         if clear
-            && self.runtimes.contains_key(&room)
+            && self
+                .runtimes
+                .get(&room)
+                .is_some_and(|r| !r.camera_move.moving)
             && let Some(ui) = self.ui.as_deref_mut()
             && !ui.cursor_drawn
         {
             ui.cursor_drawn = true;
         }
+    }
+    fn update_camera_moves(&mut self, dt: f32) -> Vec<(u32, super::room_camera::CameraDone)> {
+        let mut done = Vec::new();
+        for (room, runtime) in self.runtimes.iter_mut() {
+            if let Some(d) = runtime
+                .camera_move
+                .update(&mut runtime.camera, dt, self.skip_latch)
+            {
+                done.push((*room, d));
+            }
+        }
+        done
     }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
         let requested: Vec<u32> = self
@@ -1138,6 +1714,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 {
                     let snapshot = runtime.clone();
                     let mut host = RoomCameras {
+                        skip_latch: self.skip_latch,
                         sound: &mut *self.sound,
                         cinema: self.cinema.as_deref_mut(),
                         effects: &mut self.effects,
@@ -1172,6 +1749,7 @@ impl LocationHost for ClientLocationHost<'_> {
                         character,
                         behavior.cast_unsigned(),
                         db.room(room),
+                        None,
                         self.sequences,
                         &mut cx,
                     );
@@ -1198,6 +1776,7 @@ impl LocationHost for ClientLocationHost<'_> {
             .collect();
         if !characters.is_empty() {
             let mut host = RoomCameras {
+                skip_latch: self.skip_latch,
                 sound: &mut *self.sound,
                 cinema: self.cinema.as_deref_mut(),
                 effects: &mut self.effects,
@@ -1233,6 +1812,274 @@ impl LocationHost for ClientLocationHost<'_> {
                 if let Some(runtime) = self.runtimes.get_mut(&r) {
                     runtime.scene_flags[2] = true;
                 }
+            }
+        }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+}
+
+/// The bar's calls on the current room's runtime and data
+/// ([`NavBarCalls`]): the camera moves on the runtime, the room
+/// notifications and the scripts kept for after the bar's step, the dealer
+/// opened in the interface the bar is lent with.
+struct NavCalls<'b> {
+    runtime: Option<&'b mut RoomRuntime>,
+    /// The room's script behaviours
+    /// (`GetClientLocationRoomScriptBehaviors`).
+    behaviors:
+        Option<&'b crate::receiver::location::MirrorBucket<game_sim::ai::script::ScriptBehavior>>,
+    /// The room's cameras (`RoomData::cameras`).
+    cameras: &'b [RoomCamera],
+    dealer_input: Option<&'b InventoryInput>,
+    /// `RoomControlNotifyControllers`' values, in order.
+    notify: Vec<i32>,
+    /// The sequences the bar's step started, in order, played after it.
+    starts: Vec<NavStart>,
+}
+
+/// A sequence a NavBar step started (D1720, D1721).
+enum NavStart {
+    /// `StartScript`'s script: the name, fade and letterbox.
+    Script {
+        name: Vec<u8>,
+        fade: bool,
+        letterbox: bool,
+    },
+    /// A clicked character's `StartCharacterBehaviorScript`: the
+    /// character's room and key, the behaviour, and the role its stop
+    /// opens the dealer of.
+    Behavior {
+        room: u32,
+        character: u32,
+        behavior: u32,
+        role: i32,
+    },
+    /// The character's `GFObjSelect(key)`, sent after the step.
+    Select(u32),
+}
+
+impl NavBarCalls for NavCalls<'_> {
+    /// `FindBehaviorNode`: the room's behaviour with the id.
+    fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
+        let b = self
+            .behaviors?
+            .items
+            .values()
+            .find(|b| b.behavior_id.cast_unsigned() == behavior)?;
+        Some((b.flag_0a, b.field_220))
+    }
+    fn camera_moving(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|r| r.camera_move.moving)
+    }
+    fn set_camera_skippable(&mut self, on: bool) {
+        if let Some(r) = self.runtime.as_deref_mut() {
+            r.camera_move.skippable = on;
+        }
+    }
+    fn stop_camera_move(&mut self) {
+        if let Some(r) = self.runtime.as_deref_mut() {
+            r.camera_move.stop();
+        }
+    }
+    fn track_camera(&mut self, name: &[u8]) -> bool {
+        let Some(r) = self.runtime.as_deref_mut() else {
+            return false;
+        };
+        let move_: &mut CameraMove = &mut r.camera_move;
+        move_.track(
+            &r.camera,
+            self.cameras,
+            name,
+            Some(CameraDone::NavBarScriptDone),
+        )
+    }
+    fn track_script_camera(&mut self) -> bool {
+        let Some(r) = self.runtime.as_deref_mut() else {
+            return false;
+        };
+        r.camera_move.track_script(
+            &r.camera,
+            self.cameras,
+            false,
+            Some(CameraDone::NavBarScriptDone),
+            true,
+        )
+    }
+    fn play_script(&mut self, name: &[u8], fade: bool, letterbox: bool) {
+        self.starts.push(NavStart::Script {
+            name: name.to_vec(),
+            fade,
+            letterbox,
+        });
+    }
+    /// A value of -1 tells no button (`C == -1` returns).
+    fn notify_room_buttons(&mut self, value: i32) {
+        if value != -1 {
+            self.notify.push(value);
+        }
+    }
+    fn find_character_by_role(&self, role: i32) -> Option<SharedCharacter> {
+        self.runtime.as_ref().and_then(|r| {
+            r.character_objects
+                .iter()
+                .flatten()
+                .find(|c| c.borrow().role == role)
+                .cloned()
+        })
+    }
+    fn start_character_behavior(&mut self, character: &SharedCharacter, behavior: u32) {
+        let c = character.borrow();
+        self.starts.push(NavStart::Behavior {
+            room: c.room,
+            character: c.props.key,
+            behavior,
+            role: c.role,
+        });
+    }
+    fn select_object(&mut self, key: u32) {
+        self.starts.push(NavStart::Select(key));
+    }
+    /// `NnInventoryOpenDealer` under the NeuroNet bar's inventory button
+    /// (`NnMainButtonGetPanelButton(0x66)`), then the bar's re-open of the
+    /// panel (D1135) stood in by [`inventory::panel_opened`] at once.
+    fn open_dealer(&mut self, ui: &mut Ui, trade_mode: i32) {
+        let Some(button) = ui.find_by_name(b"NNInventoryButton") else {
+            return;
+        };
+        let input = self.dealer_input.cloned().unwrap_or_default();
+        if let Some(window) = inventory::open_dealer(ui, button, trade_mode, &input) {
+            inventory::panel_opened(ui, button, inventory::DEALER_PANEL_ORIGIN, window);
+        }
+    }
+}
+
+impl ClientLocationHost<'_> {
+    /// `NavBar::StartScript`'s sequence on `room`: the script `name` at
+    /// the identity frame, bind mode 0, the letterbox and fade flags,
+    /// spatial on, no camera restore, priority 1 and `NavBar::ScriptDone`
+    /// at its stop; then played. What the start did to the room camera,
+    /// the sounds and the deformables applied after it, as after a step.
+    fn play_nav_script(
+        &mut self,
+        room: u32,
+        name: &[u8],
+        fade: bool,
+        letterbox: bool,
+        rooms: &dyn RoomSource,
+    ) {
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        let mut cx = ScriptCx {
+            source: self.source,
+            module: self.scripts,
+            reports: self.reports,
+            host: &mut host,
+            game: self.game,
+            rooms: &HostRooms {
+                rooms,
+                runtimes: self.runtimes,
+            },
+            engine: self
+                .engine
+                .as_deref_mut()
+                .map(|e| -> &mut dyn InstanceEngine { e }),
+            rand: Some(self.rand),
+        };
+        let id = self.sequences.create_sequence(Some(room), false);
+        if let Some(s) = self.sequences.sequence_mut(id) {
+            s.add_script(name, 0, Frame::IDENTITY, None, &mut cx);
+            s.bind_mode = 0;
+            s.letterbox = letterbox;
+            s.fade = fade;
+            s.apply_spatial = true;
+            s.restore_camera = false;
+            s.priority = 1;
+            s.callback = Some(CameraDone::NavBarScriptDone);
+            s.play(&mut cx);
+        }
+        for r in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&r) {
+                runtime.scene_flags[2] = true;
+            }
+        }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+
+    /// A clicked character's `StartCharacterBehaviorScript` on its room
+    /// `room` ([`RoomRuntime::start_behavior_script`] with `callback` at
+    /// its stop); then, as after [`Self::play_nav_script`], what the start
+    /// did to the room camera, the sounds and the deformables applied.
+    fn play_behavior_script(
+        &mut self,
+        room: u32,
+        character: u32,
+        behavior: u32,
+        callback: CameraDone,
+        db: &LocationDb,
+        rooms: &dyn RoomSource,
+    ) {
+        // The start only reads the runtime (its characters are shared),
+        // so a copy of it runs it while the scripts reach the rooms.
+        let Some(runtime) = self.runtimes.get(&room).cloned() else {
+            return;
+        };
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        let mut cx = ScriptCx {
+            source: self.source,
+            module: self.scripts,
+            reports: self.reports,
+            host: &mut host,
+            game: self.game,
+            rooms: &HostRooms {
+                rooms,
+                runtimes: self.runtimes,
+            },
+            engine: self
+                .engine
+                .as_deref_mut()
+                .map(|e| -> &mut dyn InstanceEngine { e }),
+            rand: Some(self.rand),
+        };
+        let _ = runtime.start_behavior_script(
+            character,
+            behavior,
+            db.room(room),
+            Some(callback),
+            self.sequences,
+            &mut cx,
+        );
+        for r in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&r) {
+                runtime.scene_flags[2] = true;
             }
         }
         self.apply_camera_writes();
@@ -1289,5 +2136,38 @@ mod tests {
         );
         assert!(host.sync_failed);
         assert_eq!(host.read_room(b"missing.ini"), RoomData::default());
+    }
+
+    #[test]
+    fn a_new_room_fades_in_and_gives_the_cursor_back() {
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut cinema = Cinema::default();
+        // A door's fade has ended in black with the cursor off.
+        cinema.fade.set_immediate(1.0);
+        ui.cursor_drawn = false;
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.game = Some(&game);
+        host.cinema = Some(&mut cinema);
+        host.effects.cursor_draw = Some(false);
+        host.effects.hotspot_lock = Some(true);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        assert_eq!(host.effects.cursor_draw, None);
+        assert_eq!(host.effects.hotspot_lock, Some(false));
+        assert!(host.effects.hold);
+        assert!(host.ui.as_deref().is_some_and(|u| u.cursor_drawn));
+        // A scene of the room takes the cursor away; it comes back once
+        // the fade is clear.
+        host.ui.as_deref_mut().unwrap().cursor_drawn = false;
+        for _ in 0..40 {
+            host.update_cinema(5, 1.0 / 30.0);
+        }
+        let fade = host.cinema.as_deref().unwrap().fade;
+        assert_eq!((fade.level, fade.target), (0.0, 0.0));
+        assert!(host.ui.as_deref().is_some_and(|u| u.cursor_drawn));
     }
 }

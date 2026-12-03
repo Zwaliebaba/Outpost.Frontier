@@ -21,9 +21,7 @@
 //! mixer then writes into the joint.
 
 use std::cell::Ref;
-use std::sync::Arc;
 
-use neuron_core::anim::AnimScript;
 use neuron_core::scene::{Animation, InstanceId};
 
 use crate::render::deformable::instance::ListPayload;
@@ -90,13 +88,7 @@ impl<B: Backend + 'static> Engine<B> {
         &mut self,
         path: &[u8],
     ) -> Result<(AnimationsId, Vec<Vec<u8>>), EngineError> {
-        let mut fs = self.open_archive(path)?;
-        let script = AnimScript::open(&mut fs)
-            .map_err(|e| EngineError::Animation(format!("{}: {e:?}", lossy(path))))?
-            .ok_or_else(|| EngineError::Animation(format!("{}: no animations", lossy(path))))?;
-        let names = script.entries().map(|(_, e)| e.name.clone()).collect();
-        let handle = self.deform_host.add_script(Arc::new(script));
-        Ok((AnimationsId(handle as usize), names))
+        self.instances().load_animations(path)
     }
 
     /// Runs `f` on a model with the services its `IDeformable` calls go
@@ -146,30 +138,12 @@ impl<B: Backend + 'static> Engine<B> {
         name: &[u8],
         play: &DeformablePlay,
     ) -> Result<u32, EngineError> {
-        let (script, anim) = self.script_and_name(animations, name)?;
-        let handle = self
-            .with_model(id, |instance, services| {
-                instance.play(
-                    script,
-                    anim,
-                    play.time,
-                    play.blend.to_bits(),
-                    play.speed,
-                    play.scale.to_bits(),
-                    play.flags,
-                    play.twist,
-                    0,
-                    services,
-                )
-            })
-            .ok_or_else(|| EngineError::Animation("no such deformable model".to_owned()))?;
-        if handle == -1 {
-            return Err(EngineError::Animation(format!(
-                "{} did not start",
-                lossy(name)
-            )));
-        }
-        Ok(handle.cast_unsigned())
+        self.instances().play_deformable(id, animations, name, play)
+    }
+
+    /// `IDeformable::DestroyHandle` (slot 10, [`EngineInstances::destroy_deformable_motion`]).
+    pub fn destroy_deformable_motion(&mut self, id: DeformableId, handle: u32) {
+        self.instances().destroy_deformable_motion(id, handle);
     }
 
     /// `IDeformable::PlayChain` (`PlayInstanceAnimChain`): as
@@ -356,5 +330,74 @@ impl<B: Backend + 'static> Engine<B> {
             advanced += 1;
         }
         advanced
+    }
+}
+
+impl<B: Backend + 'static> Engine<B> {
+    /// The room's characters the last frame drew
+    /// ([`super::RoomScene::characters`] in the room camera's view).
+    #[must_use]
+    pub fn room_character_bodies(&self) -> Vec<DeformableId> {
+        self.room_scene
+            .borrow()
+            .characters
+            .iter()
+            .flatten()
+            .filter(|c| c.lods.is_some())
+            .map(|c| c.body)
+            .collect()
+    }
+
+    /// The world bounds (least and greatest corner) of a deformable
+    /// model's skinned parts as its last draw left them: each drawn part's
+    /// skinned vertices through its root bone's pose, as the draw's
+    /// modelview places them. `None` without a drawn part.
+    #[must_use]
+    pub fn deformable_skinned_bounds(&self, id: DeformableId) -> Option<([f32; 3], [f32; 3])> {
+        use crate::render::deformable::math::transform_xform12;
+        use crate::render::deformable::mesh::DeformMesh;
+        let models = self.deformables.borrow();
+        let instance = models.get(id.0)?.as_ref()?;
+        let side = self.render.borrow();
+        let shading = &side.stack.shading;
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        let mut any = false;
+        for part in &instance.parts {
+            let (Some(current), Some(holder)) = (part.current, part.lod.as_ref()) else {
+                continue;
+            };
+            let Some(DeformMesh::Dfm(mesh)) = self.deform.meshes.get(current) else {
+                continue;
+            };
+            let Some(h) = shading.vb(part.vb.vertex_buffer) else {
+                continue;
+            };
+            let (Ok((fvf, _)), Ok(vb)) = (
+                shading.device.buffers.vb_info(h),
+                shading.device.buffers.vb(h),
+            ) else {
+                continue;
+            };
+            let bytes = vb.bytes();
+            let stride = fvf.stride() as usize;
+            let root = holder.bones.first().map(|b| b.local)?;
+            let word = |at: usize| {
+                f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+            };
+            for k in 0..mesh.vertex_capacity() as usize {
+                let at = (part.vb.base_vertex as usize + k) * stride;
+                if at + 12 > bytes.len() {
+                    break;
+                }
+                let world = transform_xform12(&root, &[word(at), word(at + 4), word(at + 8)]);
+                for axis in 0..3 {
+                    lo[axis] = lo[axis].min(world[axis]);
+                    hi[axis] = hi[axis].max(world[axis]);
+                }
+                any = true;
+            }
+        }
+        any.then_some((lo, hi))
     }
 }
