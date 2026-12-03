@@ -2876,6 +2876,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 skip,
                 dt,
                 space_state::WeaponsFrame { options, fx },
+                &mut core.entry_fields,
             );
         });
         // The sound block (`space_state.cpp:1096-1101`): the active
