@@ -6,8 +6,10 @@
 //! early by the skip (`FRoomRuntime::OnEvent(0xf)`, the skip latch with
 //! `+0x1340`).
 //!
-//! The C++ also raises `G_bNnKeepPanelOpen` while a move runs; the port's
-//! NeuroNet panel does not read it (D1719).
+//! The C++ also writes `G_bNnKeepPanelOpen`, which keeps the NeuroNet panel
+//! open: set when a move starts, cleared when one ends, snaps, is skipped
+//! or is cleared. The move keeps its last write ([`CameraMove::panel_hold`])
+//! for the location host to hand to the panel.
 
 use neuron_client::engine::camera::ViewCamera;
 use neuron_core::math::{
@@ -67,6 +69,9 @@ pub struct CameraMove {
     pub done: Option<CameraDone>,
     /// `+0x13a4`: the current `Camera_Track_%d`, 0 for none yet.
     pub track: i32,
+    /// The move's last write of `G_bNnKeepPanelOpen` not yet handed to the
+    /// NeuroNet panel ([`CameraMove::take_panel_hold`]).
+    pub panel_hold: Option<bool>,
 }
 
 impl Default for CameraMove {
@@ -89,6 +94,7 @@ impl Default for CameraMove {
             to_z_far: 0.0,
             done: None,
             track: 0,
+            panel_hold: None,
         }
     }
 }
@@ -176,6 +182,12 @@ impl CameraMove {
     /// `RoomControlClearField1338`.
     pub fn stop(&mut self) {
         self.moving = false;
+        self.panel_hold = Some(false);
+    }
+
+    /// The move's last `G_bNnKeepPanelOpen` write since the last take.
+    pub fn take_panel_hold(&mut self) -> Option<bool> {
+        self.panel_hold.take()
     }
 
     /// `RoomControlTrackCamera`: a two-second move onto the room's camera
@@ -195,6 +207,7 @@ impl CameraMove {
             return false;
         };
         self.moving = true;
+        self.panel_hold = Some(true);
         self.elapsed = 0.0;
         self.duration = 2.0;
         let from_far = self.set_ends(camera, info);
@@ -212,6 +225,7 @@ impl CameraMove {
             && near(self.from_quat.w, self.to_quat.w, QUAT_EPS)
         {
             self.moving = false;
+            self.panel_hold = Some(false);
         }
         self.moving
     }
@@ -241,6 +255,7 @@ impl CameraMove {
     /// room's camera `name` at once; false for no such camera.
     pub fn snap(&mut self, camera: &mut ViewCamera, cameras: &[RoomCamera], name: &[u8]) -> bool {
         self.moving = false;
+        self.panel_hold = Some(false);
         let Some(info) = find_camera(cameras, name) else {
             return false;
         };
@@ -266,6 +281,7 @@ impl CameraMove {
         let done = elapsed > f64::from(self.duration);
         if (skip_latch && self.skippable) || done {
             self.moving = false;
+            self.panel_hold = Some(false);
             self.install_destination(camera);
             return self.done;
         }
@@ -302,6 +318,7 @@ impl CameraMove {
             return None;
         }
         self.moving = false;
+        self.panel_hold = Some(false);
         self.install_destination(camera);
         Some(self.done)
     }
@@ -411,6 +428,36 @@ mod tests {
         assert!(!m.moving);
         // Already there: no move.
         assert!(!m.track(&c, &cameras, b"Camera_Wide", None));
+    }
+
+    #[test]
+    fn a_move_holds_the_neuronet_panel_open_while_it_runs() {
+        let cameras = [room_camera(b"Camera_Wide", 10.0)];
+        let mut c = camera();
+        let mut m = CameraMove::default();
+        assert_eq!(m.take_panel_hold(), None, "no write yet");
+        assert!(!m.track(&c, &cameras, b"missing", None));
+        assert_eq!(m.take_panel_hold(), None, "no camera, no write");
+        assert!(m.track(&c, &cameras, b"Camera_Wide", None));
+        assert_eq!(m.take_panel_hold(), Some(true));
+        assert_eq!(m.update(&mut c, 1.0, false), None);
+        assert_eq!(m.take_panel_hold(), None, "a running move writes nothing");
+        assert!(m.update(&mut c, 1.5, false).is_none());
+        assert_eq!(m.take_panel_hold(), Some(false), "the end clears it");
+        // Already there: the start and the arrival, the last write kept.
+        assert!(!m.track(&c, &cameras, b"Camera_Wide", None));
+        assert_eq!(m.take_panel_hold(), Some(false));
+        // The clear, the snap (before its lookup) and the skip clear it.
+        m.stop();
+        assert_eq!(m.take_panel_hold(), Some(false));
+        assert!(!m.snap(&mut c, &cameras, b"missing"));
+        assert_eq!(m.take_panel_hold(), Some(false));
+        let mut back = CameraMove::default();
+        let cameras = [room_camera(b"Camera_Home", 0.0)];
+        assert!(back.track(&c, &cameras, b"Camera_Home", None));
+        let _ = back.take_panel_hold();
+        assert!(back.skip(&mut c).is_some());
+        assert_eq!(back.take_panel_hold(), Some(false));
     }
 
     #[test]
