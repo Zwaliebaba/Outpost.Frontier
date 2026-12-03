@@ -167,6 +167,9 @@ pub struct BackgroundLightning {
     pub color: [f32; 3],
     /// `intensity`; 1.
     pub intensity: f32,
+    /// `+0x258`, the flash timer as the load leaves it: -1 (the
+    /// constructor's), or -`gap` once the section gives one.
+    pub timer: f32,
 }
 
 impl Default for BackgroundLightning {
@@ -176,6 +179,7 @@ impl Default for BackgroundLightning {
             duration: 0.5,
             color: [0.25; 3],
             intensity: 1.0,
+            timer: -1.0,
         }
     }
 }
@@ -481,6 +485,7 @@ impl NebulaFile {
                 while reader.read_value() {
                     if reader.is_value(b"gap") {
                         b.gap = float(reader, 0);
+                        b.timer = -b.gap;
                     } else if reader.is_value(b"duration") {
                         b.duration = float(reader, 0);
                     } else if reader.is_value(b"color") {

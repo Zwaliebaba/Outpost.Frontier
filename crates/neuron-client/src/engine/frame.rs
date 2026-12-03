@@ -126,6 +126,26 @@ pub struct FrameInput<'a> {
     pub sounds_ticked: bool,
     /// The fade to draw over the interface (`DrawFade`), or none.
     pub fade: Option<FadeOverlay>,
+    /// The space camera's clear (`GameCameraClear`), or none for the
+    /// black clear.
+    pub clear: Option<CameraClear>,
+}
+
+/// `GameCameraClear`'s inputs: the camera's clear colour (`+0xe9` to
+/// `+0xeb`) and whether the letterbox shows (`IsLetterboxVisible`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraClear {
+    pub colour: [u8; 3],
+    pub letterbox: bool,
+}
+
+impl CameraClear {
+    /// The colour bytes times the double 1/255, stored as floats, packed
+    /// opaque as `Win3DSetPipelineClearColor` packs them.
+    fn argb(colour: [u8; 3]) -> u32 {
+        let [r, g, b] = colour.map(|c| (f64::from(c) * (1.0 / 255.0)) as f32);
+        crate::ui::win3d_immediate::pack_color4f(r, g, b, 1.0)
+    }
 }
 
 /// `DrawFade(camera)`'s inputs: the fade's colour and level
@@ -203,6 +223,7 @@ impl FrameInput<'_> {
             ui_updated: false,
             sounds_ticked: false,
             fade: None,
+            clear: None,
         }
     }
 }
@@ -515,9 +536,19 @@ impl<B: Backend + 'static> Engine<B> {
         let _ = device.state.set_stage_state_raw(0, TSS_MIPFILTER, 1);
 
         // 5. The clear and the scene.
+        // `GameCameraClear`: the camera's colour, or with the letterbox
+        // showing and a colour that is not black, the whole surface black
+        // first and the colour into the camera's viewport after.
+        let clear = input.clear;
+        let colour = clear.map_or([0; 3], |c| c.colour);
+        let bars = clear.is_some_and(|c| c.letterbox) && colour != [0; 3];
         device.state.set_pipeline(
             crate::render::ff::state::PipelineProperty::ClearColor,
-            CLEAR_BLACK,
+            if bars || clear.is_none() {
+                CLEAR_BLACK
+            } else {
+                CameraClear::argb(colour)
+            },
         );
         device.clear(ClearFlags::TARGET | ClearFlags::DEPTH, None);
         {
@@ -531,6 +562,13 @@ impl<B: Backend + 'static> Engine<B> {
             // bars), after the whole surface's clear.
             let viewport = camera.viewport();
             self.win3d.set_viewport(&mut pipe, Some(viewport));
+            if bars {
+                pipe.device.state.set_pipeline(
+                    crate::render::ff::state::PipelineProperty::ClearColor,
+                    CameraClear::argb(colour),
+                );
+                pipe.device.clear(ClearFlags::TARGET, None);
+            }
             apply_camera(&mut self.win3d, &mut pipe, camera);
         }
         {

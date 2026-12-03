@@ -682,6 +682,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // `DrawFade(camera)` after the interface: the space state's (with the
         // space camera) and the base's (with the room camera), the two
         // states that step the fade, while the server's tick runs.
+        // `GameCameraClear`: the space camera's colour, with the letterbox
+        // showing the bars black.
+        input.clear = states
+            .scene_clear_color()
+            .map(|colour| neuron_client::engine::CameraClear {
+                colour,
+                letterbox: cx.core.cinema.letterbox.visible(),
+            });
         input.fade = scene_camera
             .as_mut()
             .filter(|_| !cx.core.clock.server_tick_paused())
