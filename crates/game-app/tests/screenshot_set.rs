@@ -152,15 +152,34 @@ fn the_screenshot_set_matches_the_cpp_clients() {
     let out = root.join("screenshot-set");
     fs::create_dir_all(&out).expect("the report folder");
 
-    let mut report = String::from(
+    // The settings both clients ran with: the owner machine's set
+    // (design/scripts/g54-screenshot-set.ps1) leaves the C++ client's seeded
+    // options in `PerfOptions-default.ini`; CI's runs have none.
+    let settings = match fs::read_to_string(root.join("PerfOptions-default.ini")) {
+        Ok(text) => {
+            let options: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.contains(" = "))
+                .collect();
+            format!(
+                "Both clients ran with the options the C++ client seeded on this machine \
+                 (`PerfOptions-default.ini`): {}.",
+                options.join(", ")
+            )
+        }
+        Err(_) => "Both clients ran with the oracle job's `PerfOptions.ini` (the version and \
+                   the machine-warning skip only): every detail option at 0 on the \
+                   GPU-less runner."
+            .to_string(),
+    };
+    let mut report = format!(
         "## Gate G5.4: the screenshot set\n\n\
-         Record 0004's Tier C metric: t = 8, p = 0.5 %, m = 1.5. Both clients ran with \
-         every detail option at 0 (the oracle job's `PerfOptions.ini`). Each scene's \
-         image in `screenshot-set/` of the trial's artifact shows the C++ shot, the \
-         port's and the difference (grey: the error times 8; red: a pixel that does \
-         not match).\n\n\
+         Record 0004's Tier C metric: t = 8, p = 0.5 %, m = 1.5. {settings} Each \
+         scene's image in `screenshot-set/` shows the C++ shot, the port's and the \
+         difference (grey: the error times 8; red: a pixel that does not match).\n\n\
          | Scene | Runs | Verdict | Pixels not matching | Mean error | Largest error | Result |\n\
-         | --- | --- | --- | --- | --- | --- | --- |\n",
+         | --- | --- | --- | --- | --- | --- | --- |\n"
     );
     let mut failed = Vec::new();
     for s in &scenes {

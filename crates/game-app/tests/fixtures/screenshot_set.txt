@@ -3,9 +3,11 @@
 # p = 0.5 %, m = 1.5; decision O53 (4)) for the owner's review. tests/screenshot_set.rs reads
 # this list; client-oracle.yml's compare job runs it and adds its report to the run's summary.
 #
-# Both clients run with the oracle job's PerfOptions.ini: the version and the machine-warning
-# skip only, so every detail option keeps its value 0 (no star sphere, no sun effects, the
-# lowest texture detail, a quarter of the asteroid billboards).
+# In CI both clients run with the oracle job's PerfOptions.ini: the version and the
+# machine-warning skip only, so on the GPU-less runner every detail option is 0 (no star
+# sphere, no sun effects, the lowest texture detail, a quarter of the asteroid billboards).
+# The same scenes run once at default detail on the owner's machine (design/g54-runbook.md,
+# design/scripts/g54-screenshot-set.ps1, whose run names are these).
 #
 # One scene per line, fields separated by spaces:
 #   scene    the scene's name in the report
