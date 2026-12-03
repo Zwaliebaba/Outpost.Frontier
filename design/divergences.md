@@ -714,7 +714,11 @@ G5.5, stream C (owner, 2026-12-03): D1722 and D1723 were made permanent;
 D1705, D1716 and D1724 were moved to the new Phase 6 package P6.8 (stream C,
 base and space presentation, [migration-plan.md](migration-plan.md)); D1706,
 D1714, D1715 and D1708's ship object name stream B's packages as their
-removers (P5.4b, P5.4, P5.3).
+removers (P5.4b, P5.4, P5.3). D1716 moved whole: the owner's reports of
+missing props (2026-12-03) were not its room passes. The smoker's
+cigarette and the barman's glass were the scene scripts' hardpoint
+connections (D1708, #430), and the bar's other glasses the performance
+options' first-run seed (D533, stream A).
 
 | ID | Area | C++ behaviour | Rust behaviour | Reason | Observable effect |
 | --- | --- | --- | --- | --- | --- |
