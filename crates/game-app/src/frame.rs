@@ -20,7 +20,10 @@ pub const INTRO_MODE_SERVER_SELECT: i32 = 3;
 pub trait FrameHost: StateHost {
     /// `OracleFrameTick` (oracle instrumentation, P0.5): the port's oracle
     /// mode's dumps and script (decision O53 (2)).
-    fn oracle_frame_tick(&mut self);
+    /// `space` is the space state's controller, when it runs: what the
+    /// script's lines make the client serve can fire through its weapons
+    /// (decision O70, D1287).
+    fn oracle_frame_tick(&mut self, space: Option<&mut crate::space_state::SpaceApp>);
     /// The state the oracle's tick asked for (`G_PendingClientStateId`,
     /// which `OracleFrameTick` sets for the script's `state` and its end),
     /// taken: the frame queues it on the state machine.
@@ -70,7 +73,7 @@ pub fn tick_client_frame<C: FrameHost>(
     cx: &mut C,
     dt: f64,
 ) {
-    cx.oracle_frame_tick();
+    cx.oracle_frame_tick(states.space_app());
     if let Some(id) = cx.take_pending_state() {
         states.set_pending(id);
     }
@@ -194,7 +197,7 @@ mod tests {
     }
 
     impl FrameHost for Host {
-        fn oracle_frame_tick(&mut self) {
+        fn oracle_frame_tick(&mut self, _: Option<&mut crate::space_state::SpaceApp>) {
             self.log.push("oracle".into());
         }
         fn skip_local_server_tick(&self) -> bool {
