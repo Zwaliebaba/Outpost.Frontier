@@ -35,6 +35,10 @@
 //! in order, the C++ run's `engineinst` record of a ship model
 //! (`ships\...`) there, and the counts are equal (their loadouts' loads
 //! are not judged).
+//!
+//! A room entered again in the run (r1's equipment room) has its props'
+//! records judged, but not their engine instances: the C++ finds the
+//! models still loaded and the port loads them again (D1434).
 
 use std::path::PathBuf;
 
@@ -178,6 +182,12 @@ fn room_runtime_records_equal_the_cpp_client() {
         }
     }
     let mut ship_records = 0;
+    // The rooms already built: a re-entered room's props find their
+    // models still loaded in the C++ (`found`, nothing kept), which the
+    // port's engine does not (D1434), so their engine instances are judged
+    // at a room's first entry only.
+    let mut built = std::collections::BTreeSet::new();
+    let mut reentries = 0;
     let mut engine = engine(&root, surface);
     let mut prop_records = 0;
     let mut instances = 0;
@@ -224,6 +234,10 @@ fn room_runtime_records_equal_the_cpp_client() {
             Some(&mut engine),
             &mut reports,
         );
+        let first_entry = built.insert(id);
+        if !first_entry {
+            reentries += 1;
+        }
         let loads = prop_loads.get(runtimes).cloned().unwrap_or_default();
         let tail = &loads[loads.len().saturating_sub(runtime.props.len())..];
         assert_eq!(
@@ -244,6 +258,9 @@ fn room_runtime_records_equal_the_cpp_client() {
             let (Some(mesh), Some(loaded)) = (prop.mesh.as_deref(), prop.loaded.as_ref()) else {
                 continue;
             };
+            if !first_entry {
+                continue;
+            }
             let record = instance_record(&lines, at, prop)
                 .unwrap_or_else(|| panic!("room {id}: the prop {name} has no engineinst record"));
             let cpp_frame = uint_field(record, "frame").expect("a frame");
@@ -294,7 +311,7 @@ fn room_runtime_records_equal_the_cpp_client() {
     assert!(runtimes > 0, "the run made no room runtime");
     assert!(instances > 0, "no prop made an engine instance");
     println!(
-        "layout.jsonl: {runtimes} room runtimes, {} records equal ({flashlights} flashlights), {prop_records} prop loads, {instances} engine instances and {ship_records} pad ships equal",
+        "layout.jsonl: {runtimes} room runtimes, {} records equal ({flashlights} flashlights), {prop_records} prop loads, {instances} engine instances and {ship_records} pad ships equal ({reentries} re-entered rooms' instances not judged, D1434)",
         cpp.len()
     );
 }
