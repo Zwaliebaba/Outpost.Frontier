@@ -346,3 +346,17 @@ of any HUD fire in the runs it traces before the change merges.
 (every widget signature changes); `Rc<RefCell<ClientCore>>` shared with the
 services (run-time borrow panics, #268); keeping one hook per row (three
 orders to keep in step by hand).
+
+**First code increment (2026-12-03, stream A).** The queue alone, with no
+row served yet: `Ui::request` and `Ui::drain_requests` (depth-first, as
+point 4), `Ui::update_all_serving` (drained after each top-level window's
+update, then once more before it returns), `hud_events::dispatch_serving`
+(drained after each handler and after the cancel stack's window). Three
+callers run with the client's server: the input router
+(`GameRouter::serving`, every dispatch), the oracle's script host
+(`ClientHost::serve`: after a `click`, `clickat` or `row` line, and per
+handler in a `command` line) and the client's interface update. `game-app`'s
+`ClientRequest` starts empty; `RequestParts` lends the login link, the
+session and the clock, and gains the space state's parts with the first row
+that needs them. The event receiver's handlers (D2018) do not get the
+channel in this increment; a row that needs it adds it and says so here.

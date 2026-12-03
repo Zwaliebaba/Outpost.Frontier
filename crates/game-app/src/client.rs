@@ -450,7 +450,7 @@ pub struct ClientCore<'a, C: Clock> {
     ),
     start_server: StartLocalServer<'a>,
     request: LocalServerRequest,
-    now: Box<dyn FnMut() -> f64 + 'a>,
+    pub(crate) now: Box<dyn FnMut() -> f64 + 'a>,
 }
 
 /// The client's state (record 0009 point 1): the interface and the rest.
@@ -850,6 +850,44 @@ impl<C: Clock> ClientCore<'_, C> {
                 p.finish_delete(ui, &mut login);
             }
         });
+    }
+
+    /// The parts of the client the windows' requests reach, borrowed apart
+    /// from the rest (decision O70 (3)).
+    pub(crate) fn request_parts(&mut self) -> RequestParts<'_> {
+        RequestParts {
+            link: &mut self.link,
+            session: &mut self.session,
+            now: &mut *self.now,
+        }
+    }
+}
+
+/// A window's call on the client (decision O70): pushed with
+/// [`Ui::request`] where the reference's window makes the call, served by
+/// [`RequestParts::serve`] when the call that ran the window returns (the
+/// input router's dispatch, the oracle's line, a top-level window's
+/// update). The rows the channel serves add their requests here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientRequest {}
+
+/// The client's fields the requests act on, each its own `&mut`, so the
+/// caller can lend them beside the ones it keeps (the input router's key
+/// route, the oracle's script host).
+pub struct RequestParts<'p> {
+    pub link: &'p mut Option<ClientLink<LocalClientEnd>>,
+    pub session: &'p mut Option<Box<dyn Session>>,
+    pub now: &'p mut dyn FnMut() -> f64,
+}
+
+impl RequestParts<'_> {
+    /// One request served with the interface back (a request of another
+    /// type is not the client's and is dropped).
+    pub fn serve(&mut self, _ui: &mut Ui, request: Box<dyn std::any::Any>) {
+        let Ok(request) = request.downcast::<ClientRequest>() else {
+            return;
+        };
+        match *request {}
     }
 }
 
@@ -1814,7 +1852,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
         let out = run.out.clone();
+        let mut parts = RequestParts {
+            link: &mut core.link,
+            session: &mut core.session,
+            now: &mut *core.now,
+        };
         self.interface.with_oracle_device(&mut |ui, device| {
+            let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+                parts.serve(ui, request);
+            };
             run.script.frame_tick(&mut ClientHost {
                 device,
                 out: &out,
@@ -1826,6 +1872,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 nn_screen_up,
                 in_transition,
                 gates: None,
+                serve: Some(&mut serve),
             });
         });
         let frame = run.script.frame();
@@ -1959,7 +2006,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
-        ui.update_all(dt);
+        let mut parts = self.core.request_parts();
+        ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, request));
         self.core.serve_load_game_page(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The mission message's answers and its close.
