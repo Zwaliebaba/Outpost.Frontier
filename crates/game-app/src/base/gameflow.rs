@@ -351,6 +351,7 @@ pub(crate) fn tick_room_scene(
         run_callback(done, controller, server, host);
     }
     host.update_rooms(server.db(), &*controller);
+    host.update_flashlights(dt as f32);
     update_room_buttons(dt as f32, controller, host);
     host.update_cinema(controller.current_room, dt as f32);
     host.publish_room_scene(controller.current_room);

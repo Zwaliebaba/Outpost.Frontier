@@ -1697,6 +1697,21 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         done
     }
+    fn update_flashlights(&mut self, dt: f32) {
+        let Some(ui) = self.ui.as_deref_mut() else {
+            return;
+        };
+        if ui.services.game_option(gf_fog::OPT_EFFECTS) == 0
+            || ui.services.game_option(crate::flash_light::OPT_FLASHLIGHTS) <= 0
+        {
+            return;
+        }
+        for runtime in self.runtimes.values_mut() {
+            for light in &mut runtime.flashlights {
+                light.update(dt);
+            }
+        }
+    }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
         let requested: Vec<u32> = self
             .runtimes
@@ -2169,5 +2184,30 @@ mod tests {
         let fade = host.cinema.as_deref().unwrap().fade;
         assert_eq!((fade.level, fade.target), (0.0, 0.0));
         assert!(host.ui.as_deref().is_some_and(|u| u.cursor_drawn));
+    }
+
+    #[test]
+    fn the_rooms_flashlights_blink_with_the_effects_on() {
+        use crate::flash_light::FlashLight;
+        use neuron_client::ui::widescreen::Surface;
+        use neuron_core::math::Vector;
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.game = Some(&game);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        let white = Vector::new(1.0, 1.0, 1.0);
+        let light = FlashLight::new(white, Vector::ZERO, 1.0, 0.0, 0.5, 0.5, 2.0);
+        host.runtimes.get_mut(&5).expect("the room").flashlights = vec![light];
+        // `[EFFECTS]` and `FLASHLIGHTS` are on by default: the phase moves
+        // and the glow follows the blink.
+        host.update_flashlights(0.125);
+        let mut expected = light;
+        expected.update(0.125);
+        assert_eq!(host.runtimes[&5].flashlights[0], expected);
+        assert_eq!(expected.glow_color.x, 0.5);
     }
 }
