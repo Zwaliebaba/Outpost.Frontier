@@ -20,6 +20,10 @@ pub struct SolarData {
     pub dest_system: u32,
     /// +0x1b8 the gate there.
     pub dest_gate: u32,
+    /// The client game object's `jump_effect` (`FClientSolarGameobj`
+    /// +0x200, `CreateID` of the system file's key; 0 for none, which the
+    /// jump effect reads as `jump_effect_default`).
+    pub jump_effect: u32,
     /// +0x1bc the gate opens (`GateAnimDirection`, set by `activate`).
     pub gate_anim_direction: bool,
     /// +0x1c0 the gate's animation (`GateAnim`), `None` (-1) without one.

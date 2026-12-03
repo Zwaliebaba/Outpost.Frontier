@@ -38,6 +38,7 @@ pub mod hud_camera;
 pub mod hud_events;
 pub mod input_router;
 pub mod intro;
+pub mod jump;
 pub mod keymap;
 pub mod loading_screen;
 pub mod login;
@@ -452,6 +453,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.hud_ini = hud_ini;
     cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());
@@ -570,13 +575,25 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     keymap: &cx.core.keymap,
                     held: &mut cx.core.held_keys,
                 };
+                // The windows' requests, served as each dispatch returns
+                // (decision O70), from the client's other fields.
+                let mut parts = client::RequestParts {
+                    link: &mut cx.core.link,
+                    session: &mut cx.core.session,
+                    now: &mut *cx.core.now,
+                };
+                let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
+                                 request: Box<dyn std::any::Any>| {
+                    parts.serve(ui, request);
+                };
                 let mut router = input_router::GameRouter::new(
                     &mut cx.interface,
                     &mut ime,
                     route,
                     cursor,
                     wheel,
-                );
+                )
+                .serving(&mut serve);
                 let pumped = w.pump_routed(&mut router);
                 let events = match &pumped {
                     Pump::Events(events) | Pump::Quit(_, events) => events,

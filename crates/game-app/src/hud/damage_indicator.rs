@@ -37,8 +37,9 @@ const ALPHA_MAX: f32 = 0.8;
 const QUADRANT_TURN: f64 = 0.392_699_092_626_571_66;
 /// `kInv255`.
 const INV_255: f64 = 0.003_921_568_627_450_98;
-/// `G_NnPaletteArgb_679ba8`, the red.
-const PALETTE_RED: u32 = 0xff26_26ff;
+/// `G_NnPaletteArgb_679ba8` (`nn_ui_pulse.cpp`), the red: the bytes BF,
+/// 1D, 1D, FF.
+const PALETTE_RED: u32 = 0xff1d_1dbf;
 /// `kGameOptInterfaceGroup`, `kGameOptHud`.
 const OPT_INTERFACE_GROUP: u32 = 6;
 const OPT_HUD: u32 = 0xa;
@@ -561,9 +562,9 @@ mod draw_tests {
         // Alpha capped at 0.8 (204), and 0.35 / 0.7 = 0.5 (127).
         assert_eq!(draws[0].1[3], 204);
         assert_eq!(draws[1].1[3], 127);
-        // The red's bytes 0, 2 and 1 (0xff survives the unrounded /255 x255
+        // The red's bytes 0, 2 and 1 (0xbf survives the unrounded /255 x255
         // round trip; the reference notes 24 byte values that do not).
-        assert_eq!(&draws[0].1[..3], &[255, 0x26, 0x26]);
-        assert_eq!(&draws[1].1[..3], &[255, 0x26, 0x26]);
+        assert_eq!(&draws[0].1[..3], &[0xbf, 0x1d, 0x1d]);
+        assert_eq!(&draws[1].1[..3], &[0xbf, 0x1d, 0x1d]);
     }
 }

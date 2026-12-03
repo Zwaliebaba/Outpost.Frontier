@@ -149,6 +149,8 @@ impl World {
                 self.read_space_costume(reader, &mut spawn, reports);
             } else if reader.is_value(b"voice") {
                 spawn.voice = neuron_core::id::create_id(&reader.value_string());
+            } else if reader.is_value(b"jump_effect") {
+                spawn.jump_effect = neuron_core::id::create_id(&reader.value_string());
             } else if reader.is_value(b"comm_appr") {
                 let id = nickname_id(&reader.value_string());
                 let costume = self.data.costumes.get_costume(id, reports);
