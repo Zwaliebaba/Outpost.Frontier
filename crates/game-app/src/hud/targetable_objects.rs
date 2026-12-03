@@ -12,9 +12,12 @@
 //! recorded as draw calls ([`draw`]) the window replays on the interface
 //! pass (D1284), and the pick of a click (`OnEvent` 6, [`pick`]).
 //!
-//! Not ported yet (D2007): `Render`'s cursor and object tooltip, the
-//! fire attitude, the target's caption and toughness strings, the other
-//! players' name labels, and the alerts' inputs the client does not keep.
+//! The target's caption and toughness strings are [`labels`]', `Render`'s
+//! cursor (with the fire attitude of [`aim::update_aim`]) and object
+//! tooltip [`cursor`]'s.
+//!
+//! Not ported yet: the other players' name labels (P6.1) and the alerts'
+//! inputs the client does not keep (D2007).
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, create_static_control, create_text_control,
@@ -32,7 +35,9 @@ use super::{HudItem, RenderCx};
 pub mod aim;
 pub mod alerts;
 pub mod contacts;
+pub mod cursor;
 pub mod draw;
+pub mod labels;
 pub mod looks;
 pub mod pick;
 pub mod reticle;
@@ -120,6 +125,9 @@ pub struct HudTargetableObjects {
     pub scene: Option<contacts::ContactScene>,
     /// The waypoints the rebuild reads (none kept yet).
     pub nav: contacts::NavInputs,
+    /// The comm's watched speakers (`HudCommIsWatchedObjectId`), set each
+    /// frame from the receiver.
+    pub comm_watched: [u32; 2],
     /// What the draw leaves the pick (`G_HudHoverRecord`,
     /// `G_HudPickOverrideId`).
     pub hover: pick::PickHover,
@@ -136,6 +144,12 @@ pub struct HudTargetableObjects {
     /// the HUD's last flight update read them.
     pub mouse_flight_unlocked: bool,
     pub mouse_flight_hold_reached: bool,
+    /// The target's caption cache, toughness key and fonts.
+    pub labels: labels::TargetLabels,
+    /// `bFireAttitude`, `FireAttitude`.
+    pub fire: cursor::FireAttitude,
+    /// The system's solar names the captions read.
+    pub solar_names: crate::hud::target_view::SolarNames,
 }
 
 impl HudTargetableObjects {
@@ -313,8 +327,26 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         objects: scene.objects,
     }
     .read();
+    let mut captions = std::mem::take(&mut t.captions);
+    let mut target_labels = t.labels;
+    let mut names = std::mem::take(&mut t.solar_names);
+    let me = scene
+        .ship
+        .and_then(|h| scene.world.get(h))
+        .map_or((Vector::ZERO, 0), |o| {
+            (o.engine.position, o.simple.system.unwrap_or(0))
+        });
+    let empty = std::collections::BTreeMap::new();
+    let visited = scene.visited.unwrap_or(&empty);
+    let target_label = looks.target.as_ref().and_then(|(h, _)| {
+        labels::LabelObject::read(scene.world, *h, me.0, me.1, &mut names, visited)
+    });
+    let system = crate::hud::target_view::caption_system(scene.world, me.1);
     looks.hud_waypoint = hud_waypoint;
     let mut list = draw::DrawList::default();
+    let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
+        return;
+    };
     let mut state = t.targeting;
     let mut hover = t.hover;
     let mut leads = std::mem::take(&mut t.lead_markers);
@@ -327,9 +359,12 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         handles: &handles,
         contacts: &contacts_state,
         nav: &nav,
+        comm_watched: t.comm_watched,
         listener: scene.listener.world_transform(),
         cursor: (cx, cy),
         frame_time: dt,
+        target_label: target_label.as_ref(),
+        system,
     };
     {
         let mut out = reticle::MarkOut {
@@ -339,6 +374,8 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
             leads: &mut leads,
             tiles: &tiles,
             boxes: &boxes,
+            captions: &mut captions,
+            labels: &mut target_labels,
         };
         reticle::draw_contact_markers(ui, &frame, &mut out, pick_blocked);
         if let Some(label) = label {
@@ -361,19 +398,43 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         surface,
         cursor: (cx, cy),
         auto_aim_5,
+        objects: scene.objects,
     };
     let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
         return;
     };
-    let aim_point = aim::update_aim_point(scene.world, &aim_frame, &leads, &t.ray_hit);
+    let aim = aim::update_aim(scene.world, &aim_frame, &leads, &t.ray_hit);
     t.targeting = state;
     t.hover = hover;
     t.lead_markers = leads;
     t.draw_list = list;
-    if let Some(point) = aim_point {
+    t.captions = captions;
+    t.labels = target_labels;
+    if let Some((point, fire)) = aim {
         t.aim_point = point;
+        t.fire = fire;
     }
+    let fire = t.fire;
+    let flight = (t.mouse_flight_unlocked, t.mouse_flight_hold_reached);
     update_alerts(ui, window, scene, &looks, &contacts_state, dt);
+    let radar_range = ui
+        .widget::<HudTargetableObjects>(window)
+        .and_then(|t| t.scene.as_ref())
+        .and_then(|s| s.radar_range);
+    let inputs = cursor::CursorInputs {
+        objects: scene.objects,
+        ship: scene.ship,
+        contacts: &contacts_state,
+        scans: &handles,
+        radar_range,
+        system: me.1,
+        visited,
+    };
+    let under = cursor::UnderCursor::read(scene.world, &inputs, &mut names);
+    if let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) {
+        t.solar_names = names;
+    }
+    cursor::apply(ui, &under, fire, system, flight.0, flight.1);
 }
 
 /// The player's scan list as handles (`None` for a gone object), in the
@@ -749,6 +810,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     let boxes = mesh_boxes(ui);
     let tiles = reticle::Tiles::find(ui);
     let small_font = ui.fonts.as_ref().and_then(|f| f.find_font(b"HudSmall"));
+    let player_name_font = ui.fonts.as_ref().and_then(|f| f.find_font(b"PlayerName"));
     let captions = draw::Captions {
         waypoint: Some(waypoint_caption(
             ui,
@@ -762,6 +824,9 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
             small_font,
             boxes.waypoint_reticle_width,
         )),
+        target_name: Some(draw::new_label_text()),
+        target_info: Some(draw::new_label_text()),
+        toughness: Some(draw::new_label_text()),
     };
     if let Some(t) = ui.widget_mut::<HudTargetableObjects>(id) {
         t.alerts = alerts::Alerts::default();
@@ -769,6 +834,12 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         t.boxes = boxes;
         t.tiles = tiles;
         t.captions = captions;
+        t.labels = labels::TargetLabels {
+            small_font,
+            player_name_font,
+            ..labels::TargetLabels::default()
+        };
+        t.fire = cursor::FireAttitude::default();
         t.pick_sub_obj_id = SUBOBJ_ID_NONE;
         (t.targeting.reticle_height, t.targeting.reticle_width) =
             (boxes.reticle.top, boxes.reticle.width);

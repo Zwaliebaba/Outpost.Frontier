@@ -362,3 +362,59 @@ fn a_replay_makes_the_recorded_calls_on_the_host() {
             .contains(&Call::Disable(capability::DEPTH_TEST))
     );
 }
+
+#[test]
+fn a_replayed_label_draws_its_string_and_leaves_the_controls_own() {
+    use neuron_client::ui::controls::text_control::TextControlWidget;
+    use neuron_client::ui::tree::{ACTIVE, Payload, VISIBLE};
+    let mut ui = Ui::new(Surface::new(640, 480));
+    let label = ui
+        .create(
+            Box::new(TextControlWidget::default()),
+            Some("TextControl"),
+            None,
+            &mut Payload::None,
+        )
+        .expect("the label");
+    ui.node_mut(label).unwrap().flags |= ACTIVE | VISIBLE;
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let mut own = new_label_text();
+    own.set_text(&mut ui, Some(&wide("1000 M")));
+    let mut captions = Captions::default();
+    for (slot, text) in [
+        (LabelText::TargetName, "Newark Station"),
+        (LabelText::Toughness, "12"),
+    ] {
+        let mut string = new_label_text();
+        string.set_text(&mut ui, Some(&wide(text)));
+        *captions.slot(slot).unwrap() = Some(string);
+    }
+    swap_text(&mut ui, label, &mut own);
+    let mut list = DrawList::default();
+    let (range, caption, toughness) = (
+        Vector::new(0.0, -0.05, -1.0),
+        Vector::new(0.0, 0.05, -1.0),
+        Vector::new(0.04, -0.03, -1.0),
+    );
+    list.label(LabelText::Range, range);
+    list.label(LabelText::TargetName, caption);
+    list.label(LabelText::Toughness, toughness);
+    let mut host = Host::default();
+    replay(&mut ui, &mut host, &list.items, Some(label), &mut captions);
+    // The control keeps the last label's place and its own string; the
+    // strings swapped in are back in their places.
+    assert_eq!(ui.node(label).unwrap().position, toughness);
+    let text = ui
+        .widget::<TextControlWidget>(label)
+        .and_then(|t| t.text.text.text().map(<[u16]>::to_vec));
+    assert_eq!(text, Some(wide("1000 M")));
+    assert_eq!(
+        captions.text(LabelText::TargetName),
+        Some(wide("Newark Station").as_slice())
+    );
+    assert_eq!(
+        captions.text(LabelText::Toughness),
+        Some(wide("12").as_slice())
+    );
+    assert_eq!(captions.text(LabelText::Range), None);
+}

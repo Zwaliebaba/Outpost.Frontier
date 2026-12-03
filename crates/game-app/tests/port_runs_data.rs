@@ -327,6 +327,19 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
     equal
 }
 
+/// Whether the job ran the port run `name`: `OUTPOST_PORT_RUNS` names the
+/// runs a branch's job runs (the client-oracle workflow), and unset or empty
+/// means every run of `port_runs.txt`.
+fn selected(name: &str) -> bool {
+    let only = std::env::var("OUTPOST_PORT_RUNS").unwrap_or_default();
+    let ran =
+        only.split_whitespace().next().is_none() || only.split_whitespace().any(|n| n == name);
+    if !ran {
+        println!("{name}: not run on this branch (OUTPOST_PORT_RUNS); not compared");
+    }
+    ran
+}
+
 #[test]
 fn the_port_runs_equal_the_cpp_clients() {
     let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
@@ -338,6 +351,7 @@ fn the_port_runs_equal_the_cpp_clients() {
     };
     let differing: Vec<&str> = runs
         .iter()
+        .filter(|run| selected(&run.name))
         .filter(|run| !compare_run(&root, run, &masks))
         .map(|run| run.name.as_str())
         .collect();

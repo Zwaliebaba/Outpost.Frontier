@@ -293,9 +293,12 @@ fn start_world(
         data.load(&Host::new(data_dir), &config, None);
     }
     logic.reports.0.append(&mut data.reports.0);
+    // Single player's client takes over the objects the server announces
+    // as destroyed (decision O64), so its death explodes them.
     let config = WorldConfig {
         seed,
         single_player,
+        client_hand_over: single_player,
         ..WorldConfig::default()
     };
     let mut world = World::new(Arc::new(data), config).with_assets(Assets::new(data_dir));

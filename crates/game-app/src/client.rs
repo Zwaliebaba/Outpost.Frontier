@@ -272,6 +272,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
     /// `space_letterbox.cpp`).
     pub cinema: crate::cinema::Cinema,
+    /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
+    pub nn_voice: crate::nn_voice::NnVoice,
+    /// The voice messages asked for in the client's own passes (the HUD
+    /// waypoint's "objective_reached"), for the queue's next step.
+    pub nn_voice_requests: Vec<(u32, bool)>,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -464,6 +469,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 cinema: crate::cinema::Cinema::default(),
+                nn_voice: crate::nn_voice::NnVoice::default(),
+                nn_voice_requests: Vec::new(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 user_dir: None,
@@ -572,6 +579,12 @@ impl<C: Clock> ClientCore<'_, C> {
             market: self.location.market(base_id),
             space_system,
             single_player: !self.multiplayer,
+            vibes: world.map(game_sim::object::World::vibe_store),
+            player_vibe: self
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.char_select.as_ref())
+                .map_or(-1, |c| c.rep_instance.cast_signed()),
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
@@ -866,6 +879,27 @@ impl PageLogin for NoServer {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// What the Gf script manager's face reads when an event reaches it
+    /// (`FGfScriptManager::OnEvent`): whether a sequence is letterboxed,
+    /// and the arrival caption. Set before the frame's dispatches (the
+    /// message pump's and the oracle's commands).
+    pub fn publish_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        events.gf_script.letterboxed = self.location_parts.sequences.letterboxed();
+        events.gf_script.arrival_text = self.nn_arrival_text;
+    }
+
+    /// After the dispatches: a `USER_CANCEL` the manager took marks the
+    /// letterboxed sequences that play and may be skipped
+    /// (`ScriptManager::skip`), and the caption its hurry deleted is gone.
+    pub fn apply_script_events(&mut self) {
+        let mut events = self.events.borrow_mut();
+        if std::mem::take(&mut events.gf_script.skip) {
+            self.location_parts.sequences.skip();
+            self.nn_arrival_text = events.gf_script.arrival_text;
+        }
+    }
+
     /// The loading screen's start, which the menu asked for, handed to the
     /// interface.
     fn sync_loading_screen(&mut self, ui: &mut Ui) {
@@ -1088,6 +1122,49 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// `HUD_Receiver::Update`'s comm step (not while the local server's
     /// tick is skipped): the receiver's slots over the inboxes, the client's
     /// sound layer and the shared world; the `CommComplete`s sent.
+    /// The NeuroNet's voice queue: the messages asked for since the last
+    /// frame (`NnVoiceEnqueue`: the receiver's slot 69, the client's own),
+    /// then `NnVoiceTick`, which the NeuroNet's main button runs each frame.
+    fn update_nn_voice(&mut self) {
+        let core = &mut self.core;
+        let mut requests = std::mem::take(&mut core.nn_voice_requests);
+        if let Some(link) = core.link.as_mut() {
+            requests.append(&mut link.receiver.player.nn_voice_requests);
+        }
+        let letterbox = core.cinema.letterbox.visible();
+        let queue = &mut core.nn_voice;
+        self.interface.with_sound(&mut |sound| {
+            struct Host<'a> {
+                sound: &'a mut dyn crate::audio::SoundCalls,
+                letterbox: bool,
+            }
+            impl crate::nn_voice::NnVoiceHost for Host<'_> {
+                fn letterbox(&self) -> bool {
+                    self.letterbox
+                }
+                fn play_if_idle(
+                    &mut self,
+                    profile: u32,
+                    msg: u32,
+                    key_bit2: bool,
+                ) -> Option<neuron_client::audio::client::SourceKey> {
+                    self.sound.play_voice_line_if_idle(profile, msg, key_bit2)
+                }
+                fn finished(&self, source: neuron_client::audio::client::SourceKey) -> bool {
+                    self.sound.source_finished(source)
+                }
+                fn release(&mut self, source: neuron_client::audio::client::SourceKey) {
+                    self.sound.release_source(source);
+                }
+            }
+            let mut host = Host { sound, letterbox };
+            for &(msg, key_bit2) in &requests {
+                queue.enqueue(&mut host, msg, key_bit2);
+            }
+            queue.tick(&mut host);
+        });
+    }
+
     fn update_comm(&mut self) {
         if self.skip_local_server_tick() {
             return;
@@ -1649,6 +1726,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         let core = &mut self.core;
         core.frame += 1;
+        // What the script manager's face reads when a command reaches it.
+        core.publish_script_events();
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
@@ -1705,6 +1784,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
             self.core.quit_requested = true;
         }
+        // A `USER_CANCEL` the script manager took.
+        self.core.apply_script_events();
         // The HUD's commands the script's lines gave, where the
         // reference's handlers act on them.
         self.apply_hud_commands();
@@ -1842,6 +1923,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
         self.update_comm();
+        self.update_nn_voice();
     }
     fn tick_local_server(&mut self, dt: f32) {
         // One CRT state per thread in the reference: in single player the
@@ -1874,6 +1956,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);
         }
+        // `SendServerPlaySoundEffect`'s `PlayClientSoundArch(arch, 0, 0, 0)`:
+        // each sound the delivery asked for, in order; its random pitch is a
+        // CRT draw (D1421).
+        let sounds = std::mem::take(&mut link.receiver.player.sound_effects);
+        if !sounds.is_empty() {
+            self.interface.with_fx(&mut |fx| {
+                for &id in &sounds {
+                    fx.play_2d(id);
+                }
+            });
+        }
         self.apply_story_events();
         self.open_pop_ups();
     }
@@ -1884,6 +1977,20 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
 pub struct IntroFocus {
     /// `FMenuNavState`.
     pub nav: MenuNav,
+    /// `FMenuNavState+0x230`: the intro scene's script tick's
+    /// sub-millisecond rest ([`crate::base::gameflow::script_milliseconds`]).
+    pub script_ms_remainder: f32,
+    /// The current room's camera after the intro scene's tick, which the
+    /// frame draws the room through (`DrawClientLocation`).
+    room_camera: Option<neuron_client::engine::camera::ViewCamera>,
+}
+
+/// The intro scene's frame time: the menu frame's `dt`, capped at 0.2 (a
+/// greater value is replaced; an unordered one is kept, as the C++
+/// `FCOMP` / `JNZ` keeps it).
+fn intro_scene_dt(dt: f32) -> f64 {
+    let dt = f64::from(dt);
+    if dt > 0.2 { 0.2 } else { dt }
 }
 
 impl IntroFocus {
@@ -1895,15 +2002,21 @@ impl IntroFocus {
     /// (`SetFadeImmediate(1.0)`, `SetFadeTarget(0, 1 / GetFadeDuration())`),
     /// then the controller reset, the base entered at its start room
     /// (`EnterClientLocationBase`) and the navigation bar destroyed
-    /// (`NavBarDestroy`). Not ported (D1107): the audio mode, the script
-    /// manager's events, and the tick's rest (`+0x230`), which the scene's
-    /// per-frame tick reads.
+    /// (`NavBarDestroy`); the scene tick's rest (`+0x230`) zeroed. The Gf
+    /// script manager registers for `USER_CANCEL` (`RegisterEvents`,
+    /// `client_state.cpp:215`) between the fade and the controller's
+    /// reset. Not ported (D1107): the audio mode.
     fn enter_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let core = &mut cx.core;
         core.location.no_server_notify = true;
         let base = neuron_core::id::create_id(core.intro_config.intro_base().as_bytes());
         self.nav.flag_22c = false;
+        self.script_ms_remainder = 0.0;
         fade_from_black(&mut core.cinema.fade);
+        core.events.borrow_mut().register_handler(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
         let _ = with_location_host(cx, |controller, server, host| {
             controller.reset();
             controller.enter_base(base, server, host);
@@ -1913,15 +2026,24 @@ impl IntroFocus {
 
     /// `LeaveIntroBase` (`menu_enter_state.cpp`, inlined in the driver at
     /// three places): the base left (`LeaveClientLocationBase`), the
-    /// script manager shut down (its sequences destroyed), the fade from
-    /// black again, and the location controller back to its server calls.
+    /// script manager shut down (`Shutdown`: its sequences destroyed, then
+    /// its `USER_CANCEL` unregistered), the fade from black again, and the
+    /// location controller back to its server calls.
     /// The player's base and location were cleared when the menu asked
-    /// ([`ClientCore`]'s `MenuHost::leave_intro_base`).
-    fn leave_intro_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    /// ([`ClientCore`]'s `MenuHost::leave_intro_base`). From then on the
+    /// frame draws no room, as `DrawClientLocation` finds none current:
+    /// the engine's room scene is emptied and the scene camera dropped.
+    fn leave_intro_base<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let _ = with_location_host(cx, |controller, server, host| {
             controller.leave_base(server, host);
             host.destroy_all_sequences();
+            host.publish_room_scene(controller.current_room);
         });
+        cx.core.events.borrow_mut().unregister_handler_event(
+            crate::hud_events::Handler::GfScriptManager,
+            crate::hud_events::EVENT_CANCEL,
+        );
+        self.room_camera = None;
         fade_from_black(&mut cx.core.cinema.fade);
         cx.core.location.no_server_notify = false;
     }
@@ -1983,6 +2105,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// `IntroFocus::Destroy`: the shown page released, then the column and
     /// the pages destroyed.
     fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        self.room_camera = None;
         let Some(ui) = cx.interface.ui() else {
             return;
         };
@@ -2000,9 +2123,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// Slot 10 is a bare `RET`.
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
 
-    /// `MenuStateDriverUpdate`; the menu's draw is the engine's frame after
-    /// it, which a call that entered a state skips.
-    fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
+    /// The room the intro scene's tick left current, which the menu frame
+    /// draws before its interface (`DrawClientLocation`).
+    fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
+        self.room_camera.map(crate::client_state::SceneCamera::Room)
+    }
+
+    /// `MenuStateDriverUpdate`: the driver (with `LeaveIntroBase`), the
+    /// early return of a call that entered a state (its frame is not
+    /// drawn), then the intro scene's tick when the intro draws its
+    /// scripts: the frame time capped at 0.2, the room scene's tick
+    /// ([`crate::base::gameflow::tick_room_scene`]) with the `+0x230`
+    /// rest. The menu's draw is the engine's frame after it: the room
+    /// through its camera, then the interface. Not ported (D1107): the
+    /// audio mode and the sound mixer's tick (`SetClientAudioMode(3)`,
+    /// `TickClientSoundMixer`) and the logo; `DrawFade` (D1714).
+    fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let ClientContext { interface, core } = &mut *cx;
         let Some(ui) = interface.ui() else {
             return 0;
@@ -2012,7 +2148,25 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         core.menu_column = self.nav.column;
         core.sync_loading_screen(ui);
         if std::mem::take(&mut cx.core.intro_base_leave) {
-            Self::leave_intro_base(cx);
+            self.leave_intro_base(cx);
+        }
+        if self.nav.entered {
+            return code;
+        }
+        if cx.core.intro_config.draw_scripts {
+            let dt = intro_scene_dt(dt);
+            let remainder = &mut self.script_ms_remainder;
+            // A stopped sequence's server calls go out as the C++
+            // `StopPlayback` and `OnOfferAnswer` make them (on `G_Server`,
+            // not the controller's no-notify server); its mission briefing
+            // and the gameflow's time hold are gameflow globals that
+            // `EnterGameflowBase` sets again.
+            let _ = with_location_host(cx, |controller, server, host| {
+                crate::base::gameflow::tick_room_scene(remainder, controller, dt, server, host)
+            });
+            self.room_camera = cx.core.room_camera();
+        } else {
+            self.room_camera = None;
         }
         code
     }
@@ -2192,6 +2346,10 @@ impl<C: Clock> ClientCore<'_, C> {
                     cli: std::rc::Rc::new(crate::cli_arch::CliArchDb::from_config(source, &config)),
                     debris: std::rc::Rc::new(crate::debris_arch::DebrisArchDb::from_config(
                         source, &config,
+                    )),
+                    fuses: std::rc::Rc::new(crate::client_fuse::ClientFuseDb::load_all(
+                        source,
+                        &session.world_ref().data().fuse_files,
                     )),
                 }
             }));
@@ -2398,6 +2556,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
         }
+        if let Some(value) = cx.core.preferences.perf.applied(b"space_dust_detail")
+            && value >= 0.0
+        {
+            app.dust_detail = value;
+        }
         if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
             && value >= 0.0
         {
@@ -2473,6 +2636,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
+        // `StopAllClientSounds` (line 1312): every sound stopped.
+        stop_all_client_sounds(cx);
         nn_system_shutdown(cx);
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
@@ -2557,6 +2722,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // `UpdateSpaceState` returns 6 at once without an active camera,
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
+        app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -2618,6 +2784,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 dt,
             );
         }
+        // The space frame's `UpdateFade(dt)`, with a positive step and the
+        // server's tick running; its `DrawFade` is the engine frame's.
+        if dt > 0.0 && !core.clock.server_tick_paused() {
+            core.cinema.fade.update(dt);
+        }
         core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
@@ -2641,6 +2812,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     dt,
                 );
             });
+        }
+        if !skip {
+            // The camera-particles flashes: the fades their starts asked
+            // for, then their draw ticks (`FCameraParticles::TickDraw`) and
+            // the fades back in.
+            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
+            let camera = app.cameras.active().map(crate::cinema::space_camera_key);
+            app.flashes.tick(dt, camera, core.cinema.fade.opaque());
+            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
         }
         // What the HUD reads of the player's ship at the next interface
         // update (`GetPlayerObjRW`; nothing changes the world before it).
@@ -2782,17 +2962,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         listener,
                         system: app.system,
                         objects: &mut link.receiver.objects,
+                        visited: Some(&link.receiver.player.visited),
                     }),
                     _ => None,
                 };
                 // The waypoint's route state (decision O66).
-                let player = &mut link.receiver.player;
+                // The player's fields are borrowed one by one: the scene
+                // holds its visit flags.
                 let waypoint_frame = crate::hud::WaypointFrame {
-                    cleared: std::mem::take(&mut player.waypoints.cleared),
+                    cleared: std::mem::take(&mut link.receiver.player.waypoints.cleared),
                     route: crate::hud::waypoint::WaypointRoute {
-                        waypoints: &mut player.waypoints,
-                        best_paths: &player.best_paths,
-                        resolver: &mut player.base_resolver,
+                        waypoints: &mut link.receiver.player.waypoints,
+                        best_paths: &link.receiver.player.best_paths,
+                        resolver: &mut link.receiver.player.base_resolver,
                     },
                     system: app.system,
                     paused: core.clock.skip_local_server_tick(!core.multiplayer),
@@ -2808,6 +2990,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 );
                 for message in out.packets {
                     link.send(message);
+                }
+                // The waypoint's `NnVoiceEnqueue("objective_reached", 0)`.
+                for _ in 0..out.voices {
+                    core.nn_voice_requests
+                        .push((neuron_core::id::create_id(b"objective_reached"), false));
                 }
                 // `GetAimPoint`, read at the HUD camera's next update.
                 if let Some(aim) = crate::hud::aim_point(ui, hud) {
@@ -2874,6 +3061,28 @@ impl crate::keymap::KeyMapFiles for LoadedKeyMap {
     }
 }
 
+/// `StopAllClientSounds` on the client's sounds, logged in the oracle mode
+/// (`audio.jsonl`).
+fn stop_all_client_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    let frame = cx.core.frame;
+    let oracle = &mut cx.core.oracle;
+    cx.interface.with_sound(&mut |s| {
+        let mut logged;
+        let s: &mut dyn SoundCalls = match oracle.as_mut() {
+            Some(r) => {
+                logged = crate::audio::Logged {
+                    inner: s,
+                    log: &mut r.audio,
+                    frame,
+                };
+                &mut logged
+            }
+            None => s,
+        };
+        s.stop_all_except(0);
+    });
+}
+
 /// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
 /// without an interface) and its mission message.
 fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
@@ -2936,6 +3145,10 @@ impl Gameflow {
         }
         if let Some(locked) = effects.hotspot_lock {
             self.state.hotspot_lock = locked;
+            // `G_HotspotInputLock`, which the gameflow's hotspot handler
+            // reads.
+            let hotspots = Rc::clone(&cx.core.events.borrow().hotspots);
+            hotspots.borrow_mut().locked = locked;
         }
         Some(out)
     }
@@ -2958,6 +3171,14 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let (interface, core) = (&mut cx.interface, &mut cx.core);
     let source = core.session.as_mut()?.world().data_host()?;
     let game = core.session.as_mut()?.world().data_arc();
+    // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
+    // process's one slider, which the rooms' props, scenes, fog and
+    // character detail read (not before the option was applied).
+    if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
+        && value.to_bits() != (-1.0f32).to_bits()
+    {
+        game.rtc_slider.slider.set(value);
+    }
     let single_player = !core.multiplayer;
     let frame = core.frame;
     let player_ship_archetype = core
@@ -3020,6 +3241,9 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
+        host.skip_latch = core.preferences.perf.skip_transition_latch();
+        host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
+        host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
         failed = host.sync_failed;
@@ -3063,6 +3287,24 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The hotspot events of the interface update's input, and their
+    /// `GFObjSelect`, before the local server's tick (D1723).
+    fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        if cx.core.quit_requested || !self.state.base_entered {
+            return;
+        }
+        let pending = {
+            let events = cx.core.events.borrow();
+            let tracker = events.hotspots.borrow();
+            !tracker.events.is_empty()
+        };
+        if !pending {
+            return;
+        }
+        let _ = self.with_location(cx, |_state, controller, server, host| {
+            crate::base::gameflow::base_input(controller, server, host);
+        });
+    }
     /// The current room's camera, which `RoomControlDraw` draws the room
     /// through.
     fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
@@ -3146,6 +3388,58 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBri
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     fn update(&mut self, _cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
         0
+    }
+}
+
+/// `ClientAtExitTeardown` (`main.cpp`, run from `atexit` once `WinMain`
+/// returns), the steps of it the game's side has, in its order: the
+/// current state's `Destroy` (none after the script's quit, whose state 1
+/// destroyed it in the frame), `ShutdownServerConnection`, each state
+/// object's `Shutdown` (slot 9), `NnSystemShutdown`, then
+/// `StopAllClientSounds` (logged in the oracle mode, at the quit's
+/// frame). The engine's part (`ClearButtonMontage`,
+/// `Win3DShutdownManager`, the sounds' archetypes, ...) is its teardown
+/// when it drops, after this (D1717).
+pub fn client_at_exit_teardown<'a, I: Interface, C: Clock>(
+    states: &mut ClientStates<ClientContext<'a, I, C>>,
+    cx: &mut ClientContext<'a, I, C>,
+) {
+    // `CGunWrapper::Shutdown`, `LoadingScreenShutdown`, `Async::Shutdown`:
+    // nothing the port keeps.
+    states.destroy_current_at_exit(cx);
+    cx.core.shutdown_server_connection();
+    // `G_LoginMgr.Reset` and `DestroyGun`: the link went with the
+    // connection.
+    states.shutdown_all(cx);
+    // `ShutdownCharacterInfo`, the tool tip's and the rollover's
+    // `Destroy`, `ChatShutdown`: the interface's, at the engine's teardown.
+    nn_system_shutdown(cx);
+    // `ClearButtonMontage`, `Win3DShutdownManager`,
+    // `ShutdownUiSoundTable`: the engine's teardown (D1717).
+    cx.stop_all_client_sounds();
+}
+
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `StopAllClientSounds`: `StopAllClientSoundsExceptArch(0)`, logged
+    /// in the oracle mode (`audio.jsonl`).
+    pub fn stop_all_client_sounds(&mut self) {
+        let frame = self.core.frame;
+        let oracle = &mut self.core.oracle;
+        self.interface.with_sound(&mut |s| {
+            let mut logged;
+            let s: &mut dyn SoundCalls = match oracle.as_mut() {
+                Some(r) => {
+                    logged = crate::audio::Logged {
+                        inner: s,
+                        log: &mut r.audio,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => s,
+            };
+            s.stop_all_except(0);
+        });
     }
 }
 
@@ -3250,6 +3544,21 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
             ui.reparent(id, None);
             ui.delete_tree(id);
             crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
+        }
+    }
+}
+
+/// The fades the camera-particles flashes asked for, in order
+/// (`FadeOutColoured`, `FadeInColoured` in white over 0.4 s).
+fn apply_flash_fades(
+    fade: &mut crate::cinema::FadeToBlack,
+    flashes: &mut crate::camera_particles::CameraFlashes,
+) {
+    use crate::camera_particles::{FADE_TIME, FlashFade, WHITE};
+    for request in std::mem::take(&mut flashes.fades) {
+        match request {
+            FlashFade::Out => fade.fade_out_coloured(WHITE, FADE_TIME),
+            FlashFade::In { start_opaque } => fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque),
         }
     }
 }

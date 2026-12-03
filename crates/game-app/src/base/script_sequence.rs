@@ -38,12 +38,13 @@ use neuron_core::rng::CrtRand;
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
 };
+use super::room_camera::CameraDone;
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
     Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
-    ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents, SharedSounds,
-    SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
+    ScriptLight, ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents,
+    SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -302,6 +303,15 @@ fn resolve_character(
                 shared: &mut no_shared,
             },
         );
+        // The rest of `FCharacterObject::Load` (`gf_character_object.cpp:
+        // 665-675`): no self-update, no idle script (the costume's
+        // properties name none), and the random fraction drawn
+        // (`rand() / 32768`) whether or not there is a script to run on.
+        let mut object = object;
+        object.no_update = true;
+        if let Some(rand) = cx.rand.as_deref_mut() {
+            let _ = rand.rand();
+        }
         let made = Rc::new(RefCell::new(object));
         characters
             .borrow_mut()
@@ -314,6 +324,9 @@ fn resolve_character(
 
 /// The source file the scripts' sounds' reports name (`GScriptSoundFile`).
 const SCRIPT_SOUND_FILE: &str = "Client\\Gf\\ScriptSound.cpp";
+
+/// `ScriptLight.cpp`, for the light reference's report.
+const SCRIPT_LIGHT_FILE: &str = "Client\\GF\\ScriptLight.cpp";
 
 /// The room camera a sequence saves at its setup and restores at its stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -341,6 +354,9 @@ pub trait SequenceHost {
     /// `SetGameflowArrivalDelayMs`: the arrival caption waits for the
     /// script just added.
     fn set_arrival_delay(&mut self, _ms: u32) {}
+    /// `NnArrivalTextShowRaw(delay, ids)`: a scene entity's caption
+    /// (`TextStart` seconds, `TextString` resource id).
+    fn arrival_text_show_raw(&mut self, _delay: f32, _ids: u32) {}
     /// The gameflow's skip latch (`GfScriptSequenceSkipLatch`).
     fn skip_latch(&self) -> bool {
         false
@@ -375,6 +391,8 @@ pub trait SequenceHost {
     fn request_character_scripts(&mut self, _room: u32) {}
     /// `IServer::RTCDone(session, id)`.
     fn rtc_done(&mut self, _id: u32) {}
+    /// The stop's callback (`Callback(CallbackA, CallbackB, bArg)`).
+    fn sequence_done(&mut self, _callback: CameraDone) {}
     /// Slot 29 (`IsFinished`) of the source a script sound's token holds;
     /// false without one.
     fn script_sound_finished(&mut self, _token: u32) -> bool {
@@ -933,7 +951,7 @@ impl GfScript {
 
     /// `Spawn`: one object per entity the script's kinds make, attached
     /// to its entity, then the initial writes. The props, characters,
-    /// sounds, lights and particle effects, the scene's arrival text, and
+    /// sounds and particle effects, the scene's arrival text, and
     /// the `special/` and `camera/` remaps of a generic script are not the
     /// port's yet (D1705).
     fn spawn(&mut self, engine: &mut SceneProgram, sc: SpawnCx<'_, '_>) {
@@ -969,6 +987,13 @@ impl GfScript {
             let room_data = sc.room.and_then(|r| sc.cx.rooms.room_data(r));
             let object = match snap.kind {
                 entity::SCENE => {
+                    // Both user values found: `NnArrivalTextShowRaw(TextStart,
+                    // TextString)` (MSVCRT `atof` stored as a float, `atol`).
+                    if let (Some(start), Some(string)) = (user(b"TextStart"), user(b"TextString")) {
+                        let start = neuron_core::msvcrt::atof(start) as f32;
+                        let string = msvcrt_atoi(string).cast_unsigned();
+                        sc.cx.host.arrival_text_show_raw(start, string);
+                    }
                     if let Some(p) = user(b"priority") {
                         self.priority = msvcrt_atoi(p);
                     }
@@ -1128,6 +1153,25 @@ impl GfScript {
                                 sc.cx.reports,
                             )
                         });
+                        // The compound's object: its light group, sort group
+                        // and render type (`SceneScriptGetRenderType`, bit 1
+                        // over bit 0), then the spawn's `SetFlags` (visible,
+                        // lit, fog, running lights).
+                        let prop = prop.map(|mut p| {
+                            p.light_group = snap.lt_grp;
+                            p.layer = snap.srt_grp;
+                            p.render = if snap.usr_flg & 2 != 0 {
+                                2
+                            } else {
+                                i32::from(snap.usr_flg & 1)
+                            };
+                            let flags = snap.flags.cast_unsigned();
+                            p.visible = (flags >> 1) & 1 != 0;
+                            p.lit = (flags >> 2) & 1 != 0;
+                            p.fog = user(b"nofog").is_none();
+                            p.running_lights = user(b"running_lights").is_some();
+                            p
+                        });
                         let instance = prop.as_ref().and_then(RuntimeProp::instance);
                         let script = prop.as_ref().and_then(|p| p.scripts.script.clone());
                         self.props.extend(prop);
@@ -1213,6 +1257,32 @@ impl GfScript {
                         make(ComponentKind::Reference { target: None })
                     }
                 }
+                entity::LIGHT if reference => {
+                    // `SceneScript_LightReference`: the created light of the
+                    // name in the running scripts.
+                    let target = find_created(sc.created, entity::LIGHT, name.as_deref());
+                    if target.is_none() {
+                        sc.cx.reports.push(
+                            SCRIPT_LIGHT_FILE,
+                            0x177,
+                            format!(
+                                "*** WARNING: invalid light reference to name {}",
+                                String::from_utf8_lossy(name.as_deref().unwrap_or_default())
+                            ),
+                        );
+                    }
+                    make(ComponentKind::Reference { target })
+                }
+                entity::LIGHT => {
+                    let light = ScriptLight::new(
+                        snap.pos,
+                        snap.orient,
+                        snap.light,
+                        snap.lt_grp,
+                        &mut sc.pool.borrow_mut().lights,
+                    );
+                    make(ComponentKind::Light(Box::new(light)))
+                }
                 _ => None,
             };
             spawned[index as usize] = object;
@@ -1286,7 +1356,14 @@ impl GfScript {
                 continue;
             };
             if snap.flags & 1 != 0
-                || !matches!(snap.kind, entity::CAMERA | entity::COMPOUND | entity::SOUND)
+                || !matches!(
+                    snap.kind,
+                    entity::CAMERA
+                        | entity::COMPOUND
+                        | entity::SOUND
+                        | entity::DEFORMABLE
+                        | entity::PSYS
+                )
             {
                 continue;
             }
@@ -1310,6 +1387,9 @@ impl GfScript {
             if self.apply_spatial {
                 c.set_position(snap.pos);
                 c.set_orientation(snap.orient);
+                if snap.kind == entity::DEFORMABLE {
+                    c.set_floor_height(snap.floor_height);
+                }
             }
         }
         // The oracle's `gfspawn` state, as `Spawn` leaves it.
@@ -1506,6 +1586,10 @@ pub struct ScriptSequence {
     pub info_dialog: Option<NodeId>,
     /// `+0x120`.
     pub name: Option<Vec<u8>>,
+    /// `Callback` (with `CallbackA` and `CallbackB`): called at the end of
+    /// the stop. The only one the port keeps is the bar's
+    /// (`NavBar::StartScript`); the others are D1705's.
+    pub callback: Option<CameraDone>,
     /// Its handle in the manager.
     pub id: SequenceId,
     /// The manager's camera pool.
@@ -1584,6 +1668,7 @@ impl ScriptSequence {
             offer_dialog: None,
             info_dialog: None,
             name: None,
+            callback: None,
         }
     }
 
@@ -2018,12 +2103,14 @@ impl ScriptSequence {
                     pos: Some(save.frame.pos),
                     orient: Some(save.frame.orient),
                     height: None,
+                    motion: None,
                 });
                 deforms.push(DeformCommand {
                     body,
                     pos: None,
                     orient: None,
                     height: Some(save.height),
+                    motion: None,
                 });
             }
             c.height = save.height;
@@ -2051,6 +2138,9 @@ impl ScriptSequence {
         self.stopped = true;
         if self.rtc_id != 0 {
             host.rtc_done(self.rtc_id);
+        }
+        if let Some(callback) = self.callback {
+            host.sequence_done(callback);
         }
     }
 
@@ -2199,6 +2289,12 @@ impl ScriptManager {
             .any(|(_, s)| s.letterbox && !s.field_15)
     }
 
+    /// A sequence is letterboxed: `OnEvent(0xf)` takes the event.
+    #[must_use]
+    pub fn letterboxed(&self) -> bool {
+        self.sequences.iter().any(|(_, s)| s.letterbox)
+    }
+
     /// `OnEvent(0xf)`: every letterboxed sequence that plays and can be
     /// skipped is marked to skip; whether there was a letterboxed one.
     pub fn skip(&mut self) -> bool {
@@ -2272,6 +2368,9 @@ mod tests {
         fn rtc_done(&mut self, id: u32) {
             self.0.push(format!("rtc {id}"));
         }
+        fn sequence_done(&mut self, callback: CameraDone) {
+            self.0.push(format!("{callback:?}"));
+        }
     }
 
     fn sequence(kinds: &[i32]) -> ScriptSequence {
@@ -2340,6 +2439,7 @@ mod tests {
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
             s.add_script(b"", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
             s.rtc_id = 9;
+            s.callback = Some(CameraDone::NavBarScriptDone);
             s.play(&mut cx);
             assert_eq!(s.current, 0);
             assert!(s.active && s.playing && !s.stopped);
@@ -2354,7 +2454,15 @@ mod tests {
         assert!(manager.sequence(id).is_none(), "both scripts ran out");
         assert_eq!(
             host.0,
-            ["letterbox 1", "hold", "hold", "letterbox 0", "rtc 9"]
+            [
+                "letterbox 1",
+                "hold",
+                "hold",
+                "letterbox 0",
+                "rtc 9",
+                "NavBarScriptDone"
+            ],
+            "the callback last, once"
         );
         assert_eq!(reports.0.len(), 2);
     }
@@ -2532,6 +2640,7 @@ mod tests {
         let b = manager.create_sequence(None, false);
         manager.sequence_mut(a).expect("a").playing = true;
         manager.sequence_mut(b).expect("b").letterbox = false;
+        assert!(manager.letterboxed());
         assert!(manager.can_skip_all());
         assert!(manager.skip());
         assert!(manager.sequence(a).expect("a").skip);
@@ -2540,5 +2649,6 @@ mod tests {
         assert!(!manager.can_skip_all());
         manager.destroy_all(&mut NoHost);
         assert_eq!(manager.sequences().count(), 0);
+        assert!(!manager.letterboxed());
     }
 }

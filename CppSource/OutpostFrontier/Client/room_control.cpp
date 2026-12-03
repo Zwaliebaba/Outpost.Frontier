@@ -2332,6 +2332,38 @@ static void OracleOnRoomRuntime(FRoomRuntime* Runtime)
     OracleWriteRecord(kOracleLayout, J.Finish());
 }
 
+// Oracle instrumentation (P0.5): EnterGameflowBase's state at its arrival caption test
+// (gameflow.cpp) -- the current room, whether it has a runtime, the runtime's +0x514..+0x517
+// flags and occupied +0x518 character slots, the intro flag and the arrival delay (D1293).
+void OracleOnArrivalCaption(void* RuntimeArg, unsigned CurrentRoom, bool bFromIntro, unsigned DelayMs)
+{
+    if (!OracleModeActive())
+        return;
+    FRoomRuntime* const Runtime = static_cast<FRoomRuntime*>(RuntimeArg);
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "arrivalcaption");
+    J.Uint("room", CurrentRoom);
+    J.Bool("runtime", Runtime != nullptr);
+    J.Bool("from_intro", bFromIntro);
+    J.Uint("delay_ms", DelayMs);
+    if (Runtime != nullptr)
+    {
+        J.BeginArray("flags");
+        for (int Index = 0; Index < 4; ++Index)
+            J.Uint(nullptr, Runtime->Flags514[Index]);
+        J.EndArray();
+        int Characters = 0;
+        for (int Slot = 0; Slot < 0x40; ++Slot)
+        {
+            if (Runtime->Slot518[Slot] != nullptr)
+                ++Characters;
+        }
+        J.Int("characters", Characters);
+    }
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 // Oracle instrumentation (P0.5): the room's flashlights as RoomControlLoadFlashlights made them
 // -- each light's colour, rate, phase, bulb and glow sizes, lit fraction and frame.
 static void OracleOnRoomFlashlights(FRoomRuntime* Runtime)
