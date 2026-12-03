@@ -2647,6 +2647,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if entry != SpaceEntry::Entered {
             return false;
         }
+        // `FadeIn(true)` (`space_state.cpp:966`, after the cameras' load):
+        // the screen covered and fading in, whatever fade the state before
+        // left (the launch script's fade to black).
+        core.cinema.fade.fade_in(true);
         let system = space_state::player_system(link);
         let surface = cx
             .interface
