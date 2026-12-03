@@ -646,3 +646,26 @@ fn the_intro_base_registers_the_script_manager_for_the_cancel() {
         assert!(!registered(cx));
     });
 }
+
+/// `MissionBriefing::Update`'s first frame: no route to brief without a
+/// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
+/// text names its mission is briefed (not ported, D1431).
+#[test]
+fn the_briefing_is_skipped_without_a_route_to_brief() {
+    use crate::best_path::{BestPath, BestPathWaypoint, BestPaths};
+    let mut paths = BestPaths::default();
+    assert!(super::mission_briefing_skipped(&paths), "no best path");
+    let mut path = BestPath::default();
+    paths.paths.insert(1, path.clone());
+    assert!(super::mission_briefing_skipped(&paths), "no waypoint");
+    path.waypoints.push(BestPathWaypoint::default());
+    for (mad_lib, skipped) in [(0, false), (1, true), (2, true), (0x1234, false)] {
+        path.text.mad_lib_id = mad_lib;
+        paths.paths.insert(1, path.clone());
+        assert_eq!(
+            super::mission_briefing_skipped(&paths),
+            skipped,
+            "mad-lib {mad_lib}"
+        );
+    }
+}

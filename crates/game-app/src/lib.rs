@@ -309,6 +309,49 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         base::nav_bar::register(&mut ui.factory);
         boot_interface::create(ui);
     }
+    // InitializeEngine's first run (no current PerfOptions.ini):
+    // `SeedGraphicsDefaults` and `ApplyChangedPerfOptions`, so the options
+    // take optlist.ini's defaults under the machine's graphics score (the
+    // RtcSlider's rtc_performance among them). The port's renderer answers
+    // the score's and the rows' device questions as a Direct3D 12 device
+    // does: hardware transform and lighting, a gamma ramp (the final blit,
+    // T1) and environment maps; the machine's speed is taken as above
+    // 1000 MHz, unmeasured (D533).
+    if applied.is_none()
+        && let Some(ui) = engine.ui_mut()
+    {
+        let before = perf.clone();
+        let list = ui.services.data_file(b"interface/optlist.ini");
+        let ctx = nn_preferences::PreferencesContext {
+            perf: perf.clone(),
+            transform_ability: 1,
+            gamma_ability: 1,
+            environment_map_ability: 1,
+            ..nn_preferences::PreferencesContext::default()
+        };
+        let score =
+            perf_options::machine_graphics_level(1, 0, perf_options::SEED_MACHINE_SPEED_MHZ);
+        perf = nn_preferences::PreferencesState::seed_graphics_defaults(
+            ui,
+            ctx,
+            list.as_deref(),
+            score,
+        );
+        let _ = perf.apply_changed();
+        let changed = |name: &[u8]| {
+            perf_options::PerfOptions::find(name).filter(|&i| {
+                before.options[i].applied.to_bits() != perf.options[i].applied.to_bits()
+            })
+        };
+        // The options the start-up applies, as the seed changed them.
+        if let Some(index) = changed(b"mouse_speed") {
+            let speed = perf.options[index].applied;
+            window.with_mouse(|m, _| m.apply_speed_option(speed));
+        }
+        if let Some(index) = changed(b"high_detail_textures") {
+            engine.apply_high_detail_textures(perf.options[index].applied);
+        }
+    }
     // SavePerfOptions with the mode the device took.
     if let Err(e) = paths
         .create()
