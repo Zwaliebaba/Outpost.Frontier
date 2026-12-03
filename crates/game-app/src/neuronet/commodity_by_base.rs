@@ -723,8 +723,11 @@ impl Widget for NnCommodityByBase {
         ui.base_update(id);
         self.colour(ui);
     }
+    /// `NN_CommodityByBase` has no `Draw` of its own: `WinControl::Draw`,
+    /// the table's frame mesh `Create` set (`commodity_by_base.cpp:394`),
+    /// then the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)

@@ -437,6 +437,17 @@ pub mod base {
         }
     }
 
+    /// `WinControl::Draw` (`wincontrol_base.cpp:249`): the control's own
+    /// mesh ([`draw_static_mesh`]), then the children sorted
+    /// (`Win3DDrawChildren`); its slot 39 is empty in `WinControl`. For a
+    /// window whose `Create` gives itself a frame mesh (`SetMesh`) and
+    /// whose `Draw` ends in `WinControl::Draw`, this draws the frame under
+    /// the children.
+    pub fn draw(ui: &mut Ui, id: NodeId, this: &WinControl, host: &mut dyn DrawHost) {
+        draw_static_mesh(this, host);
+        ui.draw_children(id, host);
+    }
+
     /// `WinControl::CaptureMouse`.
     pub fn capture_mouse(ui: &mut Ui, id: NodeId, this: &mut WinControl) {
         if !this.captured {

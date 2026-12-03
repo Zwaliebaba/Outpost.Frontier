@@ -525,6 +525,7 @@ fn the_bar_draws_its_characters() {
     let user = user_folder("bar-characters");
     copy_dir(&root.join("v1").join("user-start"), &user);
     let mut judged = None;
+    let mut sequences = None;
     let mut dumps = 0;
     drive(
         "bar_screens.txt",
@@ -540,6 +541,19 @@ fn the_bar_draws_its_characters() {
             {
                 return false;
             }
+            let rooms = cx
+                .core
+                .location_parts
+                .sequences
+                .sequences()
+                .map(|(_, s)| s.room)
+                .collect::<Vec<_>>();
+            let audio = cx
+                .core
+                .oracle
+                .as_ref()
+                .map_or_else(Vec::new, |o| o.audio.lines.clone());
+            sequences = Some((rooms, audio));
             judged = Some((
                 cx.core.frame,
                 drawn.camera,
@@ -594,6 +608,38 @@ fn the_bar_draws_its_characters() {
         );
         assert!(hi[1] >= 1.2, "the body's top clears the counter: {hi:?}");
     }
+    // The cityscape's scenes (its ambience and its traffic, whose ships'
+    // engines loop) stopped when the player left it: `~FRoomRuntime`
+    // deletes every sequence (`DestroyAll`), so only the bar's run.
+    let (rooms, audio) = sequences.expect("the sequences at bar-entry");
+    println!("bar-entry's sequences by room: {rooms:?}");
+    assert!(!rooms.is_empty(), "the bar's scenes run");
+    assert!(
+        rooms.iter().all(|r| *r == Some(BAR_ROOM)),
+        "only the bar's sequences run in the bar: {rooms:?}"
+    );
+    // The client's background audio to the bar entry is v1's: the
+    // cityscape's ambience replaced by the bar's.
+    let cpp_audio = fs::read_to_string(root.join("v1").join("audio.jsonl")).expect("v1's audio");
+    let upto = |line: &&str| {
+        line.find("\"frame\":")
+            .and_then(|at| {
+                let rest = &line[at + 8..];
+                rest[..rest.find(',')?].parse::<u32>().ok()
+            })
+            .is_some_and(|f| f <= cpp_frame)
+    };
+    let cpp_audio = cpp_audio.lines().filter(upto).collect::<Vec<_>>();
+    let port_audio = audio
+        .iter()
+        .map(String::as_str)
+        .filter(upto)
+        .collect::<Vec<_>>();
+    assert!(!cpp_audio.is_empty(), "v1 recorded its audio");
+    assert_eq!(
+        port_audio, cpp_audio,
+        "the audio records to bar-entry are v1's"
+    );
 }
 
 /// One `charpos` record of a C++ run's `layout.jsonl`: the frame, the
