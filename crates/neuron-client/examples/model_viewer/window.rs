@@ -187,6 +187,7 @@ pub fn run(
             ui_input: Vec::new(),
             ui_updated: false,
             sounds_ticked: false,
+            materials_ticked_by_states: false,
             fade: None,
         });
         if let Some(e) = viewer.engine.device().backend.errors.first() {

@@ -551,6 +551,9 @@ impl Interface for Recording {
         self.calls.borrow_mut().push(format!("tick {dt}"));
         true
     }
+    fn tick_material_animations(&mut self, dt: f32) {
+        self.calls.borrow_mut().push(format!("materials {dt}"));
+    }
     fn load_logo(&mut self, dir: &[u8], name: &[u8]) -> bool {
         self.calls.borrow_mut().push(format!(
             "load {:?} {:?}",
@@ -572,8 +575,9 @@ impl Interface for Recording {
 /// the audio mode to 3 (`client_state.cpp:185`, `:209`); each menu frame
 /// sets the mode and ticks the sound mixer with the uncapped frame time
 /// after the driver and before the entered frame's early return
-/// (`menu_enter_state.cpp:864-865`), and draws the logo only in a frame it
-/// draws (`:928`); `Destroy` releases it (`:243`).
+/// (`menu_enter_state.cpp:864-865`), and draws the logo and ticks the
+/// material animations only in a frame it draws (`:928`, `:909`);
+/// `Destroy` releases it (`:243`).
 #[test]
 fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
     let calls = Calls::default();
@@ -612,7 +616,13 @@ fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
     cx.core.skip_frame_draw = false;
     tick_client_frame(&mut frame, &mut states, &mut cx, dt);
     assert!(!cx.core.skip_frame_draw);
-    assert_eq!(*log.borrow(), ["mode 3", tick.as_str(), "draw"]);
+    // The scene's tick ends with `TickMaterialAnimationPlayback` and the
+    // uncapped time (`menu_enter_state.cpp:909`).
+    let materials = format!("materials {}", dt as f32);
+    assert_eq!(
+        *log.borrow(),
+        ["mode 3", tick.as_str(), "draw", materials.as_str()]
+    );
     assert!(cx.core.sounds_ticked);
     log.borrow_mut().clear();
 

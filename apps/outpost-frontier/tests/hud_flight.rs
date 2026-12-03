@@ -1168,6 +1168,7 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
             FrameInput {
                 ui_updated: true,
                 sounds_ticked,
+                materials_ticked_by_states: true,
                 ..FrameInput::idle(FRAME_SECONDS)
             },
             &mut Viewer,

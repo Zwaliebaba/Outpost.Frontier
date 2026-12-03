@@ -154,6 +154,12 @@ pub trait Interface {
     fn tick_sound_mixer(&mut self, _dt: f32) -> bool {
         false
     }
+    /// `TickMaterialAnimationPlayback(dt)` at the state's place in its
+    /// update (the intro menu's, the space and the base frames): the
+    /// texture and material animations; the engine's frame leaves them
+    /// ([`neuron_client::engine::FrameInput::materials_ticked_by_states`]).
+    /// Nothing without an engine.
+    fn tick_material_animations(&mut self, _dt: f32) {}
     /// The intro menu's logo (`IntroFocus +0x210`, `Image::Load`): the
     /// picture `name` under the data root's directory `dir` (the intro
     /// configuration's `TgaPath`); whether one is loaded. None without an
@@ -250,6 +256,9 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn tick_sound_mixer(&mut self, dt: f32) -> bool {
         self.tick_client_sound_mixer(dt);
         true
+    }
+    fn tick_material_animations(&mut self, dt: f32) {
+        self.tick_material_animation_playback(dt);
     }
     fn load_logo(&mut self, dir: &[u8], name: &[u8]) -> bool {
         self.load_screen_image(dir, name)
@@ -2219,6 +2228,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         }
         cx.interface.draw_logo();
         if cx.core.intro_config.draw_scripts {
+            let uncapped = dt;
             let dt = intro_scene_dt(dt);
             let remainder = &mut self.script_ms_remainder;
             // A stopped sequence's server calls go out as the C++
@@ -2229,6 +2239,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             let _ = with_location_host(cx, |controller, server, host| {
                 crate::base::gameflow::tick_room_scene(remainder, controller, dt, server, host)
             });
+            // `TickMaterialAnimationPlayback` with the uncapped time
+            // (`menu_enter_state.cpp:909`).
+            cx.interface.tick_material_animations(uncapped);
             self.room_camera = cx.core.room_camera();
         } else {
             self.room_camera = None;
@@ -2826,6 +2839,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::WeaponsFrame { options, fx },
             );
         });
+        // `TickMaterialAnimationPlayback(dt)` at the end of the world step
+        // (`space_state.cpp:1089`), which runs with an active camera unless
+        // the local server's tick is skipped.
+        if had_camera && !skip {
+            interface.tick_material_animations(dt);
+        }
         // The sound block (`space_state.cpp:1096-1101`): the active
         // camera's sound mode (`SetClientAudioMode(GetSoundMode())`); the
         // mixer's tick with the camera is the engine's frame's (D521).
@@ -3463,6 +3482,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     )
                 })
                 .unwrap_or(0);
+            // `TickMaterialAnimationPlayback` after `TickGameflow`, with its
+            // time, unless the local server's tick is skipped
+            // (`gameflow.cpp:345`).
+            if !skip {
+                let dt = if frame > self.state.hold_until_frame {
+                    frame_dt
+                } else {
+                    0.0
+                };
+                cx.interface.tick_material_animations(dt as f32);
+            }
             self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             cx.core.loading_screen.reset(cx.interface.ui());
