@@ -769,6 +769,13 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// `ShouldSkipLocalServerTick` handed to the services the windows ask
+    /// ([`ClientServiceState::skip_local_server_tick`]).
+    pub(crate) fn sync_server_tick_pause(&mut self) {
+        let skip = self.clock.skip_local_server_tick(!self.multiplayer);
+        self.services.borrow_mut().skip_local_server_tick = skip;
+    }
+
     /// The Load Game page's calls into the client, after the interface
     /// update its `Update` and `Slot23` ran in: the started loading screen
     /// (`G_LoadingScreenStarted`) and the rest of Delete Game's "yes", from
@@ -1481,6 +1488,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     .core
                     .clock
                     .set_server_tick_pause(true, !self.core.multiplayer);
+                self.core.sync_server_tick_pause();
             }
         }
     }
@@ -1601,6 +1609,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 .core
                 .clock
                 .set_server_tick_pause(false, !self.core.multiplayer);
+            self.core.sync_server_tick_pause();
         }
     }
 
@@ -1769,6 +1778,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             &mut core.oracle_fire,
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
+        let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
         self.interface.with_oracle_device(&mut |ui, device| {
             run.script.frame_tick(&mut ClientHost {
@@ -1781,6 +1791,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 fire: &mut *fire,
                 nn_screen_up,
                 in_transition,
+                server_tick_paused,
                 gates: None,
             });
         });
@@ -1890,6 +1901,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             }
             self.core.services.borrow_mut().fmt_names = table;
         }
+        // `ShouldSkipLocalServerTick` as the windows ask it.
+        self.core.sync_server_tick_pause();
         // And the game options as the engine holds them (`GetGameOption`).
         {
             let options = neuron_client::engine::options::GameOptions {
