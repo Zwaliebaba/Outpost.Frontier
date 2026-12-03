@@ -1747,8 +1747,14 @@ impl Widget for NeuroNetNavMap {
             self.follow_objectives(ui);
         }
     }
+    /// `NeuroNetNavMap::Draw` (`nn_navmap_draw.cpp:619`): the side panels',
+    /// the briefing's and the objective rows' controls, then
+    /// `WinControl::DrawStaticMesh` (:690), the `navmap_background.cmp`
+    /// frame `Create` set (`nn_navmap.cpp:482`), after them; the map under
+    /// its camera after that is D1170's.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         ui.draw_children(id, host);
+        base::draw_static_mesh(&self.control, host);
         self.drawn_once = true;
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {

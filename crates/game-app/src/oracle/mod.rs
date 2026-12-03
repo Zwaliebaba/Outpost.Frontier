@@ -364,6 +364,13 @@ impl script::OracleHost for ClientHost<'_> {
         self.device.set_software_cursor(x, y);
         Ok(format!("hit={}", u8::from(hit)))
     }
+    fn char_pos(&mut self) -> Result<String, String> {
+        let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
+        let tracker = hotspots.borrow();
+        let room = tracker.current_room;
+        let count = tracker.hotspots.iter().filter(|h| h.room == room).count();
+        Ok(format!("chars={count}"))
+    }
     fn row(&mut self, rest: &str) -> Result<String, String> {
         match self.ui.as_deref_mut() {
             Some(ui) => tree::row(ui, rest),

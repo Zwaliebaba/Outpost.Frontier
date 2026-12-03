@@ -525,6 +525,7 @@ fn the_bar_draws_its_characters() {
     let user = user_folder("bar-characters");
     copy_dir(&root.join("v1").join("user-start"), &user);
     let mut judged = None;
+    let mut sequences = None;
     let mut dumps = 0;
     drive(
         "bar_screens.txt",
@@ -540,6 +541,19 @@ fn the_bar_draws_its_characters() {
             {
                 return false;
             }
+            let rooms = cx
+                .core
+                .location_parts
+                .sequences
+                .sequences()
+                .map(|(_, s)| s.room)
+                .collect::<Vec<_>>();
+            let audio = cx
+                .core
+                .oracle
+                .as_ref()
+                .map_or_else(Vec::new, |o| o.audio.lines.clone());
+            sequences = Some((rooms, audio));
             judged = Some((
                 cx.core.frame,
                 drawn.camera,
@@ -593,5 +607,147 @@ fn the_bar_draws_its_characters() {
             "the body stands: extent {extent:?}"
         );
         assert!(hi[1] >= 1.2, "the body's top clears the counter: {hi:?}");
+    }
+    // The cityscape's scenes (its ambience and its traffic, whose ships'
+    // engines loop) stopped when the player left it: `~FRoomRuntime`
+    // deletes every sequence (`DestroyAll`), so only the bar's run.
+    let (rooms, audio) = sequences.expect("the sequences at bar-entry");
+    println!("bar-entry's sequences by room: {rooms:?}");
+    assert!(!rooms.is_empty(), "the bar's scenes run");
+    assert!(
+        rooms.iter().all(|r| *r == Some(BAR_ROOM)),
+        "only the bar's sequences run in the bar: {rooms:?}"
+    );
+    // The client's background audio to the bar entry is v1's: the
+    // cityscape's ambience replaced by the bar's.
+    let cpp_audio = fs::read_to_string(root.join("v1").join("audio.jsonl")).expect("v1's audio");
+    let upto = |line: &&str| {
+        line.find("\"frame\":")
+            .and_then(|at| {
+                let rest = &line[at + 8..];
+                rest[..rest.find(',')?].parse::<u32>().ok()
+            })
+            .is_some_and(|f| f <= cpp_frame)
+    };
+    let cpp_audio = cpp_audio.lines().filter(upto).collect::<Vec<_>>();
+    let port_audio = audio
+        .iter()
+        .map(String::as_str)
+        .filter(upto)
+        .collect::<Vec<_>>();
+    assert!(!cpp_audio.is_empty(), "v1 recorded its audio");
+    assert_eq!(
+        port_audio, cpp_audio,
+        "the audio records to bar-entry are v1's"
+    );
+}
+
+/// One `charpos` record of a C++ run's `layout.jsonl`: the frame, the
+/// character's record key and its instance's position (none without one).
+fn char_positions(layout: &str, room: u32) -> Vec<(u32, u32, Option<[f32; 3]>)> {
+    let room = format!("\"room\":{room},");
+    let number = |line: &str, field: &str| -> Option<u32> {
+        let at = line.find(&format!("\"{field}\":"))? + field.len() + 3;
+        let end = line[at..].find(|c: char| !c.is_ascii_digit())?;
+        line[at..at + end].parse().ok()
+    };
+    layout
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"charpos\"") && l.contains(&room))
+        .filter_map(|l| {
+            let frame = number(l, "frame")?;
+            let key = number(l, "key")?;
+            let pos = l.find("\"pos\":[").map(|at| {
+                let list = &l[at + 7..];
+                let list = &list[..list.find(']').unwrap_or(list.len())];
+                let mut out = [0.0f32; 3];
+                for (slot, word) in out.iter_mut().zip(list.split(',')) {
+                    let hex = word.trim_matches('"');
+                    *slot = f32::from_bits(u32::from_str_radix(hex, 16).expect("a float's bits"));
+                }
+                out
+            });
+            Some((frame, key, pos))
+        })
+        .collect()
+}
+
+/// Where the bar's people stand (the owner's report of the lady at the
+/// bar's origin, 2026-12-02): `bar_juni.txt` from the first base's save,
+/// as the client-oracle job's run j1 plays it. `charpos`, after the
+/// bar-entry dump, writes each character's key and its instance's
+/// position in the C++ run. As the frame before left them, each of the port's characters
+/// (the room's hotspots) is the C++'s, keyed alike, and stands within
+/// 0.1 of the C++'s place on each axis: its placement's frame, or, for a
+/// story script's character with none (Juni, the diplomat), the spot its
+/// own script's entity names (`Spawn`'s spatial writes).
+#[test]
+fn the_bar_places_its_characters() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is unset; nothing was run");
+        return;
+    };
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let layout = fs::read_to_string(root.join("j1").join("layout.jsonl")).expect("j1's layout");
+    let cpp = char_positions(&layout, BAR_ROOM);
+    assert!(!cpp.is_empty(), "j1 wrote the bar's charpos records");
+    let frame = cpp[0].0;
+    assert!(
+        cpp.iter().all(|c| c.0 == frame),
+        "one charpos command wrote them"
+    );
+    let user = user_folder("bar-places");
+    copy_dir(&root.join("j1").join("user-start"), &user);
+    let mut port = None;
+    // The script's lines of that frame (`dump`, `charpos`, `clickchar`)
+    // run before its update, so `charpos` sees the places the frame
+    // before left; the click then starts Juni's scene, which moves them.
+    drive("bar_juni.txt", &user, frame + 60, &mut |cx, _drawn| {
+        if cx.core.frame + 1 != frame {
+            return false;
+        }
+        let hotspots = Rc::clone(&cx.core.events.borrow().hotspots);
+        let tracker = hotspots.borrow();
+        let room = tracker.current_room;
+        port = Some((
+            room,
+            tracker
+                .hotspots
+                .iter()
+                .filter(|h| h.room == room)
+                .map(|h| (h.character_key, h.root))
+                .collect::<Vec<_>>(),
+        ));
+        true
+    });
+    let _ = fs::remove_dir_all(&user);
+    let (room, mut port) = port.expect("the run reached the frame before charpos");
+    assert_eq!(
+        room, BAR_ROOM,
+        "the port is in the bar on j1's charpos frame"
+    );
+    let mut cpp: Vec<_> = cpp.into_iter().map(|(_, k, p)| (k, p)).collect();
+    cpp.sort_by_key(|c| c.0);
+    port.sort_by_key(|c| c.0);
+    for ((key, theirs), (_, ours)) in cpp.iter().zip(&port) {
+        println!("key {key}: C++ {theirs:?}, port {ours:?}");
+    }
+    assert_eq!(
+        port.iter().map(|c| c.0).collect::<Vec<_>>(),
+        cpp.iter().map(|c| c.0).collect::<Vec<_>>(),
+        "the bar's characters are the C++'s, by key"
+    );
+    for ((key, theirs), (_, ours)) in cpp.iter().zip(&port) {
+        let theirs = theirs.expect("the C++ character has an instance");
+        let ours = ours.unwrap_or_else(|| panic!("character {key} has a root in the port"));
+        for axis in 0..3 {
+            assert!(
+                (ours[axis] - theirs[axis]).abs() <= 0.1,
+                "character {key} stands at {ours:?}, the C++'s at {theirs:?}"
+            );
+        }
     }
 }

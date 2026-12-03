@@ -95,6 +95,17 @@ pub trait OracleHost {
         let _ = rest;
         Err("not ported yet".into())
     }
+    /// `DoCharPos`: the current room's characters counted (the C++ also
+    /// writes each one's `charpos` layout record, which the port's tests
+    /// read from the hotspot tracker instead; oracle instrumentation,
+    /// P5.9).
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn char_pos(&mut self) -> Result<String, String> {
+        Err("not ported yet".into())
+    }
     /// `DoRow(rest)`: a list's row pressed.
     ///
     /// # Errors
@@ -478,6 +489,7 @@ impl OracleScript {
             "click" => return host.click(rest),
             "clickat" => return host.click_at(rest),
             "clickchar" => return host.click_char(rest),
+            "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
@@ -526,6 +538,47 @@ impl OracleScript {
             }
             self.session.push(j.finish());
         }
+    }
+
+    /// Whether a dump may take a screenshot in one of the next `frames`
+    /// ticks (port only, D1295): the screen dump due by then, or a `dump`
+    /// or `shot` line the script may reach by then. Conservative: a
+    /// pending `waitscreen` may match at the next tick, and the lines a
+    /// `wait` does not hold back run as early as they can. A screenshot
+    /// reads the frame drawn before its tick, so the client draws a frame
+    /// only when this is true.
+    #[must_use]
+    pub fn shot_within(&self, frames: u32) -> bool {
+        let last = self.frame.saturating_add(frames);
+        if self.auto_dump.as_ref().is_some_and(|(due, _)| *due <= last) {
+            return true;
+        }
+        if self.done {
+            return false;
+        }
+        // The tick at which the next line may run at the earliest.
+        let mut at = self.frame.saturating_add(1).max(self.wait_until);
+        for line in self.script.iter().skip(self.next_line) {
+            if at > last {
+                return false;
+            }
+            let text = trim(line);
+            if text.is_empty() || text.starts_with('#') {
+                continue;
+            }
+            let (command, rest) = first_word(text);
+            match command {
+                "dump" | "shot" => return true,
+                "wait" => {
+                    if let Some(n) = parse_unsigned(rest) {
+                        at = at.saturating_add(n);
+                    }
+                }
+                "quit" => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `OracleFrameTick`: the frame counted, a due screen dump, then the
@@ -661,6 +714,47 @@ mod tests {
         assert_eq!(r(b"C:\\run", Some(b"C:\\run\\a")), b"C:\\run");
         assert_eq!(r(b"C:\\run\\a/x.ini", Some(b"C:\\run\\a")), b"x.ini");
         assert_eq!(r(b"C:\\run\\a\\x.ini", None), b"C:\\run\\a\\x.ini");
+    }
+
+    #[test]
+    fn every_screenshot_is_foreseen_a_tick_ahead() {
+        // Each tick's screenshots were foreseen by `shot_within(1)` before
+        // it, and by `shot_within(2)` a tick earlier still; long waits and
+        // the end foresee none.
+        let script = "waitscreen menu 1 900\nwait 2\nshot a\ntree t\nwait 0\nwait x\ndump b\nkey 13\nwait 40\nwaitscreen room 5 3\nshot c\nwait 5\nquit\nshot never\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        let mut foreseen = Vec::new();
+        let mut shot_frames = Vec::new();
+        for frame in 1..=120u32 {
+            foreseen.push((s.shot_within(1), s.shot_within(2)));
+            let before = h.calls.iter().filter(|c| c.starts_with("shot")).count();
+            s.frame_tick(&mut h);
+            if frame == 1 {
+                s.note_screen("menu", 1);
+            }
+            let after = h.calls.iter().filter(|c| c.starts_with("shot")).count();
+            if after > before {
+                shot_frames.push(frame);
+                let i = (frame - 1) as usize;
+                assert!(foreseen[i].0, "frame {frame}: not foreseen a tick ahead");
+                if i > 0 {
+                    assert!(
+                        foreseen[i - 1].1,
+                        "frame {frame}: not foreseen two ticks ahead"
+                    );
+                }
+            }
+        }
+        // `shot a` and `dump b` (frame 4), the menu's screen dump (31),
+        // `shot c` when the room's wait timed out (44 + 3), and nothing
+        // after the quit (52).
+        assert_eq!(shot_frames, [4, 31, 47]);
+        assert!(s.done());
+        assert!(!s.shot_within(1000));
+        // In the 40 frames' wait, nothing is foreseen but the screen dump.
+        let quiet = foreseen[4..28].iter().filter(|f| f.0 || f.1).count();
+        assert_eq!(quiet, 0, "{foreseen:?}");
     }
 
     #[test]
