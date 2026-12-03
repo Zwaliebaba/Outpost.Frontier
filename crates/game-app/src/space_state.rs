@@ -45,7 +45,7 @@ pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
     tunnels: &mut GateTunnels,
-    asteroids: &mut crate::environment::billboards::ClientAsteroids,
+    fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
 ) -> SpaceEntry
 where
@@ -85,7 +85,7 @@ where
             let _ = crate::star_system::enter_system(
                 s.world(),
                 &mut link.receiver.objects,
-                asteroids,
+                fields,
                 system,
             );
         }

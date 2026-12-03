@@ -492,7 +492,7 @@ impl NnMissionVendor {
     }
 
     /// The selected offer, when it is one of the offers (the reference
-    /// reads past the array for a selection outside it; D1211).
+    /// reads past the array for a selection outside it; D1298).
     fn selected_offer(&self) -> Option<&MissionVendorProperties> {
         usize::try_from(self.selected)
             .ok()

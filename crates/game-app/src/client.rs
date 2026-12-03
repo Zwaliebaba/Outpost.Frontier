@@ -342,9 +342,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
-    /// The client's asteroid fields (`cli_asteroid.cpp`'s registry) and
-    /// the `Asteroids` option's detail; the space entry makes the fields.
-    pub asteroids: crate::environment::billboards::ClientAsteroids,
+    /// The client's asteroid fields and nebula clouds of the system, and
+    /// the `Asteroids` and `Nebula` options' details; the space entry
+    /// makes them.
+    pub entry_fields: crate::environment::entry::EntryFields,
     /// `G_NnMainButton`.
     pub nn_main_button: Option<NodeId>,
     /// What the bar's panels read as `OnScaleFinished` makes them, kept
@@ -499,7 +500,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_config: crate::intro::config::IntroConfigState::default(),
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
-                asteroids: crate::environment::billboards::ClientAsteroids::default(),
+                entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
@@ -2520,14 +2521,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let Some(link) = core.link.as_mut() else {
             return false;
         };
-        // `CliAsteroidApplyGlobalDetail`'s scalar: the option's last apply.
-        core.asteroids
-            .set_detail_from_option(core.preferences.perf.applied(b"Asteroids"));
+        // `AsteroidDetailScalar` and `G_NebulaDetail`: the options' last
+        // applies (`CliAsteroidApplyGlobalDetail`, `NebulaApplyGlobalDetail`).
+        let perf = &core.preferences.perf;
+        core.entry_fields
+            .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
         let entry = space_state::enter_space(
             link,
             core.session.as_deref_mut(),
             &mut core.gate_tunnels,
-            &mut core.asteroids,
+            &mut core.entry_fields,
             &mut *core.now,
         );
         if entry == SpaceEntry::Quit {
@@ -2631,7 +2634,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
         // The asteroid fields go with the system (`StarSysLeave`).
-        cx.core.asteroids.fields.clear();
+        cx.core.entry_fields.clear();
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,

@@ -260,3 +260,89 @@ Answered by the owner on 2026-11-26, each as recommended.
    session follow question 3, and screenshots keep the Tier C metric
    because the runner's adapter and default options differ from the
    owner's.
+
+## Amendment 1 (2026-12-01): the client during the interface update
+
+Status: accepted by the owner on 2026-12-03; decision O70. Proposed by
+stream A on 2026-12-01; the conductor agreed the direction (one mechanism,
+not one hook per row), with this note, the `UiServices` coordination with
+stream D and a comparison per removed row as conditions.
+
+**Problem.** A window gets `&mut Ui` only. What it must reach in the C++
+during `Win3DUpdateAll` or the HUD dispatch lives in `ClientCore` or in a
+client state: the login manager (`PageCharacterSelectSingle::Slot23`'s
+`DestroyCharacter`), the session's world at the moment of a click
+(`HudTargetableObjects::OnEvent` 6), the space state's weapons
+(`CliShipFireWeapons` from the HUD's fire commands), the loading screen.
+The ports so far either mirror a snapshot into `ClientServiceState`
+(behind `Rc<RefCell>`) or queue a request the client finishes in a hook
+after the update. Three temporary rows have that one cause: D1283 (the
+pick reads the last `Render`'s scene), D1287 (the HUD's fire after the
+server tick) and D1103 (Delete Game finished after `Win3DUpdateAll`).
+With the shared CRT `rand` state (#310), D1287's order changes what the
+single-player AI draws.
+Stream D named rows of the same shape, which the mechanism serves too:
+the contact list's row selection (`SelectEntry`, kept as `pending_select`
+and applied by `hud::apply_commands`; D2003, with the waypoint rows'
+`HudWaypointSelect*` of decision O66), and the target and status panels'
+pending sub-target, clear, enemy and ship commands (D2002's applied-later
+part). D2018's `HudWaypointOnPlayerWaypointsCleared` comes from the event
+receiver, not a window; it is served only if the receiver's handlers get
+the same channel, which the first code increment decides and records.
+
+**Decision (proposed).** A scoped request channel, served in place:
+
+1. `Ui` keeps an ordered queue of typed requests, `ClientRequest` (an enum
+   `game-app` defines; `neuron-client` stores them as an opaque
+   `Box<dyn Any>`, so the toolkit gains no game types). A window pushes
+   one and returns; it never holds a reference to the client.
+2. `Ui::update_all_serving(dt, serve)` and the HUD dispatch's
+   `dispatch_serving(.., serve)` take `serve: &mut dyn FnMut(&mut Ui,
+   ClientRequest)`. After each window's `update` (and each handler's
+   `on_event`) the toolkit drains the queue through `serve` before it
+   moves to the next window, so a request is served where the C++ made the
+   call, up to the window boundary.
+3. `serve` is a closure the client builds over disjoint fields: the login
+   link, the session, the location, the loading screen and, in space, the
+   space app's weapons, borrowed as separate `&mut`s by destructuring
+   `ClientCore` and the state, which the compiler checks. It gets `&mut Ui`
+   back, so it can hand an answer to the requesting window by calling it
+   (`finish_delete`, the pick's select) inside the same drain.
+4. No `RefCell` and no `Rc` in the path: nothing is borrowed twice, so
+   nothing can panic at run time (the real-exe `BorrowMutError` of #268 is
+   the case this avoids). A window that needs an answer in the middle of
+   its own body is split at the request, and the split is named in its row
+   until the C++'s statement order inside that body is proven equal by a
+   comparison.
+   The drain is depth-first, as the C++'s calls nest: a request pushed
+   while `serve` runs (by the window it called back, or by another window
+   that call reached) is served before the requests queued after the one
+   being served, and the drain returns to the next window only when the
+   queue is empty. FIFO across the whole drain would run a nested call's
+   effect after its caller's later siblings, which the C++ never does.
+5. The existing snapshot fields of `ClientServiceState` stay for reads
+   that are pure state (`player_ship`, `docked`, ...); the queue is for
+   calls that act on the client or the world. `UiServices` gains no
+   further client methods; stream A owns the trait's edits from this
+   note until the change merges, and adds stream D's in that window.
+
+**Removal evidence.** Each row goes only with a comparison that shows the
+C++ order: D1287 in port-t1 (`iclient.jsonl`'s `FireWeapon` before the
+frame's server elapse, and the AI's draws through D1421's records), D1103
+in port-m1 or port-l1 (a Delete Game segment), D1283 in port-t1 (a click
+pick at a moving target).
+
+**Hand-over for D1421's trace.** When this lands, the draw order changes
+only in frames where the HUD fires (the status and target panels' fire
+commands) and in the oracle's `fire` lines, which take the same path
+today (`space_state::oracle_fire`, run f1 of `weapons_fire.txt`): the
+fire path's `CliShipFireWeapons` draws move from after the frame's
+`TickLocalServer` to before it, as in the C++. No other frame's draws
+move: the pick (D1283) and Delete Game (D1103) make no draws. Stream B,
+diffing the rand logs, is told the frames of f1's two `fire` lines and
+of any HUD fire in the runs it traces before the change merges.
+
+**Options rejected.** A lifetime on `Ui` so it can hold `&mut ClientCore`
+(every widget signature changes); `Rc<RefCell<ClientCore>>` shared with the
+services (run-time borrow panics, #268); keeping one hook per row (three
+orders to keep in step by hand).
