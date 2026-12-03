@@ -471,6 +471,11 @@ G5.6 is the gate report on one data run and client-oracle run on main (the
 conductor). The owner plays the campaign in the port from a new game to the
 end, and its findings are fixed before the owner signs the gate off.
 
+Decision O69 (owner, 2026-12-03) ends O68's feature pause, so every parked
+draft and each package's remaining work resumes, and starts G5 beside them:
+G5.4's screenshot set (stream D) and every stream's G5.5 review, while the
+owner's bug items still come first.
+
 **Phase 5 is closed** (decision O65 (1)), as Phase 3 was (decision O52),
 when Gate G5 is signed off, every Phase 5 package meets the definition of
 done, the [README](README.md)'s progress table and the
