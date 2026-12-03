@@ -13,8 +13,9 @@
 //!
 //! The port: `Create` for both kinds, `Update`'s close when a NeuroNet bar
 //! panel opens (a pop-up answering "later") and the scan notice's count,
-//! `Draw`'s cursor gate and `SetProperty`'s answers. The reference's window calls the server and
-//! `G_bNnScreenUp`, the cursor flag and the server tick's pause from its
+//! `Draw`'s cursor gate over `WinControl::Draw` (the frame mesh, then the
+//! children) and `SetProperty`'s answers. The reference's window calls the
+//! server and `G_bNnScreenUp`, the cursor flag and the server tick's pause from its
 //! own methods; the port's window keeps what it would have done
 //! ([`Outcome`]) for its owner, the client, which takes it after the
 //! interface's update ([`take_outcome`]), sends the answers, applies the
@@ -469,11 +470,13 @@ impl Widget for NeuroNetMissionMessage {
             self.close();
         }
     }
-    /// `Draw`: only while the cursor is drawn (and, in the port, not once
-    /// closed).
+    /// `Draw` (`nn_mission_message.cpp:428`): only while the cursor is
+    /// drawn (and, in the port, not once closed), `WinControl::Draw`: the
+    /// frame mesh `Create` set (`CHAR_infowindow.cmp`, the panel behind
+    /// the title, the text and the buttons), then the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.cursor_drawn && !self.outcome.closed {
-            ui.draw_children(id, host);
+            base::draw(ui, id, &self.control, host);
         }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {

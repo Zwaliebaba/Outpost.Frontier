@@ -212,3 +212,145 @@ fn the_scan_notice_closes_after_twenty_seconds_or_at_once_without_its_scanner() 
     ui.update_all(0.016);
     assert!(window(&ui, id).outcome.closed);
 }
+
+/// A mesh whose engine instance is the loader's count when it was loaded,
+/// with a box of half extents {0.4, 0.3}.
+struct CountedMesh {
+    instance: u32,
+    transform: neuron_core::math::Transform,
+}
+
+impl neuron_client::ui::control::ControlMesh for CountedMesh {
+    fn transform(&self) -> neuron_core::math::Transform {
+        self.transform
+    }
+    fn set_position(&mut self, position: Vector) {
+        self.transform.translation = position;
+    }
+    fn set_orientation(&mut self, orientation: neuron_core::math::Matrix) {
+        self.transform.rotation = orientation;
+    }
+    fn set_transform(&mut self, transform: neuron_core::math::Transform) {
+        self.transform = transform;
+    }
+    fn hardpoint(&self, _: &[u8]) -> Option<neuron_core::math::Transform> {
+        None
+    }
+    fn aabb(&self) -> Option<[f32; 6]> {
+        Some([0.4, -0.4, 0.3, -0.3, 0.0, 0.0])
+    }
+    fn engine_instance(&self) -> Option<u32> {
+        Some(self.instance)
+    }
+}
+
+/// A loader that numbers the meshes it gives and keeps their paths.
+struct CountingLoader(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+
+impl neuron_client::ui::control::MeshLoader for CountingLoader {
+    fn load(
+        &mut self,
+        path: &[u8],
+        _: &[u8],
+    ) -> Option<Box<dyn neuron_client::ui::control::ControlMesh>> {
+        let mut paths = self.0.borrow_mut();
+        paths.push(path.to_vec());
+        Some(Box::new(CountedMesh {
+            instance: u32::try_from(paths.len() - 1).expect("few meshes"),
+            transform: neuron_core::math::Transform::IDENTITY,
+        }))
+    }
+}
+
+/// A draw host that keeps the submitted instances and their passes in
+/// order.
+#[derive(Default)]
+struct MeshHost {
+    quads: neuron_client::ui::quad_batch::QuadBatcher,
+    meshes: Vec<(u32, neuron_client::ui::tree::MeshPass)>,
+}
+
+impl DrawHost for MeshHost {
+    fn quads(&mut self) -> &mut neuron_client::ui::quad_batch::QuadBatcher {
+        &mut self.quads
+    }
+    fn submit_mesh(
+        &mut self,
+        mesh: &dyn neuron_client::ui::control::ControlMesh,
+        pass: neuron_client::ui::tree::MeshPass,
+    ) {
+        self.meshes
+            .push((mesh.engine_instance().expect("an instance"), pass));
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn ui_with_meshes() -> (Ui, std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>) {
+    let mut ui = ui();
+    let paths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    ui.mesh_loader = Some(Box::new(CountingLoader(paths.clone())));
+    (ui, paths)
+}
+
+/// `Create` gives the window the info window's frame mesh first (its half
+/// extents from the mesh's box) and the close box its x; the frame sits at
+/// the window's offset {0, 0.076, -1.288}.
+#[test]
+fn the_window_has_the_info_window_frame_and_its_extents() {
+    let (mut ui, paths) = ui_with_meshes();
+    let id = pop_up(&mut ui, BUTTON_OK, true);
+    assert_eq!(
+        *paths.borrow(),
+        [FRAME_MESH.to_vec(), CLOSE_MESH.to_vec()],
+        "the frame, then the close box's x"
+    );
+    let w = window(&ui, id);
+    assert_eq!(w.control.mesh_path, FRAME_MESH);
+    assert_eq!(w.control.half_extents, v(0.4, 0.3, 0.0));
+    let offset = v(0.0, bits(0x3d9b_a5e3), bits(0xbfa4_dd2f));
+    assert_eq!(w.control.offset, offset);
+    let frame = w.control.mesh.as_ref().expect("the frame mesh");
+    assert_eq!(frame.position(), offset);
+    let close = w.close_button.expect("the close box");
+    let close = ui.win_control(close).expect("its control");
+    assert_eq!(close.mesh_path, CLOSE_MESH);
+}
+
+/// `Draw` is `WinControl::Draw` under the cursor gate: the frame mesh in
+/// the HUD chrome tint before any child (the close box's x), so the panel
+/// lies behind the title, the text and the buttons; nothing while the
+/// cursor is hidden or once the window closed.
+#[test]
+fn the_draw_puts_the_frame_under_the_children() {
+    use neuron_client::ui::tree::MeshPass;
+    let (mut ui, _) = ui_with_meshes();
+    let id = pop_up(&mut ui, BUTTON_OK, true);
+    let body = MeshPass::Body {
+        tint: neuron_client::ui::pulse::HUD_CHROME_RGBA,
+        front_cull: false,
+        scale: 1.0,
+    };
+    let mut host = MeshHost::default();
+    ui.draw_node(id, &mut host);
+    assert_eq!(host.meshes.first(), Some(&(0, body)), "the frame first");
+    assert!(
+        host.meshes[1..].iter().any(|&(instance, _)| instance == 1),
+        "the close box after it: {:?}",
+        host.meshes
+    );
+    assert!(host.meshes[1..].iter().all(|&(instance, _)| instance != 0));
+
+    ui.cursor_drawn = false;
+    let mut hidden = MeshHost::default();
+    ui.draw_node(id, &mut hidden);
+    assert!(hidden.meshes.is_empty());
+
+    ui.cursor_drawn = true;
+    let ok = window(&ui, id).ok_button.expect("Ok");
+    assert!(click(&mut ui, id, ok));
+    let mut closed = MeshHost::default();
+    ui.draw_node(id, &mut closed);
+    assert!(closed.meshes.is_empty());
+}

@@ -430,9 +430,11 @@ impl Widget for NeuroNetStoryStar {
             self.rebuild_history_text(ui);
         }
     }
-    /// `NeuroNetStoryStar::Draw`: `WinControl`'s, then a pending scroll.
+    /// `NeuroNetStoryStar::Draw` (`nn_story_star.cpp:1297`):
+    /// `WinControl::Draw` (the frame mesh `Create` set, :846, then the
+    /// children), then a pending scroll.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
         if self.pending_scroll_y >= 0 {
             let y = self.pending_scroll_y;
             let _ = Self::with_history(ui, self.history_text, |r, ui| {

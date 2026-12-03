@@ -1,0 +1,204 @@
+//! The NeuroNet windows whose `Draw` reaches `WinControl::Draw` (or
+//! `WinControl::DrawStaticMesh`) submit the frame mesh their `Create` set,
+//! in the HUD chrome tint, before their children (the navigation map after
+//! its panels).
+
+use super::*;
+use neuron_client::ui::control::{ControlMesh, MeshLoader, PlainControl};
+use neuron_client::ui::pulse::HUD_CHROME_RGBA;
+use neuron_client::ui::quad_batch::QuadBatcher;
+use neuron_client::ui::tree::{DrawHost, MeshPass, NodeId, Payload};
+use neuron_client::ui::widescreen::Surface;
+use neuron_core::math::{Matrix, Transform, Vector};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A mesh whose engine instance is the loader's count when it was loaded.
+struct CountedMesh {
+    instance: u32,
+    transform: Transform,
+}
+
+impl ControlMesh for CountedMesh {
+    fn transform(&self) -> Transform {
+        self.transform
+    }
+    fn set_position(&mut self, position: Vector) {
+        self.transform.translation = position;
+    }
+    fn set_orientation(&mut self, orientation: Matrix) {
+        self.transform.rotation = orientation;
+    }
+    fn set_transform(&mut self, transform: Transform) {
+        self.transform = transform;
+    }
+    fn hardpoint(&self, _: &[u8]) -> Option<Transform> {
+        None
+    }
+    fn aabb(&self) -> Option<[f32; 6]> {
+        Some([0.4, -0.4, 0.3, -0.3, 0.0, 0.0])
+    }
+    fn engine_instance(&self) -> Option<u32> {
+        Some(self.instance)
+    }
+}
+
+/// A loader that numbers the meshes it gives and keeps their paths.
+struct CountingLoader(Rc<RefCell<Vec<Vec<u8>>>>);
+
+impl MeshLoader for CountingLoader {
+    fn load(&mut self, path: &[u8], _: &[u8]) -> Option<Box<dyn ControlMesh>> {
+        let mut paths = self.0.borrow_mut();
+        paths.push(path.to_vec());
+        Some(Box::new(CountedMesh {
+            instance: u32::try_from(paths.len() - 1).expect("few meshes"),
+            transform: Transform::IDENTITY,
+        }))
+    }
+}
+
+/// A draw host that keeps the submitted instances and their passes in
+/// order.
+#[derive(Default)]
+struct MeshHost {
+    quads: QuadBatcher,
+    meshes: Vec<(u32, MeshPass)>,
+}
+
+impl DrawHost for MeshHost {
+    fn quads(&mut self) -> &mut QuadBatcher {
+        &mut self.quads
+    }
+    fn submit_mesh(&mut self, mesh: &dyn ControlMesh, pass: MeshPass) {
+        self.meshes
+            .push((mesh.engine_instance().expect("an instance"), pass));
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+const FRAME_PASS: MeshPass = MeshPass::Body {
+    tint: HUD_CHROME_RGBA,
+    front_cull: false,
+    scale: 1.0,
+};
+
+/// An interface with the counting loader, the factories the windows make
+/// themselves through, and a bare control for the bar's panel button.
+fn ui() -> (Ui, NodeId) {
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    register(&mut ui.factory);
+    ui.mesh_loader = Some(Box::new(CountingLoader(Rc::default())));
+    let button = ui
+        .create(
+            Box::new(PlainControl::default()),
+            None,
+            None,
+            &mut Payload::None,
+        )
+        .expect("the button");
+    (ui, button)
+}
+
+/// The window's own mesh: its path is `path`; drawn, its instance is
+/// submitted once, in the HUD chrome tint, with the children's meshes all
+/// after it (`first`) or all before it (the navigation map).
+fn assert_frame(ui: &mut Ui, id: NodeId, path: &[u8], first: bool) {
+    let control = ui.win_control(id).expect("a control");
+    assert_eq!(control.mesh_path, path);
+    let frame = control
+        .mesh
+        .as_ref()
+        .and_then(|m| m.engine_instance())
+        .expect("the frame mesh");
+    let mut host = MeshHost::default();
+    ui.draw_node(id, &mut host);
+    let at = if first {
+        host.meshes.first()
+    } else {
+        host.meshes.last()
+    };
+    assert_eq!(at, Some(&(frame, FRAME_PASS)), "{:?}", host.meshes);
+    assert_eq!(
+        host.meshes.iter().filter(|&&(i, _)| i == frame).count(),
+        1,
+        "the frame once"
+    );
+    assert!(host.meshes.len() > 1, "the children too: {:?}", host.meshes);
+}
+
+const INFO_WINDOW: &[u8] = b"Interface\\NeuroNet\\Inventory\\CHAR_infowindow.cmp";
+
+#[test]
+fn the_bars_panels_draw_their_frame_under_their_children() {
+    let (mut ui, button) = ui();
+    let id = player_info::make(&mut ui, button, player_info::PlayerInfoInput::default())
+        .expect("the player information");
+    assert_frame(&mut ui, id, INFO_WINDOW, true);
+
+    let (mut ui, button) = self::ui();
+    let id = help::make(&mut ui, button, help::HelpInput::default()).expect("the help");
+    assert_frame(&mut ui, id, INFO_WINDOW, true);
+
+    let (mut ui, button) = self::ui();
+    let id = story_star::make(&mut ui, button, story_star::StoryStarInput::default())
+        .expect("the mission log");
+    let path = ui.win_control(id).expect("a control").mesh_path.clone();
+    assert!(!path.is_empty());
+    assert_frame(&mut ui, id, &path, true);
+
+    let (mut ui, button) = self::ui();
+    let id = inventory::open_own(&mut ui, button, &inventory::InventoryInput::default())
+        .expect("the inventory");
+    inventory::open_window(&mut ui, id);
+    assert_frame(&mut ui, id, INFO_WINDOW, true);
+}
+
+#[test]
+fn the_base_windows_draw_their_frame_under_their_children() {
+    let (mut ui, _) = ui();
+    let id = repair::open(&mut ui).expect("the repair window");
+    let path = ui.win_control(id).expect("a control").mesh_path.clone();
+    assert_frame(&mut ui, id, &path, true);
+
+    let (mut ui, _) = self::ui();
+    let input = ship_trader::ShipTraderInput {
+        rows: vec![ship_trader::ShipRow {
+            good_id: 1,
+            package: true,
+            ..ship_trader::ShipRow::default()
+        }],
+        single_player: true,
+        ..ship_trader::ShipTraderInput::default()
+    };
+    let id = ship_trader::open(&mut ui, input).expect("the ship dealer");
+    let path = ui.win_control(id).expect("a control").mesh_path.clone();
+    assert_frame(&mut ui, id, &path, true);
+
+    let (mut ui, _) = self::ui();
+    let id = commodity_by_base::open(&mut ui, commodity_by_base::CommodityByBaseInput::default())
+        .expect("the commodity table");
+    let path = ui.win_control(id).expect("a control").mesh_path.clone();
+    assert_frame(&mut ui, id, &path, true);
+}
+
+/// The navigation map draws its panels' controls first and its
+/// `navmap_background.cmp` frame after them.
+#[test]
+fn the_navigation_map_draws_its_frame_after_its_panels() {
+    let (mut ui, button) = ui();
+    let id = navmap::make(
+        &mut ui,
+        button,
+        navmap::NavMapInput::default(),
+        navmap::NavMapStatics::default(),
+    )
+    .expect("the navigation map");
+    assert_frame(
+        &mut ui,
+        id,
+        b"Interface\\NeuroNet\\NavMap\\NewNavMap\\navmap_background.cmp",
+        false,
+    );
+}
