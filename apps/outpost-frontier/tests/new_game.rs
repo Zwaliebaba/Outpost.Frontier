@@ -144,7 +144,13 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
         ..Default::default()
     };
     assert_eq!(
-        enter_space(&mut link, Some(&mut session), &mut tunnels, &mut now),
+        enter_space(
+            &mut link,
+            Some(&mut session),
+            &mut tunnels,
+            &mut game_app::environment::billboards::ClientAsteroids::default(),
+            &mut now,
+        ),
         SpaceEntry::Entered
     );
     assert!(link.receiver.objects.find(11, 1).is_some());
