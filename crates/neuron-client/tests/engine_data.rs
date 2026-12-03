@@ -1466,7 +1466,7 @@ fn the_space_camera_clears_with_its_colour() {
     config.font_backend = Some(Box::new(FakeBackend::default()));
     let mut engine: Engine<RecordingBackend> =
         Engine::new(config, RecordingBackend::default()).expect("the engine");
-    let mut clears = |engine: &mut Engine<RecordingBackend>, clear: Option<CameraClear>| {
+    let clears = |engine: &mut Engine<RecordingBackend>, clear: Option<CameraClear>| {
         let before = engine.device().backend.clears.len();
         let input = FrameInput {
             clear,
