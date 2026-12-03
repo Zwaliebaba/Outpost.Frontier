@@ -13,7 +13,7 @@ use game_sim::protocol::common::{
 use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
     BurnFuse, CharSelectVerified, DestroyObject, ItemTractored, Launch, RequestSpaceScript,
-    SetMissionObjectives, SetReputation, UseItem,
+    SetMissionObjectives, SetReputation, SystemSwitchIn, SystemSwitchOut, UseItem,
 };
 
 use crate::oracle::json::OracleJson;
@@ -287,6 +287,28 @@ pub fn damage_list(j: &mut OracleJson, name: &str, damage: &DamageList) {
             .end_array();
     }
     j.end_array().end_object();
+}
+
+/// `FServerSystemSwitchOutInfo` (8 bytes): the ship and the gate.
+#[must_use]
+pub fn system_switch_out(info: &SystemSwitchOut) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.field_00.to_le_bytes());
+    out.extend_from_slice(&info.field_04.to_le_bytes());
+    out
+}
+
+/// `FPayloadServerSystemSwitchIn` (0x24 bytes): the object, the jump type
+/// bits, the position and the orientation (`w`, `x`, `y`, `z`).
+#[must_use]
+pub fn system_switch_in(info: &SystemSwitchIn) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x24);
+    out.extend_from_slice(&info.field_00.to_le_bytes());
+    out.extend_from_slice(&info.field_04.to_le_bytes());
+    for v in info.position.iter().chain(&info.orientation) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
 }
 
 #[cfg(test)]
