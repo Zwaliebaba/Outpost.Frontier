@@ -186,6 +186,7 @@ pub fn run(
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: false,
+            fade: None,
         });
         if let Some(e) = viewer.engine.device().backend.errors.first() {
             return Err(format!("renderer: {e}"));

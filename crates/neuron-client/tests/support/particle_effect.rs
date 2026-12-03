@@ -210,6 +210,7 @@ pub fn lines() -> Vec<String> {
                             nickname: super::unhex(p[2]),
                             effect_crc: u32::from_str_radix(p[3], 16).expect("a crc"),
                             particlefx: Vec::new(),
+                            textures: Vec::new(),
                         });
                     }
                     "pe" => {

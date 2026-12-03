@@ -354,6 +354,11 @@ pub struct ClientObjects {
     /// `PhySys::AnyActive()`: a system is entered, so creates are taken
     /// (`StarSysEnter` makes it true, leaving the system false).
     pub physics_active: bool,
+    /// `G_GameobjWatchList`: the watched objects' ids, in the order they
+    /// were added.
+    pub watch_list: Vec<u32>,
+    /// The objects whose `CSimple` watch-list byte (`bWatchListed`) is set.
+    pub watch_listed: std::collections::BTreeSet<u32>,
     /// The client's `rand` for its game objects (in single player linked to
     /// the shared state, D1421).
     pub rand: neuron_core::rng::CrtRand,
@@ -420,19 +425,15 @@ impl ClientObjects {
     }
 
     /// The draws of `FCliLightEquipFx::Activate`'s `CliEquipLightInit` for
-    /// each light of a newly created ship that is active, in the
+    /// each light of a newly created ship or solar that is active, in the
     /// equipment's traverse order: the blink period's jitter, then its
     /// phase (`client_equip_fx.cpp`). The light wrapper's blink itself is
     /// not ported yet; the draws keep the shared sequence in step (D1421).
     /// The number of lights is returned.
     #[track_caller]
-    pub fn activate_ship_lights(
-        &mut self,
-        world: &game_sim::object::World,
-        ship: ObjHandle,
-    ) -> usize {
+    pub fn activate_lights(&mut self, world: &game_sim::object::World, object: ObjHandle) -> usize {
         let lights = world
-            .get(ship)
+            .get(object)
             .and_then(|o| o.equipped.as_deref())
             .map_or(0, |eq| {
                 eq.equipment
@@ -493,7 +494,31 @@ impl ClientObjects {
                 spatial.retain(|e| e.key != key);
             }
         }
+        // The watch list's watcher lets go of the object; its entry leaves
+        // the list with it (D2003).
+        self.watch_listed.remove(&object.id);
+        if let Some(at) = self.watch_list.iter().position(|&w| w == object.id) {
+            self.watch_list.remove(at);
+        }
         Some(object)
+    }
+
+    /// `FClientSimpleGameobj::SetWatchListed(_, watch)`: the byte set for
+    /// a watch of 1, and the object added to the watch list
+    /// (`GameobjWatchListAdd`, once) or removed from it
+    /// (`GameobjWatchListRemove`).
+    pub fn set_watch_listed(&mut self, id: u32, watch: i32) {
+        if watch == 1 {
+            self.watch_listed.insert(id);
+            if !self.watch_list.contains(&id) {
+                self.watch_list.push(id);
+            }
+        } else {
+            self.watch_listed.remove(&id);
+            if let Some(at) = self.watch_list.iter().position(|&w| w == id) {
+                self.watch_list.remove(at);
+            }
+        }
     }
 
     /// The object registered under `key`.
@@ -834,5 +859,29 @@ mod tests {
             db.solar_world_pos_by_index(&view, 0).map(|p| p.x),
             Some(0.0)
         );
+    }
+
+    #[test]
+    fn the_watch_list_adds_once_removes_on_unwatch_and_on_unregister() {
+        let mut db = ClientObjects::default();
+        let key = db.register(
+            ClientObject {
+                id: 7,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: None,
+                remote_physics: false,
+            },
+            &(),
+        );
+        db.set_watch_listed(7, 1);
+        db.set_watch_listed(7, 1);
+        db.set_watch_listed(9, 1);
+        assert_eq!(db.watch_list, [7, 9]);
+        db.set_watch_listed(9, 0);
+        assert_eq!(db.watch_list, [7]);
+        assert!(db.watch_listed.contains(&7) && !db.watch_listed.contains(&9));
+        db.unregister(key);
+        assert!(db.watch_list.is_empty() && db.watch_listed.is_empty());
     }
 }

@@ -14,7 +14,10 @@
 //! The C++ applies an option through a callback per option, most of them
 //! into the game's objects and the renderer's settings (P5). Here
 //! [`PerfOptions::apply_changed`] records each option's applied value and
-//! returns the options it applied, for the caller to act on.
+//! returns the options it applied, for the caller to act on: the mouse
+//! speed and `high_detail_textures` (the renderer's material records,
+//! texture slot and pipeline state) at startup, the scene's options at
+//! space entry.
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
 //! `optlist.ini`'s defaults and the machine's graphics score) belongs to the
 //! options menu (P5) and is not run (divergence D533).
@@ -142,6 +145,15 @@ impl PerfOptions {
     #[must_use]
     pub fn applied(&self, name: &[u8]) -> Option<f32> {
         Self::find(name).map(|i| self.options[i].applied)
+    }
+
+    /// `GfScriptSequenceSkipLatch` (`gf_script_object.cpp:45-62`): set
+    /// when `skip_transition_scripts` was applied with a value not at
+    /// least 0.5 (NaN included); clear before it is applied.
+    #[must_use]
+    pub fn skip_transition_latch(&self) -> bool {
+        self.applied(b"skip_transition_scripts")
+            .is_some_and(|v| v.to_bits() != (-1.0f32).to_bits() && !(v >= 0.5 && !v.is_nan()))
     }
 
     /// The setters' inlined write (`SetPerfOptionValue`): option `index`
@@ -337,6 +349,22 @@ impl PerfOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_skip_latch_is_set_by_an_applied_value_below_a_half() {
+        let mut options = PerfOptions::default();
+        assert!(!options.skip_transition_latch(), "never applied");
+        // The defaults applied at the start: 0 sets the latch.
+        options.apply_changed();
+        assert!(options.skip_transition_latch());
+        let at = PerfOptions::find(b"skip_transition_scripts").unwrap();
+        options.options[at].value = 1.0;
+        options.apply_changed();
+        assert!(!options.skip_transition_latch());
+        options.options[at].value = f32::NAN;
+        options.apply_changed();
+        assert!(options.skip_transition_latch());
+    }
 
     #[test]
     fn a_saved_file_loads_back() {

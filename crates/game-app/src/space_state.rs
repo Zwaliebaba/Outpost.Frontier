@@ -173,7 +173,7 @@ where
         Some((_, world)) => {
             link.receiver.objects.register(object, world);
             if let Some(h) = ship {
-                let _ = link.receiver.objects.activate_ship_lights(world, h);
+                let _ = link.receiver.objects.activate_lights(world, h);
             }
         }
         None => {
@@ -259,6 +259,45 @@ fn player_ship_spawn<T>(
     );
     spawn.rank = world.vibes().0.rank(vibe).1;
     Some((player_system(link), spawn))
+}
+
+/// `StarSysUpdate`'s dust (`SpaceDustUpdate`, P5.8), before its music:
+/// the system's `[Dust]` names set at the first frame
+/// (`SpaceDustSetSystemDust` from `StarSysLoadIni`), then the dust placed
+/// on the active camera with the detail and background option, the zone
+/// dust from the smallest zone flagged 0x200000 at the dust frame.
+fn star_sys_dust(app: &mut SpaceApp, world: &World, weapons: &mut WeaponsFrame<'_>) {
+    let system = app.system;
+    if !app.dust_loaded {
+        app.dust_loaded = true;
+        let file = crate::star_system::system_file_path(world, system)
+            .and_then(|path| crate::star_system::StarSystemFile::load(world.data_source()?, &path));
+        for name in file.iter().flat_map(|f| f.dust.iter()) {
+            app.dust.set_system_dust(name);
+        }
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    let data = world.data();
+    let zone_at = |p| crate::environment::dust::dust_zone_at(data, system, p);
+    let mut fx = crate::space_effects::DustFx {
+        effects: &mut app.effects,
+        db: &app.weapon_data.effects,
+        fx: &mut *weapons.fx,
+        particles: weapons.options.particles,
+    };
+    app.dust.update(
+        &transform,
+        app.dust_detail,
+        app.dust_background,
+        zone_at,
+        &mut fx,
+    );
 }
 
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
@@ -434,6 +473,7 @@ fn star_sys_music(
     app: &mut SpaceApp,
     world: &World,
     ship: Option<game_sim::object::ObjHandle>,
+    commands: &[crate::receiver::MusicCommand],
     dt: f32,
 ) {
     use game_sim::ai::world::AiWorld;
@@ -447,6 +487,14 @@ fn star_sys_music(
             .unwrap_or_default();
         crate::star_system::SystemMusicState::enter(tracks)
     });
+    // The override's calls from the deliveries since the last update, in
+    // order (`IClientImpl::SendServerSetMusic`, `SendServerCancelMusic`).
+    for command in commands {
+        match command {
+            crate::receiver::MusicCommand::Set(m) => music.set_server_music(m),
+            crate::receiver::MusicCommand::Cancel => music.clear_override(),
+        }
+    }
     let data = world.data();
     let position = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
     let zone_music = position
@@ -573,10 +621,24 @@ pub struct SpaceApp {
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
+    /// The objects' fuses (P5.6).
+    pub fuses: crate::client_fuse::ClientFuses,
+    /// The camera-particles flashes and the fades they ask of the client.
+    pub flashes: crate::camera_particles::CameraFlashes,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
     pub nebulae: Option<Vec<SpaceNebula>>,
+    /// The space dust around the camera (`space_dust.cpp`), its system
+    /// dust read at the first frame.
+    pub dust: crate::environment::dust::SpaceDust<neuron_client::render::effects::set::EffectId>,
+    /// The system's dust was read.
+    pub dust_loaded: bool,
+    /// `G_SpaceDustDetail` (perf option `space_dust_detail`, 1 by
+    /// default).
+    pub dust_detail: f32,
+    /// The `[BACKGROUND]` option, set by the caller before [`update`].
+    pub dust_background: bool,
     /// The field controller of the frame (`SelectFieldControllers`).
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
@@ -657,8 +719,14 @@ impl SpaceApp {
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
             equip_fx: crate::equip_fx::EquipFx::default(),
+            fuses: crate::client_fuse::ClientFuses::default(),
+            flashes: crate::camera_particles::CameraFlashes::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
+            dust: crate::environment::dust::SpaceDust::default(),
+            dust_loaded: false,
+            dust_detail: 1.0,
+            dust_background: true,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
                 effects: true,
@@ -849,6 +917,17 @@ where
     let player = link.receiver.login.connection_id;
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
+        // The damage lists this frame's delivery queued (`Slot198`'s
+        // `destroy_sub_objs`): the groups they destroy, and the debris of
+        // those that separate.
+        let damages = std::mem::take(&mut link.receiver.damage_messages);
+        if !damages.is_empty() {
+            run_destruction(app, link, world, &mut weapons, |d, cx| {
+                for (key, list) in &damages {
+                    d.receive_damage(*key, list, cx);
+                }
+            });
+        }
         // The deaths this frame's delivery queued (`Slot19c`).
         let deaths = std::mem::take(&mut link.receiver.deaths);
         run_destruction(app, link, world, &mut weapons, |d, cx| {
@@ -858,6 +937,21 @@ where
         });
         // The shots this frame's delivery queued (`slot_34`).
         remote_fire(app, link, world, &mut weapons, single_player);
+        // The fuses this frame's delivery lit or put out (`Slot1c0`,
+        // `Slot1c4`).
+        let messages = std::mem::take(&mut link.receiver.fuse_messages);
+        if !messages.is_empty() {
+            let fuses = app.weapon_data.fuses.clone();
+            run_fuses(app, link, world, &mut weapons, |f, cx| {
+                for m in &messages {
+                    f.receive(&fuses, m, cx);
+                }
+            });
+        }
+        // The objects' fuses burn (`FClientEquippedObj::update`'s last
+        // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
+        // collisions, whose hit effects come after them (D2031).
+        run_fuses(app, link, world, &mut weapons, |f, cx| f.burn(dt, cx));
     }
     if !skip_local_server_tick {
         let mut hits = Vec::new();
@@ -956,9 +1050,11 @@ where
                 dt,
             );
         }
-        // StarSysUpdate's music part (its dust, nebulae, panels and
-        // asteroids are the environment's, P5.8).
-        star_sys_music(app, world, ship, dt);
+        // StarSysUpdate: the dust, the music and the nebulae (its panels
+        // and asteroids are the environment's, P5.8).
+        let music = std::mem::take(&mut link.receiver.player.music);
+        star_sys_dust(app, world, &mut weapons);
+        star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
@@ -998,6 +1094,40 @@ where
     );
     app.refresh_effect_camera();
     next_state(app, link)
+}
+
+/// `f` on the objects' fuses with their context: the world, the client's
+/// objects, the effects with the weapons' effect archetypes, the particle
+/// system and the client's `rand()`.
+fn run_fuses<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    f: impl FnOnce(&mut crate::client_fuse::ClientFuses, &mut crate::client_fuse::FuseCx<'_>),
+) {
+    let data = app.weapon_data.clone();
+    // The client's `rand()` lives in its objects: taken out for the call
+    // and put back (it stays linked to the shared one).
+    let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+    let camera = app
+        .cameras
+        .active()
+        .zip(app.cameras.active_camera())
+        .map(|(mode, c)| (crate::cinema::space_camera_key(mode), c.camera.world_pos));
+    let mut cx = crate::client_fuse::FuseCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        rng: &mut rng,
+        flashes: &mut app.flashes,
+        camera,
+    };
+    f(&mut app.fuses, &mut cx);
+    link.receiver.objects.rand = rng;
 }
 
 /// `f` on the space state's destruction with its context: the world, the

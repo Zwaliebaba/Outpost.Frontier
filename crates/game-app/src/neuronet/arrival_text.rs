@@ -298,6 +298,25 @@ pub fn destroy(ui: &mut Ui, window: &mut Option<NodeId>) {
     }
 }
 
+/// `NnArrivalTextHurry` (`nn_modal.cpp:375-389`): nothing without the
+/// window; a delay above 0 is cut to 1 when above it; otherwise (a NaN
+/// too) the window goes (`DestroySelf`).
+pub fn hurry(ui: &mut Ui, window: &mut Option<NodeId>) {
+    let Some(id) = *window else {
+        return;
+    };
+    let Some(delay) = ui.widget_mut::<NnArrivalText>(id).map(|w| &mut w.delay) else {
+        return;
+    };
+    if *delay > 0.0 {
+        if *delay > 1.0 {
+            *delay = 1.0;
+        }
+        return;
+    }
+    destroy_self(ui, window, id);
+}
+
 /// `GetIdsStringWWithRawFallback(ids, buffer, chars)`: the text without
 /// its terminator, empty without the catalogs.
 pub(crate) fn ids_text(catalogs: Option<&TextCatalogs>, ids: u32, chars: usize) -> Vec<u16> {
@@ -414,6 +433,87 @@ pub fn show_system_arrival(ui: &mut Ui, id: NodeId, system_strid: i32, reset_del
     }
 }
 
+/// `kArrivalSecondsPerChar`: the caption types a character each 0.06 s.
+const SECONDS_PER_CHAR: f32 = 0.06;
+
+/// `NnArrivalText::ShowBaseArrival(arrival_time)` (`nn_modal.cpp:215-253`)
+/// on the window `id`: only `docked`; it does not wait for the letterbox;
+/// with both names, "%s, %s System." with the base and the system, upper case,
+/// the caption's text. A positive `arrival_time` sets the delay so the
+/// typing and the hold end with it (not below 0).
+pub fn show_base_arrival(
+    ui: &mut Ui,
+    id: NodeId,
+    docked: bool,
+    base_strid: i32,
+    system_strid: i32,
+    arrival_time: f32,
+) {
+    if !docked {
+        return;
+    }
+    let Some(w) = ui.widget_mut::<NnArrivalText>(id) else {
+        return;
+    };
+    w.wait_for_letterbox = false;
+    let caption = w.caption;
+    if base_strid == 0 || system_strid == 0 {
+        return;
+    }
+    let catalogs = ui.catalogs.clone();
+    let catalogs = catalogs.as_deref();
+    let half = SCRATCH_CHARS / 2;
+    let format = ids_text(catalogs, IDS_NAMED_FORMAT, FORMAT_CHARS);
+    let base = ids_text(catalogs, base_strid.cast_unsigned(), half);
+    let system = ids_text(catalogs, system_strid.cast_unsigned(), half);
+    let text = char_upper(&format_strings(&format, &[&base, &system]));
+    if let Some(c) = caption {
+        ui.property(c, Property::SetText(Some(&text)));
+    }
+    // `wcslen`, the text up to its terminator.
+    let length = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    if arrival_time.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return;
+    }
+    if let Some(w) = ui.widget_mut::<NnArrivalText>(id) {
+        #[allow(clippy::cast_precision_loss)]
+        let typed = f64::from(length as f32) * f64::from(SECONDS_PER_CHAR) + f64::from(w.hold_time);
+        let delay = (f64::from(arrival_time) - typed) as f32;
+        w.delay = if delay < 0.0 { 0.0 } else { delay };
+    }
+}
+
+/// `NnArrivalTextShowBase`: [`ensure`], then `ShowBaseArrival`.
+/// `NnArrivalTextShowRaw(delay, ids)`: the window ensured, its delay set,
+/// no wait for the letterbox, and the caption's text the resource's
+/// (property `0x1e`).
+pub fn show_raw(ui: &mut Ui, window: &mut Option<NodeId>, delay: f32, ids: u32) {
+    let Some(id) = ensure(ui, window) else {
+        return;
+    };
+    let Some(w) = ui.widget_mut::<NnArrivalText>(id) else {
+        return;
+    };
+    w.delay = delay;
+    w.wait_for_letterbox = false;
+    if let Some(caption) = w.caption {
+        ui.property(caption, Property::Other(0x1e, ids as usize, 0));
+    }
+}
+
+pub fn show_base(
+    ui: &mut Ui,
+    window: &mut Option<NodeId>,
+    docked: bool,
+    base_strid: i32,
+    system_strid: i32,
+    arrival_time: f32,
+) {
+    if let Some(id) = ensure(ui, window) {
+        show_base_arrival(ui, id, docked, base_strid, system_strid, arrival_time);
+    }
+}
+
 /// `NnArrivalTextShowSystemNow`: [`ensure`], then
 /// `ShowSystemArrival(true)` with the player's system's `strid_name`.
 pub fn show_system_now(ui: &mut Ui, window: &mut Option<NodeId>, system_strid: i32) {
@@ -459,6 +559,41 @@ mod tests {
     }
 
     #[test]
+    fn the_base_arrival_types_in_by_its_delay_only_when_docked() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        show_base(&mut ui, &mut window, false, 7, 9, 5.0);
+        let id = window.expect("the window is made even when not docked");
+        let w = ui.widget::<NnArrivalText>(id).expect("the widget");
+        let (delay, hold) = (w.delay, w.hold_time);
+        show_base(&mut ui, &mut window, true, 0, 9, 5.0);
+        assert_eq!(
+            ui.widget::<NnArrivalText>(id).unwrap().delay,
+            delay,
+            "no base name"
+        );
+        assert!(!ui.widget::<NnArrivalText>(id).unwrap().wait_for_letterbox);
+        show_base(&mut ui, &mut window, true, 7, 9, 0.0);
+        assert_eq!(
+            ui.widget::<NnArrivalText>(id).unwrap().delay,
+            delay,
+            "no time, no delay"
+        );
+        show_base(&mut ui, &mut window, true, 7, 9, 100.0);
+        let d = ui.widget::<NnArrivalText>(id).unwrap().delay;
+        // 100 s less the typing (0.06 s a character; no catalogs here, so
+        // no characters) and the hold.
+        assert_eq!(d, 100.0 - hold);
+        show_base(&mut ui, &mut window, true, 7, 9, 0.01);
+        assert_eq!(
+            ui.widget::<NnArrivalText>(id).unwrap().delay,
+            0.0,
+            "clamped at 0"
+        );
+    }
+
+    #[test]
     fn destroy_takes_the_window_and_its_caption_and_clears_the_field() {
         let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
         register(&mut ui.factory);
@@ -472,5 +607,26 @@ mod tests {
         assert!(window.is_none());
         assert!(!ui.contains(id));
         assert!(children.iter().all(|&c| !ui.contains(c)));
+    }
+
+    #[test]
+    fn a_hurry_cuts_the_delay_to_one_then_takes_the_window() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        hurry(&mut ui, &mut window);
+        assert!(window.is_none(), "nothing without a window");
+        let id = ensure(&mut ui, &mut window).expect("the window");
+        let delay = |ui: &Ui| ui.widget::<NnArrivalText>(id).expect("live").delay;
+        assert_eq!(delay(&ui), 4.0, "Create's delay");
+        hurry(&mut ui, &mut window);
+        assert_eq!(delay(&ui), 1.0);
+        ui.widget_mut::<NnArrivalText>(id).expect("live").delay = 0.5;
+        hurry(&mut ui, &mut window);
+        assert_eq!(delay(&ui), 0.5, "a delay up to 1 is kept");
+        ui.widget_mut::<NnArrivalText>(id).expect("live").delay = 0.0;
+        hurry(&mut ui, &mut window);
+        assert!(window.is_none());
+        assert!(!ui.contains(id));
     }
 }

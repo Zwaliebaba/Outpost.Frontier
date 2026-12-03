@@ -727,6 +727,89 @@ impl SpaceEffects {
     }
 }
 
+/// The space dust's effects ([`crate::environment::dust::DustEffects`])
+/// in the space state's particle effects: `ParticleEffectCreate` and
+/// `Start` on the archetype the name gives (an unknown name is reported
+/// and the effect stays unstarted), the placement on the dust frame with
+/// the intensity, the mark and the link (`PlaceDustEffect`), and the kill
+/// and release.
+pub struct DustFx<'a> {
+    /// The space state's effects.
+    pub effects: &'a mut SpaceEffects,
+    /// The effect archetypes.
+    pub db: &'a crate::effect_arch::EffectArchDb,
+    /// The engine's particle system.
+    pub fx: &'a mut dyn crate::fx_host::FxHost,
+    /// The `PARTICLES` option.
+    pub particles: bool,
+}
+
+impl crate::environment::dust::DustEffects for DustFx<'_> {
+    type Effect = neuron_client::render::effects::set::EffectId;
+
+    fn create(&mut self, name: &[u8]) -> Self::Effect {
+        use neuron_client::render::effects::particle::{ParticleEffect, start_particle};
+        let id = self.effects.particles.insert(ParticleEffect::new(0));
+        let arch = self
+            .db
+            .find(neuron_core::id::create_id(name))
+            .map(|a| crate::effect_spawn::particle_arch(self.db, a));
+        if arch.is_none() {
+            self.fx.report(format!(
+                "*** ERROR: no archetype found for effect named \"{}\" in space dust",
+                String::from_utf8_lossy(name)
+            ));
+            return id;
+        }
+        let SpaceEffects {
+            particles,
+            types,
+            walk,
+            beam_texture,
+            ..
+        } = &mut *self.effects;
+        let frame = walk_frame(
+            types,
+            *walk,
+            beam_texture.is_some(),
+            self.particles,
+            &FreeStanding,
+        );
+        let _ = start_particle(particles, id, arch.as_ref(), &frame, &mut *self.fx, |p| p);
+        id
+    }
+
+    fn place(&mut self, effect: &mut Self::Effect, frame: &Transform, intensity: f32) {
+        use neuron_client::render::effects::set::SpaceEffect;
+        let id = *effect;
+        if let Some(p) = self.effects.particles.get_mut(id) {
+            p.base.local = *frame;
+            p.set_intensity(intensity, &mut *self.fx);
+            p.base.flags |= 1;
+        }
+        self.effects.particles.link(id);
+    }
+
+    fn release(&mut self, effect: Self::Effect) {
+        let SpaceEffects {
+            particles,
+            types,
+            walk,
+            beam_texture,
+            ..
+        } = &mut *self.effects;
+        let frame = walk_frame(
+            types,
+            *walk,
+            beam_texture.is_some(),
+            self.particles,
+            &FreeStanding,
+        );
+        particles.kill(effect, &frame, &mut *self.fx);
+        particles.release(effect, &mut *self.fx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

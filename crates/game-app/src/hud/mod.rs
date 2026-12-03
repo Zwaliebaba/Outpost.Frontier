@@ -95,6 +95,8 @@ pub struct RenderScene<'a> {
     /// The client's object database (the lead markers' bucket; the
     /// waypoint's solar is registered in it).
     pub objects: &'a mut crate::objects::ClientObjects,
+    /// The player's visit flags (the targetable objects' captions).
+    pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
 }
 
 /// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
@@ -767,6 +769,21 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             t.nav = inputs;
         }
     }
+    // `HudCommIsWatchedObjectId`'s speakers, which the targetable objects'
+    // marks read.
+    let comm_watched = window(receiver::SECTION)
+        .and_then(|w| ui.widget::<receiver::HudReceiver>(w))
+        .map_or([0; 2], |r| r.slots.watched_ids());
+    if let Some(t) = window(targetable_objects::SECTION)
+        .and_then(|w| ui.widget_mut::<targetable_objects::HudTargetableObjects>(w))
+    {
+        t.comm_watched = comm_watched;
+    }
+    if let Some(l) =
+        window(contact_list::SECTION).and_then(|w| ui.widget_mut::<contact_list::HudContactList>(w))
+    {
+        l.comm_watched = comm_watched;
+    }
     // The targetable objects' pick gate (`OnEvent` 6).
     if let Some(window) = window(targetable_objects::SECTION) {
         targetable_objects::set_mouse_flight(
@@ -1129,6 +1146,30 @@ pub fn apply_commands(
         out.extend(targets(
             crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
         ));
+    }
+    // The target panel's update's clear of a target cloaked or beyond 10 km
+    // (`HudTarget::Update`'s `ClearTargetOf`), made after the commands its
+    // frame's input gave, as the reference's update follows their
+    // handlers: only while that object is still the ship's target.
+    let lost = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_lost_clear.take());
+    if let (Some(id), Some(ship)) = (lost, ship)
+        && world
+            .inspect(ship)
+            .and_then(|i| i.ship)
+            .and_then(|s| s.target)
+            .and_then(|t| world.get(t))
+            .is_some_and(|o| o.simple.id == id)
+        && let Some(p) = crate::player_target::set_target(
+            world,
+            ship,
+            None,
+            crate::player_target::SUBOBJ_ID_NONE,
+        )
+    {
+        common(&mut out, CommonMessage::SetTarget(p));
     }
     out
 }

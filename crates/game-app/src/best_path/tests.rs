@@ -220,3 +220,35 @@ fn a_reputation_token_finds_its_ship_and_a_marker_gives_its_place() {
     );
     assert_eq!(resolve_position(&record(FmtStr::new(1)), &mut r, &w), None);
 }
+
+#[test]
+fn a_replaced_objective_takes_the_text_and_type_and_a_state_change_only_the_state() {
+    let mut waypoints = PlayerWaypoints::default();
+    let mut paths = BestPaths::default();
+    let first = FmtStr::new(100);
+    let info = SetMissionObjectives {
+        field_00: 9,
+        state: 3,
+        text_a: FmtStr::new(50).flatten().unwrap(),
+        text_b: FmtStr::new(51).flatten().unwrap(),
+        objectives: vec![objective(0x01, &first), objective(0x02, &first)],
+    };
+    paths.set_objectives(&info, &mut waypoints);
+    let replaced = FmtStr::new(200);
+    paths.replace_objective(9, 1, &replaced.flatten().unwrap(), 0x05);
+    let w = paths.waypoint(1).expect("the record");
+    assert_eq!((w.marker.mad_lib_id, w.state), (200, 0x05));
+    paths.set_objective_state(9, 0, 0x07);
+    assert_eq!(paths.waypoint(0).map(|w| w.state), Some(0x07));
+    // An unknown mission's state changes nothing; a record that is not
+    // there is left alone (D2021).
+    paths.set_objective_state(8, 0, 0x09);
+    paths.set_objective_state(9, 5, 0x09);
+    paths.replace_objective(9, 5, &replaced.flatten().unwrap(), 0x09);
+    assert_eq!(paths.waypoint(0).map(|w| w.state), Some(0x07));
+    assert_eq!(paths.waypoint_count(), 2);
+    // A replace on an unknown mission makes its (empty) path, as
+    // `operator[]` does, after the first one.
+    paths.replace_objective(12, 0, &replaced.flatten().unwrap(), 0x01);
+    assert_eq!(paths.first().map(|p| p.waypoints.len()), Some(2));
+}

@@ -8,9 +8,11 @@
 //!   once, shatters it within its half second into its four parts as
 //!   debris (each a world object with a sphere body and a client record),
 //!   and the dome leaves the client's records and the world's hold. The
-//!   pieces fly from the dome. The contacts the client's collision pass
-//!   reports for them (a piece has no id) are printed: in the C++ run
-//!   (bp1) the base takes them within frames; here none comes yet (D1426).
+//!   pieces fly from the dome. A piece's sphere collides (a sphere has
+//!   no part filter): one hits the base's sub-object 6 and reports it, as
+//!   the C++ run (bp1) has the base take it two frames after the death.
+//!   First a second dome's type 0 death makes it vanish: no explosion, no
+//!   draw, out of the records and the hold.
 //!
 //! Without the data it prints a notice.
 
@@ -133,9 +135,49 @@ fn a_destroyed_dome_shatters_into_debris() {
             }
         };
     }
+    // A type 0 death (`Slot15c(true)`): the second dome vanishes, without
+    // an explosion or a draw.
+    let other = solar(
+        &mut world,
+        b"freeport7_space_dome2",
+        b"freeport7_space_dome",
+        Vector::new(-518.0, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    let other_id = world.get(other).expect("dome 2").simple.id;
+    world.hold_for_client(other);
+    world.destroy(other, 0);
+    world.reap();
+    let other_held = world.held_handle(other_id).expect("dome 2 is held");
+    let other_key = objects.register(
+        ClientObject {
+            id: other_id,
+            kind: ClientObjectKind::Solar,
+            archetype: create_id(b"freeport7_space_dome"),
+            handle: Some(other_held),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let rng_before = rng.clone();
+    destruction.die(
+        Death {
+            id: other_id,
+            destroy_type: 0,
+            key: other_key,
+            handle: other_held,
+        },
+        &mut cx!(),
+    );
+    assert!(destruction.explosions.is_empty(), "type 0 explodes nothing");
+    assert!(world.held_handle(other_id).is_none() && world.get(other_held).is_none());
+    assert!(objects.find(other_id, 0).is_none());
+    assert_eq!(rng, rng_before, "type 0 draws nothing");
+
     destruction.die(
         Death {
             id: dome_id,
+            destroy_type: 1,
             key,
             handle: held,
         },
@@ -173,14 +215,23 @@ fn a_destroyed_dome_shatters_into_debris() {
             _ => None,
         })
         .collect();
+    // A piece reports its own collision (`Slot1ac`): itself as the target
+    // (no id) and the base as the other object; the base's side reports
+    // nothing, as its other has no id.
+    let on_base: Vec<_> = debris_reports
+        .iter()
+        .filter(|c| c.object_id == base_id && c.target_object_id == 0)
+        .collect();
     println!(
-        "{most_debris} pieces at most; {} reports, {} of debris, {} on the base",
+        "{most_debris} pieces at most; {} reports, {} of debris, {} on the base: {on_base:?}",
         reports.len(),
         debris_reports.len(),
-        debris_reports
-            .iter()
-            .filter(|c| c.target_object_id == base_id)
-            .count()
+        on_base.len()
     );
     assert_eq!(most_debris, 4, "the dome's four parts");
+    // As in bp1 (frame 1454), a piece hits the base's sub-object 6.
+    assert!(
+        on_base.iter().any(|c| c.sub_obj_id == 6),
+        "a piece hits the base: {debris_reports:?}"
+    );
 }
