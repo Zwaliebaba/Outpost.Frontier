@@ -1246,8 +1246,8 @@ pub struct WeaponsFrame<'a> {
     pub fx: &'a mut dyn crate::fx_host::FxHost,
 }
 
-/// The oracle's `fire` command at the start of the space update, before
-/// the frame's simulation: the player's ship fires (`DoFire`) and the
+/// The oracle's `fire` command after the interface update, before the
+/// local server's tick (the space state's `after_interface`): the player's ship fires (`DoFire`) and the
 /// requests go to the server; the `effects.jsonl` lines. Nothing without
 /// the player's ship.
 pub fn oracle_fire<T, S>(
@@ -1388,8 +1388,8 @@ fn munition_hits<T>(
     link.receiver.objects.rand = rng;
 }
 
-/// The HUD's fire commands at the start of the space update, before the
-/// frame's simulation (D1287): each request fired by the player's ship
+/// The HUD's fire commands after the interface update, before the local
+/// server's tick (the space state's `after_interface`, D1287): each request fired by the player's ship
 /// (`CliShipFireWeapons` with the player's connection) and the requests
 /// sent to the server. Nothing without the player's ship.
 pub fn hud_fire<T, S>(
