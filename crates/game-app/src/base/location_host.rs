@@ -1378,6 +1378,12 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map(|p| room_lights::prop_type_shown(p.category, &mut option))
                 .collect()
         });
+        // The ships on the pads, made with the runtime after its props:
+        // `FObjectShip::DrawOpaque` wants `[OBJECTS]` and `SHIPS` on and
+        // `LIKE_PETAL` off; `FDealerShipObject::DrawOpaque` tests nothing.
+        let player_ship_shown = option(room_lights::OPT_OBJECTS) != 0
+            && option(room_lights::OPT_SHIPS) != 0
+            && option(OPT_LIKE_PETAL) == 0;
         // The room's sequences' script props (`FObjectProp`s the spawn made
         // in this room), after the room's own in `G_RoomObjects`' order.
         // A detached prop (joined to a character's hand) is drawn with the
@@ -1436,7 +1442,11 @@ impl LocationHost for ClientLocationHost<'_> {
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
             let script = script_props.iter().copied().zip(script_shown);
-            for (prop, shown) in runtime.props.iter().zip(shown).chain(script) {
+            let ships = runtime
+                .ships
+                .iter()
+                .map(|s| (&s.object, !s.player || player_ship_shown));
+            for (prop, shown) in runtime.props.iter().zip(shown).chain(ships).chain(script) {
                 let Some(root) = prop.instance() else {
                     continue;
                 };

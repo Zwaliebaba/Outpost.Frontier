@@ -3210,11 +3210,13 @@ fn with_location_host<I: Interface, C: Clock, R>(
     }
     let single_player = !core.multiplayer;
     let frame = core.frame;
+    // `GetPlayerShipArchetypeId`: the player's ship archetype as the
+    // server last set it (`SendServerSetShipArch`), not the selected
+    // character's record, which the story's later changes leave stale.
     let player_ship_archetype = core
         .link
         .as_ref()
-        .and_then(|l| l.receiver.login.selected.as_ref())
-        .map_or(0, |r| r.ship_archetype);
+        .map_or(0, |l| l.receiver.player.ship_arch);
     let player_connection = core
         .link
         .as_ref()
