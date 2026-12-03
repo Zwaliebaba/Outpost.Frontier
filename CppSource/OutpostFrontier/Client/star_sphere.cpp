@@ -25,6 +25,8 @@
 #include "nebula_volume.h" // NebulaVolume::NoteStarGlow (port-only Direct3D 9 nebula)
 #endif
 #include "hud_widescreen.h"   // port-only (OUTPOST_FRONTIER_WIDESCREEN_SUPPORT)
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
+#include "oracle_mode.h" // Oracle instrumentation (P0.5)
 #include "pixel_format.h" // PixelFormatFromD3D / PixelFormatGetDesc (the routine / 005b7030)
 #include "player_behavior.h"
 #include "render/IRenderPipeline.h"
@@ -162,19 +164,38 @@ static FStarFxChild40* AllocChild40(float Field38, float Field3C)
         return TexShapeGetGpuHandle(Shape, 0);
     }
 
+    // Oracle instrumentation (P0.5): the format the pipeline gave a star shape's texture, as the
+    // alpha probe reads it -- the format class's candidate the Direct3D 8 driver took.
+    void OracleOnShapeFormat(char const* Name, bool bShape, int Result, int Format, unsigned char bHasAlpha)
+    {
+        if (!OracleModeActive())
+            return;
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "texformat");
+        J.Str("shape", Name);
+        J.Bool("found", bShape);
+        J.Int("result", Result);
+        J.Int("format", Format);
+        J.Bool("alpha", bHasAlpha != 0);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+
     // The alpha flag both probe sites write (the routine 0x0050e793..0x0050e7f7 into +0x2e4,
     // 0x0051175e..0x005117bd into the glow desc +0x4c): cleared, the id seeded with
     // (0); with a shape, Pipeline slot 50 (+0xc8, GetTextureFormat) on its
     // handle, and only a 0 result sets the flag -- ids 10..14 have alpha
     // (CMP 0xa JL / CMP 0xe JG), any other id takes the routine(id)'s +0x48 byte.
-    unsigned char ProbeShapeAlpha(FTexShape const* Shape)
+    unsigned char ProbeShapeAlpha(FTexShape const* Shape, char const* Name)
     {
         unsigned char bHasAlpha = 0;
         int Format = PixelFormatFromD3D(0);
+        int Result = 1; // Oracle instrumentation (P0.5): no call without a shape.
         if (Shape != nullptr)
         {
             IRenderPipeline* const Pipe = NeuronRuntime::Pipeline;
-            if (Pipe->GetTextureFormat(ResolveShapeTextureHandle(Shape), &Format) == 0)
+            Result = Pipe->GetTextureFormat(ResolveShapeTextureHandle(Shape), &Format);
+            if (Result == 0)
             {
                 if (Format >= 10 && Format <= 14)
                     bHasAlpha = 1;
@@ -182,6 +203,7 @@ static FStarFxChild40* AllocChild40(float Field38, float Field3C)
                     bHasAlpha = static_cast<unsigned char>(PixelFormatGetDesc(Format)->HasAlpha & 0xffu);
             }
         }
+        OracleOnShapeFormat(Name, Shape != nullptr, Result, Format, bHasAlpha);
         return bHasAlpha;
     }
 
@@ -198,7 +220,7 @@ static FStarFxChild40* AllocChild40(float Field38, float Field3C)
         FTexShape const* const Shape = G_StarSphereShapeDB.Find(Name);
         *CacheSlot = Shape;
         if (AlphaFlagSlot != nullptr)
-            *AlphaFlagSlot = ProbeShapeAlpha(Shape);
+            *AlphaFlagSlot = ProbeShapeAlpha(Shape, Name);
         return Shape;
     }
 
