@@ -381,8 +381,7 @@ impl ArchetypeVoices {
             listener.rolloff_factor,
         );
         let core = &self.core;
-        let matrix_result;
-        match &core.x3d {
+        let matrix_result = match &core.x3d {
             Some(x3d) => {
                 let calculated = x3d.calculate(
                     &listener_inputs(listener),
@@ -392,7 +391,7 @@ impl ArchetypeVoices {
                     &curve,
                 );
                 live.doppler = calculated.doppler;
-                matrix_result = Self::apply_matrix(live, calculated.matrix);
+                Self::apply_matrix(live, calculated.matrix)
             }
             None => {
                 let offset: [f64; 3] = core::array::from_fn(|i| {
@@ -412,9 +411,9 @@ impl ArchetypeVoices {
                         .map(|g| g * gain)
                         .collect();
                 live.doppler = 1.0;
-                matrix_result = Self::apply_matrix(live, matrix);
+                Self::apply_matrix(live, matrix)
             }
-        }
+        };
         if let Err(e) = matrix_result.and(Self::apply_ratio(live)) {
             self.failures
                 .error(&e, || describe(live.key.format, live.key.spatial));
