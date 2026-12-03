@@ -279,7 +279,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     match engine.audio_device() {
         Some(device) => writeln!(
             out,
-            "audio: device with {} output channels (mask 0x{:x}) at {} Hz, 3D {}, reverb {}",
+            "audio: device with {} output channels (mask 0x{:x}) at {} Hz, X3DAudio {}, reverb {}",
             device.output_channels(),
             device.channel_mask(),
             device.sample_rate(),
@@ -590,6 +590,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
                     report_timing(&timer, &mut out);
+                    if let Some(line) = cx
+                        .interface
+                        .audio_device()
+                        .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                    {
+                        writeln!(out, "{line}")?;
+                    }
                     return finish(&mut states, &mut cx, &mut out);
                 }
                 Pump::Events(events) => {
@@ -604,6 +611,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
 
@@ -615,6 +629,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         mark(&mut timer, 2);
         if cx.core.quit_posted {
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s

@@ -125,6 +125,18 @@ impl Failures {
     pub(crate) fn take(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending)
     }
+
+    /// Each failed call with its count, when any failed.
+    pub(crate) fn counts(&self) -> Option<String> {
+        (!self.counts.is_empty()).then(|| {
+            let parts: Vec<String> = self
+                .counts
+                .iter()
+                .map(|(call, n)| format!("{call} {n}"))
+                .collect();
+            parts.join(", ")
+        })
+    }
 }
 
 trait Context<T> {
@@ -736,6 +748,22 @@ impl AudioDevice {
         let mut out = self.voices.failures.take();
         out.extend(self.streams.failures().take());
         out
+    }
+
+    /// The failed calls' counts, for the console at exit: the voices'
+    /// and the streams', or none when nothing failed.
+    #[must_use]
+    pub fn failure_summary(&self) -> Option<String> {
+        let voices = self.voices.failures.counts();
+        let streams = self.streams.failures().counts();
+        if voices.is_none() && streams.is_none() {
+            return None;
+        }
+        Some(format!(
+            "audio: failed calls: voices {}; streams {}",
+            voices.as_deref().unwrap_or("none"),
+            streams.as_deref().unwrap_or("none")
+        ))
     }
 }
 
