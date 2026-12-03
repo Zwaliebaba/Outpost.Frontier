@@ -649,6 +649,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // The intro menu entered a state this frame: the C++ returns before
         // `BeginClientRenderFrame`, so the frame is neither drawn nor
         // presented and the screen keeps the frame before it.
+        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             continue;
         }
@@ -658,6 +659,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: true,
+            sounds_ticked,
             fade: None,
         };
         // The current state's effects (the space state's
