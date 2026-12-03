@@ -67,7 +67,7 @@ pub struct NnExit {
     pub button_text: [Option<NodeId>; 2],
     /// `bCursorDrawFlag`: what `NnModalPauseGame` returned (D1190).
     pub cursor_draw_flag: bool,
-    /// `bImmediate`: `Update` quits at once (D1190).
+    /// `bImmediate`: `Update` quits at once (D1296).
     pub immediate: bool,
 }
 
@@ -170,7 +170,7 @@ impl NnExit {
     }
 
     /// `Close` and, on a quit, `DestroyWindow`: the mouse released (the
-    /// tick's resume and the unset `ResultFn` are D1190's), the dialog's
+    /// tick's resume is D1190's, the unset `ResultFn` D1296's), the dialog's
     /// tree deleted with the window back in its node, so its destructor
     /// pops the input focus and drops its events, then the game window's
     /// destruction asked of the client.
