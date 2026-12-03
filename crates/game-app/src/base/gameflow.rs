@@ -416,6 +416,10 @@ pub fn base_frame(
     with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
         nav.run_update_actions(ui, room, calls);
     });
+    // The launch tab's `RequestGameflowMissionBriefing`.
+    if host.take_launch() {
+        state.mission_briefing = true;
+    }
     if !skip_local_server_tick
         && tick_room_scene(&mut state.ms_remainder, controller, dt, server, host)
     {

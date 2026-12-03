@@ -131,6 +131,11 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// Whether the NavBar launched since the last take
+    /// (`RequestGameflowMissionBriefing`).
+    fn take_launch(&mut self) -> bool {
+        false
+    }
     /// The NavBar's click this frame, if any ([`super::nav_bar::NavBar::take_click`]).
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         None

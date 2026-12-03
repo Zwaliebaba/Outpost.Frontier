@@ -193,6 +193,44 @@ pub struct ClientLocationHost<'a> {
     /// The HUD command dispatcher's registry the script manager's face
     /// registers with, when the client keeps one.
     pub events: Option<&'a RefCell<crate::hud_events::HudEvents>>,
+    /// `CheckLaunchEquipment`'s finds in the player's equipment: an
+    /// equipped engine, power plant and scanner (none without the list).
+    pub launch_equipment: LaunchEquipment,
+    /// The NavBar launched (`RequestGameflowMissionBriefing`) since the
+    /// last take.
+    pub launched: bool,
+}
+
+/// What `CheckLaunchEquipment` finds among the player's equipped items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaunchEquipment {
+    /// An equipped engine (`AClassEngine`).
+    pub engine: bool,
+    /// An equipped power plant (`AClassPower`).
+    pub power: bool,
+    /// An equipped scanner (`AClassScanner`).
+    pub scanner: bool,
+}
+
+impl LaunchEquipment {
+    /// The finds over `equipment` (`is_equipped`, then the archetype's
+    /// class: power 0xb, engine 0xc, scanner 0x14).
+    #[must_use]
+    pub fn of(equipment: &[game_sim::protocol::records::EquipRecord], game: &GameData) -> Self {
+        let mut out = Self::default();
+        for item in equipment.iter().filter(|e| e.equipped != 0) {
+            let Some(arch) = game.archetypes.equipment.get(&item.arch_id) else {
+                continue;
+            };
+            match arch.class() {
+                0xB => out.power = true,
+                0xC => out.engine = true,
+                0x14 => out.scanner = true,
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 /// The parts a host borrows that are the location's own until the client
@@ -265,6 +303,8 @@ impl LocationParts {
             mission_responses: Vec::new(),
             dealer_input: None,
             events: None,
+            launch_equipment: LaunchEquipment::default(),
+            launched: false,
         }
     }
 }
@@ -1566,6 +1606,9 @@ impl LocationHost for ClientLocationHost<'_> {
             })
             .collect()
     }
+    fn take_launch(&mut self) -> bool {
+        std::mem::take(&mut self.launched)
+    }
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         let ui = self.ui.as_deref_mut()?;
         let id = ui.find_by_name(super::nav_bar::NAME)?;
@@ -1590,6 +1633,9 @@ impl LocationHost for ClientLocationHost<'_> {
             behaviors: db.room(room).map(|r| &r.script_behaviors),
             cameras,
             dealer_input: self.dealer_input.as_ref(),
+            launch_equipment: self.launch_equipment,
+            player_ship_archetype: self.player_ship_archetype,
+            launch: false,
             notify: Vec::new(),
             starts: Vec::new(),
         };
@@ -1598,7 +1644,19 @@ impl LocationHost for ClientLocationHost<'_> {
                 f(nav, ui, &mut calls);
             }
         });
-        let NavCalls { notify, starts, .. } = calls;
+        let NavCalls {
+            notify,
+            starts,
+            launch,
+            ..
+        } = calls;
+        if launch {
+            // `RequestGameflowMissionBriefing` (no Gf ship, D1706), then the
+            // bar destroyed with its room controls, which are its children.
+            self.set_fade_immediate(1.0);
+            self.launched = true;
+            self.nav_bar_destroy();
+        }
         for start in starts {
             match start {
                 NavStart::Script {
@@ -1857,6 +1915,12 @@ struct NavCalls<'b> {
     /// The room's cameras (`RoomData::cameras`).
     cameras: &'b [RoomCamera],
     dealer_input: Option<&'b InventoryInput>,
+    /// `CheckLaunchEquipment`'s finds.
+    launch_equipment: LaunchEquipment,
+    /// `GetPlayerShipArchetypeId`.
+    player_ship_archetype: u32,
+    /// The launch the bar asked for.
+    launch: bool,
     /// `RoomControlNotifyControllers`' values, in order.
     notify: Vec<i32>,
     /// The sequences the bar's step started, in order, played after it.
@@ -1968,6 +2032,19 @@ impl NavBarCalls for NavCalls<'_> {
     /// `NnInventoryOpenDealer` under the NeuroNet bar's inventory button
     /// (`NnMainButtonGetPanelButton(0x66)`), then the bar's re-open of the
     /// panel (D1135) stood in by [`inventory::panel_opened`] at once.
+    /// `CheckLaunchEquipment` and the player's ship archetype: with both,
+    /// the launch is asked for. The missing item's voice line and rollover
+    /// are not played (D1431).
+    fn launch(&mut self) {
+        let e = self.launch_equipment;
+        if !(e.engine && e.power && e.scanner) {
+            return;
+        }
+        if self.player_ship_archetype == 0 {
+            return;
+        }
+        self.launch = true;
+    }
     fn open_dealer(&mut self, ui: &mut Ui, trade_mode: i32) {
         let Some(button) = ui.find_by_name(b"NNInventoryButton") else {
             return;
@@ -2127,6 +2204,63 @@ const GAME_OPT_CHARACTERS: u32 = 0x1c;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `CheckLaunchEquipment`'s finds: only equipped items count, by their
+    /// archetype's class (power 0xb, engine 0xc, scanner 0x14).
+    #[test]
+    fn the_launch_needs_an_equipped_engine_power_plant_and_scanner() {
+        use game_sim::protocol::records::EquipRecord;
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+        let Some(config) = game_sim::data::config::DataConfig::read(
+            &neuron_core::vfs::Host::new(&root),
+            b"OutpostFrontier.ini",
+        ) else {
+            println!("notice: outdir/ has no data; nothing was checked");
+            return;
+        };
+        let mut data = GameData::new();
+        data.load(
+            &neuron_core::vfs::Host::new(root.join("data")),
+            &config,
+            None,
+        );
+        let of_class = |class: u32| {
+            data.archetypes
+                .equipment
+                .iter()
+                .find(|(_, e)| e.class() == class)
+                .map(|(&id, _)| id)
+                .expect("an archetype of the class")
+        };
+        let item = |arch_id: u32, equipped: u8| EquipRecord {
+            count: 1,
+            health: 1.0,
+            arch_id,
+            id: 0,
+            equipped,
+            field_0f: 0,
+            hardpoint: Vec::new(),
+        };
+        let all = [
+            item(of_class(0xC), 1),
+            item(of_class(0xB), 1),
+            item(of_class(0x14), 1),
+        ];
+        assert_eq!(
+            LaunchEquipment::of(&all, &data),
+            LaunchEquipment {
+                engine: true,
+                power: true,
+                scanner: true
+            }
+        );
+        let mut cargo = all.clone();
+        cargo[2].equipped = 0;
+        assert!(
+            !LaunchEquipment::of(&cargo, &data).scanner,
+            "a scanner in the hold"
+        );
+    }
     use crate::audio::Silent;
 
     /// No files.
