@@ -152,10 +152,11 @@ impl Destruction {
         self.explosions.push(running);
     }
 
-    /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player, as
-    /// far as the collision groups go: `destroy_sub_objs(Damage, true)`
-    /// destroys the groups the list gives a fate, and each one that
-    /// separates is answered as `notify(7)` does ([`Destruction::separate`]).
+    /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player:
+    /// `destroy_sub_objs(Damage, true)` disconnects the attached items the
+    /// list gives a fate, each one that comes off answered as `notify(5)`
+    /// does, then destroys the groups the list gives a fate, each one that
+    /// separates answered as `notify(7)` does ([`Destruction::separate`]).
     pub fn receive_damage(
         &mut self,
         key: GameobjKey,
@@ -179,6 +180,19 @@ impl Destruction {
             inflictor_id: list.inflictor_id,
             ..Default::default()
         };
+        // `destroy_equipment` first: each attached item that comes off is
+        // the owner's `notify(5)`, with its separation explosion (the owner
+        // lives).
+        for separation in cx.world.client_destroy_equipment(handle, &list) {
+            self.spawn_part_debris(
+                separation.piece,
+                None,
+                separation.debris_type,
+                separation.separation_explosion,
+                separation.owner,
+                cx,
+            );
+        }
         for separation in cx.world.client_destroy_groups(handle, &list) {
             self.separate(separation, cx);
         }
@@ -189,8 +203,8 @@ impl Destruction {
     /// record for an unknown one), and unless the owner is being destroyed
     /// (`Slot154`, never for a live owner here) the group's
     /// `separation_explosion` starts on it at the owner's position. The
-    /// owner's effects on the piece's instance do not move to it
-    /// (`CliEffectListDetachPart`; D1429). Without debris archetypes
+    /// owner's effects on the piece's instance move to it
+    /// (`CliEffectListDetachPart`). Without debris archetypes
     /// nothing is made.
     pub fn separate(
         &mut self,
@@ -244,6 +258,7 @@ impl Destruction {
         };
         let key = debris.key;
         self.debris.push(debris);
+        move_part_effects(owner, piece, key, cx);
         if explosion == 0 {
             return;
         }
@@ -347,6 +362,71 @@ impl Destruction {
             done(cx.world, cx.objects, key, running.action.owner);
         }
     }
+}
+
+/// `CliEffectListDetachPart(owner's list, piece's instance, debris)`: the
+/// owner's effects on the piece's instance tree leave its list, the live
+/// ones for the debris' list (following the debris), the rest stopped.
+fn move_part_effects(
+    owner: game_sim::object::ObjHandle,
+    piece: game_sim::object::ObjHandle,
+    debris: GameobjKey,
+    cx: &mut DestructionCx<'_>,
+) {
+    let Some(owner_watch) = cx
+        .objects
+        .iter()
+        .find(|(_, o)| o.handle == Some(owner))
+        .map(|(k, _)| k.watch())
+    else {
+        return;
+    };
+    let Some(part) = cx
+        .world
+        .get(piece)
+        .and_then(|o| o.engine.instance)
+        .and_then(|i| i32::try_from(i.index()).ok())
+    else {
+        return;
+    };
+    let host = crate::space_effects::ObjectEffects {
+        objects: &*cx.objects,
+        view: &*cx.world,
+        lod: None,
+        fields: None,
+    };
+    let scene = cx.world.scene();
+    // `IsDescendant(parent, child)`: the child's parent chain reaches the
+    // parent (the parent itself counts).
+    let is_descendant = |parent: i32, child: i32| {
+        let mut at = u32::try_from(child)
+            .ok()
+            .map(neuron_core::scene::InstanceId::from_index);
+        while let Some(i) = at {
+            if i32::try_from(i.index()).ok() == Some(parent) {
+                return true;
+            }
+            at = scene.instance_parent(Some(i));
+        }
+        false
+    };
+    let watch = debris.watch();
+    let fx = &mut *cx.fx;
+    cx.effects.with_object_list(owner_watch, |effects, list| {
+        effects.with_object_list(watch, |effects, new_list| {
+            list.detach_part(
+                part,
+                Some(crate::effect_spawn::NewOwner {
+                    list: new_list,
+                    watch,
+                }),
+                &is_descendant,
+                effects,
+                &host,
+                fx,
+            );
+        });
+    });
 }
 
 /// The context of an explosion's call.
