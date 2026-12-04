@@ -1116,7 +1116,7 @@ namespace
 
     // (thiscall on the queue the field, RET 8): (Gameobj, camera). No test of
     // either pointer.
-    void EnqueueObject(FClientGameobj* Go, FSpaceCamera* Cam)
+    void EnqueueObjectBody(FClientGameobj* Go, FSpaceCamera* Cam)
     {
         ICamera* const Camera = AsCamera(Cam);
 
@@ -1264,6 +1264,63 @@ namespace
         }
 
         PushNode(Bucket, Go, DistSq, Lod);
+    }
+
+    // Oracle instrumentation (P0.5): the nodes the buckets hold.
+    size_t OracleQueuedNodes()
+    {
+        size_t Count = 0;
+        for (unsigned B = 0; B < kDrawBucketCount; ++B)
+            Count += G_Buckets[B].Nodes.size();
+        return Count;
+    }
+
+    // Oracle instrumentation (P0.5): a "spaceobj" record of each object the enqueue looks at
+    // (the escorts' draw, D1435) -- its id and manager kind, its position, the squared distance
+    // from the camera, whether a node was queued, and its archetype companion's render and LOD
+    // distances (+0x08, +0x0c; -1 without a companion).
+    void OracleOnEnqueue(FClientGameobj* Go, FSpaceCamera* Cam, bool bQueued)
+    {
+        ICamera* const Camera = AsCamera(Cam);
+        float const* const CamPos = Camera->GetPosition();
+        Vector const& Pos = Go->get_position();
+        const double Dx = static_cast<double>(Pos.x) - CamPos[0];
+        const double Dy = static_cast<double>(Pos.y) - CamPos[1];
+        const double Dz = static_cast<double>(Pos.z) - CamPos[2];
+        float Render = -1.0f;
+        float Lod = -1.0f;
+        if (Go->Object != nullptr && Go->Object->get_archetype() != nullptr &&
+            Go->Object->get_archetype()->Companion != nullptr)
+        {
+            unsigned char const* const Companion =
+                reinterpret_cast<unsigned char const*>(Go->Object->get_archetype()->Companion);
+            Render = *reinterpret_cast<float const*>(Companion + 0x08);
+            Lod = *reinterpret_cast<float const*>(Companion + 0x0c);
+        }
+        float const P[3] = {Pos.x, Pos.y, Pos.z};
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "spaceobj");
+        J.Uint("id", Go->get_id());
+        J.Int("kind", Go->ManagerKind);
+        J.FloatArray("pos", P, 3);
+        J.Float("dist", static_cast<float>(std::sqrt(Dx * Dx + Dy * Dy + Dz * Dz)));
+        J.Bool("queued", bQueued);
+        J.Float("render", Render);
+        J.Float("lod", Lod);
+        OracleSceneRecord(J.Finish());
+    }
+
+    void EnqueueObject(FClientGameobj* Go, FSpaceCamera* Cam)
+    {
+        if (!OracleModeActive())
+        {
+            EnqueueObjectBody(Go, Cam);
+            return;
+        }
+        size_t const Before = OracleQueuedNodes();
+        EnqueueObjectBody(Go, Cam);
+        OracleOnEnqueue(Go, Cam, OracleQueuedNodes() > Before);
     }
 
     // (thiscall on the queue, RET 8): the ObjDB bucket head for ManagerKind
@@ -2484,6 +2541,25 @@ namespace
     // it for the draw camera at Pos (its index in the star system's nebula list, -1 for none),
     // the enclosure and radius squared, and each nebula's fog amount (+0x294) and fog near
     // (+0x2ac) and far (+0x2b0) distances.
+    // Oracle instrumentation (P0.5): a new scene record set (OracleSceneBegin) and its
+    // "spacecam" record -- the camera's position, orientation (nine floats), half field of view
+    // in x, near plane and the draw range (the escorts' draw, D1435).
+    void OracleOnSpaceCamera(ICamera* Camera)
+    {
+        if (!OracleModeActive())
+            return;
+        OracleSceneBegin();
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "spacecam");
+        J.FloatArray("pos", Camera->GetPosition(), 3);
+        J.FloatArray("orient", Camera->GetOrientation(), 9);
+        J.Float("half_fov_x", Camera->GetHalfFovXDeg());
+        J.Float("near", Camera->GetZNear());
+        J.Float("range", G_SpaceDrawRange);
+        OracleSceneRecord(J.Finish());
+    }
+
     void OracleOnSpaceFields(float const* Pos)
     {
         if (!OracleModeActive())
@@ -2589,6 +2665,7 @@ void SpaceObjDrawPass(FSpaceCamera* Cam, unsigned LayerFlags, unsigned Param2)
     G_DrawCtxParam2 = Param2;
     SelectFieldControllers(Cam);
     OracleOnSpaceFields(AsCamera(Cam)->GetPosition()); // Oracle instrumentation (P0.5)
+    OracleOnSpaceCamera(AsCamera(Cam));                 // Oracle instrumentation (P0.5)
 #ifdef OUTPOST_FRONTIER_DX9RENDERER
     // Port-only: which nebulae the Direct3D 9 volumetric nebula draws this frame, from inside
     // and from outside (nebula_volume.cpp); the opaque scene outside a nebula's core is drawn

@@ -891,6 +891,15 @@ pub enum ClientRequest {
     /// `StoryStarTick`, which `NN_MainButton::Update` runs after its
     /// slide and scale.
     StoryStarTick,
+    /// The targetable objects' pick of a click (`HudTargetableObjects::
+    /// OnEvent` 6, `PickUnderCursor`) in the window `window`, at `cursor`,
+    /// a press or a release; served against the session's world, it takes
+    /// the event when it picks (D1283).
+    HudPick {
+        window: NodeId,
+        cursor: (i32, i32),
+        down: bool,
+    },
     /// The rest of Delete Game's "yes" on the Load Game page `page`
     /// (`PageCharacterSelectSingle::Slot23`, from `G_LoginMgr.
     /// DestroyCharacter` on; D1103).
@@ -944,6 +953,27 @@ impl RequestParts<'_> {
                 }
             }
             ClientRequest::NnScreenDown => *self.nn_screen_up = false,
+            ClientRequest::HudPick {
+                window,
+                cursor,
+                down,
+            } => {
+                let (Some(session), Some(link)) = (self.session.as_deref_mut(), self.link.as_ref())
+                else {
+                    return;
+                };
+                let world = session.world();
+                if crate::hud::targetable_objects::serve_pick(
+                    ui,
+                    window,
+                    cursor,
+                    down,
+                    world,
+                    &link.receiver.objects,
+                ) {
+                    ui.mark_event_taken();
+                }
+            }
             ClientRequest::DropScannedCargo => self.drop_scanned_cargo(),
             ClientRequest::DeleteMissionMessage(id) => self.delete_mission_message(ui, id),
             ClientRequest::EndObjectiveBanner { window, pop } => {
@@ -3259,9 +3289,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             #[allow(clippy::cast_possible_truncation)]
             let dt = frame.frame_time as f32;
             let world = session.world();
+            app.scene.record = core.oracle.is_some();
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
+            // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
+            // records, which the next dump writes (D1435).
+            if let Some(run) = core.oracle.as_mut()
+                && let Some(camera) = app.cameras.active_camera()
+            {
+                let frame = run.script.frame();
+                run.script.scene_begin();
+                run.script
+                    .scene_record(crate::oracle::environment::space_camera_line(
+                        frame,
+                        &camera.camera,
+                        app.draw_range,
+                    ));
+                for note in &app.scene.notes {
+                    run.script
+                        .scene_record(crate::oracle::environment::space_object_line(frame, note));
+                }
+            }
         }
         if let Some(change) = app.music_change.take() {
             let frame = core.frame;
