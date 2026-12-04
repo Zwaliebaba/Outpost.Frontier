@@ -183,6 +183,32 @@ pub struct InventoryInput {
     /// `find_matching_cargo(arch, 0, 1.0f)` item (the list's records carry
     /// no mission flag: none is a mission item).
     pub carried: std::collections::BTreeMap<u32, i32>,
+    /// The player's list (`GetPlayerEquipDescListbaseline`), in its order,
+    /// with what the rows read of each item.
+    pub loadout: Vec<LoadoutRow>,
+    /// The views of the launchers' projectiles (`find_by_archetype`,
+    /// `GetEquipment`), for the missing-ammunition rows.
+    pub ammo_views: std::collections::BTreeMap<u32, StockedGood>,
+}
+
+/// An item of the player's list as the inventory's rows read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadoutRow {
+    /// `EquipDesc::Id`.
+    pub id: u16,
+    /// The archetype's view (`GetEquipment`, `find_by_archetype`,
+    /// `NnItemFilterMode`).
+    pub view: StockedGood,
+    pub count: i32,
+    pub health: f32,
+    pub equipped: bool,
+    /// `bMission`; the client's records carry none.
+    pub mission: bool,
+    /// `NnListHasLauncherFor(list, arch)`: a launcher of the list fires it.
+    pub has_launcher: bool,
+    /// The projectile archetype of a gun, mine dropper or countermeasure
+    /// dropper (`ProjectileArchetype`), when it names one.
+    pub ammo: Option<u32>,
 }
 
 impl InventoryInput {
@@ -298,6 +324,9 @@ pub struct NnInventory {
     pub control: WinControl,
     /// What the window reads; set by its owner after the factory made it.
     pub input: InventoryInput,
+    /// `+0x3a8`: the ids of the player's list as the open (property 0x48)
+    /// saved it, whose items sell at the used-goods rate.
+    pub saved_ids: Vec<u16>,
     /// `+0x35c`: an `NN_Dealer`.
     pub dealer_mode: bool,
     /// `+0x360`: the inventory's dealer.
@@ -2329,6 +2358,176 @@ impl NnInventory {
 
     // ---- the list -----------------------------------------------------------
 
+    /// `FInventoryShipModel::SortFrom` over the player's list: commodities
+    /// with a name (a ship view, filter 4, an archetype, not a mission
+    /// item) by `_wcsicmp`, a named record after an unnamed one; the rest
+    /// with the unusable last, then the mission items first, then by
+    /// class, then by archetype id. A bubble sort that swaps whole records
+    /// until a pass swaps nothing. The weapons' and equipment's usable test
+    /// needs the ship view's `FindHardpointForGood` (D1148): they count as
+    /// usable.
+    fn sorted_loadout(&self, ui: &Ui) -> Vec<LoadoutRow> {
+        struct Record {
+            row: LoadoutRow,
+            usable: bool,
+            name: Option<Vec<u16>>,
+        }
+        let view = self.ship_view.is_some();
+        let mut records: Vec<Record> = self
+            .input
+            .loadout
+            .iter()
+            .map(|row| {
+                let filter = row.view.filter_mode;
+                let usable =
+                    !(row.view.arch_good.is_some() && view && filter == 1) || row.has_launcher;
+                let name = row
+                    .view
+                    .equipment
+                    .as_ref()
+                    .filter(|_| view && filter == 4 && !row.mission)
+                    .map(|e| ids_text(ui.catalogs.as_deref(), e.ids_name.cast_unsigned(), 0x40));
+                Record {
+                    row: row.clone(),
+                    usable,
+                    name,
+                }
+            })
+            .collect();
+        loop {
+            let mut sorted = true;
+            for i in 0..records.len().saturating_sub(1) {
+                let (a, b) = (&records[i], &records[i + 1]);
+                let swap = match (&a.name, &b.name) {
+                    (Some(_), None) => true,
+                    (Some(x), Some(y)) => wcsicmp(x, y) == std::cmp::Ordering::Greater,
+                    (None, Some(_)) => false,
+                    (None, None) => {
+                        if !a.usable && b.usable {
+                            true
+                        } else if a.usable == b.usable {
+                            if !a.row.mission && b.row.mission {
+                                true
+                            } else if a.row.mission == b.row.mission {
+                                let class = |r: &Record| {
+                                    r.row.view.equipment.as_ref().map_or(0, |e| e.class_type)
+                                };
+                                class(a) > class(b)
+                                    || (class(a) == class(b)
+                                        && a.row.view.arch_id > b.row.view.arch_id)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if swap {
+                    records.swap(i, i + 1);
+                    sorted = false;
+                }
+            }
+            if sorted {
+                break;
+            }
+        }
+        records.into_iter().map(|r| r.row).collect()
+    }
+
+    /// `RefreshItemList`'s rows of the player's list, with a ship
+    /// (`LoadShip` keeps no loadout without one): each item (an equipped
+    /// weapon or equipment is the hardpoint rows', which need the ship
+    /// view: D1148) with its market price (a commodity's, else times its
+    /// health; the used-goods rate for a non-commodity, non-combinable good
+    /// of the saved list in a base that buys and sells it), its health,
+    /// its equip toggle and its usable test; then a row for each launcher's
+    /// projectile the list does not carry, once each.
+    fn fill_loadout_rows(&mut self, ui: &mut Ui, counter: &mut i32) {
+        if self.dealer_mode || self.input.ship_arch_id == 0 {
+            return;
+        }
+        let rows = self.sorted_loadout(ui);
+        let market = self.input.market.clone();
+        for row in &rows {
+            let good = row.view.arch_good.as_ref();
+            let filter = row.view.filter_mode;
+            let mut price = 0;
+            if let (Some(good), Some(m)) = (good, market.as_deref()) {
+                let kind = client_market::transaction_type(&m.market, good.id);
+                if kind == 0 || kind == 1 {
+                    let unit = client_market::price(&m.market, good.id);
+                    price = if filter == 4 {
+                        trunc_to_i32(f64::from(unit))
+                    } else {
+                        trunc_to_i32(f64::from(unit) * f64::from(row.health))
+                    };
+                    if kind == 0
+                        && filter != 4
+                        && !good.combinable
+                        && self.saved_ids.contains(&row.id)
+                    {
+                        price = trunc_to_i32(
+                            f64::from(price) * 0.300_000_011_920_928_96 + 0.499_989_986_419_677_73,
+                        );
+                    }
+                }
+            }
+            let health = trunc_to_i32(f64::from(row.health) * 100.0);
+            let toggle = good.is_some() && filter != 1 && filter != 4;
+            let equipped = toggle && row.equipped;
+            if (filter == 0 || filter == 2) && equipped {
+                continue;
+            }
+            let usable = if self.mode == 1 {
+                row.has_launcher
+            } else {
+                true
+            };
+            let _ = self.fill_item_row(
+                ui,
+                counter,
+                &row.view,
+                filter,
+                row.count,
+                RowArgs {
+                    price,
+                    health,
+                    show_toggle: toggle,
+                    equipped,
+                    mission: row.mission,
+                    usable,
+                    ..RowArgs::default()
+                },
+            );
+        }
+        let mut listed: Vec<u32> = Vec::new();
+        for row in &rows {
+            let Some(ammo) = row.ammo else {
+                continue;
+            };
+            if self.input.carried.contains_key(&ammo) || listed.contains(&ammo) {
+                continue;
+            }
+            let Some(view) = self.input.ammo_views.get(&ammo).cloned() else {
+                continue;
+            };
+            let _ = self.fill_item_row(
+                ui,
+                counter,
+                &view,
+                1,
+                0,
+                RowArgs {
+                    health: 100,
+                    always_show_count: true,
+                    ..RowArgs::default()
+                },
+            );
+            listed.push(ammo);
+        }
+    }
+
     /// `RefreshItemList` over the ship model's loadout. Without a ship the
     /// loadout is empty (`LoadShip` keeps nothing), so the list has no row:
     /// the credits, the rows hidden, the scroll range, the info card. The
@@ -2338,7 +2537,8 @@ impl NnInventory {
             let text = format_grouped_number(ui, self.input.credits, IDS_CREDITS);
             ui.property(cash, Property::SetText(Some(&text)));
         }
-        let counter = 0;
+        let mut counter = 0;
+        self.fill_loadout_rows(ui, &mut counter);
         self.field_4e6 = false;
         self.field_910 = 0;
         self.update_row_visibility(ui, counter);
@@ -3331,6 +3531,8 @@ impl NnInventory {
             });
         }
         self.result_4e5 = true;
+        // `+0x3a8`: the player's list saved.
+        self.saved_ids = self.input.loadout.iter().map(|r| r.id).collect();
         if trade == 1 {
             self.set_mode(ui, id, 4, true);
         } else if trade == 2 || trade == 3 {
@@ -3904,5 +4106,85 @@ mod tests {
         };
         assert_eq!(cash.value, -60);
         assert!(buy_messages(&mut market, 7, &buy).is_empty(), "none left");
+    }
+
+    fn cargo(id: u16, arch_id: u32, filter_mode: i32, class_type: u32) -> LoadoutRow {
+        LoadoutRow {
+            id,
+            view: StockedGood {
+                arch_id,
+                filter_mode,
+                equipment: Some(super::super::market::EquipmentView {
+                    class_type,
+                    ..Default::default()
+                }),
+                arch_good: Some(super::super::market::ArchGoodView {
+                    id: arch_id + 1000,
+                    ..Default::default()
+                }),
+                ..StockedGood::default()
+            },
+            count: 3,
+            health: 1.0,
+            equipped: false,
+            mission: false,
+            has_launcher: false,
+            ammo: None,
+        }
+    }
+
+    /// With a ship the player's list sorts as `SortFrom` does (here by
+    /// class, then archetype) and its rows count under their filter; a
+    /// launcher whose projectile the list does not carry adds an
+    /// ammunition row once. Without a ship nothing lists.
+    #[test]
+    fn the_players_list_fills_the_rows_with_a_ship() {
+        let mut window = NnInventory::new_inventory();
+        window.ship_view = None;
+        window.input.ship_arch_id = 5;
+        window.input.loadout = vec![cargo(1, 30, 3, 7), cargo(2, 20, 3, 7), cargo(3, 10, 3, 2)];
+        let ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let order: Vec<u16> = window.sorted_loadout(&ui).iter().map(|r| r.id).collect();
+        assert_eq!(order, [3, 2, 1], "by class, then archetype");
+
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        window.mode = 3;
+        let mut counter = 0;
+        window.fill_loadout_rows(&mut ui, &mut counter);
+        assert_eq!(counter, 3, "the cargo bay's rows");
+        window.mode = 4;
+        let mut counter = 0;
+        window.fill_loadout_rows(&mut ui, &mut counter);
+        assert_eq!(counter, 0, "no commodity");
+
+        let mut gun = cargo(4, 40, 0, 1);
+        gun.ammo = Some(41);
+        window.input.loadout.push(gun);
+        window.input.ammo_views.insert(
+            41,
+            StockedGood {
+                arch_id: 41,
+                filter_mode: 1,
+                arch_good: Some(super::super::market::ArchGoodView {
+                    id: 1041,
+                    ..Default::default()
+                }),
+                ..StockedGood::default()
+            },
+        );
+        window.mode = 1;
+        let mut counter = 0;
+        window.fill_loadout_rows(&mut ui, &mut counter);
+        assert_eq!(counter, 1, "the missing ammunition's row");
+        window.input.carried.insert(41, 10);
+        let mut counter = 0;
+        window.fill_loadout_rows(&mut ui, &mut counter);
+        assert_eq!(counter, 0, "carried: no row");
+
+        window.input.ship_arch_id = 0;
+        window.mode = 3;
+        let mut counter = 0;
+        window.fill_loadout_rows(&mut ui, &mut counter);
+        assert_eq!(counter, 0, "no ship, no list");
     }
 }
