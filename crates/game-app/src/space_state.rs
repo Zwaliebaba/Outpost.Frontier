@@ -457,6 +457,28 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     });
 }
 
+/// `G_SpaceColor`'s initial value.
+pub const SPACE_COLOR: [u8; 3] = [0, 0, 0x40];
+
+/// The clear colour the end of `DrawScene` leaves (`+0xe9` to `+0xeb`):
+/// the system's `space_color`, or with a field controller whose fog amount
+/// (`GetFloat294`) is at least 1, its `FillFogRgb` colour times 255
+/// through `ftol`, byte by byte.
+pub fn next_clear_color(app: &mut SpaceApp) -> [u8; 3] {
+    let controller = app.fields.controller;
+    let Some(n) = controller.and_then(|i| app.nebulae.as_mut()?.get_mut(i)) else {
+        return app.space_color;
+    };
+    if n.fog_amount < 1.0 || n.fog_amount.is_nan() {
+        return app.space_color;
+    }
+    n.fill_fog_rgb(&mut app.rand).map(|c| {
+        let [low, ..] =
+            neuron_core::num::trunc_to_i32(f64::from(c) * f64::from(255.0f32)).to_le_bytes();
+        low
+    })
+}
+
 /// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
 /// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
 /// sphere and the client objects' models updated for the active camera.
@@ -477,6 +499,13 @@ pub fn update_scene<T>(
             .data_source()
             .and_then(|source| crate::star_system::StarSystemFile::load(source, &path));
         app.scene.set_system(file.as_ref(), &path);
+        // `StarSysLoadIni`'s `space_color`, which the camera's install
+        // clears with (`StarSysGetFogColor` outside a nebula's core).
+        if let Some(color) = file.as_ref().and_then(|f| f.space_color) {
+            app.space_color = color;
+            app.clear_color = color;
+            app.clear_next = color;
+        }
         let star_arch = world
             .data_source()
             .and_then(|source| source.read(crate::star_sphere::STAR_ARCH));
@@ -506,6 +535,9 @@ pub fn update_scene<T>(
         .star_billboards
         .clone_from(&app.scene.star_billboards);
     update_suns(app, link, world, player, first_person, camera, dt);
+    // The end of `DrawScene`: the colour the next frame clears with.
+    app.clear_color = app.clear_next;
+    app.clear_next = next_clear_color(app);
 }
 
 /// The suns' effects for the frame: each star's kept state made from what
@@ -753,6 +785,15 @@ pub struct SpaceApp {
     /// The system's draw range (`G_SpaceDrawRange`: its `space_farclip`
     /// less 1000, at least 0; 20000 without one).
     pub draw_range: f32,
+    /// `G_SpaceColor`: the system's `space_color` (0, 0, 0x40 until one
+    /// is read).
+    pub space_color: [u8; 3],
+    /// The camera's clear colour this frame's draw clears with
+    /// (`GameCameraClear`): what the previous frame's scene left.
+    pub clear_color: [u8; 3],
+    /// The clear colour this frame's scene leaves for the next
+    /// ([`next_clear_color`]).
+    pub clear_next: [u8; 3],
     /// The HUD camera's event state, shared with the client's command
     /// dispatcher ([`crate::hud_camera`]).
     pub hud_camera: crate::hud_camera::SharedHudCamera,
@@ -843,6 +884,9 @@ impl SpaceApp {
                 nebula: true,
             },
             draw_range: 20_000.0,
+            space_color: SPACE_COLOR,
+            clear_color: SPACE_COLOR,
+            clear_next: SPACE_COLOR,
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
             scene: crate::space_scene::SpaceScene::default(),
             script: crate::space_camera_script::ScriptCamera::new(),
@@ -1668,6 +1712,34 @@ mod tests {
     use neuron_core::net::transport::loopback;
 
     use crate::receiver::ClientReceiver;
+
+    /// The end of `DrawScene`'s clear colour (D2037): the system's
+    /// `space_color` outside a nebula's core; inside one (the field
+    /// controller's fog amount at 1), its fog colour times 255, byte by
+    /// byte; the frame clears with the colour the previous frame left.
+    #[test]
+    fn the_clear_colour_is_the_space_colour_or_the_nebulas_fog() {
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        assert_eq!(app.clear_color, SPACE_COLOR);
+        app.space_color = [10, 40, 80];
+        assert_eq!(next_clear_color(&mut app), [10, 40, 80]);
+
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.size = neuron_core::math::Vector {
+            x: 100.0,
+            y: 100.0,
+            z: 100.0,
+        };
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_color = [0.5, 0.25, 0.125];
+        n.background_lightning.duration = 0.0;
+        n.fog_amount = 0.5;
+        app.nebulae = Some(vec![n]);
+        app.fields.controller = Some(0);
+        assert_eq!(next_clear_color(&mut app), [10, 40, 80], "not in the core");
+        app.nebulae.as_mut().unwrap()[0].fog_amount = 1.0;
+        assert_eq!(next_clear_color(&mut app), [127, 63, 31]);
+    }
 
     /// The player's ship takes the archetype `SendServerSetShipArch` set
     /// (`GetPlayerShipArchetypeIdbaseline`), as after a purchase, where it
