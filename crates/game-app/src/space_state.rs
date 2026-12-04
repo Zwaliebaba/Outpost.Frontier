@@ -841,6 +841,9 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
     pub hit_effects: crate::hit_effects::HitEffects,
+    /// The `[AUDIO]` game option this frame, which the engines' sounds
+    /// read.
+    pub audio_option: i32,
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
@@ -961,6 +964,7 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
+            audio_option: 0,
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
@@ -1773,6 +1777,7 @@ pub fn sweep_weapons<T, S>(
             dt,
             player_id: link.receiver.player.character_id,
             voices: &mut link.receiver.player.nn_voice_requests,
+            audio: app.audio_option,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);

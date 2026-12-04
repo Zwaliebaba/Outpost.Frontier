@@ -24,6 +24,7 @@ pub mod destruction;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
+pub mod engine_sound;
 pub mod environment;
 pub mod equip_fx;
 pub mod equip_light;
