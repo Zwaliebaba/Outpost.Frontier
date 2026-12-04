@@ -43,6 +43,10 @@ pub trait SoundCalls {
     /// `BindClientBackgroundMusic` and its source's `IsFinished`: false
     /// without a background music source.
     fn background_music_finished(&mut self) -> bool;
+    /// `BindClientBackgroundMusic` finds a background music source.
+    fn background_music_bound(&mut self) -> bool {
+        false
+    }
     /// `LookupClientVoice(voice)` found a profile (the HUD's comm).
     fn has_voice(&self, _voice: u32) -> bool {
         false
@@ -196,6 +200,12 @@ pub trait SoundSources {
     /// `SetStartOffset` (vtable +0x64): a playing source rewound to
     /// `offset` milliseconds.
     fn set_start_offset(&mut self, source: SourceKey, offset: i32);
+    /// `SetClientSoundSourceCone(inner, outer)` and
+    /// `SetClientSoundSourceConeOutsideVolume(outside)`. Nothing by
+    /// default.
+    fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
+        let _ = (source, inner, outer, outside);
+    }
 }
 
 /// The client's sound archetypes the game asks about and plays without a
@@ -343,6 +353,12 @@ impl SoundSources for SoundLayer<'_, '_> {
     fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
         if let Some(s) = self.sound.source_mut(source) {
             s.set_pitch(pitch);
+        }
+    }
+    fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_cone(inner, outer);
+            s.set_cone_outside_volume(outside);
         }
     }
     fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
@@ -631,6 +647,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
         self.sound
             .background_finished(&mut self.env, Background::Music)
     }
+    fn background_music_bound(&mut self) -> bool {
+        self.sound.background(Background::Music).is_some()
+    }
     fn has_voice(&self, voice: u32) -> bool {
         self.sound.voices.get(voice).is_some()
     }
@@ -805,6 +824,9 @@ impl SoundCalls for Logged<'_> {
     /// Not a logged call: the C++ hook logs the calls that change the sound.
     fn background_music_finished(&mut self) -> bool {
         self.inner.background_music_finished()
+    }
+    fn background_music_bound(&mut self) -> bool {
+        self.inner.background_music_bound()
     }
     // `PlayClientSoundArch` and the source calls are not logged by the
     // reference's oracle.

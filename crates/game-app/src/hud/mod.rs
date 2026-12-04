@@ -120,6 +120,15 @@ pub struct RenderOut {
     pub voices: u32,
 }
 
+/// `HudStatusIsTurretView` and `HudStatusIsRearView`: the status panel's
+/// two views (`+0x5b9`, `+0x5ba`); both false without the panel.
+#[must_use]
+pub fn status_views(ui: &Ui) -> (bool, bool) {
+    ui.registered()
+        .find_map(|id| ui.widget::<status::HudStatus>(id))
+        .map_or((false, false), |s| (s.state.turret_view, s.state.rear_view))
+}
+
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
 /// draw (`HudCameraDraw`) runs when the camera watches an object and the
 /// interface and HUD options are on: every element's `Render` in the
@@ -134,14 +143,7 @@ pub fn render(
     mut steer: steer::SteerFrame,
     waypoint_frame: Option<WaypointFrame<'_>>,
 ) -> RenderOut {
-    // `HudStatusIsTurretView`, `HudStatusIsRearView`.
-    if let Some(s) = ui
-        .registered()
-        .find_map(|id| ui.widget::<status::HudStatus>(id))
-    {
-        steer.turret_view = s.state.turret_view;
-        steer.rear_view = s.state.rear_view;
-    }
+    (steer.turret_view, steer.rear_view) = status_views(ui);
     let target_panel = hud
         .items
         .iter()
@@ -849,6 +851,7 @@ pub fn apply_panel_commands(
         objects,
         fires,
         voices,
+        toggles: toggles_state,
     } = client;
     let mut out = Vec::new();
     // `GetAimPoint` of the targetable objects, where the fire commands aim.
@@ -893,11 +896,15 @@ pub fn apply_panel_commands(
             status::ShipCommand::Afterburner(on) => {
                 crate::player_behavior::PlayerShip { world, ship }.afterburner(on);
             }
-            status::ShipCommand::AutoAvoidance(on) => {
-                crate::player_behavior::PlayerShip { world, ship }.auto_avoidance(on);
+            status::ShipCommand::ToggleAutoAvoidance => {
+                toggles_state.auto_avoidance = !toggles_state.auto_avoidance;
+                crate::player_behavior::PlayerShip { world, ship }
+                    .auto_avoidance(toggles_state.auto_avoidance);
             }
-            status::ShipCommand::AutoLevel(on) => {
-                crate::player_behavior::PlayerShip { world, ship }.auto_level(on);
+            status::ShipCommand::ToggleAutoLevel => {
+                toggles_state.auto_level = !toggles_state.auto_level;
+                crate::player_behavior::PlayerShip { world, ship }
+                    .auto_level(toggles_state.auto_level);
             }
             // The first update with a view: group 0 stored from the active
             // launchers when it is new, else activated.
@@ -910,6 +917,10 @@ pub fn apply_panel_commands(
                     toggles.text = Some(groups.store_active(world, ship, 0));
                     groups.current = 0;
                 }
+            }
+            // `StoreActive(group)`, which sends the groups.
+            status::ShipCommand::StoreGroup(group) => {
+                toggles.text = Some(groups.store_active(world, ship, group));
             }
             // A group selected: the current one stored first.
             status::ShipCommand::SelectGroup(group) => {
@@ -1255,6 +1266,8 @@ pub struct PlayerCommandState<'a> {
     /// The NeuroNet voice lines asked for (`NnVoiceEnqueue`; the client's
     /// [`crate::client::ClientCore::nn_voice_requests`]).
     pub voices: &'a mut Vec<(u32, bool)>,
+    /// The status panel's auto-level and auto-avoidance toggles.
+    pub toggles: &'a mut status::StatusToggles,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

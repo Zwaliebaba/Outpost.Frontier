@@ -150,3 +150,103 @@ fn the_panels_handlers_ask_the_client_for_their_commands() {
         assert_eq!(asked, [crate::client::ClientRequest::HudPanelCommands]);
     }
 }
+
+/// `USER_ASSIGN_WEAPON_GROUP1` to 6 (D2002's store): the client stores
+/// the active launchers as the group and sends the groups (`StoreActive`,
+/// `SendToServer`).
+#[test]
+fn the_assign_keys_store_the_weapon_group_and_send_the_groups() {
+    use game_sim::protocol::common::SetWeaponGroup;
+    use game_sim::protocol::{CommonMessage, ToServer};
+
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let item = status::create(&mut neuron_core::ini::IniReader::new(), &mut ui).expect("the panel");
+    let id = item.window().expect("a window");
+    // The panel's key taken (`status`'s tests): group 3's store pending.
+    ui.widget_mut::<status::HudStatus>(id)
+        .unwrap()
+        .state
+        .pending
+        .push(status::ShipCommand::StoreGroup(2));
+    let mut world = game_sim::object::World::new(
+        std::sync::Arc::new(game_sim::data::config::GameData::default()),
+        game_sim::object::world::WorldConfig::default(),
+    );
+    let mut groups = weapon_groups::WeaponGroups::default();
+    let mut fires = Vec::new();
+    let out = apply_panel_commands(
+        &mut ui,
+        &mut world,
+        None,
+        PlayerCommandState {
+            groups: &mut groups,
+            equipment: &[],
+            ship_arch: 0,
+            single_player: true,
+            credits: 0,
+            objects: None,
+            fires: &mut fires,
+            toggles: &mut status::StatusToggles::default(),
+        },
+    );
+    // Without a ship the group is stored empty.
+    assert_eq!(groups.groups.iter().map(|g| g.id).collect::<Vec<_>>(), [2]);
+    assert_eq!(
+        out,
+        [ToServer::Common(CommonMessage::SetWeaponGroup(
+            SetWeaponGroup {
+                data: b"\n".to_vec()
+            }
+        ))]
+    );
+}
+
+/// The auto-level and auto-avoidance toggles are the client's (the
+/// reference's process globals): a new HUD flips them on from where the
+/// last one left them.
+#[test]
+fn the_toggles_outlive_the_status_panel() {
+    let mut toggles = status::StatusToggles::default();
+    assert_eq!(
+        toggles,
+        status::StatusToggles {
+            auto_level: true,
+            auto_avoidance: false
+        }
+    );
+    for flips in [1, 2] {
+        // A new HUD each time.
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let item =
+            status::create(&mut neuron_core::ini::IniReader::new(), &mut ui).expect("the panel");
+        let id = item.window().expect("a window");
+        let pending = &mut ui
+            .widget_mut::<status::HudStatus>(id)
+            .unwrap()
+            .state
+            .pending;
+        pending.push(status::ShipCommand::ToggleAutoLevel);
+        pending.push(status::ShipCommand::ToggleAutoAvoidance);
+        let mut world = game_sim::object::World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        let _ = apply_panel_commands(
+            &mut ui,
+            &mut world,
+            None,
+            PlayerCommandState {
+                groups: &mut weapon_groups::WeaponGroups::default(),
+                equipment: &[],
+                ship_arch: 0,
+                single_player: true,
+                credits: 0,
+                objects: None,
+                fires: &mut Vec::new(),
+                toggles: &mut toggles,
+            },
+        );
+        let odd = flips % 2 == 1;
+        assert_eq!((toggles.auto_level, toggles.auto_avoidance), (!odd, odd));
+    }
+}

@@ -412,8 +412,14 @@ fn the_space_entry_makes_the_neuronet_bar_before_the_servers_part() {
     crate::neuronet::register(&mut ui.factory);
     run_with(ui, "quit\n", &calls, &mut start, |_, cx| {
         let mut space = SpaceEnvironment::default();
+        assert!(!cx.core.loading_screen.started);
         // No answer to the ship request: the entry fails after the bar.
         assert!(!space.init(cx, 0));
+        // `InitSpaceState`'s `LoadingScreenStart`: started, its frame
+        // drawn (none presented without an engine).
+        assert!(cx.core.loading_screen.started);
+        assert!(cx.core.loading_screen.clear);
+        assert_eq!(cx.core.loading_screen.presented, 0);
         let bar = cx.core.nn_main_button.expect("the NeuroNet bar");
         assert_eq!(cx.interface.node(bar).unwrap().name(), b"NN_MainButton");
         assert!(space.hud.is_none(), "no HUD without a launch");
@@ -754,6 +760,38 @@ fn the_intro_base_registers_the_script_manager_for_the_cancel() {
     });
 }
 
+/// The navigation bar's `HudPostCommand(0x6b)` (the desk tab with the
+/// dealer and the inventory shown) is posted through the interface
+/// (`Ui::post_command`) and reaches the HUD's registry when the base's
+/// step returns: the base host's requests are served through
+/// `RequestParts::serve`, which dispatches a posted command.
+#[test]
+fn the_base_bars_posted_command_reaches_the_huds_registry() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |_states, cx| {
+            let ui = cx.interface.ui().expect("the interface");
+            let node = ui.alloc(None);
+            cx.core.events.borrow_mut().register(node, 0x6b);
+            cx.core.events.borrow_mut().record.down = false;
+            let mut calls = crate::base::nav_bar::tests_support::DefaultCalls;
+            crate::base::nav_bar::NavBarCalls::hud_post_command(&mut calls, ui, 0x6b);
+            assert_eq!(ui.pending_requests(), 1, "queued until the step returns");
+            cx.core.serve_step_requests(ui);
+            assert_eq!(ui.pending_requests(), 0);
+            assert!(
+                cx.core.events.borrow().record.down,
+                "HudPostCommand's record: the command was dispatched"
+            );
+        },
+    );
+}
+
 /// `MissionBriefing::Update`'s first frame: no route to brief without a
 /// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
 /// text names its mission is briefed (not ported, D1431).
@@ -965,6 +1003,61 @@ fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
     );
 }
 
+/// `NnSystemShutdown`'s maps and story star: the reveals queued before it
+/// are marked through the KnowledgeMap first (`KnowledgeMapReveal`), then
+/// the map and the InfocardMap are freed and `StoryStarReset` empties the
+/// queue and forgets the last objective.
+#[test]
+fn the_neuronet_shutdown_applies_the_reveals_then_frees_the_maps_and_resets_the_story_star() {
+    use crate::neuronet::knowledge_map::KnowledgeMap;
+    use game_sim::data::reputation::Reputation;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        assert!(cx.core.link.is_some());
+        cx.core.knowledge_map = Some(KnowledgeMap::load(
+            b"[KnowledgeMapTable]\nmap = 5037, fc03, 1\n",
+            &Reputation::default(),
+        ));
+        let fc03 = neuron_core::id::create_id(b"fc03");
+        cx.core.services.borrow_mut().reveals.extend([5037, 9]);
+        let objective = game_sim::protocol::fmtstr::FmtStr::new(0x51);
+        cx.core.story_star.pending.push_back(objective.clone());
+        cx.core.story_star.last_objective = objective;
+        cx.core.story_star.has_last_objective = true;
+        nn_system_shutdown(cx);
+        let link = cx.core.link.as_ref().unwrap();
+        assert_eq!(link.receiver.player.visited.get(&fc03), Some(&1));
+        assert!(cx.core.services.borrow().reveals.is_empty());
+        assert!(cx.core.knowledge_map.is_none());
+        assert!(cx.core.panel_sources.infocard_map.is_none());
+        assert!(cx.core.story_star.pending.is_empty());
+        assert!(!cx.core.story_star.has_last_objective);
+        // Without a map, a reveal marks nothing.
+        cx.core.services.borrow_mut().reveals.push(5037);
+        cx.core
+            .link
+            .as_mut()
+            .unwrap()
+            .receiver
+            .player
+            .visited
+            .clear();
+        cx.core.apply_knowledge_reveals();
+        assert!(
+            cx.core
+                .link
+                .as_ref()
+                .unwrap()
+                .receiver
+                .player
+                .visited
+                .is_empty()
+        );
+        assert!(cx.core.services.borrow().reveals.is_empty());
+    });
+}
+
 /// `StoryStarOnMissionMessage`'s open of the log with a NeuroNet screen
 /// up: `G_bNnScreenUp` goes down around `HudPostCommand(0x67)` for the
 /// client, the bar's gates and the services alike, so the bar takes the
@@ -1076,5 +1169,119 @@ fn an_unclaimed_press_docked_shows_the_click_hint() {
         parts.serve(ui, None, Box::new(ClientRequest::UnclaimedPress));
         assert!(app.flight.button_trigger);
         assert!(cx.core.nn_voice_requests.is_empty());
+    });
+}
+
+/// `IntroFocus::Resize` after a new display mode:
+/// `ResetGameflowRoomLetterbox`, the letterbox's camera forgotten so its
+/// next update sets the room camera's viewport over the new surface.
+#[test]
+fn the_intros_resize_resets_the_room_letterbox() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            assert_eq!(states.current(), Some(EnvironmentKind::IntroFocus));
+            cx.core.cinema.letterbox.last_camera = Some(3);
+            states.resize_current(cx, 1280, 720);
+            assert_eq!(cx.core.cinema.letterbox.last_camera, None);
+        },
+    );
+}
+
+/// The Load Game page's rows (`roster_rows`): a record's ship and system
+/// names come from the game data `ShowDetails` reads; a record without a
+/// ship archetype, or whose ship or system the data does not know, has
+/// none (the page's fallbacks).
+#[test]
+fn the_roster_names_only_what_the_data_knows() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let record =
+            |ship_archetype: u32, system_id: u32| game_sim::protocol::to_client::CharacterRecord {
+                character_id: b"save1".to_vec(),
+                description: "Save".encode_utf16().collect(),
+                ship_archetype,
+                system_id,
+                money: 5,
+                rank: 2,
+                ..Default::default()
+            };
+        cx.core.link.as_mut().unwrap().receiver.login.characters = Some(CharacterInfo {
+            records: vec![record(0, 0), record(0x1234, 0x5678)],
+            save_failure_count: 0,
+        });
+        let data = GameData::default();
+        let ui = cx.interface.ui().unwrap();
+        let rows = roster_rows(cx.core.link.as_ref(), Some(&data), ui);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!((row.details.money, row.details.rank), (5, 2));
+            assert_eq!(row.details.ship_name, None);
+            assert_eq!(row.details.location_name, None);
+        }
+        // Without the game data, none either.
+        let rows = roster_rows(cx.core.link.as_ref(), None, ui);
+        assert!(rows.iter().all(|r| r.details.ship_name.is_none()));
+    });
+}
+
+/// The pause menu's load row (`OpenNnLoadSave(1)`): the window opens in its
+/// mode over the character list the login manager asks for now (the test
+/// server answers status 3 with no records, so no row).
+#[test]
+fn the_pause_menus_load_row_opens_the_load_and_save_window() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let ui = cx.interface.ui().unwrap();
+        cx.core
+            .request_parts()
+            .serve(ui, None, Box::new(ClientRequest::OpenLoadSave(1)));
+        let ui = cx.interface.ui().unwrap();
+        let id = crate::neuronet::load_save::find(ui).expect("the window");
+        let window = ui
+            .widget::<crate::neuronet::load_save::NnLoadSave>(id)
+            .unwrap();
+        assert_eq!(window.input.mode, 1);
+        assert!(window.input.roster.rows.is_empty());
+    });
+}
+
+/// The pause menu's options row (`OpenPreferences`): the in-game
+/// preferences window opens at the next interface update with the client's
+/// context, holds the server's tick (`NnModalPauseGame`) and raises the
+/// NeuroNet screen; once it closes it resumes the game and the client
+/// deletes it.
+#[test]
+fn the_pause_menus_options_row_opens_the_in_game_preferences_window() {
+    use crate::nn_preferences::NnPreferences;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        assert!(!cx.core.clock.server_tick_paused());
+        cx.core.services.borrow_mut().open_preferences = true;
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        let id = ui.find_by_name(b"NN_Preferences").expect("the window");
+        assert!(ui.widget::<NnPreferences>(id).unwrap().state.in_game);
+        assert!(cx.core.nn_screen_up);
+        assert!(cx.core.clock.server_tick_paused());
+        // Main Menu in game: closed, the screen down.
+        {
+            let w = ui.widget_mut::<NnPreferences>(id).unwrap();
+            w.state.closed = true;
+            w.state.screen_up = false;
+        }
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        assert!(ui.find_by_name(b"NN_Preferences").is_none());
+        assert!(!cx.core.nn_screen_up);
+        assert!(!cx.core.clock.server_tick_paused());
     });
 }

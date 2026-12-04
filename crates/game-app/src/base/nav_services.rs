@@ -332,6 +332,7 @@ impl NavBar {
     /// equipment room, the repair tab opens.
     pub(super) fn update_repair_redirect(&mut self, ui: &mut Ui) {
         if !(self.repair_redirect
+            && !self.fading()
             && self.layout_delay <= 0.0
             && !self.is_animating()
             && ui.cursor_drawn)
@@ -435,7 +436,7 @@ impl NavBar {
                     self.close_service(ui, index);
                     return true;
                 }
-                calls.main_button_on_modal_open();
+                calls.main_button_on_modal_open(ui);
                 let equipment = make_location_id(self.base, b"Equipment");
                 if self.virtual_room.is_empty() && equipment != 0 {
                     if room.location == equipment {
@@ -450,8 +451,40 @@ impl NavBar {
                         self.on_button_clicked(ui, door, room, calls);
                         self.repair_redirect = true;
                     }
-                } else if neuron_core::hash::eq_ignore_case(&self.virtual_room, b"Equipment") {
-                    self.open_service(ui, index);
+                } else {
+                    if neuron_core::hash::eq_ignore_case(&self.virtual_room, b"Equipment") {
+                        self.open_service(ui, index);
+                        return true;
+                    }
+                    // The room button switching to the equipment room.
+                    let door = (0..self.buttons.len()).find(|&i| {
+                        self.buttons[i].room_switch
+                            && self
+                                .hotspot(i, room)
+                                .and_then(|h| h.room_switch.as_deref())
+                                .is_some_and(|r| super::nav_bar::c_str(r) == b"Equipment")
+                    });
+                    if let Some(door) = door {
+                        self.select_room_button(ui, door, room, calls);
+                        self.repair_redirect = true;
+                    }
+                }
+                if self.repair_redirect {
+                    return true;
+                }
+                // Else the room button that sets the "Equipment" virtual
+                // room, after the layout delay.
+                let setter = (0..self.buttons.len()).find(|&i| {
+                    self.buttons[i].room_switch
+                        && self
+                            .hotspot(i, room)
+                            .and_then(|h| h.set_virtual_room.as_deref())
+                            .is_some_and(|r| super::nav_bar::c_str(r) == b"Equipment")
+                });
+                if let Some(setter) = setter {
+                    self.layout_delay = f32::from_bits(super::nav_bar::LAYOUT_DELAY);
+                    self.on_button_clicked(ui, setter, room, calls);
+                    self.repair_redirect = true;
                 }
                 true
             }
@@ -461,10 +494,10 @@ impl NavBar {
 
     /// The service calls the bar's update kept, in order, made through
     /// `calls` (the base frame, after the bar's update).
-    pub(super) fn run_service_calls(&mut self, calls: &mut dyn NavBarCalls) {
+    pub(super) fn run_service_calls(&mut self, ui: &mut Ui, calls: &mut dyn NavBarCalls) {
         for call in std::mem::take(&mut self.service_calls) {
             match call {
-                ServiceCall::ModalOpen => calls.main_button_on_modal_open(),
+                ServiceCall::ModalOpen => calls.main_button_on_modal_open(ui),
                 ServiceCall::NotifyRoom(value) => calls.notify_room_buttons(value),
                 ServiceCall::MarkVisit(flag) => calls.mark_base_visit(flag),
             }
@@ -599,7 +632,7 @@ mod tests {
     }
 
     impl NavBarCalls for Calls {
-        fn main_button_on_modal_open(&mut self) {
+        fn main_button_on_modal_open(&mut self, _ui: &mut Ui) {
             self.log.push("modal".into());
         }
         fn notify_room_buttons(&mut self, value: i32) {
@@ -633,7 +666,7 @@ mod tests {
         let control = with_bar(&mut ui, id, |nav, ui| {
             assert!(nav.buttons[0].disabled, "the open tab is disabled");
             assert!(nav.scaled_background.is_none(), "the grown one is gone");
-            nav.run_service_calls(&mut calls);
+            nav.run_service_calls(ui, &mut calls);
             let mut at = Vector::ZERO;
             ui.property(nav.buttons[0].control, Property::GetOffset(&mut at));
             // The mover's last step, `start + (end - start) * 1`.

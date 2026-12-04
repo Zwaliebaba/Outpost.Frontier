@@ -32,6 +32,8 @@ pub const OPT_STARS: u32 = 0x1a;
 pub const OPT_OBJECTS: u32 = 0x1b;
 /// `kGameOptShips`, "SHIPS".
 pub const OPT_SHIPS: u32 = 0x1d;
+/// `kGameOptProjectiles`, "PROJECTILES".
+pub const OPT_PROJECTILES: u32 = 0x1e;
 /// `kGameOptDebris`, "DEBRIS".
 pub const OPT_DEBRIS: u32 = 0x1f;
 /// `kGameOptSolar`, "SOLAR".
@@ -235,6 +237,8 @@ pub struct SceneOptions {
     pub objects: bool,
     /// "SHIPS".
     pub ships: bool,
+    /// "PROJECTILES".
+    pub projectiles: bool,
     /// "DEBRIS".
     pub debris: bool,
     /// "SOLAR".
@@ -253,6 +257,7 @@ impl SceneOptions {
             stars: option(OPT_STARS) != 0,
             objects: option(OPT_OBJECTS) != 0,
             ships: option(OPT_SHIPS) != 0,
+            projectiles: option(OPT_PROJECTILES) != 0,
             debris: option(OPT_DEBRIS) != 0,
             solar: option(OPT_SOLAR) != 0,
             planets: option(OPT_PLANETS) != 0,
@@ -638,11 +643,23 @@ impl SpaceScene {
         self.notes.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
+            // The projectiles (manager kinds 4 to 6: missiles, mines and
+            // counter-measures), enqueued as ships are behind
+            // "PROJECTILES"; a bullet (kind 3) is an effect.
+            let projectile = matches!(
+                object.kind,
+                ClientObjectKind::Guided
+                    | ClientObjectKind::Mine
+                    | ClientObjectKind::CounterMeasure
+            );
             // Debris (manager kind 10, `CreateDebrisGameobjForObject`'s
             // objects): enqueued as a ship is, behind "DEBRIS" (D1438).
             let debris = object.kind == ClientObjectKind::Object;
+            // Loot (manager kind 7): enqueued as debris is, behind "DEBRIS"
+            // (D1432), with its archetype's model.
+            let loot = object.kind == ClientObjectKind::Loot;
             let solar = object.kind == ClientObjectKind::Solar;
-            if !ship && !debris && !solar {
+            if !ship && !projectile && !debris && !loot && !solar {
                 continue;
             }
             let Some(pose) = frame.view.pose(object) else {
@@ -724,13 +741,7 @@ impl SpaceScene {
             let ival = entry.cloaked;
             let note = |queued: bool, lod: f32, model: bool| SceneNote {
                 id: object.id,
-                kind: if ship {
-                    1
-                } else if debris {
-                    10
-                } else {
-                    2
-                },
+                kind: object.kind as i32,
                 pos: [pose.position.x, pose.position.y, pose.position.z],
                 orient: pose.orientation.m,
                 dist: frame
@@ -754,7 +765,9 @@ impl SpaceScene {
                 options.objects
                     && if ship {
                         options.ships && !(frame.first_person && frame.player == Some(key))
-                    } else if debris {
+                    } else if projectile {
+                        options.projectiles
+                    } else if debris || loot {
                         options.debris
                     } else if large {
                         options.solar && (options.planets || type_bits & 7 == 0)
@@ -1203,6 +1216,7 @@ mod tests {
         stars: true,
         objects: true,
         ships: true,
+        projectiles: true,
         debris: true,
         solar: true,
         planets: true,
@@ -1471,7 +1485,8 @@ mod tests {
         scene.update(&mut models, &f);
         // Every ship and solar has its model (the ship without one is
         // reported once); the small solar beyond the spatial range is
-        // hidden, the loot has none.
+        // hidden; the loot's model file is missing too (D1432: loot is
+        // drawn as debris is).
         assert_eq!(
             models.made,
             [
@@ -1484,7 +1499,10 @@ mod tests {
         let far_model = scene.object_model(far).expect("far solar model");
         assert_eq!(models.hidden, [far_model]);
         assert_eq!(scene.object_model(broken), None);
-        assert_eq!(scene.missing, [b"missing/ship.cmp".to_vec()]);
+        assert_eq!(
+            scene.missing,
+            [b"missing/ship.cmp".to_vec(), b"missing/loot.cmp".to_vec()]
+        );
         // Lit with LIGHTING off in the test frame: a white ambient.
         assert_eq!(
             models
@@ -1523,6 +1541,35 @@ mod tests {
     /// piece split off an object draws the part it took from the owner's
     /// model, posed from the world, and keeps it after the owner's model
     /// goes; other debris loads its archetype's model.
+    #[test]
+    fn missiles_mines_and_counter_measures_are_drawn_behind_projectiles() {
+        let view = View(vec![
+            (1, pose(100.0, 2.0, 0), b"munitions/missile.cmp"),
+            (2, pose(150.0, 2.0, 0), b"munitions/mine.cmp"),
+            (3, pose(200.0, 2.0, 0), b"munitions/cm.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let keys = [
+            objects.register(object(1, ClientObjectKind::Guided), &view),
+            objects.register(object(2, ClientObjectKind::Mine), &view),
+            objects.register(object(3, ClientObjectKind::CounterMeasure), &view),
+        ];
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made.len(), 3);
+        assert!(keys.iter().all(|&k| scene.object_drawn(k)));
+        // PROJECTILES off: their models stay, hidden.
+        let off = SceneOptions {
+            projectiles: false,
+            ..ALL
+        };
+        scene.update(&mut models, &frame(&objects, &view, off));
+        assert!(keys.iter().all(|&k| !scene.object_drawn(k)));
+        assert_eq!(models.made.len(), 3, "nothing made again");
+        scene.release(&mut models);
+    }
+
     #[test]
     fn debris_draws_its_part_of_the_owners_model() {
         use game_sim::object::ObjHandle;
@@ -1576,6 +1623,29 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// D1432: loot (manager kind 7) is drawn as debris is, behind
+    /// "DEBRIS", with its archetype's model.
+    #[test]
+    fn loot_is_drawn_with_the_debris() {
+        let view = View(vec![(4, pose(120.0, 3.0, 0), b"loot_crate.cmp")]);
+        let mut objects = ClientObjects::default();
+        let crate_key = objects.register(object(4, ClientObjectKind::Loot), &view);
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let model = scene
+            .object_model(crate_key)
+            .expect("the container's model");
+        assert_eq!(models.made[model], b"loot_crate.cmp");
+        assert!(scene.object_drawn(crate_key));
+        let off = SceneOptions {
+            debris: false,
+            ..ALL
+        };
+        scene.update(&mut models, &frame(&objects, &view, off));
+        assert!(!scene.object_drawn(crate_key), "DEBRIS off");
     }
 
     /// D1437/D1438: `EquippedObjSubmitDraw`'s cloak. Fading (cloak above

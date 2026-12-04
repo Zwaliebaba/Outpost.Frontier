@@ -10,9 +10,9 @@
 //! The room runtimes are the data side of `CreateRoomRuntime`
 //! (`room_runtime`), with their props' engine instances when the host has
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
-//! its instance calls beside the UI and the sound). Not yet the host's: the base's solar and visit flags
-//! after its load (`StoryStarForgetLastObjective` and the visit tail of
-//! `SetPlayerBaseId`), the rest of the room's runtime, what the room's
+//! its instance calls beside the UI and the sound). The base's solar and
+//! the visit flags are the controller's, through its server. Not yet the
+//! host's: `StoryStarForgetLastObjective` after the base's load, the rest of the room's runtime, what the room's
 //! scene sequences do to the rest of the client (`room_scenes`,
 //! `script_sequence`, divergences D1705 and D1706), and the navigation
 //! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
@@ -105,6 +105,9 @@ pub struct GameflowEffects {
     /// bar's scripts' `NavBar::ScriptDone` and the clicked characters'
     /// `OnBehaviorScriptStopped`.
     pub sequence_callbacks: Vec<CameraDone>,
+    /// The visit marks the bar's calls asked for, in order, which the base
+    /// flow makes through the controller's server after the bar's step.
+    pub visit_marks: Vec<super::location_controller::VisitMark>,
 }
 
 impl GameflowEffects {
@@ -139,6 +142,12 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// `GetPlayerEquipDescList`: the player's equipment, which the
+    /// player's ship on its pad shows.
+    pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
+    /// `NnRepair::PlayerNeedsRepair`: the player's hull, a collision group
+    /// or an item of equipment is damaged.
+    pub player_needs_repair: bool,
     /// `GetPlayerConnectionId`: another session's character is an rpc.
     pub player_connection: u32,
     /// The engine the room props' instances are made in; without it the
@@ -285,6 +294,8 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            player_equipment: Vec::new(),
+            player_needs_repair: false,
             player_connection: 0,
             engine: None,
             surface: (1024, 768),
@@ -819,6 +830,56 @@ impl ClientLocationHost<'_> {
     /// The scripts' characters' pose writes made on their bodies, in
     /// order, and the characters deleted with their sequences destroyed.
     fn apply_deform_commands(&mut self) {
+        // `RoomControlAddProp`: the props the scripts gave to their rooms,
+        // added after the room's own; one for a room out of the map (being
+        // entered) waits for it.
+        let changes = std::mem::take(&mut *self.sequences.room_props.borrow_mut());
+        let mut waiting = super::script_sequence::RoomChanges::default();
+        for (room, prop) in changes.props {
+            match self.runtimes.get_mut(&room) {
+                Some(runtime) => runtime.props.push(prop),
+                None => waiting.props.push((room, prop)),
+            }
+        }
+        // The compounds' writes to their room objects: the prop or ship of
+        // that instance (one held by its script is the script's own).
+        for write in changes.writes {
+            let Some(runtime) = self.runtimes.get_mut(&write.room) else {
+                if waiting.props.iter().any(|(r, _)| *r == write.room) {
+                    waiting.writes.push(write);
+                }
+                continue;
+            };
+            let object = runtime
+                .props
+                .iter_mut()
+                .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
+                .find(|p| p.instance() == Some(write.instance));
+            if let Some(p) = object {
+                match write.flags {
+                    Some(f) => {
+                        p.light_group = f.light_group;
+                        p.layer = f.layer;
+                        p.render = f.render;
+                        p.visible = f.visible;
+                        p.lit = f.lit;
+                        p.fog = f.fog;
+                        p.running_lights = f.running_lights;
+                    }
+                    None => {
+                        p.light_group = 3;
+                        p.layer = 0;
+                        p.render = 0;
+                        p.running_lights = false;
+                    }
+                }
+            }
+        }
+        {
+            let mut shared = self.sequences.room_props.borrow_mut();
+            shared.props.extend(waiting.props);
+            shared.writes.extend(waiting.writes);
+        }
         if let Some(on) = self.effects.cursor_draw.take()
             && let Some(ui) = self.ui.as_deref_mut()
         {
@@ -1048,8 +1109,8 @@ impl LocationHost for ClientLocationHost<'_> {
     fn rand(&mut self) -> i32 {
         self.rand.rand()
     }
-    /// The base's solar and visit flags are not the host's yet (module
-    /// documentation).
+    /// `StoryStarForgetLastObjective` is not the host's yet (module
+    /// documentation); the solar and its visit flags are the controller's.
     fn base_loaded(&mut self, _base: u32) {}
     fn sync_failed(&mut self) {
         self.sync_failed = true;
@@ -1079,6 +1140,7 @@ impl LocationHost for ClientLocationHost<'_> {
             game,
             market,
             player_ship_archetype: self.player_ship_archetype,
+            player_equipment: &self.player_equipment,
             surface: self.surface,
         };
         let runtime = room_runtime::create(
@@ -1252,12 +1314,7 @@ impl LocationHost for ClientLocationHost<'_> {
             // `OnLocationEntered`: the room's nickname from the base list,
             // the base's news from the receiver.
             let base = runtime.base;
-            let nickname = game
-                .bases
-                .base(base)
-                .and_then(|b| b.rooms.iter().flatten().find(|r| r.room_id == room))
-                .map(|r| r.nickname.clone())
-                .unwrap_or_default();
+            let nickname = room_nickname(game, base, room);
             let inputs = nav_bar::LocationInputs {
                 room: data,
                 nickname: &nickname,
@@ -1265,9 +1322,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 location: room,
                 news: db.base(base).map_or(0, |b| b.news.items.len()),
                 player_ship: self.player_ship_archetype != 0,
-                // `NnRepair::PlayerNeedsRepair` reads the player's ship,
-                // which the host does not have (D1710).
-                needs_repair: false,
+                needs_repair: self.player_needs_repair,
             };
             nav_bar::location_entered(ui, bar, &inputs);
         }
@@ -1357,6 +1412,9 @@ impl LocationHost for ClientLocationHost<'_> {
     }
     fn take_rtc_done(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.rtc_done)
+    }
+    fn take_visit_marks(&mut self) -> Vec<super::location_controller::VisitMark> {
+        std::mem::take(&mut self.effects.visit_marks)
     }
     fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
         std::mem::take(&mut self.mission_responses)
@@ -1672,6 +1730,8 @@ impl LocationHost for ClientLocationHost<'_> {
             return Vec::new();
         };
         let cameras = rooms.room_data(room).map_or(&[][..], |d| &d.cameras[..]);
+        let setpoints = rooms.room_data(room).map_or(&[][..], |d| &d.setpoints[..]);
+        let fade_duration = self.cinema.as_deref().map_or(0.0, |c| c.fade.duration);
         let mut calls = NavCalls {
             runtime: self.runtimes.get_mut(&room),
             behaviors: db.room(room).map(|r| &r.script_behaviors),
@@ -1683,9 +1743,18 @@ impl LocationHost for ClientLocationHost<'_> {
             voices: Vec::new(),
             notify: Vec::new(),
             starts: Vec::new(),
+            visits: Vec::new(),
+            setpoints,
+            fade_duration,
+            fades: Vec::new(),
+            deforms: self.sequences.deforms.clone(),
         };
+        let needs_repair = self.player_needs_repair;
         ui.with_widget(bar, (), |w, ui| {
             if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+                // `PlayerNeedsRepair` as `RefreshRepairTab` reads it in the
+                // bar's next update (a frame later than the reference).
+                nav.needs_repair = needs_repair;
                 f(nav, ui, &mut calls);
             }
         });
@@ -1693,9 +1762,18 @@ impl LocationHost for ClientLocationHost<'_> {
             notify,
             starts,
             launch,
+            visits,
             voices,
+            fades,
             ..
         } = calls;
+        for (target, speed) in fades {
+            if let Some(c) = self.cinema.as_deref_mut() {
+                c.fade.set_target(target, speed);
+            }
+        }
+        self.rebuild_nav_bar(room, rooms, db);
+        self.effects.visit_marks.extend(visits);
         self.voice_requests.extend(voices);
         self.hand_panel_hold();
         if launch {
@@ -1997,6 +2075,13 @@ impl LocationHost for ClientLocationHost<'_> {
                 }
             }
         }
+        // `Update`'s tail, character by character: over a 3D window the
+        // arrow and no hover; a hovered character with a name shows it.
+        if options_on && let Some(ui) = self.ui.as_deref_mut() {
+            for character in &characters {
+                super::character_object::update_hover(character, ui);
+            }
+        }
         self.apply_camera_writes();
         self.apply_sound_commands();
         self.apply_deform_commands();
@@ -2028,9 +2113,20 @@ struct NavCalls<'b> {
     notify: Vec<i32>,
     /// The sequences the bar's step started, in order, played after it.
     starts: Vec<NavStart>,
+    /// The visit marks of the bar's step, in order.
+    visits: Vec<super::location_controller::VisitMark>,
+    /// The room's setpoints (`RoomData::setpoints`).
+    setpoints: &'b [super::room_data::Setpoint],
+    /// `GetFadeDuration`.
+    fade_duration: f32,
+    /// The bar's `SetFadeTarget` calls, in order, made after its step.
+    fades: Vec<(f32, f32)>,
+    /// The script manager's pose writes, which `PlacePlayerAtSetpoint`
+    /// joins.
+    deforms: super::scene_components::SharedDeforms,
 }
 
-/// A sequence a NavBar step started (D1720, D1721).
+/// A sequence a NavBar step started (D1721).
 enum NavStart {
     /// `StartScript`'s script: the name, fade and letterbox.
     Script {
@@ -2073,6 +2169,52 @@ impl NavBarCalls for NavCalls<'_> {
         if let Some(r) = self.runtime.as_deref_mut() {
             r.camera_move.stop();
         }
+    }
+    fn fade_duration(&self) -> f32 {
+        self.fade_duration
+    }
+    fn set_fade_target(&mut self, target: f32, speed: f32) {
+        self.fades.push((target, speed));
+    }
+    fn snap_camera(&mut self, name: &[u8]) -> bool {
+        let Some(r) = self.runtime.as_deref_mut() else {
+            return false;
+        };
+        r.camera_move.snap(&mut r.camera, self.cameras, name)
+    }
+    /// The setpoint's frame to the player character's body
+    /// (`IDeformable::SetPosePos`, `SetPoseOri`, with the script
+    /// manager's pose writes after the step) and its height
+    /// (`SetFloat1C`) at once.
+    fn place_player_at_setpoint(&mut self, name: &[u8]) {
+        let Some(setpoint) = self.setpoints.iter().find(|p| {
+            p.name.as_deref().is_some_and(|n| {
+                neuron_core::hash::eq_ignore_case(neuron_core::hash::c_str(n), name)
+            })
+        }) else {
+            return;
+        };
+        let Some(player) = self.runtime.as_deref().and_then(|r| {
+            r.find_character(
+                CharacterFind::Player,
+                &mut game_sim::data::Reports::default(),
+            )
+        }) else {
+            return;
+        };
+        let mut c = player.borrow_mut();
+        if let Some(body) = c.lod.body {
+            self.deforms
+                .borrow_mut()
+                .push(super::scene_components::DeformCommand {
+                    body,
+                    pos: Some(setpoint.frame.pos),
+                    orient: Some(setpoint.frame.orient),
+                    height: None,
+                    motion: None,
+                });
+        }
+        c.height = setpoint.frame.pos[1];
     }
     fn track_camera(&mut self, name: &[u8]) -> bool {
         let Some(r) = self.runtime.as_deref_mut() else {
@@ -2132,6 +2274,14 @@ impl NavBarCalls for NavCalls<'_> {
     fn select_object(&mut self, key: u32) {
         self.starts.push(NavStart::Select(key));
     }
+    fn mark_base_visit(&mut self, flag: u8) {
+        self.visits
+            .push(super::location_controller::VisitMark::Base(flag));
+    }
+    fn mark_faction_met(&mut self, faction: u32) {
+        self.visits
+            .push(super::location_controller::VisitMark::Faction(faction));
+    }
     /// `NnInventoryOpenDealer` under the NeuroNet bar's inventory button
     /// (`NnMainButtonGetPanelButton(0x66)`), then the bar's re-open of the
     /// panel (D1135) stood in by [`inventory::panel_opened`] at once.
@@ -2174,6 +2324,44 @@ impl NavBarCalls for NavCalls<'_> {
 }
 
 impl ClientLocationHost<'_> {
+    /// `SelectRoomButton`'s `Rebuild` and `Refresh` of the bar
+    /// ([`NavBar::rebuild_due`]) with the location's inputs, as its entry
+    /// gives them.
+    fn rebuild_nav_bar(&mut self, room: u32, rooms: &dyn RoomSource, db: &LocationDb) {
+        let Some(ui) = self.ui.as_deref_mut() else {
+            return;
+        };
+        let Some(bar) = ui.find_by_name(nav_bar::NAME) else {
+            return;
+        };
+        let Some((due, needs_repair)) = ui
+            .widget_mut::<NavBar>(bar)
+            .map(|n| (std::mem::take(&mut n.rebuild_due), n.needs_repair))
+        else {
+            return;
+        };
+        if !due {
+            return;
+        }
+        let (Some(game), Some(data), Some(runtime)) =
+            (self.game, rooms.room_data(room), self.runtimes.get(&room))
+        else {
+            return;
+        };
+        let base = runtime.base;
+        let nickname = room_nickname(game, base, room);
+        let inputs = nav_bar::LocationInputs {
+            room: data,
+            nickname: &nickname,
+            base,
+            location: room,
+            news: db.base(base).map_or(0, |b| b.news.items.len()),
+            player_ship: self.player_ship_archetype != 0,
+            needs_repair,
+        };
+        nav_bar::rebuild(ui, bar, &inputs);
+    }
+
     /// `G_bNnKeepPanelOpen` as the room camera moves last wrote it (the
     /// rooms in order, the last write kept), handed to the NeuroNet panel
     /// (`NN_MainButton`'s `keep_panel_open`). Nothing without a write.
@@ -2403,6 +2591,16 @@ fn arch_parts(arch: ScriptArch) -> (Option<u32>, Option<(u32, u32)>) {
 const GAME_OPT_OBJECTS: u32 = 0x1b;
 const GAME_OPT_CHARACTERS: u32 = 0x1c;
 
+/// The room's nickname from the base list (`RoomData::Nickname`), empty
+/// for none.
+fn room_nickname(game: &GameData, base: u32, room: u32) -> Vec<u8> {
+    game.bases
+        .base(base)
+        .and_then(|b| b.rooms.iter().flatten().find(|r| r.room_id == room))
+        .map(|r| r.nickname.clone())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2426,6 +2624,11 @@ mod tests {
             voices: Vec::new(),
             notify: Vec::new(),
             starts: Vec::new(),
+            visits: Vec::new(),
+            setpoints: &[],
+            fade_duration: 0.0,
+            fades: Vec::new(),
+            deforms: crate::base::scene_components::SharedDeforms::default(),
         };
         for (equipment, line) in [
             (

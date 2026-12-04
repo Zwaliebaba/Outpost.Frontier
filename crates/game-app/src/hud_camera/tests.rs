@@ -186,6 +186,26 @@ fn the_latch_hides_the_cursor_and_brings_the_bars_in_only_when_they_are_out() {
 }
 
 #[test]
+fn the_latch_keeps_its_place_among_the_camera_switches() {
+    use crate::space_camera::CursorChange::{Cross, Hidden};
+    let latch = CinematicLatch::Clear;
+    // A switch to a cinematic camera after the latch hides the cursor last.
+    assert_eq!(
+        cursor_steps(&[Cross, Hidden], Some((1, latch))),
+        [
+            CursorStep::Switch(Cross),
+            CursorStep::Latch(latch),
+            CursorStep::Switch(Hidden)
+        ]
+    );
+    assert_eq!(
+        cursor_steps(&[Hidden], Some((1, latch))),
+        [CursorStep::Switch(Hidden), CursorStep::Latch(latch)]
+    );
+    assert_eq!(cursor_steps(&[], None), []);
+}
+
+#[test]
 fn the_fire_command_is_ignored_while_the_cursor_is_the_arrow() {
     let mut ui = ui();
     let mut cam = HudCameraEvents::default();

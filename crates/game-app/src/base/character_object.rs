@@ -496,6 +496,57 @@ pub fn update_character(
     }
 }
 
+/// `FCharacterObject::Update`'s tail (`gf_character_object.cpp:745-788`):
+/// over a 3D window (`Win3DGetHover`) the arrow cursor and the character no
+/// longer hovered; a hovered character with a name (`DisplayName`: the
+/// record's string id, else its wide name) feeds the tooltip its name,
+/// keyed on the character, anchored on the view ray through its
+/// hotspot's top-left corner 30 pixels up (`Win3DScreenToNearPlane`, the
+/// interface camera's orientation, `1 / sqrt(z z + x x + y y)`).
+pub fn update_hover(character: &SharedCharacter, ui: &mut neuron_client::ui::tree::Ui) {
+    if ui.hover().is_some() {
+        ui.set_mouse_cursor(b"arrow", false);
+        character.borrow_mut().hovered = false;
+    }
+    let c = character.borrow();
+    if !c.hovered {
+        return;
+    }
+    let name: Vec<u16> = if c.props.name_ids != 0 {
+        let mut name = ui.ids_string(c.props.name_ids);
+        if let Some(end) = name.iter().position(|&u| u == 0) {
+            name.truncate(end);
+        }
+        name
+    } else {
+        match c.props.name_wide.as_deref() {
+            Some(w) => w.iter().copied().take_while(|&u| u != 0).collect(),
+            None => return,
+        }
+    };
+    let cam = &ui.camera;
+    let local = cam.screen_to_near_plane(
+        c.hotspot_rect.left as f32,
+        (c.hotspot_rect.top - 0x1e) as f32,
+    );
+    let world = neuron_core::math::transform_matrix(&cam.world, local);
+    let (x, y, z) = (f64::from(world.x), f64::from(world.y), f64::from(world.z));
+    let inv = 1.0 / (z * z + x * x + y * y).sqrt();
+    let hover = neuron_client::ui::services::ToolTipHover {
+        key: neuron_client::ui::services::HoverKey::Ids(c.props.key.cast_signed()),
+        caption: Some(name),
+        world_pos: neuron_core::math::Vector::new(
+            (x * inv) as f32,
+            (y * inv) as f32,
+            (z * inv) as f32,
+        ),
+        live: true,
+        ..Default::default()
+    };
+    drop(c);
+    ui.feed_tooltip_hover(&hover);
+}
+
 /// `RestartOwnScript`: a live own script restarts (`RestartCurrent`) when it
 /// played before, else plays; without one the idle script, unless it
 /// already is the own one, is made (not spatial) and, unless a script has
@@ -774,7 +825,7 @@ pub trait CharacterClickHost {
     fn any_captured(&self) -> bool;
     /// `MouseSetCursor(name, false)`.
     fn set_mouse_cursor(&mut self, name: &[u8]);
-    /// `NnToolTipHideGlobal` (D1720).
+    /// `NnToolTipHideGlobal`.
     fn tool_tip_hide_global(&mut self);
     /// The faction marked met in the player's visit flags unless bit 0 is
     /// set (`GetPlayerVisitFlagsbaseline`, then
@@ -942,6 +993,46 @@ pub(crate) fn test_character(
 
 #[cfg(test)]
 mod tests {
+
+    /// `Update`'s tail: a character feeds the tooltip only while hovered,
+    /// then its name keyed on itself.
+    #[test]
+    fn a_hovered_character_shows_its_name() {
+        use neuron_client::ui::services::{HoverKey, ToolTipHover};
+        use neuron_client::ui::tree::{NodeId, Ui, Widget};
+        use neuron_client::ui::widescreen::Surface;
+        #[derive(Default)]
+        struct Tip(Vec<ToolTipHover>);
+        impl Widget for Tip {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+            fn tooltip_hover(&mut self, _: &mut Ui, _: NodeId, hover: &ToolTipHover) {
+                self.0.push(hover.clone());
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let tip = ui.alloc(Some(Box::new(Tip::default())));
+        ui.tooltip = Some(tip);
+        let character = test_character(1, 77, 0, 0, u32::MAX);
+        character.borrow_mut().props.name_wide = Some("Juni\0".encode_utf16().collect());
+        update_hover(&character, &mut ui);
+        assert!(ui.widget::<Tip>(tip).unwrap().0.is_empty(), "not hovered");
+        character.borrow_mut().hovered = true;
+        update_hover(&character, &mut ui);
+        let fed = &ui.widget::<Tip>(tip).unwrap().0;
+        assert_eq!(fed.len(), 1);
+        assert_eq!(fed[0].key, HoverKey::Ids(77));
+        assert_eq!(
+            fed[0].caption.as_deref(),
+            Some(&"Juni".encode_utf16().collect::<Vec<_>>()[..])
+        );
+        assert!(fed[0].live);
+    }
+
     use super::*;
 
     #[test]

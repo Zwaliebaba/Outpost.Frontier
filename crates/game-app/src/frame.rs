@@ -30,6 +30,13 @@ pub trait FrameHost: StateHost {
     fn take_pending_state(&mut self) -> Option<i32> {
         None
     }
+    /// A load a window queued during the interface update
+    /// (`QueueLoadGameCharacter(id, auto_save)`, the load and save
+    /// window's), taken, with its `FadeIn(true)` made: the frame queues it on
+    /// the state machine, whose answer this frame it replaces.
+    fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
+        None
+    }
     /// `ShouldSkipLocalServerTick`: the single-player server tick is paused.
     fn skip_local_server_tick(&self) -> bool;
     /// `Timing::UpdateGlobalTime(dt)`.
@@ -98,6 +105,9 @@ pub fn tick_client_frame<C: FrameHost>(
     }
 
     cx.update_interface(dt);
+    if let Some((id, auto_save)) = cx.take_queued_load() {
+        states.queue_load_game_character(cx, &id, auto_save);
+    }
     states.after_interface_current(cx);
     // `(float)dt`: the C++ narrows the frame time for the server and the
     // states.
@@ -156,6 +166,7 @@ mod tests {
         server_select: bool,
         skip: bool,
         answer: i32,
+        queued_load: Option<(Vec<u8>, bool)>,
     }
 
     impl StateHost for Host {
@@ -186,7 +197,9 @@ mod tests {
         fn player_base_id(&self) -> u32 {
             0
         }
-        fn skip_autosave(&mut self) {}
+        fn skip_autosave(&mut self) {
+            self.log.push("skip autosave".into());
+        }
         fn quit_requested(&self) -> bool {
             self.quit
         }
@@ -234,6 +247,9 @@ mod tests {
         }
         fn update_interface(&mut self, dt: f64) {
             self.log.push(format!("ui {dt}"));
+        }
+        fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
+            self.queued_load.take()
         }
         fn tick_local_server(&mut self, dt: f32) {
             self.log.push(format!("server {dt}"));
@@ -404,5 +420,31 @@ mod tests {
         let mut empty = states();
         let log = frame(&mut f, &mut empty, &mut h);
         assert_eq!(log.last().map(String::as_str), Some("post quit"));
+    }
+
+    /// A load the interface queued (the load and save window's) replaces
+    /// the state's answer in the same frame: state 7 is entered, and an
+    /// autosave tells the server to skip its autosave.
+    #[test]
+    fn a_queued_load_enters_the_load_state_in_its_frame() {
+        let (mut f, mut s) = (FrameState::default(), states());
+        let mut h = Host {
+            single_player: true,
+            server: Some(1),
+            ..Host::default()
+        };
+        s.enter(&mut h, 2);
+        h.queued_load = Some((b"auto".to_vec(), true));
+        let log = frame(&mut f, &mut s, &mut h);
+        let ui = log
+            .iter()
+            .position(|l| l == "ui 0.25")
+            .expect("the interface");
+        let skip = log
+            .iter()
+            .position(|l| l == "skip autosave")
+            .expect("the skip");
+        assert!(ui < skip, "{log:?}");
+        assert!(log.iter().any(|l| l == "enter 7"), "{log:?}");
     }
 }
