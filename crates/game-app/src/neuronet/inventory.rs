@@ -123,6 +123,18 @@ pub struct InventoryInput {
     pub single_player: bool,
     /// `MAX_PLAYER_AMMO`.
     pub max_player_ammo: i32,
+    /// `GetPlayerShipHoldSizebaseline()`: the ship archetype's hold size,
+    /// 0 without one.
+    pub hold_size: f32,
+    /// The player's list's `get_cargo_space_occupied()`.
+    pub cargo_used: f32,
+    /// The ship archetype's nanobot and shield battery limits
+    /// (`Archetype::Ship +0x140`, `+0x144`), `None` without one.
+    pub packed_limits: Option<(i32, i32)>,
+    /// Of each archetype the player's list carries, the count of its
+    /// `find_matching_cargo(arch, 0, 1.0f)` item (the list's records carry
+    /// no mission flag: none is a mission item).
+    pub carried: std::collections::BTreeMap<u32, i32>,
 }
 
 impl InventoryInput {
@@ -3178,6 +3190,20 @@ impl Widget for NnInventory {
 pub fn register(factory: &mut Factory) {
     factory.register(INVENTORY_CLASS, || Box::new(NnInventory::new_inventory()));
     factory.register(DEALER_CLASS, || Box::new(NnInventory::new_dealer()));
+}
+
+/// The client's state for the open inventory and dealer windows, each
+/// frame: their input, with the dealer's base feeling left as its
+/// constructor read it.
+pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
+    for name in [INVENTORY, DEALER] {
+        if let Some(id) = ui.find_by_name(name)
+            && let Some(w) = ui.widget_mut::<NnInventory>(id)
+            && w.input != *input
+        {
+            w.input = input.clone();
+        }
+    }
 }
 
 fn set_input(ui: &mut Ui, id: NodeId, input: &InventoryInput) {
