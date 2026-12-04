@@ -552,6 +552,15 @@ impl LocationController {
         self.base_loads
     }
 
+    /// A loaded base's market to change (a dealer's purchase lowers its
+    /// stock, `ClientMarketRequestBuy`'s caller).
+    pub fn market_mut(&mut self, base: u32) -> Option<&mut ClientMarket> {
+        self.bases
+            .get_mut(&base)
+            .filter(|b| b.loaded)
+            .map(|b| &mut b.market)
+    }
+
     /// A loaded base's market (`GetClientLocationBaseMarket`).
     #[must_use]
     pub fn market(&self, base: u32) -> Option<&ClientMarket> {

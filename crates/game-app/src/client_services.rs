@@ -94,6 +94,9 @@ pub struct ClientServiceState {
     /// on its sounds after the update or the dispatch that made them
     /// ([`crate::ui_sounds::play_requests`], divergence D1306).
     pub sound_requests: Vec<crate::ui_sounds::ClientSoundRequest>,
+    /// The dealers' purchases (`NN_Inventory::BuyFromDealer`'s market and
+    /// server calls) since the client last made them, in order.
+    pub dealer_buys: Vec<crate::neuronet::inventory::DealerBuy>,
     /// `IsClientIntroEnvironment`: the intro menu is the current state, as
     /// the state machine last entered one.
     pub intro_environment: bool,

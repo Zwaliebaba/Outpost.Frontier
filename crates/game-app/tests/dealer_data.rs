@@ -437,6 +437,43 @@ fn a_selected_commodity_shows_its_buy_limits() {
         let c = d.dealer_controls;
         assert_eq!(shown(c.error_help), !with_ship, "the error line");
         assert_eq!(shown(c.buy_sell_trade_button), with_ship, "the buy button");
+        if !with_ship {
+            continue;
+        }
+        // The buy: a purchase of one of the selected good asked of the
+        // client, the partner marked as having traded, the quantity at 1.
+        let buy = c.buy_sell_trade_button.expect("the buy button");
+        let answer = ui.property(
+            dealer,
+            Property::FromChild {
+                msg: 0x26,
+                from: buy,
+                value: 0,
+            },
+        );
+        assert_eq!(answer, 1);
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<game_app::client::ClientRequest>()
+                && let game_app::client::ClientRequest::DealerBuy(buy) = *r
+            {
+                asked.push(buy);
+            }
+        });
+        let [bought] = asked[..] else {
+            panic!("one purchase: {asked:?}");
+        };
+        assert_eq!(bought.count, 1);
+        assert!(bought.good_id != 0 && bought.arch_id != 0 && bought.package_price > 0);
+        let partner = ui
+            .widget::<inventory::NnInventory>(dealer)
+            .and_then(|d| d.inventory)
+            .expect("the partner");
+        assert!(
+            ui.widget::<inventory::NnInventory>(partner)
+                .unwrap()
+                .field_3b8
+        );
     }
 }
 

@@ -99,6 +99,54 @@ const SCRATCH_CHARS: usize = 0x1000;
 /// The game option of the HUD (`kGameOptHud`).
 const GAME_OPT_HUD: u32 = 10;
 
+/// A dealer's purchase (`NN_Inventory::BuyFromDealer`) for the client to
+/// make: the selected market good, its archetype, the count asked and its
+/// package price (`GetMarketPackagePrice`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DealerBuy {
+    pub good_id: u32,
+    pub arch_id: u32,
+    pub count: i32,
+    pub package_price: i32,
+}
+
+/// `BuyFromDealer`'s market and server calls for `buy` at `base`: with
+/// the good in stock, the count capped by the stock (an unsigned compare)
+/// and the stock lowered; then `ClientMarketRequestBuy`, the good into the
+/// hold (`ReqAddPlayerCargobaseline`: the bay `BAY`, the count, full
+/// health, not mounted) and the package price paid
+/// (`ReqPlayerSpendCashbaseline`, the amount negated). Nothing for a good
+/// not in stock.
+pub fn buy_messages(
+    market: &mut client_market::ClientMarket,
+    base: u32,
+    buy: &DealerBuy,
+) -> Vec<game_sim::protocol::ClientMessage> {
+    use game_sim::protocol::ClientMessage;
+    use game_sim::protocol::to_server::{ReqAddItem, ReqChangeCash};
+    let Some(entry) = market.get_mut(&buy.good_id).filter(|e| e.stock > 0) else {
+        return Vec::new();
+    };
+    let mut count = buy.count;
+    if entry.stock.cast_unsigned() < count.cast_unsigned() {
+        count = entry.stock;
+    }
+    entry.stock -= count;
+    vec![
+        client_market::buy_request(base, buy.good_id, count),
+        ClientMessage::ReqAddItem(ReqAddItem {
+            arch_id: buy.arch_id,
+            count,
+            health: 1.0,
+            mounted: 0,
+            hardpoint: b"BAY\0".to_vec(),
+        }),
+        ClientMessage::ReqChangeCash(ReqChangeCash {
+            value: buy.package_price.wrapping_mul(count).wrapping_neg(),
+        }),
+    ]
+}
+
 /// What the windows read of the client's state (the reference's globals).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InventoryInput {
@@ -1753,6 +1801,49 @@ impl NnInventory {
         }
     }
 
+    /// `NN_Inventory::BuyFromDealer(count)` from the dealer's side: nothing
+    /// for a count of 0 or a good not on the list; otherwise the purchase
+    /// asked of the client ([`DealerBuy`], which lowers the stock, asks the
+    /// server and pays) and the partner's `+0x4e5` cleared and `+0x3b8`
+    /// set. A commodity goes into the hold with no voice line.
+    fn buy_from_dealer(&mut self, ui: &mut Ui, id: NodeId, count: i32) {
+        if count == 0 {
+            return;
+        }
+        let good_id = self.selected_market_good(ui);
+        let Some(arch_id) = self.input.market.as_deref().and_then(|m| {
+            m.stocked
+                .iter()
+                .find(|g| g.good_id == good_id)
+                .map(|g| g.arch_id)
+        }) else {
+            return;
+        };
+        let in_stock = self
+            .input
+            .market
+            .as_deref()
+            .and_then(|m| m.market.get(&good_id))
+            .is_some_and(|e| e.stock > 0);
+        if !in_stock {
+            return;
+        }
+        ui.request(crate::client::ClientRequest::DealerBuy(DealerBuy {
+            good_id,
+            arch_id,
+            count,
+            package_price: self.market_package_price(ui, good_id),
+        }));
+        if let Some(partner) = self.inventory {
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(partner), |w, _, _| {
+                    w.result_4e5 = false;
+                    w.field_3b8 = true;
+                });
+            });
+        }
+    }
+
     /// `NN_Dealer::GetSelectedMarketGood`: with a selection in a commodity
     /// or equipment dealer at a base with a market, the good of the
     /// selected row of the list `RefreshMarketList` shows (the category's
@@ -1940,6 +2031,24 @@ impl NnInventory {
     fn click(&mut self, ui: &mut Ui, id: NodeId, from: NodeId) -> isize {
         if self.close_button == Some(from) {
             ui.lend(id, self, super::main_button::on_modal_open);
+            return 1;
+        }
+        // The dealer's buy button: a commodity dealer's selection bought
+        // (`BuyFromDealer` on the partner, its hint cleared); the quantity
+        // back to 1. Selling, the equipment dealer's and the ship dealer's
+        // trades are D1148's.
+        if self.dealer_mode && self.dealer_controls.buy_sell_trade_button == Some(from) {
+            if self.trade_mode == 1 && self.selected_index != -1 {
+                self.buy_from_dealer(ui, id, self.field_988);
+            }
+            self.field_988 = 1;
+            let c = self.dealer_controls;
+            prop(ui, c.quantity_slider, Property::ScrollValue(1));
+            prop(
+                ui,
+                c.quantity_edit,
+                Property::SetText(Some(&[u16::from(b'1')])),
+            );
             return 1;
         }
         // The dealer's rows: every row is tested (the reference does not
@@ -3750,5 +3859,50 @@ mod tests {
         assert_eq!(get(&ui, dealer).field_988, 5);
         ui.property(dealer, Property::ScrollChanged(slider, -2));
         assert_eq!(get(&ui, dealer).field_988, 0);
+    }
+
+    /// A purchase lowers the stock by the count (capped by the stock) and
+    /// asks the server to sell it, adds it to the bay and pays for it; a
+    /// good out of stock asks nothing.
+    #[test]
+    fn a_purchase_lowers_the_stock_and_asks_the_server() {
+        use game_sim::protocol::ClientMessage;
+        let mut market = client_market::ClientMarket::new();
+        market.insert(
+            9,
+            client_market::ClientMarketGood {
+                info: game_sim::data::base::MarketGood {
+                    good_id: 9,
+                    price: 20.0,
+                    min_inventory: 0,
+                    max_inventory: 0,
+                    transaction: game_sim::data::base::TransactionType::BUY_AND_SELL,
+                    min_level: 0.0,
+                    min_rep: -1.0,
+                },
+                stock: 3,
+                price_scale: 1.0,
+            },
+        );
+        let buy = DealerBuy {
+            good_id: 9,
+            arch_id: 90,
+            count: 5,
+            package_price: 20,
+        };
+        let messages = buy_messages(&mut market, 7, &buy);
+        assert_eq!(market[&9].stock, 0, "capped by the stock");
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0], client_market::buy_request(7, 9, 3));
+        let ClientMessage::ReqAddItem(add) = &messages[1] else {
+            panic!("the hold's item");
+        };
+        assert_eq!((add.arch_id, add.count, add.mounted), (90, 3, 0));
+        assert_eq!(add.hardpoint, b"BAY\0");
+        let ClientMessage::ReqChangeCash(cash) = &messages[2] else {
+            panic!("the payment");
+        };
+        assert_eq!(cash.value, -60);
+        assert!(buy_messages(&mut market, 7, &buy).is_empty(), "none left");
     }
 }

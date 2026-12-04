@@ -748,6 +748,29 @@ impl<C: Clock> ClientCore<'_, C> {
     /// base's when docked), the base with its market and system object, the
     /// player's money, ship, visit map and mission log, the game data's
     /// tables, and single player. The rest is D1260's.
+    /// The dealers' queued purchases (`NN_Inventory::BuyFromDealer`): with
+    /// the good in stock at the current base, the count capped by the
+    /// stock (an unsigned compare), the market's stock lowered and the
+    /// server asked to sell it (`ClientMarketRequestBuy`), the good added
+    /// to the hold (`ReqAddPlayerCargobaseline`: the bay, the count, full
+    /// health, not mounted) and its package price paid
+    /// (`ReqPlayerSpendCashbaseline`).
+    fn apply_dealer_buys(&mut self) {
+        let buys = std::mem::take(&mut self.services.borrow_mut().dealer_buys);
+        let base = self.location.current_base;
+        for buy in buys {
+            let Some(market) = self.location.market_mut(base) else {
+                continue;
+            };
+            let messages = crate::neuronet::inventory::buy_messages(market, base, &buy);
+            if let Some(link) = self.link.as_mut() {
+                for message in messages {
+                    link.send(ToServer::Client(message));
+                }
+            }
+        }
+    }
+
     fn sync_bar(&mut self, ui: &mut Ui) {
         let docked = self.location.current_base != 0;
         crate::neuronet::main_button::set_gates(
@@ -1236,6 +1259,9 @@ pub enum ClientRequest {
     /// The pause menu's options row: the in-game preferences window, which
     /// the client opens with its context at the next interface update.
     OpenPreferences,
+    /// A dealer's purchase (`NN_Inventory::BuyFromDealer`), which the client
+    /// makes before its next interface update.
+    DealerBuy(crate::neuronet::inventory::DealerBuy),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1476,6 +1502,9 @@ impl RequestParts<'_> {
             return;
         };
         match *request {
+            ClientRequest::DealerBuy(buy) => {
+                self.services.borrow_mut().dealer_buys.push(buy);
+            }
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
                     let request = link.receiver.player.request_rank_refresh();
@@ -3055,6 +3084,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         {
             column.single_precision = single;
         }
+        // The dealers' purchases since the last update, before the
+        // windows read the market and the money.
+        self.core.apply_dealer_buys();
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
         self.core.sync_bar(ui);
         self.refresh_scan_notice();
         let Some(ui) = self.interface.ui() else {

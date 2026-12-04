@@ -166,11 +166,11 @@ impl PanelSources {
         // The docked base's market view and system object, once per load.
         if !docked {
             self.base = None;
-        } else if self
-            .base
-            .as_ref()
-            .is_none_or(|b| b.base_id != frame.base_id || b.loads != frame.base_loads)
-        {
+        } else if self.base.as_ref().is_none_or(|b| {
+            b.base_id != frame.base_id
+                || b.loads != frame.base_loads
+                || b.market.as_ref().map(|v| &v.market) != frame.market
+        }) {
             self.base = Some(BaseSources {
                 base_id: frame.base_id,
                 loads: frame.base_loads,
