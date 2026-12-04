@@ -244,15 +244,18 @@ pub fn on_event(
 /// cast again at the click's cursor past the player's ship
 /// (`CameraRayPick`, [`aim::camera_ray_pick`]) and the scene read as it
 /// is now ([`contacts::ContactScene::read`]: the scan list, the
-/// projections, the ray's object, the client's solars), through the view
-/// the last `Render` kept, then the press's or release's pick
+/// projections, the ray's object, the client's solars), through `live`
+/// (the space state's listener camera, star system and player's ship at
+/// the click, when the client can lend them) or else the view the last
+/// `Render` kept, then the press's or release's pick
 /// ([`HudTargetableObjects::on_pick_event`]); whether it takes the event.
-/// Without a kept view (no `Render` draw) nothing is picked.
+/// With neither nothing is picked.
 pub fn serve_pick(
     ui: &mut Ui,
     window: NodeId,
     cursor: (i32, i32),
     down: bool,
+    live: Option<PickView>,
     world: &mut game_sim::object::World,
     objects: &crate::objects::ClientObjects,
 ) -> bool {
@@ -260,7 +263,7 @@ pub fn serve_pick(
     let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
         return false;
     };
-    let Some(view) = t.pick_view.clone() else {
+    let Some(view) = live.or_else(|| t.pick_view.clone()) else {
         return false;
     };
     #[allow(clippy::cast_precision_loss)]

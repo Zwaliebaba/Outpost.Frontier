@@ -959,6 +959,8 @@ impl<C: Clock> ClientCore<'_, C> {
             hud_fires: &mut self.hud_fires,
             services: &self.services,
             events: &self.events,
+            location: (self.location.current_base, self.location.current_room),
+            nn_voice_requests: &mut self.nn_voice_requests,
         }
     }
 }
@@ -973,8 +975,11 @@ pub enum ClientRequest {
     /// The mission message's answer (`IServer::PopUpDialog(connection,
     /// answer)`, `NeuroNetMissionMessage::SetProperty` and `Update`).
     PopUpAnswer(u32),
-    /// The mission message's `G_bNnScreenUp = false`.
+    /// The mission message's and the offer box's destructor's
+    /// `G_bNnScreenUp = false`.
     NnScreenDown,
+    /// The offer box's constructor's `G_bNnScreenUp = true`.
+    NnScreenUp,
     /// The scan notice's Drop Cargo: the scanned good's first non-mission
     /// item, when it is not mounted, jettisoned whole.
     DropScannedCargo,
@@ -1016,6 +1021,9 @@ pub enum ClientRequest {
     /// `PushClientTimingPause` (true) or `PopClientTimingPause` (false):
     /// the error box's constructor and destructor (D1220).
     TimingPause(bool),
+    /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)`: a left press no
+    /// handler took (`MouseDispatchEvents`).
+    UnclaimedPress,
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1064,9 +1072,52 @@ pub struct RequestParts<'p> {
     /// The HUD's registry, which the windows' posted commands go through
     /// (`HudPostCommand`).
     pub events: &'p RefCell<HudEvents>,
+    /// The location's base and room (`LocationController`'s current
+    /// ones): docked when the base is set (`GetPlayerBaseId`), and the
+    /// room the current room runtime has.
+    pub location: (u32, u32),
+    /// The voice messages asked for in the client's own passes
+    /// (`NnVoiceEnqueue`, [`ClientCore::nn_voice_requests`]).
+    pub nn_voice_requests: &'p mut Vec<(u32, bool)>,
 }
 
 impl RequestParts<'_> {
+    /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)`: nothing while the
+    /// cursor is not drawn or a NeuroNet screen is up. In space the press
+    /// goes to mouse flight (`OnMouseFlightRawMessage`, the steering's
+    /// one-shot). Docked, with the bar up, no service window and no panel
+    /// open, the rollover shows "click on characters and buttons" (ids
+    /// 0x45e, 0x3a0 in the base's Cityscape) for eight seconds and the
+    /// voice line is queued.
+    fn unclaimed_press(&mut self, ui: &mut Ui) {
+        use crate::neuronet::main_button;
+        if !ui.cursor_drawn || *self.nn_screen_up {
+            return;
+        }
+        let (base, room) = self.location;
+        if base & 0x3fff_ffff == 0 {
+            if let Some(space) = self.space.as_deref_mut() {
+                space
+                    .flight
+                    .on_raw_message(crate::player_behavior::WM_LBUTTONDOWN);
+            }
+            return;
+        }
+        if !main_button::exists(ui, self.nn_main_button)
+            || crate::base::nav_services::has_service_window(ui)
+            || main_button::has_active_panel(ui, self.nn_main_button)
+        {
+            return;
+        }
+        let cityscape = room != 0 && room == neuron_core::id::make_location_id(base, b"Cityscape");
+        let ids = if cityscape { 0x3a0 } else { 0x45e };
+        ui.rollover_show_ids(ids, 8.0, None);
+        self.nn_voice_requests.push((
+            neuron_core::id::create_id(b"click_on_characters_and_buttons"),
+            false,
+        ));
+    }
+
     /// The player's ship (`GetPlayerObjRW`) in the session's world.
     fn player_ship(&self) -> Option<game_sim::object::ObjHandle> {
         let link = self.link.as_ref()?;
@@ -1162,7 +1213,13 @@ impl RequestParts<'_> {
                     })));
                 }
             }
-            ClientRequest::NnScreenDown => *self.nn_screen_up = false,
+            // The windows' services read the flag the request left at once,
+            // as the reference's windows read the one global.
+            flag @ (ClientRequest::NnScreenDown | ClientRequest::NnScreenUp) => {
+                let up = flag == ClientRequest::NnScreenUp;
+                *self.nn_screen_up = up;
+                self.services.borrow_mut().nn_screen_up = up;
+            }
             ClientRequest::HudPanelCommands => self.serve_panel_commands(ui, fx),
             ClientRequest::HudPick {
                 window,
@@ -1170,6 +1227,18 @@ impl RequestParts<'_> {
                 down,
             } => {
                 let ship = self.player_ship();
+                // The view at the click: the space state's listener camera
+                // (its active camera), star system and the player's ship,
+                // as `Render` reads them (D1283).
+                let live = self.space.as_deref().and_then(|app| {
+                    app.cameras
+                        .active_camera()
+                        .map(|c| crate::hud::targetable_objects::PickView {
+                            listener: c.camera,
+                            system: app.system,
+                            ship,
+                        })
+                });
                 let (Some(session), Some(link)) = (self.session.as_deref_mut(), self.link.as_mut())
                 else {
                     return;
@@ -1180,6 +1249,7 @@ impl RequestParts<'_> {
                     window,
                     cursor,
                     down,
+                    live,
                     world,
                     &link.receiver.objects,
                 ) {
@@ -1229,6 +1299,7 @@ impl RequestParts<'_> {
                 *self.cursor_drawn = ui.cursor_drawn;
             }
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
+            ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
             ClientRequest::FinishDelete { page } => {
                 let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
                     ui.with_widget(page, (), |w, ui| {
@@ -2211,6 +2282,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // The fade as the earlier frames left it (`OracleFade`).
+        let fade = &core.cinema.fade;
+        run.script.set_fade(fade.level, fade.target, fade.colour);
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
         neuron_core::rng::set_draw_frame(core.frame);
@@ -2264,6 +2338,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             hud_fires: &mut core.hud_fires,
             services: &core.services,
             events: &core.events,
+            location: (core.location.current_base, core.location.current_room),
+            nn_voice_requests: &mut core.nn_voice_requests,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
@@ -3901,6 +3977,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let mut change = None;
     let mut failed = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
+    let mut voices = Vec::new();
     interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
         let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
             return;
@@ -3955,7 +4032,11 @@ fn with_location_host<I: Interface, C: Clock, R>(
         change = host.base_change;
         failed = host.sync_failed;
         effects = host.effects;
+        voices = std::mem::take(&mut host.voice_requests);
     });
+    // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
+    core.nn_voice_requests
+        .extend(voices.into_iter().map(|id| (id, false)));
     if let Some(c) = change
         && let Some(r) = core
             .link

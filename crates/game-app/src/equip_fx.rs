@@ -59,6 +59,8 @@ pub enum EquipFxWrapper {
         nozzles: Vec<EngineNozzleFx>,
         /// `+0x30`: the exhaust's throttle, stepped toward the target.
         fx_throttle: f32,
+        /// The item read as destroyed once (its `EquipDestroying`, D1417).
+        destroyed: bool,
     },
     /// `FCliCloakEquipFx` (0x10 bytes): the cloak's effects on its
     /// `Activating` and `Deactivating` edges (D1417).
@@ -110,6 +112,9 @@ pub struct EquipFxCx<'a> {
     /// `GetPlayerCharacterId`: the player's engine takes the companion's
     /// player trail.
     pub player_id: u32,
+    /// The NeuroNet voice lines the wrappers asked for (`NnVoiceEnqueue(id,
+    /// 0)`), in order.
+    pub voices: &'a mut Vec<(u32, bool)>,
 }
 
 /// The equip-FX wrappers of the client's ships and solars, by host and
@@ -228,11 +233,13 @@ impl EquipFx {
         }
         for (&(h, id), w) in &mut self.wrappers {
             if let EquipFxWrapper::Engine {
+                host,
                 nozzles,
                 fx_throttle,
-                ..
+                destroyed,
             } = w
             {
+                engine_events(cx, h, id, *host, nozzles, destroyed);
                 update_engine(cx, h, id, nozzles, fx_throttle);
             }
         }
@@ -411,6 +418,7 @@ fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> Equ
         host: watch,
         nozzles,
         fx_throttle: 0.0,
+        destroyed: false,
     };
     let Some(equip) = item(cx.world, h, id) else {
         return wrapper(nozzles);
@@ -458,6 +466,75 @@ fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> Equ
         });
     }
     wrapper(nozzles)
+}
+
+/// `FCliEngineEquipFx::notify`'s events as the frame sees them (D1417).
+/// `EquipDestroying` (the item reads destroyed, once): every nozzle's
+/// flame and cruise effect killed and released, the slots cleared, and on
+/// the live player's ship (not dead, its hit points above 0) the
+/// `engine_destroyed` line voiced. Event 0xd (a nozzle the engine no
+/// longer has, its group destroyed): that slot's effects killed and
+/// released.
+fn engine_events(
+    cx: &mut EquipFxCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+    host: u32,
+    nozzles: &mut Vec<EngineNozzleFx>,
+    destroyed: &mut bool,
+) {
+    let Some(equip) = item(cx.world, h, id) else {
+        return;
+    };
+    let kill = |slot: EngineNozzleFx, cx: &mut EquipFxCx<'_>| {
+        for companion in [slot.flame, slot.cruise].into_iter().flatten() {
+            end(
+                EquipFxWrapper::Thruster {
+                    companion: Some(companion),
+                    host,
+                    active: false,
+                },
+                true,
+                cx,
+            );
+        }
+    };
+    if equip.is_destroyed() {
+        if *destroyed {
+            return;
+        }
+        *destroyed = true;
+        for slot in std::mem::take(nozzles) {
+            kill(slot, cx);
+        }
+        let live_player = cx
+            .world
+            .get(h)
+            .is_some_and(|o| o.simple.id == cx.player_id && !o.dead && o.simple.hit_pts > 0.0);
+        if live_player {
+            cx.voices
+                .push((neuron_core::id::create_id(b"engine_destroyed"), false));
+        }
+        return;
+    }
+    let game_sim::equip::EquipKind::Engine(state) = &equip.kind else {
+        return;
+    };
+    let lost: Vec<usize> = nozzles
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| {
+            !state
+                .nozzles
+                .iter()
+                .any(|n| n.sub_obj_id == slot.sub_obj_id)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in lost.into_iter().rev() {
+        let slot = nozzles.remove(i);
+        kill(slot, cx);
+    }
 }
 
 /// `FCliEngineEquipFx::Update`'s exhaust: the target throttle (0 with the
