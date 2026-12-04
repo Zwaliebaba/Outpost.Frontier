@@ -2003,7 +2003,6 @@ fn fly_probe_with(
                 clock: &mut cx.core.clock,
                 multiplayer: cx.core.multiplayer,
                 scan_notice: &mut cx.core.scan_notice,
-                sound_pauses: &mut cx.core.sound_pauses,
                 scan_notice_good: cx.core.scan_notice_good,
                 story_star: &mut cx.core.story_star,
                 nn_main_button: cx.core.nn_main_button,

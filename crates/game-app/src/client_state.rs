@@ -230,6 +230,11 @@ pub trait StateHost {
     fn quit_requested(&self) -> bool;
     /// `SetClientQuitRequested(quit)`.
     fn set_quit_requested(&mut self, quit: bool);
+    /// `g_client.current_state` became `current` (`None`: no state), for
+    /// the questions asked of it (`IsClientIntroEnvironment`).
+    fn note_current_state(&mut self, current: Option<EnvironmentKind>) {
+        let _ = current;
+    }
 }
 
 /// The four state objects, the current one, and the state queued for the
@@ -385,6 +390,7 @@ impl<C: StateHost> ClientStates<C> {
     pub fn destroy_current_at_exit(&mut self, cx: &mut C) {
         self.destroy_current(cx);
         self.current = None;
+        cx.note_current_state(None);
     }
 
     /// `ClientAtExitTeardown`'s singletons: `Shutdown` (slot 9) of the
@@ -450,6 +456,7 @@ impl<C: StateHost> ClientStates<C> {
         };
         cx.refresh_loading_progress();
         self.current = result;
+        cx.note_current_state(result);
         result
     }
 
@@ -520,6 +527,8 @@ mod tests {
         base_id: u32,
         quit: bool,
         init_fails: Vec<EnvironmentKind>,
+        /// The current states noted, in order.
+        noted: Vec<Option<EnvironmentKind>>,
     }
 
     impl StateHost for Host {
@@ -570,6 +579,9 @@ mod tests {
             self.quit = quit;
             self.log.push(format!("quit {quit}"));
         }
+        fn note_current_state(&mut self, current: Option<EnvironmentKind>) {
+            self.noted.push(current);
+        }
     }
 
     struct State(EnvironmentKind);
@@ -610,6 +622,28 @@ mod tests {
         host.log.clear();
         states.enter(host, id);
         std::mem::take(&mut host.log)
+    }
+
+    /// The host hears each current state as it becomes current
+    /// (`IsClientIntroEnvironment` asks it), after the state's `Init`;
+    /// a state without a case keeps the current one; the exit leaves none.
+    #[test]
+    fn the_host_notes_each_current_state() {
+        let mut s = states();
+        let mut h = Host::default();
+        entered(&mut s, &mut h, 6);
+        entered(&mut s, &mut h, 2);
+        entered(&mut s, &mut h, 99);
+        s.destroy_current_at_exit(&mut h);
+        assert_eq!(
+            h.noted,
+            [
+                Some(EnvironmentKind::IntroFocus),
+                Some(EnvironmentKind::Space),
+                Some(EnvironmentKind::Space),
+                None,
+            ]
+        );
     }
 
     #[test]

@@ -31,6 +31,16 @@ pub trait SoundCalls {
     /// `PauseAllClientSounds`: every playing source paused (the local
     /// server tick's first pause in single player).
     fn pause_all(&mut self) {}
+    /// A window's UI sound call (`menu_ui_init.cpp`) through `table`'s
+    /// slots. Not logged: the reference's `audio.jsonl` has no hook in
+    /// these calls. Nothing by default.
+    fn play_ui_sound(
+        &mut self,
+        table: &mut crate::ui_sounds::UiSoundTable,
+        call: &crate::ui_sounds::UiSoundCall,
+    ) {
+        let _ = (table, call);
+    }
     /// `ResumePausedClientSounds`: every paused source resumed (the tick's
     /// last resume in single player).
     fn resume_paused(&mut self) {}
@@ -658,6 +668,13 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn pause_all(&mut self) {
         self.sound.pause_all(&mut self.env);
     }
+    fn play_ui_sound(
+        &mut self,
+        table: &mut crate::ui_sounds::UiSoundTable,
+        call: &crate::ui_sounds::UiSoundCall,
+    ) {
+        table.apply(call, self.sound, &mut self.env);
+    }
     fn resume_paused(&mut self) {
         self.sound.resume_paused(&mut self.env);
     }
@@ -824,6 +841,13 @@ impl SoundCalls for Logged<'_> {
         self.inner.stop_all_except(keep);
         let m = "StopAllClientSoundsExceptArch";
         self.log.call(self.frame, m, &[keep], &[], None);
+    }
+    fn play_ui_sound(
+        &mut self,
+        table: &mut crate::ui_sounds::UiSoundTable,
+        call: &crate::ui_sounds::UiSoundCall,
+    ) {
+        self.inner.play_ui_sound(table, call);
     }
     fn pause_all(&mut self) {
         self.inner.pause_all();
