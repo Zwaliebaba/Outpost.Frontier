@@ -280,6 +280,11 @@ pub trait Widget: Any {
     fn text_control(&self) -> Option<&super::controls::text_control::TextControl> {
         None
     }
+    /// The `ButtonControl` part, if any (the dumps' `NnButtonControl`
+    /// cast).
+    fn button_control(&self) -> Option<&super::controls::button::ButtonControl> {
+        None
+    }
 
     /// Slot 4: whether the ray hits the object.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {

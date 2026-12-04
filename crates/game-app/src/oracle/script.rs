@@ -9,7 +9,7 @@
 //! click) goes through [`OracleHost`].
 
 use super::json::OracleJson;
-use super::tree::TreeDump;
+use super::tree::{ButtonState, TreeDump};
 
 /// The fixed frame (`kOracleFrameSeconds`).
 pub const FRAME_SECONDS: f64 = 1.0 / 30.0;
@@ -56,6 +56,11 @@ pub trait OracleHost {
     /// `WriteTree`'s nodes: the interface tree flattened, one line per
     /// node after `"dump":<dump>` (the script writes the head).
     fn tree(&mut self, dump: u32) -> TreeDump;
+    /// `GetClientSoftwareCursor`'s x and y at a tree dump; none without a
+    /// window (the default).
+    fn cursor(&mut self) -> Option<(i32, i32)> {
+        None
+    }
     /// `DoCommand(nickname)`: the key-map command as a matching key press.
     /// The note either way (empty for none).
     ///
@@ -413,9 +418,11 @@ impl OracleScript {
                 shot_name = name;
             }
         }
-        if tree {
-            self.write_tree(host, dump, label, &shot_name);
-        }
+        let buttons = if tree {
+            self.write_tree(host, dump, label, &shot_name)
+        } else {
+            Vec::new()
+        };
         // The space scene the screenshot shows: the last scene's records
         // under a head that names the dump.
         if !self.scene.is_empty() {
@@ -441,11 +448,38 @@ impl OracleScript {
             j.null("shot");
         }
         self.session.push(j.finish());
+        if tree {
+            self.write_buttons(host, dump, &buttons);
+        }
+    }
+
+    /// `WriteButtons(dump)` (D2034): the software cursor, then each
+    /// button's state, after a tree dump's record.
+    fn write_buttons(&mut self, host: &mut dyn OracleHost, dump: u32, buttons: &[ButtonState]) {
+        let mut j = self.head("cursor");
+        j.uint("dump", dump);
+        match host.cursor() {
+            Some((x, y)) => j.int("x", x).int("y", y),
+            None => j.null("x").null("y"),
+        };
+        self.session.push(j.finish());
+        for b in buttons {
+            let mut j = self.head("button");
+            j.uint("dump", dump);
+            super::tree::button_fields(&mut j, b);
+            self.session.push(j.finish());
+        }
     }
 
     /// `WriteTree(dump, label, shot)`: the head with the latest screens,
-    /// then the host's nodes.
-    fn write_tree(&mut self, host: &mut dyn OracleHost, dump: u32, label: &str, shot: &str) {
+    /// then the host's nodes; the buttons' states for the session.
+    fn write_tree(
+        &mut self,
+        host: &mut dyn OracleHost,
+        dump: u32,
+        label: &str,
+        shot: &str,
+    ) -> Vec<ButtonState> {
         let nodes = host.tree(dump);
         let mut j = self.head("dump");
         j.uint("dump", dump)
@@ -464,6 +498,7 @@ impl OracleScript {
         );
         self.tree.push(j.finish());
         self.tree.extend(nodes.nodes);
+        nodes.buttons
     }
 
     /// `Quit(why)`: the script ends and the client enters state 1.
@@ -672,6 +707,15 @@ mod tests {
             TreeDump {
                 roots: 1,
                 nodes: vec![format!("{{\"dump\":{dump},\"i\":0}}")],
+                buttons: vec![ButtonState {
+                    index: 0,
+                    name: b"NavBar".to_vec(),
+                    bits: 0x41,
+                    bits2: 0x0e,
+                    glow: true,
+                    toggle: Some(1),
+                    ..ButtonState::default()
+                }],
             }
         }
         fn command(&mut self, nickname: &str) -> Result<String, String> {
@@ -866,20 +910,30 @@ mod tests {
             lines[4],
             r#"{"frame":4,"rec":"dump","dump":1,"cause":"script","label":"main menu!","tree":true,"shot":"shot_0001_main_menu_.bmp"}"#
         );
+        // The tree dump's cursor (none without a window) and buttons
+        // (`WriteButtons`, D2034).
         assert_eq!(
-            lines[6],
-            r#"{"frame":4,"rec":"script","line":4,"text":"click text:LOAD GAME","ok":true,"note":"press=1 release=0"}"#
+            lines[5],
+            r#"{"frame":4,"rec":"cursor","dump":1,"x":null,"y":null}"#
         );
         assert_eq!(
-            lines[7],
-            r#"{"frame":4,"rec":"script","line":5,"text":"command USER_NOPE","ok":false,"note":"no such command"}"#
+            lines[6],
+            r#"{"frame":4,"rec":"button","dump":1,"i":0,"name":"NavBar","bits":65,"bits2":14,"spin":false,"blink":false,"phase":false,"montage":0,"colour":false,"glow":true,"toggle":1}"#
         );
         assert_eq!(
             lines[8],
-            r#"{"frame":4,"rec":"script","line":6,"text":"bogus","ok":false,"note":"unknown command"}"#
+            r#"{"frame":4,"rec":"script","line":4,"text":"click text:LOAD GAME","ok":true,"note":"press=1 release=0"}"#
+        );
+        assert_eq!(
+            lines[9],
+            r#"{"frame":4,"rec":"script","line":5,"text":"command USER_NOPE","ok":false,"note":"no such command"}"#
         );
         assert_eq!(
             lines[10],
+            r#"{"frame":4,"rec":"script","line":6,"text":"bogus","ok":false,"note":"unknown command"}"#
+        );
+        assert_eq!(
+            lines[12],
             r#"{"frame":4,"rec":"quit","why":"end of script"}"#
         );
         assert!(s.done());
@@ -923,11 +977,10 @@ mod tests {
         let mut done = s.clone();
         assert!(done.done());
         done.frame_tick(&mut h);
+        let session = done.session();
         assert_eq!(
-            done.session().last().map(String::as_str),
-            Some(
-                r#"{"frame":30,"rec":"dump","dump":1,"cause":"screen","label":"client-6","tree":true,"shot":""}"#
-            )
+            session[session.len() - 3],
+            r#"{"frame":30,"rec":"dump","dump":1,"cause":"screen","label":"client-6","tree":true,"shot":""}"#
         );
     }
 

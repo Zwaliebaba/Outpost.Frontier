@@ -218,6 +218,10 @@ impl<B: Backend + 'static> crate::oracle::OracleDevice for EngineOracleDevice<'_
     fn set_software_cursor(&mut self, x: i32, y: i32) -> bool {
         neuron_client::platform::window::set_software_cursor(x, y)
     }
+    #[cfg(windows)]
+    fn software_cursor(&mut self) -> Option<(i32, i32)> {
+        neuron_client::platform::window::software_cursor()
+    }
 }
 
 impl Interface for Ui {

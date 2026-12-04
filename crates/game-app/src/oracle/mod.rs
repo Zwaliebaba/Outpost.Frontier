@@ -181,6 +181,11 @@ pub trait OracleDevice {
     fn set_software_cursor(&mut self, _x: i32, _y: i32) -> bool {
         false
     }
+    /// `GetClientSoftwareCursor`'s x and y on the window's mouse; none when
+    /// there is no window to read (the default).
+    fn software_cursor(&mut self) -> Option<(i32, i32)> {
+        None
+    }
     /// `f` on the engine's particle system and sounds, for what a script
     /// line makes the client serve (the HUD's fire); none without an
     /// engine.
@@ -360,6 +365,9 @@ impl script::OracleHost for ClientHost<'_> {
             .as_deref()
             .map(|ui| tree::dump_nodes(ui, dump))
             .unwrap_or_default()
+    }
+    fn cursor(&mut self) -> Option<(i32, i32)> {
+        self.device.software_cursor()
     }
     fn command(&mut self, nickname: &str) -> Result<String, String> {
         self.do_command(nickname)
