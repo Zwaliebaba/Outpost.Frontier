@@ -27,10 +27,11 @@ base-room     port-l1    l1    loaded      D2034
 space         port-e1    e1    space       D2035
 combat        port-bp1   bp1   fight-hits  D2036
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
-# follows the convoy toward the station.
+# follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up
+# (D1437).
 approach-1    port-bp1   bp1   approach-319   D1435
 approach-2    port-bp1   bp1   approach-835   D1435
-approach-3    port-bp1   bp1   approach-1035  D1435
+approach-3    port-bp1   bp1   approach-1035  D1437
 approach-4    port-bp1   bp1   approach-1235  D1435
 nebula        port-neb1  neb1  space       D2037
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
