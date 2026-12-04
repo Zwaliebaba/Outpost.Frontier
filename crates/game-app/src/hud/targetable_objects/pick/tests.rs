@@ -340,3 +340,64 @@ fn a_press_picks_quietly_and_the_release_sends_the_pick() {
     t.scene = None;
     assert!(!t.on_pick_event((500, 400), false));
 }
+
+/// D1283: the click's pick reads the world at the click through the view
+/// the last `Render` kept (an empty world: the ray hits nothing and the
+/// scene has no player, so nothing is picked); without a kept view the
+/// pick reads nothing and the old scene stays.
+#[test]
+fn the_served_pick_reads_the_scene_again_through_the_kept_view() {
+    use std::sync::Arc;
+
+    use game_sim::data::config::GameData;
+    use game_sim::object::World;
+    use game_sim::object::world::WorldConfig;
+    use neuron_client::ui::camera::Camera;
+    use neuron_client::ui::tree::Ui;
+    use neuron_client::ui::widescreen::Surface;
+
+    use super::super::{HudTargetableObjects, PickView, serve_pick};
+
+    let mut world = World::new(Arc::new(GameData::default()), WorldConfig::default());
+    let objects = crate::objects::ClientObjects::default();
+    let mut ui = Ui::new(Surface::new(800, 600));
+    let stale = scene(vec![contact(5, (500.0, 400.0), 20.0, 300.0)]);
+    let window = ui.alloc(Some(Box::new(HudTargetableObjects {
+        scene: Some(stale.clone()),
+        ..HudTargetableObjects::default()
+    })));
+    // No view kept: nothing read, nothing picked.
+    assert!(!serve_pick(
+        &mut ui,
+        window,
+        (500, 400),
+        false,
+        &mut world,
+        &objects
+    ));
+    let t = ui.widget::<HudTargetableObjects>(window).expect("live");
+    assert_eq!(t.scene.as_ref(), Some(&stale));
+    // With the view: the scene is the world's now, which has no player.
+    ui.widget_mut::<HudTargetableObjects>(window)
+        .expect("live")
+        .pick_view = Some(PickView {
+        listener: Camera::new(Surface::new(800, 600)),
+        system: 0,
+        ship: None,
+    });
+    assert!(!serve_pick(
+        &mut ui,
+        window,
+        (500, 400),
+        false,
+        &mut world,
+        &objects
+    ));
+    let t = ui.widget::<HudTargetableObjects>(window).expect("live");
+    assert!(
+        t.scene
+            .as_ref()
+            .is_some_and(|s| s.player.is_none() && s.scans.is_empty())
+    );
+    assert_eq!(t.pending_select, None);
+}

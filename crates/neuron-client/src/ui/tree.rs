@@ -701,6 +701,9 @@ pub struct Ui {
     /// served yet, oldest first (decision O70): typed by the game, stored
     /// opaquely here ([`Ui::request`], [`Ui::drain_requests`]).
     requests: std::collections::VecDeque<Box<dyn std::any::Any>>,
+    /// A served request took the event of the handler that made it
+    /// ([`Ui::mark_event_taken`]).
+    event_taken: bool,
 }
 
 /// The client's server of the windows' requests (decision O70): called with
@@ -725,6 +728,7 @@ impl Ui {
             cursor_requests: Vec::new(),
             current_cursor: None,
             requests: std::collections::VecDeque::new(),
+            event_taken: false,
             modal_capture_count: 0,
             camera: Camera::win3d(surface),
             shift: Shift::default(),
@@ -1060,6 +1064,20 @@ impl Ui {
     /// returns at once; it never holds the client.
     pub fn request<R: std::any::Any>(&mut self, request: R) {
         self.requests.push_back(Box::new(request));
+    }
+
+    /// A served request answers for its handler: the event the handler
+    /// pushed it from is taken (decision O70 (4), a handler whose answer
+    /// depends on the client's part of its body). The dispatch that drained
+    /// the request reads it with [`Ui::take_event_taken`].
+    pub fn mark_event_taken(&mut self) {
+        self.event_taken = true;
+    }
+
+    /// Whether a request served since the last call took its handler's
+    /// event; cleared.
+    pub fn take_event_taken(&mut self) -> bool {
+        std::mem::take(&mut self.event_taken)
     }
 
     /// How many requests wait for the client.

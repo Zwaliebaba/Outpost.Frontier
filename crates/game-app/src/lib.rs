@@ -590,11 +590,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     story_star: &mut cx.core.story_star,
                     nn_main_button: cx.core.nn_main_button,
                     nn_arrival_text: cx.core.nn_arrival_text,
+                    space: states.space_app(),
+                    hud_fires: &mut cx.core.hud_fires,
                     services: &cx.core.services,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
+                                 fx: Option<&mut dyn fx_host::FxHost>,
                                  request: Box<dyn std::any::Any>| {
-                    parts.serve(ui, request);
+                    parts.serve(ui, fx, request);
                 };
                 let mut router = input_router::GameRouter::new(
                     &mut cx.interface,
