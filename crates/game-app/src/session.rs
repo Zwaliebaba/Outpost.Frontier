@@ -39,6 +39,16 @@ pub trait Session {
     /// in-process server's next frame inherits (D1400). A server that does
     /// not model it ignores the flag.
     fn set_single_precision(&mut self, _single: bool) {}
+
+    /// Turns the server's live mission trace on for a `+oracle` run
+    /// (`mission.jsonl`); nothing on a server without one.
+    fn start_mission_trace(&mut self) {}
+
+    /// The live mission trace's lines since the last call, each at the
+    /// client oracle's `frame`; none on a server without one.
+    fn take_mission_trace(&mut self, _frame: u32) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// `TickLocalServer` (`server_connect.cpp:155-162`): nothing without a

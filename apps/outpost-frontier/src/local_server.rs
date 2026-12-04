@@ -138,4 +138,12 @@ impl Session for LocalSession {
     fn set_single_precision(&mut self, single: bool) {
         self.single_precision = single;
     }
+
+    fn start_mission_trace(&mut self) {
+        game_logic::content::mission::trace::start_live(&mut self.host.logic);
+    }
+
+    fn take_mission_trace(&mut self, frame: u32) -> Vec<String> {
+        game_logic::content::mission::trace::take_live(&mut self.host.logic, frame)
+    }
 }
