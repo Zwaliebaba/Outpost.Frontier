@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use game_app::hit_effects::MunitionHit;
 use game_app::objects::ClientObjects;
 use game_app::space_frame::simulate;
 use game_sim::data::config::{DataConfig, GameData};
@@ -64,15 +65,21 @@ fn ship(world: &mut World, system: u32, at: Vector) -> ObjHandle {
 
 /// The client's frames until a report comes back, at most `frames`.
 fn run(world: &mut World, system: u32, frames: u32) -> Vec<ClientMessage> {
+    run_hits(world, system, frames).0
+}
+
+/// [`run`] with the munitions' hits of the collision pass.
+fn run_hits(world: &mut World, system: u32, frames: u32) -> (Vec<ClientMessage>, Vec<MunitionHit>) {
     let objects = ClientObjects::default();
     let mut all = Vec::new();
+    let mut hits = Vec::new();
     for _ in 0..frames {
-        all.extend(simulate(world, &objects, system, 1, 1.0 / 30.0));
+        all.extend(simulate(world, &objects, system, 1, 1.0 / 30.0, &mut hits));
         if !all.is_empty() {
             break;
         }
     }
-    all
+    (all, hits)
 }
 
 #[test]
@@ -101,10 +108,31 @@ fn a_bullet_reports_its_hit_and_ends() {
         )
         .expect("the bullet");
 
-    let reports = run(&mut world, system, 30);
+    let (reports, hits) = run_hits(&mut world, system, 30);
     let [ClientMessage::MunCollision(hit)] = reports.as_slice() else {
         panic!("one munition report: {reports:?}");
     };
+    // The target's `Slot1a4`: the bullet's record, its velocity before the
+    // hit stops it, the normal facing the bullet (+Z, back toward it).
+    let [effects] = hits.as_slice() else {
+        panic!("one munition hit: {hits:?}");
+    };
+    assert_eq!(
+        (
+            effects.target,
+            effects.munition,
+            effects.owner,
+            effects.beam
+        ),
+        (target, munition, shooter_id, true)
+    );
+    assert_eq!(effects.target_sub, hit.field_0c);
+    assert_eq!(effects.velocity, Vector::new(0.0, 0.0, -600.0));
+    assert!(
+        effects.normal.z > 0.0,
+        "facing the bullet: {:?}",
+        effects.normal
+    );
     assert_eq!(
         (hit.field_00, hit.field_04, hit.object_id),
         (munition, shooter_id, target_id)

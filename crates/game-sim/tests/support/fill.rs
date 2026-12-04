@@ -1357,6 +1357,7 @@ pub fn server(id: u32, case: u32, mode: Mode, g: &mut Gen) -> ServerMessage {
                 field_00,
                 state,
                 text: g.bytes(if long { 13 } else { 0 }),
+                local_objective_type: None,
             }
             .into()
         }
@@ -1401,6 +1402,7 @@ pub fn server(id: u32, case: u32, mode: Mode, g: &mut Gen) -> ServerMessage {
                 obj_id,
                 position,
                 orientation,
+                orientation_sp: [1.0, 0.0, 0.0, 0.0],
             }
             .into()
         }

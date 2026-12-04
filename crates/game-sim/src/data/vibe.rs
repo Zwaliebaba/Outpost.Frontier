@@ -700,7 +700,8 @@ impl Vibes {
     /// affiliation towards `other` (0 for a player's record) plus the
     /// record's override, clamped to -1..=1. (-2, 0) for no record, (-3, the
     /// value left) when the faction lookup fails.
-    pub fn group_feelings_towards(&mut self, key: i32, other: u32, rep: &Reputation) -> (i32, f32) {
+    #[must_use]
+    pub fn group_feelings_towards(&self, key: i32, other: u32, rep: &Reputation) -> (i32, f32) {
         let Some(slot) = self.find(key) else {
             return (-2, 0.0);
         };

@@ -15,6 +15,7 @@ pub mod layout;
 pub mod port_runs;
 pub mod room;
 pub mod script;
+pub mod timing;
 pub mod tree;
 
 use std::cell::RefCell;
@@ -168,6 +169,12 @@ pub trait OracleDevice {
     /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
     /// ...)`: false when either post failed (or there is no window).
     fn post_key(&mut self, vk: u32) -> bool;
+    /// `SetClientSoftwareCursor(x, y)` on the window's mouse (`DoClickAt`):
+    /// the software cursor the frame draws and later motion starts from.
+    /// False when there is no window to reach (the default).
+    fn set_software_cursor(&mut self, _x: i32, _y: i32) -> bool {
+        false
+    }
 }
 
 /// The device of a client without an engine or a window: no scene to
@@ -207,9 +214,23 @@ pub struct ClientHost<'a> {
     pub in_transition: bool,
     /// The gates the last `command` left.
     pub gates: Option<script::CmdGates>,
+    /// The client's server of the windows' requests (decision O70): what a
+    /// line's click or row made a window ask is served before the next
+    /// line, and a command's after each handler, as the reference's window
+    /// made the call inside the line's.
+    pub serve: Option<&'a mut neuron_client::ui::tree::Serve<'a>>,
 }
 
 impl ClientHost<'_> {
+    /// The windows' requests served (none without a server or interface),
+    /// then the line's answer.
+    fn served<T>(&mut self, answer: T) -> T {
+        if let (Some(ui), Some(serve)) = (self.ui.as_deref_mut(), self.serve.as_deref_mut()) {
+            ui.drain_requests(serve);
+        }
+        answer
+    }
+
     /// `DoCommand(nickname)`: the command's id from its nickname; the event
     /// record filled from its first active binding, else its first
     /// binding; `HudDispatchCommand(id, 1)` on key down if its state has
@@ -232,6 +253,7 @@ impl ClientHost<'_> {
             .unwrap_or_default();
         let events = self.events;
         let mut ui = self.ui.as_deref_mut();
+        let mut serve = self.serve.as_deref_mut();
         let mut dispatch = |message: u32, down: bool| -> i32 {
             events.borrow_mut().record = HudRecord {
                 key: binding.virtual_key.cast_unsigned(),
@@ -241,9 +263,9 @@ impl ClientHost<'_> {
                 down,
                 ..HudRecord::default()
             };
-            let taken = ui
-                .as_deref_mut()
-                .is_some_and(|ui| hud_events::dispatch(ui, events, id, 1));
+            let taken = ui.as_deref_mut().is_some_and(|ui| {
+                hud_events::dispatch_serving(ui, events, id, 1, serve.as_deref_mut())
+            });
             i32::from(taken)
         };
         let down = if mask & key_map::STATE_KEY_DOWN != 0 {
@@ -328,22 +350,50 @@ impl script::OracleHost for ClientHost<'_> {
         }
     }
     fn click(&mut self, spec: &str) -> Result<String, String> {
-        match self.ui.as_deref_mut() {
+        let answer = match self.ui.as_deref_mut() {
             Some(ui) => tree::click(ui, spec),
             None => Err("not found".into()),
-        }
+        };
+        self.served(answer)
     }
+    /// `DoClickAt(spec)`: the cursor reaches both the interface and the
+    /// window's software cursor, so the drawn cursor stays where it was put.
     fn click_at(&mut self, spec: &str) -> Result<String, String> {
-        match self.ui.as_deref_mut() {
-            Some(ui) => tree::click_at(ui, spec),
+        let device = &mut *self.device;
+        let answer = match self.ui.as_deref_mut() {
+            Some(ui) => tree::click_at(ui, spec, &mut |(x, y)| {
+                device.set_software_cursor(x, y);
+            }),
             None => Err("not found".into()),
-        }
+        };
+        self.served(answer)
+    }
+    /// `DoClickChar(key)`: the software cursor put on the hotspot's
+    /// centre, then the button-down; the note gives whether a hotspot took
+    /// it.
+    fn click_char(&mut self, rest: &str) -> Result<String, String> {
+        let key = script::parse_unsigned(rest.trim()).ok_or("usage: clickchar <key>")?;
+        let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
+        let ((x, y), hit) = hotspots
+            .borrow_mut()
+            .click_character(key)
+            .ok_or("not found")?;
+        self.device.set_software_cursor(x, y);
+        Ok(format!("hit={}", u8::from(hit)))
+    }
+    fn char_pos(&mut self) -> Result<String, String> {
+        let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
+        let tracker = hotspots.borrow();
+        let room = tracker.current_room;
+        let count = tracker.hotspots.iter().filter(|h| h.room == room).count();
+        Ok(format!("chars={count}"))
     }
     fn row(&mut self, rest: &str) -> Result<String, String> {
-        match self.ui.as_deref_mut() {
+        let answer = match self.ui.as_deref_mut() {
             Some(ui) => tree::row(ui, rest),
             None => Err("not found".into()),
-        }
+        };
+        self.served(answer)
     }
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
@@ -407,6 +457,7 @@ mod tests {
             nn_screen_up: false,
             in_transition: false,
             gates: None,
+            serve: None,
         })
     }
 

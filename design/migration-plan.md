@@ -465,11 +465,19 @@ G5.2 is a save-interchange matrix over each of the 14 story missions' start,
 a base and space, in both directions (stream B). G5.3 runs each story mission
 from its start save for a fixed number of frames in both clients and compares
 the tree dumps, the IClient log and `audio.jsonl` (stream C). G5.4 is a
-screenshot set compared within a tolerance for the owner's review (stream D).
+screenshot set compared within a tolerance for the owner's review (stream D):
+CI's set at the oracle job's detail (every detail option at 0), and the same
+scenes once at default detail on the owner's machine, beside the play-test
+([g54-runbook.md](g54-runbook.md); owner, 2026-12-03).
 G5.5 reviews every temporary divergence row of D1100 to D2299 (each stream).
 G5.6 is the gate report on one data run and client-oracle run on main (the
 conductor). The owner plays the campaign in the port from a new game to the
 end, and its findings are fixed before the owner signs the gate off.
+
+Decision O69 (owner, 2026-12-03) ends O68's feature pause, so every parked
+draft and each package's remaining work resumes, and starts G5 beside them:
+G5.4's screenshot set (stream D) and every stream's G5.5 review, while the
+owner's bug items still come first.
 
 **Phase 5 is closed** (decision O65 (1)), as Phase 3 was (decision O52),
 when Gate G5 is signed off, every Phase 5 package meets the definition of
@@ -500,6 +508,7 @@ P6.6 and P6.7. Each stream keeps its divergence range.
 | P6.5 | Tick-profile overlay on the tracing spans | S | B |
 | P6.6 | Client performance and stability (decision O65 (4)): a frame-time budget for G5.4's scenes on the owner's machine, measured with P6.5's spans; a two-hour single-player soak through an oracle script and a one-hour multiplayer soak against `OutpostServer`, each with bounded memory growth and no error in the log | M | D |
 | P6.7 | The legacy scan of P7.2 as a CI job on the built executables now, so that Gate G7 only confirms it | S | D |
+| P6.8 | Base and space presentation (owner, 2026-12-03, from G5.5): the base rooms' translucent and effects passes (flashlight flares, particle effects, glare, environment maps, render modes, shadows, the batcher, the characters' lighting; D1716), the scene scripts' particle effects, reverb and voice lines' tail (D1705), and the asteroid fields' and nebula clouds' draws (billboards, bands, dynamic asteroids, cloud puffs; D1724). Accepted by eye (Tier C): no oracle tier judges a draw | L | C |
 
 **Gate G6 (milestone "multiplayer").** Several clients play on one
 dedicated server across a session with launches, docking, combat, trade and

@@ -1564,6 +1564,7 @@ fn the_record_and_the_port_read_alike() {
                 obj_id: 9,
                 position: pos,
                 orientation: quantise_orientation(q),
+                orientation_sp: [1.0, 0.0, 0.0, 0.0],
             })),
         ),
         (

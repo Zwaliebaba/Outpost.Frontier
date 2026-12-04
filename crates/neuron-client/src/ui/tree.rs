@@ -105,6 +105,11 @@ pub trait DrawHost {
     fn begin_draw(&mut self, _camera: &Camera) {}
     /// The batch flushes after the roots drew.
     fn end_draw(&mut self) {}
+    /// `Win3DFlushBeforeOverlayDraw`: the line batchers flushed and
+    /// rewound, the button montage flushed and the overlay pipeline
+    /// prepared, so that what a window draws next goes over what was
+    /// queued before it.
+    fn flush_before_overlay(&mut self) {}
     /// A widescreen shift scope changed the camera while drawing: the
     /// batches queued under the old camera go out and the new camera is
     /// handed to the pipeline (`FWidescreenHudShiftScope` with `bDraw`).
@@ -582,6 +587,29 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// A shared engine instance that an element without a window draws.
+pub type SharedMesh = std::rc::Rc<std::cell::RefCell<Box<dyn ControlMesh>>>;
+
+/// A mesh draw recorded outside the draw pass (a HUD element's `Render`,
+/// which the reference runs inside the HUD camera's draw), replayed at the
+/// start of the next [`Ui::draw_all`] through the Win3D camera: the
+/// instance's matrix set (`SetInstanceMatrix`, `UpdateInstance`), then
+/// submitted.
+pub struct QueuedMesh {
+    pub mesh: SharedMesh,
+    pub transform: Transform,
+    pub pass: MeshPass,
+}
+
+impl std::fmt::Debug for QueuedMesh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedMesh")
+            .field("transform", &self.transform)
+            .field("pass", &self.pass)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The manager: the arena, the registry, the focus, the capture stack, the
 /// hover object, the mouse ray and the Win3D camera.
 pub struct Ui {
@@ -612,6 +640,8 @@ pub struct Ui {
     /// Loads a control's mesh (`ClientMeshLoadFromPath`); none until the
     /// engine has meshes.
     pub mesh_loader: Option<Box<dyn super::control::MeshLoader>>,
+    /// The mesh draws recorded since the last draw pass, in order.
+    pub queued_meshes: Vec<QueuedMesh>,
     /// The control factories.
     pub factory: Factory,
     /// The client's hook on every `WinControl::LoadIni` that found
@@ -659,7 +689,18 @@ pub struct Ui {
     /// `MouseSetCursor(name, set_default)` calls not yet applied to the
     /// engine's cursors, oldest first; the engine drains them each frame.
     pub cursor_requests: Vec<(Vec<u8>, bool)>,
+    /// The name of the cursor in use (`G_CurrentCursor`'s), as the engine
+    /// left it when it last applied the requests; `None` without one.
+    pub current_cursor: Option<Vec<u8>>,
+    /// The client requests the windows pushed and the client has not
+    /// served yet, oldest first (decision O70): typed by the game, stored
+    /// opaquely here ([`Ui::request`], [`Ui::drain_requests`]).
+    requests: std::collections::VecDeque<Box<dyn std::any::Any>>,
 }
+
+/// The client's server of the windows' requests (decision O70): called with
+/// the interface back and one request, which it downcasts to its own type.
+pub type Serve<'a> = dyn FnMut(&mut Ui, Box<dyn std::any::Any>) + 'a;
 
 impl Ui {
     /// The manager for a surface: `Win3DStartupManager`'s camera, the
@@ -677,12 +718,15 @@ impl Ui {
             cursor: (0, 0),
             cursor_drawn: true,
             cursor_requests: Vec::new(),
+            current_cursor: None,
+            requests: std::collections::VecDeque::new(),
             modal_capture_count: 0,
             camera: Camera::win3d(surface),
             shift: Shift::default(),
             update_node_count: 0,
             tooltip_requests: Vec::new(),
             mesh_loader: None,
+            queued_meshes: Vec::new(),
             factory: Factory::with_toolkit(),
             ini_loaded: None,
             fonts: None,
@@ -1003,6 +1047,37 @@ impl Ui {
         }
         self.registry[entry] = None;
         true
+    }
+
+    /// A window's call on the client (decision O70): queued, and served by
+    /// the next [`Ui::drain_requests`], which the caller of the window's
+    /// method runs before it moves on to the next window. The window
+    /// returns at once; it never holds the client.
+    pub fn request<R: std::any::Any>(&mut self, request: R) {
+        self.requests.push_back(Box::new(request));
+    }
+
+    /// How many requests wait for the client.
+    #[must_use]
+    pub fn pending_requests(&self) -> usize {
+        self.requests.len()
+    }
+
+    /// Every queued request served through `serve`, depth-first as the
+    /// reference's calls nest: a request pushed while `serve` runs (by the
+    /// window it answered, or by any window that answer reached) is served
+    /// before the requests queued after the one being served; the drain
+    /// returns once the queue is empty.
+    pub fn drain_requests(&mut self, serve: &mut Serve<'_>) {
+        let mut rest = std::mem::take(&mut self.requests);
+        while let Some(request) = rest.pop_front() {
+            serve(self, request);
+            if !self.requests.is_empty() {
+                let mut nested = std::mem::take(&mut self.requests);
+                nested.append(&mut rest);
+                rest = nested;
+            }
+        }
     }
 
     /// `DrainPendingRemove`.
@@ -1664,6 +1739,21 @@ impl Ui {
     /// either the first captured `WinControl` alone (a modal dialog is up)
     /// or every root, then the unregistered entries erased.
     pub fn update_all(&mut self, delta_seconds: f64) {
+        self.update_roots(delta_seconds, None);
+    }
+
+    /// [`Ui::update_all`] with the client's requests served (decision O70):
+    /// after each top-level window's update (the captured control's, when a
+    /// modal dialog is up) the queue is drained through `serve` before the
+    /// next window is updated, so the client acts where the reference's
+    /// window made the call, up to the window boundary; anything still
+    /// queued is served before the update returns. (Plain `update_all`
+    /// leaves the requests queued.)
+    pub fn update_all_serving(&mut self, delta_seconds: f64, serve: &mut Serve<'_>) {
+        self.update_roots(delta_seconds, Some(serve));
+    }
+
+    fn update_roots(&mut self, delta_seconds: f64, mut serve: Option<&mut Serve<'_>>) {
         self.frame_time = delta_seconds;
         self.pulse.advance(delta_seconds);
         self.tick_tooltips(delta_seconds);
@@ -1691,6 +1781,9 @@ impl Ui {
                 let Some(id) = entry else { continue };
                 if self.win_control(id).is_some_and(|c| c.captured) {
                     self.update_node(id);
+                    if let Some(serve) = serve.as_deref_mut() {
+                        self.drain_requests(serve);
+                    }
                     self.drain_pending();
                     return;
                 }
@@ -1703,8 +1796,16 @@ impl Ui {
                 && self.parent(id).is_none()
             {
                 self.update_node(id);
+                if let Some(serve) = serve.as_deref_mut() {
+                    self.drain_requests(serve);
+                }
             }
             self.update_node_count += 1;
+        }
+        // What came from outside a window's update (none from the
+        // reference's windows) is served before the update returns.
+        if let Some(serve) = serve {
+            self.drain_requests(serve);
         }
         self.drain_pending();
     }
@@ -1777,6 +1878,12 @@ impl Ui {
     /// and drawn in eight sub-layer passes.
     pub fn draw_all(&mut self, host: &mut dyn DrawHost) {
         host.begin_draw(&self.camera);
+        // The draws recorded since the last pass, before the windows.
+        for q in std::mem::take(&mut self.queued_meshes) {
+            let mut mesh = q.mesh.borrow_mut();
+            mesh.set_transform(q.transform);
+            host.submit_mesh(&**mesh, q.pass);
+        }
         let mut sorted = Vec::new();
         let mut i = 0;
         while let Some(entry) = self.registry_at(i) {

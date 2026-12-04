@@ -52,6 +52,7 @@ fn an_empty_world_has_no_ray_hit_markers_or_aim() {
         surface: Surface::new(800, 600),
         cursor: (400, 300),
         auto_aim_5: false,
+        objects: &objects,
     };
     assert_eq!(update_aim_point(&mut world, &frame, &[], &hit), None);
 }

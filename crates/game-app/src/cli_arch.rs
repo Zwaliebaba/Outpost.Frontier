@@ -26,7 +26,7 @@ use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
 
 /// The equipment sections whose companion this module keeps, and which.
-const SECTIONS: [(&[u8], Kind); 10] = [
+const SECTIONS: [(&[u8], Kind); 12] = [
     (b"Gun", Kind::Gun),
     (b"MineDropper", Kind::Launcher),
     (b"CounterMeasureDropper", Kind::Launcher),
@@ -37,6 +37,8 @@ const SECTIONS: [(&[u8], Kind); 10] = [
     (b"Thruster", Kind::Thruster),
     (b"InternalFX", Kind::InternalFx),
     (b"Tractor", Kind::Tractor),
+    (b"TradeLane", Kind::TradeLane),
+    (b"Engine", Kind::Engine),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,111 @@ enum Kind {
     Thruster,
     InternalFx,
     Tractor,
+    TradeLane,
+    Engine,
+}
+
+/// `FCliEngine` (`CliEQEngine`, 0xac bytes): the engine's sounds and
+/// effects.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EngineCompanion {
+    /// +0x54 `inside_sound_cone` (`get_value_int`).
+    pub inside_sound_cone: i32,
+    /// +0x58 `outside_sound_cone` (360 by default).
+    pub outside_sound_cone: i32,
+    /// +0x5c `outside_cone_attenuation`.
+    pub outside_cone_attenuation: f32,
+    /// +0x60 `rumble_sound`.
+    pub rumble_sound: u32,
+    /// +0x64 `rumble_pitch_range` (the second forced up to the first).
+    pub rumble_pitch_range: [i32; 2],
+    /// +0x6c `rumble_atten_range`.
+    pub rumble_atten_range: [i32; 2],
+    /// +0x74 `character_start_sound`.
+    pub character_start_sound: u32,
+    /// +0x78 `character_loop_sound`.
+    pub character_loop_sound: u32,
+    /// +0x7c `character_pitch_range`.
+    pub character_pitch_range: [i32; 2],
+    /// +0x84 `engine_kill_sound`.
+    pub engine_kill_sound: u32,
+    /// +0x88 `cruise_start_sound`.
+    pub cruise_start_sound: u32,
+    /// +0x8c `cruise_loop_sound`.
+    pub cruise_loop_sound: u32,
+    /// +0x90 `cruise_stop_sound`.
+    pub cruise_stop_sound: u32,
+    /// +0x94 `cruise_disrupt_sound`.
+    pub cruise_disrupt_sound: u32,
+    /// +0x98 `cruise_backfire_sound`.
+    pub cruise_backfire_sound: u32,
+    /// +0x9c `flame_effect`.
+    pub flame_effect: u32,
+    /// +0xa0 `trail_effect`.
+    pub trail_effect: u32,
+    /// +0xa4 `trail_effect_player`.
+    pub trail_effect_player: u32,
+    /// +0xa8 `cruise_disrupt_effect`.
+    pub cruise_disrupt_effect: u32,
+}
+
+impl EngineCompanion {
+    /// `FCliEngine::FCliEngine`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            outside_sound_cone: 0x168,
+            ..Self::default()
+        }
+    }
+
+    /// `FCliEngine::ReadUnknown`: true when the key was this companion's.
+    /// A range whose first value is greater takes the first for both
+    /// (`ReadEngineRange`; its `log_link` report is compiled out).
+    pub fn read(&mut self, reader: &mut IniReader) -> bool {
+        let id = |reader: &mut IniReader| create_id(&reader.value_string());
+        let range = |reader: &mut IniReader| {
+            let (a, b) = (reader.value_int(0), reader.value_int(1));
+            [a, if a > b { a } else { b }]
+        };
+        let ids: [(&[u8], &mut u32); 13] = [
+            (b"flame_effect", &mut self.flame_effect),
+            (b"trail_effect", &mut self.trail_effect),
+            (b"trail_effect_player", &mut self.trail_effect_player),
+            (b"cruise_disrupt_effect", &mut self.cruise_disrupt_effect),
+            (b"rumble_sound", &mut self.rumble_sound),
+            (b"character_start_sound", &mut self.character_start_sound),
+            (b"character_loop_sound", &mut self.character_loop_sound),
+            (b"cruise_start_sound", &mut self.cruise_start_sound),
+            (b"cruise_loop_sound", &mut self.cruise_loop_sound),
+            (b"cruise_stop_sound", &mut self.cruise_stop_sound),
+            (b"cruise_disrupt_sound", &mut self.cruise_disrupt_sound),
+            (b"cruise_backfire_sound", &mut self.cruise_backfire_sound),
+            (b"engine_kill_sound", &mut self.engine_kill_sound),
+        ];
+        for (key, slot) in ids {
+            if reader.is_value(key) {
+                *slot = id(reader);
+                return true;
+            }
+        }
+        if reader.is_value(b"inside_sound_cone") {
+            self.inside_sound_cone = reader.value_int(0);
+        } else if reader.is_value(b"outside_sound_cone") {
+            self.outside_sound_cone = reader.value_int(0);
+        } else if reader.is_value(b"outside_cone_attenuation") {
+            self.outside_cone_attenuation = reader.value_float(0) as f32;
+        } else if reader.is_value(b"rumble_pitch_range") {
+            self.rumble_pitch_range = range(reader);
+        } else if reader.is_value(b"rumble_atten_range") {
+            self.rumble_atten_range = range(reader);
+        } else if reader.is_value(b"character_pitch_range") {
+            self.character_pitch_range = range(reader);
+        } else {
+            return false;
+        }
+        true
+    }
 }
 
 /// The client companion of an equipment item the equip-FX wrappers read
@@ -80,6 +187,8 @@ pub enum EqCompanion {
         /// +0x60 `outside_cone_attenuation`.
         outside_cone_attenuation: f32,
     },
+    /// `FCliEngine` (`CliEQEngine`).
+    Engine(Box<EngineCompanion>),
     /// `FCliTractor` (`CliEQTractor`, 0x60 bytes).
     Tractor {
         /// +0x54 `color`, each value through `ftol` to its low byte (0xff
@@ -90,6 +199,9 @@ pub enum EqCompanion {
         /// +0x5c `tractor_complete_snd`'s id.
         complete_sound: u32,
     },
+    /// `FCliTradeLane` (`CliEQTradeLane`, 0xc8 bytes), which the client's
+    /// trade lanes read ([`crate::tradelane`]).
+    TradeLane(TradeLaneCompanion),
 }
 
 impl EqCompanion {
@@ -115,6 +227,8 @@ impl EqCompanion {
                 operating_effect: 0,
                 complete_sound: 0,
             },
+            Kind::TradeLane => Self::TradeLane(TradeLaneCompanion::default()),
+            Kind::Engine => Self::Engine(Box::new(EngineCompanion::new())),
             _ => return None,
         })
     }
@@ -123,6 +237,7 @@ impl EqCompanion {
     pub fn read(&mut self, reader: &mut IniReader) -> bool {
         let id = |reader: &mut IniReader| create_id(&reader.value_string());
         match self {
+            Self::Engine(engine) => return engine.read(reader),
             Self::AttachedFx {
                 particles,
                 use_throttle,
@@ -183,8 +298,141 @@ impl EqCompanion {
                     return false;
                 }
             }
+            Self::TradeLane(lane) => return lane.read(reader),
         }
         true
+    }
+}
+
+/// `FCliTradeLane` (`CliEQTradeLane`, `client_cliobj.cpp:700-747`): the
+/// trade-lane effects' ids (0 for none) and their timings. The effect
+/// references (+0xb0, +0xb4) and the base `FCliObj` keys are not kept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TradeLaneCompanion {
+    /// +0x54 `tl_player_enter`.
+    pub player_enter: u32,
+    /// +0x58 `tl_player_travel`.
+    pub player_travel: u32,
+    /// +0x5c `tl_player_splash`.
+    pub player_splash: u32,
+    /// +0x60 `tl_player_exit`.
+    pub player_exit: u32,
+    /// +0x64 `tl_player_disrupt`.
+    pub player_disrupt: u32,
+    /// +0x68 `tl_ship_enter`.
+    pub ship_enter: u32,
+    /// +0x6c `tl_ship_travel`.
+    pub ship_travel: u32,
+    /// +0x70 `tl_ship_splash`.
+    pub ship_splash: u32,
+    /// +0x74 `tl_ship_exit`.
+    pub ship_exit: u32,
+    /// +0x78 `tl_ship_disrupt`.
+    pub ship_disrupt: u32,
+    /// +0x7c `tl_ring_active`.
+    pub ring_active: u32,
+    /// +0x80 `tl_ring_shield`.
+    pub ring_shield: u32,
+    /// +0x84 `tl_ring_tube`.
+    pub ring_tube: u32,
+    /// +0x88 `tl_ring_active_start`.
+    pub ring_active_start: u32,
+    /// +0x8c `tl_ring_active_loop`.
+    pub ring_active_loop: u32,
+    /// +0x90 `tl_ring_active_end`.
+    pub ring_active_end: u32,
+    /// +0x94 `secs_before_enter` (1).
+    pub secs_before_enter: f32,
+    /// +0x98 `secs_before_exit` (1).
+    pub secs_before_exit: f32,
+    /// +0x9c `secs_before_splash` (1).
+    pub secs_before_splash: f32,
+    /// +0xa0 `activation_start` (600).
+    pub activation_start: f32,
+    /// +0xa4 `activation_end` (300).
+    pub activation_end: f32,
+    /// +0xa8 `spin_accel` (25).
+    pub spin_accel: f32,
+    /// +0xac `spin_max` (50).
+    pub spin_max: f32,
+}
+
+impl Default for TradeLaneCompanion {
+    /// `FCliTradeLane::FCliTradeLane`.
+    fn default() -> Self {
+        Self {
+            player_enter: 0,
+            player_travel: 0,
+            player_splash: 0,
+            player_exit: 0,
+            player_disrupt: 0,
+            ship_enter: 0,
+            ship_travel: 0,
+            ship_splash: 0,
+            ship_exit: 0,
+            ship_disrupt: 0,
+            ring_active: 0,
+            ring_shield: 0,
+            ring_tube: 0,
+            ring_active_start: 0,
+            ring_active_loop: 0,
+            ring_active_end: 0,
+            secs_before_enter: 1.0,
+            secs_before_exit: 1.0,
+            secs_before_splash: 1.0,
+            activation_start: 600.0,
+            activation_end: 300.0,
+            spin_accel: 25.0,
+            spin_max: 50.0,
+        }
+    }
+}
+
+impl TradeLaneCompanion {
+    /// `FCliTradeLane::ReadUnknown`: the sixteen id keys
+    /// (`CreateID(get_value_string())`), then the seven floats
+    /// (`get_value_float(0)`); true when the key was one of them.
+    pub fn read(&mut self, reader: &mut IniReader) -> bool {
+        let ids: [(&[u8], &mut u32); 16] = [
+            (b"tl_player_enter", &mut self.player_enter),
+            (b"tl_player_travel", &mut self.player_travel),
+            (b"tl_player_splash", &mut self.player_splash),
+            (b"tl_player_exit", &mut self.player_exit),
+            (b"tl_player_disrupt", &mut self.player_disrupt),
+            (b"tl_ship_enter", &mut self.ship_enter),
+            (b"tl_ship_travel", &mut self.ship_travel),
+            (b"tl_ship_splash", &mut self.ship_splash),
+            (b"tl_ship_exit", &mut self.ship_exit),
+            (b"tl_ship_disrupt", &mut self.ship_disrupt),
+            (b"tl_ring_active", &mut self.ring_active),
+            (b"tl_ring_shield", &mut self.ring_shield),
+            (b"tl_ring_tube", &mut self.ring_tube),
+            (b"tl_ring_active_start", &mut self.ring_active_start),
+            (b"tl_ring_active_loop", &mut self.ring_active_loop),
+            (b"tl_ring_active_end", &mut self.ring_active_end),
+        ];
+        for (key, field) in ids {
+            if reader.is_value(key) {
+                *field = create_id(&reader.value_string());
+                return true;
+            }
+        }
+        let floats: [(&[u8], &mut f32); 7] = [
+            (b"secs_before_enter", &mut self.secs_before_enter),
+            (b"secs_before_exit", &mut self.secs_before_exit),
+            (b"secs_before_splash", &mut self.secs_before_splash),
+            (b"activation_start", &mut self.activation_start),
+            (b"activation_end", &mut self.activation_end),
+            (b"spin_max", &mut self.spin_max),
+            (b"spin_accel", &mut self.spin_accel),
+        ];
+        for (key, field) in floats {
+            if reader.is_value(key) {
+                *field = reader.value_float(0) as f32;
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -292,7 +540,8 @@ pub struct CliArchDb {
     pub launchers: BTreeMap<u32, LauncherCompanion>,
     /// The munitions', mines' and counter-measures'.
     pub projectiles: BTreeMap<u32, ProjCompanion>,
-    /// The attached-FX, thruster, internal-FX and tractor items'.
+    /// The attached-FX, thruster, internal-FX, tractor and trade-lane
+    /// items'.
     pub equipment: BTreeMap<u32, EqCompanion>,
     /// Every equipment nickname a record took, for the first-definition
     /// rule.
@@ -375,7 +624,8 @@ impl CliArchDb {
         self.launchers.get(&nickname)
     }
 
-    /// An attached-FX, thruster, internal-FX or tractor item's companion.
+    /// An attached-FX, thruster, internal-FX, tractor or trade-lane item's
+    /// companion.
     #[must_use]
     pub fn equipment(&self, nickname: u32) -> Option<&EqCompanion> {
         self.equipment.get(&nickname)
@@ -486,5 +736,48 @@ mod tests {
             db.equipment(create_id(b"bare")),
             Some(EqCompanion::InternalFx { use_sound: 0, .. })
         ));
+    }
+
+    #[test]
+    fn a_trade_lane_keeps_its_effects_and_timings() {
+        let db = db("[TradeLane]\nnickname = tl\ntl_ship_enter = enter\n\
+             tl_player_travel = tunnel\nsecs_before_enter = 2\nactivation_end = 500\n\
+             hit_pts = 10\n");
+        let Some(EqCompanion::TradeLane(tl)) = db.equipment(create_id(b"tl")) else {
+            panic!("trade lane");
+        };
+        assert_eq!(tl.ship_enter, create_id(b"enter"));
+        assert_eq!(tl.player_travel, create_id(b"tunnel"));
+        assert_eq!(tl.ship_exit, 0);
+        assert_eq!(tl.secs_before_enter, 2.0);
+        assert_eq!(tl.secs_before_exit, 1.0);
+        assert_eq!(tl.activation_end, 500.0);
+        assert_eq!(tl.activation_start, 600.0);
+    }
+
+    #[test]
+    fn the_engine_companion_reads() {
+        let db = db(
+            "[Engine]\nnickname = eng\nflame_effect = flame\ntrail_effect = trail\n\
+                     rumble_sound = rumble\nrumble_pitch_range = 5, -3\n\
+                     character_pitch_range = -2, 4\ninside_sound_cone = 20\n\
+                     cruise_loop_sound = cruise\n",
+        );
+        let Some(EqCompanion::Engine(e)) = db.equipment(create_id(b"eng")) else {
+            panic!("an engine companion");
+        };
+        assert_eq!(e.flame_effect, create_id(b"flame"));
+        assert_eq!(e.trail_effect, create_id(b"trail"));
+        assert_eq!(e.rumble_sound, create_id(b"rumble"));
+        assert_eq!(
+            e.rumble_pitch_range,
+            [5, 5],
+            "out of order: the first for both"
+        );
+        assert_eq!(e.character_pitch_range, [-2, 4]);
+        assert_eq!(e.inside_sound_cone, 20);
+        assert_eq!(e.outside_sound_cone, 360, "the constructor's");
+        assert_eq!(e.cruise_loop_sound, create_id(b"cruise"));
+        assert_eq!(e.trail_effect_player, 0);
     }
 }

@@ -12,9 +12,11 @@
 //! a findable sequence's running script, or to the room's camera or
 //! setpoint of that name.
 //!
-//! The scene object keeps its ambient colour; its fog and reverb are not
-//! the port's yet, nor are the props, characters, sounds, lights and
-//! particle effects (divergence D1705).
+//! The scene object keeps its ambient colour and sets the room fog
+//! (`GfFog`, kept with the pool); a light (`SceneScript_Light`) holds an
+//! engine light in the script light registry, also kept with the pool,
+//! which the room draw reads. The scene's reverb and the particle effects
+//! are not the port's yet (divergence D1705).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,10 +27,13 @@ use game_sim::object::bounds::HardpointSummary;
 use neuron_client::engine::{DeformableId, SceneHandle};
 
 use super::character_object::SharedCharacter;
+use crate::gf_fog::GfFog;
+use crate::gf_light::{D3dLight8, GfLightRegistry, GfLightWrapper, SharedLight};
 use neuron_client::scene_script::playback::{EntityControls, EventRef, interface};
 use neuron_core::anim::AnimScript;
 use neuron_core::math::{Matrix, Vector, mul_matrix, transform_matrix, transpose_transform};
 use neuron_core::scene::InstanceId;
+use neuron_core::scene_script::entity::LightProps;
 use neuron_core::scene_script::event::EventPayload;
 
 pub use super::room_data::Frame;
@@ -181,6 +186,13 @@ pub struct CameraPool {
     /// -1 for none.
     pub active: i32,
     writes: Vec<(u32, CameraWrite)>,
+    /// The room fog state (`G_GfFog`), which a SCENE's fog control sets;
+    /// it is kept with the pool because both are the Gf scripts' globals
+    /// that every spawned object's controls reach.
+    pub fog: GfFog,
+    /// The script light registry (`G_GfLightRegistry`), which the LIGHT
+    /// entities' lights fill; kept with the pool as the fog is.
+    pub lights: GfLightRegistry,
 }
 
 impl Default for CameraPool {
@@ -193,6 +205,8 @@ impl Default for CameraPool {
             occupied: vec![false; CAMERA_SLOTS],
             active: -1,
             writes: Vec::new(),
+            fog: GfFog::default(),
+            lights: GfLightRegistry::default(),
         }
     }
 }
@@ -319,18 +333,165 @@ pub enum ComponentKind {
     Sound(Box<ScriptSound>),
     /// `SceneScript_Deformable`: a character the script drives.
     Deformable(Box<Deformable>),
+    /// `SceneScript_Light`: an engine light in the script light registry.
+    Light(Box<ScriptLight>),
+}
+
+/// `SceneScript_Light` (`gf_scenescript_light.cpp`): its light wrapper
+/// (`+0x6c`), shared with the script light registry slot it holds
+/// (`+0x70`, -1 for none), the orientation the script last set (`+0x74`)
+/// and the light's direction in it (`+0x98`).
+#[derive(Clone, Debug)]
+pub struct ScriptLight {
+    pub light: SharedLight,
+    pub registry_index: i32,
+    pub orient: [f32; 9],
+    pub direction: [f32; 3],
+}
+
+impl PartialEq for ScriptLight {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.light, &other.light) && self.registry_index == other.registry_index
+    }
+}
+
+impl ScriptLight {
+    /// `new SceneScript_Light(frame, owner, desc)`: a wrapper made at the
+    /// entity's position and orientation (not the script's frame) with the
+    /// props' `D3DLIGHT8`, looking along their direction, of the entity's
+    /// light group; registered with the props' on word.
+    pub fn new(
+        pos: [f32; 3],
+        orient: [f32; 9],
+        props: &LightProps,
+        group: u8,
+        registry: &mut GfLightRegistry,
+    ) -> ScriptLight {
+        let mut frame = [0.0; 12];
+        frame[..3].copy_from_slice(&pos);
+        frame[3..].copy_from_slice(&orient);
+        let light = Rc::new(RefCell::new(GfLightWrapper::create(
+            &frame,
+            &light_props_d3d(props),
+            props.direction,
+            group,
+        )));
+        let registry_index = registry.add(light.clone(), props.on != 0);
+        ScriptLight {
+            light,
+            registry_index,
+            orient,
+            direction: props.direction,
+        }
+    }
+
+    /// The direction carried into the orientation, looked along.
+    fn push_orientation(&mut self) {
+        let (orient, direction) = (self.orient, self.direction);
+        self.light.borrow_mut().light.look_along(&orient, direction);
+    }
+
+    /// `Stop`: the registry slot cleared (no -1 test there: a -1 slot is
+    /// none here), the index -1.
+    pub fn stop(&mut self, registry: &mut GfLightRegistry) {
+        if let Ok(index) = usize::try_from(self.registry_index) {
+            registry.remove(index);
+        }
+        self.registry_index = -1;
+    }
+}
+
+/// The props' `D3DLIGHT8` (`SceneScriptLightPropsD3d`: the 26 words from
+/// the light type to the cutoff).
+#[must_use]
+pub fn light_props_d3d(props: &LightProps) -> D3dLight8 {
+    let mut d = [0; 26];
+    d[0] = props.light_type.cast_unsigned();
+    for (i, v) in props.diffuse.iter().enumerate() {
+        d[1 + i] = v.to_bits();
+    }
+    for (i, v) in props.specular.iter().enumerate() {
+        d[5 + i] = v.to_bits();
+    }
+    for (i, v) in props.ambient.iter().enumerate() {
+        d[9 + i] = v.to_bits();
+    }
+    for (i, v) in props.unused_17.iter().enumerate() {
+        d[13 + i] = v.cast_unsigned();
+    }
+    d[19] = props.range.to_bits();
+    d[20] = props.unused_1e;
+    for (i, v) in props.atten.iter().enumerate() {
+        d[21 + i] = v.to_bits();
+    }
+    d[24] = props.theta.to_bits();
+    d[25] = props.cutoff.to_bits();
+    d
+}
+
+/// `GetLight`: the light type to the cutoff from a `D3DLIGHT8`.
+fn d3d_into_props(d: &D3dLight8, props: &mut LightProps) {
+    let f = |i: usize| f32::from_bits(d[i]);
+    props.light_type = d[0].cast_signed();
+    props.diffuse = [f(1), f(2), f(3), f(4)];
+    props.specular = [f(5), f(6), f(7), f(8)];
+    props.ambient = [f(9), f(10), f(11), f(12)];
+    for (i, v) in props.unused_17.iter_mut().enumerate() {
+        *v = d[13 + i].cast_signed();
+    }
+    props.range = f(19);
+    props.unused_1e = d[20];
+    props.atten = [f(21), f(22), f(23)];
+    props.theta = f(24);
+    props.cutoff = f(25);
 }
 
 /// A pose write of a script's character to its body
-/// (`IDeformable::SetPosePos`, `SetPoseOri`, `SetHeight`), which the host
-/// makes after each step, in order.
+/// (`IDeformable::SetPosePos`, `SetPoseOri`, `SetHeight`), or one of its
+/// motions started or stopped, which the host makes after each step, in
+/// order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeformCommand {
     pub body: DeformableId,
     pub pos: Option<[f32; 3]>,
     pub orient: Option<[f32; 9]>,
     pub height: Option<f32>,
+    /// A motion of the body's script (`StartMotion`, `StopMotion`).
+    pub motion: Option<MotionCommand>,
 }
+
+/// A script's character motion (`FSceneScriptDeformable::StartMotion`,
+/// `StopMotion`) for the host, which keeps each slot's playback.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MotionCommand {
+    /// `CharacterInfoDb::AcquireScript` of the animation, then
+    /// `IDeformable::Play` with the event's times, weight, flags and
+    /// heading into the slot (the DEFORMABLE's serial and the slot).
+    Start {
+        slot: (u32, usize),
+        script: u32,
+        animation: Vec<u8>,
+        play: neuron_client::engine::DeformablePlay,
+    },
+    /// `IDeformable::DestroyHandle` of the slot's playback, then
+    /// `CharacterInfoDb::ReleaseScript`.
+    Stop { slot: (u32, usize), script: u32 },
+}
+
+/// `kMotionSlots` of `FSceneScriptDeformable`.
+const DEFORMABLE_MOTION_SLOTS: usize = 32;
+
+/// One of a DEFORMABLE's motions (`FMotionSlot`): the event and the
+/// animation's id while active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MotionSlot {
+    active: bool,
+    event: i32,
+    script: u32,
+}
+
+/// The DEFORMABLEs made, for their motion slots' keys.
+static NEXT_DEFORMABLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// The scripts' deformable commands, for the host.
 pub type SharedDeforms = Rc<RefCell<Vec<DeformCommand>>>;
@@ -349,6 +510,10 @@ pub struct Deformable {
     pub release: bool,
     scene: Option<SceneHandle>,
     deforms: SharedDeforms,
+    /// The serial that keys its motion slots in the host.
+    serial: u32,
+    /// `Motions`.
+    motions: [MotionSlot; DEFORMABLE_MOTION_SLOTS],
 }
 
 impl Deformable {
@@ -369,6 +534,78 @@ impl Deformable {
             release,
             scene,
             deforms,
+            serial: NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            motions: [MotionSlot::default(); DEFORMABLE_MOTION_SLOTS],
+        }
+    }
+
+    /// `StartMotion`: the first idle slot takes the event and the
+    /// animation's id (`CreateID`), and the host plays the animation on
+    /// the body with the event's start time, transition, time scale,
+    /// weight, flags and heading. With all 32 slots busy the reference
+    /// plays into slot -1 (`Motions[-1]`); the port plays nothing (D1713).
+    /// A locked bone is not blocked (D1713).
+    pub fn start_motion(&mut self, event: i32, flags: i32, motion: &MotionArgs<'_>) {
+        let script = neuron_core::id::create_id(motion.animation);
+        let Some(slot) = self.motions.iter().position(|m| !m.active) else {
+            return;
+        };
+        self.motions[slot] = MotionSlot {
+            active: true,
+            event,
+            script,
+        };
+        let Some(body) = self.character.borrow().lod.body else {
+            return;
+        };
+        self.deforms.borrow_mut().push(DeformCommand {
+            body,
+            pos: None,
+            orient: None,
+            height: None,
+            motion: Some(MotionCommand::Start {
+                slot: (self.serial, slot),
+                script,
+                animation: motion.animation.to_vec(),
+                play: neuron_client::engine::DeformablePlay {
+                    time: motion.start_time,
+                    blend: motion.trans_time,
+                    speed: motion.time_scale,
+                    scale: motion.weight,
+                    flags: flags.cast_unsigned(),
+                    twist: motion.heading,
+                },
+            }),
+        });
+    }
+
+    /// `StopMotion`: the active slot of the event has its playback
+    /// destroyed, its animation released and is reset; none, nothing (the
+    /// reference reads `Motions[-1]`).
+    pub fn stop_motion(&mut self, event: i32) {
+        let Some(slot) = self
+            .motions
+            .iter()
+            .position(|m| m.active && m.event == event)
+        else {
+            return;
+        };
+        self.stop_slot(slot);
+    }
+
+    fn stop_slot(&mut self, slot: usize) {
+        let m = std::mem::take(&mut self.motions[slot]);
+        if let Some(body) = self.character.borrow().lod.body {
+            self.deforms.borrow_mut().push(DeformCommand {
+                body,
+                pos: None,
+                orient: None,
+                height: None,
+                motion: Some(MotionCommand::Stop {
+                    slot: (self.serial, slot),
+                    script: m.script,
+                }),
+            });
         }
     }
 
@@ -391,6 +628,7 @@ impl Deformable {
                 pos,
                 orient,
                 height,
+                motion: None,
             });
         }
     }
@@ -462,11 +700,17 @@ impl Deformable {
         xform[9..].copy_from_slice(&frame.pos_to_frame(pos));
     }
 
-    /// `Stop` (slot 14): the actor name freed, the character's light
-    /// group, layer and render mode cleared, and its script state reset
-    /// with the owning script's flag.
+    /// `Stop` (slot 14): the actor name freed, every active motion's
+    /// playback destroyed and its animation released, the character's
+    /// light group, layer and render mode cleared, and its script state
+    /// reset with the owning script's flag.
     pub fn stop(&mut self) {
         self.actor_name = None;
+        for slot in 0..DEFORMABLE_MOTION_SLOTS {
+            if self.motions[slot].active {
+                self.stop_slot(slot);
+            }
+        }
         let mut c = self.character.borrow_mut();
         c.light_group = 0;
         c.layer = 0;
@@ -897,6 +1141,10 @@ pub struct Compound {
     pub hardpoints: HardpointSummary,
     /// The engine the instance lives in.
     pub scene: Option<SceneHandle>,
+    /// `FObjectProp::bDetached` of the prop the spawn made for it: joined
+    /// to another entity's hardpoint (`SetEntityPropDetached`), so the
+    /// prop's own draw and its teardown leave the instance alone.
+    pub detached: bool,
 }
 
 impl std::fmt::Debug for Compound {
@@ -954,6 +1202,7 @@ impl Compound {
             playing: [false; MOTION_SLOTS],
             hardpoints,
             scene,
+            detached: false,
         }
     }
 
@@ -1051,6 +1300,8 @@ pub struct MotionArgs<'a> {
     pub trans_time: f32,
     pub weight: f32,
     pub trans_scale: f32,
+    /// The heading about y; below 0 the root bone's own.
+    pub heading: f32,
 }
 
 /// A spawned object (`FSceneScriptComponent`): the script's frame, the
@@ -1148,7 +1399,9 @@ impl SpawnRecord {
                         placement: c.placement.map_or(-1, |p| i32::try_from(p).unwrap_or(-1)),
                     }
                 }
-                ComponentKind::Reference { .. } | ComponentKind::Sound(_) => SpawnDetail::None,
+                ComponentKind::Reference { .. }
+                | ComponentKind::Sound(_)
+                | ComponentKind::Light(_) => SpawnDetail::None,
             },
             None => SpawnDetail::None,
         };
@@ -1176,6 +1429,7 @@ pub mod entity {
     pub const SOUND: i32 = 6;
     pub const MARKER: i32 = 7;
     pub const SCENE: i32 = 9;
+    pub const LIGHT: i32 = 5;
     pub const PSYS: i32 = 13;
 }
 
@@ -1200,15 +1454,56 @@ impl Component {
             ComponentKind::Compound(c) => c.stop(),
             ComponentKind::Sound(s) => s.stop_sound(),
             ComponentKind::Deformable(d) => d.stop(),
+            ComponentKind::Light(l) => l.stop(&mut pool.lights),
             _ => {}
         }
     }
 }
 
+/// The objects one script spawned, by entity index (`FGfScript::Spawned`),
+/// which a hardpoint connection reaches.
+pub type SpawnTable = Rc<Vec<Option<SharedComponent>>>;
+
 /// The controls the engine drives a spawned object through.
 pub struct Controls {
     pub component: SharedComponent,
     pub pool: SharedPool,
+    /// The script's spawned objects (`Owner->Spawned`), once its spawn
+    /// has made them all; `None` for the spawn's own initial writes.
+    pub spawned: Option<SpawnTable>,
+}
+
+/// `ScriptBase.cpp`, the hardpoint connections' reports.
+const SCRIPT_BASE_FILE: &str = "Client\\Gf\\ScriptBase.cpp";
+
+/// What a spawned object offers a hardpoint connection: its engine, the
+/// instance under its own that holds the hardpoint `name`
+/// (`HardpointSummary::find_name_instance` of `GetEngineInstance`), -1
+/// (`None`) without one, and its name. A reference answers for its target;
+/// an object without an instance has no engine.
+fn hardpoint_holder(
+    c: &SharedComponent,
+    name: &[u8],
+) -> (Option<SceneHandle>, Option<InstanceId>, Vec<u8>) {
+    let c = c.borrow();
+    let own = c.name.clone().unwrap_or_default();
+    match &c.kind {
+        ComponentKind::Compound(k) => (k.scene.clone(), k.hardpoints.find_name_instance(name), own),
+        ComponentKind::Deformable(d) => (
+            d.scene.clone(),
+            d.character.borrow().hardpoints.find_name_instance(name),
+            own,
+        ),
+        ComponentKind::Reference {
+            target: Some(target),
+        } => {
+            let target = target.clone();
+            drop(c);
+            let (scene, instance, _) = hardpoint_holder(&target, name);
+            (scene, instance, own)
+        }
+        _ => (None, None, own),
+    }
 }
 
 impl Controls {
@@ -1228,6 +1523,93 @@ impl Controls {
         let mut pool = self.pool.borrow_mut();
         Some(f(&mut c, &mut pool))
     }
+
+    /// The script's spawned object `index`, when there is one.
+    fn spawned(&self, index: i32) -> Option<SharedComponent> {
+        let table = self.spawned.as_ref()?;
+        table.get(usize::try_from(index).ok()?).cloned().flatten()
+    }
+
+    /// `FSceneScriptComponent::ConnectEntityHardpoints(a, hp_a, b, hp_b)`:
+    /// with both objects spawned, the instance holding `hp_a` joined to the
+    /// one holding `hp_b` (`IHardpoint::ConnectHardpoints(B, hp_b, A,
+    /// hp_a)`); a failed join is reported.
+    fn connect_entities(&self, a: i32, hp_a: &[u8], b: i32, hp_b: &[u8]) {
+        let (Some(ea), Some(eb)) = (self.spawned(a), self.spawned(b)) else {
+            return;
+        };
+        let (scene, instance_a, name_a) = hardpoint_holder(&ea, hp_a);
+        let (_, instance_b, name_b) = hardpoint_holder(&eb, hp_b);
+        let joined = scene.is_some_and(|s| {
+            s.connect_hardpoints(
+                instance_b,
+                neuron_core::hash::name_crc32(hp_b),
+                instance_a,
+                neuron_core::hash::name_crc32(hp_a),
+            ) == 0
+        });
+        if !joined {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "{SCRIPT_BASE_FILE}(94) : *** ERROR: Cannot connect hardpoint {} on entity {} to hardpoint {} on entity {}",
+                    String::from_utf8_lossy(hp_b),
+                    String::from_utf8_lossy(&name_b),
+                    String::from_utf8_lossy(hp_a),
+                    String::from_utf8_lossy(&name_a),
+                ),
+            );
+        }
+    }
+
+    /// `DisconnectEntityHardpoints(a, hp_a, b, hp_b)`: the joint of the
+    /// instance holding `hp_a` under the one holding `hp_b` destroyed
+    /// (`DestroyJoint(B, A)`); one that was not there is reported.
+    fn disconnect_entities(&self, a: i32, hp_a: &[u8], b: i32, hp_b: &[u8]) {
+        let (Some(ea), Some(eb)) = (self.spawned(a), self.spawned(b)) else {
+            return;
+        };
+        let (scene, instance_a, name_a) = hardpoint_holder(&ea, hp_a);
+        let (_, _, name_b) = hardpoint_holder(&eb, hp_b);
+        if !scene.is_some_and(|s| s.destroy_joint(instance_a)) {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "{SCRIPT_BASE_FILE}(129) : *** ERROR: Cannot disconnect hardpoint {} on entity {} from hardpoint {} on entity {}",
+                    String::from_utf8_lossy(hp_b),
+                    String::from_utf8_lossy(&name_b),
+                    String::from_utf8_lossy(hp_a),
+                    String::from_utf8_lossy(&name_a),
+                ),
+            );
+        }
+    }
+
+    /// `FGfScript::SetEntityPropDetached(index, detached)`: the sequence's
+    /// prop of that object's instance marked (a COMPOUND's prop; nothing
+    /// for another object).
+    fn set_detached(&self, index: i32, detached: bool) {
+        let Some(object) = self.spawned(index) else {
+            return;
+        };
+        if let ComponentKind::Compound(k) = &mut object.borrow_mut().kind {
+            k.detached = detached;
+        }
+    }
+
+    /// The connect event's two hardpoint names.
+    fn connect_names(event: &EventRef<'_>) -> (Vec<u8>, Vec<u8>) {
+        match &event.desc.payload {
+            EventPayload::Connect {
+                hardpoint,
+                parent_hardpoint,
+            } => (
+                hardpoint.clone().unwrap_or_default(),
+                parent_hardpoint.clone().unwrap_or_default(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
 }
 
 impl EntityControls for Controls {
@@ -1239,14 +1621,90 @@ impl EntityControls for Controls {
             entity::COMPOUND => interface::GEO | interface::COMPOUND,
             entity::SOUND => interface::GEO | interface::SOUND,
             entity::DEFORMABLE => interface::GEO | interface::COMPOUND | interface::IK,
+            entity::SCENE => interface::FOG,
+            entity::LIGHT => interface::GEO | interface::D3D_LIGHT,
             _ => 0,
         }
+    }
+
+    // `SceneScript_Light`'s `ID3DLightControl` (a reference forwards to
+    // its target).
+    fn d3d_set_on(&mut self, on: i32) {
+        self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind
+                && let Ok(index) = usize::try_from(l.registry_index)
+            {
+                pool.lights.set_enabled(index, on != 0);
+            }
+        });
+    }
+    fn d3d_set_light(&mut self, light: &LightProps) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &c.kind {
+                l.light
+                    .borrow_mut()
+                    .light
+                    .set_light(&light_props_d3d(light));
+            }
+        });
+    }
+    fn d3d_set_direction(&mut self, direction: [f32; 3]) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &mut c.kind {
+                l.direction = direction;
+                l.push_orientation();
+            }
+        });
+    }
+    fn d3d_get_on(&mut self, out: &mut i32) {
+        self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = 0;
+                if let Ok(index) = usize::try_from(l.registry_index) {
+                    *out = i32::from(pool.lights.is_enabled(index));
+                }
+            }
+        });
+    }
+    fn d3d_get_light(&mut self, light: &mut LightProps) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &c.kind {
+                d3d_into_props(&l.light.borrow().light.d3d, light);
+            }
+        });
+    }
+    fn d3d_get_direction(&mut self, out: &mut [f32; 3]) {
+        self.with(|c, _| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = l.direction;
+            }
+        });
+    }
+
+    // `SceneScript_Scene`'s `IFogControl`: the room fog state
+    // (`gf_scenescript_scene.cpp`). A reference forwards to its target.
+    fn fog_set_on(&mut self, on: u8) {
+        self.with(|_, pool| pool.fog.set_on(on));
+    }
+    fn fog_set_table_mode(&mut self, table: u8, mode: u32) {
+        self.with(|_, pool| pool.fog.set_mode(table, mode));
+    }
+    fn fog_set_range(&mut self, start: f32, end: f32, density: f32) {
+        self.with(|_, pool| pool.fog.set_range(start, end, density));
+    }
+    fn fog_set_color(&mut self, rgb: [i32; 3]) {
+        self.with(|_, pool| pool.fog.set_color(rgb));
+    }
+    fn fog_get_packed(&mut self, out: &mut [u32; 8]) {
+        self.with(|_, pool| pool.fog.get_packed(out));
     }
 
     fn set_position(&mut self, position: [f32; 3]) {
         self.with(|c, pool| {
             let world = c.frame.pos_from_frame(position);
             match &mut c.kind {
+                // `SceneScript_Light::SetPosition`: the position as given.
+                ComponentKind::Light(l) => l.light.borrow_mut().light.set_position(position),
                 ComponentKind::Camera { slot } => pool.set(*slot, CameraWrite::Position(world)),
                 ComponentKind::Marker { world: w } => w.pos = world,
                 ComponentKind::Sound(s) => {
@@ -1280,6 +1738,12 @@ impl EntityControls for Controls {
         self.with(|c, pool| {
             let world = c.frame.orient_from_frame(&orientation);
             match &mut c.kind {
+                // `SceneScript_Light::SetOrientation`: the orientation as
+                // given, then the direction push.
+                ComponentKind::Light(l) => {
+                    l.orient = orientation;
+                    l.push_orientation();
+                }
                 ComponentKind::Camera { slot } => {
                     pool.set(*slot, CameraWrite::Orientation(world));
                 }
@@ -1302,6 +1766,10 @@ impl EntityControls for Controls {
 
     fn get_position(&mut self, out: &mut [f32; 3]) {
         self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = l.light.borrow().light.position;
+                return;
+            }
             if let ComponentKind::Compound(k) = &c.kind {
                 // `LocalFromInstance`: to_frame(position) - R * Offset.Pos.
                 if let Some((pos, orient)) = k.instance_pose() {
@@ -1339,6 +1807,10 @@ impl EntityControls for Controls {
 
     fn get_orientation(&mut self, out: &mut [f32; 9]) {
         self.with(|c, pool| {
+            if let ComponentKind::Light(l) = &c.kind {
+                *out = l.orient;
+                return;
+            }
             if let ComponentKind::Compound(k) = &c.kind {
                 if let Some((_, orient)) = k.instance_pose() {
                     *out = k.local_orient(&c.frame, &orient);
@@ -1473,6 +1945,33 @@ impl EntityControls for Controls {
         });
     }
 
+    /// `ConnectHardpoints(desc)`: a COMPOUND joins its own hardpoint to
+    /// the secondary's parent hardpoint, a DEFORMABLE the secondary's
+    /// parent hardpoint to its own (the Compound's order swapped); either
+    /// way the primary's prop is marked detached. Always 0.
+    fn connect_hardpoints(&mut self, event: EventRef<'_>) -> i32 {
+        let (hp, parent_hp) = Self::connect_names(&event);
+        let (primary, secondary) = (event.desc.common.primary, event.desc.common.secondary);
+        if self.component.borrow().entity_type == entity::DEFORMABLE {
+            self.connect_entities(secondary, &parent_hp, primary, &hp);
+        } else {
+            self.connect_entities(primary, &hp, secondary, &parent_hp);
+        }
+        self.set_detached(primary, true);
+        0
+    }
+    /// `DisconnectHardpoints(desc)`: the connect's twin; the primary's
+    /// prop no longer detached.
+    fn disconnect_hardpoints(&mut self, event: EventRef<'_>) {
+        let (hp, parent_hp) = Self::connect_names(&event);
+        let (primary, secondary) = (event.desc.common.primary, event.desc.common.secondary);
+        if self.component.borrow().entity_type == entity::DEFORMABLE {
+            self.disconnect_entities(secondary, &parent_hp, primary, &hp);
+        } else {
+            self.disconnect_entities(primary, &hp, secondary, &parent_hp);
+        }
+        self.set_detached(primary, false);
+    }
     fn start_motion(&mut self, event: EventRef<'_>) -> i32 {
         if let EventPayload::Motion {
             start_time,
@@ -1481,6 +1980,7 @@ impl EntityControls for Controls {
             weight,
             animation,
             trans_scale,
+            heading,
             ..
         } = &event.desc.payload
         {
@@ -1491,22 +1991,23 @@ impl EntityControls for Controls {
                 trans_time: *trans_time,
                 weight: *weight,
                 trans_scale: *trans_scale,
+                heading: *heading,
             };
             let flags = event.desc.common.event_flags;
-            self.with(|c, _| {
-                if let ComponentKind::Compound(k) = &mut c.kind {
-                    k.start_motion(event.id, flags, &args);
-                }
+            self.with(|c, _| match &mut c.kind {
+                ComponentKind::Compound(k) => k.start_motion(event.id, flags, &args),
+                ComponentKind::Deformable(d) => d.start_motion(event.id, flags, &args),
+                _ => {}
             });
         }
         0
     }
 
     fn stop_motion(&mut self, event: EventRef<'_>) {
-        self.with(|c, _| {
-            if let ComponentKind::Compound(k) = &mut c.kind {
-                k.stop_motion(event.id);
-            }
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Compound(k) => k.stop_motion(event.id),
+            ComponentKind::Deformable(d) => d.stop_motion(event.id),
+            _ => {}
         });
     }
 
@@ -1597,7 +2098,7 @@ impl EntityControls for Controls {
 const SCRIPT_COMPOUND: &str = "Client\\Gf\\ScriptCompound.cpp";
 
 /// `GScriptDeformableFile`.
-const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
+pub(crate) const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
 
 impl Controls {
     fn camera_set(&self, write: CameraWrite) {
@@ -1682,6 +2183,7 @@ mod tests {
         let mut controls = Controls {
             component: reference,
             pool: pool.clone(),
+            spawned: None,
         };
         controls.set_position([1.0, 0.0, 0.0]);
         controls.set_fov(20.0);
@@ -1709,6 +2211,7 @@ mod tests {
             trans_time: 0.0,
             weight: 1.0,
             trans_scale: 1.0,
+            heading: -1.0,
         };
         let mut k = Compound::new(None, None, 6, true, Frame::IDENTITY, None);
         k.start_motion(7, 0, &args);
