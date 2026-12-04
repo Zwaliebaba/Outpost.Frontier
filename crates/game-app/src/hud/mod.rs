@@ -1140,7 +1140,9 @@ pub fn apply_commands(
     let mut out = apply_panel_commands(ui, world, ship, client);
     // `ShouldSkipLocalServerTick`: the ship ignores the space commands.
     let paused = ui.services.skip_local_server_tick();
-    // The maneuver bar's commands and its throttle ramp.
+    // The maneuver bar's commands and its throttle ramp, queued by its
+    // handler and applied here after the dispatch (D2005), after the
+    // panels' leftovers.
     let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
         let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
         Some((

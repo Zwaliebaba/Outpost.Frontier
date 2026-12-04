@@ -1055,7 +1055,6 @@ impl RequestParts<'_> {
         fx: Option<&mut dyn crate::fx_host::FxHost>,
         request: Box<dyn std::any::Any>,
     ) {
-        let _ = &fx;
         let Ok(request) = request.downcast::<ClientRequest>() else {
             return;
         };
@@ -1076,6 +1075,7 @@ impl RequestParts<'_> {
                 cursor,
                 down,
             } => {
+                let ship = self.player_ship();
                 let (Some(session), Some(link)) = (self.session.as_deref_mut(), self.link.as_mut())
                 else {
                     return;
@@ -1097,11 +1097,6 @@ impl RequestParts<'_> {
                 // local server's tick is skipped, the picked object and its
                 // sub-object as the ship's target and every gun's.
                 let picked = crate::hud::targetable_objects::take_pending_select(ui, window);
-                let ship = link
-                    .receiver
-                    .objects
-                    .find(link.receiver.player.character_id, 1)
-                    .and_then(|(_, o)| o.handle);
                 if let (Some((id, sub)), Some(ship)) = (picked, ship)
                     && !ui.services.skip_local_server_tick()
                     && let Some(target) = world.find(id)
