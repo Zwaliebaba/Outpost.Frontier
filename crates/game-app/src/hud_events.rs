@@ -501,9 +501,12 @@ pub fn dispatch_serving(
     mode: i32,
     mut serve: Option<&mut neuron_client::ui::tree::Serve<'_>>,
 ) -> bool {
+    // A served request may answer for its handler (the targetable
+    // objects' pick): the event is then taken.
     let mut served = |ui: &mut Ui, taken: bool| {
         if let Some(serve) = serve.as_deref_mut() {
             ui.drain_requests(serve);
+            return ui.take_event_taken() || taken;
         }
         taken
     };
@@ -628,6 +631,9 @@ impl UiServices for EventServices {
     }
     fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
         self.inner.fmt_name_ids(tag, id)
+    }
+    fn rep_instance_name(&self, id: i32) -> Option<Vec<u16>> {
+        self.inner.rep_instance_name(id)
     }
     fn set_game_session_flags(&mut self, mask: u32, set: bool) {
         self.inner.set_game_session_flags(mask, set);
@@ -868,6 +874,43 @@ mod tests {
         assert!(events.borrow().cancel_stack().is_empty());
         // Nothing left to close.
         assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+    }
+
+    /// Decision O70 (4): a request served after a handler may take the
+    /// handler's event (the targetable objects' pick), and the dispatch
+    /// stops there; without a server the request stays queued.
+    #[test]
+    fn a_served_request_may_take_its_handlers_event() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = RefCell::new(HudEvents::default());
+        let node = ui.alloc(None);
+        events.borrow_mut().register(node, EVENT_CANCEL);
+        ui.request(7_u32);
+        assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert_eq!(ui.pending_requests(), 1, "plain dispatch: kept");
+        let served = RefCell::new(Vec::new());
+        let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+            served
+                .borrow_mut()
+                .push(*request.downcast::<u32>().expect("the test's"));
+            ui.mark_event_taken();
+        };
+        assert!(dispatch_serving(
+            &mut ui,
+            &events,
+            EVENT_CANCEL,
+            1,
+            Some(&mut serve)
+        ));
+        assert_eq!(*served.borrow(), [7]);
+        // Taken once: the next dispatch serves nothing and takes nothing.
+        assert!(!dispatch_serving(
+            &mut ui,
+            &events,
+            EVENT_CANCEL,
+            1,
+            Some(&mut serve)
+        ));
     }
 
     #[test]

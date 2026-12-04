@@ -77,6 +77,7 @@ pub mod story_star_model;
 pub mod sun_effect;
 pub mod table_layouts;
 pub mod timing;
+pub mod tradelane;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
@@ -585,14 +586,19 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     clock: &mut cx.core.clock,
                     multiplayer: cx.core.multiplayer,
                     scan_notice: &mut cx.core.scan_notice,
+                    sound_pauses: &mut cx.core.sound_pauses,
                     scan_notice_good: cx.core.scan_notice_good,
                     story_star: &mut cx.core.story_star,
                     nn_main_button: cx.core.nn_main_button,
                     nn_arrival_text: cx.core.nn_arrival_text,
+                    space: states.space_app(),
+                    hud_fires: &mut cx.core.hud_fires,
+                    services: &cx.core.services,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
+                                 fx: Option<&mut dyn fx_host::FxHost>,
                                  request: Box<dyn std::any::Any>| {
-                    parts.serve(ui, request);
+                    parts.serve(ui, fx, request);
                 };
                 let mut router = input_router::GameRouter::new(
                     &mut cx.interface,
@@ -611,6 +617,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 }
                 pumped
             };
+            // The sounds' pause or resume the dispatches' requests asked for.
+            client::apply_sound_pauses(&mut cx);
             cx.core.apply_script_events();
             match pumped {
                 Pump::Quit(code, _) => {
@@ -718,6 +726,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+        let tunnel = cx.core.link.as_ref().and_then(|l| {
+            l.receiver
+                .jumps
+                .player_tunnel(l.receiver.player.character_id)
+        });
         let view = cx
             .core
             .session
@@ -731,6 +744,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         effects,
                         objects,
                         view,
+                        tunnel,
                     })
                 }
                 _ => space_effects::Frame::Free(effects),
@@ -756,6 +770,19 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         cx.interface.device().rasterize = rasterize;
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         cx.interface.device().rasterize = true;
+        // `OracleOnEffectWalk`: the walk's particle effects join the
+        // scene's records the next dump writes (D2036).
+        if let Some(effects) = states.scene_effects() {
+            let notes = effects.particles.notes.take();
+            if let Some(run) = cx.core.oracle.as_mut() {
+                let at = run.script.frame();
+                for note in notes.iter().flatten() {
+                    run.script
+                        .scene_record(oracle::environment::effect_walk_line(at, note));
+                }
+                effects.particles.notes = Some(Vec::new());
+            }
+        }
         // The audio device's failed calls, the first of each (the console
         // is the only place they show).
         if let Some(device) = cx.interface.audio_device_mut() {

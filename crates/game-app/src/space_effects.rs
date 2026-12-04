@@ -561,6 +561,9 @@ pub struct SpaceScene<'a> {
     pub objects: &'a ClientObjects,
     /// Where their state is read (`Session::world_ref`).
     pub view: &'a dyn ObjectView,
+    /// The player's gate tunnel while the jump carries the ship through it
+    /// ([`crate::jump::Jumps::player_tunnel`]).
+    pub tunnel: Option<&'a crate::environment::gate_tunnel::GateTunnel>,
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
@@ -571,6 +574,24 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         self.effects.star_fans(camera)
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        // `SpaceObjDrawPass`'s jump arm: the tunnel before the effects.
+        if let Some(draw) = self.tunnel.and_then(|t| t.geometry()) {
+            let textures: Vec<u32> = self
+                .tunnel
+                .map(|t| {
+                    t.layers
+                        .iter()
+                        .map(|l| {
+                            l.texture
+                                .as_deref()
+                                .and_then(|name| scene.effect_shape_handle(name, 0))
+                                .unwrap_or(0)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            scene.immediate(|im| draw_tunnel(im, &draw, &textures));
+        }
         let frame = self.effects.field_frame.take();
         let fields = frame.as_ref().map(|frame| FrameFields {
             frame,
@@ -672,6 +693,56 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
             Frame::Objects(space) => SceneEffects::<B>::draw_phase(space, scene),
         }
     }
+}
+
+/// `Win3DBlendFactor`: one, source alpha, inverse source alpha.
+const BLEND_ONE: u32 = 2;
+const BLEND_SRC_ALPHA: u32 = 5;
+const BLEND_INV_SRC_ALPHA: u32 = 6;
+/// `D3DTSS_ADDRESSU` and `D3DTSS_ADDRESSV`, and `D3DTADDRESS_WRAP`.
+const TSS_ADDRESSU: u32 = 0xd;
+const TSS_ADDRESSV: u32 = 0xe;
+const TADDRESS_WRAP: u32 = 1;
+
+/// `FGateTunnel::Draw`'s calls on the immediate layer (the camera already
+/// applied): no culling, the depth writes as the tunnel says, blending on,
+/// wrapped texture coordinates; each layer's blend (alpha for layer 0,
+/// premultiplied for layer 1) and each strip its layer's texture (frame 0,
+/// `textures` by layer), its vertices' coordinates, colours and positions;
+/// then culling, depth writes and no blending again.
+pub fn draw_tunnel<B: Backend>(
+    im: &mut neuron_client::engine::SceneImmediate<'_, B>,
+    draw: &crate::environment::gate_tunnel::TunnelDraw,
+    textures: &[u32],
+) {
+    use crate::environment::gate_tunnel::TunnelBlend;
+    use neuron_client::ui::immediate::{capability, primitive};
+    im.disable(capability::CULL_FACE);
+    im.set_depth_write(draw.write_depth);
+    im.enable(capability::BLEND);
+    im.set_stage_state(0, TSS_ADDRESSU, TADDRESS_WRAP);
+    im.set_stage_state(0, TSS_ADDRESSV, TADDRESS_WRAP);
+    let mut layer = None;
+    for strip in &draw.strips {
+        if layer != Some(strip.layer) {
+            layer = Some(strip.layer);
+            match strip.blend {
+                TunnelBlend::Alpha => im.set_blend_func(BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA),
+                TunnelBlend::Premultiplied => im.set_blend_func(BLEND_ONE, BLEND_INV_SRC_ALPHA),
+            }
+        }
+        im.bind_texture(textures.get(strip.layer).copied().unwrap_or(0));
+        im.begin(primitive::TRIANGLE_STRIP);
+        for v in &strip.vertices {
+            im.tex_coord(v.uv[0], v.uv[1]);
+            im.color4f(v.colour[0], v.colour[1], v.colour[2], v.colour[3]);
+            im.vertex(v.position.x, v.position.y, v.position.z);
+        }
+        im.end();
+    }
+    im.enable(capability::CULL_FACE);
+    im.set_depth_write(true);
+    im.disable(capability::BLEND);
 }
 
 impl SpaceEffects {
@@ -822,6 +893,29 @@ mod tests {
         assert_eq!(types[0].run_time, first.run_time);
         let last = crate::effect_arch::EFFECT_TYPES[EFFECT_TYPE_BUCKETS - 1];
         assert_eq!(types[EFFECT_TYPE_BUCKETS - 1].priority, last.priority);
+    }
+
+    /// D1438: the walk and the LOD blend read the effect types and LOD rows
+    /// the data loaded (`effect_types.ini`: `EFT_EXPLOSION_LARGE`'s radius
+    /// 500 and run time 20 over the seeds' 100 and 15), not the seeds.
+    #[test]
+    fn the_walk_reads_the_loaded_effect_types() {
+        let surface = neuron_client::ui::widescreen::Surface::default();
+        let mut app = crate::space_state::SpaceApp::new(surface, 1);
+        let large = crate::effect_arch::effect_type_index(b"EFT_EXPLOSION_LARGE");
+        assert_eq!(app.effects.types[large].radius, 100.0, "the seed");
+        let mut db = crate::effect_arch::EffectArchDb::default();
+        db.types[large].radius = 500.0;
+        db.types[large].run_time = 20.0;
+        db.lods[1].max_lod_screen_size = 7.0;
+        app.weapon_data.effects = std::rc::Rc::new(db);
+        let _ = app.cameras.switch_mode(b"player");
+        app.refresh_effect_camera();
+        assert_eq!(app.effects.types[large].radius, 500.0);
+        assert_eq!(app.effects.types[large].run_time, 20.0);
+        let lod = app.effects.lod.as_ref().expect("the player camera");
+        assert_eq!(lod.types[large].radius, 500.0);
+        assert_eq!(lod.lods[1].max_lod_screen_size, 7.0);
     }
 
     #[test]

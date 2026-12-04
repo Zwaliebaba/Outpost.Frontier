@@ -832,14 +832,68 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
                 .expect("Ok");
             assert!(mission_message::click(&mut cx.interface, id, ok));
             assert_eq!(cx.interface.pending_requests(), 4);
+            let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
             frames(states, cx, 1);
             assert!(!cx.interface.contains(id));
             assert!(!cx.core.nn_screen_up);
             assert!(!cx.core.clock.server_tick_paused());
+            // The last resume resumes the paused sounds (`audio.jsonl`).
+            let run = cx.core.oracle.as_ref().unwrap();
+            assert!(
+                run.audio.lines[before..]
+                    .iter()
+                    .any(|l| l.contains(r#""m":"ResumePausedClientSounds","a":[],"r":null"#)),
+                "{:#?}",
+                &run.audio.lines[before..]
+            );
+            assert!(cx.core.sound_pauses.is_empty());
+            // The windows read the resume at once (D1230's fix).
+            assert!(!cx.interface.services.skip_local_server_tick());
             assert!(!cx.core.cursor_drawn);
             assert_eq!(cx.interface.pending_requests(), 0);
         },
     );
+}
+
+/// `SetClientServerTickPause`'s sounds (D2023): in single player the first
+/// pause pauses every sound and the last resume resumes them, each logged
+/// in `audio.jsonl` in its order; a nested pause or resume, and every one
+/// outside single player, touches no sound.
+#[test]
+fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let records = |cx: &mut Cx<'_>, from: usize| -> Vec<String> {
+            cx.core.oracle.as_ref().unwrap().audio.lines[from..]
+                .iter()
+                .map(|l| {
+                    let at = l.find(r#""m":""#).unwrap() + 5;
+                    l[at..at + l[at..].find('"').unwrap()].to_string()
+                })
+                .collect()
+        };
+        let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
+        for (pause, single) in [(true, true), (true, true), (false, true), (false, true)] {
+            if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, single) {
+                cx.core.sound_pauses.push(sounds);
+            }
+            apply_sound_pauses(cx);
+        }
+        assert_eq!(
+            records(cx, before),
+            ["PauseAllClientSounds", "ResumePausedClientSounds"]
+        );
+        // Outside single player: none.
+        let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
+        for pause in [true, false] {
+            if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, false) {
+                cx.core.sound_pauses.push(sounds);
+            }
+            apply_sound_pauses(cx);
+        }
+        assert!(records(cx, before).is_empty());
+    });
 }
 
 /// The objective banner's end served (D2029): its objective popped unless
@@ -858,6 +912,7 @@ fn the_banners_end_pops_its_objective_and_deletes_it_when_served() {
         for pop in [false, true] {
             parts.serve(
                 &mut cx.interface,
+                None,
                 Box::new(ClientRequest::EndObjectiveBanner { window: id, pop }),
             );
         }
@@ -871,4 +926,36 @@ fn the_banners_end_pops_its_objective_and_deletes_it_when_served() {
             "an objective is still pending: no flight in"
         );
     });
+}
+
+/// `ShouldSkipLocalServerTick` reaches the windows: the client hands the
+/// server tick's pause to the services before each interface update, so a
+/// window asking in the update reads the client's pause (D1230's `paused`
+/// reads `IsClientServerTickPaused` itself).
+#[test]
+fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            let skip = |cx: &mut Cx<'_>| {
+                cx.interface
+                    .ui()
+                    .expect("the interface")
+                    .services
+                    .skip_local_server_tick()
+            };
+            assert!(!skip(cx));
+            let _ = cx.core.clock.set_server_tick_pause(true, true);
+            frames(states, cx, 1);
+            assert!(skip(cx), "handed over before the update");
+            let _ = cx.core.clock.set_server_tick_pause(false, true);
+            cx.core.sync_server_tick_pause();
+            assert!(!skip(cx));
+        },
+    );
 }

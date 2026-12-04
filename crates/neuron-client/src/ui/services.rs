@@ -232,6 +232,14 @@ pub trait UiServices {
     fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
         None
     }
+    /// The text `FmtStrSprintf` writes for a reputation instance (`%R`,
+    /// `MiscUtilAppendRepInstanceName`): its display name
+    /// (`Vibe::GetName`), rebuilt from its second name when empty (which
+    /// the instance then keeps, `Vibe::SetName`); `None` for an unknown
+    /// instance or without the game's state.
+    fn rep_instance_name(&self, id: i32) -> Option<Vec<u16>> {
+        None
+    }
     /// A file of the data tree (`GetFileSysPath` and `INI_Reader::open`).
     fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
         None

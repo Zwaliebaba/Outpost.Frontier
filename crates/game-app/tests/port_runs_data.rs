@@ -19,6 +19,9 @@
 //!   up to the frame of the `until` dump, inclusive (each run's own frame;
 //!   the C++ one's when the port's run has no such dump), with the stream
 //!   masks of `port_run_masks.txt`, each counted under its row.
+//! - each listed dump's `cursor` and `button` records in `session.jsonl`
+//!   (the software cursor and every button's state, `WriteButtons`):
+//!   reported side by side, not judged (D2034's navigation bar).
 //!
 //! A comparison that judges nothing fails: each C++ run must have its
 //! dumps and their nodes, and the list must name a run.
@@ -67,6 +70,48 @@ fn dump_lines(tree: &[String], dump: u32, to: u32) -> Vec<String> {
         .filter(|l| l.contains(&from))
         .map(|l| l.replacen(&from, &into, 1))
         .collect()
+}
+
+/// The `cursor` and `button` records of dump `dump` in `session.jsonl`,
+/// from their `rec` on, without the dump's number.
+fn button_lines(session: &[String], dump: u32) -> Vec<String> {
+    let of_dump = format!("\"dump\":{dump},");
+    session
+        .iter()
+        .filter(|l| {
+            (l.contains("\"rec\":\"cursor\"") || l.contains("\"rec\":\"button\""))
+                && l.contains(&of_dump)
+        })
+        .filter_map(|l| Some(format!("{{{}", &l[l.find("\"rec\":")?..]).replacen(&of_dump, "", 1)))
+        .collect()
+}
+
+/// Dump `label`'s cursor and button records of the two runs, reported and
+/// not judged (D2034): equal, or each differing record of both.
+fn report_buttons(label: &str, port: &[String], cpp: &[String]) {
+    if cpp.is_empty() {
+        println!("buttons {label}: the C++ run wrote no button records (a cached run)");
+        return;
+    }
+    if port == cpp {
+        println!(
+            "buttons {label}: {} records equal (reported, D2034)",
+            cpp.len()
+        );
+        return;
+    }
+    println!(
+        "buttons {label}: {} port and {} C++ records; the differing ones (reported, D2034):",
+        port.len(),
+        cpp.len()
+    );
+    for i in 0..port.len().max(cpp.len()) {
+        let (p, c) = (port.get(i), cpp.get(i));
+        if p != c {
+            println!("    port: {}", p.map_or("-", String::as_str));
+            println!("    C++:  {}", c.map_or("-", String::as_str));
+        }
+    }
 }
 
 fn report(file: &str, port: &compare::Masked, cpp: &compare::Masked) -> bool {
@@ -323,6 +368,9 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
         let mut port_tree = compare::exe_tree_records(&port_lines, heights, compare::PORT_RUN);
         compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
         equal &= report(&format!("tree.jsonl {label}"), &port_tree, &cpp_tree);
+        let port_buttons = labelled_dump(&port_session, label)
+            .map_or_else(Vec::new, |(_, n)| button_lines(&port_session, n));
+        report_buttons(label, &port_buttons, &button_lines(&cpp_session, cpp_dump));
     }
     equal
 }

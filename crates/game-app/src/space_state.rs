@@ -82,6 +82,8 @@ where
         .filter(|_| !tunnels.jump_effect_path.is_empty())
         .map(|src| crate::jump::load_jump_effects(src, &tunnels.jump_effect_path))
         .unwrap_or_default();
+    // The jumps run the loaded tunnels (`FJumpShipEffect`'s `Tunnel`).
+    link.receiver.jumps.tunnels = std::mem::take(&mut tunnels.tunnels);
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -128,10 +130,21 @@ where
 /// arrival caption go to the client's frame ([`SpaceApp::jump_presentation`]).
 pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World, dt: f32) {
     let player = link.receiver.player.character_id;
-    let objects = &link.receiver.objects;
-    let steps = link.receiver.jumps.update(dt, player, &|id| {
-        objects.find(id, 1).and_then(|(_, o)| o.handle)
-    });
+    let receiver = &mut link.receiver;
+    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = receiver
+        .jumps
+        .ships
+        .keys()
+        .filter_map(|&id| {
+            let h = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle)?;
+            Some((id, h))
+        })
+        .collect();
+    let steps = receiver
+        .jumps
+        .update(&mut receiver.objects.rand, dt, player, &|id| {
+            handles.get(&id).copied()
+        });
     for step in steps {
         match step {
             crate::jump::JumpStep::PendingSystem(system) => {
@@ -149,6 +162,7 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
                 orientation,
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+            crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
             crate::jump::JumpStep::PlayerCamera => {
                 let ship = link
                     .receiver
@@ -249,7 +263,9 @@ pub fn apply_launch_placement<T>(link: &mut ClientLink<T>, world: &mut World) {
 /// `CSimple::CreateParms` leaves them, until the launch beams it. Without
 /// a world (multiplayer, P5.10) only the object is registered. The game
 /// object's render set-up (the companions' `Load`, the instance tree's
-/// materials, slot 92) is the renderer's.
+/// materials) is the renderer's; of slot 92 (`Slot170`) the port makes the
+/// local player's ship its behaviour interface for the "Player" state
+/// graph, as the reference does before `PlayerLaunch`.
 pub fn spawn_player_ship<T, S>(link: &mut ClientLink<T>, session: Option<&mut S>)
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -266,6 +282,17 @@ where
     let handle = world.map(|w| {
         let spawned = player_ship_spawn(link, w, id, archetype)
             .and_then(|(system, spawn)| w.spawn_ship(system, &spawn).ok());
+        // The game object's slot 92 (`FClientShipGameobj::Slot170`,
+        // `client_gameobj.cpp:2816-2823`): the local player's ship gets its
+        // behaviour interface for the "Player" state graph, before the
+        // launch reaches the server (whose `SpaceEnter` then finds it).
+        if let Some(h) = spawned {
+            let graph = w
+                .data()
+                .state_graphs
+                .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
+            let _ = w.create_behavior_interface(h, graph);
+        }
         (spawned, &*w)
     });
     let object = ClientObject {
@@ -513,6 +540,12 @@ pub fn update_scene<T>(
             .set_stars(file.as_ref(), &path, star_arch.as_deref());
     }
     let objects = &link.receiver.objects;
+    let pieces: Vec<_> = app
+        .destruction
+        .debris
+        .iter()
+        .filter_map(|d| d.split.map(|(owner, part)| (d.key, owner, part)))
+        .collect();
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -526,6 +559,7 @@ pub fn update_scene<T>(
         now,
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
+        pieces: &pieces,
     };
     let player = frame.player;
     let first_person = frame.first_person;
@@ -821,13 +855,21 @@ impl SpaceApp {
     /// near plane and side planes), for the frame's draw phase; none
     /// without an active camera.
     pub fn refresh_effect_camera(&mut self) {
+        // `G_EffectTypeTable` and `G_EffectLodTable` as `effect_types.ini`
+        // and the `[LOD]` sections left them (their seeds without the
+        // data): the walk's radius, run time and visibility rules, and the
+        // LOD blend (D1438).
+        let (types, lods) = (
+            self.weapon_data.effects.types,
+            self.weapon_data.effects.lods,
+        );
+        self.effects.types = crate::space_effects::walk_types(&types);
         self.effects.lod = self.cameras.active_camera().map(|c| {
             #[allow(clippy::cast_possible_truncation)]
             let x_scale_over_near = c.camera.x_scale_over_near() as f32;
             crate::space_effects::LodTable {
-                types: crate::effect_arch::EFFECT_TYPES,
-                lods: [crate::effect_arch::EffectLodSizes::default();
-                    crate::effect_arch::EFFECT_LOD_TABLE_ROWS],
+                types,
+                lods,
                 cam: crate::effect_arch::LodCamera {
                     x_scale_over_near,
                     z_near: c.camera.z_near,
@@ -1027,7 +1069,8 @@ impl SpaceApp {
 /// - No installed camera: 6 at once.
 /// - Unless the local server's tick is held (`ShouldSkipLocalServerTick`):
 ///   the next state reset to 0, then the simulation half
-///   ([`crate::space_frame::simulate`]; single player).
+///   ([`crate::space_frame::simulate`]; single player), then the trade
+///   lanes' tick ([`crate::tradelane::TradeLanes::detach_tick`]).
 /// - In the scene bracket: `UpdateMouseFlightDirection` on the player's
 ///   ship with `flight_frame`.
 /// - The pending landing ([`process_pending_land`]): 3.
@@ -1128,6 +1171,17 @@ where
         // `ActionDB` and `FClientDebrisGameobj::update`).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
+        // `TradeLaneDetachTick(dt)` after the collision pass.
+        let receiver = &mut link.receiver;
+        let view = crate::tradelane::LaneView {
+            world: &*world,
+            objects: &receiver.objects,
+            player: receiver
+                .objects
+                .find(receiver.player.character_id, 1)
+                .map(|(k, _)| k),
+        };
+        receiver.lanes.detach_tick(&view, dt);
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             app.system = system;
         }

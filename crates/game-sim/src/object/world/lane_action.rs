@@ -108,6 +108,24 @@ impl World {
         Some(dot < 0.0)
     }
 
+    /// `IObjInspect::get_ring_side(Xform, &OutSide)` of a lane ring
+    /// (`common_iobjinspectimpl.cpp:1688`): the frame's position less the
+    /// ring's, unrounded, against the ring's third column; true when the
+    /// dot product is above 0 (NaN reads false). `None` (-4, nothing
+    /// written) for an object that is not a lane ring.
+    #[must_use]
+    pub fn ring_side(&self, ring: ObjHandle, at: Vector) -> Option<bool> {
+        if !self.is_lane_ring(ring) {
+            return None;
+        }
+        let o = self.get(ring)?;
+        let m = o.engine.orientation.m;
+        let p = o.engine.position;
+        let (dx, dy, dz) = (e(at.x) - e(p.x), e(at.y) - e(p.y), e(at.z) - e(p.z));
+        let dot = (e(m[2][2]) * dz + dy * e(m[1][2])) + dx * e(m[0][2]);
+        Some(dot > 0.0)
+    }
+
     /// `IObjInspect::get_lane_start(Ring, OutLane, OutStart, OutDir)` asked
     /// of the ship `h` (`ResolveLaneStart`): -4 without the ring or when the
     /// direction cannot be read (from `lane` against the ring's frame when
@@ -216,7 +234,8 @@ impl World {
     /// 1 otherwise (1, the lane's own value, without shields: the
     /// reference writes nothing then); any other its hit points over the
     /// maximum, stored as a float, negative as 0.
-    fn ring_health(&self, ring: ObjHandle) -> f32 {
+    #[must_use]
+    pub fn ring_health(&self, ring: ObjHandle) -> f32 {
         let Some(o) = self.get(ring) else {
             return 1.0;
         };
@@ -337,6 +356,15 @@ impl World {
     #[must_use]
     pub fn is_using_tradelane(&self, h: ObjHandle) -> bool {
         self.ship_data(h).is_some_and(|s| s.using_tradelane)
+    }
+
+    /// `CShip::use_tradelane(bUseTradelane)` (`common_cship.cpp:2192`): the
+    /// ship's lane flag (`bUsingTradelane`) and nothing else; nothing for an
+    /// object that is no ship.
+    pub fn use_tradelane(&mut self, h: ObjHandle, on: bool) {
+        if let Some(ship) = self.ship_data_mut(h) {
+            ship.using_tradelane = on;
+        }
     }
 
     /// `CShip::get_tradelane_speed`: the lane speed while the ship is in a

@@ -337,6 +337,45 @@ pub struct TreeDump {
     pub roots: u32,
     /// One line per node: `dump`, then `NodeFields`.
     pub nodes: Vec<String>,
+    /// `WriteButtons`' buttons: every `ButtonControl` node's state, in the
+    /// nodes' order (D2034).
+    pub buttons: Vec<ButtonState>,
+}
+
+/// A button's state at a dump (`WriteButtons`' `button` record): its node
+/// index and name, `+0x330` and `+0x331`, the spin, blink, blink phase,
+/// montage mode, colour and glow bytes, and a toggle's state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ButtonState {
+    pub index: i32,
+    pub name: Vec<u8>,
+    pub bits: u8,
+    pub bits2: u8,
+    pub spin: bool,
+    pub blink: bool,
+    pub phase: bool,
+    pub montage: u8,
+    pub colour: bool,
+    pub glow: bool,
+    pub toggle: Option<i32>,
+}
+
+/// The `button` record's fields after its head and `dump`.
+pub fn button_fields(j: &mut OracleJson, b: &ButtonState) {
+    j.int("i", b.index)
+        .str_bytes("name", &b.name)
+        .uint("bits", u32::from(b.bits))
+        .uint("bits2", u32::from(b.bits2))
+        .bool("spin", b.spin)
+        .bool("blink", b.blink)
+        .bool("phase", b.phase)
+        .uint("montage", u32::from(b.montage))
+        .bool("colour", b.colour)
+        .bool("glow", b.glow);
+    match b.toggle {
+        Some(state) => j.int("toggle", state),
+        None => j.null("toggle"),
+    };
 }
 
 /// `WriteTree`'s node lines for dump `dump`.
@@ -354,6 +393,26 @@ pub fn dump_nodes(ui: &Ui, dump: u32) -> TreeDump {
                 j.uint("dump", dump);
                 node_fields(&mut j, ui, node, i32::try_from(i).unwrap_or(i32::MAX));
                 j.finish()
+            })
+            .collect(),
+        buttons: nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                let b = ui.node(node.id)?.widget()?.button_control()?;
+                Some(ButtonState {
+                    index: i32::try_from(i).unwrap_or(i32::MAX),
+                    name: ui.node(node.id)?.name().to_vec(),
+                    bits: b.bits,
+                    bits2: b.bits2,
+                    spin: b.spin,
+                    blink: b.blink,
+                    phase: b.blink_phase,
+                    montage: b.montage_mode,
+                    colour: b.use_colour,
+                    glow: b.glow,
+                    toggle: b.toggle.as_ref().map(|t| t.state),
+                })
             })
             .collect(),
     }

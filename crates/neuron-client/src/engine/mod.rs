@@ -114,7 +114,9 @@ pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
-pub use scene_fx::{BACKDROP_FAR, FanVertex, SceneDraw, SceneEffects, SceneFan, ScreenBatch};
+pub use scene_fx::{
+    BACKDROP_FAR, FanVertex, SceneDraw, SceneEffects, SceneFan, SceneImmediate, ScreenBatch,
+};
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
     SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
@@ -1122,6 +1124,19 @@ impl<B: Backend + 'static> Engine<B> {
         self.ui.as_mut()
     }
 
+    /// `f` with the UI manager taken out of the engine for the call and the
+    /// engine itself beside it: a game step that acts on the interface and
+    /// on the engine's other parts (the effects host, which borrows the
+    /// whole engine) at once, as the HUD's fire commands do inside the
+    /// dispatch. The manager is put back when `f` returns; nothing the
+    /// engine does in `f` can reach it. `None` without a manager.
+    pub fn with_ui_taken<R>(&mut self, f: impl FnOnce(&mut Ui, &mut Self) -> R) -> Option<R> {
+        let mut ui = self.ui.take()?;
+        let r = f(&mut ui, self);
+        self.ui = Some(ui);
+        Some(r)
+    }
+
     /// `f` on the UI manager beside `PrintScreen` on the render device
     /// ([`Device::screenshot`]): the oracle mode's dump walks the interface
     /// and takes its screenshot in the same step. Between frames the
@@ -1136,6 +1151,18 @@ impl<B: Backend + 'static> Engine<B> {
         let render = Rc::clone(&self.render);
         let mut shot = |name: &str| render.borrow_mut().stack.shading.device.screenshot(name);
         f(self.ui.as_mut(), &mut shot)
+    }
+
+    /// `PrintScreen` on the render device, apart from the engine's other
+    /// parts (it holds the device's shared handle): the oracle mode takes
+    /// screenshots while the rest of the engine is lent elsewhere
+    /// ([`Engine::with_ui_taken`]).
+    pub fn screenshotter(
+        &self,
+    ) -> impl FnMut(&str) -> Result<Vec<u8>, crate::render::ff::screenshot::ScreenshotError> + use<B>
+    {
+        let render = Rc::clone(&self.render);
+        move |name: &str| render.borrow_mut().stack.shading.device.screenshot(name)
     }
 
     /// The UI manager.
@@ -1398,6 +1425,56 @@ impl<B: Backend + 'static> Engine<B> {
             scene.set_instance_matrix(Some(m.root), transform);
             scene.update_instance(Some(m.root), 0);
         }
+    }
+
+    /// `PhySys_SplitInstance`'s engine half for a client model
+    /// (`DetachInstance`): the part of `model`'s instance tree named by the
+    /// CRC `part` (the first in the tree's depth-first order, not the root)
+    /// leaves its parent's joint and becomes a model of its own, with its
+    /// subtree. The new model holds its own references to the archetype and
+    /// the material files, so it outlives the model it left. `None` when
+    /// the model is gone or has no such part.
+    pub fn detach_model_part(&mut self, model: ModelId, part: u32) -> Option<ModelId> {
+        let (root, archetype, materials) = {
+            let m = self.models.get(model.0)?.as_ref()?;
+            (m.root, m.archetype, m.materials.clone())
+        };
+        let found = {
+            let scene = self.scene.borrow();
+            let mut stack = vec![root];
+            let mut found = None;
+            while let Some(i) = stack.pop() {
+                if i != root && scene.instance_name(Some(i)).1 == part {
+                    found = Some(i);
+                    break;
+                }
+                let mut children = Vec::new();
+                let mut cursor = None;
+                while let Some(c) = scene.related_instance(Some(i), 1, cursor) {
+                    children.push(c);
+                    cursor = Some(c);
+                }
+                stack.extend(children.into_iter().rev());
+            }
+            found
+        }?;
+        {
+            let mut scene = self.scene.borrow_mut();
+            scene.destroy_joint(Some(found));
+            scene.add_ref_handle(archetype);
+        }
+        for &entry in &materials {
+            self.add_material_entry_ref(entry);
+        }
+        self.models.push(Some(Model {
+            root: found,
+            archetype,
+            hidden: false,
+            lighting: None,
+            pass: None,
+            materials,
+        }));
+        Some(ModelId(self.models.len() - 1))
     }
 
     /// The scene instance at a model's root.
@@ -2072,11 +2149,6 @@ fn load_libraries<B: Backend + 'static>(
             && load.result >= 0
             && let Some(group) = load.group
         {
-            stack.with_batcher(|b, s| {
-                b.library_mut().apply_verify_group(s, group.cast_signed());
-                b.library_mut()
-                    .resolve_textures_group(s, group.cast_signed(), 0.0);
-            });
             out.materials = Some(group);
             loaded.materials.push(group);
         }
@@ -2092,6 +2164,18 @@ fn load_libraries<B: Backend + 'static>(
     out.meshes = list.as_ref().map_or(0, Vec::len);
     if list.is_some() {
         loaded.meshes.push(list);
+    }
+    // `ApplyVerifyGroup` and `ResolveTexturesGroup` once the file's
+    // material animations and meshes are loaded too, as
+    // `ResolveMaterialEntryFromFs` orders them (`client_cliobj.cpp`): a
+    // material's verify binds the animation of its name
+    // (`CreateAnimationInstance`), which must be loaded by then (D2033).
+    if let Some(group) = out.materials {
+        stack.with_batcher(|b, s| {
+            b.library_mut().apply_verify_group(s, group.cast_signed());
+            b.library_mut()
+                .resolve_textures_group(s, group.cast_signed(), 0.0);
+        });
     }
     out
 }

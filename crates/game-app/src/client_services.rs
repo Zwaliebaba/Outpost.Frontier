@@ -46,9 +46,94 @@ pub struct ClientServiceState {
     /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
     /// state sets it from the client's letterbox after each update.
     pub letterbox: bool,
+    /// `ShouldSkipLocalServerTick` (the server tick's pause depth above
+    /// zero, in single player): the client sets it whenever the depth
+    /// changes ([`crate::timing::ClientTiming::set_server_tick_pause`]'s
+    /// callers) and before each interface update.
+    pub skip_local_server_tick: bool,
     /// The names a format string's values stand for, read from the
     /// session's game data once per server (`UiServices::fmt_name_ids`).
     pub fmt_names: Option<std::rc::Rc<FmtNameTable>>,
+    /// The reputation instances' names as the vibe store held them when
+    /// the client last brought the services in line (before each interface
+    /// update and the story star's tick; `UiServices::rep_instance_name`).
+    pub rep_names: Option<std::rc::Rc<RepNameTable>>,
+    /// The instances whose name a format rebuilt from its second name since
+    /// the client last applied them, in order: the client stores each
+    /// rebuilt name in the vibe store (`Vibe::SetName`).
+    pub rep_name_writes: Vec<i32>,
+}
+
+/// A reputation instance's name as `MiscUtilAppendRepInstanceName` writes
+/// it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RepName {
+    /// The display name, or the second name's text when it is empty.
+    pub text: Vec<u16>,
+    /// The display name was empty, so `text` is the rebuilt one, which the
+    /// format stores (`Vibe::SetName`).
+    pub rebuilt: bool,
+}
+
+/// The names of the vibe store's instances that write text, by key, as
+/// `Vibe::GetName` finds them (a dynamic record before a static one).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RepNameTable {
+    pub names: std::collections::BTreeMap<i32, RepName>,
+}
+
+impl RepNameTable {
+    /// The table of `vibes`, rebuilding an empty display name from the
+    /// second name with `rebuild` (`FmtStrSprintf(&Name2, Rebuilt, 0x18)`).
+    /// An instance with neither writes nothing and is left out, as an
+    /// unknown one.
+    pub fn from_vibes(
+        vibes: &RefCell<&mut game_sim::data::vibe::Vibes>,
+        rebuild: &dyn Fn(&game_sim::protocol::fmtstr::FmtStr) -> Vec<u16>,
+    ) -> Self {
+        let writes = |v: &game_sim::data::vibe::VibeValue| {
+            !v.display_name.is_empty() || v.name2.mad_lib_id != 0
+        };
+        let keys: Vec<i32> = {
+            let store = vibes.borrow();
+            store
+                .statics
+                .slots
+                .iter()
+                .filter(|slot| writes(&slot.value))
+                .map(|slot| slot.key)
+                .chain(
+                    store
+                        .dynamic
+                        .iter()
+                        .filter(|(_, v)| writes(v))
+                        .map(|(&key, _)| key),
+                )
+                .collect()
+        };
+        let mut names = std::collections::BTreeMap::new();
+        for key in keys {
+            // The lookup `GetName` makes: the dynamic record first, the
+            // static store's search else.
+            let found = vibes.borrow_mut().name(key);
+            let Some((_, name2, display)) = found else {
+                continue;
+            };
+            let name = if display.is_empty() {
+                RepName {
+                    text: rebuild(&name2),
+                    rebuilt: true,
+                }
+            } else {
+                RepName {
+                    text: display,
+                    rebuilt: false,
+                }
+            };
+            names.insert(key, name);
+        }
+        Self { names }
+    }
 }
 
 /// The text ids of the game's systems, bases, goods, factions and zones,
@@ -168,8 +253,10 @@ impl UiServices for ClientServices {
     fn set_system_cursor(&mut self, cursor: SystemCursor) {
         self.inner.set_system_cursor(cursor);
     }
+    /// `ShouldSkipLocalServerTick` as the client set it, or the given
+    /// services' answer.
     fn skip_local_server_tick(&mut self) -> bool {
-        self.inner.skip_local_server_tick()
+        self.state.borrow().skip_local_server_tick || self.inner.skip_local_server_tick()
     }
     fn mouse_buttons(&mut self) -> u32 {
         self.inner.mouse_buttons()
@@ -214,6 +301,20 @@ impl UiServices for ClientServices {
             Some(table) => table.name_ids(tag, id),
             None => self.inner.fmt_name_ids(tag, id),
         }
+    }
+    /// From the client's table when it has one (a rebuilt name kept for
+    /// the client to store); otherwise the given services'.
+    fn rep_instance_name(&self, id: i32) -> Option<Vec<u16>> {
+        let mut state = self.state.borrow_mut();
+        let Some(table) = state.rep_names.clone() else {
+            drop(state);
+            return self.inner.rep_instance_name(id);
+        };
+        let name = table.names.get(&id)?;
+        if name.rebuilt {
+            state.rep_name_writes.push(id);
+        }
+        Some(name.text.clone())
     }
     fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
         self.inner.data_file(path)
@@ -302,6 +403,23 @@ mod tests {
         state.borrow_mut().game_options = Some(options);
         assert_eq!(services.game_option(10), 0, "the HUD turned off");
         assert_eq!(services.game_option(0x200), 0, "past the table");
+    }
+
+    /// The windows' `ShouldSkipLocalServerTick` is the client's: before
+    /// it was handed over, every window read the trait's false.
+    #[test]
+    fn the_windows_read_the_clients_server_tick_pause() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = crate::hud_events::EventServices {
+            inner: Box::new(ClientServices {
+                inner: Box::new(Given),
+                state: Rc::clone(&state),
+            }),
+            events: Rc::default(),
+        };
+        assert!(!services.skip_local_server_tick());
+        state.borrow_mut().skip_local_server_tick = true;
+        assert!(services.skip_local_server_tick());
     }
 
     #[test]

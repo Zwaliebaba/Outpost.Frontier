@@ -349,6 +349,15 @@ impl ArchetypeVoices {
             .is_some_and(|live| live.started && live.voice.state().0 > 0)
     }
 
+    /// `Stop`: the voice stops where it is; its queued buffer stays, so
+    /// `Play` with the same loop mode starts it again from there.
+    pub(crate) fn stop(&mut self, id: VoiceId) {
+        if let Some(live) = self.live.get_mut(&id) {
+            live.voice.stop();
+            live.started = false;
+        }
+    }
+
     /// `Play`: a voice with nothing queued, or queued with the other loop
     /// mode, gets its buffer from its position; then it starts.
     pub(crate) fn play(&mut self, id: VoiceId, looping: bool) -> bool {

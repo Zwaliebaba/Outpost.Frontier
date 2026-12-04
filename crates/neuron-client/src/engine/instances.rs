@@ -174,6 +174,18 @@ impl SceneHandle {
         self.scene.borrow_mut().update_instance(instance, flags);
     }
 
+    /// `IAnimation2::MixerWalk(instance, dt)`: the playbacks bound under
+    /// `instance` advanced by `dt` and written to the scene; their channel
+    /// events have no sink (a room prop registers none).
+    pub fn mixer_walk(&self, instance: Option<InstanceId>, dt: f32) {
+        let mut scene = self.scene.borrow_mut();
+        let _ = self.animation.borrow_mut().mixer_walk(
+            &mut scene,
+            neuron_core::scene::MixerKey::of(instance),
+            dt,
+        );
+    }
+
     /// `IAnimation2::PlayScript(script, root, name, 0, 0)`: the playback,
     /// `None` (-1) when the script has no such animation.
     pub fn play_script(
@@ -491,6 +503,15 @@ impl<B: Backend + 'static> Engine<B> {
     #[must_use]
     pub fn material_entry_refs(&self, entry: MaterialEntry) -> Option<i32> {
         self.material_cache.entries.get(&entry.0).map(|e| e.refs)
+    }
+
+    /// One more count on the cache's entry (a part detached from a model
+    /// keeps the model's material files, [`Engine::detach_model_part`]);
+    /// nothing for an entry the cache does not hold.
+    pub(super) fn add_material_entry_ref(&mut self, entry: MaterialEntry) {
+        if let Some(cached) = self.material_cache.entries.get_mut(&entry.0) {
+            cached.refs += 1;
+        }
     }
 
     /// `FlushMaterialCache` at the teardown: every entry's groups handed

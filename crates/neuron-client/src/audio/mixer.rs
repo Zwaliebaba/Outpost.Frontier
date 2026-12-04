@@ -297,6 +297,9 @@ pub trait VoiceBackend {
     fn is_playing(&mut self, voice: VoiceId) -> bool;
     /// `Play`, looping or once; false when it failed.
     fn play(&mut self, voice: VoiceId, looping: bool) -> bool;
+    /// `Stop`: the voice stops where it is and keeps its buffer, so a
+    /// later [`Self::play`] goes on from there.
+    fn stop(&mut self, voice: VoiceId);
     /// The 3D settings of a voice of a 3D archetype under
     /// [`Spatial::Emitter`], each tick before its volume: the device
     /// derives distance attenuation, pan and Doppler from `listener` and
@@ -719,6 +722,22 @@ impl<K: Copy + PartialEq> Mixer<K> {
         self.attached.retain(|k| *k != key);
     }
 
+    /// `StopInstanceBuffer(key)`: the key's instance's voice stopped, where
+    /// it has one.
+    pub fn stop_instance(&mut self, key: K, backend: &mut dyn VoiceBackend) {
+        if let Some(i) = self.instances.iter().find(|i| i.key == key) {
+            backend.stop(i.voice);
+        }
+    }
+
+    /// `PlayInstanceBuffer(key)`: the key's instance's voice played again,
+    /// looping as the source does, where it has one.
+    pub fn play_instance(&mut self, key: K, looping: bool, backend: &mut dyn VoiceBackend) {
+        if let Some(i) = self.instances.iter().find(|i| i.key == key) {
+            let _ = backend.play(i.voice, looping);
+        }
+    }
+
     /// `ReplaceAttachedList`: the ranked list for the next tick. An empty
     /// list also releases every instance at once.
     pub fn replace_attached(&mut self, keys: &[K], backend: &mut dyn VoiceBackend) {
@@ -1116,6 +1135,9 @@ mod tests {
         fn play(&mut self, voice: VoiceId, looping: bool) -> bool {
             self.0.push(format!("play {voice} {looping}"));
             true
+        }
+        fn stop(&mut self, voice: VoiceId) {
+            self.0.push(format!("stop {voice}"));
         }
     }
 

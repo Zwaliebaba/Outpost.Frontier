@@ -170,6 +170,10 @@ pub struct ClientSource {
     pub pitch: f32,
     /// The start tick, or the offset it latches from (`+0x14`).
     pub start_tick: i32,
+    /// `+0x08`: the manager's clock when `Pause` stopped the source (a
+    /// streamed source keeps 1); 0 while it is not paused. A pause at
+    /// clock 0 reads as not paused, as in the reference.
+    pub paused: u32,
     /// The archetype `Start` stored (the linked one).
     pub arch: Option<ArchRef>,
     /// The source's own attenuation in decibels (`+0x1c`).
@@ -199,6 +203,7 @@ impl ClientSource {
             flags: source_flags::MANAGED,
             pitch: 0.0,
             start_tick: 0,
+            paused: 0,
             arch: None,
             attenuation_db: 0.0,
             pan: 0.0,
@@ -209,6 +214,12 @@ impl ClientSource {
             streamed: None,
             view: SourceView::default(),
         }
+    }
+
+    /// Slot 28 (`IsPaused`).
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused != 0
     }
 
     /// Slot 5: in the playing list.

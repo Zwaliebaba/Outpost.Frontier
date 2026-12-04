@@ -130,6 +130,16 @@ pub fn set_software_cursor(x: i32, y: i32) -> bool {
     with_state(|s| s.mouse.set_cursor(x, y)).is_some()
 }
 
+/// `GetClientSoftwareCursor`'s x and y from outside the window's message
+/// handling (the oracle mode's dumps); none when there is no window or its
+/// state is in use.
+pub fn software_cursor() -> Option<(i32, i32)> {
+    with_state(|s| {
+        let (x, y, _) = s.mouse.cursor();
+        (x, y)
+    })
+}
+
 /// What the window procedure needs to know about the window.
 pub(crate) struct State {
     pub window: HWND,

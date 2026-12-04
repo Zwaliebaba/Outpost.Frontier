@@ -134,6 +134,12 @@ void OracleWriteRecord(EOracleStream Stream, std::string const& Line);
 // TickClientFrame calls since the session started (the first frame is 1).
 unsigned OracleFrameNumber();
 
+// The space scene's records (P5.4, the escorts' draw, D1435): DrawScene starts a new set, each
+// record is kept as written, and the next dump writes the last set to layout.jsonl under a
+// "scenedump" head (its screenshot shows that draw).
+void OracleSceneBegin();
+void OracleSceneRecord(std::string const& Line);
+
 // The next IClient call number, from 1; thread-safe.
 unsigned OracleNextIClientSeq();
 

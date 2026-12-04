@@ -38,6 +38,9 @@ impl VoiceBackend for Device {
         self.voices.get_mut(&voice).unwrap().2 = true;
         true
     }
+    fn stop(&mut self, voice: VoiceId) {
+        self.voices.get_mut(&voice).unwrap().2 = false;
+    }
     fn set_emitter(&mut self, _: VoiceId, _: &Listener, _: &Emitter) {}
 }
 
@@ -423,4 +426,66 @@ fn background_fades_and_no_streamer() {
     assert_eq!(streamed::stream_volume(-96.5), -9999);
     assert_eq!(streamed::stream_volume(0.5), 0);
     assert_eq!(streamed::stream_volume(-12.345), -1234);
+}
+
+/// `PauseAllClientSounds` and `ResumePausedClientSounds`: a paused source
+/// keeps the clock it was paused at, its voice stopped; the tick passes it
+/// over and does not retire it however long it is paused; the resume moves
+/// its latched start tick on by the pause and plays it again, so it ends
+/// that much later.
+#[test]
+fn paused_sources_wait_and_resume_later() {
+    let mut mixer = Mixer::new();
+    mixer.max_channels = 4;
+    let mut device = Device::default();
+    let mut sound = ClientSound::new();
+    sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
+    let click = sound.sound(b"click").unwrap();
+    let (ok, handle) = sound.play(&mut env(&mut mixer, &mut device, 1000), click, None, true);
+    assert!(ok);
+    let handle = handle.unwrap();
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 1000),
+        None,
+        0.0,
+        &NoAttachments,
+    );
+    let voice = mixer.instance(handle.0).unwrap().voice;
+    assert!(device.voices[&voice].2, "playing");
+    // Paused at 1050: the clock kept, the voice stopped.
+    sound.pause_all(&mut env(&mut mixer, &mut device, 1050));
+    let source = sound.source(handle).unwrap();
+    assert!(source.is_paused());
+    assert_eq!(source.paused, 1050);
+    assert!(!device.voices[&voice].2, "the voice stopped");
+    // Past its end (1100) it is neither ranked nor retired.
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 1500),
+        None,
+        0.0,
+        &NoAttachments,
+    );
+    assert_eq!(sound.playing().collect::<Vec<_>>(), [handle]);
+    assert_eq!(sound.ranked().count(), 0);
+    // Resumed at 1500: started 450 ms later, so it ends at 1550.
+    sound.resume_paused(&mut env(&mut mixer, &mut device, 1500));
+    let source = sound.source(handle).unwrap();
+    assert!(!source.is_paused());
+    assert_eq!(source.start_tick, 1450);
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 1540),
+        None,
+        0.0,
+        &NoAttachments,
+    );
+    assert_eq!(sound.ranked().collect::<Vec<_>>(), [handle]);
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 1551),
+        None,
+        0.0,
+        &NoAttachments,
+    );
+    assert!(sound.playing().next().is_none(), "retired after its end");
+    // A resume with nothing paused does nothing.
+    sound.resume_paused(&mut env(&mut mixer, &mut device, 1600));
 }

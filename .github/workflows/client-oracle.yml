@@ -996,6 +996,22 @@ jobs:
           cargo test --locked -p game-app --test mission_runs_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Compare the save matrix
+        # Gate G5.2 (decision O62): each save point of game-app's tests/fixtures/save_matrix.txt
+        # (the first base, space, the 14 story missions' starts), the port's run against the C++
+        # run on the same C++-written save, in tests/save_interchange_data.rs: the IClient calls
+        # up to the C++ run's last dump. Its report goes to the run's summary.
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
+        run: |
+          cargo test --locked -p game-app --test save_interchange_data -- --nocapture
+          $code = $LASTEXITCODE
+          $report = "$env:RUNNER_TEMP\oracle-out\save-interchange\report.md"
+          if (Test-Path $report) { Get-Content $report | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+          if ($code -ne 0) { exit $code }
+
       - name: Compare the screenshot set
         # Gate G5.4 (decision O62): the fixed scenes of game-app's tests/fixtures/screenshot_set.txt,
         # the port runs' screenshots against the C++ runs' by record 0004's Tier C metric, in

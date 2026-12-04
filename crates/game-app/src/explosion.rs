@@ -329,8 +329,9 @@ impl ExplodeAction {
             }
             let arch = pick_debris_arch(&self.arch.debris_types, db, cx.rng);
             cx.world.build_piece_sphere(piece, &group);
-            let debris =
+            let mut debris =
                 crate::debris::DebrisObject::for_object(piece, &arch, &mut Self::debris_cx(cx));
+            debris.split_from(self.owner, cx.world);
             let owner_center = cx.world.center_of_mass(self.owner);
             let owner_velocity = cx.world.velocity(self.owner);
             let piece_center = cx.world.center_of_mass(piece);
