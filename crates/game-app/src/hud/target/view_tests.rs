@@ -147,6 +147,7 @@ fn open_on_view() -> (Ui, NodeId) {
         mouse_pick_blocked: false,
         player_ship: true,
         key_down: true,
+        wheel: 0,
     };
     assert!(ui.with_widget(id, false, |w, ui| {
         w.as_any_mut()

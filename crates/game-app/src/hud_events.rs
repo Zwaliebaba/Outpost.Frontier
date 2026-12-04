@@ -329,8 +329,8 @@ impl HudEvents {
 /// `Event::Handler::OnEvent` (slot 0) of the handler at `node`: the HUD's
 /// elements' ([`crate::hud::on_event`]), the ported screens' and the
 /// rich-text edit box's; false for any other node.
-fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
-    if let Some(taken) = crate::hud::on_event(ui, node, msg, record) {
+fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord, wheel: i32) -> bool {
+    if let Some(taken) = crate::hud::on_event(ui, node, msg, record, wheel) {
         return taken;
     }
     if ui.widget::<TypeSelect>(node).is_some() {
@@ -520,7 +520,7 @@ pub fn dispatch_serving(
     };
     if handlers.into_iter().rev().any(|handler| {
         let taken = match handler {
-            Handler::Node(node) => on_event(ui, node, msg, &record),
+            Handler::Node(node) => on_event(ui, node, msg, &record, win3d.wheel),
             Handler::HudCamera => {
                 let camera = std::rc::Rc::clone(&events.borrow().camera);
                 let mut camera = camera.borrow_mut();
@@ -549,7 +549,7 @@ pub fn dispatch_serving(
     let Some(cancelled) = events.borrow_mut().cancel.pop() else {
         return false;
     };
-    let _ = on_event(ui, cancelled, EVENT_CANCEL_CLOSE, &record);
+    let _ = on_event(ui, cancelled, EVENT_CANCEL_CLOSE, &record, win3d.wheel);
     served(ui, true)
 }
 

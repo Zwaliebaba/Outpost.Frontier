@@ -135,10 +135,10 @@ fn the_panels_handlers_ask_the_client_for_their_commands() {
     let panel = ui.alloc(Some(Box::new(target::HudTarget::default())));
     let status = ui.alloc(Some(Box::new(status::HudStatus::default())));
     let other = ui.alloc(None);
-    assert_eq!(on_event(&mut ui, other, 0xbb, &record), None);
+    assert_eq!(on_event(&mut ui, other, 0xbb, &record, 0), None);
     assert_eq!(ui.pending_requests(), 0);
     for node in [panel, status] {
-        assert!(on_event(&mut ui, node, 0xbb, &record).is_some());
+        assert!(on_event(&mut ui, node, 0xbb, &record, 0).is_some());
         let mut asked = Vec::new();
         ui.drain_requests(&mut |_, request| {
             asked.push(
