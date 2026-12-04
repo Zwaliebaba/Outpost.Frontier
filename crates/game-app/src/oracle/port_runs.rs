@@ -23,6 +23,9 @@ pub enum Stream {
     IClient,
     /// `audio.jsonl`: the game's calls into the client's sounds.
     Audio,
+    /// `session.jsonl`'s `fade` records: the fade to black as each frame
+    /// begins, when it changed (`OracleFade`).
+    Fade,
 }
 
 impl Stream {
@@ -32,6 +35,7 @@ impl Stream {
         match name {
             "iclient" => Some(Stream::IClient),
             "audio" => Some(Stream::Audio),
+            "fade" => Some(Stream::Fade),
             _ => None,
         }
     }
@@ -42,11 +46,12 @@ impl Stream {
         match self {
             Stream::IClient => "iclient.jsonl",
             Stream::Audio => "audio.jsonl",
+            Stream::Fade => "session.jsonl",
         }
     }
 
     fn from_file(file: &str) -> Option<Stream> {
-        [Stream::IClient, Stream::Audio]
+        [Stream::IClient, Stream::Audio, Stream::Fade]
             .into_iter()
             .find(|s| s.file() == file)
     }
@@ -310,6 +315,7 @@ pub fn stream_records(
     let upto: Vec<String> = lines
         .iter()
         .take_while(|l| record_frame(l).is_some_and(|f| f <= until))
+        .filter(|l| stream != Stream::Fade || is_fade_record(l))
         .cloned()
         .collect();
     let active: Vec<&PortRunMask> = masks
@@ -317,6 +323,12 @@ pub fn stream_records(
         .filter(|m| m.run == run && m.stream == Some(stream))
         .collect();
     masked(&upto, &active, |m| format!("\"m\":\"{}\"", m.node), counts)
+}
+
+/// A `session.jsonl` line is a `fade` record.
+#[must_use]
+pub fn is_fade_record(line: &str) -> bool {
+    line.contains("\"rec\":\"fade\"")
 }
 
 /// A comparison of the port's records with the C++ run's.

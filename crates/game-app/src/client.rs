@@ -2128,6 +2128,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // The fade as the earlier frames left it (`OracleFade`).
+        let fade = &core.cinema.fade;
+        run.script.set_fade(fade.level, fade.target, fade.colour);
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
         neuron_core::rng::set_draw_frame(core.frame);
