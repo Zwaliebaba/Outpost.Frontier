@@ -901,7 +901,11 @@ impl<C: Clock> ClientCore<'_, C> {
     fn roster(&self, ui: &Ui, status: i32) -> Roster {
         Roster {
             status,
-            rows: roster_rows(self.link.as_ref(), ui),
+            rows: roster_rows(
+                self.link.as_ref(),
+                self.session.as_deref().map(|s| s.world_ref().data()),
+                ui,
+            ),
         }
     }
 
@@ -1492,13 +1496,47 @@ impl RequestParts<'_> {
 
 /// The Load Game page's rows: one per record of the character list, the
 /// data word its place from 1. A record's text is its description or its
-/// `DescripStrId` (`NnLoadSaveEntryText`); its time and its ship and system
-/// names are not given yet (D1110).
-fn roster_rows(link: Option<&ClientLink<LocalClientEnd>>, ui: &Ui) -> Vec<RosterRow> {
+/// `DescripStrId` (`NnLoadSaveEntryText`), its ship's and system's names
+/// those `ShowDetails` writes, from the session's game data; its time is
+/// not given yet (D1110).
+fn roster_rows(
+    link: Option<&ClientLink<LocalClientEnd>>,
+    data: Option<&game_sim::data::config::GameData>,
+    ui: &Ui,
+) -> Vec<RosterRow> {
     let records = link
         .and_then(|l| l.receiver.login.characters.as_ref())
         .map(|c| c.records.as_slice())
         .unwrap_or_default();
+    let catalogs = ui.catalogs.as_deref();
+    // `ShowDetails`: the ship's name with a ship archetype that resolves
+    // (`Archetype::GetShip`, its `ids_name` into 0x80 units, empty on a
+    // miss); the system's (`Universe::get_system`, its `strid_name` into
+    // 0x1000 units, "IDS?" on a miss).
+    let ship_name = |arch: u32| {
+        if arch == 0 {
+            return None;
+        }
+        let ship = data?.archetypes.ships.get(&arch)?;
+        Some(crate::neuronet::arrival_text::ids_text(
+            catalogs,
+            ship.eq_obj.root.ids_name.cast_unsigned(),
+            0x80,
+        ))
+    };
+    let location_name = |system: u32| {
+        let system = data?.universe.systems.get(&system)?;
+        let text = crate::neuronet::arrival_text::ids_text(
+            catalogs,
+            system.strid_name.cast_unsigned(),
+            0x1000,
+        );
+        Some(if text.is_empty() {
+            "IDS?".encode_utf16().collect()
+        } else {
+            text
+        })
+    };
     records
         .iter()
         .zip(1..)
@@ -1517,8 +1555,8 @@ fn roster_rows(link: Option<&ClientLink<LocalClientEnd>>, ui: &Ui) -> Vec<Roster
             details: RowDetails {
                 money: r.money.cast_signed(),
                 rank: r.rank.cast_signed(),
-                ship_name: None,
-                location_name: None,
+                ship_name: ship_name(r.ship_archetype),
+                location_name: location_name(r.system_id),
             },
             character_id: r.character_id.clone(),
         })
@@ -1537,13 +1575,14 @@ impl PageLogin for PageLoginMgr<'_> {
     fn destroy_character(&mut self, id: &[u8]) -> i32 {
         login::destroy_character(self.link, self.session.as_deref_mut(), id, self.now)
     }
-    /// The new game's factions have no state yet (D1110).
+    /// The factions only the multiplayer character page reads (P6.1).
     fn reload_factions(&mut self) {}
     fn request_character_info(&mut self) -> i32 {
         login::request_character_info(self.link, self.session.as_deref_mut(), self.now)
     }
     fn characters(&mut self, ui: &Ui) -> Vec<RosterRow> {
-        roster_rows(Some(self.link), ui)
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        roster_rows(Some(self.link), data, ui)
     }
 }
 

@@ -1133,3 +1133,41 @@ fn an_unclaimed_press_docked_shows_the_click_hint() {
         assert!(cx.core.nn_voice_requests.is_empty());
     });
 }
+
+/// The Load Game page's rows (`roster_rows`): a record's ship and system
+/// names come from the game data `ShowDetails` reads; a record without a
+/// ship archetype, or whose ship or system the data does not know, has
+/// none (the page's fallbacks).
+#[test]
+fn the_roster_names_only_what_the_data_knows() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let record =
+            |ship_archetype: u32, system_id: u32| game_sim::protocol::to_client::CharacterRecord {
+                character_id: b"save1".to_vec(),
+                description: "Save".encode_utf16().collect(),
+                ship_archetype,
+                system_id,
+                money: 5,
+                rank: 2,
+                ..Default::default()
+            };
+        cx.core.link.as_mut().unwrap().receiver.login.characters = Some(CharacterInfo {
+            records: vec![record(0, 0), record(0x1234, 0x5678)],
+            save_failure_count: 0,
+        });
+        let data = GameData::default();
+        let ui = cx.interface.ui().unwrap();
+        let rows = roster_rows(cx.core.link.as_ref(), Some(&data), ui);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!((row.details.money, row.details.rank), (5, 2));
+            assert_eq!(row.details.ship_name, None);
+            assert_eq!(row.details.location_name, None);
+        }
+        // Without the game data, none either.
+        let rows = roster_rows(cx.core.link.as_ref(), None, ui);
+        assert!(rows.iter().all(|r| r.details.ship_name.is_none()));
+    });
+}
