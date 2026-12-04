@@ -72,6 +72,10 @@ pub struct ClientServiceState {
     /// ([`crate::neuronet::knowledge_map`]) and tells the server each
     /// change.
     pub reveals: Vec<u32>,
+    /// The pause menu's options row asked for the in-game preferences
+    /// window (`WinFactoryCreate("NN_Preferences", ..., 0, 0)`), which the
+    /// client opens with its context at the next interface update.
+    pub open_preferences: bool,
 }
 
 /// A reputation instance's name as `MiscUtilAppendRepInstanceName` writes

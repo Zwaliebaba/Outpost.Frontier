@@ -15,11 +15,12 @@
 //! `OnEvent`'s resume on 0xf, 0x11 and 0x14, and the buttons' clicks with
 //! [`NnPause::do_action`]: resume (`ResumeAndDelete`: `NnModalResumeGame`,
 //! the mouse released, the window deleted), the load and save window (the
-//! client's, [`crate::client::ClientRequest::OpenLoadSave`]) and the quit's
-//! yes/no box ([`super::confirm::open`], whose yes posts `USER_EXIT_GAME`
-//! and resumes), and [`close_now`]. Left for later (D1180): the in-game
-//! preferences window the options row opens; the disconnect's
-//! confirmation and the intro mode requests are P6.1's.
+//! client's, [`crate::client::ClientRequest::OpenLoadSave`]), the in-game
+//! preferences window ([`crate::client::ClientRequest::OpenPreferences`],
+//! [`crate::nn_preferences::open_in_game`]) and the quit's yes/no box
+//! ([`super::confirm::open`], whose yes posts `USER_EXIT_GAME` and
+//! resumes), and [`close_now`]. The disconnect's confirmation and the
+//! intro mode requests are P6.1's.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -269,11 +270,13 @@ impl NnPause {
                 ui.request(ClientRequest::ModalTick(false));
                 return Some(PauseAction::LoadSave(mode));
             }
-            // The in-game preferences window is D1180's: the tick held and
-            // resumed around the close, as the reference's.
+            // The in-game preferences window: the tick held and resumed
+            // around the close, the window made by the client with its
+            // context in between.
             4 => {
                 ui.request(ClientRequest::ModalTick(true));
                 self.resume_and_delete(ui, id);
+                ui.request(ClientRequest::OpenPreferences);
                 ui.request(ClientRequest::ModalTick(false));
                 return Some(PauseAction::Preferences);
             }
@@ -622,6 +625,20 @@ mod tests {
         assert_eq!(click_row(&mut ui, id, 0), Some(PauseAction::Resume));
         assert_eq!(asked(&mut ui), [ModalTick(false)]);
         assert!(find(&ui).is_none());
+        // Options (row 3): the in-game preferences window asked between the
+        // tick's hold and resume.
+        let id = open(&mut ui, docked()).expect("the menu once more");
+        let _ = asked(&mut ui);
+        assert_eq!(click_row(&mut ui, id, 3), Some(PauseAction::Preferences));
+        assert_eq!(
+            asked(&mut ui),
+            [
+                ModalTick(true),
+                ModalTick(false),
+                crate::client::ClientRequest::OpenPreferences,
+                ModalTick(false)
+            ]
+        );
     }
 
     /// The quit's "yes" (`SetProperty(0x3006, 1)`): `USER_EXIT_GAME`, the

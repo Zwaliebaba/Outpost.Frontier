@@ -896,6 +896,50 @@ impl<C: Clock> ClientCore<'_, C> {
         self.character_info() != 0
     }
 
+    /// What the preferences window reads of the client
+    /// ([`PreferencesContext`]): the client's copy with the key map, single
+    /// player and the user folder's `UserKeyMap.ini`.
+    pub(crate) fn preferences_context(&self) -> PreferencesContext {
+        let mut context = self.preferences.clone();
+        context.keymap = self.keymap.clone();
+        context.single_player = !self.multiplayer;
+        context.user_keymap = self
+            .user_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
+        context
+    }
+
+    /// The in-game preferences window after the interface's update (the
+    /// main menu's own is the Options page's): its edits taken
+    /// (`preferences_changed`), `G_bNnScreenUp` as it set it, and, once
+    /// closed (which resumed the game), its last edits taken and the window
+    /// deleted (`Destroy`, `delete this`).
+    fn serve_in_game_preferences(&mut self, ui: &mut Ui) {
+        let Some(id) = ui.find_by_name(PREFERENCES_NAME) else {
+            return;
+        };
+        let mut closed = false;
+        ui.with_widget(id, (), |w, _| {
+            let Some(window) = w
+                .as_any_mut()
+                .downcast_mut::<crate::nn_preferences::NnPreferences>()
+            else {
+                return;
+            };
+            if !window.state.in_game {
+                return;
+            }
+            self.preferences_changed(&mut window.state);
+            self.nn_screen_up = window.state.screen_up;
+            closed = window.state.closed;
+        });
+        if closed {
+            ui.reparent(id, None);
+            ui.delete_tree(id);
+        }
+    }
+
     /// The roster the Load Game page shows: the character list
     /// ([`roster_rows`]) with the status `RequestCharacterInfo` answered.
     fn roster(&self, ui: &Ui, status: i32) -> Roster {
@@ -1067,6 +1111,9 @@ pub enum ClientRequest {
     /// rows: the window over the login manager's character list
     /// (`RequestCharacterInfo`, then `Characters`).
     OpenLoadSave(i32),
+    /// The pause menu's options row: the in-game preferences window, which
+    /// the client opens with its context at the next interface update.
+    OpenPreferences,
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1363,6 +1410,9 @@ impl RequestParts<'_> {
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
             ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
+            ClientRequest::OpenPreferences => {
+                self.services.borrow_mut().open_preferences = true;
+            }
             ClientRequest::FinishDelete { page } => {
                 let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
                     ui.with_widget(page, (), |w, ui| {
@@ -1694,13 +1744,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let page = *self
             .options_page
             .get_or_insert_with(|| options::make_page(ui));
-        let mut context = self.preferences.clone();
-        context.keymap = self.keymap.clone();
-        context.single_player = !self.multiplayer;
-        context.user_keymap = self
-            .user_dir
-            .as_ref()
-            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
+        let context = self.preferences_context();
         options::enter_options_page(ui, page, context);
         page
     }
@@ -2599,6 +2643,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
+        // The pause menu's options row: the in-game preferences window with
+        // the client's context, before the update that first runs it.
+        if std::mem::take(&mut self.core.services.borrow_mut().open_preferences) {
+            let context = self.core.preferences_context();
+            let _ = crate::nn_preferences::open_in_game(ui, context);
+        }
         let mut parts = self.core.request_parts();
         ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
         apply_sound_pauses(self);
@@ -2606,6 +2656,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             return;
         };
         self.core.serve_load_game_page(ui);
+        self.core.serve_in_game_preferences(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
