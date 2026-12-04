@@ -1391,6 +1391,15 @@ fn run_client_script(
         cx.core.hud_ini.is_some(),
         "OutpostFrontier.ini names the HUD"
     );
+    // `[Data] gate_tunnels` and `jump_effect`, as `run` sets them: the
+    // space entry's `GateTunnelIniLoad` draws the tunnels' curves
+    // (`FGateTunnelCurve::Randomize`, `FGateTunnel::RebuildPath`) from the
+    // shared `rand`.
+    cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
 
     let mut states = client_states();
     states.enter(&mut cx, ClientStateId::Intro.raw());
