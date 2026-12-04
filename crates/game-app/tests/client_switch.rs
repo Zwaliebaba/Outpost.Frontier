@@ -201,7 +201,7 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
             system,
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         );
     }
     let at = world.get(ship).expect("ship").engine.position;

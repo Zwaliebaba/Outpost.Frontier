@@ -1505,9 +1505,9 @@ impl RequestParts<'_> {
 
 /// The Load Game page's rows: one per record of the character list, the
 /// data word its place from 1. A record's text is its description or its
-/// `DescripStrId` (`NnLoadSaveEntryText`), its ship's and system's names
-/// those `ShowDetails` writes, from the session's game data; its time is
-/// not given yet (D1110).
+/// `DescripStrId` (`NnLoadSaveEntryText`), its time `filetime_to_wstring`'s
+/// (the system locale's, D1301) and its ship's and system's names those
+/// `ShowDetails` writes, from the session's game data.
 fn roster_rows(
     link: Option<&ClientLink<LocalClientEnd>>,
     data: Option<&game_sim::data::config::GameData>,
@@ -1558,7 +1558,7 @@ fn roster_rows(
             } else {
                 r.description.clone()
             },
-            time: Vec::new(),
+            time: neuron_client::text::time::filetime_to_wstring(r.timestamp_low, r.timestamp_high),
             data,
             is_restart: r.is_restart != 0,
             details: RowDetails {
@@ -3766,6 +3766,20 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     .collect(),
             };
             crate::hud::update_flight(ui, hud, player);
+            // The frame's hits on the player's ship flash the damage
+            // arrows (`GetHudDamageIndicator()->Flash*`, D1117).
+            let flashes = std::mem::take(&mut app.damage_flashes);
+            if let (Some(session), Some(h)) = (core.session.as_deref_mut(), ship) {
+                let world = session.world();
+                if let Some(o) = world.get(h) {
+                    let transform =
+                        neuron_core::math::Transform::new(o.engine.orientation, o.engine.position);
+                    let (radius, center) = world.physical_radius_r(h);
+                    crate::hud::damage_indicator::apply_flashes(
+                        ui, &flashes, &transform, radius, center,
+                    );
+                }
+            }
             if watching && options {
                 // What the steering arrow reads: the ship's behaviour
                 // manager's +0x168 byte and its trade lane, the mouse
