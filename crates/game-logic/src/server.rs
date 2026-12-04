@@ -487,6 +487,16 @@ impl BusHost for Cx<'_> {
             hook(self, id, kind, message);
         }
         self.logic.content.count_delivery();
+        if let Some((191, n)) = neuron_core::rng::scratch_index() {
+            if matches!(
+                message,
+                ControllerMessage::SpaceEnter { .. }
+                    | ControllerMessage::PlayerLaunch { .. }
+                    | ControllerMessage::SystemEnter { .. }
+            ) {
+                eprintln!("SCR @{n} deliver {:?} to {:?} {kind:?}", message.id(), id);
+            }
+        }
         crate::content::deliver(self, id, kind, message);
         if let Some(hook) = self.logic.deliver_hook {
             hook(self, id, kind, message);

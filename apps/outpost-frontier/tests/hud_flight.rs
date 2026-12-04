@@ -1100,7 +1100,9 @@ fn run_flight(spec: &FlightRun) {
         root.display(),
         spec.run
     );
+    neuron_core::rng::log_draws(spec.run == "t1");
     let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
+    neuron_core::rng::log_draws(false);
     report_cruise(&run_dir, &run.cruise);
     compare_flight(spec, &run_dir, &run.session, &run.tree);
 }
@@ -1238,6 +1240,11 @@ fn run_client_script(
         cx.core.hud_ini.is_some(),
         "OutpostFrontier.ini names the HUD"
     );
+    cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
 
     let mut states = client_states();
     states.enter(&mut cx, ClientStateId::Intro.raw());
@@ -1483,4 +1490,44 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
         session_equal && tree_equal,
         "the port's client differs from the C++ client's in flight"
     );
+}
+
+#[test]
+#[ignore]
+fn scratch_space_save_draws() {
+    let dir = std::env::temp_dir().join(format!("outpost-scratch-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (empty, made) = (dir.join("empty"), dir.join("made"));
+    fs::create_dir_all(&empty).unwrap();
+    let _ = run_client_script(
+        "menu.txt",
+        "waitscreen menu 1 900\nquit\n",
+        "menu",
+        &empty,
+        Some(&made),
+    );
+    let accounts = made.join("Accts").join("SinglePlayer");
+    let restart = fs::read(accounts.join("Restart.fl")).unwrap();
+    let mut save = Vec::new();
+    for line in restart.split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        match key.trim_ascii() {
+            b"system" => {
+                save.extend_from_slice(b"system = he01\npos = -33267,0,-26300\nrotate = 0,0,0\n")
+            }
+            b"pos" | b"rotate" | b"base" | b"last_base" | b"location" => {}
+            _ => {
+                save.extend_from_slice(line);
+                save.push(b'\n');
+            }
+        }
+    }
+    fs::write(accounts.join("Space.fl"), save).unwrap();
+    let script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 2 900\nwait 30\nquit\n";
+    neuron_core::rng::log_draws(true);
+    let run = run_client_script("hud_target.txt", script, "scratch", &made, None);
+    neuron_core::rng::log_draws(false);
+    if let Ok(out) = std::env::var("SCRATCH_OUT") {
+        fs::write(format!("{out}/rand.jsonl"), run.rand.join("\n")).unwrap();
+    }
 }

@@ -29,6 +29,13 @@ struct DrawLog {
 
 thread_local! {
     static DRAW_LOG: RefCell<Option<DrawLog>> = const { RefCell::new(None) };
+    static DRAW_TOTAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// SCRATCH: the logged draws so far (1-based index of the next is this + 1),
+/// or none with the log off.
+pub fn scratch_index() -> Option<(u32, u64)> {
+    DRAW_LOG.with(|l| l.borrow().as_ref().map(|log| (log.frame, DRAW_TOTAL.get())))
 }
 
 /// Starts (or stops, dropping what it held) this thread's draw log.
@@ -141,6 +148,7 @@ impl CrtRand {
         let linked = self.shared.is_some();
         DRAW_LOG.with(|l| {
             if let Some(log) = l.borrow_mut().as_mut() {
+                DRAW_TOTAL.set(DRAW_TOTAL.get() + 1);
                 log.draws.push(Draw {
                     frame: log.frame,
                     value,

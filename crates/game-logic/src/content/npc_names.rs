@@ -109,6 +109,17 @@ fn release_name_use(uses: &mut Vec<(i32, i32)>, name: i32) {
 
 /// `FactionRandIndex`: `rand() * count / 32768`.
 fn rand_index(cx: &mut Cx<'_>, count: i32) -> i32 {
+    if let Some((191, n)) = neuron_core::rng::scratch_index() {
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let f: Vec<String> = bt
+            .lines()
+            .filter(|l| l.contains("game_logic::"))
+            .skip(1)
+            .take(3)
+            .map(|l| l.trim().rsplit("::").take(1).collect())
+            .collect();
+        eprintln!("SCR @{} name count={count} {}", n + 1, f.join(" < "));
+    }
     cx.world.rng().rand().wrapping_mul(count) / 32768
 }
 

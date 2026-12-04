@@ -175,6 +175,26 @@ fn run_action(
         return false;
     };
     trace(cx, id, record);
+    if let Some((191, n)) = neuron_core::rng::scratch_index() {
+        let a = format!("{action:?}");
+        let name = a
+            .find("name: [")
+            .and_then(|k| {
+                a[k + 7..].find(']').map(|e| {
+                    a[k + 7..k + 7 + e]
+                        .split(", ")
+                        .filter_map(|b| b.parse::<u8>().ok())
+                        .map(char::from)
+                        .collect::<String>()
+                })
+            })
+            .unwrap_or_default();
+        eprintln!(
+            "SCR @{} action trig={trigger:#x} idx={index} {} {name}",
+            n,
+            &a[..a.find('(').unwrap_or(a.len()).min(30)]
+        );
+    }
     execute::execute(cx, id, trigger, index, &mut action);
     if let Some(slot) = script_mut(cx, id)
         .and_then(|s| s.triggers.get_mut(&trigger))

@@ -261,6 +261,12 @@ pub fn system_id(cx: &Cx<'_>, key: NpcShipKey) -> u32 {
 /// priority 0, the block's directives and the guide. The ship's own
 /// reference on the block's reputation handle is taken.
 pub fn construct(cx: &mut Cx<'_>, params: &NpcShipParams) -> NpcShipKey {
+    if let Some((191, n)) = neuron_core::rng::scratch_index() {
+        eprintln!(
+            "SCR @{n} construct {}",
+            String::from_utf8_lossy(&params.nickname)
+        );
+    }
     let state = &mut cx.logic.content.state;
     state.next_npc_ship += 1;
     let key = NpcShipKey(state.next_npc_ship);

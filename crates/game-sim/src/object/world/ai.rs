@@ -1622,6 +1622,20 @@ impl World {
         if self.get(h).and_then(|o| o.as_equipped()).is_none() {
             return false;
         }
+        if let Some((191, n)) = neuron_core::rng::scratch_index() {
+            let bt = std::backtrace::Backtrace::force_capture().to_string();
+            let f: Vec<String> = bt
+                .lines()
+                .filter(|l| l.contains("game_logic::"))
+                .take(2)
+                .map(|l| l.trim().rsplit("::").take(2).collect::<Vec<_>>().join("<"))
+                .collect();
+            let arch = self
+                .get(h)
+                .map(|o| format!("{:#x}", o.archetype))
+                .unwrap_or_default();
+            eprintln!("SCR @{n} behavior {h:?} arch={arch} via {}", f.join(" < "));
+        }
         let mut manager = BehaviorManager::new(self, h);
         let data = self.data.clone();
         manager.set_state_graph(self, h, &data.state_graphs, 0, false);
