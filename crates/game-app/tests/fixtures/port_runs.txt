@@ -56,6 +56,9 @@ port-mb1   mission_banner.txt     mb1  banner-gone  space,banner-open,banner-114
 # port-mp1 is Gate G5.1's NeuroNet mission message (P5.11): Mission_01a's start save past the
 # opening's cityscape scene, whose end asks the server for a pop-up.
 port-mp1   mission_popup.txt      mp1  popup-4079  started,popup-1979,popup-2279,popup-2579,popup-2879,popup-3179,popup-3479,popup-3779,popup-4079  fade
+# port-o1 is Gate G5.1's offer box (P5.11): Juni clicked in the bar, then her offer scene in the
+# Equipment room.
+port-o1    mission_offer.txt      o1   offer-1500  offer-150,offer-300,offer-450,offer-600,offer-750,offer-900,offer-1050,offer-1200,offer-1350,offer-1500  fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last

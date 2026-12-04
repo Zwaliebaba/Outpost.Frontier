@@ -443,6 +443,22 @@ const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
             "popup-4079",
         ],
     ),
+    (
+        "NN_OfferDialog",
+        "port-o1",
+        &[
+            "offer-150",
+            "offer-300",
+            "offer-450",
+            "offer-600",
+            "offer-750",
+            "offer-900",
+            "offer-1050",
+            "offer-1200",
+            "offer-1350",
+            "offer-1500",
+        ],
+    ),
 ];
 
 /// [`JUDGED_SCREENS`]: each run is listed and compares the named dumps;

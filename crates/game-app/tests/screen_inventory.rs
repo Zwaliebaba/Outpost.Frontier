@@ -193,10 +193,12 @@ const INVENTORY: &[(Source, &str, Status)] = &[
         "NeuroNetMissionMessage",
         Compared("port_runs_data.rs", "NeuroNetMissionMessage"),
     ),
-    // Ported and checked against the C++ source's construction
-    // (`nn_offer_dialog_data.rs`); no oracle run reaches an offer before a
-    // story mission's start save (M01A) exists.
-    (Factory, "NN_OfferDialog", Planned("P5.11 (stream D)")),
+    // Juni's mission offer in M01A (`mission_offer.txt`, run o1).
+    (
+        Factory,
+        "NN_OfferDialog",
+        Compared("port_runs_data.rs", "NN_OfferDialog"),
+    ),
     // The whole client's scanner run (n1) against the C++ client's.
     (
         Factory,
