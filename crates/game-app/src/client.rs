@@ -999,6 +999,13 @@ pub enum ClientRequest {
     /// (`PageCharacterSelectSingle::Slot23`, from `G_LoginMgr.
     /// DestroyCharacter` on; D1103).
     FinishDelete { page: NodeId },
+    /// `NnModalPauseGame` (true) or `NnModalResumeGame` (false)'s server
+    /// tick: `SetClientServerTickPause`, with the sounds' pause or resume
+    /// it asks for; the window sets the cursor flag itself (D1190, D1220).
+    ModalTick(bool),
+    /// `PushClientTimingPause` (true) or `PopClientTimingPause` (false):
+    /// the error box's constructor and destructor (D1220).
+    TimingPause(bool),
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1181,6 +1188,15 @@ impl RequestParts<'_> {
                 );
             }
             ClientRequest::StoryStarTick => self.story_star_tick(ui),
+            ClientRequest::ModalTick(pause) => {
+                if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
+                    self.sound_pauses.push(sounds);
+                }
+                self.services.borrow_mut().skip_local_server_tick =
+                    self.clock.skip_local_server_tick(!self.multiplayer);
+                *self.cursor_drawn = ui.cursor_drawn;
+            }
+            ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::FinishDelete { page } => {
                 let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
                     ui.with_widget(page, (), |w, ui| {
