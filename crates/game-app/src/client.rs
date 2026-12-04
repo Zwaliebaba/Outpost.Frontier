@@ -977,6 +977,15 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// The windows' requests a step of the client's own queued (the base's
+    /// step: the navigation bar's `HudPostCommand`), served through
+    /// [`RequestParts::serve`] as the step returns: a posted command goes
+    /// through the HUD's registry (decision O70).
+    pub(crate) fn serve_step_requests(&mut self, ui: &mut Ui) {
+        let mut parts = self.request_parts();
+        ui.drain_requests(&mut |ui, request| parts.serve(ui, None, request));
+    }
+
     /// The parts of the client the windows' requests reach, borrowed apart
     /// from the rest (decision O70 (3)).
     pub(crate) fn request_parts(&mut self) -> RequestParts<'_> {
@@ -4141,6 +4150,11 @@ fn with_location_host<I: Interface, C: Clock, R>(
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
+    // The windows' requests the base's step queued (the navigation bar's
+    // `HudPostCommand`, decision O70), served as the step returns.
+    if let Some(ui) = interface.ui() {
+        core.serve_step_requests(ui);
+    }
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
