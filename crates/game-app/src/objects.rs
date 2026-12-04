@@ -295,6 +295,12 @@ impl ObjectView for World {
             ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
             ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+            // A `[Simple]` object (the innards' debris, `CreateDebrisGameobjFromArch`)
+            // is a plain `CObject` of the simples' archetype (D1438).
+            ObjectKind::Object => a
+                .simples
+                .get(&o.archetype)
+                .or_else(|| a.equipment.get(&o.archetype).map(|e| &e.root)),
             _ => a.equipment.get(&o.archetype).map(|e| &e.root),
         }?;
         Some(self.strings().get(root.da_archetype).to_vec())
@@ -310,6 +316,12 @@ impl ObjectView for World {
             ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
             ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+            // A `[Simple]` object (the innards' debris, `CreateDebrisGameobjFromArch`)
+            // is a plain `CObject` of the simples' archetype (D1438).
+            ObjectKind::Object => a
+                .simples
+                .get(&o.archetype)
+                .or_else(|| a.equipment.get(&o.archetype).map(|e| &e.root)),
             _ => a.equipment.get(&o.archetype).map(|e| &e.root),
         };
         root.map(|r| {

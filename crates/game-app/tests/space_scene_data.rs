@@ -333,3 +333,48 @@ fn a_models_part_detaches_as_a_model_of_its_own() {
     assert!(radius > 0.0, "the piece outlives the owner's model");
     engine.destroy_model(piece);
 }
+
+/// D1438: the explosion's innards debris (`CreateDebrisGameobjFromArch`) is
+/// a plain object of a `[Simple]` archetype, such as `simple_depot_debris04`.
+/// Its model is the simple's `DA_archetype`, which the client's engine
+/// loads, and a station's split piece (an object of its solar's archetype)
+/// still finds no file of its own (its part is detached from the owner's
+/// model instead).
+#[test]
+fn innards_debris_takes_its_simples_model() {
+    use game_app::objects::ObjectView;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was drawn");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let simple = create_id(b"simple_depot_debris04");
+    let h = world
+        .create_simple_object(system, simple, Vector::new(0.0, 0.0, 0.0))
+        .expect("the debris object");
+    let object = ClientObject {
+        id: 0,
+        kind: ClientObjectKind::Object,
+        archetype: simple,
+        handle: Some(h),
+        remote_physics: false,
+    };
+    let file = world.model_file(&object).expect("the simple's model file");
+    assert!(!file.is_empty());
+    let mut engine = engine(&root);
+    assert!(
+        engine.create_model(&file).is_ok(),
+        "{} loads",
+        String::from_utf8_lossy(&file)
+    );
+}
