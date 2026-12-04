@@ -169,3 +169,57 @@ fn the_slot_calls_play_on_the_client_sounds() {
     );
     assert_eq!(sound.playing().count(), 4);
 }
+
+/// The queue plays in call order: a click after the server tick's pause
+/// starts and plays (the pause has passed), and a click before it is
+/// paused with the rest until the resume.
+#[test]
+fn the_requests_interleave_the_pauses_in_call_order() {
+    use crate::audio::SoundLayer;
+    use crate::timing::SoundPause;
+
+    let mut mixer = Mixer::new();
+    mixer.max_channels = 8;
+    let mut device = Device::default();
+    let mut sound = ClientSound::new();
+    let mut layer = SoundLayer {
+        sound: &mut sound,
+        env: SoundEnv {
+            mixer: &mut mixer,
+            device: &mut device,
+            files: &Wavs,
+            options: SoundOptions::default(),
+            now: 1000,
+            attachments: &NoAttachments,
+        },
+    };
+    layer.sound.load_sounds(&mut layer.env, SOUNDS, false);
+    let swish = layer.sound.sound(b"ui_motion_swish").unwrap();
+    let typing = layer.sound.sound(b"ui_typing_characters").unwrap();
+    let mut table = UiSoundTable::default();
+    play_requests(
+        &mut layer,
+        &mut table,
+        &[
+            ClientSoundRequest::Ui(UiSoundCall::Play(0xb)),
+            ClientSoundRequest::Pause(SoundPause::PauseAll),
+            ClientSoundRequest::Ui(UiSoundCall::Play(0x1b)),
+        ],
+    );
+    let state = |layer: &SoundLayer<'_, '_>, arch| {
+        let key = layer
+            .sound
+            .playing()
+            .find(|&k| layer.sound.source(k).and_then(|s| s.arch) == Some(arch))
+            .expect("a source");
+        layer.sound.source(key).unwrap().is_paused()
+    };
+    assert!(state(&layer, typing), "played before the pause: paused");
+    assert!(!state(&layer, swish), "played after the pause: playing");
+    play_requests(
+        &mut layer,
+        &mut table,
+        &[ClientSoundRequest::Pause(SoundPause::ResumePaused)],
+    );
+    assert!(!state(&layer, typing), "resumed");
+}

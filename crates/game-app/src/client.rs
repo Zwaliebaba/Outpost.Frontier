@@ -111,15 +111,6 @@ pub trait Interface {
     fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
         self.with_ui_and_sound(&mut |ui, sound| f(ui, sound, None));
     }
-    /// The windows' UI sound calls (`menu_ui_init.cpp`) played on the
-    /// client's sounds through `table`'s slots; nothing without an engine.
-    fn play_ui_sounds(
-        &mut self,
-        table: &mut crate::ui_sounds::UiSoundTable,
-        calls: &[crate::ui_sounds::UiSoundCall],
-    ) {
-        let _ = (table, calls);
-    }
     /// The perf options' sound applies on the client's sounds (D524):
     /// the `audio_*` masters (`SetClientAudio*Volume`), the sound level of
     /// detail (`SetClientSoundLod`) and the values the sound code reads.
@@ -267,17 +258,6 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
         self.with_ui_sound_and_instances(|ui, sound, env, mut instances| {
             f(ui, &mut SoundLayer { sound, env }, Some(&mut instances));
-        });
-    }
-    fn play_ui_sounds(
-        &mut self,
-        table: &mut crate::ui_sounds::UiSoundTable,
-        calls: &[crate::ui_sounds::UiSoundCall],
-    ) {
-        self.with_client_sound(|sound, mut env| {
-            for call in calls {
-                table.apply(call, sound, &mut env);
-            }
         });
     }
     fn apply_perf_sound(&mut self, perf: &crate::perf_options::PerfSound) {
@@ -477,11 +457,6 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_NnMissionMessageGood`); `None` without a scan notice.
     pub scan_notice: Option<u32>,
     pub scan_notice_good: u32,
-    /// The sounds' pause or resume a change of the local server tick's
-    /// pause asked for (`SetClientServerTickPause`'s
-    /// `PauseAllClientSounds` and `ResumePausedClientSounds`), applied as
-    /// the call that made it returns (D2023).
-    pub sound_pauses: Vec<crate::timing::SoundPause>,
     /// `GUiSoundTable`: the UI sound slots' archetypes (D1306).
     pub ui_sound_table: crate::ui_sounds::UiSoundTable,
     /// The state's update asked for no frame this time: the intro menu
@@ -672,7 +647,6 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 fmt_names_server: None,
                 scan_notice: None,
                 scan_notice_good: 0,
-                sound_pauses: Vec::new(),
                 ui_sound_table: crate::ui_sounds::UiSoundTable::default(),
                 skip_frame_draw: false,
                 sounds_ticked: false,
@@ -1133,7 +1107,6 @@ impl<C: Clock> ClientCore<'_, C> {
             clock: &mut self.clock,
             multiplayer: self.multiplayer,
             scan_notice: &mut self.scan_notice,
-            sound_pauses: &mut self.sound_pauses,
             scan_notice_good: self.scan_notice_good,
             story_star: &mut self.story_star,
             nn_main_button: self.nn_main_button,
@@ -1273,9 +1246,6 @@ pub struct RequestParts<'p> {
     /// The open scan notice's scanner (`G_NnMissionMessageScanner`) and
     /// good.
     pub scan_notice: &'p mut Option<u32>,
-    /// The sounds' pause or resume the requests ask for
-    /// ([`ClientCore::sound_pauses`]).
-    pub sound_pauses: &'p mut Vec<crate::timing::SoundPause>,
     pub scan_notice_good: u32,
     /// The story star's lists.
     pub story_star: &'p mut crate::story_star_model::StoryStar,
@@ -1588,7 +1558,7 @@ impl RequestParts<'_> {
             }
             ClientRequest::ModalTick(pause) => {
                 if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
-                    self.sound_pauses.push(sounds);
+                    self.services.borrow_mut().push_pause(sounds);
                 }
                 self.services.borrow_mut().skip_local_server_tick =
                     self.clock.skip_local_server_tick(!self.multiplayer);
@@ -1717,7 +1687,7 @@ impl RequestParts<'_> {
             // `ResumePausedClientSounds` when the last pause goes, applied
             // as the call that served this returns.
             if let Some(sounds) = self.clock.set_server_tick_pause(false, !self.multiplayer) {
-                self.sound_pauses.push(sounds);
+                self.services.borrow_mut().push_pause(sounds);
             }
             self.services.borrow_mut().skip_local_server_tick =
                 self.clock.skip_local_server_tick(!self.multiplayer);
@@ -2564,7 +2534,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     .clock
                     .set_server_tick_pause(true, !self.core.multiplayer)
                 {
-                    self.core.sound_pauses.push(sounds);
+                    self.core.services.borrow_mut().push_pause(sounds);
                 }
                 self.core.sync_server_tick_pause();
                 apply_sound_pauses(self);
@@ -2794,7 +2764,6 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             clock: &mut core.clock,
             multiplayer: core.multiplayer,
             scan_notice: &mut core.scan_notice,
-            sound_pauses: &mut core.sound_pauses,
             scan_notice_good: core.scan_notice_good,
             story_star: &mut core.story_star,
             nn_main_button: core.nn_main_button,
@@ -3012,6 +2981,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // `HUD_Receiver::Update`'s comm slots.
         self.update_comm();
         self.update_nn_voice();
+        // The comm's UI sounds, queued after the drain above.
+        apply_sound_pauses(self);
     }
     fn tick_local_server(&mut self, dt: f32) {
         // One CRT state per thread in the reference: in single player the
@@ -4422,37 +4393,20 @@ fn stop_all_client_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, 
     with_client_sounds(cx, &mut |s| s.stop_all_except(0));
 }
 
-/// The sounds' pauses and resumes the client's requests asked for
-/// ([`ClientCore::sound_pauses`]), in their order, on the client's
-/// sounds, logged in the oracle mode.
+/// The windows' UI sound calls and the requests' sound pauses
+/// ([`ClientServiceState::sound_requests`]), in call order, on the
+/// client's sounds (D1306); the pauses logged in the oracle mode, the UI
+/// sounds not (the reference's `audio.jsonl` has no hook in them).
 pub(crate) fn apply_sound_pauses<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
-    apply_ui_sounds(cx);
-    if cx.core.sound_pauses.is_empty() {
+    let requests = std::mem::take(&mut cx.core.services.borrow_mut().sound_requests);
+    if requests.is_empty() {
         return;
     }
-    let pauses = std::mem::take(&mut cx.core.sound_pauses);
+    let mut table = std::mem::take(&mut cx.core.ui_sound_table);
     with_client_sounds(cx, &mut |s| {
-        for pause in &pauses {
-            match pause {
-                crate::timing::SoundPause::PauseAll => s.pause_all(),
-                crate::timing::SoundPause::ResumePaused => s.resume_paused(),
-            }
-        }
+        crate::ui_sounds::play_requests(s, &mut table, &requests);
     });
-}
-
-/// The windows' UI sound calls the services queued, played on the
-/// client's sounds in order (D1306). The sound pauses
-/// ([`apply_sound_pauses`]) come after them: a window's click sounds
-/// before the pause its command asks for. Not logged: the reference's
-/// `audio.jsonl` has no hook in these calls.
-pub(crate) fn apply_ui_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
-    let calls = std::mem::take(&mut cx.core.services.borrow_mut().ui_sounds);
-    if calls.is_empty() {
-        return;
-    }
-    cx.interface
-        .play_ui_sounds(&mut cx.core.ui_sound_table, &calls);
+    cx.core.ui_sound_table = table;
 }
 
 /// `f` on the client's sounds, logged in the oracle mode (`audio.jsonl`).

@@ -89,11 +89,11 @@ pub struct ClientServiceState {
     /// `SetClientQuitRequested(true)` from a window (the forced mission
     /// log's main menu), which the client takes after the interface update.
     pub quit_requested: bool,
-    /// The windows' UI sound calls since the client last played them, in
-    /// order: the client plays each on its sounds after the update or the
-    /// dispatch that made it ([`crate::ui_sounds::UiSoundTable::apply`],
-    /// divergence D1306).
-    pub ui_sounds: Vec<crate::ui_sounds::UiSoundCall>,
+    /// The windows' UI sound calls and the requests' sound pauses since
+    /// the client last played them, in call order: the client plays them
+    /// on its sounds after the update or the dispatch that made them
+    /// ([`crate::ui_sounds::play_requests`], divergence D1306).
+    pub sound_requests: Vec<crate::ui_sounds::ClientSoundRequest>,
     /// `IsClientIntroEnvironment`: the intro menu is the current state, as
     /// the state machine last entered one.
     pub intro_environment: bool,
@@ -247,9 +247,22 @@ pub struct ClientServices {
     pub state: Rc<RefCell<ClientServiceState>>,
 }
 
+impl ClientServiceState {
+    /// A server tick pause's `PauseAllClientSounds` or
+    /// `ResumePausedClientSounds`, queued after the sound calls made
+    /// before it.
+    pub fn push_pause(&mut self, pause: crate::timing::SoundPause) {
+        self.sound_requests
+            .push(crate::ui_sounds::ClientSoundRequest::Pause(pause));
+    }
+}
+
 impl ClientServices {
     fn queue(&mut self, call: UiSoundCall) {
-        self.state.borrow_mut().ui_sounds.push(call);
+        self.state
+            .borrow_mut()
+            .sound_requests
+            .push(crate::ui_sounds::ClientSoundRequest::Ui(call));
     }
 }
 
@@ -581,7 +594,7 @@ mod tests {
         services.play_or_rewind_ui_sound_slot(0);
         services.play_sound_arch(b"button_click");
         assert_eq!(
-            std::mem::take(&mut state.borrow_mut().ui_sounds),
+            std::mem::take(&mut state.borrow_mut().sound_requests),
             [
                 UiSoundCall::PlayFlag1(0xb),
                 UiSoundCall::Stop(0xb),
@@ -591,6 +604,7 @@ mod tests {
                 UiSoundCall::PlayOrRewind(0),
                 UiSoundCall::Arch(b"button_click".to_vec()),
             ]
+            .map(crate::ui_sounds::ClientSoundRequest::Ui)
         );
     }
 }

@@ -5,8 +5,9 @@
 //! The windows call the slots through the client's services while the
 //! interface is borrowed, so the services queue each call
 //! ([`UiSoundCall`], [`crate::client_services::ClientServiceState`]) and
-//! the client plays the queue on its sounds after the update or the
-//! dispatch that made it ([`UiSoundTable::apply`]; divergence D1306).
+//! the client plays the queue, in call order with the server tick's sound
+//! pauses ([`ClientSoundRequest`]), on its sounds after the update or the
+//! dispatch that made it ([`play_requests`]; divergence D1306).
 
 use neuron_client::audio::client::source::ArchRef;
 use neuron_client::audio::client::{ClientSound, PlayKey, SoundEnv, key_flags};
@@ -100,6 +101,35 @@ pub enum UiSoundCall {
     Arch(Vec<u8>),
 }
 
+/// A call on the client's sounds a window or a request made, queued in
+/// call order: the UI sounds and the server tick's pauses interleave as
+/// the reference's in-call plays and pauses do (a click after a pause is
+/// paused with the rest until the resume).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientSoundRequest {
+    /// A UI sound call.
+    Ui(UiSoundCall),
+    /// `PauseAllClientSounds` or `ResumePausedClientSounds`.
+    Pause(crate::timing::SoundPause),
+}
+
+/// `requests` played in order on `sounds` through `table`'s slots.
+pub fn play_requests(
+    sounds: &mut dyn crate::audio::SoundCalls,
+    table: &mut UiSoundTable,
+    requests: &[ClientSoundRequest],
+) {
+    for request in requests {
+        match request {
+            ClientSoundRequest::Ui(call) => sounds.play_ui_sound(table, call),
+            ClientSoundRequest::Pause(crate::timing::SoundPause::PauseAll) => sounds.pause_all(),
+            ClientSoundRequest::Pause(crate::timing::SoundPause::ResumePaused) => {
+                sounds.resume_paused();
+            }
+        }
+    }
+}
+
 /// `GUiSoundTable`: the archetype each slot looked up and acquired on its
 /// first play.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +192,7 @@ impl UiSoundTable {
             }
             UiSoundCall::PlayOrRewind(slot) => {
                 if let Some(arch) = self.fill(slot, sound, env) {
-                    sound.play_or_rewind(env, arch, None, false);
+                    let _ = sound.play_or_rewind(env, arch, None, false);
                 }
             }
             UiSoundCall::Stop(slot) => {
