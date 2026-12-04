@@ -120,6 +120,19 @@ fn run_with(
     starter: StartLocalServer<'_>,
     test: impl for<'a> FnOnce(&mut ClientStates<Cx<'a>>, &mut Cx<'a>),
 ) {
+    run_with_prefs(ui, script, calls, starter, |_| {}, test);
+}
+
+/// [`run_with`], `prefs` first changing the client's preferences (as the
+/// start-up's load of `PerfOptions.ini` would) before state 6.
+fn run_with_prefs(
+    ui: Ui,
+    script: &str,
+    calls: &Calls,
+    starter: StartLocalServer<'_>,
+    prefs: impl FnOnce(&mut crate::perf_options::PerfOptions),
+    test: impl for<'a> FnOnce(&mut ClientStates<Cx<'a>>, &mut Cx<'a>),
+) {
     let _ = calls;
     let mut t = 0.0;
     let mut cx = ClientContext::new(
@@ -133,6 +146,7 @@ fn run_with(
             t
         }),
     );
+    prefs(&mut cx.core.preferences.perf);
     let mut states = client_states();
     states.enter(&mut cx, 6);
     test(&mut states, &mut cx);
@@ -210,9 +224,41 @@ fn start_up_enters_the_intro_and_logs_in() {
     );
     let calls = calls.borrow();
     assert_eq!(calls[..3], ["start", "connect", "login"]);
-    // The difficulty follows the login, then the list is asked for.
-    assert!(calls[3].starts_with("ReqDifficultyScale"));
+    // The difficulty follows the login, then the list is asked for:
+    // `GetPerfOptionSlot(6)`, 0 while `DIFFICULTY_SCALE` was never applied.
+    assert_eq!(
+        calls[3],
+        "ReqDifficultyScale(ReqDifficultyScale { value: 0.0 })"
+    );
     assert_eq!(calls[4], "character info");
+}
+
+/// The single-player login asks the server for the applied
+/// `DIFFICULTY_SCALE` (`LoginToServer`'s `GetPerfOptionSlot(6)`): `optlist.ini`
+/// seeds it to 0.02 (its default 2 times 0.01), which the server's damage
+/// to the player's ship then scales by.
+#[test]
+fn the_login_asks_for_the_applied_difficulty_scale() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with_prefs(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |perf| {
+            let index =
+                crate::perf_options::PerfOptions::find(b"DIFFICULTY_SCALE").expect("the option");
+            perf.options[index].value = 0.02;
+            perf.apply_changed();
+        },
+        |_, _| {},
+    );
+    let calls = calls.borrow();
+    assert_eq!(
+        calls[3],
+        "ReqDifficultyScale(ReqDifficultyScale { value: 0.02 })"
+    );
 }
 
 #[test]
@@ -889,7 +935,7 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
                 "{:#?}",
                 &run.audio.lines[before..]
             );
-            assert!(cx.core.sound_pauses.is_empty());
+            assert!(cx.core.services.borrow().sound_requests.is_empty());
             // The windows read the resume at once (D1230's fix).
             assert!(!cx.interface.services.skip_local_server_tick());
             assert!(!cx.core.cursor_drawn);
@@ -919,7 +965,7 @@ fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
         let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
         for (pause, single) in [(true, true), (true, true), (false, true), (false, true)] {
             if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, single) {
-                cx.core.sound_pauses.push(sounds);
+                cx.core.services.borrow_mut().push_pause(sounds);
             }
             apply_sound_pauses(cx);
         }
@@ -931,7 +977,7 @@ fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
         let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
         for pause in [true, false] {
             if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, false) {
-                cx.core.sound_pauses.push(sounds);
+                cx.core.services.borrow_mut().push_pause(sounds);
             }
             apply_sound_pauses(cx);
         }

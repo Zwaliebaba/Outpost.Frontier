@@ -1697,6 +1697,18 @@ impl World {
         Some(distance)
     }
 
+    /// `get_behavior_interface()->set_turn_sensitivity(value)`: false for
+    /// an object without a behaviour manager.
+    pub fn set_turn_sensitivity(&mut self, h: ObjHandle, value: f32) -> bool {
+        match self.behavior_managers.get_mut(&h) {
+            Some(manager) => {
+                manager.set_turn_sensitivity(value);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// An object's behaviour manager.
     #[must_use]
     pub fn behavior_manager(&self, h: ObjHandle) -> Option<&BehaviorManager<World>> {

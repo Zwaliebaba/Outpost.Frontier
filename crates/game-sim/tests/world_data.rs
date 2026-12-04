@@ -1943,3 +1943,30 @@ fn the_closest_trailing_ship_is_a_hostile_one_behind_targeting_us() {
         "the hostile ship behind, not the friend nearer or the one ahead: {distance}"
     );
 }
+
+/// `ApplyTurnSensitivity` reaches a ship's behaviour manager
+/// (`set_turn_sensitivity`, clamped to 0..0.9 and kept as 1 minus it); a
+/// ship without one takes nothing.
+#[test]
+fn the_turn_sensitivity_option_reaches_the_ships_manager() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to fly");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    assert!(!world.set_turn_sensitivity(ship, 0.5), "no manager yet");
+    assert!(world.ensure_behavior_manager(ship));
+    assert!(world.set_turn_sensitivity(ship, 0.5));
+    assert_eq!(
+        world.behavior_manager(ship).unwrap().state.turn_sensitivity,
+        0.5
+    );
+    assert!(world.set_turn_sensitivity(ship, 2.0));
+    assert_eq!(
+        world.behavior_manager(ship).unwrap().state.turn_sensitivity,
+        (1.0 - f64::from(0.9f32)) as f32,
+        "clamped to 0.9"
+    );
+}

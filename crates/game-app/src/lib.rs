@@ -43,6 +43,7 @@ pub mod input_router;
 pub mod intro;
 pub mod jump;
 pub mod keymap;
+pub mod lane_effects;
 pub mod loading_screen;
 pub mod login;
 pub mod login_history;
@@ -84,6 +85,7 @@ pub mod system_preloads;
 pub mod table_layouts;
 pub mod timing;
 pub mod tradelane;
+pub mod ui_sounds;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
@@ -272,6 +274,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     {
         engine.apply_high_detail_textures(perf.options[index].applied);
     }
+    for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+        if let Some(applied) = &applied
+            && let Some(index) = perf_options::PerfOptions::find(name)
+            && applied.contains(&index)
+        {
+            engine.apply_material_record_option(record, perf.options[index].applied);
+        }
+    }
     if let Some(applied) = &applied
         && let Some(index) = perf_options::PerfOptions::find(b"gamma_ramp")
         && applied.contains(&index)
@@ -378,6 +388,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
         if let Some(index) = changed(b"high_detail_textures") {
             engine.apply_high_detail_textures(perf.options[index].applied);
+        }
+        for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+            if let Some(index) = changed(name) {
+                engine.apply_material_record_option(record, perf.options[index].applied);
+            }
         }
         if let Some(index) = changed(b"gamma_ramp")
             && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
@@ -655,7 +670,6 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     clock: &mut cx.core.clock,
                     multiplayer: cx.core.multiplayer,
                     scan_notice: &mut cx.core.scan_notice,
-                    sound_pauses: &mut cx.core.sound_pauses,
                     scan_notice_good: cx.core.scan_notice_good,
                     story_star: &mut cx.core.story_star,
                     nn_main_button: cx.core.nn_main_button,
@@ -667,6 +681,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     events: &cx.core.events,
                     location: (cx.core.location.current_base, cx.core.location.current_room),
                     nn_voice_requests: &mut cx.core.nn_voice_requests,
+                    rand: &mut cx.core.location_parts.rand,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,
