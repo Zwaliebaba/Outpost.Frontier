@@ -973,8 +973,11 @@ pub enum ClientRequest {
     /// The mission message's answer (`IServer::PopUpDialog(connection,
     /// answer)`, `NeuroNetMissionMessage::SetProperty` and `Update`).
     PopUpAnswer(u32),
-    /// The mission message's `G_bNnScreenUp = false`.
+    /// The mission message's and the offer box's destructor's
+    /// `G_bNnScreenUp = false`.
     NnScreenDown,
+    /// The offer box's constructor's `G_bNnScreenUp = true`.
+    NnScreenUp,
     /// The scan notice's Drop Cargo: the scanned good's first non-mission
     /// item, when it is not mounted, jettisoned whole.
     DropScannedCargo,
@@ -1162,7 +1165,13 @@ impl RequestParts<'_> {
                     })));
                 }
             }
-            ClientRequest::NnScreenDown => *self.nn_screen_up = false,
+            // The windows' services read the flag the request left at once,
+            // as the reference's windows read the one global.
+            flag @ (ClientRequest::NnScreenDown | ClientRequest::NnScreenUp) => {
+                let up = flag == ClientRequest::NnScreenUp;
+                *self.nn_screen_up = up;
+                self.services.borrow_mut().nn_screen_up = up;
+            }
             ClientRequest::HudPanelCommands => self.serve_panel_commands(ui, fx),
             ClientRequest::HudPick {
                 window,
