@@ -64,6 +64,9 @@ pub enum ScriptEffect {
     Letterbox { target: f32, speed: f32 },
     /// `NotifyCinematicView(active)`.
     Cinematic(bool),
+    /// `FadeOut()` (the docking camera's,
+    /// [`crate::space_camera_docking`]).
+    FadeOut,
 }
 
 /// The effects queued for the client.
