@@ -397,7 +397,10 @@ fn the_players_dock_answer_reaches_its_behaviour_and_is_voiced() {
         );
         frames += 1;
     }
-    assert!(pending(&world), "the dock behaviour asked after {frames} frames");
+    assert!(
+        pending(&world),
+        "the dock behaviour asked after {frames} frames"
+    );
     // The server's grant, as the client hears it.
     let m = RequestReturned {
         object_id: id,
