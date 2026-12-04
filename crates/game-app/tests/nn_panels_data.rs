@@ -303,6 +303,7 @@ fn input(data: &GameData, base_id: u32) -> InventoryInput {
         rank_level,
         single_player: true,
         max_player_ammo: data.constants.general.max_player_ammo,
+        ..InventoryInput::default()
     }
 }
 
