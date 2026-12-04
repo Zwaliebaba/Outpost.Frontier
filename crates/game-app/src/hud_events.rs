@@ -632,6 +632,9 @@ impl UiServices for EventServices {
     fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
         self.inner.fmt_name_ids(tag, id)
     }
+    fn rep_instance_name(&self, id: i32) -> Option<Vec<u16>> {
+        self.inner.rep_instance_name(id)
+    }
     fn set_game_session_flags(&mut self, mask: u32, set: bool) {
         self.inner.set_game_session_flags(mask, set);
     }

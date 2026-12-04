@@ -17,8 +17,7 @@
 //! the server's reason for an empty board). Left for later (D1211): the
 //! accept button's request and its answer (`OnAcceptResult`, the close it
 //! asks of `Update`), the video's texture swap, the result callback and
-//! the navigation bar's close (`NavBarCloseService`), and the mad-lib
-//! values the offers' texts carry (D1212).
+//! the navigation bar's close (`NavBarCloseService`).
 
 use game_sim::protocol::base_props::MissionVendorProperties;
 use game_sim::protocol::fmtstr::FmtStr;
