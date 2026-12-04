@@ -132,6 +132,12 @@ pub struct NnLoadSave {
     pub close_button: Option<NodeId>,
     /// `+0x330`: the cursor's draw flag when the window opened.
     pub cursor_draw_flag: bool,
+    /// `+0x338`: the question `NN_Confirm` is answering (1 delete, 2 the
+    /// main menu, 4 overwrite), 0 for none.
+    pub confirm_mode: i32,
+    /// The main menu's question said yes: the next `Update` posts
+    /// `USER_EXIT_GAME` and closes the window.
+    pub exit_to_main_menu: bool,
     /// The window asked to close (`ResumeAndDelete`); its owner deletes it.
     pub close_pending: bool,
 }
@@ -626,9 +632,8 @@ impl NnLoadSave {
             e.edit.clear_text(ui, eid);
             e.edit.set_text(&name, None);
         });
-        // The autosave flag is not on the roster yet (D1181): only the
-        // restart record is held back.
-        if row.is_restart {
+        // A restart or an autosave record cannot be saved over or deleted.
+        if row.is_restart || row.is_auto_save {
             self.set_buttons(ui, [false, true, false, true, true]);
         } else {
             self.set_buttons(ui, [true; 5]);
@@ -642,10 +647,13 @@ impl NnLoadSave {
         }
     }
 
-    /// `ResumeAndDelete`'s window part: the mouse released and the window
-    /// marked for its owner to delete. (The tick and the cursor are
-    /// D1181's.)
+    /// `ResumeAndDelete`: `NnModalResumeGame` (the server's tick resumed by
+    /// the client as the call returns, the cursor flag put back), the mouse
+    /// released and the window marked for deletion (its caller's, or the
+    /// next `Update`'s).
     fn resume_and_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.request(crate::client::ClientRequest::ModalTick(false));
+        ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
             self.control.captured = false;
             ui.remove_capture(id);
@@ -725,7 +733,11 @@ impl Widget for NnLoadSave {
             n.draw_layer = 0x6e;
             n.draw_sub_layer = 6;
         }
-        self.cursor_draw_flag = true;
+        // `NnModalPauseGame`: the server's tick held (the client's, as this
+        // returns), the cursor flag kept and forced on.
+        ui.request(crate::client::ClientRequest::ModalTick(true));
+        self.cursor_draw_flag = ui.cursor_drawn;
+        ui.cursor_drawn = true;
         ui.services.register_event(id, 0xf);
         self.refresh_save_list(ui, &prefix);
         self.select_save(ui, -1);
@@ -738,17 +750,72 @@ impl Widget for NnLoadSave {
         ui.services.unregister_event(id, 0xf);
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `Update`: `WinControl`'s; outside the main menu's question the row
+    /// under the pointer in either list marked in both (`+0x80`); then a
+    /// confirmed main menu posts `USER_EXIT_GAME` and closes, and a pending
+    /// close deletes the window.
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.base_update(id);
+        if self.confirm_mode != 2 {
+            let mut row = -1;
+            let names = with_list(ui, self.name_list, |l, _| (l.hover_index, l.item_count));
+            let times = with_list(ui, self.time_list, |l, _| (l.hover_index, l.item_count));
+            if let Some((hover, _)) = names
+                && hover != -1
+            {
+                row = hover;
+            }
+            if let Some((hover, _)) = times
+                && hover != -1
+            {
+                row = hover;
+            }
+            if row >= -1 {
+                if names.is_some_and(|(_, count)| row < count) {
+                    with_list(ui, self.name_list, |l, _| l.field_80 = row);
+                }
+                if times.is_some_and(|(_, count)| row < count) {
+                    with_list(ui, self.time_list, |l, _| l.field_80 = row);
+                }
+            }
+        }
+        if self.exit_to_main_menu {
+            self.exit_to_main_menu = false;
+            ui.post_command(0xc5);
+            self.resume_and_delete(ui, id);
+        }
+        if self.close_pending {
+            ui.lend(id, self, |ui| {
+                ui.reparent(id, None);
+                ui.delete_tree(id);
+            });
+        }
+    }
+    /// `Draw`: the software cursor forced on, the overlay batch flushed
+    /// (`Win3DFlushBeforeOverlayDraw`), then `WinControl`'s.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if !ui.cursor_drawn {
+            ui.cursor_drawn = true;
+        }
+        host.flush_before_overlay();
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
+    /// `Slot23`: `NN_Confirm`'s answer (0x3006) goes on to `SetProperty`.
+    /// (The lists' clicks reach it as their own properties.) Always false.
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
+        if msg == super::confirm::MSG_ANSWER {
+            self.property(ui, id, Property::Other(0x3006, a as usize, b as usize));
+        }
+        false
+    }
     /// `SetProperty`: the lists' click (0xF001: the row in both lists and
-    /// `SelectSave`), the close button (0x26), the buttons' hover (0x2c,
-    /// 0x2d) and the scroll (0x3e). The other buttons, the double click and
-    /// the confirmation's answer are D1181's. Nothing reaches
-    /// `WinControl`'s.
+    /// `SelectSave`), the close (0x26), main menu and resume buttons, the
+    /// confirmation's answer for the main menu (0x3006), the buttons' hover
+    /// (0x2c, 0x2d) and the scroll (0x3e). Save, load, delete and the double
+    /// click are D1181's. Nothing reaches `WinControl`'s.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
             Property::FromChild {
@@ -776,6 +843,47 @@ impl Widget for NnLoadSave {
                 msg: 0x26, from, ..
             } if Some(from) == self.close_button => {
                 self.resume_and_delete(ui, id);
+                0
+            }
+            // The main menu button (3): "quit to the main menu?" (ids
+            // 0x75b) under the window, the edit box deactivated and both
+            // lists unselectable while it is up.
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.buttons[3] => {
+                if self.button_enabled[3] {
+                    let text = super::arrival_text::ids_text(ui.catalogs.as_deref(), 0x75b, 0x400);
+                    self.confirm_mode = 2;
+                    with_edit(ui, self.descrip_edit, |e, ui, eid| {
+                        e.edit.deactivate(ui, eid, false);
+                    });
+                    with_list(ui, self.name_list, |l, _| l.selectable = false);
+                    with_list(ui, self.time_list, |l, _| l.selectable = false);
+                    super::confirm::open(ui, Some(id), &text, None);
+                }
+                0
+            }
+            // The resume button (4): `NnModalResumeGame`, the window closed.
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.buttons[4] => {
+                if self.button_enabled[4] {
+                    self.resume_and_delete(ui, id);
+                }
+                0
+            }
+            // `NN_Confirm`'s answer to the question `+0x338` names: the main
+            // menu's yes closes at the next `Update`; then the question is
+            // over (the edit box back, both lists selectable). (The delete's
+            // and the overwrite's are D1181's.)
+            Property::Other(0x3006, a, _) => {
+                if self.confirm_mode == 2 && a == 1 {
+                    self.exit_to_main_menu = true;
+                }
+                self.confirm_mode = 0;
+                with_edit(ui, self.descrip_edit, |e, ui, eid| e.edit.activate(ui, eid));
+                with_list(ui, self.name_list, |l, _| l.selectable = true);
+                with_list(ui, self.time_list, |l, _| l.selectable = true);
                 0
             }
             Property::FromChild {
@@ -889,6 +997,101 @@ pub fn cancel(ui: &mut Ui, id: NodeId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ClientRequest::{self, ModalTick};
+    use neuron_client::ui::tree::PostedCommand;
+    use neuron_client::ui::widescreen::Surface;
+
+    /// The requests the window made, the client's and the posted commands.
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        Client(ClientRequest),
+        Posted(u32),
+    }
+
+    fn asked(ui: &mut Ui) -> Vec<Asked> {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            let request = match request.downcast::<ClientRequest>() {
+                Ok(r) => Asked::Client(*r),
+                Err(other) => Asked::Posted(
+                    other
+                        .downcast::<PostedCommand>()
+                        .expect("a command")
+                        .command,
+                ),
+            };
+            asked.push(request);
+        });
+        asked
+    }
+
+    /// The save window opened over an empty roster with the cursor off.
+    fn opened(mode: i32) -> (Ui, NodeId) {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.cursor_drawn = false;
+        let input = LoadSaveInput {
+            mode,
+            roster: Roster::default(),
+        };
+        let id = open(&mut ui, input).expect("NN_LoadSave");
+        (ui, id)
+    }
+
+    fn click(ui: &mut Ui, id: NodeId, button: usize) {
+        let from = ui.widget::<NnLoadSave>(id).unwrap().buttons[button].expect("the button");
+        let _ = ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn the_window_holds_the_tick_and_resume_gives_it_back() {
+        let (mut ui, id) = opened(MODE_LOAD);
+        assert!(ui.cursor_drawn, "forced on");
+        assert_eq!(asked(&mut ui), [Asked::Client(ModalTick(true))]);
+        click(&mut ui, id, 4);
+        assert!(!ui.cursor_drawn, "the flag it found put back");
+        assert_eq!(asked(&mut ui), [Asked::Client(ModalTick(false))]);
+        ui.update_node(id);
+        assert!(!ui.contains(id), "deleted at its update");
+    }
+
+    #[test]
+    fn the_main_menu_asks_first_and_a_yes_exits_at_the_next_update() {
+        let (mut ui, id) = opened(MODE_SAVE);
+        let _ = asked(&mut ui);
+        click(&mut ui, id, 3);
+        let dialog = super::super::confirm::find(&ui).expect("NN_Confirm");
+        assert_eq!(ui.parent(dialog), Some(id));
+        let w = ui.widget::<NnLoadSave>(id).unwrap();
+        assert_eq!(w.confirm_mode, 2);
+        let (names, times) = (w.name_list, w.time_list);
+        let selectable = |ui: &mut Ui, list| with_list(ui, list, |l, _| l.selectable);
+        assert_eq!(selectable(&mut ui, names), Some(false));
+        assert_eq!(selectable(&mut ui, times), Some(false));
+        // A no: the question over, nothing more.
+        let _ = ui.send_broadcast(id, super::super::confirm::MSG_ANSWER, 0, 0);
+        assert_eq!(ui.widget::<NnLoadSave>(id).unwrap().confirm_mode, 0);
+        assert_eq!(selectable(&mut ui, names), Some(true));
+        ui.update_node(id);
+        assert!(ui.contains(id));
+        assert!(asked(&mut ui).is_empty());
+        // A yes: USER_EXIT_GAME and the tick resumed at the next update.
+        click(&mut ui, id, 3);
+        let _ = ui.send_broadcast(id, super::super::confirm::MSG_ANSWER, 1, 0);
+        assert!(ui.contains(id));
+        ui.update_node(id);
+        assert_eq!(
+            asked(&mut ui),
+            [Asked::Posted(0xc5), Asked::Client(ModalTick(false))]
+        );
+        assert!(!ui.contains(id));
+    }
 
     #[test]
     fn the_steps_are_taken_in_the_53_bit_registers() {

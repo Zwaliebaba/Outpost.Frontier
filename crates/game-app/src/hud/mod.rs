@@ -859,6 +859,7 @@ pub fn apply_panel_commands(
         credits,
         objects,
         fires,
+        toggles: toggles_state,
     } = client;
     let mut out = Vec::new();
     // `GetAimPoint` of the targetable objects, where the fire commands aim.
@@ -903,11 +904,15 @@ pub fn apply_panel_commands(
             status::ShipCommand::Afterburner(on) => {
                 crate::player_behavior::PlayerShip { world, ship }.afterburner(on);
             }
-            status::ShipCommand::AutoAvoidance(on) => {
-                crate::player_behavior::PlayerShip { world, ship }.auto_avoidance(on);
+            status::ShipCommand::ToggleAutoAvoidance => {
+                toggles_state.auto_avoidance = !toggles_state.auto_avoidance;
+                crate::player_behavior::PlayerShip { world, ship }
+                    .auto_avoidance(toggles_state.auto_avoidance);
             }
-            status::ShipCommand::AutoLevel(on) => {
-                crate::player_behavior::PlayerShip { world, ship }.auto_level(on);
+            status::ShipCommand::ToggleAutoLevel => {
+                toggles_state.auto_level = !toggles_state.auto_level;
+                crate::player_behavior::PlayerShip { world, ship }
+                    .auto_level(toggles_state.auto_level);
             }
             // The first update with a view: group 0 stored from the active
             // launchers when it is new, else activated.
@@ -920,6 +925,10 @@ pub fn apply_panel_commands(
                     toggles.text = Some(groups.store_active(world, ship, 0));
                     groups.current = 0;
                 }
+            }
+            // `StoreActive(group)`, which sends the groups.
+            status::ShipCommand::StoreGroup(group) => {
+                toggles.text = Some(groups.store_active(world, ship, group));
             }
             // A group selected: the current one stored first.
             status::ShipCommand::SelectGroup(group) => {
@@ -1259,6 +1268,8 @@ pub struct PlayerCommandState<'a> {
     /// The fire commands taken, for the space state to fire
     /// (`CliShipFireWeapons`, D1287).
     pub fires: &'a mut Vec<fire::FireRequest>,
+    /// The status panel's auto-level and auto-avoidance toggles.
+    pub toggles: &'a mut status::StatusToggles,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

@@ -392,6 +392,58 @@ impl TargetList {
     }
 }
 
+/// `GetClosestTrailingShipDistance`'s hostile bound: an attitude at or
+/// below it (`kHostileAttitudeLoose`).
+pub const TRAILING_HOSTILE_ATTITUDE: f32 = -0.2;
+
+/// `GetClosestTrailingShipDistance`'s type mask (`kShipTypeMask`).
+pub const TRAILING_SHIP_TYPE_MASK: u32 = 0x7F_0000;
+
+impl TargetList {
+    /// `IBehaviorManager::get_closest_trailing_ship`
+    /// (`GetClosestTrailingShipDistance`): over the list (built if needed),
+    /// the nearest ship that is not a player's, targets `ship`, is
+    /// co-aligned with it and ahead of its heading cone's outside
+    /// (`IsTargetCoAlignedAndAhead` at 0), and whose attitude from `ship`
+    /// is -0.2 or below; the distance between the physical centres by the
+    /// inline fast length, only a strictly smaller one taken. `f32::MAX`
+    /// when none qualifies.
+    pub fn closest_trailing_ship<W: AiWorld + ?Sized>(
+        &mut self,
+        world: &mut W,
+        ship: W::Handle,
+    ) -> f32 {
+        let mut best = f32::MAX;
+        let candidates = self.views(world, ship);
+        let Some(own) = world.inspect(ship) else {
+            return best;
+        };
+        for (h, view) in candidates {
+            if view.type_flags & TRAILING_SHIP_TYPE_MASK == 0 || view.is_player {
+                continue;
+            }
+            if view.target != Some(own.id) {
+                continue;
+            }
+            if !super::intercept::is_target_co_aligned_and_ahead(&view, &own, 0.0) {
+                continue;
+            }
+            let (attitude, _) = super::intercept::cached_range(&*world, Some(ship), Some(h));
+            if !(attitude <= TRAILING_HOSTILE_ATTITUDE) {
+                continue;
+            }
+            let dx = e(view.center.x) - e(own.center.x);
+            let dy = e(view.center.y) - e(own.center.y);
+            let dz = e(view.center.z) - e(own.center.z);
+            let distance = inline_fast_length((dz * dz + dy * dy) + dx * dx);
+            if distance < e(best) {
+                best = r(distance);
+            }
+        }
+        best
+    }
+}
+
 /// The world, the ship and what of the manager the target manager reads.
 pub struct TargetEnv<'a, W: AiWorld + ?Sized> {
     /// The world.

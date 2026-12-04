@@ -314,7 +314,7 @@ pub struct FrameReport {
 /// `EndSceneHalf`'s states through the immediate-mode layer: fog off,
 /// depth write on, blending off, the depth test on, `LESSEQUAL`, back
 /// faces culled.
-fn end_scene<B: Backend>(layer: &mut Win3dLayer, pipe: &mut FfPipeline<'_, B>) {
+pub(super) fn end_scene<B: Backend>(layer: &mut Win3dLayer, pipe: &mut FfPipeline<'_, B>) {
     layer.disable(pipe, capability::FOG);
     layer.set_depth_write(pipe, 1);
     layer.disable(pipe, capability::BLEND);
@@ -1256,7 +1256,7 @@ fn draw_cursor<B: Backend + 'static>(
 /// Every screen-quad list the UI draw filled, flushed to the device in
 /// key order, standing for the renderables' `ScreenQuadFlush` of their
 /// own lists (D452).
-fn flush_quads<B: Backend>(
+pub(super) fn flush_quads<B: Backend>(
     quads: &mut QuadBatcher,
     shading: &mut crate::render::material::Shading<B>,
 ) -> usize {

@@ -1685,6 +1685,18 @@ impl World {
         had
     }
 
+    /// `get_behavior_interface()->get_closest_trailing_ship()`: the
+    /// distance to the nearest hostile ship trailing `h` and targeting it
+    /// ([`crate::ai::target_manager::TargetList::closest_trailing_ship`],
+    /// `f32::MAX` for none); `None` for an object without a behaviour
+    /// manager.
+    pub fn closest_trailing_ship(&mut self, h: ObjHandle) -> Option<f32> {
+        let mut manager = self.behavior_managers.remove(&h)?;
+        let distance = manager.state.sys.targets.closest_trailing_ship(self, h);
+        self.behavior_managers.insert(h, manager);
+        Some(distance)
+    }
+
     /// An object's behaviour manager.
     #[must_use]
     pub fn behavior_manager(&self, h: ObjHandle) -> Option<&BehaviorManager<World>> {

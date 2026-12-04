@@ -1878,3 +1878,68 @@ fn a_landing_ship_runs_into_the_dock() {
     world.end_land(ship);
     assert!(world.land_state(ship).is_none());
 }
+
+/// `IBehaviorManager::get_closest_trailing_ship` (the HUD's trail alert,
+/// D2007): a hostile ship behind ours, heading our way and targeting us,
+/// counts at its distance; one that does not target us, one ahead of us
+/// or one we do not hold hostile does not (`f32::MAX`), and a ship without
+/// a manager has no answer.
+#[test]
+fn the_closest_trailing_ship_is_a_hostile_one_behind_targeting_us() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to fly");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let spawn = |world: &mut game_sim::object::World, offset: f32, vibe: i32| {
+        let mut s = ShipSpawn::new(
+            create_id(b"he_fighter"),
+            create_id(b"li_p_he_fighter_loadout01"),
+            Vector::new(at.x, at.y, at.z + offset),
+            Matrix::IDENTITY,
+        );
+        s.vibe = vibe;
+        world.spawn_ship(system, &s).expect("he_fighter spawns")
+    };
+    {
+        let (vibes, _) = world.vibes();
+        for key in [9001, 9002, 9003] {
+            vibes.alloc(key);
+        }
+    }
+    let us = spawn(&mut world, 0.0, 9001);
+    assert_eq!(
+        world.closest_trailing_ship(us),
+        None,
+        "no manager, no answer"
+    );
+    assert!(world.ensure_behavior_manager(us));
+    // Ours is hostile toward 9002 and neutral toward 9003.
+    {
+        let (vibes, rep) = world.vibes();
+        let rep = rep.clone();
+        assert_eq!(vibes.adjust_attitude(9001, 9002, -1.0, &rep), 0);
+    }
+    // The identity heading looks down -z, so behind is +z.
+    let behind = spawn(&mut world, 300.0, 9002);
+    let ahead = spawn(&mut world, -200.0, 9002);
+    let friend = spawn(&mut world, 150.0, 9003);
+    for _ in 0..3 {
+        world.step(system, 1.0 / 30.0);
+    }
+    assert_eq!(
+        world.closest_trailing_ship(us),
+        Some(f32::MAX),
+        "no one targets us"
+    );
+    for ship in [behind, ahead, friend] {
+        world.command(ship, Command::SetTarget(Some(us), 0));
+    }
+    let distance = world.closest_trailing_ship(us).expect("a manager");
+    assert!(
+        (distance - 300.0).abs() < 1.0,
+        "the hostile ship behind, not the friend nearer or the one ahead: {distance}"
+    );
+}

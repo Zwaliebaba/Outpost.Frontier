@@ -383,6 +383,14 @@ impl GameLights {
         l.velocity = velocity;
     }
 
+    /// `EngineLightSetTransform` with a world frame (an equipment light's
+    /// tick, `FCliEquipGameLight::Tick`).
+    pub fn set_world(&mut self, id: GameLightId, world: &Transform) {
+        if let Some(l) = self.lights.get_mut(&id.0) {
+            l.set_world(world);
+        }
+    }
+
     /// `GameLightSetFreeMotionOffset`.
     pub fn set_velocity(&mut self, id: GameLightId, velocity: [f32; 3]) {
         if let Some(l) = self.lights.get_mut(&id.0) {

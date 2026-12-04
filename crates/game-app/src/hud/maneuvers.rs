@@ -1167,7 +1167,7 @@ mod tests {
         let mut posted = Vec::new();
         ui.drain_requests(&mut |_, request| {
             if let Ok(p) = request.downcast::<neuron_client::ui::tree::PostedCommand>() {
-                posted.push(p.0);
+                posted.push(p.command);
             }
         });
         assert_eq!(posted, [0xbf]);

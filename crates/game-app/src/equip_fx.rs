@@ -51,7 +51,7 @@ pub enum EquipFxWrapper {
         active: bool,
     },
     /// `FCliEngineEquipFx`: one slot per exhaust nozzle with its flame and
-    /// cruise effects (the sounds are not ported, D1433).
+    /// cruise effects, and the engine's sounds ([`crate::engine_sound`]).
     Engine {
         /// The host's watch, whose effect list holds the effects.
         host: u32,
@@ -61,6 +61,8 @@ pub enum EquipFxWrapper {
         fx_throttle: f32,
         /// The item read as destroyed once (its `EquipDestroying`, D1417).
         destroyed: bool,
+        /// The engine's sounds.
+        sounds: crate::engine_sound::EngineSounds,
     },
     /// `FCliCloakEquipFx` (0x10 bytes): the cloak's effects on its
     /// `Activating` and `Deactivating` edges (D1417).
@@ -115,6 +117,9 @@ pub struct EquipFxCx<'a> {
     /// The NeuroNet voice lines the wrappers asked for (`NnVoiceEnqueue(id,
     /// 0)`), in order.
     pub voices: &'a mut Vec<(u32, bool)>,
+    /// The `[AUDIO]` game option (`kGameOptAudioGroup`), which the engine's
+    /// sounds read.
+    pub audio: i32,
 }
 
 /// The equip-FX wrappers of the client's ships and solars, by host and
@@ -237,10 +242,14 @@ impl EquipFx {
                 nozzles,
                 fx_throttle,
                 destroyed,
+                sounds,
             } = w
             {
-                engine_events(cx, h, id, *host, nozzles, destroyed);
+                engine_events(cx, h, id, *host, nozzles, destroyed, sounds);
+                engine_sound_events(cx, h, id, sounds);
+                let old = *fx_throttle;
                 update_engine(cx, h, id, nozzles, fx_throttle);
+                update_engine_sound(cx, h, id, sounds, old, *fx_throttle);
             }
         }
         for (&(h, id), w) in &self.wrappers {
@@ -414,18 +423,39 @@ fn thruster(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> E
 /// where the nozzle's hardpoint is, at the hardpoint's frame.
 fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> EquipFxWrapper {
     let mut nozzles = Vec::new();
-    let wrapper = |nozzles| EquipFxWrapper::Engine {
+    let mut sounds = crate::engine_sound::EngineSounds::default();
+    let wrapper = |nozzles, sounds| EquipFxWrapper::Engine {
         host: watch,
         nozzles,
         fx_throttle: 0.0,
         destroyed: false,
+        sounds,
     };
     let Some(equip) = item(cx.world, h, id) else {
-        return wrapper(nozzles);
+        return wrapper(nozzles, sounds);
     };
     let Some(EqCompanion::Engine(companion)) = cx.cli.equipment(equip.arch_id) else {
-        return wrapper(nozzles);
+        return wrapper(nozzles, sounds);
     };
+    // The ship's speed at full engine throttle (`get_speed(1, engine)`, the
+    // thrusters' with `[AUDIO]` at 2).
+    {
+        use game_sim::ai::world::{AiWorld, ThrustEquipType};
+        let kind = if cx.audio == 2 {
+            ThrustEquipType::Thrusters
+        } else {
+            ThrustEquipType::Engine
+        };
+        sounds.cruise_speed = cx.world.motion(h).map_or(0.0, |m| m.speed(1.0, kind));
+    }
+    sounds.active = equip.active;
+    if let game_sim::equip::EquipKind::Engine(state) = &equip.kind {
+        let at = nozzle_average(cx, h, state);
+        let instance = cx.world.get(h).and_then(|o| o.engine.instance);
+        sounds.init(cx.fx, companion, state, at, instance);
+        sounds.cruise_state = 0;
+        sounds.seen_cruise = crate::engine_sound::cruise_state(state, 0).unwrap_or(0);
+    }
     let flame = companion.flame_effect;
     let player = cx.world.get(h).is_some_and(|o| o.simple.id == cx.player_id);
     let cruise = if player {
@@ -434,10 +464,10 @@ fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> Equ
         companion.trail_effect
     };
     if flame == 0 && cruise == 0 {
-        return wrapper(nozzles);
+        return wrapper(nozzles, sounds);
     }
     let game_sim::equip::EquipKind::Engine(state) = &equip.kind else {
-        return wrapper(nozzles);
+        return wrapper(nozzles, sounds);
     };
     let found: Vec<_> = state
         .nozzles
@@ -465,7 +495,7 @@ fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> Equ
             cruise,
         });
     }
-    wrapper(nozzles)
+    wrapper(nozzles, sounds)
 }
 
 /// `FCliEngineEquipFx::notify`'s events as the frame sees them (D1417).
@@ -482,6 +512,7 @@ fn engine_events(
     host: u32,
     nozzles: &mut Vec<EngineNozzleFx>,
     destroyed: &mut bool,
+    sounds: &mut crate::engine_sound::EngineSounds,
 ) {
     let Some(equip) = item(cx.world, h, id) else {
         return;
@@ -507,6 +538,7 @@ fn engine_events(
         for slot in std::mem::take(nozzles) {
             kill(slot, cx);
         }
+        sounds.release(cx.fx);
         let live_player = cx
             .world
             .get(h)
@@ -531,10 +563,145 @@ fn engine_events(
         })
         .map(|(i, _)| i)
         .collect();
+    let any_lost = !lost.is_empty();
     for i in lost.into_iter().rev() {
         let slot = nozzles.remove(i);
         kill(slot, cx);
     }
+    // `CliEngineRepositionSounds` after the lost nozzles' effects.
+    if any_lost {
+        let (at, count) = nozzle_sum(cx, h, state);
+        let instance = cx.world.get(h).and_then(|o| o.engine.instance);
+        sounds.reposition(
+            cx.fx,
+            crate::engine_sound::average(at, count),
+            count == 0,
+            state.arch.indestructible,
+            instance,
+        );
+    }
+}
+
+/// The nozzles the engine still has, summed in the host's frame
+/// ([`crate::engine_sound::nozzle_sum`]) with their count.
+fn nozzle_sum(
+    cx: &EquipFxCx<'_>,
+    h: ObjHandle,
+    state: &game_sim::equip::flight::EngineState,
+) -> ([f32; 3], usize) {
+    use neuron_client::render::effects::set::EffectHost;
+    let Some(o) = cx.world.get(h) else {
+        return ([0.0; 3], 0);
+    };
+    let host = Transform::new(o.engine.orientation, o.engine.position);
+    let effects = ObjectEffects {
+        objects: cx.objects,
+        view: cx.world,
+        lod: None,
+        fields: None,
+    };
+    crate::engine_sound::nozzle_sum(
+        &host,
+        state.nozzles.iter().filter(|n| n.sub_obj_id != 0).map(|n| {
+            let part = n
+                .instance
+                .and_then(|i| i32::try_from(i.index()).ok())
+                .unwrap_or(-1);
+            (
+                effects.instance_transform(part),
+                Transform::new(n.orientation, n.position),
+            )
+        }),
+    )
+}
+
+/// `CliEngineSoundInit`'s point: the nozzles' average, or `None` when no
+/// nozzle resolved and the engine is not indestructible.
+fn nozzle_average(
+    cx: &EquipFxCx<'_>,
+    h: ObjHandle,
+    state: &game_sim::equip::flight::EngineState,
+) -> Option<[f32; 3]> {
+    let (sum, count) = nozzle_sum(cx, h, state);
+    if count == 0 && !state.arch.indestructible {
+        return None;
+    }
+    Some(crate::engine_sound::average(sum, count))
+}
+
+/// The engine's `EquipActivating`, `EquipDeactivating` and
+/// `EngineCruiseStateChanged` as the frame sees them (D1417): the active
+/// flag's edges (`CliEngineSetActiveSounds`) and the cruise state's
+/// changes (`CliEngineSetCruiseState`).
+fn engine_sound_events(
+    cx: &mut EquipFxCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+    sounds: &mut crate::engine_sound::EngineSounds,
+) {
+    let Some(equip) = item(cx.world, h, id) else {
+        return;
+    };
+    if equip.is_destroyed() {
+        return;
+    }
+    if equip.active != sounds.active {
+        sounds.active = equip.active;
+        sounds.set_active(cx.fx, !equip.active);
+    }
+    let game_sim::equip::EquipKind::Engine(state) = &equip.kind else {
+        return;
+    };
+    if let Some(now) = crate::engine_sound::cruise_state(state, sounds.seen_cruise) {
+        sounds.seen_cruise = now;
+        sounds.set_cruise_state(cx.fx, now);
+    }
+}
+
+/// `FCliEngineEquipFx::Update`'s sound half: the steady time (counted up
+/// while the exhaust's throttle holds, reset when it moves), then
+/// `UpdateSound(new throttle, dt)`.
+fn update_engine_sound(
+    cx: &mut EquipFxCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+    sounds: &mut crate::engine_sound::EngineSounds,
+    old: f32,
+    new: f32,
+) {
+    let Some(equip) = item(cx.world, h, id) else {
+        return;
+    };
+    let game_sim::equip::EquipKind::Engine(state) = &equip.kind else {
+        return;
+    };
+    sounds.throttle_steady = if new == old {
+        (f64::from(cx.dt) + f64::from(sounds.throttle_steady)) as f32
+    } else {
+        0.0
+    };
+    let Some(EqCompanion::Engine(companion)) = cx.cli.equipment(equip.arch_id) else {
+        return;
+    };
+    let Some(o) = cx.world.get(h) else {
+        return;
+    };
+    let v = cx.world.velocity(h);
+    let speed = (f64::from(v.x) * f64::from(v.x)
+        + f64::from(v.y) * f64::from(v.y)
+        + f64::from(v.z) * f64::from(v.z))
+    .sqrt();
+    let in_lane = o.as_ship().is_some_and(|s| s.using_tradelane);
+    let frame = crate::engine_sound::SoundFrame {
+        engine: state,
+        active: equip.active,
+        companion,
+        speed,
+        in_lane,
+        audio: cx.audio,
+        consts: &cx.world.data().constants.engine,
+    };
+    sounds.update(cx.fx, &frame, new, cx.dt);
 }
 
 /// `FCliEngineEquipFx::Update`'s exhaust: the target throttle (0 with the
@@ -752,7 +919,14 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         | EquipFxWrapper::Thruster {
             companion: None, ..
         } => {}
-        EquipFxWrapper::Engine { host, nozzles, .. } => {
+        EquipFxWrapper::Engine {
+            host,
+            nozzles,
+            mut sounds,
+            ..
+        } => {
+            // The destructor's `CliEngineReleaseSoundEmitters`.
+            sounds.release(cx.fx);
             // `notify(EquipDestroying)`: each nozzle's flame and cruise
             // effect killed and released.
             for slot in nozzles {

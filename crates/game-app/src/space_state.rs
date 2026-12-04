@@ -17,7 +17,7 @@ use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::environment::gate_tunnel::GateTunnels;
-use crate::login::wait_for_server_response;
+use crate::login::wait_for_server_response_refreshing;
 use crate::objects::{ClientObject, ClientObjectKind};
 use crate::receiver::ClientLink;
 use crate::session::{Session, tick_modal_server};
@@ -41,12 +41,18 @@ pub enum SpaceEntry {
 /// The server's part of `InitSpaceState` with the player's ship spawned
 /// between its waits. Without an answer to the ship request the entry stops
 /// there; without the launch it ends after the rest, as the C++ does.
+///
+/// `refresh` is `RefreshLoadingProgress` at the time it is given: called
+/// where `InitSpaceState` and `LoadSpaceSceneSlice` call it, and after
+/// each of the waits' server ticks (the server's `Update` refreshes the
+/// loading screen itself, D1305).
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
     tunnels: &mut GateTunnels,
     fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
+    refresh: &mut dyn FnMut(f64),
 ) -> SpaceEntry
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -59,15 +65,18 @@ where
     )));
     link.receiver.player.create_ship_answered = false;
     link.receiver.player.create_ship_result = 0;
-    wait_for_server_response(
+    wait_for_server_response_refreshing(
         link,
         session.as_deref_mut(),
         |r| r.player.create_ship_answered,
         now,
+        refresh,
     );
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
     }
+    // `RefreshLoadingProgress` before `LoadSpaceSceneSlice`.
+    refresh(now());
 
     // GateTunnelIniLoad of `[Data] gate_tunnels`: the tunnels' curves are
     // built from the shared rand before the system is entered (D1421).
@@ -84,6 +93,10 @@ where
         .unwrap_or_default();
     // The jumps run the loaded tunnels (`FJumpShipEffect`'s `Tunnel`).
     link.receiver.jumps.tunnels = std::mem::take(&mut tunnels.tunnels);
+    // `LoadSpaceSceneSlice`'s own `RefreshLoadingProgress`, then the one
+    // before `StarSysEnter`.
+    refresh(now());
+    refresh(now());
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -100,19 +113,24 @@ where
         }
         None => link.receiver.objects.physics_active = true,
     }
+    refresh(now());
 
     spawn_player_ship(link, session.as_deref_mut());
 
-    // IServer slot 11 Update: rpclocal's pump, the client's delivery first.
+    // IServer slot 11 Update: rpclocal's pump, the client's delivery first,
+    // between two `RefreshLoadingProgress`.
+    refresh(now());
     tick_modal_server(session.as_deref_mut(), true, |s| {
         link.deliver_all(Some(s.world()));
     });
+    refresh(now());
 
-    wait_for_server_response(
+    wait_for_server_response_refreshing(
         link,
         session.as_deref_mut(),
         |r| r.player.launch_acknowledged,
         now,
+        refresh,
     );
     if let Some(s) = session {
         apply_launch_placement(link, s.world());
@@ -183,13 +201,18 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
 /// The landing part of each ship's update (`Action_Land::update` from the
 /// ship's `ActionDB`): each landing's clock runs by the step; once it is
 /// due the player's ship asks for the dock's base (`SetPendingLandBase`)
-/// and the action goes; any other ship's (`Slot15c(true)`: the game object
-/// done, its collisions already off) goes too, the server destroying the
+/// and the action goes; any other ship's goes too and the ship leaves the
+/// client's records (`Slot15c(true)` marks it reaped, `ClientObjDb_Reap`
+/// removes it; its collisions are already off), the server destroying the
 /// ship (D1290). A ship that is gone takes its landing with it.
 pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
     let lands = std::mem::take(&mut receiver.lands);
     for (id, player) in lands {
-        let Some(h) = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle) else {
+        let Some((key, h)) = receiver
+            .objects
+            .find(id, 1)
+            .and_then(|(key, o)| Some((key, o.handle?)))
+        else {
             continue;
         };
         match world.land_update(h, dt) {
@@ -198,6 +221,12 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
             Some(base) => {
                 if player {
                     receiver.player.pending_land_base = base;
+                } else {
+                    // `Slot15c(true)` marks the game object reaped
+                    // (`Slot158`), and `ClientObjDb_Reap` at the frame's
+                    // end unregisters and deletes it: the landed ship
+                    // leaves the client's records.
+                    let _ = receiver.objects.unregister(key);
                 }
                 world.end_land(h);
             }
@@ -207,9 +236,10 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
 
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
-/// with its body's parameters ([`crate::jump::switch_system`]), the old
-/// system's client records go but the ship's (`StarSysLeave`'s
-/// `ClientObjDb_ClearExcept`; its other parts are D1425's), the star
+/// with its body's parameters ([`crate::jump::switch_system`]), the trade
+/// lanes' nodes go (`TradeLaneShutdown`) and the old system's client
+/// records but the ship's (`StarSysLeave`'s `ClientObjDb_ClearExcept`; its
+/// other parts are D1425's), the star
 /// system is entered (`StarSysEnter`), and the local server hears
 /// `SystemSwitchOutComplete`
 /// with the ship's id. The new system comes back.
@@ -232,14 +262,18 @@ where
         .find(ship_id, 1)
         .and_then(|(_, o)| o.handle);
     let objects = &mut link.receiver.objects;
+    let lanes = &mut link.receiver.lanes;
     let mut enter = |w: &mut World| {
-        // `StarSysLeave(player)`'s `ClientObjDb_ClearExcept`: the old
-        // system's records go, the player's ship stays.
-        let keep: Vec<_> = objects
-            .find(ship_id, 1)
-            .map(|(k, _)| k)
-            .into_iter()
-            .collect();
+        let player = objects.find(ship_id, 1).map(|(k, _)| k);
+        // `StarSysLeave(player)`'s `TradeLaneShutdown`, then its
+        // `ClientObjDb_ClearExcept`: the old system's records go, the
+        // player's ship stays.
+        lanes.shutdown(&crate::tradelane::LaneView {
+            world: &*w,
+            objects: &*objects,
+            player,
+        });
+        let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
@@ -574,6 +608,7 @@ pub fn update_scene<T>(
             fields: None,
         };
         app.effects.game_lights.tick_all(dt, &host);
+        app.effects.place_equip_game_lights(world);
     }
     app.scene.lights.game = app.effects.game_lights.enabled_lights();
     let objects = &link.receiver.objects;
@@ -615,6 +650,7 @@ pub fn update_scene<T>(
     app.effects.star_factors = app.scene.star_factors;
     // The objects whose effect lists the frame swept (`GameobjPickLod`):
     // their running lights tick and draw.
+    app.effects.player = player;
     app.effects.swept = link
         .receiver
         .objects
@@ -853,6 +889,16 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
     pub hit_effects: crate::hit_effects::HitEffects,
+    /// `SURFACE_HIT_EFFECTS` and `SPLASH_HIT_EFFECTS` this frame (their
+    /// defaults, on and off, until the client reads them).
+    pub surface_hits: bool,
+    pub splash_hits: bool,
+    /// The `[AUDIO]` game option this frame, which the engines' sounds
+    /// read.
+    pub audio_option: i32,
+    /// The player's ship's hits since the HUD last took them, for its
+    /// damage arrows (D1117).
+    pub damage_flashes: Vec<crate::hud::damage_indicator::DamageFlash>,
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
@@ -979,6 +1025,10 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
+            surface_hits: true,
+            splash_hits: false,
+            audio_option: 0,
+            damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
@@ -1300,7 +1350,7 @@ where
         run_fuses(app, link, world, &mut weapons, |f, cx| f.burn(dt, cx));
     }
     if !skip_local_server_tick {
-        let mut hits = Vec::new();
+        let mut hits = crate::space_frame::FrameHits::default();
         let reports = crate::space_frame::simulate(
             world,
             &link.receiver.objects,
@@ -1309,7 +1359,8 @@ where
             dt,
             &mut hits,
         );
-        munition_hits(app, link, world, &mut weapons, &hits);
+        munition_hits(app, link, world, &mut weapons, &hits.munitions);
+        note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(ToServer::Client(m));
         }
@@ -1723,6 +1774,43 @@ pub fn remote_fire<T>(
     }
 }
 
+/// The player's ship's hits of the collision pass, for the HUD's damage
+/// arrows ([`crate::hud::damage_indicator::DamageFlash`]): a collision's
+/// contact point (`Slot1a0`), a munition's point and velocity (`Slot1a4`),
+/// and the blasts that reached it, in that order.
+fn note_damage_flashes<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    hits: &crate::space_frame::FrameHits,
+) {
+    use crate::hud::damage_indicator::DamageFlash;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let Some(ship) = ship else {
+        app.destruction.damage_flashes.clear();
+        return;
+    };
+    for &(h, at) in &hits.collisions {
+        if h == ship {
+            app.damage_flashes.push(DamageFlash::FromPosition(at));
+        }
+    }
+    for hit in &hits.munitions {
+        if hit.target == ship {
+            app.damage_flashes.push(DamageFlash::AlongRay {
+                origin: hit.point,
+                direction: hit.velocity,
+            });
+        }
+    }
+    let blasts = std::mem::take(&mut app.destruction.damage_flashes);
+    app.damage_flashes
+        .extend(blasts.into_iter().map(DamageFlash::Towards));
+}
+
 /// The effects of the collision pass's munition hits
 /// ([`crate::hit_effects::HitEffects::slot_1a4`]), in their order.
 fn munition_hits<T>(
@@ -1748,6 +1836,13 @@ fn munition_hits<T>(
         fx: &mut *weapons.fx,
         options: weapons.options,
         rng: &mut rng,
+        player: link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle),
+        surface_hits: app.surface_hits,
+        splash_hits: app.splash_hits,
     };
     for hit in hits {
         app.hit_effects.slot_1a4(hit, &mut cx);
@@ -1850,6 +1945,7 @@ pub fn sweep_weapons<T, S>(
             dt,
             player_id: link.receiver.player.character_id,
             voices: &mut link.receiver.player.nn_voice_requests,
+            audio: app.audio_option,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);

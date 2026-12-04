@@ -222,6 +222,7 @@ fn room_runtime_records_equal_the_cpp_client() {
             game: &data,
             market: Some(&client_market),
             player_ship_archetype: archetype,
+            player_equipment: &[],
             surface,
         };
         let mut runtime = room_runtime::create(
@@ -371,6 +372,7 @@ fn the_ship_dealers_pads_hold_their_packages_ships() {
         game: &data,
         market: Some(&client_market),
         player_ship_archetype: 0,
+        player_equipment: &[],
         surface: (1024, 768),
     };
     let mut engine = engine(&root, (1024, 768));
@@ -476,6 +478,7 @@ fn the_cityscape_pad_holds_the_players_ship_and_its_launching_script() {
         game: &data,
         market: None,
         player_ship_archetype: ship,
+        player_equipment: &[],
         surface: (1024, 768),
     };
     let mut engine = engine(&root, (1024, 768));
@@ -505,5 +508,118 @@ fn the_cityscape_pad_holds_the_players_ship_and_its_launching_script() {
     } else {
         assert!(player.is_empty(), "player_ship off: no ship on the pad");
         println!("the cityscape: player_ship is off; the launch asks for the briefing");
+    }
+}
+
+/// The owner's case (2026-12-03, ships in the hangar without their
+/// equipment): the player's ship on the cityscape's pad with the first
+/// mission's loadout. With `ship_loadouts` on (the performance slider
+/// above its 0.51), each external item whose hardpoint the model has and
+/// whose good has an attachment shows its model, joined into the ship's
+/// instance tree (`FEquipVisualSet::AttachAll`); leaving the room
+/// destroys them. With the slider at 0 no item shows.
+#[test]
+fn the_players_ship_on_its_pad_shows_its_loadout() {
+    use game_app::base::equip_visuals::LoadoutItem;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    const CITYSCAPE: u32 = 2_695_128_518;
+    let (_, room) = data
+        .bases
+        .bases
+        .iter()
+        .find_map(|b| {
+            b.rooms
+                .iter()
+                .flatten()
+                .find(|r| r.room_id == CITYSCAPE)
+                .map(|r| (b, r))
+        })
+        .expect("Manhattan's cityscape is in the base list");
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+    let ship = neuron_core::id::create_id(b"ge_fighter");
+    let loadout = data
+        .loadouts
+        .get(neuron_core::id::create_id(b"msn_playerloadout"))
+        .expect("the first mission's loadout");
+    let items: Vec<LoadoutItem> = loadout
+        .items
+        .iter()
+        .map(|d| LoadoutItem::from_desc(d, &data))
+        .collect();
+    let mut engine = engine(&root, (1024, 768));
+    for slider in [0.0, 1.0] {
+        data.rtc_slider.slider.set(slider);
+        let inputs = RuntimeInputs {
+            game: &data,
+            market: None,
+            player_ship_archetype: ship,
+            player_equipment: &items,
+            surface: (1024, 768),
+        };
+        let mut runtime = room_runtime::create(
+            CITYSCAPE,
+            room.base_id,
+            &room_data,
+            &inputs,
+            Some(&mut engine),
+            &mut reports,
+        );
+        let player = runtime
+            .ships
+            .iter()
+            .find(|s| s.player)
+            .expect("the player's ship on its pad");
+        let hull = player.object.instance().expect("its model");
+        let models: Vec<_> = player.equipment.models().collect();
+        if slider == 0.0 {
+            assert!(models.is_empty(), "ship_loadouts off: no item shows");
+        } else {
+            // The items the model can show: external, on a hardpoint of the
+            // model, with a good that has an attachment.
+            let expected = items
+                .iter()
+                .filter(|i| {
+                    i.hardpoint
+                        .as_deref()
+                        .is_some_and(|h| player.equipment.summary.find_name(h).is_some())
+                        && data
+                            .goods
+                            .find_by_archetype(i.arch_id)
+                            .is_some_and(|g| g.has_visual_attachment())
+                })
+                .count();
+            assert!(expected > 0, "the loadout has items the ship can show");
+            assert_eq!(models.len(), expected, "one model per item shown");
+            let scene = engine.scene_handle();
+            for &model in &models {
+                assert_eq!(
+                    scene.with_scene(|s| s.instance_root(Some(model))),
+                    Some(hull),
+                    "an item's model is joined into the ship's tree"
+                );
+            }
+            println!(
+                "the cityscape: the player's ship shows {} of {} items",
+                models.len(),
+                items.len()
+            );
+        }
+        runtime.destroy(&mut engine);
+        let scene = engine.scene_handle();
+        for model in models {
+            assert!(
+                scene.with_scene(|s| s.instance(model).is_none()),
+                "the item's model is destroyed with the room"
+            );
+        }
     }
 }

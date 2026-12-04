@@ -612,6 +612,18 @@ pub type SharedLeftovers = Rc<RefCell<Leftovers>>;
 pub type SharedCreated = Rc<RefCell<BTreeMap<SequenceId, Vec<SharedComponent>>>>;
 
 /// What a script's spawn reads besides its engine.
+/// What the scripts did to their rooms' objects, for the host: the props
+/// they gave to the rooms (`RoomControlAddProp`) and the writes to room
+/// objects (a referenced prop's, the Gf ship's, a given prop's), in order.
+#[derive(Debug, Default)]
+pub struct RoomChanges {
+    pub props: Vec<(u32, RuntimeProp)>,
+    pub writes: Vec<super::scene_components::RoomObjectWrite>,
+}
+
+/// The changes, shared by the scripts and the host.
+pub type SharedRoomProps = Rc<RefCell<RoomChanges>>;
+
 struct SpawnCx<'b, 'a> {
     cx: &'b mut ScriptCx<'a>,
     room: Option<u32>,
@@ -622,6 +634,30 @@ struct SpawnCx<'b, 'a> {
     characters: &'b SharedSequenceCharacters,
     leftovers: &'b SharedLeftovers,
     deforms: &'b SharedDeforms,
+    room_props: &'b SharedRoomProps,
+}
+
+/// The spawn's writes to a compound's room object (`SpawnCompound`'s
+/// light group, layer and render type, then the spawn's `SetFlags`).
+fn spawn_write(
+    snap: &neuron_client::scene_script::playback::EntitySnap<'_>,
+    fog: bool,
+    running_lights: bool,
+) -> Option<super::scene_components::RoomObjectFlags> {
+    let flags = snap.flags.cast_unsigned();
+    Some(super::scene_components::RoomObjectFlags {
+        light_group: snap.lt_grp,
+        layer: snap.srt_grp,
+        render: if snap.usr_flg & 2 != 0 {
+            2
+        } else {
+            i32::from(snap.usr_flg & 1)
+        },
+        visible: (flags >> 1) & 1 != 0,
+        lit: (flags >> 2) & 1 != 0,
+        fog,
+        running_lights,
+    })
 }
 
 /// The script a slot runs (`FGfScript`); its engine is the slot's.
@@ -1178,9 +1214,17 @@ impl GfScript {
                                         super::scene_components::ship_mount_offset(e, ship)
                                     })
                                 });
-                                make(ComponentKind::Compound(Box::new(Compound::new(
-                                    ship, None, 1, false, offset, scene,
-                                ))))
+                                let mut c = Compound::new(ship, None, 1, false, offset, scene);
+                                c.bind_room_object(
+                                    sc.room,
+                                    sc.room_props,
+                                    spawn_write(
+                                        &snap,
+                                        user(b"nofog").is_none(),
+                                        user(b"running_lights").is_some(),
+                                    ),
+                                );
+                                make(ComponentKind::Compound(Box::new(c)))
                             })
                     } else if reference {
                         let found = sc.room.and_then(|r| {
@@ -1189,7 +1233,24 @@ impl GfScript {
                                 .room_prop(r, name.as_deref().unwrap_or_default())
                         });
                         let compound = if let Some(p) = found {
-                            Compound::new(p.instance, p.script, 6, false, Frame::IDENTITY, scene)
+                            let mut c = Compound::new(
+                                p.instance,
+                                p.script,
+                                6,
+                                false,
+                                Frame::IDENTITY,
+                                scene,
+                            );
+                            c.bind_room_object(
+                                sc.room,
+                                sc.room_props,
+                                spawn_write(
+                                    &snap,
+                                    user(b"nofog").is_none(),
+                                    user(b"running_lights").is_some(),
+                                ),
+                            );
+                            c
                         } else {
                             sc.cx.reports.push(
                                 SCRIPT_FILE,
@@ -1240,15 +1301,24 @@ impl GfScript {
                         });
                         let instance = prop.as_ref().and_then(RuntimeProp::instance);
                         let script = prop.as_ref().and_then(|p| p.scripts.script.clone());
-                        self.props.extend(prop);
-                        make(ComponentKind::Compound(Box::new(Compound::new(
-                            instance,
-                            script,
-                            6,
-                            true,
-                            Frame::IDENTITY,
-                            scene,
-                        ))))
+                        // The sequence holds it until the script's teardown
+                        // (`Sequence->AddProp`), unless the script's `+0x5c`
+                        // gives it to the room (`RoomControlAddProp`), where
+                        // it stays after the script.
+                        match (self.props_to_room, sc.room) {
+                            (true, Some(room)) => sc
+                                .room_props
+                                .borrow_mut()
+                                .props
+                                .extend(prop.map(|p| (room, p))),
+                            _ => self.props.extend(prop),
+                        }
+                        let mut c =
+                            Compound::new(instance, script, 6, true, Frame::IDENTITY, scene);
+                        // Its room object's flags are the prop's own; `Stop`
+                        // resets them where the prop outlives the script.
+                        c.bind_room_object(sc.room, sc.room_props, None);
+                        make(ComponentKind::Compound(Box::new(c)))
                     }
                 }
                 entity::SOUND if reference => {
@@ -1712,6 +1782,8 @@ pub struct ScriptSequence {
     leftovers: SharedLeftovers,
     /// The manager's deformable commands.
     deforms: SharedDeforms,
+    /// The manager's props for the rooms.
+    room_props: SharedRoomProps,
 }
 
 impl ScriptSequence {
@@ -1728,6 +1800,7 @@ impl ScriptSequence {
             characters: SharedSequenceCharacters::default(),
             leftovers: SharedLeftovers::default(),
             deforms: SharedDeforms::default(),
+            room_props: SharedRoomProps::default(),
             id,
             pool,
             created,
@@ -1913,6 +1986,7 @@ impl ScriptSequence {
                 characters: &self.characters,
                 leftovers: &self.leftovers,
                 deforms: &self.deforms,
+                room_props: &self.room_props,
             };
             script.start(entry.engine.as_mut(), entry.file.as_deref(), flags, spawn);
             if self.findable {
@@ -2304,6 +2378,8 @@ pub struct ScriptManager {
     leftovers: SharedLeftovers,
     /// The scripts' deformable commands, for the host.
     pub deforms: SharedDeforms,
+    /// The props the scripts gave to their rooms, for the host.
+    pub room_props: SharedRoomProps,
 }
 
 impl ScriptManager {
@@ -2317,6 +2393,7 @@ impl ScriptManager {
         sequence.sounds = self.sounds.clone();
         sequence.leftovers = self.leftovers.clone();
         sequence.deforms = self.deforms.clone();
+        sequence.room_props = self.room_props.clone();
         self.sequences.push((id, sequence));
         id
     }
