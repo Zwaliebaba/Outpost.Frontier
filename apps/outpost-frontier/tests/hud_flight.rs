@@ -609,6 +609,122 @@ fn basic_play_opens_the_status_panel_and_tears_the_hud_down_in_the_base() {
     assert!(status_equal, "the opening's status panel is the C++ one's");
 }
 
+/// The launch run's name and frame limit.
+const LAUNCH_RUN: &str = "launch";
+const LAUNCH_MAX_FRAMES: u32 = 1500;
+
+/// The launch run's script: the save loaded from the main menu (as
+/// `load_game.txt` loads it), its base dumped, the launch tab (the
+/// Cityscape's `RoomControl2`, `IDS_HOTSPOT_LAUNCH`) clicked, then space.
+const LAUNCH_SCRIPT: &str = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+clickat RoomControl2
+waitscreen client 2 1500
+wait 200
+dump space
+quit
+";
+
+/// The owner's bug of 2026-12-03, "When I leave for space, the screen
+/// remains black": a launch from a base with a ship, through the launch
+/// script (client state 5, whose sequence fades to black), the mission
+/// briefing (8) and space (2). `InitSpaceState`'s `FadeIn(true)` clears
+/// the launch script's fade; without it the space frames stayed under a
+/// fade of 1, which `DrawFade` draws over the scene and the interface.
+///
+/// The save is the login's `Restart.fl` (the new game's ship and
+/// equipment) docked at `he01_01_Base` without its story mission, whose
+/// base scenes would hold the letterbox; it is made in the run's user
+/// folder, from the server's own file.
+#[test]
+fn a_launch_from_a_base_fades_into_space() {
+    let dir = std::env::temp_dir().join(format!("outpost-launch-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (empty, made) = (dir.join("empty"), dir.join("made"));
+    fs::create_dir_all(&empty).expect("an empty user folder");
+    let _ = run_client_script(
+        "menu.txt",
+        "waitscreen menu 1 900\nquit\n",
+        "menu",
+        &empty,
+        Some(&made),
+    );
+    let accounts = made.join("Accts").join("SinglePlayer");
+    let restart = fs::read(accounts.join("Restart.fl")).expect("the login's Restart.fl");
+    let mut save = Vec::new();
+    for line in restart.split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        match key.trim_ascii() {
+            b"system" => save.extend_from_slice(b"system = he01\nbase = he01_01_Base\n"),
+            b"pos" | b"rotate" | b"Mission" => {}
+            _ => {
+                save.extend_from_slice(line);
+                save.push(b'\n');
+            }
+        }
+    }
+    fs::write(accounts.join("Launch.fl"), save).expect("the save");
+    let run = run_client_script("launch.txt", LAUNCH_SCRIPT, LAUNCH_RUN, &made, None);
+    let _ = fs::remove_dir_all(&dir);
+
+    // The client states the launch went through, in order.
+    let entered = |id: u32| {
+        let record = format!(r#""rec":"screen","kind":"client","id":{id}}}"#);
+        run.session
+            .iter()
+            .find(|l| l.ends_with(&record))
+            .and_then(|l| frame_of(l))
+            .unwrap_or_else(|| panic!("no client state {id}: {:#?}", run.session))
+    };
+    let (script, briefing, space) = (entered(5), entered(8), entered(2));
+    assert!(
+        script < briefing && briefing <= space,
+        "{script} {briefing} {space}"
+    );
+
+    // The player's ship is registered and in the world from the entry on
+    // (its engine's cruise state, which needs both, is read from then).
+    assert!(
+        run.cruise.first().is_some_and(|(f, _)| *f > briefing),
+        "the player's ship in space: {:?}",
+        run.cruise.first()
+    );
+
+    // The launch script fades to black; space fades back in.
+    let at = |frame: u32| {
+        run.frames
+            .iter()
+            .find(|f| f.frame == frame)
+            .unwrap_or_else(|| panic!("frame {frame}"))
+    };
+    assert_eq!(at(space).fade_after, 1.0, "the launch script's fade");
+    let clear = run
+        .frames
+        .iter()
+        .find(|f| f.frame > space && f.fade_after == 0.0)
+        .map(|f| f.frame);
+    assert!(
+        clear.is_some_and(|f| f - space <= 40),
+        "space fades in within a second or so: {clear:?}"
+    );
+    assert!(
+        run.frames
+            .iter()
+            .filter(|f| clear.is_some_and(|c| f.frame >= c))
+            .all(|f| f.fade_after == 0.0 && !f.in_base),
+        "space stays clear"
+    );
+}
+
 /// `Intro1_Base`'s start room (Cityscape, `intro1_cityscape.ini`), which
 /// every C++ run notes at frame 0 (D1107).
 const INTRO_ROOM: u32 = 3_060_605_825;
@@ -771,6 +887,28 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
         assert!(f.room_objects > 0, "{f:?}");
         assert!(f.fade_after <= f.fade_before, "{f:?}");
     }
+    // Every menu frame, entering or not, sets the audio mode and ticks the
+    // sound mixer in its update (`menu_enter_state.cpp:864-865`, A4); with
+    // CI's intro configuration the logo's name is empty, so no frame draws
+    // it (`Image::Draw` without a big image, D1108).
+    for f in &menu {
+        assert!(f.sounds_ticked && f.logo_tiles == 0, "{f:?}");
+        assert_eq!(f.audio_mode, 3, "{f:?}");
+    }
+    // In space the active camera's sound mode replaces it each frame
+    // (`space_state.cpp:1099`): 1 under the opening's script camera.
+    let space: Vec<i32> = run
+        .frames
+        .iter()
+        .filter(|f| f.frame > NEW_GAME_FRAME + 1)
+        .map(|f| f.audio_mode)
+        .collect();
+    println!("audio modes after New Game: {:?}", {
+        let mut m = space.clone();
+        m.dedup();
+        m
+    });
+    assert!(!space.is_empty() && space.iter().all(|&m| m == 1 || m == 2));
 
     // Against the C++ run of the same script (c1, `hud_comm.txt`), when
     // the client-oracle output is there: the menu frames' session records,
@@ -1007,6 +1145,13 @@ struct FrameSeen {
     room_camera: bool,
     /// The location controller is in a base after the client's frame.
     in_base: bool,
+    /// The state's update ticked the client's sounds itself
+    /// (`TickClientSoundMixer` in the menu frame).
+    sounds_ticked: bool,
+    /// Tiles of the menu's logo the engine's frame drew.
+    logo_tiles: usize,
+    /// The client's audio mode after the frame (`SetClientAudioMode`).
+    audio_mode: i32,
 }
 
 /// The port's whole client through the oracle script `script` from a copy
@@ -1014,6 +1159,22 @@ struct FrameSeen {
 /// quit, with the player engine's cruise states along the way.
 #[allow(clippy::too_many_lines)]
 fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../CppSource/OutpostFrontier/oracle")
+        .join(script_name);
+    let script = fs::read_to_string(&script_path).expect("the oracle script");
+    run_client_script(script_name, &script, run, user_from, None)
+}
+
+/// [`run_client`] of a script's text; with `keep_user`, the user folder
+/// as the run left it is copied there.
+fn run_client_script(
+    script_name: &str,
+    script: &str,
+    run: &str,
+    user_from: &Path,
+    keep_user: Option<&Path>,
+) -> ClientRun {
     let user = std::env::temp_dir().join(format!(
         "outpost-hud-flight-{run}-{}-{}",
         std::process::id(),
@@ -1021,11 +1182,6 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     ));
     let _ = fs::remove_dir_all(&user);
     copy_dir(user_from, &user);
-
-    let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../CppSource/OutpostFrontier/oracle")
-        .join(script_name);
-    let script = fs::read_to_string(&script_path).expect("the oracle script");
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -1038,7 +1194,7 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
-        script: OracleScript::start(&script, script_name, "out"),
+        script: OracleScript::start(script, script_name, "out"),
         out: "out".into(),
         keymap: Vec::new(),
         layout: Vec::new(),
@@ -1098,7 +1254,9 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
-    let max_frames = if run == BASIC_PLAY_RUN {
+    let max_frames = if run == LAUNCH_RUN {
+        LAUNCH_MAX_FRAMES
+    } else if run == BASIC_PLAY_RUN {
         BASIC_PLAY_MAX_FRAMES
     } else {
         MAX_FRAMES
@@ -1134,9 +1292,12 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
         // The engine's frame after the client's: `Win3DDrawAll` inside
         // the render pass, as the client's run draws the interface (its
         // update was the client frame's).
+        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         let report = cx.interface.frame(
             FrameInput {
                 ui_updated: true,
+                sounds_ticked,
+                materials_ticked_by_states: true,
                 ..FrameInput::idle(FRAME_SECONDS)
             },
             &mut Viewer,
@@ -1149,7 +1310,13 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
             room_objects: report.room_objects,
             room_camera,
             in_base: cx.core.location.current_base != 0,
+            sounds_ticked,
+            logo_tiles: report.screen_image_tiles,
+            audio_mode: cx.interface.client_sound().config.audio_mode,
         });
+    }
+    if let Some(keep) = keep_user {
+        copy_dir(&user, keep);
     }
     let _ = fs::remove_dir_all(&user);
     let iclient = cx.core.iclient_lines();

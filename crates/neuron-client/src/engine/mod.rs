@@ -52,6 +52,7 @@ pub mod options;
 pub mod order;
 mod scene_fx;
 mod scene_host;
+pub mod screen_image;
 mod shapes;
 pub mod sound;
 mod space_fx;
@@ -109,7 +110,7 @@ use crate::window::DisplayMode;
 pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
-pub use frame::{FadeOverlay, FrameInput, FrameMouse, FrameReport};
+pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
@@ -575,6 +576,8 @@ pub struct Engine<B: Backend + 'static> {
     win3d: crate::ui::win3d_immediate::Win3dLayer,
     batchers: crate::ui::win3d_renderables::LineBatchers,
     quads: crate::ui::quad_batch::QuadBatcher,
+    /// The full-screen picture (`Image`: the intro menu's logo).
+    screen_image: screen_image::ScreenImage,
     /// The client clock of the frames run, for the cursor's animation.
     elapsed: f64,
     ui_meshes: Rc<std::cell::Cell<usize>>,
@@ -1047,6 +1050,7 @@ impl<B: Backend + 'static> Engine<B> {
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
             batchers: crate::ui::win3d_renderables::LineBatchers::new(),
             quads: crate::ui::quad_batch::QuadBatcher::new(),
+            screen_image: screen_image::ScreenImage::default(),
             elapsed: 0.0,
             ui_meshes,
             frames: 0,
@@ -1230,6 +1234,12 @@ impl<B: Backend + 'static> Engine<B> {
     #[must_use]
     pub fn audio_device(&self) -> Option<&crate::platform::audio::AudioDevice> {
         self.audio_device.as_ref()
+    }
+
+    /// The audio device, when it started, to take its failure reports.
+    #[cfg(windows)]
+    pub fn audio_device_mut(&mut self) -> Option<&mut crate::platform::audio::AudioDevice> {
+        self.audio_device.as_mut()
     }
 
     /// The frames run so far.

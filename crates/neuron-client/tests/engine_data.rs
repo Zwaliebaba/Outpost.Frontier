@@ -10,16 +10,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use neuron_client::engine::{
-    Engine, EngineConfig, FrameInput, FrameMouse, Phase, SceneHost, TEARDOWN_ORDER,
+    CameraClear, Engine, EngineConfig, FrameInput, FrameMouse, Phase, SceneHost, TEARDOWN_ORDER,
 };
 use neuron_client::render::appearance::Camera;
 use neuron_client::render::deformable::AimDesc;
-use neuron_client::render::ff::device::RecordingBackend;
+use neuron_client::render::ff::device::{ClearFlags, RecordingBackend};
 use neuron_client::render::ff::screenshot::ScreenshotError;
+use neuron_client::render::ff::state::PipelineProperty;
 use neuron_client::render::particles::PoolKind;
 use neuron_client::render::stack::StackEngine;
 use neuron_client::text::font::fake::FakeBackend;
 use neuron_client::window::DisplayMode;
+use neuron_core::image::format::PixelFormat;
 use neuron_core::scene::InstanceId;
 
 /// A camera 60 units behind the origin on +z, looking down -z.
@@ -1398,6 +1400,123 @@ fn the_effect_shapes_give_the_beam_texture() {
     let handle = engine.effect_shape_handle(b"code_beam", 0);
     assert!(handle.is_some_and(|h| h != 0), "{handle:?}");
     assert_eq!(engine.effect_shape_handle(b"no_such_shape", 0), None);
+}
+
+/// The suns' shapes keep their 32-bit textures at the lowest texture
+/// detail (`LoadSolarStarArchIni` turns pipeline state 4 on around the
+/// load): `sunglow` is A8R8G8B8, as the C++ client's `texformat` record has
+/// it on CI's options, and the state is restored after.
+#[test]
+fn the_star_shapes_load_with_32_bit_textures() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(base.join("data"), mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine.apply_high_detail_textures(0.0);
+    let allow = |e: &Engine<RecordingBackend>| {
+        e.device()
+            .state
+            .pipeline(PipelineProperty::TextureAllow32Bit)
+    };
+    assert_eq!(allow(&engine), 0);
+    assert!(engine.load_star_shapes(b"solar\\stararch.ini"));
+    assert_eq!(allow(&engine), 0, "restored");
+    assert_eq!(
+        engine.star_shape_format(b"sunglow"),
+        Some(PixelFormat::A8R8G8B8)
+    );
+}
+
+/// `GameCameraClear` (D2037): the space camera clears with its colour,
+/// black without one; behind the letterbox a colour that is not black
+/// goes into the camera's viewport after a black clear of the surface.
+#[test]
+fn the_space_camera_clears_with_its_colour() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(base.join("data"), mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let clears = |engine: &mut Engine<RecordingBackend>, clear: Option<CameraClear>| {
+        let before = engine.device().backend.clears.len();
+        let input = FrameInput {
+            clear,
+            ..FrameInput::idle(1.0 / 30.0)
+        };
+        engine.frame(input, &mut Viewer);
+        engine.device().backend.clears[before..]
+            .iter()
+            .map(|c| (c.flags.0, c.color))
+            .collect::<Vec<_>>()
+    };
+    let target_depth = ClearFlags::TARGET | ClearFlags::DEPTH;
+    let first = |v: &[(u32, u32)]| v.first().copied();
+    assert_eq!(
+        first(&clears(&mut engine, None)),
+        Some((target_depth, 0xFF00_0000))
+    );
+    // 10, 40, 80: a system's `space_color`.
+    let colour = [10, 40, 80];
+    let packed = 0xFF0A_2850;
+    let open = clears(
+        &mut engine,
+        Some(CameraClear {
+            colour,
+            letterbox: false,
+        }),
+    );
+    assert_eq!(first(&open), Some((target_depth, packed)));
+    assert!(!open.contains(&(ClearFlags::TARGET, packed)), "{open:x?}");
+    let barred = clears(
+        &mut engine,
+        Some(CameraClear {
+            colour,
+            letterbox: true,
+        }),
+    );
+    assert_eq!(
+        barred[..2],
+        [(target_depth, 0xFF00_0000), (ClearFlags::TARGET, packed)]
+    );
+    // A black colour clears once, behind the bars too.
+    let black = clears(
+        &mut engine,
+        Some(CameraClear {
+            colour: [0; 3],
+            letterbox: true,
+        }),
+    );
+    assert_eq!(first(&black), Some((target_depth, 0xFF00_0000)));
+    assert!(!black.contains(&(ClearFlags::TARGET, 0xFF00_0000)));
 }
 
 /// The owner's glass domes (2026-12-01): `freeport7_space_dome`'s glass

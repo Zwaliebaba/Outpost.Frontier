@@ -23,6 +23,9 @@
 //!   `bar_screens.txt` from v1's user folder into the bar, whose
 //!   characters are drawn and, where the room camera sees them, submit
 //!   triangles.
+//! - `the_trader_rooms_conversation_is_heard`: with the sound tables
+//!   `run` loads, a click on Li01's trader-room character plays his
+//!   conversation's voice lines through his voice profile.
 //!
 //! Without the data or the variable they print a notice.
 
@@ -110,8 +113,10 @@ fn catalog(text: &str) -> TextCatalog {
 
 /// The start-up's interface as `run` makes it: the client's catalogs, the
 /// data files, the boot windows' and the NeuroNet windows' factories, and
-/// the boot windows.
-fn engine() -> Engine<RecordingBackend> {
+/// the boot windows; with `sounds`, the sound archetypes and voice
+/// profiles `run` loads (`load_sound_tables`), which the room tests do
+/// without.
+fn engine(sounds: bool) -> Engine<RecordingBackend> {
     let mode = DisplayMode {
         width: 1024,
         height: 768,
@@ -122,6 +127,10 @@ fn engine() -> Engine<RecordingBackend> {
     config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     config.font_backend = Some(Box::new(FakeBackend::default()));
     let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+    if sounds {
+        let tables = engine.load_sound_tables();
+        assert!(tables.voices > 0, "the voice profiles load");
+    }
     setup_ui(engine.ui_mut().expect("the engine's interface"));
     engine
 }
@@ -226,13 +235,15 @@ fn drive(
     last_frame: u32,
     judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
 ) {
-    drive_with(script, |text| text, user, last_frame, judge);
+    drive_with(script, |text| text, false, user, last_frame, judge);
 }
 
-/// [`drive`] over the script's text as `edit` leaves it.
+/// [`drive`] over the script's text as `edit` leaves it, with the sound
+/// tables loaded when `sounds` is set.
 fn drive_with(
     script: &str,
     edit: impl FnOnce(String) -> String,
+    sounds: bool,
     user: &Path,
     last_frame: u32,
     judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
@@ -263,7 +274,7 @@ fn drive_with(
     };
     oracle.script.note_seed(RAND_SEED, 1000.0);
     let mut cx = ClientContext::new(
-        engine(),
+        engine(sounds),
         ClientTiming::new(ManualClock::new(Some(1000))),
         Some(oracle),
         &mut start,
@@ -321,6 +332,8 @@ fn drive_with(
         });
         let input = FrameInput {
             ui_updated: true,
+            sounds_ticked: std::mem::take(&mut cx.core.sounds_ticked),
+            materials_ticked_by_states: true,
             ..FrameInput::idle(FRAME_SECONDS)
         };
         let before = cx.interface.device().backend.draws.len();
@@ -789,6 +802,7 @@ fn the_smokers_cigarette_follows_his_hand() {
     drive_with(
         "basic_play.txt",
         longer,
+        false,
         &user,
         CIGARETTE_FRAME,
         &mut |cx, _| {
@@ -854,3 +868,96 @@ fn the_smokers_cigarette_follows_his_hand() {
         "the vehicles stay free: {props:?}"
     );
 }
+
+/// The trader room's conversation is heard (the owner's report of no
+/// voices in the storage room, 2026-12-03): `basic_play.txt`, then past
+/// Sinclair's scene the mission pop-up's OK, the navigation bar's third
+/// room button into Li01's trader room and a click on its standing
+/// character (key 9, behaviour 3), with the sound tables `run` loads.
+/// Its GCS conversation plays the character's lines through his voice
+/// profile: each line's profile exists (no `Voice profile … does not
+/// exist`), and a line of his gets a source while it plays. The player's
+/// replies (`rellan_voice`) have no archive in the data and stay silent,
+/// as in the reference.
+#[test]
+fn the_trader_rooms_conversation_is_heard() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("trader-voices");
+    let into_the_trader_room = |text: String| {
+        text.replace(
+            "\nquit",
+            "\nwait 3500\nclickat MMOkButton\nwait 90\nclickat ButtonControl3\nwait 400\nclickchar 9\nwait 900\nquit",
+        )
+    };
+    let mut heard: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut reports = Vec::new();
+    drive_with(
+        "basic_play.txt",
+        into_the_trader_room,
+        true,
+        &user,
+        TRADER_LAST_FRAME,
+        &mut |cx, _| {
+            let parts = &cx.core.location_parts;
+            for (_, sequence) in parts.sequences.sequences() {
+                for script in sequence.entries.iter().filter_map(|e| e.script.as_ref()) {
+                    for object in script.spawned.iter().flatten() {
+                        let object = object.borrow();
+                        let game_app::base::scene_components::ComponentKind::Sound(sound) =
+                            &object.kind
+                        else {
+                            continue;
+                        };
+                        let Some((_, _, name)) = &sound.voice_line else {
+                            continue;
+                        };
+                        let name = String::from_utf8_lossy(name).into_owned();
+                        if !lines.contains(&name) {
+                            lines.push(name.clone());
+                        }
+                        if sound.playing
+                            && parts.script_sources.contains_key(&sound.token)
+                            && !heard.contains(&name)
+                        {
+                            heard.push(name);
+                        }
+                    }
+                }
+            }
+            reports = parts
+                .reports
+                .0
+                .iter()
+                .filter(|r| r.text.contains("Voice profile"))
+                .map(|r| r.text.clone())
+                .collect();
+            false
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    println!("voice lines {lines:?}; heard {heard:?}; reports {reports:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("GCS_ML_")),
+        "the character's conversation plays: {lines:?}"
+    );
+    assert!(
+        reports.is_empty(),
+        "every line's voice profile exists: {reports:?}"
+    );
+    assert!(
+        heard.iter().any(|l| l.starts_with("GCS_ML_")),
+        "a line of the character's is heard: {heard:?} of {lines:?}"
+    );
+    assert!(
+        !heard.iter().any(|l| l.starts_with("GCS_Rellan_")),
+        "the player's replies have no archive: {heard:?}"
+    );
+}
+
+/// The trader test's last frame: the click on the character is at about
+/// 6400 and his conversation lasts about 15 s.
+const TRADER_LAST_FRAME: u32 = 7400;

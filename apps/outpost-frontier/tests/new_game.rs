@@ -141,14 +141,16 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
     );
     let mut tunnels = game_app::environment::gate_tunnel::GateTunnels {
         path: config.gate_tunnels,
+        jump_effect_path: config.jump_effect,
         ..Default::default()
     };
+    let mut fields = game_app::environment::entry::EntryFields::default();
     assert_eq!(
         enter_space(
             &mut link,
             Some(&mut session),
             &mut tunnels,
-            &mut game_app::environment::entry::EntryFields::default(),
+            &mut fields,
             &mut now,
         ),
         SpaceEntry::Entered
@@ -192,6 +194,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
                 },
                 fx: &mut game_app::fx_host::no_fx(),
             },
+            &mut fields,
         ),
         6
     );
@@ -211,6 +214,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
                 },
                 fx: &mut game_app::fx_host::no_fx(),
             },
+            &mut fields,
         ),
         0
     );
@@ -301,6 +305,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
                 },
                 fx: &mut game_app::fx_host::no_fx(),
             },
+            &mut fields,
         );
         answers.push((n, next));
         if next != 0 {
@@ -641,33 +646,50 @@ fn the_opening_lands_in_the_base_in_the_cpp_clients_frame() {
         })
         .map(without_seq)
         .collect();
-    // Every line up to the room's character list is the C++ client's. The
-    // room's script behaviour after it carries the server's sequence id
-    // (`ScriptBehavior` +0x25c, game-logic's bar scripts' `sequence_id`):
-    // 8 here, 9 in the C++ run, a server-side count not yet traced
-    // (divergence D1291, temporary); so from there on only the calls' order
-    // is compared, until D1291 is removed.
-    let exact = cpp
-        .iter()
-        .position(|l| field(l, "m") == "\"SendServerGFCompleteCharList\"")
-        .expect("the room's character list")
-        + 1;
-    for (i, (port, cpp)) in entry.iter().zip(&cpp).take(exact).enumerate() {
-        assert_eq!(port, cpp, "line {} of the two frames", i + 1);
+    // Every line is the C++ client's but one field: the room's script
+    // behaviour carries the server's sequence id (`ScriptBehavior` +0x25c,
+    // the last dword of its data; game-logic's bar scripts'
+    // `sequence_id`, the next formation id). This harness runs no HUD comm,
+    // so the bridge's comm (`DX_M01_0010_FREEPORT_7_BRIDGE`) never reports
+    // `CommComplete`; the mission's `FP7_address_veilborn` and its
+    // `send_lifeboat` never fire, the lifeboat's spawn (ship 19 at frame
+    // 1386 in the C++ run and in the port's executable, port-bp1) takes no
+    // formation id, and the id here is one below the C++ client's. The
+    // executable's run sends the C++ client's id (port-bp1's
+    // `SendServerGFScriptBehavior` in frame 2176 is byte for byte bp1's).
+    let behavior_id = |line: &str| -> Option<(String, u32)> {
+        if field(line, "m") != "\"SendServerGFScriptBehavior\"" {
+            return None;
+        }
+        let at = line.find("\"Data\":\"")? + 8;
+        let end = at + line[at..].find('"')?;
+        let tail = u32::from_str_radix(&line[end - 8..end], 16)
+            .ok()?
+            .swap_bytes();
+        Some((format!("{}{}", &line[..end - 8], &line[end..]), tail))
+    };
+    assert_eq!(entry.len(), cpp.len(), "the two frames' IClient lines");
+    let mut behaviors = 0;
+    for (i, (port, cpp)) in entry.iter().zip(&cpp).enumerate() {
+        match (behavior_id(port), behavior_id(cpp)) {
+            (Some((port_rest, port_id)), Some((cpp_rest, cpp_id))) => {
+                assert_eq!(port_rest, cpp_rest, "line {} but its sequence id", i + 1);
+                assert_eq!(
+                    port_id + 1,
+                    cpp_id,
+                    "the harness's sequence id lacks the lifeboat's formation id"
+                );
+                behaviors += 1;
+            }
+            _ => assert_eq!(port, cpp, "line {} of the two frames", i + 1),
+        }
     }
-    let cpp_methods: Vec<&str> = cpp
-        .iter()
-        .map(|l| field(l, "m").trim_matches('"'))
-        .collect();
-    assert_eq!(
-        methods, cpp_methods,
-        "the calls after the character list (D1291 compares their order only)"
-    );
+    assert!(behaviors > 0, "the room's script behaviour");
+    let exact = cpp.len() - behaviors;
     println!(
-        "the first {exact} of the {} IClient lines of frames {LAND_FRAME} and {} equal the \
-         C++ client's, and all {} calls come in its order",
+        "{exact} of the {} IClient lines of frames {LAND_FRAME} and {} equal the C++ \
+         client's, and the script behaviours but their sequence id",
         cpp.len(),
-        LAND_FRAME + 1,
-        cpp.len()
+        LAND_FRAME + 1
     );
 }

@@ -241,7 +241,8 @@ pub struct PlayerState {
     pub character_id: u32,
     /// `G_PendingJumpSystem`: the system a gate without a jump effect leads
     /// to (`SetPendingJumpSystem`, from `RequestSystemSwitch`); 0 for none.
-    /// The space state's switch to it is not ported yet (D1425).
+    /// The space frame switches to it (`ProcessPendingSystemSwitch`,
+    /// [`crate::space_state::process_pending_system_switch`]).
     pub pending_jump_system: u32,
     /// `G_bPlayerLaunchAcknowledged`: the player's ship launched
     /// (`SendServerLaunch` found it).
@@ -360,6 +361,8 @@ pub struct ClientReceiver {
     pub unported_effects: BTreeMap<&'static str, u32>,
     /// The location controller's mirrors the `GF` slots write.
     pub location: location::LocationDb,
+    /// The jumps under way and the jump effect descriptors (D1425).
+    pub jumps: crate::jump::Jumps,
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
@@ -404,6 +407,7 @@ impl ClientReceiver {
             unported: BTreeMap::new(),
             unported_effects: BTreeMap::new(),
             location: location::LocationDb::default(),
+            jumps: crate::jump::Jumps::default(),
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
@@ -521,9 +525,7 @@ impl ClientReceiver {
                 ServerMessage::CreateCounter(m) => self.create_counter(world.as_deref(), c, &m),
                 ServerMessage::ExplodeAsteroidMine(m) => self.explode_asteroid_mine(c, &m),
                 ServerMessage::SetGuidedTarget(m) => self.set_guided_target(c, &m),
-                ServerMessage::SystemSwitchOut(m) => {
-                    self.system_switch_out(world.as_deref(), c, &m)
-                }
+                ServerMessage::SystemSwitchOut(m) => self.system_switch_out(world, c, &m),
                 ServerMessage::SystemSwitchIn(m) => self.system_switch_in(world, c, &m),
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
@@ -1901,25 +1903,43 @@ impl ClientReceiver {
     /// the ship (bucket 1). A missing gate (bucket 2) is an error and one
     /// that is no solar a warning; the C++ goes on through the null gate,
     /// the port stops there. A gate of type bit 0x40 or 0x800 (a jump gate
-    /// or hole) starts the ship's jump out (`BeginJumpOut`, the jump
-    /// effect); any other asks for the system switch at once
+    /// or hole) starts the ship's jump out (`BeginJumpOut`: the jump in
+    /// state 1, [`crate::jump`]; the player's ship takes control exclusion
+    /// 7); any other asks for the system switch at once
     /// (`RequestSystemSwitch`: the gate's destination becomes the pending
     /// jump system). The player's behaviour event, another ship's hand-over
-    /// and control exclusion and the jump out are not ported yet (D1425).
-    fn system_switch_out(&mut self, world: Option<&World>, client_id: u32, info: &SystemSwitchOut) {
+    /// and control exclusion, the targets' drop and the effects are not
+    /// ported yet (D1425).
+    fn system_switch_out(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &SystemSwitchOut,
+    ) {
         let bytes = args::system_switch_out(info);
         self.call(SLOT_SYSTEM_SWITCH_OUT, "SendServerSystemSwitchOut", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if self.objects.find(info.field_00, 1).is_none() {
+        let Some((_, ship)) = self.objects.find(info.field_00, 1) else {
             return;
-        }
-        let gate = self
+        };
+        let ship = ship.handle;
+        let gate_handle = self
             .objects
             .find(info.field_04, 2)
-            .and_then(|(_, o)| o.handle)
-            .and_then(|h| world.and_then(|w| w.get(h)));
-        let Some(gate) = gate else {
+            .and_then(|(_, o)| o.handle);
+        let gate = gate_handle.and_then(|h| {
+            world.as_deref().and_then(|w| w.get(h)).map(|g| {
+                let (dest, effect) = match &g.data {
+                    game_sim::object::KindData::Solar(solar) => {
+                        (solar.dest_system, solar.jump_effect)
+                    }
+                    _ => (0, 0),
+                };
+                (g.simple.type_bits, dest, effect)
+            })
+        });
+        let Some((gate_type, dest_system, jump_effect)) = gate else {
             diag::dump(
                 DumpFlags::ERROR,
                 &format!(
@@ -1928,20 +1948,28 @@ impl ClientReceiver {
             );
             return;
         };
-        let jump = gate.simple.type_bits & (0x40 | 0x800) != 0;
-        if jump {
-            self.unported_effect("SendServerSystemSwitchOut(jump out)");
-        } else if let game_sim::object::KindData::Solar(solar) = &gate.data {
-            self.player.pending_jump_system = solar.dest_system;
+        if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
+            let player = info.field_00 == self.player.character_id;
+            self.jumps
+                .begin_out(info.field_00, player, jump_effect, gate_type, dest_system);
+            if info.field_00 == self.player.character_id
+                && let (Some(world), Some(h)) = (world, ship)
+            {
+                world.set_control_exclusion(h, crate::jump::JUMP_EXCLUSION);
+            }
+        } else {
+            self.player.pending_jump_system = dest_system;
         }
         self.unported_effect("SendServerSystemSwitchOut");
     }
 
     /// `IClientImpl::SendServerSystemSwitchIn` (slot 58): nothing without
-    /// the object. Jump type bit 0x40 or 0x800 starts its jump in
-    /// (`BeginJumpIn`: the jump effect's exit frame), which is not ported
-    /// yet (D1425); any other arrives through the airlock at the pose
-    /// (`CShip::airlock_in` on the shared world's ship).
+    /// the object. Jump type bit 0x40 or 0x800 orders its jump in
+    /// (`BeginJumpIn`): the player's jump takes the exit pose and moves on
+    /// in the frame ([`crate::jump`]); any other ship arrives in state 4,
+    /// beamed to the pose at once. Without the bits it arrives through the
+    /// airlock at the pose (`CShip::airlock_in` on the shared world's
+    /// ship).
     fn system_switch_in(
         &mut self,
         world: Option<&mut World>,
@@ -1955,15 +1983,22 @@ impl ClientReceiver {
         let Some((_, object)) = self.objects.find(info.field_00, 0) else {
             return;
         };
-        if info.field_04 & (0x40 | 0x800) != 0 {
-            self.unported_effect("SendServerSystemSwitchIn(jump in)");
-            return;
-        }
+        let handle = object.handle;
         let [w, x, y, z] = info.orientation;
         let orientation =
             neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion { w, x, y, z });
         let position = neuron_core::math::Vector::from_words(info.position);
-        if let (Some(world), Some(h)) = (world, object.handle) {
+        if info.field_04 & crate::jump::JUMP_TYPE_BITS != 0 {
+            let player = info.field_00 == self.player.character_id;
+            let _ = self
+                .jumps
+                .begin_in(info.field_00, player, (position, orientation));
+            if !player && let (Some(world), Some(h)) = (world, handle) {
+                world.beam_object(h, position, orientation);
+            }
+            return;
+        }
+        if let (Some(world), Some(h)) = (world, handle) {
             world.airlock_in(h, position, orientation);
         }
     }
@@ -2392,6 +2427,7 @@ mod tests {
                     },
                     fx: &mut crate::fx_host::no_fx(),
                 },
+                &mut Default::default(),
             )
         };
         // A land delivered before the update (the frame's TickLocalServer)

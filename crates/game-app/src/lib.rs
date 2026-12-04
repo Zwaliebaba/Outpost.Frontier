@@ -38,6 +38,7 @@ pub mod hud_camera;
 pub mod hud_events;
 pub mod input_router;
 pub mod intro;
+pub mod jump;
 pub mod keymap;
 pub mod loading_screen;
 pub mod login;
@@ -276,6 +277,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     for notice in &engine.notices[notices..] {
         writeln!(out, "engine: {notice}")?;
     }
+    match engine.audio_device() {
+        Some(device) => writeln!(
+            out,
+            "audio: device with {} output channels (mask 0x{:x}) at {} Hz, X3DAudio {}, reverb {}",
+            device.output_channels(),
+            device.channel_mask(),
+            device.sample_rate(),
+            device.has_x3daudio(),
+            device.has_reverb()
+        )?,
+        None => writeln!(out, "audio: no device")?,
+    }
     // InitializeEngine's interface windows: the briefing's parent, the
     // group-request window, the tool tip and the rollover.
     if let Some(ui) = engine.ui_mut() {
@@ -439,6 +452,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.hud_ini = hud_ini;
     cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());
@@ -557,13 +574,35 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     keymap: &cx.core.keymap,
                     held: &mut cx.core.held_keys,
                 };
+                // The windows' requests, served as each dispatch returns
+                // (decision O70), from the client's other fields.
+                let mut parts = client::RequestParts {
+                    link: &mut cx.core.link,
+                    session: &mut cx.core.session,
+                    now: &mut *cx.core.now,
+                    nn_screen_up: &mut cx.core.nn_screen_up,
+                    cursor_drawn: &mut cx.core.cursor_drawn,
+                    clock: &mut cx.core.clock,
+                    multiplayer: cx.core.multiplayer,
+                    scan_notice: &mut cx.core.scan_notice,
+                    scan_notice_good: cx.core.scan_notice_good,
+                    story_star: &mut cx.core.story_star,
+                    nn_main_button: cx.core.nn_main_button,
+                    nn_arrival_text: cx.core.nn_arrival_text,
+                    services: &cx.core.services,
+                };
+                let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
+                                 request: Box<dyn std::any::Any>| {
+                    parts.serve(ui, request);
+                };
                 let mut router = input_router::GameRouter::new(
                     &mut cx.interface,
                     &mut ime,
                     route,
                     cursor,
                     wheel,
-                );
+                )
+                .serving(&mut serve);
                 let pumped = w.pump_routed(&mut router);
                 let events = match &pumped {
                     Pump::Events(events) | Pump::Quit(_, events) => events,
@@ -578,6 +617,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
                     report_timing(&timer, &mut out);
+                    if let Some(line) = cx
+                        .interface
+                        .audio_device()
+                        .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                    {
+                        writeln!(out, "{line}")?;
+                    }
                     return finish(&mut states, &mut cx, &mut out);
                 }
                 Pump::Events(events) => {
@@ -592,6 +638,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
 
@@ -603,6 +656,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         mark(&mut timer, 2);
         if cx.core.quit_posted {
             report_timing(&timer, &mut out);
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
@@ -616,6 +676,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // The intro menu entered a state this frame: the C++ returns before
         // `BeginClientRenderFrame`, so the frame is neither drawn nor
         // presented and the screen keeps the frame before it.
+        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             continue;
         }
@@ -625,13 +686,25 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: true,
+            sounds_ticked,
+            // The states tick the material animations where the C++'s do.
+            materials_ticked_by_states: true,
             fade: None,
+            clear: None,
         };
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
         // The space state's active camera, else the still one.
         let mut scene_camera = states.scene_camera();
+        // `GameCameraClear`: the space camera's colour, with the letterbox
+        // showing the bars black.
+        input.clear = states
+            .scene_clear_color()
+            .map(|colour| neuron_client::engine::CameraClear {
+                colour,
+                letterbox: cx.core.cinema.letterbox.visible(),
+            });
         // `DrawFade(camera)` after the interface: the space state's (with the
         // space camera) and the base's (with the room camera), the two
         // states that step the fade, while the server's tick runs.
@@ -684,6 +757,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         cx.interface.device().rasterize = rasterize;
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         cx.interface.device().rasterize = true;
+        // The audio device's failed calls, the first of each (the console
+        // is the only place they show).
+        if let Some(device) = cx.interface.audio_device_mut() {
+            for line in device.take_failure_reports() {
+                writeln!(out, "{line}")?;
+            }
+        }
         mark(&mut timer, 3);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
