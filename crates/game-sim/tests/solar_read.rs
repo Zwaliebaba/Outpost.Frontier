@@ -90,3 +90,46 @@ fn he01s_load_carries_the_section_fields() {
     );
     assert_eq!(eq.equipment.len(), 23);
 }
+
+/// The client companion's `envmap_material` and `distance_render`
+/// (`FCliObj` `+0x10` and `+0x08`): every hull and solar that names one
+/// names `envmapbasic` (63 ships, 115 solars); the four with a
+/// `distance_render` (two ships, two solars) keep it.
+#[test]
+fn the_archetypes_keep_their_envmap_material() {
+    let Some(world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no archetypes");
+        return;
+    };
+    let data = world.data();
+    let strings = world.strings();
+    let roots = data
+        .archetypes
+        .ships
+        .values()
+        .map(|s| ("ship", &s.eq_obj.root))
+        .chain(
+            data.archetypes
+                .solars
+                .values()
+                .map(|s| ("solar", &s.eq_obj.root)),
+        );
+    let (mut ships, mut solars, mut ranged) = (0, 0, 0);
+    for (kind, root) in roots {
+        let name = strings.get(root.envmap_material);
+        if !name.is_empty() {
+            assert_eq!(name, b"envmapbasic");
+            if kind == "ship" {
+                ships += 1;
+            } else {
+                solars += 1;
+            }
+        }
+        if root.distance_render > 0.0 {
+            ranged += 1;
+        }
+    }
+    println!("envmap_material: {ships} ships, {solars} solars; {ranged} with distance_render");
+    assert!(ships > 30 && solars > 50, "{ships} ships, {solars} solars");
+    assert!(ranged >= 2, "{ranged} with distance_render");
+}

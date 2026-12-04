@@ -103,6 +103,11 @@ pub struct RuntimeProp {
     pub layer: u8,
     /// `+0x18`: the record's render type.
     pub render: i32,
+    /// `+0x13`: the archetype companion's `envmap_material` is not empty
+    /// (a prop of an archetype, a ship on a pad), so that
+    /// `RoomControlDrawObject` draws it environment-mapped while perf
+    /// slot 0 is above 0.
+    pub env_map: bool,
     /// Its engine instance's load (`+0x30`), when the prop was found and
     /// the runtime had an engine.
     pub loaded: Option<LoadedInstance>,
@@ -672,7 +677,7 @@ fn resolve_prop(
     category: i32,
     base: u32,
     game: &GameData,
-) -> (u32, bool, Option<Vec<u8>>, Vec<Vec<u8>>) {
+) -> (u32, bool, Option<Vec<u8>>, Vec<Vec<u8>>, bool) {
     let shown = String::from_utf8_lossy(template).into_owned();
     match category {
         0 | 5 | 6 => {
@@ -701,6 +706,7 @@ fn resolve_prop(
                 record.is_some(),
                 record.map(|r| r.mesh.clone()),
                 materials,
+                false,
             )
         }
         1..=4 => {
@@ -728,14 +734,17 @@ fn resolve_prop(
                         .collect()
                 })
                 .unwrap_or_default();
+            // `+0x13`: the companion's `envmap_material` is not empty.
+            let env_map = root.is_some_and(|r| !game.strings.get(r.envmap_material).is_empty());
             (
                 id,
                 root.is_some(),
                 root.map(|r| game.strings.get(r.da_archetype).to_vec()),
                 materials,
+                env_map,
             )
         }
-        _ => (0, false, None, Vec::new()),
+        _ => (0, false, None, Vec::new(), false),
     }
 }
 
@@ -793,7 +802,7 @@ pub fn load_prop(
     engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
 ) -> RuntimeProp {
-    let (id, found, mesh, materials) = resolve_prop(template, category, base, game);
+    let (id, found, mesh, materials, env_map) = resolve_prop(template, category, base, game);
     let mut scripts = ScriptSet::default();
     let mut entries = Vec::new();
     let loaded = engine.and_then(|engine| {
@@ -824,6 +833,7 @@ pub fn load_prop(
         light_group: 0,
         layer: 0,
         render: 0,
+        env_map,
         loaded,
         scripts,
         entries,
@@ -990,6 +1000,10 @@ fn load_ship_model(
         let mesh = mesh.as_deref()?;
         Some(engine.load_instance(mesh, None, &materials, Some(&mut entries), reports))
     });
+    // `+0x13`: the companion's `envmap_material` is not empty, set once
+    // the model loaded.
+    let env_map = loaded.as_ref().is_some_and(|l| l.instance.is_some())
+        && root.is_some_and(|r| !game.strings.get(r.envmap_material).is_empty());
     RuntimeProp {
         name: name.to_vec(),
         template: Vec::new(),
@@ -1006,6 +1020,7 @@ fn load_ship_model(
         light_group: 0,
         layer: 0,
         render: 0,
+        env_map,
         loaded,
         scripts: ScriptSet::default(),
         entries,

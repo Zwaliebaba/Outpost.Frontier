@@ -298,6 +298,12 @@ impl UiServices for ClientServices {
     fn play_sound_arch(&mut self, name: &[u8]) {
         self.queue(UiSoundCall::Arch(name.to_vec()));
     }
+    fn start_sound_arch(&mut self, name: &[u8]) {
+        self.queue(UiSoundCall::ArchStart(name.to_vec()));
+    }
+    fn stop_sound_arch(&mut self, name: &[u8]) {
+        self.queue(UiSoundCall::ArchStop(name.to_vec()));
+    }
     fn posted_command(&mut self, command: u32) {
         self.inner.posted_command(command);
     }

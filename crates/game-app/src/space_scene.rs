@@ -76,6 +76,13 @@ pub trait SceneModels {
     fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
         let _ = (model, opacity, cloak_material);
     }
+    /// `GameobjSubmitDraw`'s environment map: `Some(name)` stored as the
+    /// model's instance value with the environment-map override material
+    /// for its draw (unless the cloak's override holds it); `None` draws
+    /// it without.
+    fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
+        let _ = (model, name);
+    }
     /// `DetachInstance`: the part of `model` named by the CRC `part` leaves
     /// it as a model of its own (a debris piece); `None` without the part.
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
@@ -166,6 +173,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             neuron_client::engine::ModelId::from_index(model),
             opacity,
             cloak_material,
+        );
+    }
+    fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
+        neuron_client::engine::Engine::set_model_envmap(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            name,
         );
     }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
@@ -314,7 +328,7 @@ struct Layer {
 }
 
 /// One object's model.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ObjectModel {
     /// The engine's model; `None` when the file did not load (not tried
     /// again).
@@ -329,6 +343,9 @@ struct ObjectModel {
     /// `FClientEquippedObj` +0xe0 with the value: the opacity's bits the
     /// cloak stored as the root's instance value.
     cloaked: Option<u32>,
+    /// The archetype companion's `envmap_material` and `distance_render`
+    /// (`None` without a name).
+    envmap: Option<(Vec<u8>, f32)>,
 }
 
 /// What the oracle's `spaceobj` record says of an object the object pass
@@ -361,6 +378,9 @@ pub struct SpaceScene {
     /// frame ([`SceneFrame::frustum`]), which the caller hands to the
     /// pieces.
     pub debris_out_of_view: Vec<GameobjKey>,
+    /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
+    /// the caller sets each frame (0: no environment maps).
+    pub envmap_slot: f32,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
@@ -417,6 +437,7 @@ impl Default for SpaceScene {
         Self {
             record: false,
             debris_out_of_view: Vec::new(),
+            envmap_slot: 0.0,
             notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
@@ -699,6 +720,7 @@ impl SpaceScene {
                         lod_pick: -1.0,
                         visible: true,
                         cloaked: None,
+                        envmap: frame.view.envmap(object),
                     },
                 );
             }
@@ -746,6 +768,7 @@ impl SpaceScene {
                     lod_pick,
                     visible: true,
                     cloaked: None,
+                    envmap: frame.view.envmap(object),
                 }
             });
             let ival = entry.cloaked;
@@ -918,10 +941,12 @@ impl SpaceScene {
                 // material fade by it) and, unless the archetype is
                 // `veilborn`, the cloak material over the model; back at 0
                 // the value goes (+0xe0).
+                let mut cloak_override = false;
                 match cloak {
                     Some(c) if c > 0.0 => {
                         let opacity = (1.0 - f64::from(c)) as f32;
-                        models.set_model_cloak(model, Some(opacity), !frame.view.veilborn(object));
+                        cloak_override = !frame.view.veilborn(object);
+                        models.set_model_cloak(model, Some(opacity), cloak_override);
                         entry.cloaked = Some(opacity.to_bits());
                     }
                     _ if entry.cloaked.is_some() => {
@@ -929,6 +954,21 @@ impl SpaceScene {
                         entry.cloaked = None;
                     }
                     _ => {}
+                }
+                // `GameobjSubmitDraw`'s environment map: perf slot 0 above
+                // 0 (`use_environment_maps`), the LOD's high word below 1
+                // (no `distance_render`, or the camera closer than it), no
+                // override from the cloak and an `envmap_material`: the
+                // name as the root's instance value and `EnvMapMaterial`
+                // over the model's draw.
+                if let Some((name, distance_render)) = &entry.envmap {
+                    let near = *distance_render <= 0.0
+                        || frame.camera.is_some_and(|camera| {
+                            let d = f64::from(narrow_f32(distance_sq(camera, pose.position)));
+                            d < f64::from(*distance_render) * f64::from(*distance_render)
+                        });
+                    let envmap = self.envmap_slot > 0.0 && near && !cloak_override;
+                    models.set_model_envmap(model, envmap.then_some(name.as_slice()));
                 }
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
@@ -1132,6 +1172,7 @@ mod tests {
         passes: BTreeMap<usize, (neuron_client::engine::ModelPass, f32)>,
         detached: Vec<(usize, u32)>,
         cloaks: Vec<(usize, Option<f32>, bool)>,
+        envmaps: Vec<(usize, Option<Vec<u8>>)>,
     }
 
     impl SceneModels for Models {
@@ -1164,6 +1205,9 @@ mod tests {
         }
         fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
             self.cloaks.push((model, opacity, cloak_material));
+        }
+        fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
+            self.envmaps.push((model, name.map(<[u8]>::to_vec)));
         }
         fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
             if part == 0 || !self.live.contains_key(&model) {
@@ -1790,6 +1834,66 @@ mod tests {
         assert!(scene.debris_out_of_view.is_empty());
         scene.update(&mut models, &frame(&objects, &view, ALL));
         assert!(scene.debris_out_of_view.is_empty(), "no frustum");
+    }
+
+    /// `GameobjSubmitDraw`'s environment map: with perf slot 0 above 0 an
+    /// object whose archetype names an `envmap_material` draws with it
+    /// while the camera is inside its `distance_render` (or it has none)
+    /// and no cloak override holds the draw; slot 0 at 0 draws none.
+    #[test]
+    fn an_envmapped_hull_draws_its_environment_map_near() {
+        use std::cell::Cell;
+        struct Mapped {
+            inner: View,
+            distance_render: f32,
+            cloak: Cell<f32>,
+        }
+        impl ObjectView for Mapped {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn envmap(&self, _: &ClientObject) -> Option<(Vec<u8>, f32)> {
+                Some((b"envmapbasic".to_vec(), self.distance_render))
+            }
+            fn cloak_percent(&self, _: &ClientObject) -> Option<f32> {
+                Some(self.cloak.get())
+            }
+        }
+        let name = Some(b"envmapbasic".to_vec());
+        // The ship is 100 from the camera.
+        for (distance_render, slot, want) in [
+            (-1.0, 1.0, name.clone()),
+            (200.0, 1.0, name.clone()),
+            (50.0, 1.0, None),
+            (-1.0, 0.0, None),
+        ] {
+            let view = Mapped {
+                inner: View(vec![(1, pose(100.0, 10.0, 0), b"ship.cmp")]),
+                distance_render,
+                cloak: Cell::new(0.0),
+            };
+            let mut objects = ClientObjects::default();
+            let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let mut models = Models::default();
+            let mut scene = SpaceScene {
+                envmap_slot: slot,
+                ..SpaceScene::default()
+            };
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            let model = scene.object_model(ship).expect("the model");
+            assert_eq!(
+                models.envmaps,
+                [(model, want.clone())],
+                "distance_render {distance_render}, slot {slot}"
+            );
+            // A cloak's override material holds the draw: no envmap.
+            view.cloak.set(0.5);
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert_eq!(models.envmaps.last(), Some(&(model, None)));
+        }
     }
 
     /// D1427: in a field the suns' billboards take the controller's
