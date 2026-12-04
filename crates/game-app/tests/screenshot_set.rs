@@ -365,8 +365,10 @@ fn the_set_names_each_scene_once() {
 }
 
 /// The space scene each dump's screenshot shows, from both clients'
-/// `layout.jsonl` (`scenedump` and its `spacecam` and `spaceobj` records,
-/// the escorts' draw, D1435): for each reported scene of a space run, the
+/// `layout.jsonl` (`scenedump` and its `spacecam`, `spaceobj` and `fxobj`
+/// records: the escorts' draw, D1435, and the combat's explosion, D2036):
+/// for the approach scenes and the combat scene, each side's particle
+/// effects, the
 /// camera of each side and every ship either side looked at, with its
 /// distance, whether it was drawn and its LOD distance. A report for the
 /// owner and the streams; nothing is judged, and a run without the
@@ -419,7 +421,7 @@ fn the_reported_scenes_space_records() {
         let Some((port_run, cpp_run, label)) = &s.runs else {
             continue;
         };
-        if !label.starts_with("approach") {
+        if !label.starts_with("approach") && s.name != "combat" {
             continue;
         }
         let (cpp, port) = (
@@ -441,6 +443,33 @@ fn the_reported_scenes_space_records() {
                     field(l, "near"),
                     field(l, "range")
                 );
+            }
+            // The particle effects the walk looked at (`fxobj`, D2036).
+            let fx: Vec<&String> = recs
+                .iter()
+                .filter(|l| l.contains(r#""rec":"fxobj""#))
+                .collect();
+            if !fx.is_empty() {
+                let shown = fx.iter().filter(|l| field(l, "visible") == "true").count();
+                println!(
+                    "  {side} particle effects: {} walked, {shown} visible",
+                    fx.len()
+                );
+                for l in &fx {
+                    println!(
+                        "    {} type {} pos {} instance {} visible {} flags {} radius {} run {} pflags {} lod {}",
+                        field(l, "vis"),
+                        field(l, "type"),
+                        field(l, "pos"),
+                        field(l, "instance"),
+                        field(l, "visible"),
+                        field(l, "flags"),
+                        field(l, "radius"),
+                        field(l, "run_time"),
+                        field(l, "pflags"),
+                        field(l, "lod")
+                    );
+                }
             }
             let ships: Vec<&String> = recs
                 .iter()
