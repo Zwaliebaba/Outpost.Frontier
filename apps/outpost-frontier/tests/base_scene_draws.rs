@@ -1031,3 +1031,76 @@ fn the_rooms_animations_advance() {
     );
     assert!(moved > 0, "the room's animation advanced");
 }
+
+/// The menu frames the intro's room is sampled in, before `basic_play.txt`
+/// clicks New Game.
+const INTRO_FRAMES: [u32; 2] = [30, 80];
+
+/// How many instances under the intro's props move between those frames
+/// with the props' walk (48 without it, 2026-12-04).
+const INTRO_MOVED_WITH_WALK: usize = 50;
+
+/// The intro's room animations advance too: the menu's scene tick
+/// (`menu_enter_state.cpp:891-899`, `IntroFocus::update`) runs the same
+/// room-object update as the base frame (`tick_room_scene`'s
+/// `update_props`, #452): between two menu frames the props' own
+/// animations move instances the ambient script's channels leave alone.
+#[test]
+fn the_intros_room_animations_advance() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("intro-anims");
+    let mut samples: Vec<Vec<(u32, neuron_core::math::Transform)>> = Vec::new();
+    drive("basic_play.txt", &user, INTRO_FRAMES[1], &mut |cx, _| {
+        if !INTRO_FRAMES.contains(&cx.core.frame) {
+            return false;
+        }
+        // The room runtimes' props and the scene scripts' (the intro's
+        // ambient script, D1708), as `update_props` walks them.
+        let parts = &cx.core.location_parts;
+        let roots: Vec<neuron_core::scene::InstanceId> = parts
+            .runtimes
+            .values()
+            .flat_map(|r| r.props.iter())
+            .filter_map(|p| p.instance())
+            .chain(
+                parts
+                    .sequences
+                    .sequences()
+                    .flat_map(|(_, s)| s.entries.iter())
+                    .filter_map(|e| e.script.as_ref())
+                    .flat_map(|script| script.props.iter())
+                    .filter_map(|p| p.instance()),
+            )
+            .collect();
+        let scene = cx.interface.scene_handle();
+        samples.push(scene.with_scene(|s| {
+            roots
+                .iter()
+                .flat_map(|&root| tree_transforms(s, root))
+                .collect()
+        }));
+        cx.core.frame == INTRO_FRAMES[1]
+    });
+    let _ = fs::remove_dir_all(&user);
+    assert_eq!(samples.len(), 2, "the intro's props at both menu frames");
+    assert!(!samples[0].is_empty(), "the intro base has props");
+    let moved = samples[0]
+        .iter()
+        .zip(&samples[1])
+        .filter(|(a, b)| a.0 == b.0 && a.1 != b.1)
+        .count();
+    println!(
+        "menu frames {INTRO_FRAMES:?}: {moved} of {} instances under the intro's props moved",
+        samples[0].len()
+    );
+    // The ambient script's own channels move 48 of them; the props' walk
+    // (`MixerWalk`, their set animations) moves at least two more, which a
+    // menu frame without `update_props` leaves standing.
+    assert!(
+        moved >= INTRO_MOVED_WITH_WALK,
+        "{moved} moved; without the props' walk 48 do"
+    );
+}
