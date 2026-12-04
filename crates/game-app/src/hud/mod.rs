@@ -683,12 +683,21 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         let visited = player.visited.unwrap_or(&empty);
         let target = match (player.world.as_deref_mut(), ship) {
             (Some(world), Some(h)) => {
+                // `SyncPlayerTarget`'s `CShip::VerifyTarget` first.
+                world.verify_target(h);
                 let system = world.get(h).and_then(|o| o.simple.system).unwrap_or(0);
                 let mut names = hud.solar_names.borrow_mut();
                 Some(target_view::read(world, h, system, &mut names, visited))
             }
             _ => None,
         };
+        // `SyncPlayerTarget`: a target without a client object is lost.
+        let target = target.map(|t| {
+            t.map(|mut view| {
+                view.lost = player.objects.is_some_and(|o| o.find(view.id, 0).is_none());
+                view
+            })
+        });
         target::set_player_target(ui, window, target);
         // The session flags, the formation (single player's test of the
         // player's ship) and the connection for the trade button.

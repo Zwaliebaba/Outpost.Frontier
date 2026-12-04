@@ -98,6 +98,79 @@ const SCAN_MASK_STATIC_SOLAR: u32 = 0x157f_0000;
 const SCAN_CAPACITY: usize = 0x100;
 
 impl World {
+    /// `CEqObj::sub_obj_id_to_inst` of the equipped object `h`: an
+    /// equipment id's attached item's root instance (`GetRootIndex`), a
+    /// collision group's root instance, the object's own instance for the
+    /// root (1); anything else, a missing item or group, or an object that
+    /// is not equipped, `None` (-1). (The reference's warning for an item
+    /// that is not attached is not reported.)
+    #[must_use]
+    pub fn sub_obj_id_to_inst(
+        &self,
+        h: ObjHandle,
+        sub: SubObjId,
+    ) -> Option<neuron_core::scene::InstanceId> {
+        use neuron_core::id::sub_object as ids;
+        let o = self.get(h)?;
+        if !o.is(crate::object::class::EQ_OBJ) {
+            return None;
+        }
+        let eq = o.as_equipped()?;
+        if ids::is_equip_id(sub) {
+            let attached = eq.equipment.by_id(sub)?.attached.as_ref()?;
+            return attached.attachment.as_ref()?.root_instance();
+        }
+        if ids::is_arch_group_id(sub) {
+            return eq.arch_groups.iter().find(|g| g.id == sub)?.root_instance;
+        }
+        if sub == 1 {
+            return o.engine.instance;
+        }
+        None
+    }
+
+    /// `IsDescendant(parent, child)`: whether `child` is `parent` or one
+    /// of its descendants on the engine's instance tree; a `None` child
+    /// never is.
+    #[must_use]
+    pub fn is_descendant(
+        &self,
+        parent: Option<neuron_core::scene::InstanceId>,
+        child: Option<neuron_core::scene::InstanceId>,
+    ) -> bool {
+        let mut at = child;
+        while let Some(c) = at {
+            if Some(c) == parent {
+                return true;
+            }
+            at = self.scene().instance_parent(Some(c));
+        }
+        false
+    }
+
+    /// `CShip::VerifyTarget` of the ship `h`: without a target the
+    /// sub-target is reset; with one and a sub-target, the sub-target is
+    /// reset unless its instance (`sub_obj_id_to_inst`, for an equipped
+    /// target) is under the target's root instance (`IsDescendant`).
+    pub fn verify_target(&mut self, h: ObjHandle) {
+        let Some(ship) = self.get(h).and_then(|o| o.as_ship()) else {
+            return;
+        };
+        let (target, sub) = (ship.target, ship.sub_target);
+        let keep = match target {
+            None => false,
+            Some(_) if sub == crate::equip::SUBOBJ_ID_NONE => true,
+            Some(t) => {
+                let inst = self.sub_obj_id_to_inst(t, sub);
+                let root = self.get(t).and_then(|o| o.engine.instance);
+                self.is_descendant(root, inst)
+            }
+        };
+        if !keep && let Some(ship) = self.get_mut(h).and_then(|o| o.as_ship_mut()) {
+            ship.sub_target = crate::equip::SUBOBJ_ID_NONE;
+        }
+    }
+
     /// `IObjInspect::get_equipment_status`: -3 for an object that is not
     /// equipped, -2 for a missing or destroyed item.
     pub fn equipment_status(&self, h: ObjHandle, id: SubObjId) -> Result<EquipStatus, i32> {

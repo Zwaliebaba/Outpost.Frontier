@@ -61,6 +61,7 @@ pub mod profile;
 pub mod receiver;
 pub mod render_mode;
 pub mod scene_lights;
+pub mod screen_shot;
 pub mod session;
 pub mod session_flags;
 pub mod space_camera;
@@ -551,6 +552,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut frame_state = frame::FrameState::default();
     // The previous frame's engine-made effects in a space frame (D1405).
     let mut warned_unowned = 0;
+    // `G_ScreenShotCounter` and the screenshots' folder.
+    let mut screen_shots = screen_shot::ScreenShots::default();
     // The phase timer (`OUTPOST_ORACLE_TIMING`, a measurement only).
     let mut timer = oracle::timing::PhaseTimer::from_env();
     let mark = |timer: &mut Option<oracle::timing::PhaseTimer>, phase: usize| {
@@ -662,6 +665,16 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // The sounds' pause or resume the dispatches' requests asked for.
             client::apply_sound_pauses(&mut cx);
             cx.core.apply_script_events();
+            // `TakeClientScreenShot` for each `USER_SCREEN_SHOT` the
+            // dispatches took: the frame last presented.
+            let shots = std::mem::take(&mut cx.core.events.borrow_mut().main.screen_shots);
+            if shots > 0 {
+                let pictures = known_folder::pictures();
+                let mut shoot = cx.interface.screenshotter();
+                for _ in 0..shots {
+                    let _ = screen_shots.take(pictures.as_deref(), &mut shoot);
+                }
+            }
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
