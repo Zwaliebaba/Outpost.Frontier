@@ -494,7 +494,11 @@ fn the_reported_scenes_space_records() {
                 // D1437: the C++ records the engine instance and the
                 // appearance's instance value for it (an opacity's bits).
                 let value = match (field(l, "inst"), field(l, "ival")) {
-                    (inst, _) if inst.is_empty() => String::new(),
+                    (inst, ival) if inst.is_empty() && ival.is_empty() => String::new(),
+                    (inst, ival) if inst.is_empty() => {
+                        let bits: u32 = ival.parse().unwrap_or(0);
+                        format!(" value {bits:#010x} ({})", f32::from_bits(bits))
+                    }
                     (inst, ival) if ival.is_empty() => format!(" inst {inst} no value"),
                     (inst, ival) => {
                         let bits: u32 = ival.parse().unwrap_or(0);

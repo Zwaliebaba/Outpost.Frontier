@@ -292,6 +292,9 @@ struct Model {
     /// The extra material files resolved for it
     /// ([`Engine::create_model_with_materials`]), released with it.
     materials: Vec<MaterialEntry>,
+    /// The material that replaces every face group's in its draw
+    /// (`RenderInstance`'s `Extra`, [`Engine::set_model_cloak`]).
+    extra: Option<crate::render::material::MaterialId>,
 }
 
 /// One room object of [`Engine::set_room_scene`]: an engine instance's
@@ -1374,6 +1377,7 @@ impl<B: Backend + 'static> Engine<B> {
             lighting: None,
             pass: None,
             materials: Vec::new(),
+            extra: None,
         }));
         Ok(ModelId(self.models.len() - 1))
     }
@@ -1473,8 +1477,41 @@ impl<B: Backend + 'static> Engine<B> {
             lighting: None,
             pass: None,
             materials,
+            extra: None,
         }));
         Some(ModelId(self.models.len() - 1))
+    }
+
+    /// `EquippedObjSubmitDraw`'s cloak (`CloakPercent` above 0): the
+    /// opacity's bits stored as the instance value of the model's root
+    /// (`SetAppearanceInstanceValue(get_index, 1 - CloakPercent)`), which
+    /// the Veilborn and cloak materials read, and with `cloak_material`
+    /// the appearance's override 3 (`CloakMaterial`) replacing every face
+    /// group's material in the model's draw. `None` removes the value
+    /// (`RemoveAppearanceInstanceValue`) and the override.
+    pub fn set_model_cloak(&mut self, model: ModelId, opacity: Option<f32>, cloak_material: bool) {
+        let cloak = self
+            .appearance
+            .as_ref()
+            .and_then(|a| a.override_material(3).ok());
+        let Some(Some(m)) = self.models.get_mut(model.0) else {
+            return;
+        };
+        let id = m.root.index().cast_signed();
+        m.extra = opacity.and(cloak).filter(|_| cloak_material);
+        let mut side = self.render.borrow_mut();
+        let values = &mut side.stack.shading.values;
+        match opacity {
+            Some(o) => {
+                values.set(
+                    id,
+                    crate::render::material::surface::InstanceValue::Word(o.to_bits()),
+                );
+            }
+            None => {
+                values.remove(id);
+            }
+        }
     }
 
     /// The scene instance at a model's root.
@@ -1622,6 +1659,14 @@ impl<B: Backend + 'static> Engine<B> {
             scene.destroy_instance(m.root);
             scene.release_handle(m.archetype);
         }
+        // The appearance's `DestroyInstance` face: the root's instance value
+        // goes with it.
+        self.render
+            .borrow_mut()
+            .stack
+            .shading
+            .values
+            .remove(m.root.index().cast_signed());
         let mut instances = self.instances();
         for entry in m.materials {
             instances.release_material_entry(entry);

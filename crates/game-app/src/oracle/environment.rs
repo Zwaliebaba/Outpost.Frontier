@@ -400,6 +400,10 @@ pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> St
         .float("render", -1.0)
         .float("lod", note.lod)
         .bool("model", note.model);
+    // D1437: the cloak's instance value, as the C++ record's `ival`.
+    if let Some(bits) = note.ival {
+        j.uint("ival", bits);
+    }
     j.finish()
 }
 

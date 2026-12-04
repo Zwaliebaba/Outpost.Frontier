@@ -360,3 +360,110 @@ fn the_thrusters_exhaust_follows_its_activation() {
     run(&world, &mut effects, &mut fx);
     assert_eq!(fx.particles.intensities.len(), calls);
 }
+
+/// D1437/D1438: the cloak's wrapper (`FCliCloakEquipFx`). The Veilborn
+/// Helion fighter (`MSN11_Veilborn_Helion_Light_Fighter`) carries
+/// `cloak_fighter` (`no_cloakeffect01` both ways). Engaging the cloak (the
+/// item's `Activating` edge) starts its `cloakout_fx` on the fighter, into
+/// the fighter's effect list. Disengaging it (`Deactivating`) starts its
+/// `cloakin_fx` free in the world. No edge starts nothing.
+#[test]
+fn the_cloaks_effects_follow_its_activation() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(
+        &mut world,
+        b"he_fighter",
+        b"MSN11_Veilborn_Helion_Light_Fighter",
+        0.0,
+    );
+    let mut objects = ClientObjects::default();
+    let id = world.get(fighter).expect("ship").simple.id;
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let mut run =
+        |world: &World, effects: &mut SpaceEffects, fx: &mut Hosts<Particles, RecordingSounds>| {
+            let mut cx = EquipFxCx {
+                world,
+                objects: &objects,
+                effects,
+                db: &db,
+                cli: &cli,
+                options,
+                fx,
+                dt: 1.0 / 30.0,
+                player_id: 0,
+            };
+            equip.sync(&mut cx);
+            equip.update(&mut cx);
+            equip.wrappers.iter().find_map(|(&(_, item), w)| match w {
+                EquipFxWrapper::Cloak { .. } => Some(item),
+                _ => None,
+            })
+        };
+    let item = run(&world, &mut effects, &mut fx).expect("the cloak's wrapper");
+    let set_active = |world: &mut World, on: bool| {
+        if let Some(e) = world
+            .get_mut(fighter)
+            .and_then(|o| o.equipped.as_deref_mut())
+            .and_then(|eq| eq.equipment.by_id_mut(item))
+        {
+            e.active = on;
+        }
+    };
+    let count = |effects: &SpaceEffects| effects.particles.iter().count();
+    let listed = |effects: &SpaceEffects| {
+        effects
+            .object_lists
+            .get(&key.watch())
+            .map_or(0, |l| l.nodes.len())
+    };
+    set_active(&mut world, false);
+    run(&world, &mut effects, &mut fx);
+    let (before, before_listed) = (count(&effects), listed(&effects));
+    // Engaging: the cloak-out effect on the fighter, in its list.
+    set_active(&mut world, true);
+    run(&world, &mut effects, &mut fx);
+    assert_eq!(count(&effects), before + 1, "cloakout_fx started");
+    assert_eq!(listed(&effects), before_listed + 1, "on the fighter's list");
+    // No edge, no effect.
+    run(&world, &mut effects, &mut fx);
+    assert_eq!(count(&effects), before + 1);
+    // Disengaging: the cloak-in effect free in the world.
+    set_active(&mut world, false);
+    run(&world, &mut effects, &mut fx);
+    assert_eq!(count(&effects), before + 2, "cloakin_fx started");
+    assert_eq!(listed(&effects), before_listed + 1, "not on the list");
+}
