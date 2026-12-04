@@ -1177,6 +1177,30 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        // The callers of all of one frame, counted: the C++'s by function,
+        // the port's by file (its call sites' lines left out), so the two
+        // lists can be set side by side.
+        let whole = |list: &[&String], frame: u32| {
+            let mut out: Vec<(String, usize)> = Vec::new();
+            for line in list {
+                if draw_of(line).map(|d| d.0) != Some(frame) {
+                    continue;
+                }
+                let c = caller(line);
+                let c = match c.rsplit_once(':') {
+                    Some((file, l)) if l.chars().all(|ch| ch.is_ascii_digit()) => file.to_string(),
+                    _ => c,
+                };
+                match out.iter_mut().find(|(name, _)| *name == c) {
+                    Some((_, n)) => *n += 1,
+                    None => out.push((c, 1)),
+                }
+            }
+            out.iter()
+                .map(|(name, n)| format!("  {n:>6} {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let around = |list: &[&String]| {
             list[i.saturating_sub(6).min(list.len())..(i + 6).min(list.len())]
                 .iter()
@@ -1193,7 +1217,9 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
              draws per frame (C++/port):{frames}\n\
              C++ around it:\n{}\nport around it:\n{}\n\
              C++ callers from there, frames {frame} to {}:\n{}\n\
-             port callers from there, frames {frame} to {}:\n{}",
+             port callers from there, frames {frame} to {}:\n{}\n\
+             C++ callers of all of frame {frame}:\n{}\n\
+             port callers of all of frame {frame}:\n{}",
             i + 1,
             cpp[i],
             port.get(i),
@@ -1207,6 +1233,8 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
             tally(&cpp_lines, i, frame..=frame + 4),
             frame + 4,
             tally(&port_lines, i, frame..=frame + 4),
+            whole(&cpp_lines, frame),
+            whole(&port_lines, frame),
         );
     }
     println!(
