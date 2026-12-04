@@ -132,6 +132,9 @@ impl<P, S: SoundSources> SoundSources for Hosts<P, S> {
     fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
         self.sounds.set_start_offset(source, offset);
     }
+    fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
+        self.sounds.set_cone(source, inner, outer, outside);
+    }
 }
 
 impl<P, S: SoundArchetypes> SoundArchetypes for Hosts<P, S> {
@@ -219,6 +222,9 @@ impl<B: Backend + 'static> SoundSources for EngineHosts<'_, B> {
     }
     fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
         self.layer(|l| l.set_start_offset(source, offset));
+    }
+    fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
+        self.layer(|l| l.set_cone(source, inner, outer, outside));
     }
 }
 
@@ -324,6 +330,10 @@ impl SoundSources for RecordingSounds {
     }
     fn set_start_offset(&mut self, s: SourceKey, offset: i32) {
         self.calls.push(format!("rewind {} {offset}", s.0));
+    }
+    fn set_cone(&mut self, s: SourceKey, inner: f32, outer: f32, outside: f32) {
+        self.calls
+            .push(format!("cone {} {inner} {outer} {outside}", s.0));
     }
 }
 

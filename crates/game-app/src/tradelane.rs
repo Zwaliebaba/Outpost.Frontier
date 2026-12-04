@@ -32,7 +32,8 @@
 //! tunnel forms, the companions' stops, the glow's intensity) are counted
 //! in [`TradeLanes::effects`] by name and not played; a created companion
 //! counts as alive until its stop. The exit's lane name for the NeuroNet
-//! arrival text is kept in [`TradeLanes::arrival_text`] (D1726).
+//! arrival text is kept in [`TradeLanes::arrival_text`], which the client
+//! shows after the space frame (D1726).
 
 use std::collections::BTreeMap;
 
@@ -313,8 +314,8 @@ pub struct TradeLanes {
     /// D1726).
     pub effects: BTreeMap<&'static str, u32>,
     /// The lane's space name the last exit announced
-    /// (`NnArrivalTextShowNamed`), for the NeuroNet arrival text to take
-    /// (D1726).
+    /// (`NnArrivalTextShowNamed`), which the client takes after the space
+    /// frame (D1726).
     pub arrival_text: Option<u32>,
 }
 

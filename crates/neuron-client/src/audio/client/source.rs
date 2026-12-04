@@ -311,6 +311,13 @@ impl ClientSource {
         }
     }
 
+    /// `SetClientSoundSourceConeOutsideVolume`.
+    pub fn set_cone_outside_volume(&mut self, volume: f32) {
+        if let Some(s) = self.spatial.as_mut() {
+            s.block[11] = volume;
+        }
+    }
+
     /// Slot 9 (`GetAttenuation`): the archetype's and the source's decibels
     /// plus the category's master and mode, clamped to [-96, 0]; 0 without
     /// an archetype.
