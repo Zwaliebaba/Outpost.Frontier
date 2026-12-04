@@ -539,7 +539,7 @@ impl WireControl {
     pub fn activate(&mut self, ui: &mut Ui, id: NodeId) {
         let command = self.button.as_ref().map_or(0, |b| b.command_id);
         if command != 0 {
-            ui.services.post_command(command.cast_unsigned());
+            ui.post_command(command.cast_unsigned());
             return;
         }
         tell_parent(ui, id, 0x26, 0);

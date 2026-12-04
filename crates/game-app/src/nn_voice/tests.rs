@@ -7,6 +7,8 @@ struct Host {
     finished: std::collections::BTreeSet<u32>,
     released: Vec<u32>,
     fail: bool,
+    /// The play's calls in order: preloads, starts and categories.
+    calls: Vec<String>,
 }
 
 impl NnVoiceHost for Host {
@@ -19,6 +21,7 @@ impl NnVoiceHost for Host {
             return None;
         }
         self.started.push(msg);
+        self.calls.push(format!("start {msg}"));
         Some(SourceKey(msg))
     }
     fn finished(&self, source: SourceKey) -> bool {
@@ -27,6 +30,29 @@ impl NnVoiceHost for Host {
     fn release(&mut self, source: SourceKey) {
         self.released.push(source.0);
     }
+    fn preload(&mut self, profile: u32, msg: u32) {
+        assert_eq!(profile, super::profile());
+        self.calls.push(format!("preload {msg}"));
+    }
+    fn set_category(&mut self, source: SourceKey, category: i32) {
+        self.calls.push(format!("category {} {category}", source.0));
+    }
+}
+
+/// `NnVoicePlay`: the line preloaded, started, then its source in the
+/// voice category 5; under the letterbox none of it.
+#[test]
+fn a_played_line_is_preloaded_first_and_its_source_takes_the_voice_category() {
+    let mut host = Host::default();
+    let mut q = NnVoice::default();
+    q.enqueue(&mut host, 7, false);
+    assert_eq!(host.calls, ["preload 7", "start 7", "category 7 5"]);
+    let mut host = Host {
+        letterbox: true,
+        ..Host::default()
+    };
+    NnVoice::default().enqueue(&mut host, 7, false);
+    assert!(host.calls.is_empty());
 }
 
 #[test]

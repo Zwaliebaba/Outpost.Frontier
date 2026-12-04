@@ -1714,3 +1714,167 @@ fn a_behavior_interface_is_built_once_with_its_graph() {
     let m = world.behavior_manager(ship).expect("a manager");
     assert_eq!(m.state.state_graph.as_ref().map(|g| g.id), Some(graph));
 }
+
+/// The world's part of the client's explosion of an equipped object
+/// (`FClientEquippedObj::Slot1b0`): a held fighter's items are all
+/// destroyed, each connected attached item other than a shield comes off
+/// as a piece of its own (an equipment object of the item's archetype,
+/// owned by no one, with a body), its archetype's debris type with it, and
+/// every collision group is destroyed without separating.
+#[test]
+fn the_clients_explosion_separates_the_attached_equipment() {
+    use game_sim::object::damage::GroupState;
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing to explode");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let id = world.get(ship).expect("the fighter").simple.id;
+    world.hold_for_client(ship);
+    world.destroy(ship, 0);
+    world.reap();
+    let held = world.held_handle(id).expect("held for the client");
+    let attached: Vec<(u16, u32)> = world
+        .get(held)
+        .and_then(|o| o.as_equipped())
+        .map(|eq| {
+            eq.equipment
+                .iter()
+                .filter(|e| e.type_bits != types::SHIELD && e.attached.is_some())
+                .filter(|e| e.mount.as_ref().is_some_and(|m| m.connected))
+                .map(|e| (e.id, e.arch_id))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!attached.is_empty());
+
+    let separations = world.client_explode_equipped(held);
+    let got: Vec<(u16, u32)> = separations
+        .iter()
+        .map(|s| {
+            let piece = world.get(s.piece).expect("the piece");
+            (s.equip, piece.archetype)
+        })
+        .collect();
+    assert_eq!(
+        got, attached,
+        "each attached item, in the traversal's order"
+    );
+    for s in &separations {
+        assert_eq!(s.owner, held);
+        let piece = world.get(s.piece).expect("the piece");
+        assert_eq!(piece.kind, ObjectKind::EquipmentObject);
+        assert!(matches!(
+            piece.data,
+            game_sim::object::KindData::EquipmentObject { owner: None, .. }
+        ));
+        assert!(world.body(s.piece).is_some(), "with a body of its own");
+        let arch = world
+            .data()
+            .archetypes
+            .equipment
+            .get(&piece.archetype)
+            .and_then(|a| a.attached().copied())
+            .expect("an attached archetype");
+        assert_eq!(s.debris_type, arch.debris_type);
+    }
+    let eq = world
+        .get(held)
+        .and_then(|o| o.as_equipped())
+        .expect("its equipment");
+    assert!(
+        eq.equipment.iter().all(|e| e.is_destroyed()),
+        "every item destroyed"
+    );
+    assert!(
+        eq.arch_groups
+            .iter()
+            .all(|g| g.state == GroupState::Destroyed),
+        "every group destroyed"
+    );
+    assert!(
+        world.client_explode_equipped(held).is_empty(),
+        "nothing is left to come off"
+    );
+}
+
+/// The client's `Action_Land` on the shared world (D1290): a fighter
+/// landing at one of he01's docking stations has its collisions off, the
+/// control exclusion 7 and the throttle 0; with the station's docking
+/// camera each physics step runs it into the dock along the launch
+/// orientation's third column (turned to face in), faster each second;
+/// the landing is due, with the station's base, once its clock reaches
+/// 3 s, and ends.
+#[test]
+fn a_landing_ship_runs_into_the_dock() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing lands");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let dock = world
+        .load_system_solars(system)
+        .into_iter()
+        .find(|&h| {
+            let base = world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .map_or(0, |e| e.docking_point_base);
+            let camera = world.get(h).and_then(|o| {
+                world
+                    .data()
+                    .archetypes
+                    .solars
+                    .get(&o.archetype)
+                    .map(|s| s.eq_obj.docking_camera)
+            });
+            base != 0 && camera == Some(true) && world.launch_pos(h, 0).0
+        })
+        .expect("a docking station with a docking camera");
+    let base = world
+        .get(dock)
+        .and_then(|o| o.as_equipped())
+        .map(|e| e.docking_point_base)
+        .expect("its base");
+    let (_, at, _) = world.launch_pos(dock, 0);
+    let ship = fighter(&mut world, system, Vector::new(at.x + 300.0, at.y, at.z));
+    world.land(ship, dock);
+    let land = *world.land_state(ship).expect("the landing");
+    assert_eq!(land.base_id, base);
+    assert!(!land.no_docking_camera);
+    assert_eq!(
+        world
+            .get(ship)
+            .and_then(|o| o.as_equipped())
+            .map(|e| e.control_exclusion),
+        Some(7)
+    );
+    let start = world.get(ship).expect("ship").engine.position;
+    let mut due = None;
+    let mut frames = 0;
+    while due.is_none() && frames < 200 {
+        world.step(system, 1.0 / 30.0);
+        due = world.land_update(ship, 1.0 / 30.0);
+        frames += 1;
+    }
+    assert_eq!(due, Some(base), "due with the base");
+    assert!((89..=91).contains(&frames), "at 3 s: {frames} frames");
+    let end = world.get(ship).expect("ship").engine.position;
+    let m = &land.orientation.m;
+    let moved = Vector::new(end.x - start.x, end.y - start.y, end.z - start.z);
+    let along = -(moved.x * m[0][2] + moved.y * m[1][2] + moved.z * m[2][2]);
+    assert!(along > 100.0, "it ran in: {along} m along the way in");
+    world.end_land(ship);
+    assert!(world.land_state(ship).is_none());
+}

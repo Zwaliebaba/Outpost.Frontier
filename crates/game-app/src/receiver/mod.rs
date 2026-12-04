@@ -372,6 +372,10 @@ pub struct ClientReceiver {
     pub location: location::LocationDb,
     /// The jumps under way and the jump effect descriptors (D1425).
     pub jumps: crate::jump::Jumps,
+    /// The ships landing at a dock (`Action_Land` on their action list):
+    /// each ship's id and whether it is the player's, in the order they
+    /// asked.
+    pub lands: Vec<(u32, bool)>,
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
@@ -418,6 +422,7 @@ impl ClientReceiver {
             unported_effects: BTreeMap::new(),
             location: location::LocationDb::default(),
             jumps: crate::jump::Jumps::default(),
+            lands: Vec::new(),
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
@@ -715,13 +720,13 @@ impl ClientReceiver {
         let ship = (kind == ClientObjectKind::Ship)
             .then_some(object.handle)
             .flatten();
-        match world {
+        let key = match world {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
         };
         // The ship's equipment wrappers: its active lights' blink init.
         if let (Some(world), Some(h)) = (world, ship) {
-            let _ = self.objects.activate_lights(world, h);
+            let _ = self.objects.activate_lights(world, h, key);
         }
         self.unported_effect(method);
     }
@@ -1154,6 +1159,7 @@ impl ClientReceiver {
         let ship_handle = ship.handle;
         let is_player = self.player_ship_key() == Some(ship_key);
         let dock = self.objects.find(info.field_04, 0).map(|(_, o)| o.handle);
+        let mut world = world;
         if let Some(dock_handle) = dock {
             if is_player {
                 // The dock narrowed to a `CEqObj` (0x303) with no test; an
@@ -1163,8 +1169,20 @@ impl ClientReceiver {
                     .and_then(|o| o.equipped.as_deref())
                     .map_or(0, |e| e.docking_point_base);
                 self.enter_base_from_dock(base);
-            } else if let Some(o) = ship_handle.and_then(|h| world?.get_mut(h)) {
+            } else if let Some(o) = ship_handle.and_then(|h| world.as_deref_mut()?.get_mut(h)) {
                 o.simple.owner_player = self.login.connection_id;
+            }
+        }
+        // `RequestLand` with a dock: `Action_Land` on the ship (the shared
+        // world's), then the axis throttle zeroed.
+        if let (Some(Some(dock_handle)), Some(ship), Some(w)) = (dock, ship_handle, world) {
+            w.land(ship, dock_handle);
+            let _ = w.command(
+                ship,
+                game_sim::object::Command::SetAxisThrottle(neuron_core::math::Vector::ZERO),
+            );
+            if w.land_state(ship).is_some() {
+                self.lands.push((info.field_00, is_player));
             }
         }
         self.request_land(dock.is_some(), is_player, info.field_08);
@@ -1192,15 +1210,22 @@ impl ClientReceiver {
     /// `FClientShipGameobj::RequestLand(dock, &base)`
     /// (`client_gameobj.cpp:4080`), as far as the client's state goes. With
     /// a dock, the landing action (`Action_Land`, which asks for the base
-    /// once its run ends), the zero throttle and, for the player's ship,
-    /// the docking camera are not ported (D1290); the flag bit 3 of +0x18c
-    /// is not kept either. Without one, the player's ship asks for the base
+    /// once its run ends) and the zero axis throttle are [`Self::land`]'s;
+    /// the player's docking camera is not ported (D1290), nor is the flag
+    /// bit 3 of +0x18c. Without one, the player's ship asks for the base
     /// (an error for base 0, the base asked for anyway:
     /// `SetPendingLandBase`) and the fade cuts to covered
     /// (`SetFadeImmediate(1.0f)`); any other ship's slot 87 (`Slot15c(true)`,
     /// D1290) is not ported.
     fn request_land(&mut self, dock: bool, is_player: bool, base: u32) {
-        if dock || !is_player {
+        if dock {
+            // The docking camera (D1290).
+            if is_player {
+                self.unported_effect("SendServerLand");
+            }
+            return;
+        }
+        if !is_player {
             self.unported_effect("SendServerLand");
             return;
         }
@@ -3049,7 +3074,7 @@ mod tests {
         let selected = r.login.selected.as_ref().unwrap();
         assert_eq!((selected.base_id, selected.location_id), (0, 0));
         assert_eq!(r.player.pending_land_base, 0);
-        // Action_Land and the docking camera (D1290).
+        // The docking camera (D1290).
         assert_eq!(r.unported_effects.get("SendServerLand"), Some(&1));
     }
 

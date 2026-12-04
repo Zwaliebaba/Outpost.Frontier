@@ -77,6 +77,23 @@ impl<B: Backend + 'static> Engine<B> {
         Some(shape.gpu_handle(&mut lib, frame))
     }
 
+    /// `G_EffectShapeDB.Find(name)` then `TextureLib::GetTextureFrame(
+    /// record's texture, 0)`: the frame's texture handle and its UV rect
+    /// (`u0, v0, u1, v1`). `None` without the shape, its texture or the
+    /// data.
+    pub fn effect_shape_frame(&mut self, name: &[u8]) -> Option<(u32, [f32; 4])> {
+        let shape = *self.effect_shape_db.find(name)?;
+        let record = shape.texture?;
+        self.data.as_ref()?;
+        let side = self.render.borrow();
+        let (_, frame) = side
+            .stack
+            .shading
+            .textures
+            .texture_frame(Some(record as usize), 0);
+        Some((frame.handle, frame.uv.map(f32::from_bits)))
+    }
+
     /// `LoadSolarStarArchIni`: the star sphere's shape database loaded from
     /// `path` (`solar\\StarArch.ini`, `G_StarSphereShapeDB.Load`); false
     /// when the file does not open. The load runs with pipeline state 4

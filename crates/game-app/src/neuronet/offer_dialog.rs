@@ -13,8 +13,10 @@
 //! function pointer with a context; the port's box keeps the answer for
 //! its owner to take ([`take_answer`]): the script sequence takes it at its
 //! next update and runs `OnOfferAnswer` or `OnInfoDialogClosed`
-//! (`base::script_sequence`). Left for later (D2014): the NeuroNet screen
-//! flag the constructor sets and the destructor clears (`G_bNnScreenUp`).
+//! (`base::script_sequence`). The NeuroNet screen flag the constructor
+//! sets and the destructor clears (`G_bNnScreenUp`) are the client's
+//! requests [`ClientRequest::NnScreenUp`] and [`ClientRequest::NnScreenDown`]
+//! (decision O70).
 
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
@@ -30,6 +32,7 @@ use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
 use neuron_core::math::Vector;
 
 use super::news::{fmt_sprintf, reveal};
+use crate::client::ClientRequest;
 
 /// The factory class.
 pub const CLASS: &[u8] = b"NN_OfferDialog";
@@ -399,6 +402,8 @@ impl Widget for NnOfferDialog {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
+        // The constructor's `G_bNnScreenUp = true`.
+        ui.request(ClientRequest::NnScreenUp);
         let mut made = Made::default();
         ui.lend(id, self, |ui| made = Self::build(ui, id));
         self.accept_button = made.accept_button;
@@ -417,9 +422,10 @@ impl Widget for NnOfferDialog {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
-    /// The destructors: `Event::Handler`'s (the registration dropped) and
-    /// `WinControl`'s.
+    /// The destructors: `G_bNnScreenUp = false`, then `Event::Handler`'s
+    /// (the registration dropped) and `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.request(ClientRequest::NnScreenDown);
         ui.services.unregister_event(id, EVENT_CANCEL);
         base::on_delete(ui, id, &mut self.control);
     }
@@ -530,4 +536,34 @@ pub fn click(ui: &mut Ui, id: NodeId, button: NodeId) -> bool {
             value: 0,
         },
     ) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use neuron_client::ui::widescreen::Surface;
+
+    use super::*;
+
+    /// The client's requests the box made, in order (drained as the
+    /// client's serving does, decision O70).
+    fn requests(ui: &mut Ui) -> Vec<ClientRequest> {
+        let mut out = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<ClientRequest>() {
+                out.push(*r);
+            }
+        });
+        out
+    }
+
+    /// The constructor raises the NeuroNet screen flag and the destructor
+    /// lowers it (D2014's flag part).
+    #[test]
+    fn the_box_raises_the_neuronet_screen_flag_while_it_lives() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let id = open(&mut ui, INFO_WINDOW, 4, &FmtStr::default(), true).expect("the box");
+        assert_eq!(requests(&mut ui), [ClientRequest::NnScreenUp]);
+        ui.delete_tree(id);
+        assert_eq!(requests(&mut ui), [ClientRequest::NnScreenDown]);
+    }
 }

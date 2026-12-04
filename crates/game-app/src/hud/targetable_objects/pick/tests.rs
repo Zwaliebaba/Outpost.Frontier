@@ -372,6 +372,7 @@ fn the_served_pick_reads_the_scene_again_through_the_kept_view() {
         window,
         (500, 400),
         false,
+        None,
         &mut world,
         &objects
     ));
@@ -390,6 +391,7 @@ fn the_served_pick_reads_the_scene_again_through_the_kept_view() {
         window,
         (500, 400),
         false,
+        None,
         &mut world,
         &objects
     ));
@@ -400,4 +402,28 @@ fn the_served_pick_reads_the_scene_again_through_the_kept_view() {
             .is_some_and(|s| s.player.is_none() && s.scans.is_empty())
     );
     assert_eq!(t.pending_select, None);
+
+    // No kept view (no `Render` draw: the HUD off, nothing watched), but
+    // the space state's view at the click (D1283): the scene is read.
+    let window = ui.alloc(Some(Box::new(HudTargetableObjects {
+        scene: Some(stale.clone()),
+        ..HudTargetableObjects::default()
+    })));
+    let live = PickView {
+        listener: Camera::new(Surface::new(800, 600)),
+        system: 0,
+        ship: None,
+    };
+    assert!(!serve_pick(
+        &mut ui,
+        window,
+        (500, 400),
+        false,
+        Some(live),
+        &mut world,
+        &objects
+    ));
+    let t = ui.widget::<HudTargetableObjects>(window).expect("live");
+    assert!(t.scene.as_ref().is_some_and(|s| s.player.is_none()));
+    assert_ne!(t.scene.as_ref(), Some(&stale));
 }

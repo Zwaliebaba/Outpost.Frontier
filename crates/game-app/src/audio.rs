@@ -83,6 +83,9 @@ pub trait SoundCalls {
     }
     /// The source's `Stop` and `Release`.
     fn release_source(&mut self, _key: SourceKey) {}
+    /// `SetClientSoundSourceType(source, category)`: the source's mix
+    /// category.
+    fn set_source_category(&mut self, _key: SourceKey, _category: i32) {}
     /// The calls a scene script's sounds make, when the client has sounds.
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         None
@@ -421,6 +424,17 @@ pub trait ScriptSoundCalls {
     /// `RefreshSound`'s slots 32, 33 and 35: the attenuation, the pan and
     /// the world position.
     fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]);
+    /// `LookupClientVoice(profile)` and its `FindMessage(msg)`:
+    /// `Err(None)` without the profile, `Err(Some(name))` (the profile's
+    /// name) without the line.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn voice_check(&self, profile: u32, msg: u32) -> Result<(), Option<Vec<u8>>>;
+    /// `BindClientBackgroundMusic` (`music`) or `BindClientBackgroundAmbient`:
+    /// the room's background source, none without one.
+    fn background_source(&self, music: bool) -> Option<SourceKey>;
     /// `GetClientAudioFade`: the master fade's current value.
     fn audio_fade(&self) -> f32;
     /// A voice line's `PlayClientSoundArch` with the key's start offset
@@ -503,6 +517,15 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
             let _ = self.sound.release_arch(&mut self.env, arch);
         }
     }
+    fn voice_check(&self, profile: u32, msg: u32) -> Result<(), Option<Vec<u8>>> {
+        let Some(p) = self.sound.voices.get(profile) else {
+            return Err(None);
+        };
+        if self.sound.voice_line(profile, msg).is_none() {
+            return Err(Some(p.name.clone()));
+        }
+        Ok(())
+    }
     fn play_voice(
         &mut self,
         profile: u32,
@@ -533,6 +556,13 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
             self.sound.stop(&mut self.env, source);
             self.sound.release(&mut self.env, source);
         }
+    }
+    fn background_source(&self, music: bool) -> Option<SourceKey> {
+        self.sound.background(if music {
+            neuron_client::audio::client::streamed::Background::Music
+        } else {
+            neuron_client::audio::client::streamed::Background::Ambient
+        })
     }
     fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]) {
         if let Some(s) = self.sound.source_mut(source) {
@@ -671,6 +701,11 @@ impl SoundCalls for SoundLayer<'_, '_> {
             self.sound.release(&mut self.env, key);
         }
     }
+    fn set_source_category(&mut self, key: SourceKey, category: i32) {
+        if let Some(source) = self.sound.source_mut(key) {
+            source.category = category;
+        }
+    }
     fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
         self.sound.fade.set_target_rate(target, rate);
     }
@@ -798,6 +833,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn release_source(&mut self, key: SourceKey) {
         self.inner.release_source(key);
+    }
+    fn set_source_category(&mut self, key: SourceKey, category: i32) {
+        self.inner.set_source_category(key, category);
     }
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         self.inner.script_sounds()
