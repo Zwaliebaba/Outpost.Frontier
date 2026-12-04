@@ -878,6 +878,10 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
     pub hit_effects: crate::hit_effects::HitEffects,
+    /// `SURFACE_HIT_EFFECTS` and `SPLASH_HIT_EFFECTS` this frame (their
+    /// defaults, on and off, until the client reads them).
+    pub surface_hits: bool,
+    pub splash_hits: bool,
     /// The `[AUDIO]` game option this frame, which the engines' sounds
     /// read.
     pub audio_option: i32,
@@ -1010,6 +1014,8 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
+            surface_hits: true,
+            splash_hits: false,
             audio_option: 0,
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
@@ -1819,6 +1825,13 @@ fn munition_hits<T>(
         fx: &mut *weapons.fx,
         options: weapons.options,
         rng: &mut rng,
+        player: link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle),
+        surface_hits: app.surface_hits,
+        splash_hits: app.splash_hits,
     };
     for hit in hits {
         app.hit_effects.slot_1a4(hit, &mut cx);
