@@ -964,3 +964,40 @@ fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
         },
     );
 }
+
+/// `StoryStarOnMissionMessage`'s open of the log with a NeuroNet screen
+/// up: `G_bNnScreenUp` goes down around `HudPostCommand(0x67)` for the
+/// client, the bar's gates and the services alike, so the bar takes the
+/// command and opens the mission log's panel; the flag is up again after.
+#[test]
+fn the_mission_logs_open_reaches_the_bar_with_a_screen_up() {
+    use crate::neuronet::main_button::{self, BarGates, NnMainButton};
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    let mut ui = plain_ui();
+    crate::neuronet::register(&mut ui.factory);
+    run_with(ui, "wait 1000\n", &calls, &mut start, |_, cx| {
+        let mut bar = None;
+        main_button::system_init(&mut cx.interface, &mut bar, true, true);
+        let bar = bar.expect("the NeuroNet bar");
+        cx.core.nn_main_button = Some(bar);
+        main_button::set_gates(
+            &mut cx.interface,
+            Some(bar),
+            BarGates {
+                nn_screen_up: true,
+                docked: true,
+                ..BarGates::default()
+            },
+        );
+        cx.core.services.borrow_mut().nn_screen_up = true;
+        cx.core.nn_screen_up = true;
+        cx.open_mission_log();
+        let b = cx.interface.widget::<NnMainButton>(bar).expect("the bar");
+        assert_eq!(b.open_panel_id, 0x67, "the mission log's panel");
+        assert!(b.open_button.is_some());
+        assert!(main_button::gates(&cx.interface, Some(bar)).nn_screen_up);
+        assert!(cx.core.services.borrow().nn_screen_up);
+        assert!(cx.core.nn_screen_up);
+    });
+}

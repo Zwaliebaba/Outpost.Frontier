@@ -958,6 +958,7 @@ impl<C: Clock> ClientCore<'_, C> {
             space: None,
             hud_fires: &mut self.hud_fires,
             services: &self.services,
+            events: &self.events,
         }
     }
 }
@@ -1006,6 +1007,8 @@ pub enum ClientRequest {
     /// (`PageCharacterSelectSingle::Slot23`, from `G_LoginMgr.
     /// DestroyCharacter` on; D1103).
     FinishDelete { page: NodeId },
+    /// `StoryStarRequeueLastObjective`, from the NeuroNet bar's event 0x6e.
+    RequeueLastObjective,
     /// `NnModalPauseGame` (true) or `NnModalResumeGame` (false)'s server
     /// tick: `SetClientServerTickPause`, with the sounds' pause or resume
     /// it asks for; the window sets the cursor flag itself (D1190, D1220).
@@ -1058,6 +1061,9 @@ pub struct RequestParts<'p> {
     /// pause is handed over again when a request changes it
     /// ([`ClientServiceState::skip_local_server_tick`]).
     pub services: &'p RefCell<ClientServiceState>,
+    /// The HUD's registry, which the windows' posted commands go through
+    /// (`HudPostCommand`).
+    pub events: &'p RefCell<HudEvents>,
 }
 
 impl RequestParts<'_> {
@@ -1128,6 +1134,21 @@ impl RequestParts<'_> {
         fx: Option<&mut dyn crate::fx_host::FxHost>,
         request: Box<dyn std::any::Any>,
     ) {
+        // A window's `HudPostCommand`: dispatched through the HUD's registry,
+        // its handlers' own requests served as they return.
+        let request = match request.downcast::<neuron_client::ui::tree::PostedCommand>() {
+            Ok(posted) => {
+                let events = self.events;
+                crate::hud_events::post_command(
+                    ui,
+                    events,
+                    posted.0,
+                    Some(&mut |ui: &mut Ui, request| self.serve(ui, None, request)),
+                );
+                return;
+            }
+            Err(request) => request,
+        };
         let Ok(request) = request.downcast::<ClientRequest>() else {
             return;
         };
@@ -1195,6 +1216,10 @@ impl RequestParts<'_> {
                 );
             }
             ClientRequest::StoryStarTick => self.story_star_tick(ui),
+            ClientRequest::RequeueLastObjective => {
+                let banner = crate::neuronet::mission_objective::find(ui).is_some();
+                self.story_star.requeue_last_objective(banner);
+            }
             ClientRequest::ModalTick(pause) => {
                 if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
                     self.sound_pauses.push(sounds);
@@ -1932,8 +1957,35 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             crate::neuronet::main_button::reset_panel(ui);
         }
         force(ui);
+        // `G_bNnScreenUp = false` around the post: the client's flag, the
+        // bar's copy of it (its gates) and the services'; raised again
+        // after, as the reference's global is.
+        let set_screen_up = |ui: &mut Ui, up: bool| {
+            let gates = crate::neuronet::main_button::gates(ui, bar);
+            crate::neuronet::main_button::set_gates(
+                ui,
+                bar,
+                crate::neuronet::main_button::BarGates {
+                    nn_screen_up: up,
+                    ..gates
+                },
+            );
+        };
+        set_screen_up(ui, false);
+        self.core.services.borrow_mut().nn_screen_up = false;
         self.core.nn_screen_up = false;
-        ui.services.post_command(0x67);
+        // `HudPostCommand(0x67, 0)`, its handlers' requests served as they
+        // return (decision O70).
+        let events = Rc::clone(&self.core.events);
+        let mut parts = self.core.request_parts();
+        crate::hud_events::post_command(
+            ui,
+            &events,
+            0x67,
+            Some(&mut |ui: &mut Ui, request| parts.serve(ui, None, request)),
+        );
+        set_screen_up(ui, true);
+        self.core.services.borrow_mut().nn_screen_up = true;
         self.core.nn_screen_up = true;
     }
 
@@ -2211,6 +2263,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             space,
             hud_fires: &mut core.hud_fires,
             services: &core.services,
+            events: &core.events,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
