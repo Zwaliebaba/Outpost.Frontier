@@ -263,7 +263,9 @@ pub fn apply_launch_placement<T>(link: &mut ClientLink<T>, world: &mut World) {
 /// `CSimple::CreateParms` leaves them, until the launch beams it. Without
 /// a world (multiplayer, P5.10) only the object is registered. The game
 /// object's render set-up (the companions' `Load`, the instance tree's
-/// materials, slot 92) is the renderer's.
+/// materials) is the renderer's; of slot 92 (`Slot170`) the port makes the
+/// local player's ship its behaviour interface for the "Player" state
+/// graph, as the reference does before `PlayerLaunch`.
 pub fn spawn_player_ship<T, S>(link: &mut ClientLink<T>, session: Option<&mut S>)
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -280,6 +282,17 @@ where
     let handle = world.map(|w| {
         let spawned = player_ship_spawn(link, w, id, archetype)
             .and_then(|(system, spawn)| w.spawn_ship(system, &spawn).ok());
+        // The game object's slot 92 (`FClientShipGameobj::Slot170`,
+        // `client_gameobj.cpp:2816-2823`): the local player's ship gets its
+        // behaviour interface for the "Player" state graph, before the
+        // launch reaches the server (whose `SpaceEnter` then finds it).
+        if let Some(h) = spawned {
+            let graph = w
+                .data()
+                .state_graphs
+                .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
+            let _ = w.create_behavior_interface(h, graph);
+        }
         (spawned, &*w)
     });
     let object = ClientObject {

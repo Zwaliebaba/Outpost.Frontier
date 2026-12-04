@@ -1619,12 +1619,23 @@ impl World {
         if self.behavior_managers.contains_key(&h) {
             return true;
         }
+        self.create_behavior_interface(h, 0)
+    }
+
+    /// `CEqObj::create_behavior_interface(Owner, GraphId)`
+    /// (`common_ceqobj.cpp:918-929`): the object's manager, constructed
+    /// when it has none, then given state graph `graph_id` (not forced).
+    /// `false` for an object that cannot have one.
+    pub fn create_behavior_interface(&mut self, h: ObjHandle, graph_id: i32) -> bool {
         if self.get(h).and_then(|o| o.as_equipped()).is_none() {
             return false;
         }
-        let mut manager = BehaviorManager::new(self, h);
+        let mut manager = match self.behavior_managers.remove(&h) {
+            Some(manager) => manager,
+            None => BehaviorManager::new(self, h),
+        };
         let data = self.data.clone();
-        manager.set_state_graph(self, h, &data.state_graphs, 0, false);
+        manager.set_state_graph(self, h, &data.state_graphs, graph_id, false);
         if let Some(eq) = self.get_mut(h).and_then(|o| o.equipped.as_deref_mut()) {
             eq.has_behavior = true;
         }
