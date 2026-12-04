@@ -2612,6 +2612,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app.as_mut().map(|app| &mut app.effects)
     }
 
+    /// The space camera's clear colour (`GameCameraClear`).
+    fn scene_clear_color(&mut self) -> Option<[u8; 3]> {
+        self.app.as_ref().map(|app| app.clear_color)
+    }
+
     /// The active space camera, which the frame's scene draws through.
     fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
         self.app

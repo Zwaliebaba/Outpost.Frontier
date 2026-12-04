@@ -189,6 +189,7 @@ pub fn run(
             sounds_ticked: false,
             materials_ticked_by_states: false,
             fade: None,
+            clear: None,
         });
         if let Some(e) = viewer.engine.device().backend.errors.first() {
             return Err(format!("renderer: {e}"));

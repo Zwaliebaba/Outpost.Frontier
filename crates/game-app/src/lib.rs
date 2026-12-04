@@ -680,12 +680,21 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // The states tick the material animations where the C++'s do.
             materials_ticked_by_states: true,
             fade: None,
+            clear: None,
         };
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
         // The space state's active camera, else the still one.
         let mut scene_camera = states.scene_camera();
+        // `GameCameraClear`: the space camera's colour, with the letterbox
+        // showing the bars black.
+        input.clear = states
+            .scene_clear_color()
+            .map(|colour| neuron_client::engine::CameraClear {
+                colour,
+                letterbox: cx.core.cinema.letterbox.visible(),
+            });
         // `DrawFade(camera)` after the interface: the space state's (with the
         // space camera) and the base's (with the room camera), the two
         // states that step the fade, while the server's tick runs.
