@@ -357,6 +357,8 @@ pub struct ClientCore<'a, C: Clock> {
     pub cinema: crate::cinema::Cinema,
     /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
     pub nn_voice: crate::nn_voice::NnVoice,
+    /// `G_PreloadSounds` and `G_PreloadVoices`: the system's preloads.
+    pub system_preloads: crate::system_preloads::SystemPreloads,
     /// The voice messages asked for in the client's own passes (the HUD
     /// waypoint's "objective_reached"), for the queue's next step.
     pub nn_voice_requests: Vec<(u32, bool)>,
@@ -569,6 +571,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location_parts: crate::base::location_host::LocationParts::default(),
                 cinema: crate::cinema::Cinema::default(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
+                system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
@@ -1696,11 +1699,15 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             requests.append(&mut link.receiver.player.nn_voice_requests);
         }
         let letterbox = core.cinema.letterbox.visible();
+        let player_ship = core.services.borrow().player_ship;
         let queue = &mut core.nn_voice;
+        let preloads = &mut core.system_preloads;
         self.interface.with_sound(&mut |sound| {
             struct Host<'a> {
                 sound: &'a mut dyn crate::audio::SoundCalls,
                 letterbox: bool,
+                player_ship: bool,
+                preloads: &'a mut crate::system_preloads::SystemPreloads,
             }
             impl crate::nn_voice::NnVoiceHost for Host<'_> {
                 fn letterbox(&self) -> bool {
@@ -1720,8 +1727,32 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 fn release(&mut self, source: neuron_client::audio::client::SourceKey) {
                     self.sound.release_source(source);
                 }
+                fn preload(&mut self, profile: u32, msg: u32) {
+                    if !self.sound.has_voice(profile) || !self.player_ship {
+                        return;
+                    }
+                    if !self.preloads.has_voice_message(profile, msg) {
+                        self.preloads.preload_voice(
+                            profile,
+                            msg,
+                            &mut crate::system_preloads::SoundPreloads(&mut *self.sound),
+                        );
+                    }
+                }
+                fn set_category(
+                    &mut self,
+                    source: neuron_client::audio::client::SourceKey,
+                    category: i32,
+                ) {
+                    self.sound.set_source_category(source, category);
+                }
             }
-            let mut host = Host { sound, letterbox };
+            let mut host = Host {
+                sound,
+                letterbox,
+                player_ship,
+                preloads: &mut *preloads,
+            };
             for &(msg, key_bit2) in &requests {
                 queue.enqueue(&mut host, msg, key_bit2);
             }
@@ -3073,6 +3104,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 .filter(|(_, o)| o.kind == crate::objects::ClientObjectKind::Ship)
                 .and_then(|(_, o)| o.handle)
         });
+        // `StarSysLoadIni`'s `snd` and `voice` preloads (the system file
+        // read by the entry).
+        let preloads = std::mem::take(&mut cx.core.entry_fields.preloads);
+        let system_preloads = &mut cx.core.system_preloads;
+        cx.interface.with_sound(&mut |s| {
+            system_preloads.load(&preloads, &mut crate::system_preloads::SoundPreloads(s));
+        });
         self.app = Some(app);
         sync_hud_camera(
             &mut self.hud_camera_active,
@@ -3104,8 +3142,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.jumps.tunnels.clear();
         }
-        // The asteroid fields go with the system (`StarSysLeave`).
+        // The asteroid fields and the sound and voice preloads go with the
+        // system (`StarSysLeave`).
         cx.core.entry_fields.clear();
+        let system_preloads = &mut cx.core.system_preloads;
+        cx.interface.with_sound(&mut |s| {
+            system_preloads.leave(&mut crate::system_preloads::SoundPreloads(s));
+        });
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,
