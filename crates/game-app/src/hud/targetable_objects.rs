@@ -600,8 +600,7 @@ fn update_alerts(
     // The closest trailing ship of the behaviour manager is not kept
     // (D2007).
     let trail = alerts.update_trail(dt, None);
-    // The hazard warning's radiation zone is not ported (D2007).
-    let radiation = alerts.update_radiation(dt, false);
+    let radiation = alerts.update_radiation(dt, scene.radiation_warning);
     // Single player updates no lag alert.
     let _ = alerts.update_lag(dt, None);
     t.alerts = alerts;

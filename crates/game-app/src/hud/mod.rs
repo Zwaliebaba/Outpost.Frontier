@@ -28,6 +28,7 @@ pub mod core;
 pub mod cruise_progress;
 pub mod damage_indicator;
 pub mod fire;
+pub mod hazard;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
@@ -97,6 +98,8 @@ pub struct RenderScene<'a> {
     pub objects: &'a mut crate::objects::ClientObjects,
     /// The player's visit flags (the targetable objects' captions).
     pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
+    /// `IsHudRadiationZoneWarningOn` ([`hazard::HazardWarning::radiation`]).
+    pub radiation_warning: bool,
 }
 
 /// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)

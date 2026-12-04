@@ -1288,3 +1288,60 @@ fn a_ring_without_shields_is_disrupted() {
     }
     assert!(hud::maneuvers::target_lane_disrupted(&mut world, ship));
 }
+
+/// The hazard warning in he01 (`FHudHazardWarning::Update`): the first
+/// update samples the zones about the ship at once; a hazard zone the ship
+/// is in is announced once, and a radiation zone sets the radiation
+/// alert's flag; outside every zone nothing is said and the flag is off.
+#[test]
+fn the_hazard_warning_announces_a_zone_once() {
+    use hud::hazard::HazardWarning;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, _) = he01_world_at(Vector::new(0.0, 0.0, 0.0));
+    let system = world.get(ship).unwrap().physical.system;
+    let hazards = [0x4_0000u32, 0x1000, 0x4000, 0x10_0000, 0x8_0000];
+    let zones: Vec<(u32, Vector)> = world
+        .data()
+        .universe
+        .system_zones(system)
+        .filter(|z| hazards.iter().any(|h| z.property_flags & h != 0))
+        .map(|z| (z.property_flags, z.pos))
+        .collect();
+    println!("he01's hazard zones: {zones:?}");
+    let Some(&(_, at)) = zones.iter().find(|(f, _)| f & 0x4_0000 != 0) else {
+        println!("notice: he01 has no radiation zone; nothing was compared");
+        return;
+    };
+    let mut warning = HazardWarning::default();
+    let mut voices = Vec::new();
+    world.get_mut(ship).unwrap().engine.position = at;
+    warning.update(0.0, &world, Some(ship), &mut voices);
+    let flags = warning.zone_flags;
+    println!("flags at the zone: {flags:#x}, voices {voices:?}");
+    assert_ne!(flags & 0x4_0000, 0);
+    assert!(warning.radiation);
+    assert_eq!(
+        voices,
+        [
+            (create_id(b"danger"), false),
+            (create_id(b"radiation_damage_detected"), false)
+        ]
+    );
+    // Two seconds later, still in the zone: nothing more.
+    voices.clear();
+    warning.update(1.0, &world, Some(ship), &mut voices);
+    warning.update(1.0, &world, Some(ship), &mut voices);
+    assert_eq!(warning.timer, 0.0);
+    assert!(voices.is_empty());
+    // Far outside: the flag goes off, nothing is said.
+    world.get_mut(ship).unwrap().engine.position = Vector::new(1.0e7, 0.0, 1.0e7);
+    warning.update(2.0, &world, Some(ship), &mut voices);
+    assert!(!warning.radiation);
+    assert!(voices.is_empty());
+    // No ship: reset.
+    warning.update(0.0, &world, None, &mut voices);
+    assert_eq!(warning, HazardWarning::default());
+}

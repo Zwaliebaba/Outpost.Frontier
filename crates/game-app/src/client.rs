@@ -357,6 +357,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub cinema: crate::cinema::Cinema,
     /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
     pub nn_voice: crate::nn_voice::NnVoice,
+    /// `G_HudHazardWarning` and `G_bHudRadiationZoneWarning`, which the
+    /// HUD camera's update runs after the visit scan.
+    pub hud_hazard: crate::hud::hazard::HazardWarning,
     /// `G_PreloadSounds` and `G_PreloadVoices`: the system's preloads.
     pub system_preloads: crate::system_preloads::SystemPreloads,
     /// The voice messages asked for in the client's own passes (the HUD
@@ -574,6 +577,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location_parts: crate::base::location_host::LocationParts::default(),
                 cinema: crate::cinema::Cinema::default(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
+                hud_hazard: crate::hud::hazard::HazardWarning::default(),
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
                 loading_screen: LoadingScreen::default(),
@@ -3694,6 +3698,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     ),
                 ));
             }
+            // `UpdateHudHazardWarning(dt)`.
+            #[allow(clippy::cast_possible_truncation)]
+            core.hud_hazard.update(
+                frame.frame_time as f32,
+                session.world(),
+                ship,
+                &mut core.nn_voice_requests,
+            );
         }
         // The HUD camera's draw (`HudCameraDraw`), which only the HUD
         // cameras' `DrawScene` runs (the script, death, static and docking
@@ -3801,6 +3813,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         system: app.system,
                         objects: &mut link.receiver.objects,
                         visited: Some(&link.receiver.player.visited),
+                        radiation_warning: core.hud_hazard.radiation,
                     }),
                     _ => None,
                 };
