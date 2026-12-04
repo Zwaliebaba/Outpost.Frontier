@@ -12,6 +12,8 @@ pub const OPTION_COUNT: usize = 0x46;
 pub const INTERFACE: u32 = 0x06;
 /// "TEXT".
 pub const TEXT: u32 = 0x08;
+/// "DRAW MOUSE": the software cursor (`DrawCursor`).
+pub const DRAW_MOUSE: u32 = 0x0E;
 /// "SHIP WIRES": the tinted submits of the control meshes.
 pub const SHIP_WIRES: u32 = 0x0B;
 /// "DRAW SCROLL BAR CONTROLS".
