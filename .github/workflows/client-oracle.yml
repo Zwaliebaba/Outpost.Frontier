@@ -883,7 +883,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 1100 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 850 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

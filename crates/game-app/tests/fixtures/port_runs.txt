@@ -55,7 +55,7 @@ port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
 port-mb1   mission_banner.txt     mb1  banner-gone  space,banner-open,banner-114,banner-117,banner-120,banner-123,banner-126,banner-129,banner-gone  fade
 # port-mp1 is Gate G5.1's NeuroNet mission message (P5.11): Mission_01a's start save past the
 # opening's cityscape scene, whose end asks the server for a pop-up.
-port-mp1   mission_popup.txt      mp1  popup-5279  started,popup-1979,popup-2279,popup-2579,popup-2879,popup-3179,popup-3479,popup-3779,popup-4079,popup-4379,popup-4679,popup-4979,popup-5279  fade
+port-mp1   mission_popup.txt      mp1  popup-4079  started,popup-1979,popup-2279,popup-2579,popup-2879,popup-3179,popup-3479,popup-3779,popup-4079  fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last

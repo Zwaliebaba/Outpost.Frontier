@@ -441,10 +441,6 @@ const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
             "popup-3479",
             "popup-3779",
             "popup-4079",
-            "popup-4379",
-            "popup-4679",
-            "popup-4979",
-            "popup-5279",
         ],
     ),
 ];

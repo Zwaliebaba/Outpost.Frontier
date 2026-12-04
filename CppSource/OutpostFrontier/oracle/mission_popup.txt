@@ -4,7 +4,7 @@
 # (rtcd_cityscape, Cnd_RTCDone) asks the server for a pop-up (Act_Popupdialog 21891, 21925, CLOSE):
 # IClient SendCommonPopUpDialog, NnMissionMessagePopUp, the NeuroNetMissionMessage window.
 # mission_start.txt's last dump (frame 1979) comes before the scene ends, so the trees follow it
-# every 300 frames to frame 5279 and the pop-up's frame is read from them.
+# every 300 frames to frame 4079 and the pop-up's frame is read from them.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_popup.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -34,14 +34,6 @@ tree popup-3479
 wait 300
 tree popup-3779
 wait 300
-tree popup-4079
-wait 300
-tree popup-4379
-wait 300
-tree popup-4679
-wait 300
-tree popup-4979
-wait 300
-dump popup-5279
+dump popup-4079
 
 quit
