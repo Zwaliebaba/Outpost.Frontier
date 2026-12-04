@@ -615,7 +615,7 @@ fn update_alerts(
 }
 
 /// `SUBOBJ_ID_NONE`.
-const SUBOBJ_ID_NONE: u16 = 0xffff;
+const SUBOBJ_ID_NONE: u16 = game_sim::equip::SUBOBJ_ID_NONE;
 
 /// `CreateAlert`: a static control with a 0.018 square box, red, its
 /// tooltip unless 0, hidden.
