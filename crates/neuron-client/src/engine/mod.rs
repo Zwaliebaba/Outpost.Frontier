@@ -2074,11 +2074,6 @@ fn load_libraries<B: Backend + 'static>(
             && load.result >= 0
             && let Some(group) = load.group
         {
-            stack.with_batcher(|b, s| {
-                b.library_mut().apply_verify_group(s, group.cast_signed());
-                b.library_mut()
-                    .resolve_textures_group(s, group.cast_signed(), 0.0);
-            });
             out.materials = Some(group);
             loaded.materials.push(group);
         }
@@ -2094,6 +2089,18 @@ fn load_libraries<B: Backend + 'static>(
     out.meshes = list.as_ref().map_or(0, Vec::len);
     if list.is_some() {
         loaded.meshes.push(list);
+    }
+    // `ApplyVerifyGroup` and `ResolveTexturesGroup` once the file's
+    // material animations and meshes are loaded too, as
+    // `ResolveMaterialEntryFromFs` orders them (`client_cliobj.cpp`): a
+    // material's verify binds the animation of its name
+    // (`CreateAnimationInstance`), which must be loaded by then (D2033).
+    if let Some(group) = out.materials {
+        stack.with_batcher(|b, s| {
+            b.library_mut().apply_verify_group(s, group.cast_signed());
+            b.library_mut()
+                .resolve_textures_group(s, group.cast_signed(), 0.0);
+        });
     }
     out
 }

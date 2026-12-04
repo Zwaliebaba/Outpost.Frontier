@@ -1105,3 +1105,45 @@ fn the_intros_room_animations_advance() {
         "{moved} moved; without the props' walk 48 do"
     );
 }
+
+/// The main menu's buttons scroll their two animated materials (D2033's
+/// band): `FRONT_button.cmp`'s `HUD_glowpulse` and `HUD_loadinggrad` bind
+/// their animations (`hud_glowpulse`, `hud_loadinggrad`) when they are
+/// verified, which the engine now does after the file's `MaterialAnim`
+/// group is loaded, as `ResolveMaterialEntryFromFs` orders it. Before,
+/// no material of the menu carried a texture transform, and the buttons'
+/// scanline stood still at its first frame.
+#[test]
+fn the_menu_buttons_scroll_their_animated_materials() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("menu-uv");
+    let mut transformed = None;
+    drive(
+        "basic_play.txt",
+        &user,
+        INTRO_FRAMES[1],
+        &mut |cx, drawn| {
+            if cx.core.frame != INTRO_FRAMES[1] {
+                return false;
+            }
+            transformed = Some(
+                drawn
+                    .packets
+                    .iter()
+                    .filter(|p| p.constants.stages[0].transform.is_some())
+                    .count(),
+            );
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let transformed = transformed.expect("the menu frame drawn");
+    // Five buttons, two animated materials each.
+    assert!(
+        transformed >= 10,
+        "{transformed} draws scroll their texture"
+    );
+}
