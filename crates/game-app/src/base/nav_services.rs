@@ -332,6 +332,7 @@ impl NavBar {
     /// equipment room, the repair tab opens.
     pub(super) fn update_repair_redirect(&mut self, ui: &mut Ui) {
         if !(self.repair_redirect
+            && !self.fading()
             && self.layout_delay <= 0.0
             && !self.is_animating()
             && ui.cursor_drawn)
@@ -450,8 +451,40 @@ impl NavBar {
                         self.on_button_clicked(ui, door, room, calls);
                         self.repair_redirect = true;
                     }
-                } else if neuron_core::hash::eq_ignore_case(&self.virtual_room, b"Equipment") {
-                    self.open_service(ui, index);
+                } else {
+                    if neuron_core::hash::eq_ignore_case(&self.virtual_room, b"Equipment") {
+                        self.open_service(ui, index);
+                        return true;
+                    }
+                    // The room button switching to the equipment room.
+                    let door = (0..self.buttons.len()).find(|&i| {
+                        self.buttons[i].room_switch
+                            && self
+                                .hotspot(i, room)
+                                .and_then(|h| h.room_switch.as_deref())
+                                .is_some_and(|r| super::nav_bar::c_str(r) == b"Equipment")
+                    });
+                    if let Some(door) = door {
+                        self.select_room_button(ui, door, room, calls);
+                        self.repair_redirect = true;
+                    }
+                }
+                if self.repair_redirect {
+                    return true;
+                }
+                // Else the room button that sets the "Equipment" virtual
+                // room, after the layout delay.
+                let setter = (0..self.buttons.len()).find(|&i| {
+                    self.buttons[i].room_switch
+                        && self
+                            .hotspot(i, room)
+                            .and_then(|h| h.set_virtual_room.as_deref())
+                            .is_some_and(|r| super::nav_bar::c_str(r) == b"Equipment")
+                });
+                if let Some(setter) = setter {
+                    self.layout_delay = f32::from_bits(super::nav_bar::LAYOUT_DELAY);
+                    self.on_button_clicked(ui, setter, room, calls);
+                    self.repair_redirect = true;
                 }
                 true
             }
