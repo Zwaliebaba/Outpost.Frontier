@@ -142,9 +142,6 @@ pub struct PreferencesContext {
     /// `UserKeyMap.ini` in the user folder (`EnsureUserKeyMapPath`), `None`
     /// when it does not open.
     pub user_keymap: Option<Vec<u8>>,
-    /// `BindClientBackgroundMusic` finds a background music source: the
-    /// music slider plays no preview.
-    pub background_music: bool,
 }
 
 /// What the window asks of the client around it, taken by the host
@@ -235,6 +232,11 @@ pub struct PreferencesState {
     pub closed: bool,
     /// `+0x32d`: opened in game (a null payload).
     pub in_game: bool,
+    /// `bPausedGame`: the cursor flag `NnModalPauseGame` answered when the
+    /// window opened in game, which `NnModalResumeGame` puts back.
+    pub paused_cursor: bool,
+    /// The in-game close resumed the game (`NnModalResumeGame`) once.
+    pub resumed: bool,
     pub cur_page: i32,
     pub req_page: i32,
     pub cur_group: i32,
@@ -873,8 +875,14 @@ impl PreferencesState {
 
         self.cur_group = 0;
         self.screen_up = true;
-        // In game the game is paused here (`NnModalPauseGame`): comes with
-        // the in-game opener.
+        // In game the game is paused (`NnModalPauseGame`): the server's tick
+        // held through the client as the call returns, the cursor flag kept
+        // and forced on.
+        if self.in_game {
+            ui.request(crate::client::ClientRequest::ModalTick(true));
+            self.paused_cursor = ui.cursor_drawn;
+            ui.cursor_drawn = true;
+        }
         self.cur_page = 0;
 
         let zero = Vector::ZERO;
@@ -2602,6 +2610,52 @@ impl NnPreferences {
             state: PreferencesState::new(ctx),
         }
     }
+
+    /// The window as the pause menu's options row opens it (a null
+    /// payload: `bInGame`), which pauses the game at its `Create`.
+    #[must_use]
+    pub fn in_game(ctx: PreferencesContext) -> Self {
+        let mut state = PreferencesState::new(ctx);
+        state.in_game = true;
+        NnPreferences {
+            control: WinControl::new(),
+            state,
+        }
+    }
+
+    /// The in-game close (Main Menu or the close button: `bClosed` with
+    /// `bInGame`): `NnModalResumeGame(bPausedGame)` once, the server's tick
+    /// resumed through the client and the cursor flag put back. The client
+    /// takes the window's last changes and deletes it.
+    fn resume_if_closed_in_game(&mut self, ui: &mut Ui) {
+        let s = &mut self.state;
+        if s.in_game && s.closed && !s.resumed {
+            s.resumed = true;
+            ui.request(crate::client::ClientRequest::ModalTick(false));
+            ui.cursor_drawn = s.paused_cursor;
+        }
+    }
+}
+
+/// `WinFactoryCreate("NN_Preferences", "NN_Preferences", 0, 0)` and
+/// `CaptureMouse` from the pause menu's options row: the in-game window over
+/// `ctx`, at the top of the tree.
+pub fn open_in_game(ui: &mut Ui, ctx: PreferencesContext) -> Option<NodeId> {
+    let id = ui.create(
+        Box::new(NnPreferences::in_game(ctx)),
+        Some("NN_Preferences"),
+        None,
+        &mut Payload::None,
+    )?;
+    if let Some(n) = ui.node_mut(id) {
+        n.set_name(Some(CLASS));
+    }
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(p) = w.as_any_mut().downcast_mut::<NnPreferences>() {
+            base::capture_mouse(ui, id, &mut p.control);
+        }
+    });
+    Some(id)
 }
 
 impl Widget for NnPreferences {
@@ -2669,6 +2723,7 @@ impl Widget for NnPreferences {
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         self.state.update(ui);
+        self.resume_if_closed_in_game(ui);
     }
 
     /// `Draw`: the overlay batch flushed (`Win3DFlushBeforeOverlayDraw`),
@@ -2689,12 +2744,16 @@ impl Widget for NnPreferences {
     /// `MouseEvent`: the captured key's binding (the reference's override
     /// does not reach `WinControl`'s).
     fn mouse_event(&mut self, ui: &mut Ui, _id: NodeId, event: MouseButton) -> bool {
-        self.state.mouse_event(ui, event)
+        let taken = self.state.mouse_event(ui, event);
+        self.resume_if_closed_in_game(ui);
+        taken
     }
 
     /// `KeyEvent`.
     fn key_event(&mut self, ui: &mut Ui, _id: NodeId, key: u32, mods: &mut KeyMods) -> bool {
-        self.state.key_event(ui, key, *mods)
+        let taken = self.state.key_event(ui, key, *mods);
+        self.resume_if_closed_in_game(ui);
+        taken
     }
 
     /// `Slot23`: nothing ("OnMessage").
@@ -2706,7 +2765,7 @@ impl Widget for NnPreferences {
         // The reference's `SetProperty` answers every message itself; none
         // reaches `WinControl`'s.
         let _ = id;
-        match property {
+        let answer = match property {
             Property::FromChild { msg, from, value } => {
                 self.state.message(ui, msg, Some(from), value)
             }
@@ -2715,6 +2774,8 @@ impl Widget for NnPreferences {
             Property::ChildButtonUp(from) => self.state.message(ui, 0x29, Some(from), 0),
             Property::ScrollChanged(from, value) => self.state.message(ui, 0x3e, Some(from), value),
             _ => 0,
-        }
+        };
+        self.resume_if_closed_in_game(ui);
+        answer
     }
 }

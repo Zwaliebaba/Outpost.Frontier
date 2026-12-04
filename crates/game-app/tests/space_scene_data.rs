@@ -140,6 +140,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         stars: true,
         objects: true,
         ships: true,
+        projectiles: true,
         debris: true,
         solar: true,
         planets: true,

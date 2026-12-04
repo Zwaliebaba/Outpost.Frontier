@@ -201,7 +201,7 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
             system,
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         );
     }
     let at = world.get(ship).expect("ship").engine.position;
@@ -307,6 +307,36 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
     r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
     assert_eq!(r.lands, [(id, true)]);
     assert!(world.land_state(ship).is_some(), "Action_Land on the ship");
+    // The docking camera on the dock's HPDockCamA, its 3 s sequence armed.
+    let frame = r
+        .docking_camera
+        .take()
+        .expect("the docking camera asked for");
+    let (cam_at, _) = frame.expect("the dock's HPDockCamA");
+    let mut app = game_app::space_state::SpaceApp::new(Default::default(), system);
+    let _ = app.cameras.switch_mode(b"player");
+    app.apply_camera_installs(&world);
+    app.request_docking_camera(&world, frame, 3.0);
+    assert_eq!(
+        app.cameras.active(),
+        Some(game_app::space_camera::SpaceCameraMode::Docking)
+    );
+    assert_eq!(
+        app.cameras
+            .camera(game_app::space_camera::SpaceCameraMode::Docking)
+            .camera
+            .world_pos,
+        cam_at
+    );
+    assert!(app.docking.fade_pending);
+    assert!(
+        app.script_effects
+            .contains(&game_app::space_camera_script::ScriptEffect::Letterbox {
+                target: 1.0,
+                speed: 3.0
+            }),
+        "the bars in"
+    );
     let mut frames = 0;
     while r.player.pending_land_base == 0 && frames < 200 {
         world.step(system, 1.0 / 30.0);
@@ -318,4 +348,106 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
         r.lands.is_empty() && world.land_state(ship).is_none(),
         "the action went"
     );
+}
+
+/// D1292: the player's dock behaviour asks for a port (its pending request
+/// on the shared world's manager); the server's answer reaches the client
+/// (`SendServerRequestReturned`), whose ship hands it to the behaviour
+/// (`World::request_returned`, the request ended by the grant's
+/// `OnResult`) and queues `dock_granted` on the NeuroNet voice queue.
+#[test]
+fn the_players_dock_answer_reaches_its_behaviour_and_is_voiced() {
+    use game_sim::ai::behavior::{DirectiveOp, DockOp};
+    use game_sim::protocol::to_client::RequestReturned;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let dock = world
+        .load_system_solars(system)
+        .into_iter()
+        .find(|&h| {
+            world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .is_some_and(|e| e.docking_point_base != 0)
+                && world.launch_pos(h, 0).0
+        })
+        .expect("a docking station");
+    let (_, at, _) = world.launch_pos(dock, 0);
+    let mut spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(at.x + 300.0, at.y, at.z),
+        Matrix::IDENTITY,
+    );
+    spawn.owner_player = 1;
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    let dock_id = world.get(dock).expect("dock").simple.id;
+    let graph = world
+        .data()
+        .state_graphs
+        .find(b"FIGHTER", game_sim::ai::state_graph::GraphType::Leader);
+    assert_eq!(world.submit_state(ship, graph, None), 0);
+    world.submit_directive(
+        ship,
+        &DirectiveOp::Dock(DockOp {
+            dock_object: dock_id,
+            ..DockOp::default()
+        }),
+    );
+    let mut r = ClientReceiver::new(true);
+    r.objects.physics_active = true;
+    r.player.character_id = id;
+    r.objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: 0,
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let pending = |w: &World| {
+        w.behavior_manager(ship)
+            .is_some_and(|m| m.state.pending_request.is_some())
+    };
+    let mut frames = 0;
+    while !pending(&world) && frames < 3000 {
+        world.step(system, 1.0 / 30.0);
+        let _ = game_app::space_frame::simulate(
+            &mut world,
+            &r.objects,
+            system,
+            id,
+            1.0 / 30.0,
+            &mut Default::default(),
+        );
+        frames += 1;
+    }
+    assert!(
+        pending(&world),
+        "the dock behaviour asked after {frames} frames"
+    );
+    // The server's grant, as the client hears it.
+    let m = RequestReturned {
+        object_id: id,
+        request_type: 0,
+        response: 4,
+        field_26: 0,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(m.clone().into()));
+    assert_eq!(
+        r.player.nn_voice_requests,
+        [(create_id(b"dock_granted"), false)]
+    );
+    assert!(r.unported_effects.is_empty());
+    // An answer with no request pending is stale: nothing voiced.
+    let manager = world.behavior_manager(ship).expect("manager");
+    if manager.state.pending_request.is_none() {
+        r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        assert_eq!(r.player.nn_voice_requests.len(), 1);
+    }
 }

@@ -148,6 +148,7 @@ fn the_items_effects_follow_the_equipment() {
             dt: 1.0 / 30.0,
             player_id: 0,
             voices: &mut Vec::new(),
+            audio: 0,
         };
         equip.sync(&mut cx);
         equip.update(&mut cx);
@@ -199,6 +200,29 @@ fn the_items_effects_follow_the_equipment() {
         .flatten()
         .collect();
     assert!(!exhausts.is_empty(), "the fighter's engine has its nozzles");
+    // The engines' sounds (`CliEngineSoundInit`, D1433): an emitter only for
+    // a cue the sounds know (here the cruiser's `rumble_cruiser`).
+    let emitters: Vec<_> = equip
+        .wrappers
+        .values()
+        .filter_map(|w| match w {
+            EquipFxWrapper::Engine { sounds, .. } => Some(sounds.emitters),
+            _ => None,
+        })
+        .flatten()
+        .flatten()
+        .collect();
+    assert!(
+        !emitters.is_empty() && emitters.iter().all(|&(_, id)| id == rumble),
+        "{emitters:?}"
+    );
+    // Started at the creation, then stopped by the frame's update: the
+    // ships stand still (the rumble plays only above 0.001).
+    for (s, id) in &emitters {
+        let start = format!("start {} {id:#x} 0", s.0);
+        assert!(fx.sounds.calls.contains(&start), "{:?}", fx.sounds.calls);
+        assert!(!fx.sounds.sources[s.0 as usize].2, "the rumble stopped");
+    }
     assert!(
         exhausts.iter().all(|n| n.flame.is_some()),
         "each nozzle's flame started: {exhausts:?}"
@@ -322,6 +346,7 @@ fn the_thrusters_exhaust_follows_its_activation() {
                 dt: 1.0 / 30.0,
                 player_id: 0,
                 voices: &mut Vec::new(),
+                audio: 0,
             };
             equip.sync(&mut cx);
             equip.update(&mut cx);
@@ -428,6 +453,7 @@ fn the_cloaks_effects_follow_its_activation() {
                 dt: 1.0 / 30.0,
                 player_id: 0,
                 voices: &mut Vec::new(),
+                audio: 0,
             };
             equip.sync(&mut cx);
             equip.update(&mut cx);
@@ -533,6 +559,7 @@ fn a_destroyed_engine_puts_out_its_exhausts_and_voices_it() {
             dt: 1.0 / 30.0,
             player_id: id,
             voices,
+            audio: 0,
         };
         equip.sync(&mut cx);
         equip.update(&mut cx);

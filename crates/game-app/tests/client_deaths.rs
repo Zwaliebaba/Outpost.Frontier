@@ -194,7 +194,7 @@ fn a_destroyed_dome_shatters_into_debris() {
             system,
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         ));
         destruction.update(1.0 / 30.0, &mut cx!());
         world.reap();
@@ -370,7 +370,14 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
         .map(|p| world.get(p.0).expect("a piece").engine.position)
         .collect();
     for _ in 0..15 {
-        let _ = simulate(&mut world, &objects, system, 1, 1.0 / 30.0, &mut Vec::new());
+        let _ = simulate(
+            &mut world,
+            &objects,
+            system,
+            1,
+            1.0 / 30.0,
+            &mut Default::default(),
+        );
         destruction.update(1.0 / 30.0, &mut cx!());
         world.reap();
     }

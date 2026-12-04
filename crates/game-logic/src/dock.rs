@@ -107,6 +107,11 @@ fn id_and_system(cx: &Cx<'_>, h: ObjHandle) -> (u32, u32) {
         .map_or((0, 0), |o| (o.simple.id, o.physical.system))
 }
 
+/// The ship is a player's (`owner_player` set).
+fn player_ship(cx: &Cx<'_>, h: ObjHandle) -> bool {
+    cx.world.get(h).is_some_and(|o| o.simple.owner_player != 0)
+}
+
 fn type_bits(cx: &Cx<'_>, h: ObjHandle) -> u32 {
     cx.world.get(h).map_or(0, |o| o.simple.type_bits)
 }
@@ -262,7 +267,14 @@ pub fn server_requests(cx: &mut Cx<'_>, requests: Vec<ServerRequest>) {
                 second,
                 flag,
             } => {
-                request(cx, ship, kind, target, second, flag, true);
+                // In single player the player's ship requests as its
+                // client does (`FClientShipGameobj::slot_5c`: the callback
+                // kept on the client, `RequestEvent` to the server), so
+                // the answer goes to the client (`SendServerRequestReturned`),
+                // whose ship hands it to the behaviour (D1292). Any other
+                // ship's behaviour keeps the callback here.
+                let callback = !(cx.world.config().single_player && player_ship(cx, ship));
+                request(cx, ship, kind, target, second, flag, callback);
             }
             ServerRequest::Cancel {
                 ship,
