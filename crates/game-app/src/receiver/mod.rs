@@ -715,13 +715,13 @@ impl ClientReceiver {
         let ship = (kind == ClientObjectKind::Ship)
             .then_some(object.handle)
             .flatten();
-        match world {
+        let key = match world {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
         };
         // The ship's equipment wrappers: its active lights' blink init.
         if let (Some(world), Some(h)) = (world, ship) {
-            let _ = self.objects.activate_lights(world, h);
+            let _ = self.objects.activate_lights(world, h, key);
         }
         self.unported_effect(method);
     }
