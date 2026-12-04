@@ -712,10 +712,16 @@ pub struct Ui {
 }
 
 /// A command a window posted to the HUD's dispatcher
-/// ([`Ui::post_command`], `HudPostCommand(command, 0)`), queued for the
-/// client.
+/// ([`Ui::post_command`], `HudPostCommand(command, 0)`; with `skip_mods`,
+/// [`Ui::post_command_keep_record`], `HudPostCommand(command, 1)`), queued
+/// for the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PostedCommand(pub u32);
+pub struct PostedCommand {
+    pub command: u32,
+    /// `bSkipMods`: the command record is kept as it is, where a plain
+    /// post clears it to the live modifiers and the posted flag.
+    pub skip_mods: bool,
+}
 
 /// The client's server of the windows' requests (decision O70): called with
 /// the interface back and one request, which it downcasts to its own type.
@@ -1095,7 +1101,20 @@ impl Ui {
     /// reference dispatches it inside the call.
     pub fn post_command(&mut self, command: u32) {
         self.services.posted_command(command);
-        self.request(PostedCommand(command));
+        self.request(PostedCommand {
+            command,
+            skip_mods: false,
+        });
+    }
+
+    /// `HudPostCommand(command, 1)`: as [`Self::post_command`], with the
+    /// command record kept as the posting handler read it.
+    pub fn post_command_keep_record(&mut self, command: u32) {
+        self.services.posted_command(command);
+        self.request(PostedCommand {
+            command,
+            skip_mods: true,
+        });
     }
 
     /// A served request answers for its handler: the event the handler

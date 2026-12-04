@@ -487,6 +487,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The HUD's fire commands (`hud::apply_commands`), for the space
     /// state's `after_interface`, before the server's tick (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
+    /// The status panel's auto-level and auto-avoidance toggles
+    /// (`G_StatusAutoLevel`, `G_StatusAutoAvoidance`).
+    pub status_toggles: crate::hud::status::StatusToggles,
     /// The status panel's last mouse-flight states
     /// (`G_StatusLastMouseFlightUnlocked`,
     /// `G_StatusLastMouseFlightHoldReached`): process statics in the
@@ -635,6 +638,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 weapon_data: None,
                 oracle_fire: None,
                 hud_fires: Vec::new(),
+                status_toggles: crate::hud::status::StatusToggles::default(),
                 status_latches: crate::hud::status::StatusLatches::default(),
                 effect_shapes_warm: false,
                 preferences_window: false,
@@ -1079,6 +1083,7 @@ impl<C: Clock> ClientCore<'_, C> {
             nn_arrival_text: self.nn_arrival_text,
             space: None,
             hud_fires: &mut self.hud_fires,
+            status_toggles: &mut self.status_toggles,
             services: &self.services,
             events: &self.events,
             location: (self.location.current_base, self.location.current_room),
@@ -1194,6 +1199,8 @@ pub struct RequestParts<'p> {
     /// The fires a caller without the controller or the effects leaves for
     /// the space state's `after_interface` (the frame's own pass).
     pub hud_fires: &'p mut Vec<crate::hud::fire::FireRequest>,
+    /// The status panel's toggles ([`ClientCore::status_toggles`]).
+    pub status_toggles: &'p mut crate::hud::status::StatusToggles,
     /// What the client tells the windows' services: the server tick's
     /// pause is handed over again when a request changes it
     /// ([`ClientServiceState::skip_local_server_tick`]).
@@ -1299,6 +1306,7 @@ impl RequestParts<'_> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut fires,
+                toggles: &mut *self.status_toggles,
             },
         );
         for message in messages {
@@ -1337,12 +1345,21 @@ impl RequestParts<'_> {
         // its handlers' own requests served as they return.
         let request = match request.downcast::<neuron_client::ui::tree::PostedCommand>() {
             Ok(posted) => {
+                // The effects the caller lent go on to the posted command's
+                // handlers (the HUD's fire commands).
                 let events = self.events;
+                let mut fx = fx;
                 crate::hud_events::post_command(
                     ui,
                     events,
-                    posted.0,
-                    Some(&mut |ui: &mut Ui, request| self.serve(ui, None, request)),
+                    posted.command,
+                    posted.skip_mods,
+                    Some(&mut |ui: &mut Ui, request| {
+                        let fx = fx
+                            .as_mut()
+                            .map(|f| &mut **f as &mut dyn crate::fx_host::FxHost);
+                        self.serve(ui, fx, request);
+                    }),
                 );
                 return;
             }
@@ -2248,6 +2265,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             ui,
             &events,
             0x67,
+            false,
             Some(&mut |ui: &mut Ui, request| parts.serve(ui, None, request)),
         );
         set_screen_up(ui, true);
@@ -2456,6 +2474,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut core.hud_fires,
+                toggles: &mut core.status_toggles,
             },
         );
         for message in messages {
@@ -2532,6 +2551,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             nn_arrival_text: core.nn_arrival_text,
             space,
             hud_fires: &mut core.hud_fires,
+            status_toggles: &mut core.status_toggles,
             services: &core.services,
             events: &core.events,
             location: (core.location.current_base, core.location.current_room),
