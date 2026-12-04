@@ -434,6 +434,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_GateTunnels` and `[Data] gate_tunnels`, which `run` sets at
     /// start-up; the space entry loads the tunnels from it.
     pub gate_tunnels: crate::environment::gate_tunnel::GateTunnels,
+    /// `G_SpaceColor`: the last system file's `space_color` (0, 0, 0x40
+    /// until one sets it), kept from one space entry to the next (D1436).
+    pub space_color: [u8; 3],
     /// The client's asteroid fields and nebula clouds of the system, and
     /// the `Asteroids` and `Nebula` options' details; the space entry
     /// makes them.
@@ -594,6 +597,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_config: crate::intro::config::IntroConfigState::default(),
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
+                space_color: space_state::SPACE_COLOR,
                 entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
@@ -1002,6 +1006,13 @@ pub enum ClientRequest {
     FinishDelete { page: NodeId },
     /// `StoryStarRequeueLastObjective`, from the NeuroNet bar's event 0x6e.
     RequeueLastObjective,
+    /// `NnModalPauseGame` (true) or `NnModalResumeGame` (false)'s server
+    /// tick: `SetClientServerTickPause`, with the sounds' pause or resume
+    /// it asks for; the window sets the cursor flag itself (D1190, D1220).
+    ModalTick(bool),
+    /// `PushClientTimingPause` (true) or `PopClientTimingPause` (false):
+    /// the error box's constructor and destructor (D1220).
+    TimingPause(bool),
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1206,6 +1217,15 @@ impl RequestParts<'_> {
                 let banner = crate::neuronet::mission_objective::find(ui).is_some();
                 self.story_star.requeue_last_objective(banner);
             }
+            ClientRequest::ModalTick(pause) => {
+                if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
+                    self.sound_pauses.push(sounds);
+                }
+                self.services.borrow_mut().skip_local_server_tick =
+                    self.clock.skip_local_server_tick(!self.multiplayer);
+                *self.cursor_drawn = ui.cursor_drawn;
+            }
+            ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::FinishDelete { page } => {
                 let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
                     ui.with_widget(page, (), |w, ui| {
@@ -3022,6 +3042,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        // `G_SpaceColor` as the last space state left it.
+        app.space_color = cx.core.space_color;
+        app.clear_color = cx.core.space_color;
+        app.clear_next = cx.core.space_color;
         // The loaded effect types from the space state's first effect on.
         app.effects.types = crate::space_effects::walk_types(&app.weapon_data.effects.types);
         if let Some(link) = cx.core.link.as_mut() {
@@ -3093,8 +3117,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .core
             .keymap
             .unregister_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
-        // The scene's models go with the space state.
+        // The scene's models go with the space state; `G_SpaceColor` stays.
         if let Some(app) = self.app.as_mut() {
+            cx.core.space_color = app.space_color;
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
         }

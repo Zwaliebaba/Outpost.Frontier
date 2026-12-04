@@ -1065,6 +1065,28 @@ pub fn reset_panel(ui: &mut Ui) {
     });
 }
 
+/// `G_bNnKeepPanelOpen`: the bar's flag (found by its name), false
+/// without a bar.
+#[must_use]
+pub fn keep_panel_open(ui: &Ui) -> bool {
+    ui.find_by_name(CLASS)
+        .and_then(|bar| ui.widget::<NnMainButton>(bar))
+        .is_some_and(|b| b.keep_panel_open)
+}
+
+/// `NnMainButtonOnModalOpen`: the bar's `ClosePanel` (`G_NnMainButton`,
+/// found by its name); nothing without a bar.
+pub fn on_modal_open(ui: &mut Ui) {
+    let Some(bar) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(b) = w.as_any_mut().downcast_mut::<NnMainButton>() {
+            b.close_panel(ui, bar);
+        }
+    });
+}
+
 /// `NN_MainButton::FreeScaledBackground` on the bar (`G_NnMainButton`, found
 /// by its name): its "ScaledBackground" deleted.
 pub fn free_scaled_background(ui: &mut Ui) {
