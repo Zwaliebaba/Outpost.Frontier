@@ -433,6 +433,14 @@ pub trait ScriptSoundCalls {
     /// looping, bit 1 positioned, bit 2 streamed): its source, none for
     /// an unknown archetype or one that does not play.
     fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey>;
+    /// `PlayClientSoundArch(arch, key, &handle, 0)` with the key's flags
+    /// and position (`FEngineSoundKey`): the source, none for an unknown
+    /// archetype or one that does not play.
+    fn play_at(&mut self, sound_id: u32, flags: u8, position: [f32; 3]) -> Option<SourceKey>;
+    /// The source's `SetLooping` (slot 34).
+    fn set_source_looping(&mut self, source: SourceKey, looping: bool);
+    /// The source's `SetAttenuation` (slot 32).
+    fn set_source_db(&mut self, source: SourceKey, db: f32);
     /// `Archetype::ISound::IsStreamer`.
     fn is_streamer(&self, sound_id: u32) -> bool;
     /// The handle stopped (slot 24) and released.
@@ -483,6 +491,26 @@ pub trait ScriptSoundCalls {
 }
 
 impl ScriptSoundCalls for SoundLayer<'_, '_> {
+    fn play_at(&mut self, sound_id: u32, flags: u8, position: [f32; 3]) -> Option<SourceKey> {
+        let arch = self.sound.sound_by_id(sound_id)?;
+        let key = neuron_client::audio::client::PlayKey {
+            start: 0,
+            flags,
+            position,
+            attenuation: 0.0,
+        };
+        self.sound.play(&mut self.env, arch, Some(&key), true).1
+    }
+    fn set_source_looping(&mut self, source: SourceKey, looping: bool) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_looping(looping);
+        }
+    }
+    fn set_source_db(&mut self, source: SourceKey, db: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_attenuation(db);
+        }
+    }
     fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey> {
         let arch = self.sound.sound_by_id(sound_id)?;
         let key = neuron_client::audio::client::PlayKey {

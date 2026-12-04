@@ -335,7 +335,8 @@ impl NavBar {
             && !self.fading()
             && self.layout_delay <= 0.0
             && !self.is_animating()
-            && ui.cursor_drawn)
+            && ui.cursor_drawn
+            && !ui.services.nn_screen_up())
         {
             return;
         }

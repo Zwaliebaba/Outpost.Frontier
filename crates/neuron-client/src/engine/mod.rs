@@ -1123,6 +1123,16 @@ impl<B: Backend + 'static> Engine<B> {
             .apply_high_detail_textures(value, false);
     }
 
+    /// A material record performance option (`AtmosphereMaterialConfig`,
+    /// record 1; `HUDAnimConfig`, record 4;
+    /// [`RenderStack::apply_material_record_option`]).
+    pub fn apply_material_record_option(&self, record: u32, value: f32) {
+        self.render
+            .borrow_mut()
+            .stack
+            .apply_material_record_option(record, value);
+    }
+
     /// The render device (through the render side).
     pub fn device(&self) -> RefMut<'_, Device<B>> {
         RefMut::map(self.render.borrow_mut(), |s| &mut s.stack.shading.device)
