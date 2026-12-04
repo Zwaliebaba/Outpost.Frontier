@@ -441,6 +441,42 @@ pub fn show_system_arrival(ui: &mut Ui, id: NodeId, system_strid: i32, reset_del
     }
 }
 
+/// `NnArrivalText::ShowNamedArrival(name_ids)` on the window `id`: it does
+/// not wait for the letterbox; with a name and a system, "%s, %s System."
+/// with the name and the system, upper case, the caption's text, and the
+/// delay 2.
+pub fn show_named_arrival(ui: &mut Ui, id: NodeId, name_ids: u32, system_strid: i32) {
+    let Some(w) = ui.widget_mut::<NnArrivalText>(id) else {
+        return;
+    };
+    w.wait_for_letterbox = false;
+    let caption = w.caption;
+    if name_ids == 0 || system_strid == 0 {
+        return;
+    }
+    let catalogs = ui.catalogs.clone();
+    let catalogs = catalogs.as_deref();
+    let half = SCRATCH_CHARS / 2;
+    let format = ids_text(catalogs, IDS_NAMED_FORMAT, FORMAT_CHARS);
+    let name = ids_text(catalogs, name_ids, half);
+    let system = ids_text(catalogs, system_strid.cast_unsigned(), half);
+    let text = char_upper(&format_strings(&format, &[&name, &system]));
+    if let Some(c) = caption {
+        ui.property(c, Property::SetText(Some(&text)));
+    }
+    if let Some(w) = ui.widget_mut::<NnArrivalText>(id) {
+        w.delay = 2.0;
+    }
+}
+
+/// `NnArrivalTextShowNamed(name_ids)`: [`ensure`], then
+/// `ShowNamedArrival`.
+pub fn show_named(ui: &mut Ui, window: &mut Option<NodeId>, name_ids: u32, system_strid: i32) {
+    if let Some(id) = ensure(ui, window) {
+        show_named_arrival(ui, id, name_ids, system_strid);
+    }
+}
+
 /// `kArrivalSecondsPerChar`: the caption types a character each 0.06 s.
 const SECONDS_PER_CHAR: f32 = 0.06;
 
@@ -599,6 +635,23 @@ mod tests {
             0.0,
             "clamped at 0"
         );
+    }
+
+    #[test]
+    fn the_named_arrival_needs_a_name_and_a_system_and_holds_two_seconds() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        show_named(&mut ui, &mut window, 0, 9);
+        let id = window.expect("the window is made without a name");
+        let delay = |ui: &Ui| ui.widget::<NnArrivalText>(id).expect("live").delay;
+        assert_eq!(delay(&ui), 4.0, "Create's delay, untouched");
+        assert!(!ui.widget::<NnArrivalText>(id).unwrap().wait_for_letterbox);
+        show_named(&mut ui, &mut window, 7, 0);
+        assert_eq!(delay(&ui), 4.0, "no system");
+        show_named(&mut ui, &mut window, 7, 9);
+        assert_eq!(window, Some(id));
+        assert_eq!(delay(&ui), 2.0);
     }
 
     #[test]

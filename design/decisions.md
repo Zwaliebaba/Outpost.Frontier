@@ -253,12 +253,18 @@ The permitted licences are listed in `deny.toml`. In use so far:
 - `proptest` 1 (MIT or Apache-2.0; default features off, `std` only):
   a dev-dependency of `game-sim`, the protocol property tests (P2.2).
 - `windows` 0.62.2 (MIT or Apache-2.0; features `Win32_Foundation`,
-  `Win32_Graphics_Direct3D`, `Win32_Graphics_Direct3D12`,
-  `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`, `Win32_Graphics_Gdi`,
-  `Win32_Security`, `Win32_Security_Cryptography`, `Win32_System_Com`,
-  `Win32_System_LibraryLoader`, `Win32_System_Registry`,
-  `Win32_System_Threading`, `Win32_UI_HiDpi`, `Win32_UI_Shell`,
-  `Win32_UI_WindowsAndMessaging`): `neuron-client::platform` only, behind
+  `Win32_Globalization`, `Win32_Graphics_Direct3D`,
+  `Win32_Graphics_Direct3D12`, `Win32_Graphics_DirectWrite`,
+  `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`, `Win32_Graphics_Gdi`,
+  `Win32_Media_Audio`, `Win32_Media_Audio_XAudio2`,
+  `Win32_Media_MediaFoundation`, `Win32_Security`,
+  `Win32_Security_Cryptography`, `Win32_Storage_FileSystem`,
+  `Win32_System_Com`, `Win32_System_LibraryLoader`, `Win32_System_Registry`,
+  `Win32_System_SystemInformation`, `Win32_System_Threading`,
+  `Win32_System_WindowsProgramming`, `Win32_UI_HiDpi`, `Win32_UI_Input`,
+  `Win32_UI_Input_Ime`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Shell`,
+  `Win32_UI_WindowsAndMessaging`; the list brought in step with the
+  workspace `Cargo.toml` on 2026-12-04): `neuron-client::platform` only, behind
   `cfg(windows)` (P4.2, record 0004 point 19). Pinned when P4.2 started,
   2026-11-18. P4.1 added `Gdi` (monitor rectangles only, no GDI text),
   `HiDpi`, `Shell` and `Com` (the Documents folder), `Registry` (the
@@ -273,7 +279,10 @@ The permitted licences are listed in `deny.toml`. In use so far:
   documented IMM32 calls of T7; `platform::input` and `platform::ime`,
   proposed 2026-11-18); P4.12 added `Graphics_DirectWrite` for the font
   backend (`platform::dwrite`,
-  proposed 2026-11-18).
+  proposed 2026-11-18). G5.5 added `Globalization` for the save records'
+  date and time in the system locale (`platform::locale`, D1301's
+  decision; stream A, 2026-12-04, with the conductor's go-ahead and the
+  owner's veto open).
 - `symphonia` 0.6.1 (MPL-2.0; default features off, feature `mp3` only,
   which brings `symphonia-core`, `symphonia-bundle-mp3` and
   `symphonia-metadata`, with `bitflags`, `bytemuck`, `lazy_static`, `libm`,

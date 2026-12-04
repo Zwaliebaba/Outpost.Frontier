@@ -207,9 +207,10 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
 
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
-/// with its body's parameters ([`crate::jump::switch_system`]), the old
-/// system's client records go but the ship's (`StarSysLeave`'s
-/// `ClientObjDb_ClearExcept`; its other parts are D1425's), the star
+/// with its body's parameters ([`crate::jump::switch_system`]), the trade
+/// lanes' nodes go (`TradeLaneShutdown`) and the old system's client
+/// records but the ship's (`StarSysLeave`'s `ClientObjDb_ClearExcept`; its
+/// other parts are D1425's), the star
 /// system is entered (`StarSysEnter`), and the local server hears
 /// `SystemSwitchOutComplete`
 /// with the ship's id. The new system comes back.
@@ -232,14 +233,18 @@ where
         .find(ship_id, 1)
         .and_then(|(_, o)| o.handle);
     let objects = &mut link.receiver.objects;
+    let lanes = &mut link.receiver.lanes;
     let mut enter = |w: &mut World| {
-        // `StarSysLeave(player)`'s `ClientObjDb_ClearExcept`: the old
-        // system's records go, the player's ship stays.
-        let keep: Vec<_> = objects
-            .find(ship_id, 1)
-            .map(|(k, _)| k)
-            .into_iter()
-            .collect();
+        let player = objects.find(ship_id, 1).map(|(k, _)| k);
+        // `StarSysLeave(player)`'s `TradeLaneShutdown`, then its
+        // `ClientObjDb_ClearExcept`: the old system's records go, the
+        // player's ship stays.
+        lanes.shutdown(&crate::tradelane::LaneView {
+            world: &*w,
+            objects: &*objects,
+            player,
+        });
+        let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
@@ -853,6 +858,9 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
     pub hit_effects: crate::hit_effects::HitEffects,
+    /// The player's ship's hits since the HUD last took them, for its
+    /// damage arrows (D1117).
+    pub damage_flashes: Vec<crate::hud::damage_indicator::DamageFlash>,
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
@@ -979,6 +987,7 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
+            damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
@@ -1300,7 +1309,7 @@ where
         run_fuses(app, link, world, &mut weapons, |f, cx| f.burn(dt, cx));
     }
     if !skip_local_server_tick {
-        let mut hits = Vec::new();
+        let mut hits = crate::space_frame::FrameHits::default();
         let reports = crate::space_frame::simulate(
             world,
             &link.receiver.objects,
@@ -1309,7 +1318,8 @@ where
             dt,
             &mut hits,
         );
-        munition_hits(app, link, world, &mut weapons, &hits);
+        munition_hits(app, link, world, &mut weapons, &hits.munitions);
+        note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(ToServer::Client(m));
         }
@@ -1721,6 +1731,43 @@ pub fn remote_fire<T>(
             .weapons
             .fire_weapons(&mut cx, h, &fire.hardpoints, Some(target), 0);
     }
+}
+
+/// The player's ship's hits of the collision pass, for the HUD's damage
+/// arrows ([`crate::hud::damage_indicator::DamageFlash`]): a collision's
+/// contact point (`Slot1a0`), a munition's point and velocity (`Slot1a4`),
+/// and the blasts that reached it, in that order.
+fn note_damage_flashes<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    hits: &crate::space_frame::FrameHits,
+) {
+    use crate::hud::damage_indicator::DamageFlash;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let Some(ship) = ship else {
+        app.destruction.damage_flashes.clear();
+        return;
+    };
+    for &(h, at) in &hits.collisions {
+        if h == ship {
+            app.damage_flashes.push(DamageFlash::FromPosition(at));
+        }
+    }
+    for hit in &hits.munitions {
+        if hit.target == ship {
+            app.damage_flashes.push(DamageFlash::AlongRay {
+                origin: hit.point,
+                direction: hit.velocity,
+            });
+        }
+    }
+    let blasts = std::mem::take(&mut app.destruction.damage_flashes);
+    app.damage_flashes
+        .extend(blasts.into_iter().map(DamageFlash::Towards));
 }
 
 /// The effects of the collision pass's munition hits

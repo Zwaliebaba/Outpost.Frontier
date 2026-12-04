@@ -229,7 +229,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         run.force_display(&mut block);
     }
     let desktop = machine::desktop_size();
-    let taken =
+    let mut taken =
         render_mode::select_initial(&block, &render_mode::AdapterFacts::direct3d12(desktop))
             .ok_or_else(|| failure("no display mode could be made".into()))?;
     let mode = DisplayMode {
@@ -748,6 +748,57 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if let Some(gamma) = cx.core.services.borrow_mut().gamma.take() {
             cx.interface.apply_gamma(gamma);
         }
+        // `SetRenderModeWithFallback(g_client.window, &Mode)` for each mode
+        // the preferences window set (`TryApplyVideoMode`): `g_display`
+        // with the mode's size and depth through `RenderMgrCreateBuffers`
+        // (the current mode again when the device cannot make it), the
+        // window's layout (before the buffers in full screen, after them
+        // windowed), the engine's new buffers, gamma, viewport, fonts and
+        // interface surface, `g_display`, and the current state's `Resize`.
+        for asked in std::mem::take(&mut cx.core.video_modes) {
+            let wanted = startup_config::DisplayMode {
+                width: asked.width.cast_unsigned(),
+                height: asked.height.cast_unsigned(),
+                color_bpp: asked.color_bpp,
+                ..taken
+            };
+            let Some(made) = render_mode::create_buffers(&wanted, desktop)
+                .or_else(|| render_mode::create_buffers(&taken, desktop))
+            else {
+                continue;
+            };
+            let mode = DisplayMode {
+                width: made.width,
+                height: made.height,
+                fullscreen: made.fullscreen,
+            };
+            let layout = |window: &mut Option<Window>| {
+                if let Some(w) = window.as_mut()
+                    && let Err(e) = w.apply(mode)
+                {
+                    eprintln!("the window's layout for the new mode failed: {e}");
+                }
+            };
+            if made.fullscreen {
+                layout(&mut window);
+            }
+            cx.interface.set_display_mode(mode);
+            if !made.fullscreen {
+                layout(&mut window);
+            }
+            taken = made;
+            cx.core.perf_display = Some(render_mode::perf_display(&taken));
+            cx.core.preferences.display = nn_preferences::DisplayMode {
+                width: taken.width.cast_signed(),
+                height: taken.height.cast_signed(),
+                color_bpp: taken.color_bpp,
+            };
+            states.resize_current(
+                &mut cx,
+                taken.width.cast_signed(),
+                taken.height.cast_signed(),
+            );
+        }
         if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
             && let Some(w) = window.take()
         {
@@ -806,6 +857,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .jumps
                 .player_tunnel(l.receiver.player.character_id)
         });
+        let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
+            l.receiver
+                .jumps
+                .player_in_tunnel(l.receiver.player.character_id)
+                .is_some()
+        });
         let view = cx
             .core
             .session
@@ -820,6 +877,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         objects,
                         view,
                         tunnel,
+                        in_tunnel,
                     })
                 }
                 _ => space_effects::Frame::Free(effects),

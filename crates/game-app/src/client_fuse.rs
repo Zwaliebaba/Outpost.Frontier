@@ -29,10 +29,10 @@
 //! ([`crate::camera_particles`]) at the object.
 //!
 //! Not here: `start_explosion`'s `Action_Explode` is marked triggered
-//! without its effect (D2031);
-//! the actions' archetype references (`Load`, `UnLoad`) are not kept; and
-//! a ship's `DEATH_COMM_FUSE` notice to a following player
-//! (`FClientShipGameobj::Slot1c0`) is not sent.
+//! without its effect, and the actions' archetype references (`Load`,
+//! `UnLoad`) are not kept (D2031).
+//! A ship's lit `DEATH_COMM_FUSE` tells a following player's behaviour
+//! manager (`FClientShipGameobj::Slot1c0`).
 
 use std::collections::BTreeMap;
 
@@ -464,6 +464,41 @@ pub struct FuseCx<'a> {
     pub camera: Option<(u32, Vector)>,
 }
 
+/// `FClientShipGameobj::Slot1c0`'s tail: a ship whose `DEATH_COMM_FUSE`
+/// was lit tells each formation follower, then each follow follower, that
+/// is the player's ship and has a behaviour manager (`IBehaviorManager`
+/// slot 0 with 7 and the ship's id, [`World::fuse_event`]). The server's
+/// `Ship::light_fuse` tells the others.
+fn death_comm_to_player(key: GameobjKey, cx: &mut FuseCx<'_>) {
+    let Some(h) = cx.objects.get(key).and_then(|o| o.handle) else {
+        return;
+    };
+    let Some(o) = cx.world.get(h) else {
+        return;
+    };
+    let id = o.simple.id;
+    let Some(ship) = o.as_ship() else {
+        return;
+    };
+    let followers: Vec<ObjHandle> = ship
+        .formation_followers
+        .iter()
+        .chain(&ship.follow_followers)
+        .flatten()
+        .copied()
+        .collect();
+    for follower in followers {
+        let player = cx
+            .world
+            .get(follower)
+            .and_then(|f| f.as_ship())
+            .is_some_and(|s| s.is_player);
+        if player {
+            cx.world.fuse_event(follower, id);
+        }
+    }
+}
+
 /// A `SendServerBurnFuse` the receiver queued for the space frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FuseMessage {
@@ -486,7 +521,9 @@ impl ClientFuses {
     pub fn receive(&mut self, db: &ClientFuseDb, message: &FuseMessage, cx: &mut FuseCx<'_>) {
         let info = &message.info;
         if info.lit != 0 {
-            self.ignite(db, message.key, info, cx);
+            if self.ignite(db, message.key, info, cx) && info.fuse_id == create_id(b"death_comm") {
+                death_comm_to_player(message.key, cx);
+            }
         } else {
             self.unburn(message.key, info, cx);
         }
