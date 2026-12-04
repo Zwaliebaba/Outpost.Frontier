@@ -307,6 +307,13 @@ fn dealer_windows(
     neuronet::register(&mut ui.factory);
     let mut bar = None;
     main_button::system_init(ui, &mut bar, true, true);
+    // At the base, as the run's client: the cursor drawn and the player
+    // docked, so the bar's draw keeps the open panel (its pick is not
+    // blocked).
+    ui.cursor_drawn = true;
+    if let Some(b) = bar.and_then(|b| ui.widget_mut::<main_button::NnMainButton>(b)) {
+        b.gates.docked = true;
+    }
     let button = ui
         .find_by_name(b"NNInventoryButton")
         .expect("the bar's inventory button");
