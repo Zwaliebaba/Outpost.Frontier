@@ -1448,9 +1448,9 @@ impl RequestParts<'_> {
 
 /// The Load Game page's rows: one per record of the character list, the
 /// data word its place from 1. A record's text is its description or its
-/// `DescripStrId` (`NnLoadSaveEntryText`), its ship's and system's names
-/// those `ShowDetails` writes, from the session's game data; its time is
-/// not given yet (D1110).
+/// `DescripStrId` (`NnLoadSaveEntryText`), its time `filetime_to_wstring`'s
+/// (the system locale's, D1301) and its ship's and system's names those
+/// `ShowDetails` writes, from the session's game data.
 fn roster_rows(
     link: Option<&ClientLink<LocalClientEnd>>,
     data: Option<&game_sim::data::config::GameData>,
@@ -1501,7 +1501,10 @@ fn roster_rows(
             } else {
                 r.description.clone()
             },
-            time: Vec::new(),
+            time: neuron_client::text::time::filetime_to_wstring(
+                r.timestamp_low,
+                r.timestamp_high,
+            ),
             data,
             is_restart: r.is_restart != 0,
             details: RowDetails {
