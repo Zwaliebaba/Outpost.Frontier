@@ -25,10 +25,10 @@
 //!
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder; without it the
 //! test prints a notice. `OUTPOST_PORT_RUNS` names the port runs a branch's
-//! job runs (unset or empty: all of them) for direction 1; a point whose port
-//! run did not run is reported as such. Direction 2's runs are made for every
-//! point. A comparison that judges nothing fails, unless every point of that
-//! direction is reported under a temporary row.
+//! job runs (unset or empty: all of them), in both directions (the port's
+//! saves are written for those points only); a point whose port run did not
+//! run is reported as such. A comparison that judges nothing fails, unless
+//! every point of that direction is reported under a temporary row.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -98,7 +98,20 @@ fn last_dump(dir: &Path) -> Option<u32> {
 fn first_difference(cpp: &[String], port: &[String]) -> Option<String> {
     for (i, (c, p)) in cpp.iter().zip(port).enumerate() {
         if c != p {
-            return Some(format!("line {}: C++ `{c}`, port `{p}`", i + 1));
+            // The next lines of both, for the cause.
+            let next = |side: &[String]| {
+                side.iter()
+                    .skip(i + 1)
+                    .take(4)
+                    .map(|l| format!("\n      {l}"))
+                    .collect::<String>()
+            };
+            return Some(format!(
+                "line {}: C++ `{c}`, port `{p}`\n    C++ then:{}\n    port then:{}",
+                i + 1,
+                next(cpp),
+                next(port)
+            ));
         }
     }
     (cpp.len() != port.len()).then(|| {
@@ -207,7 +220,11 @@ fn compare(
             }
             Some(diff) => {
                 println!("{} ({run}): {diff}", p.name);
-                row(report, &c.len().to_string(), &diff.replace('|', "\\|"));
+                row(
+                    report,
+                    &c.len().to_string(),
+                    &diff.replace('|', "\\|").replace('\n', " "),
+                );
                 if reported.is_none() {
                     failures.push(format!("{} ({run}): {diff}", p.name));
                 }
@@ -250,7 +267,7 @@ fn the_saves_interchange_both_ways() {
         &root,
         |p| format!("x-{}", p.cpp),
         |p| format!("y-{}", p.cpp),
-        false,
+        true,
         |p| p.reported2.as_ref(),
         &mut report,
         &mut failures,

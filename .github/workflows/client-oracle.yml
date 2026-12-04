@@ -1019,6 +1019,16 @@ jobs:
         run: |
           cargo test --locked -p outpost-frontier --test save_interchange_port -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Each port save's lines that differ from the save it was written from, for the
+          # comparison's causes.
+          Get-ChildItem "$env:RUNNER_TEMP\oracle-out" -Directory | ForEach-Object {
+            $port = Get-ChildItem "$($_.FullName)\user-port" -Recurse -Filter 'AutoSave.fl' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $start = Get-ChildItem "$($_.FullName)\user-start" -Recurse -Filter 'AutoSave.fl' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($port -and $start) {
+              Write-Host "== $($_.Name): the port's AutoSave.fl against user-start's"
+              Compare-Object (Get-Content $start.FullName) (Get-Content $port.FullName) | ForEach-Object { Write-Host "$($_.SideIndicator) $($_.InputObject)" }
+            }
+          }
       - name: Run the C++ client on the port's saves
         # A warm-up first (menu_walk.txt from a fresh per-user state, as the build job's run w),
         # so the runs after it find the registry key the build job's runs found. Then, for each
