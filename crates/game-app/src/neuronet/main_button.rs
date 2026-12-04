@@ -1028,19 +1028,6 @@ pub fn has_active_panel(ui: &Ui, window: Option<NodeId>) -> bool {
         .is_some_and(NnMainButton::has_active_panel)
 }
 
-/// `NnMainButtonOnModalOpen`: the bar's (`G_NnMainButton`, found by its
-/// name) `ClosePanel`, nothing without a bar.
-pub fn on_modal_open(ui: &mut Ui) {
-    let Some(bar) = ui.find_by_name(CLASS) else {
-        return;
-    };
-    ui.with_widget(bar, (), |w, ui| {
-        if let Some(b) = w.as_any_mut().downcast_mut::<NnMainButton>() {
-            b.close_panel(ui, bar);
-        }
-    });
-}
-
 /// `NN_MainButton::ResetPanel` on the bar (`G_NnMainButton`, found by its
 /// name): the open button hidden and forgotten, the scaled background
 /// deleted, then the mover's `Finish`, which jumps a running slide to its
