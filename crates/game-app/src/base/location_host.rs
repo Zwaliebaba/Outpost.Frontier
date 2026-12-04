@@ -1658,6 +1658,7 @@ impl LocationHost for ClientLocationHost<'_> {
             launch,
             ..
         } = calls;
+        self.hand_panel_hold();
         if launch {
             // `GfObjectShip()`: the player's ship on the room's pad. With
             // its pad's launching script, `PlayLaunchScript`; else
@@ -1801,6 +1802,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 done.push((*room, d));
             }
         }
+        self.hand_panel_hold();
         done
     }
     fn update_flashlights(&mut self, dt: f32) {
@@ -2096,6 +2098,32 @@ impl NavBarCalls for NavCalls<'_> {
 }
 
 impl ClientLocationHost<'_> {
+    /// `G_bNnKeepPanelOpen` as the room camera moves last wrote it (the
+    /// rooms in order, the last write kept), handed to the NeuroNet panel
+    /// (`NN_MainButton`'s `keep_panel_open`). Nothing without a write.
+    fn hand_panel_hold(&mut self) {
+        let mut hold = None;
+        for runtime in self.runtimes.values_mut() {
+            if let Some(h) = runtime.camera_move.take_panel_hold() {
+                hold = Some(h);
+            }
+        }
+        let (Some(hold), Some(ui)) = (hold, self.ui.as_deref_mut()) else {
+            return;
+        };
+        let Some(panel) = ui.find_by_name(crate::neuronet::main_button::CLASS) else {
+            return;
+        };
+        ui.with_widget(panel, (), |w, _| {
+            if let Some(bar) = w
+                .as_any_mut()
+                .downcast_mut::<crate::neuronet::main_button::NnMainButton>()
+            {
+                bar.keep_panel_open = hold;
+            }
+        });
+    }
+
     /// `NavBar::StartScript`'s sequence on `room`: the script `name` at
     /// the identity frame, bind mode 0, the letterbox and fade flags,
     /// spatial on, no camera restore, priority 1 and `NavBar::ScriptDone`
@@ -2392,6 +2420,35 @@ mod tests {
         );
         assert!(host.sync_failed);
         assert_eq!(host.read_room(b"missing.ini"), RoomData::default());
+    }
+
+    #[test]
+    fn the_room_camera_moves_hold_the_neuronet_panel_open() {
+        use crate::neuronet::main_button::{CLASS, NnMainButton};
+        use neuron_client::ui::tree::Payload;
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let panel = ui
+            .create_by_class(Some(CLASS), CLASS, None, &mut Payload::None)
+            .expect("the NeuroNet bar");
+        let held = |ui: &Ui| ui.widget::<NnMainButton>(panel).map(|b| b.keep_panel_open);
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.game = Some(&game);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        host.runtimes.get_mut(&5).unwrap().camera_move.panel_hold = Some(true);
+        host.hand_panel_hold();
+        assert_eq!(held(host.ui.as_deref().unwrap()), Some(true));
+        // No write since: the panel keeps what it was given.
+        host.hand_panel_hold();
+        assert_eq!(held(host.ui.as_deref().unwrap()), Some(true));
+        host.runtimes.get_mut(&5).unwrap().camera_move.stop();
+        let _ = host.update_camera_moves(0.1);
+        assert_eq!(held(host.ui.as_deref().unwrap()), Some(false));
     }
 
     #[test]

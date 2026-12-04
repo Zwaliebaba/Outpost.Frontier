@@ -113,6 +113,12 @@ pub trait Environment<C> {
     fn space_app(&mut self) -> Option<&mut crate::space_state::SpaceApp> {
         None
     }
+
+    /// The colour the state's camera clears with (`GameCameraClear`'s
+    /// `+0xe9` to `+0xeb`); `None`, the default, clears black.
+    fn scene_clear_color(&mut self) -> Option<[u8; 3]> {
+        None
+    }
 }
 
 /// The camera a state's scene is drawn through: the space state's active
@@ -346,6 +352,12 @@ impl<C: StateHost> ClientStates<C> {
     pub fn space_app(&mut self) -> Option<&mut crate::space_state::SpaceApp> {
         let kind = self.current?;
         self.state(kind).space_app()
+    }
+
+    /// The current state's clear colour ([`Environment::scene_clear_color`]).
+    pub fn scene_clear_color(&mut self) -> Option<[u8; 3]> {
+        let kind = self.current?;
+        self.state(kind).scene_clear_color()
     }
 
     /// `CallClientStateUpdateSlot(dt)`: the current state's `Update`, the

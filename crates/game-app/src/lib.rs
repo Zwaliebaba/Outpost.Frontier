@@ -38,6 +38,7 @@ pub mod hud_camera;
 pub mod hud_events;
 pub mod input_router;
 pub mod intro;
+pub mod jump;
 pub mod keymap;
 pub mod loading_screen;
 pub mod login;
@@ -451,6 +452,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.hud_ini = hud_ini;
     cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());
@@ -684,13 +689,24 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             ui_input: Vec::new(),
             ui_updated: true,
             sounds_ticked,
+            // The states tick the material animations where the C++'s do.
+            materials_ticked_by_states: true,
             fade: None,
+            clear: None,
         };
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
         // The space state's active camera, else the still one.
         let mut scene_camera = states.scene_camera();
+        // `GameCameraClear`: the space camera's colour, with the letterbox
+        // showing the bars black.
+        input.clear = states
+            .scene_clear_color()
+            .map(|colour| neuron_client::engine::CameraClear {
+                colour,
+                letterbox: cx.core.cinema.letterbox.visible(),
+            });
         // `DrawFade(camera)` after the interface: the space state's (with the
         // space camera) and the base's (with the room camera), the two
         // states that step the fade, while the server's tick runs.
