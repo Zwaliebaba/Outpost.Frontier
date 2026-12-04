@@ -19,6 +19,7 @@
 #include "common_misc.h"
 #include "common_universe.h"
 #include "effect_base.h"
+#include "vis_effect_arch.h" // Oracle instrumentation (P0.5): FVisEffectArch's nickname
 #include "effect_vertex_batch.h"
 #include "engine_light.h"
 #include "effect_type_info.h"
@@ -1557,6 +1558,35 @@ namespace
     // of the field.
 
     // (Cam, Dt, TypeIndex) — walk the field[Type] with death/LOD arms.
+    // Oracle instrumentation (P0.5): an "fxobj" record of each particle effect the walk looks at
+    // (the combat scene's explosion, D2036), into the scene's record set (OracleSceneRecord): the
+    // type bucket and type id, the visual effect's nickname, the local translation (+0x34) and
+    // engine index (+0x40), the visibility answer, the head's flags (+0x08), and FParticleEffect's
+    // radius (+0x74), run time left (+0x78), flags (+0x7c) and PARTICLEFX_LOD blend (+0x80).
+    void OracleOnEffectWalk(int TypeIndex, unsigned char const* E, unsigned char UpdateOk)
+    {
+        // The particle buckets only: the beams' buckets (0x2c..0x2e) hold FBeamEffects, whose
+        // +0x04 is not a visual effect and which end before +0x74.
+        if (!OracleModeActive() || TypeIndex < 0 || TypeIndex >= 0x2b)
+            return;
+        FEffectBase const* const Base = reinterpret_cast<FEffectBase const*>(E);
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "fxobj");
+        J.Int("bucket", TypeIndex);
+        J.Uint("type", *reinterpret_cast<unsigned const*>(E + 0x5c));
+        J.Str("vis", Base->Vis != nullptr && Base->Vis->Nickname != nullptr ? Base->Vis->Nickname : "");
+        J.FloatArray("pos", reinterpret_cast<float const*>(E + 0x34), 3);
+        J.Int("instance", *reinterpret_cast<int const*>(E + 0x40));
+        J.Bool("visible", UpdateOk != 0);
+        J.Uint("flags", *reinterpret_cast<unsigned char const*>(E + 0x08));
+        J.Float("radius", *reinterpret_cast<float const*>(E + 0x74));
+        J.Float("run_time", *reinterpret_cast<float const*>(E + 0x78));
+        J.Uint("pflags", *reinterpret_cast<unsigned char const*>(E + 0x7c));
+        J.Float("lod", *reinterpret_cast<float const*>(E + 0x80));
+        OracleSceneRecord(J.Finish());
+    }
+
     void EffectTypeBucketWalk(FSpaceCamera* Cam, float Dt, int TypeIndex)
     {
         // `MOV EAX,[TypeIndex*0xc + the field]` -- no range test.
@@ -1597,6 +1627,7 @@ namespace
             typedef unsigned char(__thiscall * FSlot10)(void*);
             FEffectBase* const TypedEffect = (FEffectBase*)Effect;
             unsigned char const UpdateOk = TypedEffect->UpdateVisibility(Dt, Cam);
+            OracleOnEffectWalk(TypeIndex, E, UpdateOk); // Oracle instrumentation (P0.5)
 
             // the routine(+0x5c)->+0x14 (EXIST_OFFSCREEN), read without a null test.
             FEffectTypeInfo const* const Info =

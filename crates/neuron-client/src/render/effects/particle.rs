@@ -225,6 +225,16 @@ pub fn start_particle<K: SpaceEffect>(
 }
 
 impl SpaceEffect for ParticleEffect {
+    fn particle_fields(&self) -> Option<crate::render::effects::set::ParticleFields<'_>> {
+        Some(crate::render::effects::set::ParticleFields {
+            vis: self.vis.as_ref().map_or(&[][..], |v| &v.nickname[..]),
+            radius: self.radius,
+            run_time: self.run_time,
+            flags: self.flags,
+            lod: self.lod,
+        })
+    }
+
     fn base(&self) -> &EffectBase {
         &self.base
     }
@@ -603,6 +613,56 @@ mod tests {
             fx.calls
                 .last()
                 .is_some_and(|c| c.contains("null archetype"))
+        );
+    }
+
+    /// With notes on, the walk notes each particle effect it looks at
+    /// (the oracle's `fxobj` record, D2036): its bucket, visual effect,
+    /// translation, visibility and fields; without, none.
+    #[test]
+    fn the_walk_notes_its_particle_effects_when_asked() {
+        let types = types();
+        let mut fx = Recorder::default();
+        let mut set = EffectSet::default();
+        let mut effect = ParticleEffect::new(0);
+        effect.base.local.translation = Vector::new(0.0, 0.0, -100.0);
+        let id = set.insert(effect);
+        start_particle(
+            &mut set,
+            id,
+            Some(&arch()),
+            &frame(&types, 0.5),
+            &mut fx,
+            |p| p,
+        );
+        set.release(id, &mut fx);
+        let mut batch = EffectVertexBatch::default();
+        set.walk(TYPE, 0.1, &CAM, &frame(&types, 0.5), &mut batch, &mut fx);
+        assert!(set.notes.is_none());
+        // The note is taken after the visibility and before `TickDraw`,
+        // as the C++ record is: the fields as the frame begins.
+        let effect = set.get(id).expect("running").clone();
+        set.notes = Some(Vec::new());
+        set.walk(TYPE, 0.1, &CAM, &frame(&types, 0.5), &mut batch, &mut fx);
+        let notes = set.notes.take().expect("the notes");
+        assert_eq!(notes.len(), 1);
+        let note = &notes[0];
+        assert_eq!(note.bucket, TYPE);
+        assert_eq!(note.pos, [0.0, 0.0, -100.0]);
+        assert!(note.visible);
+        assert_eq!(
+            (note.radius, note.run_time, note.lod),
+            (effect.radius, effect.run_time, effect.lod)
+        );
+        // The visibility answer sets the flags' bit 0 before the note.
+        assert_eq!(note.pflags, effect.flags | 1);
+        assert_eq!(
+            note.vis,
+            effect
+                .vis
+                .as_ref()
+                .map(|v| v.nickname.clone())
+                .unwrap_or_default()
         );
     }
 
