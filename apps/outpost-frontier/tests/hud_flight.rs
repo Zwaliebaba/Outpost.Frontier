@@ -1201,6 +1201,35 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        // The NPC name builder's draws (`FactionProps.cpp`'s picks, Content
+        // RVAs 757973 to 761575; the port's `npc_names.rs`) and the other
+        // server draws beside them (`dispatch.rs`, `rand_enc.rs`), each
+        // with the other side's record at the same place.
+        let rva = |line: &str| -> Option<u64> {
+            let at = line.find("\"rva\":")? + 6;
+            let rest = &line[at..];
+            rest[..rest.find([',', '}'])?].parse().ok()
+        };
+        let is_name = |line: &str| {
+            (line.contains("Content.dll")
+                && rva(line).is_some_and(|r| (757_973..=761_575).contains(&r)))
+                || ["npc_names.rs", "dispatch.rs", "rand_enc.rs"]
+                    .iter()
+                    .any(|f| line.contains(f))
+        };
+        let names: String = (0..cpp_lines.len().max(port_lines.len()))
+            .filter(|&k| {
+                cpp_lines.get(k).is_some_and(|l| is_name(l))
+                    || port_lines.get(k).is_some_and(|l| is_name(l))
+            })
+            .map(|k| {
+                format!(
+                    "  {} | {}\n",
+                    cpp_lines.get(k).map_or("-", |l| l.as_str()),
+                    port_lines.get(k).map_or("-", |l| l.as_str())
+                )
+            })
+            .collect();
         let around = |list: &[&String]| {
             list[i.saturating_sub(6).min(list.len())..(i + 6).min(list.len())]
                 .iter()
@@ -1219,7 +1248,8 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
              C++ callers from there, frames {frame} to {}:\n{}\n\
              port callers from there, frames {frame} to {}:\n{}\n\
              C++ callers of all of frame {frame}:\n{}\n\
-             port callers of all of frame {frame}:\n{}",
+             port callers of all of frame {frame}:\n{}\n\
+             the names' draws side by side (C++ | port at the same place):\n{}",
             i + 1,
             cpp[i],
             port.get(i),
@@ -1235,6 +1265,7 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
             tally(&port_lines, i, frame..=frame + 4),
             whole(&cpp_lines, frame),
             whole(&port_lines, frame),
+            names,
         );
     }
     println!(
