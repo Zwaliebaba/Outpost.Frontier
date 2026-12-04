@@ -202,6 +202,8 @@ namespace
 
         unsigned AutoDumpFrame;
         std::string AutoLabel;
+        // OracleMissionTrace asked Content.dll for the live mission trace.
+        bool bMissionTrace;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -1568,6 +1570,34 @@ namespace
         OracleWriteRecord(kOracleServer, J.Finish());
     }
 
+    // The live mission trace (Gate G5.1's run o1, the owner's M01A launch, 2026-12-04): once
+    // Content.dll is loaded in-process, its export OracleMissionTraceLive, found by name so the
+    // client needs no import of it, writes every mission script's trigger records to
+    // <out>\mission.jsonl with the frame this counter holds. Asked once; a session `mtrace` record
+    // says whether it took.
+    void OracleMissionTrace()
+    {
+        if (G.bMissionTrace)
+            return;
+        HMODULE const Content = GetModuleHandleA("Content.dll");
+        if (Content == nullptr)
+            return;
+        G.bMissionTrace = true;
+        typedef int(__cdecl * FTraceLive)(char const*, unsigned int const volatile*);
+        FTraceLive const TraceLive =
+            reinterpret_cast<FTraceLive>(GetProcAddress(Content, "OracleMissionTraceLive"));
+        int Result = -2;
+        if (TraceLive != nullptr)
+        {
+            std::string const Path = G.OutDir + "\\mission.jsonl";
+            Result = TraceLive(Path.c_str(), &G.Frame);
+        }
+        FOracleJson J;
+        Head(J, "mtrace");
+        J.Int("result", Result);
+        Session(J);
+    }
+
     // The player engine's cruise state as a frame begins, when it changed (P5.7, D2008):
     // whether the cruise is on (CEEngine +0x54) and the charge time so far (+0x50), the
     // fields HUD_CruiseProgress reads. Nothing without the player's ship or its engine.
@@ -1626,6 +1656,7 @@ void OracleFrameTick()
         return;
     G.Frame += 1;
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
+    OracleMissionTrace(); // the live mission trace, once Content.dll is there
     OracleCruise();      // the player's cruise as the previous frames left it
     OracleFade();        // the fade as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;

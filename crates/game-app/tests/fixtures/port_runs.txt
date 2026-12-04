@@ -12,7 +12,8 @@
 #   trees   comma-separated dump labels whose window trees are compared (compare::tree_records
 #           with compare::PORT_RUN's masks and tolerances), or - for none
 #   streams optional: comma-separated streams compared record by record up to the frame of the
-#           until dump, inclusive: iclient (iclient.jsonl), audio (audio.jsonl) and fade
+#           until dump, inclusive: iclient (iclient.jsonl), audio (audio.jsonl), mission
+#           (mission.jsonl, the server's trigger engine, judged without its frames) and fade
 #           (session.jsonl's fade records, OracleFade; the story missions' fades are judged by
 #           mission_runs_data.rs), or - for none; a line without the field compares none.
 #           Their masks are port_run_masks.txt's lines with the stream's file in the dump field

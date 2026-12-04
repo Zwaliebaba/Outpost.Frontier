@@ -26,6 +26,9 @@ pub enum Stream {
     /// `session.jsonl`'s `fade` records: the fade to black as each frame
     /// begins, when it changed (`OracleFade`).
     Fade,
+    /// `mission.jsonl`: the in-process server's trigger engine
+    /// (`OracleMissionTraceLive`), judged without the records' frames.
+    Mission,
 }
 
 impl Stream {
@@ -36,6 +39,7 @@ impl Stream {
             "iclient" => Some(Stream::IClient),
             "audio" => Some(Stream::Audio),
             "fade" => Some(Stream::Fade),
+            "mission" => Some(Stream::Mission),
             _ => None,
         }
     }
@@ -47,13 +51,19 @@ impl Stream {
             Stream::IClient => "iclient.jsonl",
             Stream::Audio => "audio.jsonl",
             Stream::Fade => "session.jsonl",
+            Stream::Mission => "mission.jsonl",
         }
     }
 
     fn from_file(file: &str) -> Option<Stream> {
-        [Stream::IClient, Stream::Audio, Stream::Fade]
-            .into_iter()
-            .find(|s| s.file() == file)
+        [
+            Stream::IClient,
+            Stream::Audio,
+            Stream::Fade,
+            Stream::Mission,
+        ]
+        .into_iter()
+        .find(|s| s.file() == file)
     }
 }
 
@@ -316,13 +326,36 @@ pub fn stream_records(
         .iter()
         .take_while(|l| record_frame(l).is_some_and(|f| f <= until))
         .filter(|l| stream != Stream::Fade || is_fade_record(l))
-        .cloned()
+        .map(|l| {
+            if stream == Stream::Mission {
+                without_frame(l)
+            } else {
+                l.clone()
+            }
+        })
         .collect();
     let active: Vec<&PortRunMask> = masks
         .iter()
         .filter(|m| m.run == run && m.stream == Some(stream))
         .collect();
     masked(&upto, &active, |m| format!("\"m\":\"{}\"", m.node), counts)
+}
+
+/// A record without its leading frame (`{"frame":N,` becomes `{`): the
+/// mission trace's records are judged in order, not by the frame each
+/// client's tick ran them on.
+#[must_use]
+pub fn without_frame(line: &str) -> String {
+    let Some(rest) = line.strip_prefix("{\"frame\":") else {
+        return line.to_owned();
+    };
+    let Some(end) = rest.find(|c: char| !c.is_ascii_digit()) else {
+        return line.to_owned();
+    };
+    match rest[end..].strip_prefix(',') {
+        Some(fields) => format!("{{{fields}"),
+        None => line.to_owned(),
+    }
 }
 
 /// A `session.jsonl` line is a `fade` record.
@@ -478,6 +511,20 @@ mod tests {
         let kept = stream_records(&late, 4, &[], "r", Stream::Audio, &mut Vec::new());
         assert_eq!(judge(&kept, &kept), Verdict::NothingJudged);
         assert_eq!(record_frame(r#"{"frame":291,"seq":2}"#), Some(291));
+        let mission = [
+            r#"{"frame":191,"rec":"activate","trigger":7}"#.to_owned(),
+            r#"{"frame":192,"rec":"fire","trigger":7,"event":4294967295}"#.to_owned(),
+            r#"{"frame":900,"rec":"state","from":0,"to":1}"#.to_owned(),
+        ];
+        let kept = stream_records(&mission, 192, &[], "r", Stream::Mission, &mut Vec::new());
+        assert_eq!(
+            kept,
+            [
+                r#"{"rec":"activate","trigger":7}"#,
+                r#"{"rec":"fire","trigger":7,"event":4294967295}"#
+            ]
+        );
+        assert_eq!(Stream::from_name("mission"), Some(Stream::Mission));
         assert_eq!(record_frame(r#"{"seq":2}"#), None);
     }
 
