@@ -1359,7 +1359,7 @@ where
             dt,
             &mut hits,
         );
-        munition_hits(app, link, world, &mut weapons, &hits.munitions);
+        frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(ToServer::Client(m));
@@ -1793,9 +1793,9 @@ fn note_damage_flashes<T>(
         app.destruction.damage_flashes.clear();
         return;
     };
-    for &(h, at) in &hits.collisions {
-        if h == ship {
-            app.damage_flashes.push(DamageFlash::FromPosition(at));
+    for c in &hits.collisions {
+        if c.target == ship {
+            app.damage_flashes.push(DamageFlash::FromPosition(c.point));
         }
     }
     for hit in &hits.munitions {
@@ -1811,18 +1811,19 @@ fn note_damage_flashes<T>(
         .extend(blasts.into_iter().map(DamageFlash::Towards));
 }
 
-/// The effects of the collision pass's munition hits
-/// ([`crate::hit_effects::HitEffects::slot_1a4`]), in their order.
-fn munition_hits<T>(
+/// The effects of the collision pass's munition hits and collisions
+/// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`), in the
+/// pass's order.
+fn frame_hits<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     world: &World,
     weapons: &mut WeaponsFrame<'_>,
-    hits: &[crate::hit_effects::MunitionHit],
+    hits: &crate::space_frame::FrameHits,
 ) {
     app.hit_effects
         .prune(&link.receiver.objects, &mut *weapons.fx);
-    if hits.is_empty() {
+    if hits.order.is_empty() {
         return;
     }
     let data = app.weapon_data.clone();
@@ -1844,8 +1845,15 @@ fn munition_hits<T>(
         surface_hits: app.surface_hits,
         splash_hits: app.splash_hits,
     };
-    for hit in hits {
-        app.hit_effects.slot_1a4(hit, &mut cx);
+    for call in &hits.order {
+        match *call {
+            crate::space_frame::FrameHit::Munition(i) => {
+                app.hit_effects.slot_1a4(&hits.munitions[i], &mut cx);
+            }
+            crate::space_frame::FrameHit::Collision(i) => {
+                app.hit_effects.slot_1a0(&hits.collisions[i], &mut cx);
+            }
+        }
     }
     link.receiver.objects.rand = rng;
 }
