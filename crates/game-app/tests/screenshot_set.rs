@@ -117,6 +117,72 @@ fn load(path: &Path) -> Result<RgbImage, String> {
     bmp::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The main menu's regions measured apart (D2033, the conductor's request
+/// of 2026-12-04): the strip at x 57 to 79 inside each of the five
+/// buttons, where the port drew a band brighter than the C++'s, and a
+/// control strip at x 90 to 112 over the same rows. Inclusive pixel
+/// bounds: (name, x0, x1, y0, y1).
+const MAIN_MENU_REGIONS: [(&str, u32, u32, u32, u32); 10] = [
+    ("band 1", 57, 79, 207, 251),
+    ("band 2", 57, 79, 288, 332),
+    ("band 3", 57, 79, 369, 414),
+    ("band 4", 57, 79, 451, 495),
+    ("band 5", 57, 79, 532, 577),
+    ("control 1", 90, 112, 207, 251),
+    ("control 2", 90, 112, 288, 332),
+    ("control 3", 90, 112, 369, 414),
+    ("control 4", 90, 112, 451, 495),
+    ("control 5", 90, 112, 532, 577),
+];
+
+/// One region's comparison: its pixel count, the pixels whose largest
+/// channel difference is above the metric's `t` (record 0004's 8), and the
+/// mean signed difference per channel (port − C++; red, green, blue).
+#[derive(Debug, PartialEq)]
+struct RegionDiff {
+    pixels: u32,
+    off: u32,
+    mean_signed: [f64; 3],
+}
+
+fn region_diff(cpp: &RgbImage, port: &RgbImage, x: (u32, u32), y: (u32, u32), t: u8) -> RegionDiff {
+    let (mut pixels, mut off, mut sum) = (0u32, 0u32, [0i64; 3]);
+    let w = cpp.width.min(port.width);
+    let h = cpp.height.min(port.height);
+    for py in y.0..=y.1.min(h.saturating_sub(1)) {
+        for px in x.0..=x.1.min(w.saturating_sub(1)) {
+            let (c, p) = (cpp.pixel(px, py), port.pixel(px, py));
+            let mut largest = 0u8;
+            for i in 0..3 {
+                sum[i] += i64::from(p[i]) - i64::from(c[i]);
+                largest = largest.max(p[i].abs_diff(c[i]));
+            }
+            pixels += 1;
+            off += u32::from(largest > t);
+        }
+    }
+    let n = f64::from(pixels.max(1));
+    RegionDiff {
+        pixels,
+        off,
+        mean_signed: sum.map(|v| v as f64 / n),
+    }
+}
+
+/// The main menu's region lines for the report and the log.
+fn main_menu_regions(cpp: &RgbImage, port: &RgbImage) -> Vec<String> {
+    MAIN_MENU_REGIONS
+        .iter()
+        .map(|&(name, x0, x1, y0, y1)| {
+            let d = region_diff(cpp, port, (x0, x1), (y0, y1), 8);
+            format!(
+                "main-menu {name} (x {x0}-{x1}, y {y0}-{y1}): {} of {} pixels off, mean port - C++ R {:+.2} G {:+.2} B {:+.2}",
+                d.off, d.pixels, d.mean_signed[0], d.mean_signed[1], d.mean_signed[2]
+            )
+        })
+        .collect()
+}
+
 /// The C++ shot, the port's and the difference side by side, as BGRA.
 fn side_by_side(images: [&RgbImage; 3]) -> (u32, u32, Vec<u8>) {
     let (w, h) = (images[0].width, images[0].height);
@@ -244,6 +310,15 @@ fn the_screenshot_set_matches_the_cpp_clients() {
                     }
                     Err(e) => println!("{}: the image was not written ({e:?})", s.name),
                 }
+                if s.name == "main-menu" {
+                    let lines = main_menu_regions(&c, &p);
+                    report.push_str("\nmain-menu's regions (D2033):\n\n");
+                    for line in &lines {
+                        println!("{line}");
+                        let _ = writeln!(report, "- {line}");
+                    }
+                    report.push('\n');
+                }
                 if let (true, Verdict::Reported(row)) = (r.passed, &s.verdict) {
                     println!(
                         "{}: passes; set its verdict to judged and remove {row}",
@@ -287,4 +362,34 @@ fn the_set_names_each_scene_once() {
             "O62's scene {want} is not in the set"
         );
     }
+}
+
+/// The region measure on two synthetic images: a strip of the port's 10
+/// brighter in red and 2 darker in blue over 4 of the region's 6 pixels.
+#[test]
+fn a_regions_off_pixels_and_signed_means_are_measured() {
+    let (w, h) = (4u32, 3u32);
+    let cpp = RgbImage {
+        width: w,
+        height: h,
+        rgb: vec![100; (w * h * 3) as usize],
+    };
+    let mut port = cpp.clone();
+    for y in 0..2 {
+        for x in 1..3 {
+            let i = ((y * w + x) * 3) as usize;
+            port.rgb[i] = 110;
+            port.rgb[i + 2] = 98;
+        }
+    }
+    let d = region_diff(&cpp, &port, (1, 3), (0, 1), 8);
+    assert_eq!(d.pixels, 6);
+    assert_eq!(d.off, 4, "10 is above t = 8");
+    let expect = [40.0 / 6.0, 0.0, -8.0 / 6.0];
+    for (got, want) in d.mean_signed.iter().zip(expect) {
+        assert!((got - want).abs() < 1e-9, "{:?}", d.mean_signed);
+    }
+    // Bounds past the image are cut to it.
+    assert_eq!(region_diff(&cpp, &port, (0, 99), (0, 99), 8).pixels, 12);
+    assert_eq!(main_menu_regions(&cpp, &port).len(), 10);
 }
