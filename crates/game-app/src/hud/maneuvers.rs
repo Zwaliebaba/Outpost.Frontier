@@ -11,7 +11,7 @@
 //! its owner hands it each frame ([`set_flight`], [`ManeuverFlight::read`]).
 //! The commands (`OnEvent`, the buttons' `SetProperty`) queue for the
 //! client, which applies them with the throttle ramp, `RequestManeuver`
-//! and `ActivateManeuver` ([`super::maneuver_input`]); the voices, the
+//! and `ActivateManeuver` ([`super::maneuver_input`]); the voices and the
 //! formation's `OnResult` are D2005's, and the auto-hiding
 //! `Draw` comes with the HUD's draw.
 
