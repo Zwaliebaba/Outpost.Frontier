@@ -960,3 +960,73 @@ fn the_trader_rooms_conversation_is_heard() {
 /// The trader test's last frame: the click on the character is at about
 /// 6400 and his conversation lasts about 15 s.
 const TRADER_LAST_FRAME: u32 = 7400;
+
+/// The frames the room animations are sampled in: after the first base's
+/// entry (2175), a second apart.
+const ANIM_FRAMES: [u32; 2] = [2240, 2300];
+
+/// Every instance's world transform in the tree under `root`, depth first.
+fn tree_transforms(
+    scene: &neuron_core::scene::Engine,
+    root: neuron_core::scene::InstanceId,
+) -> Vec<(u32, neuron_core::math::Transform)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        out.push((id.index(), scene.instance_transform(Some(id))));
+        let mut child = scene.instance(id).and_then(|i| i.first_child());
+        while let Some(c) = child {
+            stack.push(c);
+            child = scene.instance(c).and_then(|i| i.next_sibling());
+        }
+    }
+    out
+}
+
+/// The room's animations advance (the G5.4 screenshot's searchlights,
+/// D2034): Li01's cityscape plays its set animation (`[Room_Info]
+/// animation = Sc_loop`) on the main prop, and each frame's room-object
+/// update walks it (`FObjectProp::Update`'s `MixerWalk`). Between two
+/// frames of the first base some instance under the main prop has moved.
+#[test]
+fn the_rooms_animations_advance() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("room-anims");
+    let mut samples: Vec<Vec<(u32, neuron_core::math::Transform)>> = Vec::new();
+    drive("basic_play.txt", &user, ANIM_FRAMES[1], &mut |cx, _| {
+        if !ANIM_FRAMES.contains(&cx.core.frame) {
+            return false;
+        }
+        let parts = &cx.core.location_parts;
+        let main = parts
+            .runtimes
+            .values()
+            .flat_map(|r| r.props.iter())
+            .find(|p| p.main)
+            .and_then(|p| p.instance());
+        if let Some(main) = main {
+            let scene = cx.interface.scene_handle();
+            samples.push(scene.with_scene(|s| tree_transforms(s, main)));
+        }
+        cx.core.frame == ANIM_FRAMES[1]
+    });
+    let _ = fs::remove_dir_all(&user);
+    assert_eq!(
+        samples.len(),
+        2,
+        "the first base's main prop at both frames"
+    );
+    let moved = samples[0]
+        .iter()
+        .zip(&samples[1])
+        .filter(|(a, b)| a.0 == b.0 && a.1 != b.1)
+        .count();
+    println!(
+        "frames {ANIM_FRAMES:?}: {moved} of {} instances under the main prop moved",
+        samples[0].len()
+    );
+    assert!(moved > 0, "the room's animation advanced");
+}
