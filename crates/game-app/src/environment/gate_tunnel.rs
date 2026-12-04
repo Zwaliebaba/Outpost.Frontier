@@ -395,6 +395,10 @@ impl GateTunnel {
 pub struct GateTunnels {
     /// The data-relative path; empty reads nothing.
     pub path: Vec<u8>,
+    /// `[Data] jump_effect`, which the space scene's load reads with the
+    /// tunnels (`LoadSpaceSceneSlice`, [`crate::jump::load_jump_effects`]);
+    /// empty reads nothing.
+    pub jump_effect_path: Vec<u8>,
     /// The loaded tunnels.
     pub tunnels: Vec<GateTunnel>,
 }

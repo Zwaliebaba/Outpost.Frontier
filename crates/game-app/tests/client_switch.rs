@@ -115,3 +115,85 @@ fn a_switch_out_without_the_ship_only_logs() {
     assert_eq!(r.player.pending_jump_system, 0);
     assert!(r.unported.is_empty() && r.unported_effects.is_empty());
 }
+
+/// `a_jump_through_a_gate_switches_the_ship_to_its_system`: the player's
+/// ship leaves through one of Cinderwell's jump gates. The jump takes the
+/// gate's `jumpeffect.ini` timings, reaches the switch with the gate's
+/// destination, waits there for the server's jump-in order, and the
+/// switch moves the ship into the destination system.
+#[test]
+fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
+    use game_app::jump::{JUMP_TYPE_BITS, JumpStep, load_jump_effects, switch_system};
+    use game_sim::object::KindData;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let gate = world.load_system_solars(system).into_iter().find(|&h| {
+        world.get(h).is_some_and(|o| {
+            o.simple.type_bits & JUMP_TYPE_BITS != 0
+                && matches!(&o.data, KindData::Solar(s) if s.dest_system != 0)
+        })
+    });
+    let Some(gate) = gate else {
+        panic!("Cinderwell has a jump gate");
+    };
+    let (gate_id, dest) = {
+        let o = world.get(gate).expect("gate");
+        let KindData::Solar(s) = &o.data else {
+            unreachable!()
+        };
+        (o.simple.id, s.dest_system)
+    };
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(0.0, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    let mut r = ClientReceiver::new(false);
+    r.player.character_id = id;
+    r.objects.physics_active = true;
+    r.jumps.descs = load_jump_effects(&Host::new(outdir().join("data")), b"fx\\jumpeffect.ini");
+    assert!(!r.jumps.descs.is_empty(), "the jump effects load");
+    for (oid, kind, h) in [
+        (id, ClientObjectKind::Ship, ship),
+        (gate_id, ClientObjectKind::Solar, gate),
+    ] {
+        r.objects.register(
+            ClientObject {
+                id: oid,
+                kind,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    let out = SystemSwitchOut {
+        field_00: id,
+        field_04: gate_id,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(out.into()));
+    let jump = r.jumps.ships.get(&id).copied().expect("the jump began");
+    assert_eq!((jump.state, jump.dest_system), (1, dest));
+    println!(
+        "jump out {} s, tunnel {} s",
+        jump.jump_out_time, jump.jump_out_tunnel_time
+    );
+    let handle = |q: u32| (q == id).then_some(ship);
+    let mut steps = Vec::new();
+    for _ in 0..30 * 20 {
+        steps.extend(r.jumps.update(1.0 / 30.0, id, &handle));
+    }
+    assert_eq!(steps, [JumpStep::PendingSystem(dest)]);
+    assert_eq!(
+        r.jumps.ships[&id].state, 3,
+        "it waits for the jump-in order"
+    );
+    assert!(switch_system(&mut world, ship, dest, |w| w.load_system(dest)));
+    assert_eq!(world.get(ship).expect("ship").physical.system, dest);
+}
