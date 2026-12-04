@@ -168,6 +168,12 @@ impl EngineLight {
         self.flags |= 4 | FLAG_ENABLED;
     }
 
+    /// `EngineLightUnregister` (`Disable`): not enabled, and out of the
+    /// pipeline's linked lights.
+    pub fn disable(&mut self) {
+        self.flags &= !(FLAG_ENABLED | 0x10);
+    }
+
     /// `EngineLightSetType(type, bit0)`.
     pub fn set_type(&mut self, kind: i32, bit0: bool) {
         self.flags = (self.flags & 0xfe) | u8::from(bit0);
@@ -175,6 +181,50 @@ impl EngineLight {
         if matches!(kind, 1..=3) {
             self.d3d.kind = kind.cast_unsigned();
         }
+    }
+
+    /// `EngineLightSetColorBytesAlt(rgb)` (`SetColorFromBytes`): the
+    /// colour mirror and the diffuse each byte times 1/255, the diffuse's
+    /// alpha 1.
+    pub fn set_color_bytes(&mut self, rgb: [u8; 3]) {
+        let color = unpack_color(rgb);
+        self.color = color;
+        self.d3d.diffuse = [color[0], color[1], color[2], 1.0];
+    }
+
+    /// `EngineLightSetRadius(r)`: the range `r`, the attenuation
+    /// `(1, 0, 16 / r²)`.
+    pub fn set_radius(&mut self, radius: f32) {
+        self.d3d.range = radius;
+        let square = f64::from(radius) * f64::from(radius);
+        self.d3d.attenuation = [1.0, 0.0, narrow(16.0 / square)];
+    }
+
+    /// `EngineLightSetPosition(pos)`: the position, and the pipeline's
+    /// (Z negated) unless the light is directional.
+    pub fn set_position(&mut self, pos: [f32; 3]) {
+        self.position = pos;
+        if self.kind != LIGHT_DIRECTIONAL {
+            self.d3d.position = [pos[0], pos[1], -pos[2]];
+        }
+    }
+
+    /// `EngineLightSetOrientation(orient)`: the frame, and unless the light
+    /// is a point light the pipeline's direction (Z negated) from it
+    /// (`EngineLightComputeDirection` without a point).
+    pub fn set_orientation(&mut self, orient: [f32; 9]) {
+        self.orient = orient;
+        if self.kind != LIGHT_POINT {
+            let (dir, _) = self.compute_direction(None);
+            self.d3d.direction = [dir[0], dir[1], -dir[2]];
+        }
+    }
+
+    /// `EngineLightSetTransform(orient, pos)`: the position, then the
+    /// orientation.
+    pub fn set_transform(&mut self, orient: [f32; 9], pos: [f32; 3]) {
+        self.set_position(pos);
+        self.set_orientation(orient);
     }
 
     /// `EngineLightReadValue(name, value)`: one value of a `[LightSource]`
