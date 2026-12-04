@@ -326,6 +326,7 @@ fn drive_with(
                     effects,
                     objects,
                     view,
+                    tunnel: None,
                 })
             }
             _ => game_app::space_effects::Frame::Free(effects),
