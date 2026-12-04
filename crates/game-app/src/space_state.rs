@@ -1016,6 +1016,33 @@ impl SpaceApp {
                     );
                 }
             }
+            // `InstallSpaceCamera`: the incoming camera, activated, takes
+            // the fog colour at its position as its clear colour
+            // (`StarSysGetFogColor`), which this frame's clear uses (D1436).
+            if let Some(mode) = to {
+                let p = self.cameras.camera(mode).camera.world_pos;
+                self.clear_next = self.fog_color_at([p.x, p.y, p.z]);
+            }
+        }
+    }
+
+    /// `StarSysGetFogColor(pos)`: inside a nebula fully (its exterior
+    /// factor at least 1, `StarSysFindNebula` without a hint), its
+    /// `FillFogRgb` colour, each channel times 255 as a float, truncated
+    /// (`FloatToByte`, the low byte); elsewhere `G_SpaceColor`.
+    pub fn fog_color_at(&mut self, pos: [f32; 3]) -> [u8; 3] {
+        let options = self.field_options;
+        let Some(nebulae) = self.nebulae.as_mut() else {
+            return self.space_color;
+        };
+        let (found, factor) = crate::environment::fields::find_nebula(nebulae, options, pos, None);
+        match found {
+            Some(i) if factor >= 1.0 => nebulae[i].fill_fog_rgb(&mut self.rand).map(|c| {
+                let scaled = (f64::from(c) * f64::from(255.0f32)) as f32;
+                let [low, ..] = neuron_core::num::trunc_to_i32(f64::from(scaled)).to_le_bytes();
+                low
+            }),
+            _ => self.space_color,
         }
     }
 
@@ -1781,6 +1808,41 @@ mod tests {
         assert_eq!(next_clear_color(&mut app), [10, 40, 80], "not in the core");
         app.nebulae.as_mut().unwrap()[0].fog_amount = 1.0;
         assert_eq!(next_clear_color(&mut app), [127, 63, 31]);
+    }
+
+    /// D1436: a camera's install takes the fog colour at its position as
+    /// the frame's clear colour (`StarSysGetFogColor`): `G_SpaceColor`
+    /// outside a nebula, the nebula's fog colour inside its core.
+    #[test]
+    fn a_camera_install_clears_with_the_fog_colour_where_it_is() {
+        use game_sim::object::world::WorldConfig;
+        let world = game_sim::object::World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.space_color = [10, 40, 80];
+        app.field_options = crate::environment::fields::FieldOptions {
+            effects: true,
+            nebula: true,
+        };
+        let _ = app.cameras.switch_mode(b"third_person");
+        app.apply_camera_installs(&world);
+        assert_eq!(app.clear_next, [10, 40, 80], "no nebula");
+
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.size = neuron_core::math::Vector {
+            x: 1.0e6,
+            y: 1.0e6,
+            z: 1.0e6,
+        };
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_color = [0.5, 0.25, 0.125];
+        n.background_lightning.duration = 0.0;
+        app.nebulae = Some(vec![n]);
+        let _ = app.cameras.switch_mode(b"first_person");
+        app.apply_camera_installs(&world);
+        assert_eq!(app.clear_next, [127, 63, 31], "inside the core");
     }
 
     /// The player's ship takes the archetype `SendServerSetShipArch` set
