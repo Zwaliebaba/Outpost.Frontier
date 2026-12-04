@@ -259,8 +259,12 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
     let [hit] = hits.as_slice() else {
         panic!("one munition hit: {hits:?}");
     };
-    // The target's shield takes the hit, and shield hits draw nothing yet
-    // (D1423): the test moves it to the hull.
+    assert!(
+        (0xfff0..0xffff).contains(&hit.target_sub),
+        "the target's shield takes the hit"
+    );
+    let shield_hit = *hit;
+    // The options' cases on the hull's path: the hit moved to the hull.
     let hit = &MunitionHit {
         target_sub: 1,
         ..*hit
@@ -278,7 +282,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
     );
     // The effects one hit makes, and the draws it takes, with the target
     // the player's ship or not and the two options.
-    let effects_of = |player: bool, surface: bool, splash: bool| {
+    let effects_of_hit = |hit: &MunitionHit, player: bool, surface: bool, splash: bool| {
         let mut effects = SpaceEffects::default();
         let mut fx = game_app::fx_host::no_fx();
         let mut rng = neuron_core::rng::CrtRand::default();
@@ -299,7 +303,16 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
             splash_hits: splash,
         };
         HitEffects::default().slot_1a4(hit, &mut cx);
-        (effects.live(), rng.rand())
+        let visuals: Vec<Vec<u8>> = effects
+            .particles
+            .iter()
+            .filter_map(|(_, p)| p.vis.as_ref().map(|v| v.nickname.clone()))
+            .collect();
+        (effects.live(), rng.rand(), visuals)
+    };
+    let effects_of = |player: bool, surface: bool, splash: bool| {
+        let (live, next, _) = effects_of_hit(hit, player, surface, splash);
+        (live, next)
     };
     // Another ship's hit: the surface effect and the splash, whatever
     // the options.
@@ -314,4 +327,38 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
     assert_eq!((defaults, none, splash, both), (1, 0, 1, 2));
     // The picks draw the same whatever is shown.
     assert_eq!((next, next_defaults), (next_none, next_none));
+
+    // The hit on the shield (`CliShieldEquipFxMunitionHit`): the dominant
+    // generator's `shield_hit_effects` pick as the surface effect, then
+    // the munition's splash, with the same draws as the hull's path.
+    let generator = world
+        .get(target)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| eq.equipment.by_id(shield_hit.target_sub))
+        .and_then(|e| match &e.kind {
+            game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
+            _ => None,
+        })
+        .expect("the shield's dominant generator");
+    let Some(game_app::cli_arch::EqCompanion::ShieldGenerator { hit_effects, .. }) =
+        cli.equipment(generator)
+    else {
+        panic!("the generator's companion");
+    };
+    let shield_visuals: Vec<Vec<u8>> = hit_effects
+        .iter()
+        .flat_map(|(_, ids)| ids.iter())
+        .filter_map(|&id| db.find(id).and_then(|a| a.vis_effect.clone()))
+        .map(|v| v.to_ascii_lowercase())
+        .collect();
+    assert!(!shield_visuals.is_empty(), "the generator has hit effects");
+    let (live, shield_next, visuals) = effects_of_hit(&shield_hit, false, true, false);
+    assert_eq!(live, 2, "the shield's hit effect and the splash");
+    assert!(
+        visuals
+            .iter()
+            .any(|v| shield_visuals.contains(&v.to_ascii_lowercase())),
+        "the shield's own hit effect shows: {visuals:?}"
+    );
+    assert_eq!(shield_next, next, "the same two draws as the hull's path");
 }

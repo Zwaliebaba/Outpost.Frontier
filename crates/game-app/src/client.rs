@@ -1119,6 +1119,7 @@ impl<C: Clock> ClientCore<'_, C> {
             events: &self.events,
             location: (self.location.current_base, self.location.current_room),
             nn_voice_requests: &mut self.nn_voice_requests,
+            rand: &mut self.location_parts.rand,
         }
     }
 }
@@ -1147,6 +1148,14 @@ pub enum ClientRequest {
     /// The forced mission log's main menu: `SetClientQuitRequested(true)`,
     /// which the client takes after the interface update.
     QuitRequested,
+    /// `NN_Help::Create`'s goods (`NnHelpAppendBaseGoods`): the base's
+    /// market drawn (`ClientMarketFill`, a `rand` per good) and the
+    /// sections handed to the window ([`crate::neuronet::help::set_goods`]).
+    HelpGoods {
+        window: NodeId,
+        base_id: u32,
+        wanted: crate::neuronet::help::GoodsWanted,
+    },
     /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
     /// `FadeIn(true)`, which the client's frame takes after the interface's
     /// update.
@@ -1278,6 +1287,10 @@ pub struct RequestParts<'p> {
     /// The voice messages asked for in the client's own passes
     /// (`NnVoiceEnqueue`, [`ClientCore::nn_voice_requests`]).
     pub nn_voice_requests: &'p mut Vec<(u32, bool)>,
+    /// The client's C runtime `rand` (the location's generator, linked to
+    /// the in-process server's in single player, D1421): the help window's
+    /// market draws.
+    pub rand: &'p mut neuron_core::rng::CrtRand,
 }
 
 impl RequestParts<'_> {
@@ -1571,6 +1584,24 @@ impl RequestParts<'_> {
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
             ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
+            ClientRequest::HelpGoods {
+                window,
+                base_id,
+                wanted,
+            } => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let rand = &mut *self.rand;
+                let market =
+                    crate::neuronet::market::client_market(data, base_id, &mut || rand.rand());
+                let catalogs = ui.catalogs.clone();
+                let name = |ids: u32| {
+                    crate::neuronet::arrival_text::ids_text(catalogs.as_deref(), ids, 0x40)
+                };
+                let sections = crate::neuronet::help::base_goods(data, &market, wanted, &name);
+                crate::neuronet::help::set_goods(ui, window, sections);
+            }
             ClientRequest::LoadSaveSave {
                 character_id,
                 description,
@@ -2776,6 +2807,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             events: &core.events,
             location: (core.location.current_base, core.location.current_room),
             nn_voice_requests: &mut core.nn_voice_requests,
+            rand: &mut core.location_parts.rand,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
@@ -4570,6 +4602,37 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // `StartEngineSound`'s engines: each engine of the player's equipment,
+    // its companion's loop and rumble sounds, and the ship's nozzles.
+    let cli = core.weapon_data().cli;
+    let engine_sounds = core.link.as_ref().map_or_else(Default::default, |l| {
+        let engines = l
+            .receiver
+            .player
+            .equipment
+            .iter()
+            .filter(|e| {
+                game.archetypes
+                    .equipment
+                    .get(&e.arch_id)
+                    .is_some_and(|a| a.class() == 0xC)
+            })
+            .filter_map(|e| match cli.equipment(e.arch_id) {
+                Some(crate::cli_arch::EqCompanion::Engine(c)) => {
+                    Some((c.character_loop_sound, c.rumble_sound))
+                }
+                _ => None,
+            })
+            .collect();
+        crate::base::location_host::EngineSounds {
+            engines,
+            nozzles: game
+                .archetypes
+                .ships
+                .get(&player_ship_archetype)
+                .map_or(0, |s| s.num_exhaust_nozzles),
+        }
+    });
     // `NnRepair::PlayerNeedsRepair` over `G_PlayerHealthScale` (0 before
     // a character is selected), the collision groups and the equipment.
     let player_needs_repair = core.link.as_ref().is_some_and(|l| {
@@ -4642,6 +4705,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.skip_latch = core.preferences.perf.skip_transition_latch();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
         host.launch_equipment = launch_equipment;
+        host.engine_sounds = engine_sounds.clone();
         host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
