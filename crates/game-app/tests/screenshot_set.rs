@@ -491,13 +491,23 @@ fn the_reported_scenes_space_records() {
                 ships.len()
             );
             for l in ships {
+                // D1437: the C++ records the engine instance and the
+                // appearance's instance value for it (an opacity's bits).
+                let value = match (field(l, "inst"), field(l, "ival")) {
+                    (inst, _) if inst.is_empty() => String::new(),
+                    (inst, ival) if ival.is_empty() => format!(" inst {inst} no value"),
+                    (inst, ival) => {
+                        let bits: u32 = ival.parse().unwrap_or(0);
+                        format!(" inst {inst} value {bits:#010x} ({})", f32::from_bits(bits))
+                    }
+                };
                 let orient = if explosion {
                     format!(" kind {} orient {}", field(l, "kind"), field(l, "orient"))
                 } else {
                     String::new()
                 };
                 println!(
-                    "    id {} pos {} dist {} drawn {} lod {} render {}{}{orient}",
+                    "    id {} pos {} dist {} drawn {} lod {} render {}{}{value}{orient}",
                     field(l, "id"),
                     field(l, "pos"),
                     field(l, "dist"),

@@ -1,0 +1,33 @@
+# Gate G5.2's save matrix (decision O62): the save points whose saves the two clients interchange.
+# tests/save_interchange_data.rs reads this list; client-oracle.yml's compare job runs it and adds
+# its report to the run's summary.
+#
+# Direction 1, the port loads the C++ build's save: each point's C++ run loads a save the C++
+# client wrote (the first base's AutoSave.fl, run s2), as moved by the client-oracle job's
+# recipe (SpaceSave puts it in space; MissionSave gives it a story mission's start), and the
+# port's run loads the same user folder (its user-start). The port's IClient log equals the C++
+# client's, line for line, up to the C++ run's last dump.
+#
+# One point per line, fields separated by spaces:
+#   point    the point's name in the report
+#   cpp      the C++ run that loads the save
+#   port     the port run (port_runs.txt) that loads the same save
+#   verdict  judged: a difference fails the test; a divergence row ID: the point is compared and
+#            reported, not judged, while that temporary row is open
+# point   cpp   port        verdict
+base      l1    port-l1     judged
+space     e1    port-e1     judged
+m01a      m01a  port-m01a   judged
+m01b      m01b  port-m01b   judged
+m02       m02   port-m02    judged
+m03       m03   port-m03    judged
+m04       m04   port-m04    judged
+m05       m05   port-m05    judged
+m06       m06   port-m06    judged
+m07       m07   port-m07    judged
+m08       m08   port-m08    judged
+m09       m09   port-m09    judged
+m10       m10   port-m10    judged
+m11       m11   port-m11    judged
+m12       m12   port-m12    judged
+m13       m13   port-m13    judged

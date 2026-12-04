@@ -1311,6 +1311,21 @@ namespace
         J.Bool("queued", bQueued);
         J.Float("render", Render);
         J.Float("lod", Lod);
+        // D1437: the engine instance and the FLAppearance instance value stored
+        // for it (G_IdValues), which the Veilborn and cloak materials read as an
+        // opacity's bits; an envmap name's address reads as about 0.
+        long const Inst = Go->get_index();
+        J.Int("inst", static_cast<int>(Inst));
+        IFLAppearance* Ifl = nullptr;
+        if (NeuronRuntime::Engine->QueryInterface(Iids::FLAppearance, reinterpret_cast<void**>(&Ifl)) >= 0 &&
+            Ifl != nullptr)
+        {
+            void* Value = nullptr;
+            if (Ifl->GetInstanceValue(static_cast<int>(Inst), &Value) >= 0)
+                J.Uint("ival", static_cast<unsigned>(reinterpret_cast<uintptr_t>(Value)));
+        }
+        if (Ifl != nullptr)
+            Ifl->Release();
         OracleSceneRecord(J.Finish());
     }
 
