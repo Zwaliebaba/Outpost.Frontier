@@ -3118,6 +3118,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
         });
+        // `mission.jsonl`: the server's live mission trace at the frame
+        // whose local-server tick made it.
+        if let (Some(run), Some(session)) = (core.oracle.as_mut(), core.session.as_deref_mut()) {
+            session.start_mission_trace();
+            run.mission
+                .extend(session.take_mission_trace(run.script.frame()));
+        }
         // `SetFadeImmediate` from the delivery (`RequestLand`'s cut).
         if let Some(level) = link.receiver.player.fade_immediate.take() {
             core.cinema.fade.set_immediate(level);

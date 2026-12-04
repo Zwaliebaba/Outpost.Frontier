@@ -91,15 +91,19 @@ pub struct MissionTimer {
 /// play-test trace's line for it (`OUTPOST_MISSION_TRACE`).
 fn trace(cx: &mut Cx<'_>, id: ControllerId, record: impl FnOnce(u32) -> TraceRecord) {
     let live = neuron_core::diag::play_trace::on();
+    let oracle = cx.logic.content.state.mission_live.is_some();
     let Some(s) = script_mut(cx, id) else { return };
-    if s.trace.is_none() && !live {
+    if s.trace.is_none() && !live && !oracle {
         return;
     }
     let r = record(s.trace.as_ref().map_or(0, |t| t.tick));
     if live {
         play_trace_line(s, &r);
     }
-    if let Some(t) = s.trace.as_mut() {
+    if oracle && let Some(lines) = cx.logic.content.state.mission_live.as_mut() {
+        lines.push(r.clone());
+    }
+    if let Some(t) = script_mut(cx, id).and_then(|s| s.trace.as_mut()) {
         t.records.push(r);
     }
 }

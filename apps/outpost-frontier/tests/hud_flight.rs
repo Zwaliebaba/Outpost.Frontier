@@ -1431,6 +1431,7 @@ fn run_client_script(
         audio: game_app::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
+        mission: Vec::new(),
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
@@ -1842,6 +1843,7 @@ fn fly_probe_with(
         audio: game_app::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
+        mission: Vec::new(),
     };
     oracle.script.note_seed(seed, 1000.0);
     let mut probe_engine = engine();
@@ -2082,6 +2084,15 @@ fn fly_probe_with(
     let docked = cx.core.location.current_base != 0;
     println!("probe {name}: docked {docked} at frame {}", cx.core.frame);
     let _ = fs::remove_dir_all(&dir);
+    if name.starts_with("m01")
+        && let Some(run) = cx.core.oracle.as_ref()
+    {
+        println!(
+            "mission.jsonl: {} records; first {:?}",
+            run.mission.len(),
+            run.mission.iter().take(3).collect::<Vec<_>>()
+        );
+    }
     let last = player_pose(&mut cx);
     ProbeOut {
         docked,
