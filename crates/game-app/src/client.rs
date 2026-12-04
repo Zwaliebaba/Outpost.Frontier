@@ -2661,7 +2661,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// ([`crate::base::gameflow::tick_room_scene`]) with the `+0x230`
     /// rest. The menu's draw is the engine's frame after it: the room
     /// through its camera, the logo (`Nav->LogoImage.Draw()`), then the
-    /// interface. Not ported: `DrawFade` (D1714).
+    /// interface, then the fade (`DrawFade` over the room camera's
+    /// viewport, the frame's `FadeOverlay`).
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let ClientContext { interface, core } = &mut *cx;
         let Some(ui) = interface.ui() else {
