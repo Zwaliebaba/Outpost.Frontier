@@ -1032,7 +1032,16 @@ fn dispatch(
     completed: &mut Vec<CommCompleted>,
 ) {
     if !host.has_voice(msg.voice) {
-        // "invalid VOICE id attempted to speak".
+        // The message is dropped without a `CommComplete`, so a mission
+        // waiting on it (`Cnd_CommComplete`) waits for good: the warning
+        // names the voice in `FLSpew.txt`.
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::WARNING,
+            &format!(
+                "Client\\Space\\HUD_Comm.cpp(2356) : *** WARNING: invalid VOICE id ({}) attempted to speak",
+                msg.voice
+            ),
+        );
         return;
     }
     let c = host.constants();
