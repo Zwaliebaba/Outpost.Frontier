@@ -11,8 +11,8 @@
 //! `StoryStarReset`, `StoryStarRequeueLastObjective`,
 //! `StoryStarForgetLastObjective` and `StoryStarSetRankUp`, over a
 //! [`StoryStarHost`] for what they read and do outside the lists. The
-//! texts they compare are formatted as the NeuroNet's other texts are
-//! (`news::fmt_sprintf`, D1212's escapes). The banner window is
+//! texts they compare are formatted with their resolved values
+//! (`FormatFmtStrMadLib`, `neuronet::mad_lib`). The banner window is
 //! `neuronet::mission_objective`; `StoryStarTick` is the client's.
 
 use std::collections::VecDeque;

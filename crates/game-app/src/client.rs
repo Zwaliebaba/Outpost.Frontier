@@ -853,6 +853,51 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// The reputation instances' names handed to the services the formats
+    /// ask (`UiServices::rep_instance_name`), the names the formats rebuilt
+    /// since the last time first stored in the vibe store (`Vibe::SetName`,
+    /// D1303). No table without a session.
+    pub(crate) fn sync_rep_names(&mut self) {
+        let writes = std::mem::take(&mut self.services.borrow_mut().rep_name_writes);
+        let fmt_names = self.services.borrow().fmt_names.clone();
+        let table = self.session.as_deref_mut().map(|s| {
+            let catalogs = self.text_catalogs.as_deref();
+            let names = |tag, id| fmt_names.as_deref().and_then(|t| t.name_ids(tag, id));
+            let (vibes, _) = s.world().vibes();
+            for id in writes {
+                if let Some((name1, name2, display)) = vibes.name(id)
+                    && display.is_empty()
+                {
+                    let store = std::cell::RefCell::new(&mut *vibes);
+                    let rebuilt = crate::neuronet::news::fmt_sprintf_in(
+                        catalogs,
+                        &names,
+                        &|r| {
+                            crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, r)
+                        },
+                        &name2,
+                        0x18,
+                    );
+                    store
+                        .borrow_mut()
+                        .set_name(id, &name1, &name2, Some(&rebuilt));
+                }
+            }
+            let store = std::cell::RefCell::new(vibes);
+            let table = crate::client_services::RepNameTable::from_vibes(&store, &|name2| {
+                crate::neuronet::news::fmt_sprintf_in(
+                    catalogs,
+                    &names,
+                    &|r| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, r),
+                    name2,
+                    0x18,
+                )
+            });
+            Rc::new(table)
+        });
+        self.services.borrow_mut().rep_names = table;
+    }
+
     /// `ShouldSkipLocalServerTick` handed to the services the windows ask
     /// ([`ClientServiceState::skip_local_server_tick`]).
     pub(crate) fn sync_server_tick_pause(&mut self) {
@@ -1255,7 +1300,12 @@ impl RequestParts<'_> {
         let Some(front) = story.pending.front().cloned() else {
             return;
         };
-        let text = crate::neuronet::news::fmt_sprintf(ui, &front, STORY_SCRATCH_CHARS);
+        let text = crate::neuronet::mad_lib::format_fmt_str_mad_lib(
+            ui.catalogs.as_deref(),
+            &front,
+            STORY_SCRATCH_CHARS,
+            false,
+        );
         let made =
             mission_objective::open(ui, front.mad_lib_id == IDS_RANK_UP, story.idle_time, &text);
         story.idle_time = 0.0;
@@ -2204,6 +2254,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             }
             self.core.services.borrow_mut().fmt_names = table;
         }
+        // The reputation instances' names as the formats ask them.
+        self.core.sync_rep_names();
         // `ShouldSkipLocalServerTick` as the windows ask it.
         self.core.sync_server_tick_pause();
         // And the game options as the engine holds them (`GetGameOption`).
@@ -3987,7 +4039,12 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
     }
     fn format(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) -> Vec<u16> {
         self.ui.as_deref().map_or_else(Vec::new, |ui| {
-            crate::neuronet::news::fmt_sprintf(ui, text, STORY_SCRATCH_CHARS)
+            crate::neuronet::mad_lib::format_fmt_str_mad_lib(
+                ui.catalogs.as_deref(),
+                text,
+                STORY_SCRATCH_CHARS,
+                true,
+            )
         })
     }
     fn reveal(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
