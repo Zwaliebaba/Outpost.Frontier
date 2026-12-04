@@ -1719,9 +1719,12 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
 /// game played past the opening, then the cruise (0x45) and throttle-up
 /// (0x43) keys pressed through the real router and key map, as the game's
 /// window pump routes them. Prints the player's state; it asserts nothing.
-#[test]
-#[ignore = "diagnosis of the owner's report; run by hand"]
-fn the_player_flies_after_the_opening() {
+fn fly_probe(
+    name: &str,
+    dt_of: &dyn Fn(u32) -> f64,
+    keys_of: &dyn Fn(u32) -> Vec<(u32, bool)>,
+    wall: Option<&dyn Fn(u32) -> f64>,
+) {
     use game_app::input_router::{GameRouter, KeyRoute};
     use neuron_client::input::keyboard::{KeyEvent, KeyEventKind, Modifiers, WM_KEYDOWN, WM_KEYUP};
 
@@ -1729,7 +1732,8 @@ fn the_player_flies_after_the_opening() {
         println!("notice: outdir/ has no data; nothing was run");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("outpost-fly-{}", std::process::id()));
+    println!("probe {name}");
+    let dir = std::env::temp_dir().join(format!("outpost-fly-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("a user folder");
     let script = "waitscreen menu 1 900\nwait 90\nclick text:NEW GAME\nwaitscreen client 2 300\nwait 9000\nquit\n";
@@ -1739,8 +1743,13 @@ fn the_player_flies_after_the_opening() {
             user_data: request.user_data.clone(),
             seed: request.seed,
         };
+        let clock = if wall.is_some() {
+            RealClock::Wall(None)
+        } else {
+            RealClock::Fixed
+        };
         let (session, client) =
-            start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
+            start_local_server(&info, clock).expect("the server starts on outdir");
         Some((Box::new(session), client))
     };
     let mut t = 0.0;
@@ -1834,18 +1843,23 @@ fn the_player_flies_after_the_opening() {
         ))
     };
     let mut frame = FrameState::default();
-    // The keys: pressed once the opening has left the player alone.
     let press_at = 3200;
     let mut pressed = Vec::new();
     while !cx.core.quit_posted && cx.core.frame < 9600 {
-        tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        let dt = dt_of(cx.core.frame + 1);
+        // On the wall clock the frame takes its real time: the server's
+        // frame reads it (`IServerImpl::ElapseTime`'s `read_dt`).
+        if let Some(seconds) = wall.map(|w| w(cx.core.frame + 1)) {
+            std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+        }
+        tick_client_frame(&mut frame, &mut states, &mut cx, dt);
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         let _ = cx.interface.frame(
             FrameInput {
                 ui_updated: true,
                 sounds_ticked,
                 materials_ticked_by_states: true,
-                ..FrameInput::idle(FRAME_SECONDS)
+                ..FrameInput::idle(dt)
             },
             &mut Viewer,
         );
@@ -1853,17 +1867,13 @@ fn the_player_flies_after_the_opening() {
         if f % 200 == 0 || (press_at..press_at + 400).contains(&f) && f % 20 == 0 {
             println!(
                 "frame {f}: {}",
-                player(&mut cx).unwrap_or_else(|| "no player ship".into())
+                player(&mut cx).unwrap_or_else(|| format!(
+                    "no player ship, base {:#x}",
+                    cx.core.location.current_base
+                ))
             );
         }
-        // Down on one frame, up 300 frames later (the throttle is held).
-        let keys: &[(u32, bool)] = match f {
-            x if x == press_at => &[(0x45, true), (0x43, true)],
-            x if x == press_at + 2 => &[(0x45, false)],
-            x if x == press_at + 300 => &[(0x43, false)],
-            _ => &[],
-        };
-        for &(command, down) in keys {
+        for (command, down) in keys_of(f) {
             let Some((vk, modifiers)) = key_of(&cx, command) else {
                 println!("frame {f}: command {command:#x} has no binding");
                 continue;
@@ -1924,4 +1934,86 @@ fn the_player_flies_after_the_opening() {
             .collect::<Vec<_>>()
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The cruise (Shift+W) and throttle-up (W) keys at `at`: cruise down and
+/// up, the throttle held for 300 frames.
+fn fly_keys(f: u32, at: u32) -> Vec<(u32, bool)> {
+    match f {
+        x if x == at => vec![(0x45, true), (0x43, true)],
+        x if x == at + 2 => vec![(0x45, false)],
+        x if x == at + 300 => vec![(0x43, false)],
+        _ => Vec::new(),
+    }
+}
+
+/// The oracle's fixed frames, the keys at 3200.
+#[test]
+#[ignore = "diagnosis of the owner's report; run by hand"]
+fn the_player_flies_after_the_opening() {
+    fly_probe("fixed", &|_| FRAME_SECONDS, &|f| fly_keys(f, 3200), None);
+}
+
+/// The owner's hang of a few seconds in the opening's second scene: one
+/// frame of the client's cap (1 s, `kMaxFps` 1) where the transport's
+/// cutscene runs, at frame 500.
+#[test]
+#[ignore = "diagnosis of the owner's report; run by hand"]
+fn the_player_flies_after_a_hitch_in_the_opening() {
+    fly_probe(
+        "hitch",
+        &|f| if f == 500 { 1.0 } else { FRAME_SECONDS },
+        &|f| fly_keys(f, 3200),
+        None,
+    );
+}
+
+/// A frame time that varies as a real machine's: 1/60, 1/20 and 1/45 s in
+/// turn.
+#[test]
+#[ignore = "diagnosis of the owner's report; run by hand"]
+fn the_player_flies_with_a_varying_frame_time() {
+    fly_probe(
+        "varying",
+        &|f| [1.0 / 60.0, 1.0 / 20.0, 1.0 / 45.0][(f % 3) as usize],
+        &|f| fly_keys(f, 3200),
+        None,
+    );
+}
+
+/// Escape (`USER_CANCEL`) pressed during the opening, at frames 600, 1200
+/// and 1800.
+#[test]
+#[ignore = "diagnosis of the owner's report; run by hand"]
+fn the_player_flies_after_escape_in_the_opening() {
+    fly_probe(
+        "escape",
+        &|_| FRAME_SECONDS,
+        &|f| {
+            let mut keys = fly_keys(f, 3200);
+            if [600, 1200, 1800].contains(&f) {
+                keys.push((0x0f, true));
+            }
+            if [601, 1201, 1801].contains(&f) {
+                keys.push((0x0f, false));
+            }
+            keys
+        },
+        None,
+    );
+}
+
+/// The owner's hang on the real clock: the server's frame reads the wall
+/// clock as the game's does, each frame taking its time, and frame 500
+/// stalls for 3 s, which the client sees as its cap (1 s) and the server's
+/// game time whole.
+#[test]
+#[ignore = "diagnosis of the owner's report; run by hand"]
+fn the_player_flies_after_a_wall_clock_hang_in_the_opening() {
+    fly_probe(
+        "wall-hang",
+        &|f| if f == 500 { 1.0 } else { FRAME_SECONDS },
+        &|f| fly_keys(f, 3200),
+        Some(&|f| if f == 500 { 3.0 } else { FRAME_SECONDS }),
+    );
 }
