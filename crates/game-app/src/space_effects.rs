@@ -661,6 +661,10 @@ pub struct SpaceScene<'a> {
     /// The player's gate tunnel while the jump carries the ship through it
     /// ([`crate::jump::Jumps::player_tunnel`]).
     pub tunnel: Option<&'a crate::environment::gate_tunnel::GateTunnel>,
+    /// Whether the player's jump is in the tunnel (jump states 2 and 3,
+    /// [`crate::jump::Jumps::player_in_tunnel`]), with or without a
+    /// tunnel to draw.
+    pub in_tunnel: bool,
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
@@ -700,6 +704,18 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
             lod: self.effects.lod,
             fields: fields.as_ref().map(|f| f as &dyn EffectFields),
         };
+        if self.in_tunnel {
+            // The jump arm draws types 0x25 and 0x1b with `[EFFECTS]` and
+            // returns before the rest of `DrawScene`: no other effects and
+            // no suns (`ScaleEnvironmentEffects`). The running lights keep
+            // to the objects drawn, the player's ship alone.
+            for type_id in TUNNEL_TYPES {
+                self.effects.draw_frame_of(scene, &host, Some(type_id));
+            }
+            self.effects.field_frame = frame;
+            self.effects.draw_lights(scene, self.objects, self.view);
+            return;
+        }
         self.effects.draw_frame(scene, &host);
         self.effects.field_frame = frame;
         self.effects.draw_lights(scene, self.objects, self.view);
@@ -765,6 +781,10 @@ impl SpaceEffects {
         scene.draw_screen_batches(&flares);
     }
 }
+
+/// The effect types the jump arm draws, in order
+/// (`SpaceEffectsDrawFrame(cam, dt, 0x25)`, then `0x1b`).
+const TUNNEL_TYPES: [usize; 2] = [0x25, 0x1b];
 
 /// The run loop's frame of space effects: with the client's objects when
 /// there is a session and a link, free-standing otherwise.
@@ -852,6 +872,18 @@ impl SpaceEffects {
         scene: &mut SceneDraw<'_, B>,
         host: &dyn EffectHost,
     ) {
+        self.draw_frame_of(scene, host, None);
+    }
+
+    /// `SpaceEffectsDrawFrame(camera, frame time, type)`: with a type below
+    /// the particle types only that bucket inside the particle pass and no
+    /// beams; with `None` (-1) every bucket and the beams.
+    pub fn draw_frame_of<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        host: &dyn EffectHost,
+        only: Option<usize>,
+    ) {
         if scene.game_option(OPT_EFFECTS) == 0 {
             return;
         }
@@ -873,11 +905,17 @@ impl SpaceEffects {
         };
         if particles_on {
             let (set, batch) = (&mut self.particles, &mut self.batch);
-            scene.particle_pass(|fx| {
-                for type_id in 0..PARTICLE_TYPES {
-                    set.walk(type_id, dt, &cam, &frame, batch, fx);
+            scene.particle_pass(|fx| match only {
+                Some(type_id) => set.walk(type_id, dt, &cam, &frame, batch, fx),
+                None => {
+                    for type_id in 0..PARTICLE_TYPES {
+                        set.walk(type_id, dt, &cam, &frame, batch, fx);
+                    }
                 }
             });
+        }
+        if only.is_some() {
+            return;
         }
         let flush = self.beams.iter().next().is_some() && self.beam_texture.is_some();
         if flush {
