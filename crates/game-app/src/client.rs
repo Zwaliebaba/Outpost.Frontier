@@ -4390,6 +4390,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let dt = frame.frame_time as f32;
             let world = session.world();
             app.scene.record = core.oracle.is_some();
+            app.scene.envmap_slot = core.preferences.perf.envmap_slot();
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
@@ -4740,6 +4741,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
         host.skip_latch = core.preferences.perf.skip_transition_latch();
+        host.envmap_slot = core.preferences.perf.envmap_slot();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
         host.launch_equipment = launch_equipment;
         host.engine_sounds = engine_sounds.clone();

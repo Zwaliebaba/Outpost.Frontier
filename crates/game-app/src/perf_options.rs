@@ -229,6 +229,17 @@ impl PerfOptions {
         true
     }
 
+    /// `GetPerfOptionSlot(0)`: what `ApplyUseEnvironmentMaps` last stored,
+    /// the applied `use_environment_maps` when above 0 and the device
+    /// answers its environment-map ability (8) — the port's renderer
+    /// does, as a Direct3D 12 device — else 0; 0 before it was ever
+    /// applied.
+    #[must_use]
+    pub fn envmap_slot(&self) -> f32 {
+        let applied = Self::find(b"use_environment_maps").map_or(-1.0, |i| self.options[i].applied);
+        if applied > 0.0 { applied } else { 0.0 }
+    }
+
     /// `GetPerfOptionSlot(6)`: the difficulty scale `DIFFICULTY_SCALE`'s
     /// apply last stored, 0 before it was ever applied.
     #[must_use]
@@ -529,6 +540,20 @@ mod tests {
         options.options[at].value = f32::NAN;
         options.apply_changed();
         assert!(options.skip_transition_latch());
+    }
+
+    /// `ApplyUseEnvironmentMaps`: the applied value in slot 0 when above
+    /// 0, else 0 (never applied: 0).
+    #[test]
+    fn the_envmap_slot_holds_the_option_above_0() {
+        let mut options = PerfOptions::default();
+        assert_eq!(options.envmap_slot(), 0.0);
+        let at = PerfOptions::find(b"use_environment_maps").unwrap();
+        for (value, slot) in [(1.0, 1.0), (0.5, 0.5), (0.0, 0.0)] {
+            options.options[at].value = value;
+            options.apply_changed();
+            assert_eq!(options.envmap_slot(), slot, "{value}");
+        }
     }
 
     #[test]

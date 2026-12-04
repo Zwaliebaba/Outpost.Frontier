@@ -810,13 +810,30 @@ impl<B: Backend + 'static> Engine<B> {
                     // and not drawn.
                     let instance = object.root.index() as usize;
                     match object.render {
-                        0 => services.render_instance(
-                            &mut *camera,
-                            instance,
-                            1.0,
-                            DRAW_PICK_SWITCH,
-                            None,
-                        ),
+                        0 => {
+                            let envmap = if object.envmap {
+                                self.appearance
+                                    .as_ref()
+                                    .and_then(|a| a.override_material(4).ok())
+                            } else {
+                                None
+                            };
+                            if envmap.is_some() {
+                                services.stack.shading.values.set(
+                                    object.root.index().cast_signed(),
+                                    crate::render::material::surface::InstanceValue::Name(
+                                        b"envmapbasic".to_vec(),
+                                    ),
+                                );
+                            }
+                            services.render_instance(
+                                &mut *camera,
+                                instance,
+                                1.0,
+                                DRAW_PICK_SWITCH,
+                                envmap,
+                            );
+                        }
                         1 | 2 => {
                             report.room_backdrops += 1;
                             if let Some(appearance) = self.appearance.as_mut() {

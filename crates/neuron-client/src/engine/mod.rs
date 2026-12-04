@@ -317,6 +317,11 @@ pub struct RoomObjectDraw {
     /// `SHADOWS` option, the `shadow_glare` slider or the room's shadow
     /// light off).
     pub shadow: Option<f32>,
+    /// `RoomControlDrawObject`'s environment map (render mode 0, the
+    /// object's `bEnvMap` and perf slot 0 above 0): with the appearance's
+    /// override 4 (`EnvMapMaterial`), "envmapbasic" stored as the
+    /// instance's value and the override passed to its draw.
+    pub envmap: bool,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
@@ -1544,6 +1549,40 @@ impl<B: Backend + 'static> Engine<B> {
             }
             None => {
                 values.remove(id);
+            }
+        }
+    }
+
+    /// `GameobjSubmitDraw`'s environment map (perf slot 0 above 0, the
+    /// near band, no override from the cloak): with `Some(name)` and the
+    /// appearance's override 4 (`EnvMapMaterial`), the name stored as the
+    /// model root's instance value (`SetAppearanceInstanceValue(get_index,
+    /// name)`), which the material reads, and the override replacing every
+    /// face group's material in the model's draw. `None` draws the model
+    /// without it, leaving the value as the reference leaves it. A model
+    /// whose draw the cloak overrides keeps the cloak's.
+    pub fn set_model_envmap(&mut self, model: ModelId, name: Option<&[u8]>) {
+        let envmap = self
+            .appearance
+            .as_ref()
+            .and_then(|a| a.override_material(4).ok());
+        let Some(Some(m)) = self.models.get_mut(model.0) else {
+            return;
+        };
+        match (name, envmap) {
+            (Some(name), Some(envmap)) if m.extra.is_none() || m.extra == Some(envmap) => {
+                m.extra = Some(envmap);
+                let id = m.root.index().cast_signed();
+                let mut side = self.render.borrow_mut();
+                side.stack.shading.values.set(
+                    id,
+                    crate::render::material::surface::InstanceValue::Name(name.to_vec()),
+                );
+            }
+            _ => {
+                if envmap.is_some() && m.extra == envmap {
+                    m.extra = None;
+                }
             }
         }
     }
