@@ -2018,6 +2018,26 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
                     self.services.borrow_mut().gamma = Some(gamma);
                 }
             }
+            // `ApplyTurnSensitivity` when `TurnSensitivity`'s applied value
+            // moved: the player's ship's behaviour manager, when there is
+            // a ship with one (`set_turn_sensitivity`).
+            if let Some(index) = crate::perf_options::PerfOptions::find(b"TurnSensitivity") {
+                let (old, new) = (
+                    self.preferences.perf.options[index].applied,
+                    state.ctx.perf.options[index].applied,
+                );
+                let ship = self.link.as_ref().and_then(|l| {
+                    l.receiver
+                        .objects
+                        .find(l.receiver.player.character_id, 1)
+                        .and_then(|(_, o)| o.handle)
+                });
+                if old.to_bits() != new.to_bits()
+                    && let (Some(ship), Some(session)) = (ship, self.session.as_deref_mut())
+                {
+                    session.world().set_turn_sensitivity(ship, new);
+                }
+            }
             self.preferences.perf = state.ctx.perf.clone();
             self.services.borrow_mut().perf = Some(state.ctx.perf.clone());
         }
@@ -3720,6 +3740,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             && value >= 0.0
         {
             app.scene.apply_detail(value);
+        }
+        // `ApplyGenericEffectPerf`: `G_GenericEffectPerf = 1 - value`,
+        // which the effects' type and priority tests read (1 until the
+        // option is applied).
+        if let Some(value) = cx.core.preferences.perf.applied(b"generic_effect_perf")
+            && value.to_bits() != (-1.0f32).to_bits()
+        {
+            app.effects.walk.generic_effect_perf = crate::perf_options::generic_effect_perf(value);
         }
         // `ApplySunEffect`: the quality the suns' effects draw at.
         if let Some(value) = cx.core.preferences.perf.applied(b"SunEffect")

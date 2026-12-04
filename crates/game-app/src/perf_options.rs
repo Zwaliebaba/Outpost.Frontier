@@ -18,6 +18,41 @@
 //! speed and `high_detail_textures` (the renderer's material records,
 //! texture slot and pipeline state) at startup, the scene's options at
 //! space entry.
+//!
+//! Where each option of the C++'s table takes effect in the port (the audit
+//! of 2026-12-04; "start-up" is `game-app`'s engine start, "entry" the space
+//! state's entry):
+//!
+//! | option | C++ apply | port |
+//! |---|---|---|
+//! | `mouse_speed` | the mouse's speed | applied at start-up |
+//! | `gamma_ramp` | `G_RenderGamma`, `RenderMgrApplyGamma` | applied at start-up and on change |
+//! | `DitherControl` | `G_bRenderDither`, read for a 16-bit back buffer only | not applicable: the port's back buffer is 32-bit (dithering off, D455) |
+//! | `MipFilterControlCallback` | `G_RenderMipFilter = 1` whatever the value | equivalent: the frame sets stage 0's mip filter to 1 |
+//! | `TurnSensitivity` | the player's ship's manager (`set_turn_sensitivity`), when there is one | applied on change, to the player's ship's manager |
+//! | `generic_effect_perf` | `G_GenericEffectPerf = 1 - value` | applied at entry (the effects' walk) |
+//! | `Nebula`, `Asteroids` | the fields' detail | applied at entry |
+//! | `SunEffect` | the suns' effect quality | applied at entry |
+//! | `space_dust_detail` | `G_SpaceDustDetail` | applied at entry |
+//! | `star_sphere` | the star sphere's detail | applied at entry |
+//! | `AtmosphereMaterialConfig`, `HUDAnimConfig` | material global records 1 and 4 | applied at start-up |
+//! | `level_of_detail` | the archetypes' LOD ranges | applied at entry |
+//! | `use_environment_maps` | `G_Slots[0]`, the environment maps of the ships' and rooms' objects | not applied: the environment-map draw is not ported |
+//! | `high_detail_textures` | material records 0 and 2, texture slot 4, pipeline state 4 | applied at start-up |
+//! | `sound_max_dist_scale`, `sound_level_of_detail`, `USE_3D_SOUNDS`, `audio_*`, `max_submitted_sounds` | the sound code | applied through [`PerfOptions::sound`] |
+//! | `rtc_performance` | `RtcSlider::set_slider` | applied |
+//! | `general_graphics`, `advanced_graphics`, `default_graphics` | the preferences' graphics rows | read by `nn_preferences` |
+//! | `skip_transition_scripts` | the scene sequences' skip latch | applied ([`PerfOptions::skip_transition_latch`]) |
+//! | `enable_tooltips`, `enable_rollover` | the tooltips | read by the client's services |
+//! | `cockpit`, `USE_DYNAMIC_COMM_HEAD` | the cockpit view, the comm portrait | read by the client |
+//! | `DIFFICULTY_SCALE` | `G_Slots[6]`, the login's `ReqDifficultyScale` and the preferences' | read by the preferences; the single-player login still asks 1.0 (see below) |
+//! | `autohide_maneuver_bar` | `G_bAutohideManeuverBar` | not applicable: the C++ has no reader |
+//!
+//! Open: the single-player login asks the server for a difficulty of 1.0,
+//! where the C++ asks for the applied `DIFFICULTY_SCALE` (`G_Slots[6]`,
+//! 0 under `+G`), and the renderer's options (`high_detail_textures`,
+//! `AtmosphereMaterialConfig`, `HUDAnimConfig`) are applied at start-up
+//! only, where the C++ applies a change at once.
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
 //! `optlist.ini`'s defaults and the machine's graphics score,
 //! [`machine_graphics_level`]) runs when the file is not current
@@ -405,6 +440,13 @@ impl PerfOptions {
     }
 }
 
+/// `ApplyGenericEffectPerf`: `1 - value`, evaluated in `f64` and stored
+/// to a float (`G_GenericEffectPerf`).
+#[must_use]
+pub fn generic_effect_perf(value: f32) -> f32 {
+    (1.0 - f64::from(value)) as f32
+}
+
 /// The machine speed the first-run seed scores with (`Timing::GetMachineSpeed`):
 /// above the score's 1000 MHz threshold, unmeasured (`TestClockSpeed`
 /// samples the CPU's time-stamp counter; D533).
@@ -442,6 +484,13 @@ pub fn machine_graphics_level(transform: u32, video_memory: u32, machine_speed: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_effect_perf_is_one_minus_the_option() {
+        assert_eq!(generic_effect_perf(0.0), 1.0);
+        assert_eq!(generic_effect_perf(1.0), 0.0);
+        assert_eq!(generic_effect_perf(0.3), (1.0 - f64::from(0.3f32)) as f32);
+    }
 
     #[test]
     fn the_machine_score_is_the_lesser_of_the_device_and_the_cpu() {
