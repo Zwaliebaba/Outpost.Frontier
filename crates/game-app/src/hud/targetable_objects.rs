@@ -120,9 +120,14 @@ pub struct HudTargetableObjects {
     pub aim_point: Vector,
     /// The contacts' records and the hot contact (`RebuildContacts`).
     pub contacts: contacts::ContactState,
-    /// The scene the last `Render` read, which the pick of a click reads
-    /// (D1283); `None` when `Render` did not run its draw.
+    /// The scene the last `Render` read; the pick of a click reads it
+    /// again at the click (D1283). `None` when `Render` did not run its
+    /// draw.
     pub scene: Option<contacts::ContactScene>,
+    /// The view the last `Render` read the scene through: the listener
+    /// camera, the star system and the player's ship, which nothing
+    /// changes between that draw and the next frame's dispatch.
+    pub pick_view: Option<PickView>,
     /// The waypoints the rebuild reads (none kept yet).
     pub nav: contacts::NavInputs,
     /// The comm's watched speakers (`HudCommIsWatchedObjectId`), set each
@@ -199,10 +204,21 @@ impl HudTargetableObjects {
     }
 }
 
+/// The view a pick reads the scene through ([`HudTargetableObjects::pick_view`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickView {
+    pub listener: neuron_client::ui::camera::Camera,
+    pub system: u32,
+    pub ship: Option<game_sim::object::ObjHandle>,
+}
+
 /// `HudTargetableObjects::OnEvent(msg)` of the window `node`: with the
 /// mouse pick blocked (`HudIsMousePickBlocked`) or a hovered window
-/// (`Win3DGetHover`) nothing; else event 6 ([`HudTargetableObjects::on_pick_event`])
-/// at the software cursor.
+/// (`Win3DGetHover`) nothing; else event 6 at the software cursor, whose
+/// pick reads the world: the window asks the client
+/// ([`crate::client::ClientRequest::HudPick`], decision O70), which runs
+/// [`serve_pick`] as the handler returns and takes the event when the
+/// pick does.
 pub fn on_event(
     ui: &mut Ui,
     node: NodeId,
@@ -212,9 +228,54 @@ pub fn on_event(
     if super::contact_list::mouse_pick_blocked(ui) || ui.hover().is_some() || msg != EVENT {
         return false;
     }
+    if ui.widget::<HudTargetableObjects>(node).is_none() {
+        return false;
+    }
     let cursor = ui.cursor;
-    ui.widget_mut::<HudTargetableObjects>(node)
-        .is_some_and(|t| t.on_pick_event(cursor, record.down))
+    ui.request(crate::client::ClientRequest::HudPick {
+        window: node,
+        cursor,
+        down: record.down,
+    });
+    false
+}
+
+/// The client's side of `OnEvent` 6 (`PickUnderCursor`): the camera ray
+/// cast again at the click's cursor past the player's ship
+/// (`CameraRayPick`, [`aim::camera_ray_pick`]) and the scene read as it
+/// is now ([`contacts::ContactScene::read`]: the scan list, the
+/// projections, the ray's object, the client's solars), through the view
+/// the last `Render` kept, then the press's or release's pick
+/// ([`HudTargetableObjects::on_pick_event`]); whether it takes the event.
+/// Without a kept view (no `Render` draw) nothing is picked.
+pub fn serve_pick(
+    ui: &mut Ui,
+    window: NodeId,
+    cursor: (i32, i32),
+    down: bool,
+    world: &mut game_sim::object::World,
+    objects: &crate::objects::ClientObjects,
+) -> bool {
+    let surface = ui.camera.surface;
+    let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
+        return false;
+    };
+    let Some(view) = t.pick_view.clone() else {
+        return false;
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let at = (cursor.0 as f32, cursor.1 as f32);
+    t.ray_hit = aim::camera_ray_pick(world, &view.listener, view.system, at, view.ship, true);
+    t.scene = Some(contacts::ContactScene::read(
+        world,
+        view.ship,
+        &view.listener,
+        surface,
+        objects,
+        &t.nav,
+        &t.ray_hit,
+    ));
+    t.on_pick_event(cursor, down)
 }
 
 /// The mouse flight's state the pick's gate reads.
@@ -247,6 +308,7 @@ pub fn update_aim(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<'_
     if !(options && ui.cursor_drawn && player) {
         if let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) {
             t.scene = None;
+            t.pick_view = None;
             t.draw_list.items.clear();
         }
         return;
@@ -318,6 +380,11 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
     );
     contacts::rebuild_contacts(&mut t.contacts, &contact_scene, (cx, cy));
     t.scene = Some(contact_scene);
+    t.pick_view = Some(PickView {
+        listener: scene.listener,
+        system: scene.system,
+        ship: scene.ship,
+    });
     let handles: Vec<Option<game_sim::object::ObjHandle>> = scan_handles(scene.world, scene.ship);
     let mut looks = looks::LookReader {
         world: scene.world,
