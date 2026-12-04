@@ -624,6 +624,11 @@ pub fn update_scene<T>(
         .receiver
         .jumps
         .player_in_tunnel(link.receiver.player.character_id);
+    // The LOD pick's view: the active camera's view transform and frustum.
+    let view = app
+        .cameras
+        .active_camera_mut()
+        .map(|c| c.camera.view_transform());
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -639,11 +644,19 @@ pub fn update_scene<T>(
         fields: app.effects.field_frame.as_ref(),
         pieces: &pieces,
         jump_tunnel: in_tunnel.is_some(),
+        frustum: view.zip(app.cameras.active_camera().map(|c| &c.camera)),
     };
     let player = frame.player;
     let first_person = frame.first_person;
     let camera = frame.camera;
     app.scene.update(models, &frame);
+    // `FClientDebrisGameobj::Slot17c`'s flag: the pieces the pick saw out
+    // of view or past their `LodPick` end once they lived their minimum.
+    for key in &app.scene.debris_out_of_view {
+        if let Some(piece) = app.destruction.debris.iter_mut().find(|d| d.key == *key) {
+            piece.lod_near = false;
+        }
+    }
     app.effects
         .star_billboards
         .clone_from(&app.scene.star_billboards);
