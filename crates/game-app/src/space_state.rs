@@ -207,9 +207,10 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
 
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
-/// with its body's parameters ([`crate::jump::switch_system`]), the old
-/// system's client records go but the ship's (`StarSysLeave`'s
-/// `ClientObjDb_ClearExcept`; its other parts are D1425's), the star
+/// with its body's parameters ([`crate::jump::switch_system`]), the trade
+/// lanes' nodes go (`TradeLaneShutdown`) and the old system's client
+/// records but the ship's (`StarSysLeave`'s `ClientObjDb_ClearExcept`; its
+/// other parts are D1425's), the star
 /// system is entered (`StarSysEnter`), and the local server hears
 /// `SystemSwitchOutComplete`
 /// with the ship's id. The new system comes back.
@@ -232,14 +233,18 @@ where
         .find(ship_id, 1)
         .and_then(|(_, o)| o.handle);
     let objects = &mut link.receiver.objects;
+    let lanes = &mut link.receiver.lanes;
     let mut enter = |w: &mut World| {
-        // `StarSysLeave(player)`'s `ClientObjDb_ClearExcept`: the old
-        // system's records go, the player's ship stays.
-        let keep: Vec<_> = objects
-            .find(ship_id, 1)
-            .map(|(k, _)| k)
-            .into_iter()
-            .collect();
+        let player = objects.find(ship_id, 1).map(|(k, _)| k);
+        // `StarSysLeave(player)`'s `TradeLaneShutdown`, then its
+        // `ClientObjDb_ClearExcept`: the old system's records go, the
+        // player's ship stays.
+        lanes.shutdown(&crate::tradelane::LaneView {
+            world: &*w,
+            objects: &*objects,
+            player,
+        });
+        let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
@@ -853,6 +858,9 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
     pub hit_effects: crate::hit_effects::HitEffects,
+    /// The `[AUDIO]` game option this frame, which the engines' sounds
+    /// read.
+    pub audio_option: i32,
     /// The player's ship's hits since the HUD last took them, for its
     /// damage arrows (D1117).
     pub damage_flashes: Vec<crate::hud::damage_indicator::DamageFlash>,
@@ -982,6 +990,7 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
+            audio_option: 0,
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
@@ -1892,6 +1901,7 @@ pub fn sweep_weapons<T, S>(
             dt,
             player_id: link.receiver.player.character_id,
             voices: &mut link.receiver.player.nn_voice_requests,
+            audio: app.audio_option,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
