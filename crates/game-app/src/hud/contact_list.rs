@@ -186,9 +186,10 @@ pub struct HudContactList {
 impl HudContactList {
     /// `HUD_ContactList::OnEvent` (`USER_NEXT_TARGET` 0x1d,
     /// `USER_PREV_TARGET` 0x1e), for a player ship in space (`gates`):
-    /// with rows, the row after (before) the target's, wrapping and
-    /// stepping over the player's own row once; without a listed target
-    /// the first row.
+    /// with rows, the row after (before) the target's (`IsEntryTarget`:
+    /// its object, or a waypoint's row with the HUD waypoint on it or its
+    /// object the target), wrapping and stepping over the player's own row
+    /// once; without a listed target the first row.
     pub fn on_event(&mut self, msg: u32, gates: super::EventGates) -> bool {
         if gates.mouse_pick_blocked || !gates.player_ship {
             return false;
@@ -198,10 +199,10 @@ impl HudContactList {
             return false;
         }
         if let Some(target) = self.target_id
-            && let Some(found) = self
-                .entries
-                .iter()
-                .position(|e| e.object.is_some() && e.id == target)
+            && let Some(found) = self.entries.iter().position(|e| {
+                (e.object.is_some() && e.id == target)
+                    || self.waypoint_targets.is_entry_target(e, target, true)
+            })
         {
             let step = |row: usize, forward: bool| {
                 if forward {
@@ -1169,6 +1170,64 @@ mod tests {
     use neuron_client::ui::widescreen::Surface;
 
     use super::*;
+
+    /// `OnEvent`'s step from a waypoint's row: the row is the target's by
+    /// `IsEntryTarget` (the HUD waypoint on it, or its object the target),
+    /// so the next and previous commands step from it, over the player's
+    /// own row; with no listed target the first row is selected.
+    #[test]
+    fn the_target_step_starts_from_a_waypoint_row() {
+        use rebuild::{ContactEntry, ContactObject, NavWaypoint, WaypointTargets};
+        let object = |id: u32| ContactEntry {
+            kind: 1,
+            object: Some(ContactObject {
+                id,
+                ..ContactObject::default()
+            }),
+            id,
+            ..ContactEntry::default()
+        };
+        let waypoint = ContactEntry {
+            kind: 4,
+            index: 0,
+            ..ContactEntry::default()
+        };
+        let mut list = HudContactList {
+            entries: vec![object(5), waypoint, object(7), object(8)],
+            player_id: 7,
+            target_id: Some(99),
+            waypoint_targets: WaypointTargets {
+                waypoints: vec![NavWaypoint {
+                    pos: Vector::new(100.0, 0.0, 50.0),
+                    object_id: 0,
+                    ..NavWaypoint::default()
+                }],
+                best_path_first: None,
+                hud_waypoint: Some(Vector::new(100.0, 0.0, 50.0)),
+            },
+            ..HudContactList::default()
+        };
+        let gates = super::super::EventGates {
+            player_ship: true,
+            ..super::super::EventGates::default()
+        };
+        // Next: past the player's row (7) to 8.
+        assert!(list.on_event(0x1d, gates));
+        assert_eq!(list.pending_select.take(), Some(8));
+        // Previous: 5.
+        assert!(list.on_event(0x1e, gates));
+        assert_eq!(list.pending_select.take(), Some(5));
+        assert!(list.pending_waypoints.is_empty());
+        // The waypoint's object the target, the HUD waypoint elsewhere.
+        list.waypoint_targets.waypoints[0].object_id = 99;
+        list.waypoint_targets.hud_waypoint = None;
+        assert!(list.on_event(0x1d, gates));
+        assert_eq!(list.pending_select.take(), Some(8));
+        // Not listed: the first row.
+        list.waypoint_targets.waypoints[0].object_id = 0;
+        assert!(list.on_event(0x1e, gates));
+        assert_eq!(list.pending_select.take(), Some(5));
+    }
 
     /// `HudIsMousePickBlocked`'s order: the NeuroNet screen, the cursor,
     /// the paused tick and the transition block; docked does not; else the
