@@ -142,6 +142,9 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// `NnRepair::PlayerNeedsRepair`: the player's hull, a collision group
+    /// or an item of equipment is damaged.
+    pub player_needs_repair: bool,
     /// `GetPlayerConnectionId`: another session's character is an rpc.
     pub player_connection: u32,
     /// The engine the room props' instances are made in; without it the
@@ -288,6 +291,7 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            player_needs_repair: false,
             player_connection: 0,
             engine: None,
             surface: (1024, 768),
@@ -1268,9 +1272,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 location: room,
                 news: db.base(base).map_or(0, |b| b.news.items.len()),
                 player_ship: self.player_ship_archetype != 0,
-                // `NnRepair::PlayerNeedsRepair` reads the player's ship,
-                // which the host does not have (D1710).
-                needs_repair: false,
+                needs_repair: self.player_needs_repair,
             };
             nav_bar::location_entered(ui, bar, &inputs);
         }
@@ -1691,8 +1693,12 @@ impl LocationHost for ClientLocationHost<'_> {
             starts: Vec::new(),
             visits: Vec::new(),
         };
+        let needs_repair = self.player_needs_repair;
         ui.with_widget(bar, (), |w, ui| {
             if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+                // `PlayerNeedsRepair` as `RefreshRepairTab` reads it in the
+                // bar's next update (a frame later than the reference).
+                nav.needs_repair = needs_repair;
                 f(nav, ui, &mut calls);
             }
         });

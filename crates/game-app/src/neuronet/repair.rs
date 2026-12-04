@@ -18,6 +18,10 @@
 //! property 0x4e, the cancel button) and the OK button's repair (`DoRepair`
 //! and its voice line).
 
+use std::collections::BTreeMap;
+
+use game_sim::data::archetype::equipment::Equipment;
+use game_sim::protocol::records::{CollisionGroup, EquipRecord};
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_static_control,
     create_text_control, create_toggle_button_control, create_ui_scroll,
@@ -267,6 +271,39 @@ pub fn player_needs_repair(input: &RepairInput) -> bool {
             .equipment
             .iter()
             .any(|e| e.health != 1.0 && e.hp_class != 1)
+}
+
+/// `ShipViewEquipmentHpClass`'s class of an equipment archetype: 0 for an
+/// unknown archetype, 1 for hp type 0, 4 for a weapon's (4, 0xa, 0xd), the
+/// hp type itself for any other. (The weapon and shield it also hands
+/// back are not read here.)
+#[must_use]
+pub fn equipment_hp_class(arch_id: u32, all: &BTreeMap<u32, Equipment>) -> i32 {
+    let Some(equipment) = all.get(&arch_id) else {
+        return 0;
+    };
+    match super::market::hp_type(equipment, all) {
+        0 => 1,
+        4 | 0xa | 0xd => 4,
+        hp => hp.cast_signed(),
+    }
+}
+
+/// `NN_Repair::PlayerNeedsRepair` over the player's state as the client
+/// keeps it: the health scale, the collision group list and the equipment
+/// list, with the game's equipment archetypes for the hp classes.
+#[must_use]
+pub fn player_state_needs_repair(
+    health: f32,
+    groups: &[CollisionGroup],
+    equipment: &[EquipRecord],
+    all: &BTreeMap<u32, Equipment>,
+) -> bool {
+    health != 1.0
+        || groups.iter().any(|g| !is_one_bits(g.health))
+        || equipment
+            .iter()
+            .any(|e| e.health != 1.0 && equipment_hp_class(e.arch_id, all) != 1)
 }
 
 /// `FormatGroupedNumber(out, value, prefix_ids)`: the prefix's text (0x2140
