@@ -152,6 +152,9 @@ pub struct FireCx<'a> {
     pub first_person: bool,
     /// `SinglePlayer()`.
     pub single_player: bool,
+    /// The player's equipment list (`G_PlayerEquipDescList`), which the
+    /// player's shots take their rounds out of.
+    pub player_state: Option<&'a mut crate::receiver::PlayerState>,
 }
 
 /// The client's launchers and bolts.
@@ -619,6 +622,28 @@ impl WeaponsFx {
         }
         self.play_muzzle(cx, h, id);
         cx.world.launcher_consume_fire_resources(h, id);
+        // The player's ship firing a munition that requires ammo takes the
+        // per-fire rounds out of its list's first item of the munition
+        // (`FindPlayerNonMissionEquipbaseline`, `RemovePlayerEquipbaseline`).
+        if cx.player == Some(h)
+            && let Some(munition) = cx
+                .world
+                .launcher_projectile(h, id)
+                .filter(|p| p.requires_ammo)
+            && let Some(state) = cx.player_state.as_deref_mut()
+            && let Some(item) = state
+                .equipment
+                .iter()
+                .find(|e| e.arch_id == munition.nickname)
+                .map(|e| e.id)
+        {
+            let per_fire = cx
+                .world
+                .launcher_projectiles_per_fire(h, id)
+                .and_then(|n| i32::try_from(n).ok())
+                .unwrap_or(0);
+            let _ = state.remove_equipment(item, per_fire);
+        }
         if launcher_info(cx.world, h, id)
             .is_some_and(|l| l.gun && l.projectile.is_some_and(|(_, _, seeker)| seeker == 0))
         {
