@@ -381,6 +381,65 @@ fn the_base_markets_stock_their_dealers_goods() {
     );
 }
 
+/// A commodity dealer's selected row with a ship: the buy controls show
+/// and the error line does not; without a ship the error line shows
+/// (`GetMaxBuyCount`'s reason 3, ids 0x480) and the buy button hides.
+#[test]
+fn a_selected_commodity_shows_its_buy_limits() {
+    use neuron_client::ui::tree::{Property, VISIBLE};
+    let data = game_data();
+    let base = data
+        .universe
+        .bases
+        .keys()
+        .copied()
+        .find(|&b| {
+            MarketView::build(&data, base_market(&data, b))
+                .collect_category(0)
+                .count()
+                > 0
+        })
+        .expect("a base that sells commodities");
+    let ship = data
+        .archetypes
+        .ships
+        .iter()
+        .find(|(_, s)| s.hold_size > 10.0)
+        .map(|(&id, s)| (id, s.hold_size))
+        .expect("a ship with a hold");
+    for with_ship in [true, false] {
+        let mut input = input(&data, base);
+        if with_ship {
+            input.ship_arch_id = ship.0;
+            input.hold_size = ship.1;
+        }
+        let Some((mut engine, _, dealer)) = dealer_windows(&input, 1, 1) else {
+            return;
+        };
+        let ui = engine.ui_mut().unwrap();
+        let row = ui
+            .widget::<inventory::NnInventory>(dealer)
+            .and_then(|d| d.rows[0].button)
+            .expect("the first row");
+        ui.property(
+            dealer,
+            Property::FromChild {
+                msg: 0x26,
+                from: row,
+                value: 0,
+            },
+        );
+        ui.update_all(1.0 / 30.0);
+        let d = ui.widget::<inventory::NnInventory>(dealer).unwrap();
+        assert_eq!(d.selected_index, 0);
+        let shown =
+            |id: Option<NodeId>| ui.node(id.unwrap()).is_some_and(|n| n.flags & VISIBLE != 0);
+        let c = d.dealer_controls;
+        assert_eq!(shown(c.error_help), !with_ship, "the error line");
+        assert_eq!(shown(c.buy_sell_trade_button), with_ship, "the buy button");
+    }
+}
+
 #[test]
 fn a_commodity_trader_lists_the_bases_commodities() {
     if !data_dir().join("INTERFACE").is_dir() {
