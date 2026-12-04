@@ -243,3 +243,79 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     assert!(switch_system(&mut world, ship, dest, |w| w.load_system(dest)));
     assert_eq!(world.get(ship).expect("ship").physical.system, dest);
 }
+
+/// D1290: `SendServerLand` with a dock on the player's ship. The base
+/// becomes the player's (`EnterBaseFromDock`); the ship's `Action_Land`
+/// runs it into the station and, once its 3 s run is over, asks for the
+/// dock's base (`SetPendingLandBase`), which the space state takes.
+#[test]
+fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
+    use game_sim::protocol::to_client::Land;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let dock = world
+        .load_system_solars(system)
+        .into_iter()
+        .find(|&h| {
+            world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .is_some_and(|e| e.docking_point_base != 0)
+                && world.launch_pos(h, 0).0
+        })
+        .expect("a docking station");
+    let base = world
+        .get(dock)
+        .and_then(|o| o.as_equipped())
+        .map(|e| e.docking_point_base)
+        .expect("its base");
+    let (_, at, _) = world.launch_pos(dock, 0);
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(at.x + 300.0, at.y, at.z),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    let dock_id = world.get(dock).expect("dock").simple.id;
+    let mut r = ClientReceiver::new(true);
+    r.objects.physics_active = true;
+    r.player.character_id = id;
+    for (oid, kind, h) in [
+        (id, ClientObjectKind::Ship, ship),
+        (dock_id, ClientObjectKind::Solar, dock),
+    ] {
+        r.objects.register(
+            ClientObject {
+                id: oid,
+                kind,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    let land = Land {
+        field_00: id,
+        field_04: dock_id,
+        field_08: base,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
+    assert_eq!(r.lands, [(id, true)]);
+    assert!(world.land_state(ship).is_some(), "Action_Land on the ship");
+    let mut frames = 0;
+    while r.player.pending_land_base == 0 && frames < 200 {
+        world.step(system, 1.0 / 30.0);
+        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        frames += 1;
+    }
+    assert_eq!(r.player.pending_land_base, base, "after {frames} frames");
+    assert!(
+        r.lands.is_empty() && world.land_state(ship).is_none(),
+        "the action went"
+    );
+}

@@ -180,6 +180,31 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
     }
 }
 
+/// The landing part of each ship's update (`Action_Land::update` from the
+/// ship's `ActionDB`): each landing's clock runs by the step; once it is
+/// due the player's ship asks for the dock's base (`SetPendingLandBase`)
+/// and the action goes; any other ship's (`Slot15c(true)`: the game object
+/// done, its collisions already off) goes too, the server destroying the
+/// ship (D1290). A ship that is gone takes its landing with it.
+pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
+    let lands = std::mem::take(&mut receiver.lands);
+    for (id, player) in lands {
+        let Some(h) = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle) else {
+            continue;
+        };
+        match world.land_update(h, dt) {
+            None if world.land_state(h).is_some() => receiver.lands.push((id, player)),
+            None => {}
+            Some(base) => {
+                if player {
+                    receiver.player.pending_land_base = base;
+                }
+                world.end_land(h);
+            }
+        }
+    }
+}
+
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
 /// with its body's parameters ([`crate::jump::switch_system`]), the old
@@ -1210,6 +1235,7 @@ where
         // `ActionDB` and `FClientDebrisGameobj::update`).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
+        update_lands(&mut link.receiver, world, dt);
         // `TradeLaneDetachTick(dt)` after the collision pass.
         let receiver = &mut link.receiver;
         let view = crate::tradelane::LaneView {

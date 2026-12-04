@@ -201,6 +201,7 @@ impl World {
         self.unregister(h, ControllerRef::Launch);
         self.unregister(h, ControllerRef::Lane);
         self.unregister(h, ControllerRef::JumpOut);
+        self.unregister(h, ControllerRef::Land);
         if let Some(obj) = self.objects.get_mut(h) {
             let body = obj.physical.body.take();
             let free: Vec<_> = obj.physical.free_parts.drain(..).map(|p| p.body).collect();
