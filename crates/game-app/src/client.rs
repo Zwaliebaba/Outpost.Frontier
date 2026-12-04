@@ -907,12 +907,16 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// `LoginToServer` in single player; the connection shut down when it
-    /// fails (its error boxes are not shown, D1109).
+    /// fails (its error boxes are not shown, D1109). The difficulty it asks
+    /// of the server (`ReqDifficultyScale`) is the applied
+    /// `DIFFICULTY_SCALE` (`GetPerfOptionSlot(6)`, 0 before it was ever
+    /// applied); the C++'s `+G`, which asks 0, has no port.
     fn login_to_server(&mut self) -> bool {
+        let difficulty = self.preferences.perf.difficulty_slot();
         let Some(link) = self.link.as_mut() else {
             return false;
         };
-        let settings = LoginSettings::single_player(1.0);
+        let settings = LoginSettings::single_player(difficulty);
         if login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now) {
             return true;
         }
