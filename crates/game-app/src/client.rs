@@ -2892,6 +2892,31 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
+        // The jump's tunnel fades and the arrival caption.
+        for step in std::mem::take(&mut app.jump_presentation) {
+            match step {
+                crate::jump::JumpStep::FadeOut => core.cinema.fade.fade_out_coloured(
+                    crate::jump::TUNNEL_FADE_COLOUR,
+                    crate::jump::TUNNEL_FADE_OUT_TIME,
+                ),
+                crate::jump::JumpStep::FadeIn => core.cinema.fade.fade_in_coloured(
+                    crate::jump::TUNNEL_FADE_COLOUR,
+                    crate::jump::TUNNEL_FADE_IN_TIME,
+                    true,
+                ),
+                crate::jump::JumpStep::ArrivalCaption => {
+                    let system = app.system;
+                    let strid = player_system_strid(core.session.as_deref_mut(), system);
+                    if let Some(ui) = interface.ui()
+                        && let Some(id) =
+                            crate::neuronet::arrival_text::ensure(ui, &mut core.nn_arrival_text)
+                    {
+                        crate::neuronet::arrival_text::show_system_arrival(ui, id, strid, false);
+                    }
+                }
+                _ => {}
+            }
+        }
         for effect in std::mem::take(&mut app.script_effects) {
             if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
                 let opaque = core.cinema.fade.opaque();

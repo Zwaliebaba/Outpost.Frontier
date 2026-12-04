@@ -1949,8 +1949,9 @@ impl ClientReceiver {
             return;
         };
         if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
+            let player = info.field_00 == self.player.character_id;
             self.jumps
-                .begin_out(info.field_00, jump_effect, gate_type, dest_system);
+                .begin_out(info.field_00, player, jump_effect, gate_type, dest_system);
             if info.field_00 == self.player.character_id
                 && let (Some(world), Some(h)) = (world, ship)
             {
