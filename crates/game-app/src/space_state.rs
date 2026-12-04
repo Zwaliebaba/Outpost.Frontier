@@ -574,6 +574,7 @@ pub fn update_scene<T>(
             fields: None,
         };
         app.effects.game_lights.tick_all(dt, &host);
+        app.effects.place_equip_game_lights(world);
     }
     app.scene.lights.game = app.effects.game_lights.enabled_lights();
     let objects = &link.receiver.objects;
@@ -615,6 +616,7 @@ pub fn update_scene<T>(
     app.effects.star_factors = app.scene.star_factors;
     // The objects whose effect lists the frame swept (`GameobjPickLod`):
     // their running lights tick and draw.
+    app.effects.player = player;
     app.effects.swept = link
         .receiver
         .objects
