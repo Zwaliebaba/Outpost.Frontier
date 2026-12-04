@@ -25,8 +25,8 @@
 //! - [`SpaceEnvironment`] (client state 2, `SpaceApp`):
 //!   [`crate::space_state::enter_space`], then stream B's
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
-//!   [`crate::space_state::update`]; its flight frame's HUD, letterbox and
-//!   panel flags stay false for now (D1112).
+//!   [`crate::space_state::update`]; its flight frame reads the HUD
+//!   status panel's views, the letterbox and the bar's open panel.
 //! - [`Gameflow`] (client state 3, `GF`, a base, stream C's P5.9): its
 //!   first frame enters the player's base through the location controller
 //!   (`crate::base::gameflow`), each later frame steps it, and `Destroy`
@@ -975,6 +975,15 @@ impl<C: Clock> ClientCore<'_, C> {
         if std::mem::take(&mut p.loading_screen_started) {
             self.loading_screen.started = true;
         }
+    }
+
+    /// The windows' requests a step of the client's own queued (the base's
+    /// step: the navigation bar's `HudPostCommand`), served through
+    /// [`RequestParts::serve`] as the step returns: a posted command goes
+    /// through the HUD's registry (decision O70).
+    pub(crate) fn serve_step_requests(&mut self, ui: &mut Ui) {
+        let mut parts = self.request_parts();
+        ui.drain_requests(&mut |ui, request| parts.serve(ui, None, request));
     }
 
     /// The parts of the client the windows' requests reach, borrowed apart
@@ -3008,7 +3017,8 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// The weapons' data: `OutpostFrontier.ini`'s `[Data] effects` and
-    /// `[Data] equipment` files over the session's data root, read the
+    /// `[Data] equipment` files and `fx\lightanim.ini` over the session's
+    /// data root, read the
     /// first time a session has them (the effect names interned in a copy
     /// of the world's string cache, the sound names taken as known); empty
     /// without.
@@ -3039,6 +3049,17 @@ impl<C: Clock> ClientCore<'_, C> {
                     lights: std::rc::Rc::new(crate::equip_light::LightArchDb::from_config(
                         source, &config,
                     )),
+                    light_anims: std::rc::Rc::new(
+                        source
+                            .read(crate::game_light::LIGHT_ANIM_PATH)
+                            .map(|bytes| {
+                                crate::game_light::LightAnimDb::load(
+                                    crate::game_light::LIGHT_ANIM_PATH,
+                                    bytes,
+                                )
+                            })
+                            .unwrap_or_default(),
+                    ),
                 }
             }));
         }
@@ -3131,10 +3152,10 @@ fn beam_texture<I: Interface, C: Clock>(
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
-/// option), and the client's letterbox (`IsLetterboxVisible`, which the
-/// script camera raises). The HUD's turret and rear views (P5.7) and the
-/// NeuroNet main button's panel (P5.10) stay false until those packages
-/// (D1112).
+/// option), the client's letterbox (`IsLetterboxVisible`, which the
+/// script camera raises), the HUD status panel's turret and rear views
+/// (`HudStatusIsTurretView`, `HudStatusIsRearView`) and the NeuroNet main
+/// button's open panel (`NnMainButtonHasActivePanel`).
 fn flight_frame<C: Clock>(
     ui: Option<&mut Ui>,
     core: &ClientCore<'_, C>,
@@ -3154,6 +3175,9 @@ fn flight_frame<C: Clock>(
         frame.cursor = ui.cursor;
         let s = ui.camera.surface;
         frame.surface = (s.width, s.height);
+        (frame.turret_view, frame.rear_view) = crate::hud::status_views(ui);
+        frame.main_button_panel =
+            crate::neuronet::main_button::has_active_panel(ui, core.nn_main_button);
     }
     frame
 }
@@ -3255,6 +3279,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        app.effects.light_anims = Some(app.weapon_data.light_anims.clone());
         // `G_SpaceColor` as the last space state left it.
         app.space_color = cx.core.space_color;
         app.clear_color = cx.core.space_color;
@@ -3485,6 +3510,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let had_camera = app.cameras.active().is_some();
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         app.audio_option = interface.game_option(crate::engine_sound::OPT_AUDIO);
+        // `GetFadeDuration`, which the docking camera's sequence reads.
+        app.fade_duration = core.cinema.fade.duration;
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -3540,39 +3567,51 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
         }
         for effect in std::mem::take(&mut app.script_effects) {
-            if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
-                let opaque = core.cinema.fade.opaque();
-                core.cinema.letterbox.set_target(target, speed, opaque);
+            match effect {
+                crate::space_camera_script::ScriptEffect::Letterbox { target, speed } => {
+                    let opaque = core.cinema.fade.opaque();
+                    core.cinema.letterbox.set_target(target, speed, opaque);
+                }
+                // The docking camera's `FadeOut`.
+                crate::space_camera_script::ScriptEffect::FadeOut => core.cinema.fade.fade_out(),
+                crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
             }
         }
         // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
-        // makes them: the piloting modes' cross cursor drawn, the cinematic
-        // modes' cursor not drawn.
-        for change in std::mem::take(&mut app.cameras.cursor_changes) {
-            let drawn = change == crate::space_camera::CursorChange::Cross;
-            core.cursor_drawn = drawn;
-            if let Some(ui) = interface.ui() {
-                if drawn {
-                    ui.set_mouse_cursor(b"Cross", true);
+        // makes them (the piloting modes' cross cursor drawn, the cinematic
+        // modes' cursor not drawn), and `HudCameraUpdate`'s cursor and
+        // letterbox latch, in the order the update made them. Nothing the
+        // update ran after them reads the cursor flag or the bars'
+        // visibility, which moves only with the bars' update below.
+        let changes = std::mem::take(&mut app.cameras.cursor_changes);
+        for step in crate::hud_camera::cursor_steps(&changes, app.hud_latch.take()) {
+            match step {
+                crate::hud_camera::CursorStep::Switch(change) => {
+                    let drawn = change == crate::space_camera::CursorChange::Cross;
+                    core.cursor_drawn = drawn;
+                    if let Some(ui) = interface.ui() {
+                        if drawn {
+                            ui.set_mouse_cursor(b"Cross", true);
+                        }
+                        ui.cursor_drawn = drawn;
+                    }
                 }
-                ui.cursor_drawn = drawn;
-            }
-        }
-        // `HudCameraUpdate`'s cursor and letterbox latch (D2019).
-        if let Some(latch) = app.hud_latch.take() {
-            let (drawn, target) =
-                crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
-            core.cursor_drawn = drawn;
-            if let Some(ui) = interface.ui() {
-                ui.cursor_drawn = drawn;
-            }
-            if let Some(target) = target {
-                let opaque = core.cinema.fade.opaque();
-                core.cinema.letterbox.set_target(
-                    target,
-                    crate::hud_camera::LATCH_LETTERBOX_SPEED,
-                    opaque,
-                );
+                crate::hud_camera::CursorStep::Latch(latch) => {
+                    let (drawn, target) =
+                        crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
+                    core.cursor_drawn = drawn;
+                    if let Some(ui) = interface.ui() {
+                        ui.cursor_drawn = drawn;
+                    }
+                    if let Some(target) = target {
+                        let opaque = core.cinema.fade.opaque();
+                        core.cinema.letterbox.set_target(
+                            target,
+                            crate::hud_camera::LATCH_LETTERBOX_SPEED,
+                            opaque,
+                        );
+                    }
+                }
             }
         }
         if let Some(mode) = app.cameras.active() {
@@ -4119,6 +4158,11 @@ fn with_location_host<I: Interface, C: Clock, R>(
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
+    // The windows' requests the base's step queued (the navigation bar's
+    // `HudPostCommand`, decision O70), served as the step returns.
+    if let Some(ui) = interface.ui() {
+        core.serve_step_requests(ui);
+    }
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
