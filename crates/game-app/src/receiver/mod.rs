@@ -41,7 +41,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here.
@@ -54,7 +54,8 @@ pub mod tractor;
 
 use std::collections::BTreeMap;
 
-use game_sim::ai::behavior::LaneEvent;
+use game_sim::ai::behavior::{DirectiveOp, DockOp, FollowOp, GotoOp, LaneEvent};
+use game_sim::ai::manager::PlayerInput;
 use game_sim::object::World;
 use game_sim::protocol::common::{
     ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, PopUpDialog, RequestRankLevel,
@@ -69,7 +70,7 @@ use game_sim::protocol::to_client::{
     DestroyObject, ExplodeAsteroidMine, FormationUpdate, Land, Launch, LoadHint, MarkObj,
     MiscObjUpdate, ObjectCargoUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective,
     RequestCreateShipResp, RequestReturned, RequestSpaceScript, SetAddItem, SetCollisionGroups,
-    SetGroupFeelings, SetGuidedTarget, SetMissionMessage, SetMissionObjectiveState,
+    SetDirective, SetGroupFeelings, SetGuidedTarget, SetMissionMessage, SetMissionObjectiveState,
     SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation, SystemSwitchIn, SystemSwitchOut,
 };
 use game_sim::protocol::to_server::MissionSaveB;
@@ -493,6 +494,7 @@ impl ClientReceiver {
                     self.set_mission_objective_state(c, &m);
                 }
                 ServerMessage::LoadHint(m) => self.load_hint(c, &m),
+                ServerMessage::SetDirective(m) => self.set_directive(world, c, &m),
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(world, c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
@@ -1210,6 +1212,111 @@ impl ClientReceiver {
         }
         self.player.pending_land_base = base;
         self.player.fade_immediate = Some(1.0);
+    }
+
+    /// `IClientImpl::SendServerSetDirective` (slot 100,
+    /// `client_iclient_space.cpp:1771-1874`): with the player's ship, its
+    /// behaviour manager takes the directive of the record's kind: 0 a
+    /// cancel (`{0, 0, -1}`), 1 a delay (`{1, 0, 0x14}`), 2 a dock
+    /// (`{1, 0, 7}`), 3 a follow (`{1, 0, 0x11}`), 4 a goto (`{1, 0, 2}`),
+    /// each op built from its default with the record's fields over it; 5
+    /// idle (`{1, 0, 6}`, no op), then the current behaviour's throttle 0
+    /// and cruise off. Any other kind does nothing. Nothing without a world
+    /// (multiplayer, P5.10) or without the ship's manager, which the C++
+    /// reads without a test (the ship's slot 92 made it).
+    fn set_directive(&mut self, world: Option<&mut World>, client_id: u32, info: &SetDirective) {
+        let bytes = args::set_directive(&info.directive);
+        self.call(100, "SendServerSetDirective", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some(world) = world else {
+            self.unported_effect("SendServerSetDirective");
+            return;
+        };
+        let Some(ship) = self
+            .objects
+            .find(self.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)
+        else {
+            return;
+        };
+        if world.behavior_manager(ship).is_none() {
+            return;
+        }
+        let d = &info.directive;
+        let _ = world.with_behavior_manager(ship, |m, w| match d.field_00 {
+            0 => {
+                m.set_current_directive(w, ship, [0, 0, -1], Some(&DirectiveOp::Cancel));
+            }
+            1 => {
+                m.set_current_directive(
+                    w,
+                    ship,
+                    [1, 0, 0x14],
+                    Some(&DirectiveOp::Delay(d.field_0c)),
+                );
+            }
+            2 => {
+                let op = DockOp {
+                    dock_object: d.field_10,
+                    field_10: u32::from_ne_bytes(d.field_14.to_ne_bytes()),
+                    field_14: d.field_08,
+                    port: d.field_18,
+                    field_1c: d.field_1c,
+                    field_20: d.field_20,
+                    field_24: d.field_24,
+                    ..DockOp::default()
+                };
+                m.set_current_directive(w, ship, [1, 0, 7], Some(&DirectiveOp::Dock(op)));
+            }
+            3 => {
+                let op = FollowOp {
+                    target: d.field_28,
+                    distance: d.field_2c,
+                    offset: neuron_core::math::Vector::new(
+                        d.field_30[0],
+                        d.field_30[1],
+                        d.field_30[2],
+                    ),
+                    range: d.field_3c,
+                };
+                m.set_current_directive(w, ship, [1, 0, 0x11], Some(&DirectiveOp::Follow(op)));
+            }
+            4 => {
+                let mut words_20 = [0; 12];
+                for (slot, word) in words_20.iter_mut().zip(d.blocks.iter().flatten()) {
+                    *slot = *word;
+                }
+                let op = GotoOp {
+                    kind: d.field_40,
+                    destination: neuron_core::math::Vector::new(
+                        d.field_44[0],
+                        d.field_44[1],
+                        d.field_44[2],
+                    ),
+                    field_1c: d.field_50,
+                    words_20,
+                    range: d.field_84,
+                    field_54: d.field_88,
+                    field_58: d.tail[0],
+                    field_59: d.tail[1],
+                    cruise: d.tail[2],
+                    no_cruise: d.tail[3],
+                    field_5c: d.field_1c,
+                    field_60: d.field_20,
+                    field_64: d.field_24,
+                    field_6c: d.tail[4],
+                    ..GotoOp::default()
+                };
+                m.set_current_directive(w, ship, [1, 0, 2], Some(&DirectiveOp::Goto(op)));
+            }
+            5 => {
+                m.set_current_directive(w, ship, [1, 0, 6], None);
+                m.update_current_behavior(w, ship, PlayerInput::Throttle(0.0));
+                m.update_current_behavior_cruise(w, ship, false);
+            }
+            _ => {}
+        });
     }
 
     /// `GetPlayerObjRW()`'s game object: the player's ship
