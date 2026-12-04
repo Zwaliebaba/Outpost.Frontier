@@ -1078,3 +1078,24 @@ fn an_unclaimed_press_docked_shows_the_click_hint() {
         assert!(cx.core.nn_voice_requests.is_empty());
     });
 }
+
+/// `IntroFocus::Resize` after a new display mode:
+/// `ResetGameflowRoomLetterbox`, the letterbox's camera forgotten so its
+/// next update sets the room camera's viewport over the new surface.
+#[test]
+fn the_intros_resize_resets_the_room_letterbox() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            assert_eq!(states.current(), Some(EnvironmentKind::IntroFocus));
+            cx.core.cinema.letterbox.last_camera = Some(3);
+            states.resize_current(cx, 1280, 720);
+            assert_eq!(cx.core.cinema.letterbox.last_camera, None);
+        },
+    );
+}

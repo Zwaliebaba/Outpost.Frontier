@@ -804,6 +804,17 @@ impl Ui {
         c.text(ids).map(|t| t.units()).unwrap_or_default()
     }
 
+    /// A new render surface (`RenderMgrCreateBuffers`): the interface's
+    /// scene camera takes it and its whole area as the viewport
+    /// (`SpaceCameraSetViewportEx(GetWin3DSceneCamera(), {0, 0, w - 1,
+    /// h - 1})`), its aspect and projection re-derived; the widescreen
+    /// mapping follows from the surface.
+    pub fn set_surface(&mut self, surface: super::widescreen::Surface) {
+        self.camera.surface = surface;
+        self.camera
+            .set_viewport([0, 0, surface.width - 1, surface.height - 1]);
+    }
+
     /// `NnToolTipFeedHover`: the hover to the tooltip, when there is one.
     pub fn feed_tooltip_hover(&mut self, hover: &super::services::ToolTipHover) {
         let Some(tip) = self.tooltip else { return };
