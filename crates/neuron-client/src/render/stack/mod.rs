@@ -205,6 +205,18 @@ impl<B: Backend + 'static> RenderStack<B> {
         );
     }
 
+    /// `ApplyMaterialRecordOption(record, value)`, the apply the
+    /// `AtmosphereMaterialConfig` (record 1) and `HUDAnimConfig` (record 4)
+    /// performance options share: the record's value set to whether the
+    /// option is above 0.999 (`SetGlobalRecordValue`), then the textures
+    /// resolved again (`ResolveTexturesGroup(0, 0)`), which a material's
+    /// readiness follows (an atmosphere draws only with record 1 set).
+    pub fn apply_material_record_option(&mut self, record: u32, value: f32) {
+        let enabled = f64::from(value) > 0.999;
+        self.shading.globals.set_value(record, u32::from(enabled));
+        self.with_batcher(|b, s| b.library_mut().resolve_textures_group(s, 0, 0.0));
+    }
+
     /// The services over `shading`, a batcher (with its library) made for
     /// them, a shared `VMesh` registry and the engine.
     #[must_use]
@@ -1554,6 +1566,23 @@ mod tests {
             Some(0x80),
             "low video memory"
         );
+    }
+
+    #[test]
+    fn material_record_options_set_their_record_above_0_999() {
+        let mut s = stack(Box::new(Parent));
+        s.shading.globals.initialize();
+        assert_eq!(s.shading.globals.value(1), Some(1), "atmospheres start on");
+        s.apply_material_record_option(1, 0.0);
+        assert_eq!(
+            s.shading.globals.value(1),
+            Some(0),
+            "detail 0: no atmosphere"
+        );
+        s.apply_material_record_option(1, 0.998);
+        assert_eq!(s.shading.globals.value(1), Some(0), "not above 0.999");
+        s.apply_material_record_option(1, 1.0);
+        assert_eq!(s.shading.globals.value(1), Some(1));
     }
 
     #[test]

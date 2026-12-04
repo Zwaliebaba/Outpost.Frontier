@@ -405,6 +405,13 @@ impl PerfOptions {
     }
 }
 
+/// The options whose apply is `ApplyMaterialRecordOption(record, value)`
+/// (the material library's global record set to whether the option is
+/// above 0.999): `AtmosphereMaterialConfig` (record 1, the atmospheres)
+/// and `HUDAnimConfig` (record 4).
+pub const MATERIAL_RECORD_OPTIONS: [(&[u8], u32); 2] =
+    [(b"AtmosphereMaterialConfig", 1), (b"HUDAnimConfig", 4)];
+
 /// The machine speed the first-run seed scores with (`Timing::GetMachineSpeed`):
 /// above the score's 1000 MHz threshold, unmeasured (`TestClockSpeed`
 /// samples the CPU's time-stamp counter; D533).
