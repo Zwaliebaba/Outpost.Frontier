@@ -68,6 +68,51 @@ pub struct MunitionHit {
     pub velocity: Vector,
 }
 
+impl MunitionHit {
+    /// The surface hit `SpawnSurfaceHitEffect` takes for it: keyed by the
+    /// shot's owner.
+    #[must_use]
+    pub fn surface(&self) -> SurfaceHit {
+        SurfaceHit {
+            target: self.target,
+            source: self.owner,
+            point: self.point,
+            normal: self.normal,
+        }
+    }
+}
+
+/// A collision the pass found for the struck side's `Slot1a0`: the object
+/// told and its sub-object, the other object, the contact point and the
+/// normal on that side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CollisionHit {
+    /// The object told.
+    pub target: ObjHandle,
+    /// Its sub-object.
+    pub target_sub: SubObjId,
+    /// The object it collided with.
+    pub other: ObjHandle,
+    /// The contact point.
+    pub point: Vector,
+    /// The contact normal on this side.
+    pub normal: Vector,
+}
+
+/// What `SpawnSurfaceHitEffect(source, effect, point, normal)` places: on
+/// the struck object, keyed by the source's id for its voice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceHit {
+    /// The struck object.
+    pub target: ObjHandle,
+    /// The source id its voice plays for.
+    pub source: u32,
+    /// The point.
+    pub point: Vector,
+    /// The normal.
+    pub normal: Vector,
+}
+
 /// One of an object's voices (`FGameobjSound`): the source it plays for
 /// and the 3D source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,15 +203,7 @@ impl HitEffects {
         // whose item is a shield goes to its wrapper
         // (`CliShieldEquipFxMunitionHit`); any other takes the hull's path.
         if is_shield_equip_id(hit.target_sub)
-            && let Some(dominant) = o
-                .equipped
-                .as_deref()
-                .and_then(|eq| eq.equipment.by_id(hit.target_sub))
-                .filter(|e| e.type_bits == game_sim::equip::types::SHIELD)
-                .map(|e| match &e.kind {
-                    game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
-                    _ => None,
-                })
+            && let Some(dominant) = dominant_generator(o, hit.target_sub)
         {
             self.shield_hit(key, hit, dominant, cx);
             return;
@@ -175,8 +212,90 @@ impl HitEffects {
         let hull_damage = munition_hull_damage(cx.world, hit.munition);
         let records = surface_records(cx.world, hit.target);
         let surface = pick_record(&records, hull_damage, cx.db, cx.rng);
-        self.spawn_surface_hit(key, hit, surface, cx);
+        self.spawn_surface_hit(key, &hit.surface(), surface, cx);
         munition_splash(key, hit, cx);
+    }
+
+    /// `FClientGameobj::Slot1a0` and its overrides for `hit` (the struck
+    /// side of a collision):
+    /// - a projectile (`FClientProjectileGameobj`) and a solar of type bits
+    ///   0 to 3 show nothing; an asteroid shows nothing (the medium
+    ///   asteroid's watch-list break, `FCliMedAsteroidGameobj::Slot1a0`,
+    ///   is not ported, D1423);
+    /// - a shield sub-object whose item is a shield takes the shield's
+    ///   path (`CliShieldEquipFxCollisionHit`);
+    /// - any other the hull's: the surface record for
+    ///   `CalcCollisionDamage(|point|, own mass, other's mass)` as the
+    ///   reference passes them, keyed by the other's id.
+    pub fn slot_1a0(&mut self, hit: &CollisionHit, cx: &mut HitCx<'_>) {
+        let Some(o) = cx.world.get(hit.target) else {
+            return;
+        };
+        match o.kind {
+            ObjectKind::Beam
+            | ObjectKind::Guided
+            | ObjectKind::Mine
+            | ObjectKind::CounterMeasure
+            | ObjectKind::Asteroid => return,
+            ObjectKind::Solar if o.simple.type_bits & 0xf != 0 => return,
+            _ => {}
+        }
+        let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
+            return;
+        };
+        let Some(other_id) = cx.world.get(hit.other).map(|other| other.simple.id) else {
+            return;
+        };
+        let surface = SurfaceHit {
+            target: hit.target,
+            source: other_id,
+            point: hit.point,
+            normal: hit.normal,
+        };
+        if is_shield_equip_id(hit.target_sub)
+            && let Some(dominant) = dominant_generator(o, hit.target_sub)
+        {
+            self.shield_collision(key, &surface, hit.other, dominant, cx);
+            return;
+        }
+        // `sqrtf(x*x + y*y + z*z)` of the contact's first vector, as the
+        // reference takes it.
+        let p = hit.point;
+        let speed = r(((e(p.x) * e(p.x) + e(p.y) * e(p.y)) + e(p.z) * e(p.z)).sqrt());
+        let other_mass = cx.world.mass(hit.other);
+        let own_mass = cx.world.mass(hit.target);
+        let factor = cx.world.data().constants.general.collision_damage_factor;
+        let damage = calc_collision_damage(factor, speed, own_mass, other_mass);
+        let records = surface_records(cx.world, hit.target);
+        let effect = pick_record(&records, damage, cx.db, cx.rng);
+        self.spawn_surface_hit(key, &surface, effect, cx);
+    }
+
+    /// `FCliShieldEquipFx::OnCollisionHit`: nothing without a dominant
+    /// generator's companion; else its `shield_hit_effects` record for the
+    /// other's mass times `COLLISION_DAMAGE_FACTOR` times the two
+    /// velocities' difference, as a surface hit keyed by the other's id.
+    fn shield_collision(
+        &mut self,
+        key: GameobjKey,
+        surface: &SurfaceHit,
+        other: ObjHandle,
+        generator: Option<u32>,
+        cx: &mut HitCx<'_>,
+    ) {
+        let Some(records) = shield_records(cx.cli, generator) else {
+            return;
+        };
+        let own = cx.world.velocity(surface.target);
+        let theirs = cx.world.velocity(other);
+        let dz = r(e(theirs.z) - e(own.z));
+        let dy = r(e(theirs.y) - e(own.y));
+        let dx = r(e(theirs.x) - e(own.x));
+        let speed = r(((e(dx) * e(dx) + e(dy) * e(dy)) + e(dz) * e(dz)).sqrt());
+        let factor = cx.world.data().constants.general.collision_damage_factor;
+        let damage = r(e(cx.world.mass(other)) * e(factor) * e(speed));
+        let effect = pick_record(&records, damage, cx.db, cx.rng);
+        self.spawn_surface_hit(key, surface, effect, cx);
     }
 
     /// `FCliShieldEquipFx::OnMunitionHit`: nothing without a dominant
@@ -192,20 +311,14 @@ impl HitEffects {
         generator: Option<u32>,
         cx: &mut HitCx<'_>,
     ) {
-        let records = generator.and_then(|g| match cx.cli.equipment(g) {
-            Some(crate::cli_arch::EqCompanion::ShieldGenerator { hit_effects, .. }) => {
-                Some(hit_effects.clone())
-            }
-            _ => None,
-        });
-        let Some(records) = records else {
+        let Some(records) = shield_records(cx.cli, generator) else {
             return;
         };
         let (hull, energy) = munition_damages(cx.world, hit.munition);
         let factor = cx.world.data().constants.shield.hull_damage_factor;
         let damage = r(e(hull) * e(factor) + e(energy));
         let surface = pick_record(&records, damage, cx.db, cx.rng);
-        self.spawn_surface_hit(key, hit, surface, cx);
+        self.spawn_surface_hit(key, &hit.surface(), surface, cx);
         munition_splash(key, hit, cx);
     }
 
@@ -215,7 +328,7 @@ impl HitEffects {
     fn spawn_surface_hit(
         &mut self,
         key: GameobjKey,
-        hit: &MunitionHit,
+        hit: &SurfaceHit,
         effect: Option<EffectArch>,
         cx: &mut HitCx<'_>,
     ) {
@@ -238,7 +351,7 @@ impl HitEffects {
             attach_at(key, hit, &visual, normal, cx);
         }
         if let Some(sound) = arch.snd_effect {
-            self.slot_1b4(key, hit.owner, sound, hit.point, cx);
+            self.slot_1b4(key, hit.source, sound, hit.point, cx);
         }
     }
 
@@ -355,7 +468,7 @@ fn spawn_splash_hit(
         r(e(n.y) * e(scale) - e(incoming.y)),
         r(e(n.z) * e(scale) - e(incoming.z)),
     );
-    attach_at(key, hit, arch, direction, cx);
+    attach_at(key, &hit.surface(), arch, direction, cx);
 }
 
 /// The struck object's transform (`CObject::get_transform`).
@@ -368,7 +481,7 @@ fn object_frame(o: &game_sim::object::Object) -> Transform {
 /// object-space `direction`.
 fn attach_at(
     key: GameobjKey,
-    hit: &MunitionHit,
+    hit: &SurfaceHit,
     arch: &EffectArch,
     direction: Vector,
     cx: &mut HitCx<'_>,
@@ -432,6 +545,51 @@ fn munition_hull_damage(world: &World, munition: u32) -> f32 {
     {
         Some(game_sim::data::archetype::equipment::EquipmentKind::Munition(m)) => m.hull_damage,
         _ => 0.0,
+    }
+}
+
+/// `EquippedObjFindEquipFx` and the shield test of `FClientEquippedObj`'s
+/// slots: for a shield item at `sub`, its dominant generator (`None` for
+/// none); `None` for no shield item there, which takes the hull's path.
+fn dominant_generator(o: &game_sim::object::Object, sub: SubObjId) -> Option<Option<u32>> {
+    o.equipped
+        .as_deref()
+        .and_then(|eq| eq.equipment.by_id(sub))
+        .filter(|e| e.type_bits == game_sim::equip::types::SHIELD)
+        .map(|e| match &e.kind {
+            game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
+            _ => None,
+        })
+}
+
+/// `CliShieldGenCompanion`'s `shield_hit_effects`: `None` without a
+/// generator or its companion.
+fn shield_records(
+    cli: &crate::cli_arch::CliArchDb,
+    generator: Option<u32>,
+) -> Option<Vec<(f32, Vec<u32>)>> {
+    match cli.equipment(generator?) {
+        Some(crate::cli_arch::EqCompanion::ShieldGenerator { hit_effects, .. }) => {
+            Some(hit_effects.clone())
+        }
+        _ => None,
+    }
+}
+
+/// `Collision::CalcCollisionDamage(damage_factor, max_speed,
+/// actual_speed)`: `COLLISION_DAMAGE_FACTOR * damage_factor`, scaled by
+/// `actual / max` when `max` is above `actual`.
+fn calc_collision_damage(
+    factor: f32,
+    damage_factor: f32,
+    max_speed: f32,
+    actual_speed: f32,
+) -> f32 {
+    let scaled = e(factor) * e(damage_factor);
+    if max_speed > actual_speed {
+        r(scaled * (e(actual_speed) / e(max_speed)))
+    } else {
+        r(scaled * 1.0)
     }
 }
 

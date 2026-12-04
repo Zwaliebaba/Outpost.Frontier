@@ -1230,6 +1230,9 @@ pub enum ClientRequest {
     /// The pause menu's options row: the in-game preferences window, which
     /// the client opens with its context at the next interface update.
     OpenPreferences,
+    /// The mission vendor's accept: `IServer::MissionResponse(target,
+    /// system, true, session)` for the selected offer.
+    MissionVendorAccept { target_id: u32, system_id: u32 },
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1403,6 +1406,7 @@ impl RequestParts<'_> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut fires,
+                voices: &mut *self.nn_voice_requests,
                 toggles: &mut *self.status_toggles,
             },
         );
@@ -1485,6 +1489,20 @@ impl RequestParts<'_> {
                             game_sim::protocol::common::SetVisitedState { data },
                         )));
                     }
+                }
+            }
+            ClientRequest::MissionVendorAccept {
+                target_id,
+                system_id,
+            } => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::MissionResponse(
+                        game_sim::protocol::to_server::MissionResponse {
+                            field_00: target_id,
+                            mission_id: system_id,
+                            accepted: 1,
+                        },
+                    )));
                 }
             }
             ClientRequest::PopUpAnswer(answer) => {
@@ -2573,6 +2591,23 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// `SendServerGFMissionVendorAcceptance`'s
+    /// `NN_MissionVendor::OnAcceptResult`: the answer the delivery left,
+    /// for the open mission vendor.
+    fn apply_vendor_acceptance(&mut self) {
+        let Some(result) = self
+            .core
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.location.vendor_acceptance.take())
+        else {
+            return;
+        };
+        if let Some(ui) = self.interface.ui() {
+            crate::neuronet::mission_vendor::on_accept_result(ui, &result);
+        }
+    }
+
     /// `NnMissionMessageShowScanNotice(scanner, good)`: the count of the
     /// good in the player's first item of it (`Arch2Good` of each item's
     /// archetype, 0 without one) into mad-lib 0x51e {the good, ids 0x3ca,
@@ -2725,6 +2760,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut core.hud_fires,
+                voices: &mut core.nn_voice_requests,
                 toggles: &mut core.status_toggles,
             },
         );
@@ -3058,6 +3094,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             });
         }
         self.apply_story_events();
+        self.apply_vendor_acceptance();
         self.open_pop_ups();
     }
 }
