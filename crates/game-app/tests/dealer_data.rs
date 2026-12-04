@@ -194,6 +194,8 @@ fn engine() -> Option<Engine<RecordingBackend>> {
 fn game_data() -> GameData {
     let config = DataConfig::read(&Host::new(exe_dir()), b"OutpostFrontier.ini").expect("the ini");
     let mut data = GameData::new();
+    // The single-player client's load, at the x87's 24 bits (D1150).
+    data.x87_single_precision = true;
     data.load(&Host::new(data_dir()), &config, None);
     data
 }
@@ -431,28 +433,6 @@ fn run_base(dir: &Path) -> u32 {
     base
 }
 
-/// The masks of the open temporary row D1150 (decision O53 (4)): the C++
-/// client loads the game data after Direct3D's `CreateDevice` has set the
-/// x87 precision to 24 bits, so `BaseData`'s market price
-/// `ftol(price * multiplier)` of a product within 2^-24 of an integer
-/// rounds up before the truncation, where the port's 53-bit product
-/// truncates one credit lower. The one such row the runs show: the
-/// commodity trader's first row, Boron at 120 times 1.29999995
-/// (155.99999427: 156 at 24 bits, 155 at 53). Only that node's `text`, and
-/// counted. The work item that models the client's 24-bit precision for
-/// the data it loads after `CreateDevice` removes the row and the mask.
-const D1150_MASKS: &[(&str, &str, &str, &str)] =
-    &[("commodity-trader", "NN_Dealer", "ItemPrice01", "text")];
-
-/// Whether `port` equals `cpp` with D1150's mask over the node `name` of
-/// `window` in the dump labelled `label`; `None` when no mask names it.
-fn equal_under_d1150(label: &str, window: &str, name: &str, port: &str, cpp: &str) -> Option<bool> {
-    let &(_, _, _, key) = D1150_MASKS
-        .iter()
-        .find(|&&(l, w, n, _)| l == label && w == window && n == name)?;
-    Some(mask_from(port, 0, key) == mask_from(cpp, 0, key))
-}
-
 /// Compares the two windows of trade mode `trade` with the C++ run's dump
 /// labelled `label`, asserting each window's node count there.
 fn compare(dir: &Path, label: &str, trade: i32, counts: (usize, usize)) {
@@ -490,22 +470,12 @@ fn compare(dir: &Path, label: &str, trade: i32, counts: (usize, usize)) {
         let theirs = subtree(&cpp, name);
         // A comparison of nothing fails.
         assert_eq!(theirs.len(), count, "{name} in the C++ dump {dump}");
-        let mut hidden = 0;
         for (a, b) in ours.iter().zip(&theirs) {
-            let node = field(b, "name").trim_matches('"');
-            if let Some(equal) = equal_under_d1150(label, name, node, a, b) {
-                assert!(
-                    equal,
-                    "D1150 masks only the text:\n  port: {a}\n  C++:  {b}"
-                );
-                hidden += 1;
-                continue;
-            }
             assert_eq!(a, b);
         }
         assert_eq!(ours.len(), theirs.len(), "{name}'s nodes");
         println!(
-            "tree.jsonl dump {dump} ({label}): {} nodes of {name} are equal; masks: D1150 {hidden}",
+            "tree.jsonl dump {dump} ({label}): {} nodes of {name} are equal",
             ours.len()
         );
     }
