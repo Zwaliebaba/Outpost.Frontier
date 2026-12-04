@@ -23,8 +23,9 @@
 //! click); the behaviour script's stop opens the dealer's tab
 //! (`NavBarOpenButton`). `Update`'s return to the desk tab and its pending
 //! click are run by the base frame ([`NavBar::run_update_actions`]).
-//! The services, the virtual rooms and the fades follow (divergences D1710,
-//! D1720 and D1721).
+//! A room button can enter a virtual room (`SelectRoomButton`, with the
+//! bar's fade to the room's desk and back, or once the location changes);
+//! the bar's scripts are made after its step (D1721).
 
 use std::collections::BTreeMap;
 
@@ -172,7 +173,7 @@ fn row_start(count: usize) -> Option<usize> {
 
 /// `kAnimSeconds`, `kLayoutDelay`.
 pub(super) const ANIM_SECONDS: u32 = 0x3e99_999a;
-const LAYOUT_DELAY: u32 = 0x3e80_0000;
+pub(super) const LAYOUT_DELAY: u32 = 0x3e80_0000;
 
 /// `NavBar`.
 #[derive(Debug, Default)]
@@ -241,6 +242,38 @@ pub struct NavBar {
     /// `Update` found the pending click due: the base frame clicks
     /// [`Self::pending_character`] ([`NavBar::run_update_actions`]; D1721).
     pub character_due: bool,
+    /// `bFadingOut`, `bFadingIn` and `FadeTimer`: `SelectRoomButton`'s
+    /// fade to black and back.
+    pub fading_out: bool,
+    pub fading_in: bool,
+    pub fade_timer: f32,
+    /// `GetFadeDuration` as the fade's start read it.
+    pub fade_duration: f32,
+    /// `bVirtualRoomPending` and `VirtualRoomLocation`: a room button's
+    /// virtual room, entered once the location changes.
+    pub virtual_room_pending: bool,
+    pub virtual_room_location: u32,
+    /// The controls whose `+0x2ec` bit 0x10000 `SelectRoomButton` latched
+    /// (its first call; the second clears it).
+    pub select_latched: Vec<NodeId>,
+    /// `Update`'s fade end, left for the base frame
+    /// ([`NavBar::run_update_actions`]; D1721).
+    pub fade_due: Option<FadeEnd>,
+    /// `Update` found the pending virtual room's location changed: the base
+    /// frame snaps its desk camera and places the player
+    /// ([`NavBar::run_update_actions`]; D1721).
+    pub virtual_arrival_due: bool,
+    /// `SelectRoomButton`'s second call: the bar is rebuilt and refreshed
+    /// by the host with the location's inputs (`Rebuild`, `Refresh`).
+    pub rebuild_due: bool,
+}
+
+/// The end of the bar's fade (`Update`): the fade out's `CameraToDesk`, or
+/// the fade in's `SelectRoomButton(Current)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FadeEnd {
+    CameraToDesk,
+    SelectCurrent,
 }
 
 /// A NavBar click the base frame runs (`NavBar::SetProperty(0x26)`'s
@@ -492,8 +525,8 @@ impl NavBar {
         if ids == 0x196b && kind == 8 {
             ui.property(control, Property::ToolTip(0x1968));
         }
-        // `Field2ec = Ids`: the latch word of the room button's click
-        // (`SelectRoomButton`), which the port's clicks do not use yet.
+        // `Field2ec = Ids` is not written: the reference reads it only for
+        // `SelectRoomButton`'s latch bit, kept in `select_latched`.
         if !room_switch {
             ui.property(control, Property::Other(0x36, 1, 0));
         }
@@ -688,6 +721,17 @@ pub fn location_entered(ui: &mut Ui, bar: NodeId, inputs: &LocationInputs<'_>) {
     });
 }
 
+/// `SelectRoomButton`'s second call on the bar `bar`: `Rebuild`, then
+/// `Refresh`, with the location's inputs.
+pub fn rebuild(ui: &mut Ui, bar: NodeId, inputs: &LocationInputs<'_>) {
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+            nav.rebuild(ui, bar, inputs);
+            nav.refresh(ui, inputs);
+        }
+    });
+}
+
 /// Registers the "NavBar" factory (`WINFACTORY<NavBar>`).
 pub fn register(factory: &mut Factory) {
     factory.register("NavBar", || Box::new(NavBar::default()));
@@ -784,20 +828,22 @@ impl Widget for NavBar {
         base::destroy(ui, id, &mut self.control);
     }
     /// `NavBar::Update` (`nav_bar.cpp:647-841`): the children; the bar
-    /// hidden unless the cursor is drawn (no fade runs and no NeuroNet
-    /// screen is up in the port yet), the tab mesh also hidden without an
+    /// hidden unless the cursor is drawn, no fade runs and no NeuroNet
+    /// screen is up (`G_bNnScreenUp`), the tab mesh also hidden without an
     /// enabled service tab, disabled buttons greyed again; then, with the
-    /// cursor drawn, the return to the desk tab (`bReturnToDesk`, once no
-    /// dealer window is up and the bar is idle or the repair tab open),
-    /// the layout delay's count down or the mover; and with the cursor
-    /// drawn the pending character click (the mover finished). The desk
-    /// tab's `ActivateButton` and the character's click are left for the
-    /// base frame ([`NavBar::run_update_actions`], D1721). The fades, the
-    /// virtual rooms, the repair redirect and the queued services are
-    /// D1710.
+    /// bar up, the return to the desk tab (`bReturnToDesk`, once no dealer
+    /// window is up and the bar is idle or the repair tab open), the
+    /// layout delay's count down or the mover; the fade's timer; the
+    /// pending virtual room once the location changed; the repair
+    /// redirect; with the bar up the pending character click (the mover
+    /// finished); the queued services. The desk tab's `ActivateButton`,
+    /// the fade's ends, the virtual room's desk and the character's click
+    /// are left for the base frame ([`NavBar::run_update_actions`],
+    /// D1721).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
-        let show = ui.cursor_drawn;
+        let up = ui.cursor_drawn && !self.fading() && !ui.services.nn_screen_up();
+        let show = up;
         if let Some(frame) = self.maneuver_frame {
             ui.property(frame, Property::Hidden(!show));
         }
@@ -815,12 +861,19 @@ impl Widget for NavBar {
                 ui.property(b.control, Property::Inactive(true));
             }
         }
-        if ui.cursor_drawn {
+        if up {
             self.update_return_to_desk(ui);
             if self.layout_delay > 0.0 {
                 self.layout_delay = (f64::from(self.layout_delay) - ui.frame_time) as f32;
             } else {
                 self.update_animations(ui);
+            }
+        }
+        self.update_fade(ui);
+        if self.virtual_room_pending && self.virtual_room_location != self.location {
+            self.virtual_room_pending = false;
+            if !self.virtual_room.is_empty() {
+                self.virtual_arrival_due = true;
             }
         }
         self.update_repair_redirect(ui);
@@ -899,7 +952,11 @@ impl NavBar {
     /// pending while it runs. Without a character the click stays
     /// pending.
     pub fn update_character_pending(&mut self, ui: &mut Ui) {
-        if !(self.character_pending && ui.cursor_drawn) {
+        if !(self.character_pending
+            && ui.cursor_drawn
+            && !self.fading()
+            && !ui.services.nn_screen_up())
+        {
             return;
         }
         let _ = self.mover.finish(ui);
@@ -919,21 +976,29 @@ impl NavBar {
 /// The client calls the bar's clicks make outside the bar, on the current
 /// room (`ActivateButton`, `OnButtonClicked`, `StartScript`, the click of
 /// `SetProperty(0x26)` and the character clicks it makes,
-/// `FCharacterObject::Slot12`). Each does nothing by default; the calls
-/// the port has no part for stay so (D1720, D1721).
+/// `FCharacterObject::Slot12`). The interface calls are made by default;
+/// the others do nothing by default.
 pub trait NavBarCalls {
-    /// `NnToolTipHideGlobal` (D1720).
-    fn tool_tip_hide_global(&mut self) {}
+    /// `NnToolTipHideGlobal`.
+    fn tool_tip_hide_global(&mut self, ui: &mut Ui) {
+        ui.hide_tooltip();
+    }
     /// The room's script behaviour `behavior`: its `+0x0a` flag and kind
     /// (`+0x220`), `None` when the room has none such.
     fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
         let _ = behavior;
         None
     }
-    /// `NnMainButtonOnModalOpen` (D1720).
-    fn main_button_on_modal_open(&mut self) {}
-    /// `HudPostCommand(command, 0)` (D1720).
-    fn hud_post_command(&mut self, _command: u32) {}
+    /// `NnMainButtonOnModalOpen`: the NeuroNet bar's open panel closed.
+    fn main_button_on_modal_open(&mut self, ui: &mut Ui) {
+        crate::neuronet::main_button::on_modal_open(ui);
+    }
+    /// `HudPostCommand(command, 0)`: posted through the interface
+    /// ([`Ui::post_command`]), which the client dispatches through the
+    /// HUD's registry when the base's step returns.
+    fn hud_post_command(&mut self, ui: &mut Ui, command: u32) {
+        ui.post_command(command);
+    }
     /// `RoomControlGetField1338`: the room's camera moves.
     fn camera_moving(&self) -> bool {
         false
@@ -943,6 +1008,20 @@ pub trait NavBarCalls {
     fn set_camera_skippable(&mut self, _on: bool) {}
     /// `RoomControlClearField1338`.
     fn stop_camera_move(&mut self) {}
+    /// `GetFadeDuration`.
+    fn fade_duration(&self) -> f32 {
+        0.0
+    }
+    /// `SetFadeTarget(target, speed)`.
+    fn set_fade_target(&mut self, _target: f32, _speed: f32) {}
+    /// `RoomControlSnapCamera(room, name)`: whether the room has the
+    /// camera.
+    fn snap_camera(&mut self, _name: &[u8]) -> bool {
+        false
+    }
+    /// `PlacePlayerAtSetpoint(name)`: the room's player character put at
+    /// the room's setpoint of that name (any case), if both exist.
+    fn place_player_at_setpoint(&mut self, _name: &[u8]) {}
     /// `RoomControlTrackCamera(room, name, &NavBar::ScriptDone, bar, 0)`:
     /// whether the move started.
     fn track_camera(&mut self, _name: &[u8]) -> bool {
@@ -976,7 +1055,7 @@ pub trait NavBarCalls {
     fn select_object(&mut self, _key: u32) {}
     /// The base's solar marked in the player's visit flags with `flag`
     /// (`GetClientLocationBaseSolarId`, `GetPlayerVisitFlagsbaseline`,
-    /// `SetPlayerVisitFlagsbaseline`; D1720).
+    /// `SetPlayerVisitFlagsbaseline`).
     fn mark_base_visit(&mut self, _flag: u8) {}
     /// `NnInventoryOpenDealer(trade_mode, 0, 0, 0)`.
     fn open_dealer(&mut self, _ui: &mut Ui, _trade_mode: i32) {}
@@ -987,6 +1066,14 @@ pub trait NavBarCalls {
     /// `RequestGameflowMissionBriefing`, and the bar and its room controls
     /// destroyed. Nothing without a launch.
     fn launch(&mut self, _ui: &mut Ui) {}
+}
+
+/// The default calls, for tests outside the module.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// Every call as the trait's default.
+    pub struct DefaultCalls;
+    impl super::NavBarCalls for DefaultCalls {}
 }
 
 /// What the bar's clicks read of the current room: its hotspots, which
@@ -1007,7 +1094,7 @@ fn is_shown_window(ui: &Ui, name: &[u8]) -> bool {
 
 impl NavBar {
     /// The hotspot of the button `index`, if it has one.
-    fn hotspot<'h>(&self, index: usize, room: &NavRoom<'h>) -> Option<&'h Hotspot> {
+    pub(super) fn hotspot<'h>(&self, index: usize, room: &NavRoom<'h>) -> Option<&'h Hotspot> {
         self.buttons
             .get(index)?
             .hotspot
@@ -1069,8 +1156,7 @@ impl NavBar {
     /// room camera (8 the bar's track, 5 and 7 the wide camera, 6 the desk
     /// camera, 9 and 10 the next scripted track), whose end calls
     /// [`NavBar::script_done`], and a move that does not start runs the
-    /// action at once. The virtual rooms are not ported (D1710), so the
-    /// trader's and desks' cameras of a virtual room are never picked. A
+    /// action at once. A
     /// `From` without a hotspot (read through null in the reference) has
     /// no transitions.
     pub fn activate_button(
@@ -1081,7 +1167,7 @@ impl NavBar {
         room: &NavRoom<'_>,
         calls: &mut dyn NavBarCalls,
     ) {
-        calls.tool_tip_hide_global();
+        calls.tool_tip_hide_global(ui);
         self.current = Some(to);
         let Some(to_hotspot) = self.hotspot(to, room) else {
             self.click_current(ui, room, calls);
@@ -1100,7 +1186,7 @@ impl NavBar {
         let behavior = to_hotspot.behavior;
         match behavior {
             8 => {
-                calls.main_button_on_modal_open();
+                calls.main_button_on_modal_open(ui);
                 super::nav_services::notify_service_windows(ui);
                 calls.set_camera_skippable(true);
                 if calls.track_camera(b"Camera_Track_1") {
@@ -1115,7 +1201,7 @@ impl NavBar {
             }
             5 | 7 => {
                 if behavior != 7 {
-                    calls.main_button_on_modal_open();
+                    calls.main_button_on_modal_open(ui);
                 }
                 let camera: &[u8] = if !self.virtual_room.is_empty() && behavior == 5 {
                     b"Camera_Trader_Wide"
@@ -1147,7 +1233,7 @@ impl NavBar {
                     b"Camera_0"
                 };
                 if is_shown_window(ui, b"NN_Dealer") && is_shown_window(ui, b"NN_Inventory") {
-                    calls.hud_post_command(0x6b);
+                    calls.hud_post_command(ui, 0x6b);
                 }
                 super::nav_services::notify_service_window(ui, b"NN_ShipTrader");
                 calls.set_camera_skippable(true);
@@ -1245,16 +1331,17 @@ impl NavBar {
     }
 
     /// `OnButtonClicked` (`nav_bar.cpp:1445-1657`) as far as the port has
-    /// it: a behaviour 0xb hotspot's `SelectRoomButton` and the current
-    /// location's button (outside a virtual room) do nothing; another room
-    /// button tells the room's buttons (`RoomControlNotifyControllers`)
-    /// and the service windows; the commodity (5) and equipment (8) dealer
+    /// it: a behaviour 0xb hotspot's `SelectRoomButton`; the current
+    /// location's button leaves a virtual room (`SelectRoomButton`), and
+    /// does nothing outside one; another room button takes its hotspot's
+    /// virtual room (entered once the location changes) and tells the
+    /// room's buttons (`RoomControlNotifyControllers`) and the service
+    /// windows; the commodity (5) and equipment (8) dealer
     /// tabs mark the base visited and open the dealer (trade mode 1 or 3);
     /// the desk and types 9 and 10 do nothing; type 11 and every type
     /// outside 2 to 12 close a shown inventory (`HudPostCommand(0x6b)`) and tells
-    /// the room's buttons. The virtual rooms, `SelectRoomButton`, the
-    /// news, missions, ship dealer and repair services are not ported
-    /// (D1710); the launch tab launches ([`NavBarCalls::launch`]).
+    /// the room's buttons; the services are [`Self::click_service`]'s;
+    /// the launch tab launches ([`NavBarCalls::launch`]).
     pub fn on_button_clicked(
         &mut self,
         ui: &mut Ui,
@@ -1268,16 +1355,26 @@ impl NavBar {
         };
         let hotspot = self.hotspot(index, room);
         if hotspot.is_some_and(|h| h.behavior == 0xb) {
+            self.select_room_button(ui, index, room, calls);
             return;
         }
         let kind = button.kind;
         if kind != 0 && kind == room.location {
-            // A virtual room left (`VirtualRoom.erase`, `SelectRoomButton`).
+            // A virtual room left.
+            if self.virtual_room.is_empty() {
+                return;
+            }
             self.virtual_room.clear();
+            self.select_room_button(ui, index, room, calls);
             return;
         }
         if button.room_switch && kind != 0 && hotspot.is_some() {
             self.virtual_room.clear();
+            if let Some(v) = hotspot.and_then(|h| h.set_virtual_room.as_deref()) {
+                self.virtual_room = c_string(v).to_vec();
+                self.virtual_room_pending = true;
+                self.virtual_room_location = room.location;
+            }
             calls.notify_room_buttons(kind.cast_signed());
             super::nav_services::notify_service_windows(ui);
             return;
@@ -1294,7 +1391,7 @@ impl NavBar {
             }
             _ => {
                 if is_shown_window(ui, b"NN_Inventory") {
-                    calls.hud_post_command(0x6b);
+                    calls.hud_post_command(ui, 0x6b);
                 }
                 calls.notify_room_buttons(kind.cast_signed());
             }
@@ -1449,6 +1546,127 @@ impl NavBar {
         self.on_button_clicked(ui, index, room, calls);
     }
 
+    /// `bFadingOut || bFadingIn`.
+    #[must_use]
+    pub fn fading(&self) -> bool {
+        self.fading_out || self.fading_in
+    }
+
+    /// `Update`'s fade: `FadeTimer` advanced by the frame time (at
+    /// extended precision for the compare); at the fade duration the fade
+    /// out's end is `CameraToDesk`, the fade in's the cursor shown and
+    /// `SelectRoomButton(Current)`, both by the base frame.
+    fn update_fade(&mut self, ui: &mut Ui) {
+        if !self.fading() {
+            return;
+        }
+        let elapsed = ui.frame_time + f64::from(self.fade_timer);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.fade_timer = elapsed as f32;
+        }
+        if elapsed < f64::from(self.fade_duration) {
+            return;
+        }
+        if self.fading_out {
+            self.fading_out = false;
+            self.fade_due = Some(FadeEnd::CameraToDesk);
+        } else {
+            self.fading_in = false;
+            ui.cursor_drawn = true;
+            self.fade_due = Some(FadeEnd::SelectCurrent);
+        }
+    }
+
+    /// `SetFadeTarget(target, 1 / GetFadeDuration())`, the timer at 0.
+    fn start_fade(&mut self, target: f32, calls: &mut dyn NavBarCalls) {
+        self.fade_duration = calls.fade_duration();
+        #[allow(clippy::cast_possible_truncation)]
+        let speed = (1.0 / f64::from(self.fade_duration)) as f32;
+        calls.set_fade_target(target, speed);
+        self.fade_timer = 0.0;
+    }
+
+    /// `SelectRoomButton` (`nav_bar.cpp:1119-1155`): nothing for the room
+    /// already entered. The first call latches the button's control, makes
+    /// it current and fades out, the room camera's move stopped, the
+    /// cursor hidden and the service windows told; the second (after the
+    /// fade) clears the latch, enters the hotspot's virtual room (or none),
+    /// clears `Current` and has the bar rebuilt and refreshed
+    /// ([`Self::rebuild_due`]).
+    pub fn select_room_button(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        room: &NavRoom<'_>,
+        calls: &mut dyn NavBarCalls,
+    ) {
+        let Some(control) = self.buttons.get(index).map(|b| b.control) else {
+            return;
+        };
+        let switch = self
+            .hotspot(index, room)
+            .and_then(|h| h.room_switch.as_deref())
+            .map(c_string);
+        if switch == Some(self.virtual_room.as_slice()) {
+            return;
+        }
+        if !self.select_latched.contains(&control) {
+            self.select_latched.push(control);
+            self.current = Some(index);
+            self.start_fade(1.0, calls);
+            self.fading_out = true;
+            calls.stop_camera_move();
+            ui.cursor_drawn = false;
+            super::nav_services::notify_service_windows(ui);
+            return;
+        }
+        self.select_latched.retain(|c| *c != control);
+        self.virtual_room = switch.map(<[u8]>::to_vec).unwrap_or_default();
+        self.current = None;
+        self.rebuild_due = true;
+    }
+
+    /// `CameraToDesk` (`nav_bar.cpp:1157-1197`): for `Current`'s room the
+    /// trader's, equipment's or ship dealer's desk camera snapped and the
+    /// player put at its setpoint; any other room but the planetscape and
+    /// the deck keeps its camera; those two and a button with no room take
+    /// `Camera_0`. Then the fade back in.
+    fn camera_to_desk(&mut self, room: &NavRoom<'_>, calls: &mut dyn NavBarCalls) {
+        let Some(current) = self.current else {
+            return;
+        };
+        let switch = self
+            .hotspot(current, room)
+            .and_then(|h| h.room_switch.as_deref())
+            .map(c_string);
+        let mut default_camera = true;
+        if let Some(switch) = switch {
+            if let Some((camera, setpoint)) = desk_of(switch) {
+                calls.snap_camera(camera);
+                calls.place_player_at_setpoint(setpoint);
+                default_camera = false;
+            } else if !eq_ignore_case(switch, b"Planetscape") && !eq_ignore_case(switch, b"Deck") {
+                default_camera = false;
+            }
+        }
+        if default_camera {
+            calls.snap_camera(b"Camera_0");
+        }
+        self.start_fade(0.0, calls);
+        self.fading_in = true;
+    }
+
+    /// `Update`'s pending virtual room, its location changed: the
+    /// trader's, equipment's or ship dealer's desk camera snapped and the
+    /// player put at its setpoint.
+    fn enter_virtual_room(&mut self, calls: &mut dyn NavBarCalls) {
+        if let Some((camera, setpoint)) = desk_of(&self.virtual_room) {
+            calls.snap_camera(camera);
+            calls.place_player_at_setpoint(setpoint);
+        }
+    }
+
     /// What `Update` left for the base frame, in its order (D1721): the
     /// return to the desk's `ActivateButton(Current, desk)`, then the
     /// pending character's click (`Slot12`, which finds the click still
@@ -1464,7 +1682,19 @@ impl NavBar {
         {
             self.activate_button(ui, from, desk, room, calls);
         }
-        self.run_service_calls(calls);
+        self.run_service_calls(ui, calls);
+        match self.fade_due.take() {
+            Some(FadeEnd::CameraToDesk) => self.camera_to_desk(room, calls),
+            Some(FadeEnd::SelectCurrent) => {
+                if let Some(current) = self.current {
+                    self.select_room_button(ui, current, room, calls);
+                }
+            }
+            None => {}
+        }
+        if std::mem::take(&mut self.virtual_arrival_due) {
+            self.enter_virtual_room(calls);
+        }
         if std::mem::take(&mut self.character_due)
             && let Some(character) = self.pending_character.clone()
         {
@@ -1493,7 +1723,7 @@ impl CharacterClickHost for BarCharacterHost<'_, '_> {
         self.ui.set_mouse_cursor(name, false);
     }
     fn tool_tip_hide_global(&mut self) {
-        self.calls.tool_tip_hide_global();
+        self.calls.tool_tip_hide_global(self.ui);
     }
     fn mark_faction_met(&mut self, faction: u32) {
         self.calls.mark_faction_met(faction);
@@ -1517,6 +1747,25 @@ impl CharacterClickHost for BarCharacterHost<'_, '_> {
 }
 
 /// The bytes before the first NUL (the C string the reference reads).
+/// The desk camera and the player's setpoint of a dealer's room (any
+/// case): the trader's, the equipment dealer's and the ship dealer's.
+fn desk_of(room: &[u8]) -> Option<(&'static [u8], &'static [u8])> {
+    if eq_ignore_case(room, b"Trader") {
+        Some((b"Camera_Trader_Desk", b"Player_Trader"))
+    } else if eq_ignore_case(room, b"Equipment") {
+        Some((b"Camera_Equip_Desk", b"Player_Equip"))
+    } else if eq_ignore_case(room, b"ShipDealer") {
+        Some((b"Camera_Ship_Desk", b"Player_Ship"))
+    } else {
+        None
+    }
+}
+
+/// The bytes before the first NUL (a C string's `strcmp` view).
+pub(super) fn c_str(bytes: &[u8]) -> &[u8] {
+    c_string(bytes)
+}
+
 fn c_string(bytes: &[u8]) -> &[u8] {
     bytes.split(|&b| b == 0).next().unwrap_or(bytes)
 }
@@ -1590,6 +1839,11 @@ mod tests {
         selects: Vec<u32>,
         notified: Vec<i32>,
         launches: u32,
+        /// `SetFadeTarget`'s calls.
+        fades: Vec<(f32, f32)>,
+        /// The cameras snapped and the setpoints the player was put at.
+        snaps: Vec<Vec<u8>>,
+        placed: Vec<Vec<u8>>,
     }
 
     impl Calls {
@@ -1620,6 +1874,9 @@ mod tests {
                 selects: Vec::new(),
                 notified: Vec::new(),
                 launches: 0,
+                fades: Vec::new(),
+                snaps: Vec::new(),
+                placed: Vec::new(),
             }
         }
 
@@ -1636,7 +1893,7 @@ mod tests {
     }
 
     impl NavBarCalls for Calls {
-        fn main_button_on_modal_open(&mut self) {
+        fn main_button_on_modal_open(&mut self, _ui: &mut Ui) {
             self.modal_opens += 1;
         }
         fn camera_moving(&self) -> bool {
@@ -1687,6 +1944,142 @@ mod tests {
         fn select_object(&mut self, key: u32) {
             self.selects.push(key);
         }
+        fn fade_duration(&self) -> f32 {
+            0.5
+        }
+        fn set_fade_target(&mut self, target: f32, speed: f32) {
+            self.fades.push((target, speed));
+        }
+        fn snap_camera(&mut self, name: &[u8]) -> bool {
+            self.snaps.push(name.to_vec());
+            true
+        }
+        fn place_player_at_setpoint(&mut self, name: &[u8]) {
+            self.placed.push(name.to_vec());
+        }
+    }
+
+    /// A room button (0) of the location `kind` from the hotspot `hotspot`.
+    fn room_button(ui: &mut Ui, kind: u32, hotspot: usize) -> NavBarButton {
+        NavBarButton {
+            room_switch: true,
+            ..tab(ui, b"RoomControl1", kind, Some(hotspot))
+        }
+    }
+
+    /// A behaviour 0xb hotspot's `SelectRoomButton`: the fade out with the
+    /// cursor hidden and the button current; its end snaps the trader's
+    /// desk camera and puts the player at its setpoint, then fades in;
+    /// the fade in's end shows the cursor and enters the virtual room,
+    /// the bar to be rebuilt. The room entered selects nothing more.
+    #[test]
+    fn a_room_switch_hotspot_fades_to_the_desk_of_its_virtual_room() {
+        let mut ui = ui();
+        ui.cursor_drawn = true;
+        let mut spot = hotspot(0xb, 0, None);
+        spot.room_switch = Some(b"Trader\0".to_vec());
+        let spots = [spot];
+        let room = NavRoom {
+            hotspots: &spots,
+            location: 0x1234,
+        };
+        let mut bar = NavBar {
+            buttons: vec![room_button(&mut ui, 0x55, 0)],
+            location: 0x1234,
+            ..NavBar::default()
+        };
+        let mut calls = Calls::new();
+        bar.on_button_clicked(&mut ui, 0, &room, &mut calls);
+        assert!(bar.fading_out && !ui.cursor_drawn);
+        assert_eq!(bar.current, Some(0));
+        assert_eq!(calls.fades, [(1.0, 2.0)]);
+        // Under the duration nothing ends.
+        ui.frame_time = 0.25;
+        bar.update_fade(&mut ui);
+        assert_eq!(bar.fade_due, None);
+        bar.update_fade(&mut ui);
+        assert_eq!(bar.fade_due, Some(FadeEnd::CameraToDesk));
+        bar.run_update_actions(&mut ui, &room, &mut calls);
+        assert_eq!(calls.snaps, [b"Camera_Trader_Desk".to_vec()]);
+        assert_eq!(calls.placed, [b"Player_Trader".to_vec()]);
+        assert_eq!(calls.fades[1], (0.0, 2.0));
+        assert!(bar.fading_in && !bar.fading_out);
+        bar.update_fade(&mut ui);
+        bar.update_fade(&mut ui);
+        assert!(ui.cursor_drawn && !bar.fading());
+        bar.run_update_actions(&mut ui, &room, &mut calls);
+        assert_eq!(bar.virtual_room, b"Trader");
+        assert_eq!(bar.current, None);
+        assert!(bar.rebuild_due && bar.select_latched.is_empty());
+        bar.on_button_clicked(&mut ui, 0, &room, &mut calls);
+        assert!(!bar.fading(), "the room already entered");
+    }
+
+    /// The bar hides while a NeuroNet screen is up (`G_bNnScreenUp`), and
+    /// shows again once it goes.
+    #[test]
+    fn the_bar_hides_while_a_neuronet_screen_is_up() {
+        struct Screen(std::rc::Rc<std::cell::Cell<bool>>);
+        impl neuron_client::ui::services::UiServices for Screen {
+            fn nn_screen_up(&mut self) -> bool {
+                self.0.get()
+            }
+        }
+        let mut ui = ui();
+        ui.cursor_drawn = true;
+        let up = std::rc::Rc::new(std::cell::Cell::new(true));
+        ui.services = Box::new(Screen(up.clone()));
+        let mut bar = NavBar {
+            buttons: vec![tab(&mut ui, b"RoomControl1", 5, None)],
+            ..NavBar::default()
+        };
+        let control = bar.buttons[0].control;
+        let id = ui
+            .create_by_class(Some(b"Root"), b"StaticControl", None, &mut Payload::None)
+            .expect("a node");
+        let hidden =
+            |ui: &Ui| ui.node(control).unwrap().flags & neuron_client::ui::tree::VISIBLE == 0;
+        bar.update(&mut ui, id);
+        assert!(hidden(&ui));
+        up.set(false);
+        bar.update(&mut ui, id);
+        assert!(!hidden(&ui));
+    }
+
+    /// A room button whose hotspot sets a virtual room: entered once the
+    /// location changes, at its desk.
+    #[test]
+    fn a_room_buttons_virtual_room_is_entered_at_its_desk() {
+        let mut ui = ui();
+        let mut spot = hotspot(0, 0, None);
+        spot.set_virtual_room = Some(b"Equipment".to_vec());
+        let spots = [spot];
+        let room = NavRoom {
+            hotspots: &spots,
+            location: 0x1234,
+        };
+        let mut bar = NavBar {
+            buttons: vec![room_button(&mut ui, 0x77, 0)],
+            location: 0x1234,
+            ..NavBar::default()
+        };
+        let mut calls = Calls::new();
+        bar.on_button_clicked(&mut ui, 0, &room, &mut calls);
+        assert_eq!(calls.notified, [0x77]);
+        assert!(bar.virtual_room_pending);
+        assert_eq!(bar.virtual_room, b"Equipment");
+        // `Update` before and after the location changes.
+        let id = ui
+            .create_by_class(Some(b"Root"), b"StaticControl", None, &mut Payload::None)
+            .expect("a node");
+        bar.update(&mut ui, id);
+        assert!(!bar.virtual_arrival_due);
+        bar.location = 0x77;
+        bar.update(&mut ui, id);
+        assert!(bar.virtual_arrival_due && !bar.virtual_room_pending);
+        bar.run_update_actions(&mut ui, &room, &mut calls);
+        assert_eq!(calls.snaps, [b"Camera_Equip_Desk".to_vec()]);
+        assert_eq!(calls.placed, [b"Player_Equip".to_vec()]);
     }
 
     /// A bar with the commodity dealer's tab (0, behaviour 5, state 2) and

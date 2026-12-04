@@ -533,6 +533,7 @@ fn help_input(dir: &Path, data: &GameData, base_id: u32) -> HelpInput {
         .unwrap_or_default();
     HelpInput {
         docked: true,
+        base_id,
         system_name_ids: system.strid_name,
         base_name_ids: base.strid_name,
         base_ids_info: object.ids_info,
@@ -727,6 +728,7 @@ fn run_roster(dir: &Path, catalogs: &TextCatalogs) -> Roster {
                 time: Vec::new(),
                 data,
                 is_restart: stem == "restart",
+                is_auto_save: false,
                 details: game_app::intro::char_select_single::RowDetails {
                     money,
                     rank,
@@ -778,6 +780,7 @@ fn pause_and_load_save(
         LoadSaveInput {
             mode,
             roster: roster.clone(),
+            save_failures: 0,
         },
     )
     .expect("NN_LoadSave");

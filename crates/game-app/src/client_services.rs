@@ -11,6 +11,8 @@ use std::rc::Rc;
 use neuron_client::ui::services::{ImeBox, MontageTile, SystemCursor, UiServices};
 use neuron_client::ui::tree::NodeId;
 
+use crate::ui_sounds::UiSoundCall;
+
 /// What the client's states tell the services.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClientServiceState {
@@ -66,12 +68,39 @@ pub struct ClientServiceState {
     /// the client last applied them, in order: the client stores each
     /// rebuilt name in the vibe store (`Vibe::SetName`).
     pub rep_name_writes: Vec<i32>,
+    /// `BindClientBackgroundMusic` finds a source: the client sets it from
+    /// its sounds before each interface update.
+    pub background_music_bound: bool,
     /// The keys the windows revealed (`KnowledgeMapReveal`) since the
     /// client last applied them, in order: the client marks each in the
     /// player's visit map through its KnowledgeMap
     /// ([`crate::neuronet::knowledge_map`]) and tells the server each
     /// change.
     pub reveals: Vec<u32>,
+    /// The pause menu's options row asked for the in-game preferences
+    /// window (`WinFactoryCreate("NN_Preferences", ..., 0, 0)`), which the
+    /// client opens with its context at the next interface update.
+    pub open_preferences: bool,
+    /// `QueueLoadGameCharacter(id, auto_save)` from a window, which the
+    /// client's frame takes after the interface update; the last flag is
+    /// the load and save window's `FadeIn(true)` after it (the story star's
+    /// autosave reload has none).
+    pub queued_load: Option<(Vec<u8>, bool, bool)>,
+    /// `SetClientQuitRequested(true)` from a window (the forced mission
+    /// log's main menu), which the client takes after the interface update.
+    pub quit_requested: bool,
+    /// The windows' UI sound calls and the requests' sound pauses since
+    /// the client last played them, in call order: the client plays them
+    /// on its sounds after the update or the dispatch that made them
+    /// ([`crate::ui_sounds::play_requests`], divergence D1306).
+    pub sound_requests: Vec<crate::ui_sounds::ClientSoundRequest>,
+    /// `IsClientIntroEnvironment`: the intro menu is the current state, as
+    /// the state machine last entered one.
+    pub intro_environment: bool,
+    /// `IsClientServerTickPaused` (the pause depth above zero, in single
+    /// player and multiplayer alike), set with
+    /// [`ClientServiceState::skip_local_server_tick`].
+    pub server_tick_paused: bool,
 }
 
 /// A reputation instance's name as `MiscUtilAppendRepInstanceName` writes
@@ -218,27 +247,62 @@ pub struct ClientServices {
     pub state: Rc<RefCell<ClientServiceState>>,
 }
 
-impl UiServices for ClientServices {
-    fn find_ui_sound_slot(&mut self, name: &[u8]) -> i32 {
-        self.inner.find_ui_sound_slot(name)
+impl ClientServiceState {
+    /// A server tick pause's `PauseAllClientSounds` or
+    /// `ResumePausedClientSounds`, queued after the sound calls made
+    /// before it.
+    pub fn push_pause(&mut self, pause: crate::timing::SoundPause) {
+        self.sound_requests
+            .push(crate::ui_sounds::ClientSoundRequest::Pause(pause));
     }
+}
+
+impl ClientServices {
+    fn queue(&mut self, call: UiSoundCall) {
+        self.state
+            .borrow_mut()
+            .sound_requests
+            .push(crate::ui_sounds::ClientSoundRequest::Ui(call));
+    }
+}
+
+impl UiServices for ClientServices {
+    /// The client's table (`FindUiSoundSlot`).
+    fn find_ui_sound_slot(&mut self, name: &[u8]) -> i32 {
+        crate::ui_sounds::find_ui_sound_slot(name)
+    }
+    /// Queued for the client (D1306), as are the other slot calls.
     fn play_or_rewind_ui_sound_slot(&mut self, slot: u32) {
-        self.inner.play_or_rewind_ui_sound_slot(slot);
+        self.queue(UiSoundCall::PlayOrRewind(slot));
     }
     fn play_ui_sound_slot(&mut self, slot: u32) {
-        self.inner.play_ui_sound_slot(slot);
+        self.queue(UiSoundCall::Play(slot));
     }
     fn play_ui_sound_slot_flag1(&mut self, slot: u32) {
-        self.inner.play_ui_sound_slot_flag1(slot);
+        self.queue(UiSoundCall::PlayFlag1(slot));
     }
     fn stop_ui_sound_slot(&mut self, slot: u32) {
-        self.inner.stop_ui_sound_slot(slot);
+        self.queue(UiSoundCall::Stop(slot));
     }
+    /// `PlayUiRolloverSound`'s gate is tested now, as the window calls:
+    /// only in the intro environment or with the server tick held.
     fn play_ui_rollover_sound(&mut self) {
-        self.inner.play_ui_rollover_sound();
+        let open = {
+            let state = self.state.borrow();
+            state.intro_environment || state.server_tick_paused
+        };
+        if open {
+            self.queue(UiSoundCall::Rollover);
+        }
     }
     fn play_sound_arch(&mut self, name: &[u8]) {
-        self.inner.play_sound_arch(name);
+        self.queue(UiSoundCall::Arch(name.to_vec()));
+    }
+    fn start_sound_arch(&mut self, name: &[u8]) {
+        self.queue(UiSoundCall::ArchStart(name.to_vec()));
+    }
+    fn stop_sound_arch(&mut self, name: &[u8]) {
+        self.queue(UiSoundCall::ArchStop(name.to_vec()));
     }
     fn posted_command(&mut self, command: u32) {
         self.inner.posted_command(command);
@@ -274,8 +338,9 @@ impl UiServices for ClientServices {
     fn letterbox_visible(&mut self) -> bool {
         self.state.borrow().letterbox || self.inner.letterbox_visible()
     }
+    /// The client's answer.
     fn intro_environment(&mut self) -> bool {
-        self.inner.intro_environment()
+        self.state.borrow().intro_environment || self.inner.intro_environment()
     }
     /// The client's answer.
     fn player_ship(&mut self) -> bool {
@@ -300,6 +365,9 @@ impl UiServices for ClientServices {
             .as_ref()
             .map(|options| options.get(index));
         option.unwrap_or_else(|| self.inner.game_option(index))
+    }
+    fn background_music_bound(&mut self) -> bool {
+        self.state.borrow().background_music_bound || self.inner.background_music_bound()
     }
     /// Queued for the client ([`ClientServiceState::reveals`]).
     fn knowledge_map_reveal(&mut self, ids: u32) {
@@ -460,6 +528,23 @@ mod tests {
         assert_eq!(state.borrow().session_writes, vec![(1, true), (2, false)]);
     }
 
+    /// `BindClientBackgroundMusic` as the preferences' music slider asks
+    /// it: the client's answer, through the HUD's wrapper too.
+    #[test]
+    fn the_background_music_binding_is_the_clients() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = crate::hud_events::EventServices {
+            inner: Box::new(ClientServices {
+                inner: Box::new(Given),
+                state: Rc::clone(&state),
+            }),
+            events: Rc::default(),
+        };
+        assert!(!services.background_music_bound());
+        state.borrow_mut().background_music_bound = true;
+        assert!(services.background_music_bound());
+    }
+
     /// Given services that answer every option with 1, as the default does.
     struct Given;
     impl UiServices for Given {}
@@ -483,5 +568,49 @@ mod tests {
         assert_eq!(services.perf_option(b"enable_rollover"), 0.0);
         // A name the registry does not know goes on to the given services.
         assert_eq!(services.perf_option(b"no_such_option"), 1.0);
+    }
+
+    /// The windows' UI sound calls reach the client's queue in order
+    /// through the HUD's services; the slots are the client's table; the
+    /// rollover is queued only in the intro environment or with the
+    /// server tick held, as the window calls.
+    #[test]
+    fn the_windows_ui_sounds_are_queued_for_the_client() {
+        use crate::ui_sounds::UiSoundCall;
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = crate::hud_events::EventServices {
+            inner: Box::new(ClientServices {
+                inner: Box::new(Given),
+                state: Rc::clone(&state),
+            }),
+            events: Rc::default(),
+        };
+        assert_eq!(services.find_ui_sound_slot(b"UI_ROLLOVER"), 0x1d);
+        assert_eq!(services.find_ui_sound_slot(b"no_such_sound"), -1);
+        services.play_ui_sound_slot_flag1(0xb);
+        services.play_ui_rollover_sound();
+        services.stop_ui_sound_slot(0xb);
+        state.borrow_mut().intro_environment = true;
+        assert!(services.intro_environment());
+        services.play_ui_rollover_sound();
+        state.borrow_mut().intro_environment = false;
+        state.borrow_mut().server_tick_paused = true;
+        services.play_ui_rollover_sound();
+        services.play_ui_sound_slot(0x1b);
+        services.play_or_rewind_ui_sound_slot(0);
+        services.play_sound_arch(b"button_click");
+        assert_eq!(
+            std::mem::take(&mut state.borrow_mut().sound_requests),
+            [
+                UiSoundCall::PlayFlag1(0xb),
+                UiSoundCall::Stop(0xb),
+                UiSoundCall::Rollover,
+                UiSoundCall::Rollover,
+                UiSoundCall::Play(0x1b),
+                UiSoundCall::PlayOrRewind(0),
+                UiSoundCall::Arch(b"button_click".to_vec()),
+            ]
+            .map(crate::ui_sounds::ClientSoundRequest::Ui)
+        );
     }
 }

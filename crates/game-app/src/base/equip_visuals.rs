@@ -1,0 +1,192 @@
+//! `FEquipVisualSet` (`equip_visual_set.cpp`): the equipment models a
+//! room's ship shows on its hardpoints. `Populate` takes the hardpoints of
+//! the ship's model, `AttachAll` loads each external item's attachment
+//! model (its good's `attachment_archetype` with the item's companion
+//! materials) and joins it on the item's hardpoint, by the good's
+//! `HP_child` when it has one, else with a fixed joint at the hardpoint;
+//! `Clear` releases the materials and destroys the models.
+
+use game_sim::data::Reports;
+use game_sim::data::config::GameData;
+use game_sim::data::equip_desc::EquipDesc;
+use game_sim::object::bounds::HardpointSummary;
+use game_sim::protocol::records::EquipRecord;
+use neuron_client::engine::MaterialEntry;
+use neuron_core::scene::{InstanceId, JointPayload};
+
+use crate::engine_instance::InstanceEngine;
+
+/// An item of a loadout as `AttachAll` reads it: the equipment archetype
+/// and its hardpoint, `None` for an internal item (the cargo bay).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadoutItem {
+    /// `ArchId`.
+    pub arch_id: u32,
+    /// `Hardpoint`, `None` when `is_internal`.
+    pub hardpoint: Option<Vec<u8>>,
+}
+
+impl LoadoutItem {
+    /// An item of the player's list (`G_PlayerEquipDescList`): a record
+    /// without a hardpoint is in the cargo bay; the record's terminator
+    /// is dropped.
+    #[must_use]
+    pub fn from_record(record: &EquipRecord) -> Self {
+        let name = record
+            .hardpoint
+            .split(|&b| b == 0)
+            .next()
+            .unwrap_or_default();
+        Self {
+            arch_id: record.arch_id,
+            hardpoint: (!name.is_empty()).then(|| name.to_vec()),
+        }
+    }
+
+    /// An item of a good's addon list.
+    #[must_use]
+    pub fn from_desc(desc: &EquipDesc, game: &GameData) -> Self {
+        Self {
+            arch_id: desc.arch_id,
+            hardpoint: (!desc.is_internal(&game.strings))
+                .then(|| game.strings.get(desc.hardpoint).to_vec()),
+        }
+    }
+}
+
+/// `FEquipVisualSet`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EquipVisuals {
+    /// `Summary`: the ship model's hardpoints.
+    pub summary: HardpointSummary,
+    /// `Instances`: per hardpoint, its item's model.
+    pub instances: Vec<Option<InstanceId>>,
+    /// `ArchIds`: per hardpoint, the item's archetype (0 for none).
+    pub arch_ids: Vec<u32>,
+    /// `MaterialEntries`: the models' companion materials.
+    pub entries: Vec<Option<MaterialEntry>>,
+}
+
+impl EquipVisuals {
+    /// `Populate(root)`: the hardpoints of the model under `root`, none
+    /// attached.
+    pub fn populate(&mut self, engine: &mut (dyn InstanceEngine + '_), root: InstanceId) {
+        self.summary = engine.hardpoints(Some(root));
+        let count = self.summary.entries.len();
+        self.instances = vec![None; count];
+        self.arch_ids = vec![0; count];
+    }
+
+    /// `AttachAll(list)`: each external item in the list's order on its
+    /// hardpoint (the last of that name), when the hardpoint is there.
+    /// An item whose archetype is not equipment is passed over (the
+    /// reference reads through the null archetype).
+    pub fn attach_all(
+        &mut self,
+        items: &[LoadoutItem],
+        game: &GameData,
+        engine: &mut (dyn InstanceEngine + '_),
+        reports: &mut Reports,
+    ) {
+        for item in items {
+            let Some(hardpoint) = &item.hardpoint else {
+                continue;
+            };
+            let Some(index) = self.summary.find_name(hardpoint) else {
+                continue;
+            };
+            if !game.archetypes.equipment.contains_key(&item.arch_id) {
+                continue;
+            }
+            self.attach(index, item.arch_id, game, engine, reports);
+        }
+    }
+
+    /// `Attach(index, equipment)`: false when the hardpoint holds a model
+    /// already, or the item's good has no attachment. The archetype is
+    /// recorded before the good is looked up.
+    pub fn attach(
+        &mut self,
+        index: usize,
+        arch_id: u32,
+        game: &GameData,
+        engine: &mut (dyn InstanceEngine + '_),
+        reports: &mut Reports,
+    ) -> bool {
+        if self.instances[index].is_some() {
+            return false;
+        }
+        self.arch_ids[index] = arch_id;
+        let Some(good) = game.goods.find_by_archetype(arch_id) else {
+            return false;
+        };
+        if !good.has_visual_attachment() {
+            return false;
+        }
+        let materials: Vec<Vec<u8>> = game
+            .archetypes
+            .equipment
+            .get(&arch_id)
+            .map(|e| {
+                e.root
+                    .material_paths
+                    .iter()
+                    .map(|&(p, _)| game.strings.get(p).to_vec())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let model = engine
+            .load_instance(
+                game.strings.get(good.attachment_archetype),
+                None,
+                &materials,
+                Some(&mut self.entries),
+                reports,
+            )
+            .instance;
+        self.instances[index] = model;
+        let entry = &self.summary.entries[index];
+        let parent = entry.instance;
+        if !good.hp_child.is_empty() {
+            // `IHardpoint::ConnectHardpoints(parent, name, model, HP_child)`.
+            let name = entry.name.clone();
+            let child = game.strings.get(good.hp_child).to_vec();
+            engine.connect_hardpoints(parent, &name, model, &child);
+            return true;
+        }
+        // `CreateJoint(parent, model, payload)`: a fixed joint (type 0) at
+        // the hardpoint's position (dwords 4 to 6) and orientation (7 to
+        // 15); the dwords the reference leaves unwritten are zero.
+        let mut payload = JointPayload::zeroed(0);
+        let position = entry.info.position();
+        let orientation = entry.info.orientation();
+        payload.0[4..7].copy_from_slice(&[
+            position.x.to_bits(),
+            position.y.to_bits(),
+            position.z.to_bits(),
+        ]);
+        for (word, value) in payload.0[7..16].iter_mut().zip(orientation.to_words()) {
+            *word = value.to_bits();
+        }
+        engine.create_joint(parent, model, &payload);
+        true
+    }
+
+    /// `Clear`: the materials released, each model destroyed, the
+    /// hardpoints forgotten.
+    pub fn clear(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
+        for entry in self.entries.drain(..).flatten() {
+            engine.release_material_entry(entry);
+        }
+        for instance in self.instances.drain(..).flatten() {
+            engine.destroy_instance(instance);
+        }
+        self.arch_ids.clear();
+        self.summary = HardpointSummary::default();
+    }
+
+    /// The attached models, in hardpoint order.
+    pub fn models(&self) -> impl Iterator<Item = InstanceId> + '_ {
+        self.instances.iter().flatten().copied()
+    }
+}

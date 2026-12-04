@@ -24,6 +24,7 @@ pub mod destruction;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
+pub mod engine_sound;
 pub mod environment;
 pub mod equip_fx;
 pub mod equip_light;
@@ -42,6 +43,7 @@ pub mod input_router;
 pub mod intro;
 pub mod jump;
 pub mod keymap;
+pub mod lane_effects;
 pub mod loading_screen;
 pub mod login;
 pub mod login_history;
@@ -66,6 +68,7 @@ pub mod screen_shot;
 pub mod session;
 pub mod session_flags;
 pub mod space_camera;
+pub mod space_camera_docking;
 pub mod space_camera_first;
 pub mod space_camera_script;
 pub mod space_camera_third;
@@ -82,6 +85,7 @@ pub mod system_preloads;
 pub mod table_layouts;
 pub mod timing;
 pub mod tradelane;
+pub mod ui_sounds;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
@@ -228,7 +232,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         run.force_display(&mut block);
     }
     let desktop = machine::desktop_size();
-    let taken =
+    let mut taken =
         render_mode::select_initial(&block, &render_mode::AdapterFacts::direct3d12(desktop))
             .ok_or_else(|| failure("no display mode could be made".into()))?;
     let mode = DisplayMode {
@@ -269,6 +273,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         && applied.contains(&index)
     {
         engine.apply_high_detail_textures(perf.options[index].applied);
+    }
+    for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+        if let Some(applied) = &applied
+            && let Some(index) = perf_options::PerfOptions::find(name)
+            && applied.contains(&index)
+        {
+            engine.apply_material_record_option(record, perf.options[index].applied);
+        }
     }
     if let Some(applied) = &applied
         && let Some(index) = perf_options::PerfOptions::find(b"gamma_ramp")
@@ -377,6 +389,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if let Some(index) = changed(b"high_detail_textures") {
             engine.apply_high_detail_textures(perf.options[index].applied);
         }
+        for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+            if let Some(index) = changed(name) {
+                engine.apply_material_record_option(record, perf.options[index].applied);
+            }
+        }
         if let Some(index) = changed(b"gamma_ramp")
             && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
         {
@@ -474,9 +491,30 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         .gate_tunnels
         .jump_effect_path
         .clone_from(&config.jump_effect);
-    // What the preferences window reads that the start-up knows; the key
-    // names, the device's modes and abilities are not given yet (D1111).
+    // What the preferences window reads that the start-up knows: the
+    // keyboard layout's key names, the primary display's modes, the
+    // adapter's video memory and the renderer's abilities (a Direct3D 12
+    // device: hardware transform and lighting, a gamma ramp, environment
+    // maps, as the start-up's seed takes them).
     cx.set_perf_options(perf.clone());
+    cx.core.preferences.key_names = keymap::names::KeyNames::from_layout(
+        neuron_client::platform::input::scan_code,
+        neuron_client::platform::input::key_name_text,
+    );
+    cx.core.preferences.device_modes = neuron_client::platform::machine::display_modes()
+        .into_iter()
+        .map(|(width, height, bpp)| nn_preferences::DeviceMode {
+            width: width.cast_signed(),
+            height: height.cast_signed(),
+            bpp: bpp.cast_signed(),
+            unknown_format: !matches!(bpp, 16 | 32),
+        })
+        .collect();
+    cx.core.preferences.video_memory = neuron_client::platform::d3d12::adapter_video_memory()
+        .map_or(0, |bytes| u32::try_from(bytes).unwrap_or(u32::MAX));
+    cx.core.preferences.gamma_ability = 1;
+    cx.core.preferences.transform_ability = 1;
+    cx.core.preferences.environment_map_ability = 1;
     cx.core.user_dir = Some(paths.root().to_path_buf());
     cx.core.perf_display = Some(render_mode::perf_display(&taken));
     cx.core.preferences.display = nn_preferences::DisplayMode {
@@ -579,14 +617,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
     };
     // The end of a frame for the timer: its line, printed when slow.
+    // The loading screen's frames presented up to the last frame's end.
+    let mut loading_frames_seen = 0_u32;
     let end_frame = |timer: &mut Option<oracle::timing::PhaseTimer>,
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
-                     rasterized: bool| {
+                     rasterized: bool,
+                     loading_frames: u32| {
         if let Some(line) = timer
             .as_mut()
-            .and_then(|t| t.end_frame(frame, counters, rasterized))
+            .and_then(|t| t.end_frame(frame, counters, rasterized, loading_frames))
         {
             let _ = writeln!(out, "timing: {line}");
         }
@@ -629,17 +670,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     clock: &mut cx.core.clock,
                     multiplayer: cx.core.multiplayer,
                     scan_notice: &mut cx.core.scan_notice,
-                    sound_pauses: &mut cx.core.sound_pauses,
                     scan_notice_good: cx.core.scan_notice_good,
                     story_star: &mut cx.core.story_star,
                     nn_main_button: cx.core.nn_main_button,
                     nn_arrival_text: cx.core.nn_arrival_text,
                     space: states.space_app(),
                     hud_fires: &mut cx.core.hud_fires,
+                    status_toggles: &mut cx.core.status_toggles,
                     services: &cx.core.services,
                     events: &cx.core.events,
                     location: (cx.core.location.current_base, cx.core.location.current_room),
                     nn_voice_requests: &mut cx.core.nn_voice_requests,
+                    rand: &mut cx.core.location_parts.rand,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,
@@ -747,6 +789,57 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if let Some(gamma) = cx.core.services.borrow_mut().gamma.take() {
             cx.interface.apply_gamma(gamma);
         }
+        // `SetRenderModeWithFallback(g_client.window, &Mode)` for each mode
+        // the preferences window set (`TryApplyVideoMode`): `g_display`
+        // with the mode's size and depth through `RenderMgrCreateBuffers`
+        // (the current mode again when the device cannot make it), the
+        // window's layout (before the buffers in full screen, after them
+        // windowed), the engine's new buffers, gamma, viewport, fonts and
+        // interface surface, `g_display`, and the current state's `Resize`.
+        for asked in std::mem::take(&mut cx.core.video_modes) {
+            let wanted = startup_config::DisplayMode {
+                width: asked.width.cast_unsigned(),
+                height: asked.height.cast_unsigned(),
+                color_bpp: asked.color_bpp,
+                ..taken
+            };
+            let Some(made) = render_mode::create_buffers(&wanted, desktop)
+                .or_else(|| render_mode::create_buffers(&taken, desktop))
+            else {
+                continue;
+            };
+            let mode = DisplayMode {
+                width: made.width,
+                height: made.height,
+                fullscreen: made.fullscreen,
+            };
+            let layout = |window: &mut Option<Window>| {
+                if let Some(w) = window.as_mut()
+                    && let Err(e) = w.apply(mode)
+                {
+                    eprintln!("the window's layout for the new mode failed: {e}");
+                }
+            };
+            if made.fullscreen {
+                layout(&mut window);
+            }
+            cx.interface.set_display_mode(mode);
+            if !made.fullscreen {
+                layout(&mut window);
+            }
+            taken = made;
+            cx.core.perf_display = Some(render_mode::perf_display(&taken));
+            cx.core.preferences.display = nn_preferences::DisplayMode {
+                width: taken.width.cast_signed(),
+                height: taken.height.cast_signed(),
+                color_bpp: taken.color_bpp,
+            };
+            states.resize_current(
+                &mut cx,
+                taken.width.cast_signed(),
+                taken.height.cast_signed(),
+            );
+        }
         if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
             && let Some(w) = window.take()
         {
@@ -758,7 +851,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             let counters = cx.interface.device().backend.counters();
-            end_frame(&mut timer, &mut out, cx.core.frame, counters, false);
+            let presented = cx.core.loading_screen.presented;
+            let loading_frames = presented.wrapping_sub(loading_frames_seen);
+            loading_frames_seen = presented;
+            end_frame(
+                &mut timer,
+                &mut out,
+                cx.core.frame,
+                counters,
+                false,
+                loading_frames,
+            );
             continue;
         }
         let mut input = FrameInput {
@@ -805,6 +908,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .jumps
                 .player_tunnel(l.receiver.player.character_id)
         });
+        let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
+            l.receiver
+                .jumps
+                .player_in_tunnel(l.receiver.player.character_id)
+                .is_some()
+        });
         let view = cx
             .core
             .session
@@ -819,6 +928,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         objects,
                         view,
                         tunnel,
+                        in_tunnel,
                     })
                 }
                 _ => space_effects::Frame::Free(effects),
@@ -866,7 +976,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
         mark(&mut timer, 3);
         let counters = cx.interface.device().backend.counters();
-        end_frame(&mut timer, &mut out, cx.core.frame, counters, rasterize);
+        let presented = cx.core.loading_screen.presented;
+        let loading_frames = presented.wrapping_sub(loading_frames_seen);
+        loading_frames_seen = presented;
+        end_frame(
+            &mut timer,
+            &mut out,
+            cx.core.frame,
+            counters,
+            rasterize,
+            loading_frames,
+        );
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run

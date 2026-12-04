@@ -91,11 +91,14 @@ impl PhaseTimer {
     /// `rasterized` false), with the renderer's counters now: the frame's
     /// `slow-frame` line when its pump, tick and draw took over
     /// [`SLOW_FRAME_MS`], kept for the summary and [`Self::slow_lines`].
+    /// `loading_frames` is the loading screen's frames presented inside it
+    /// (`LoadingScreen::Update`'s, during a load).
     pub fn end_frame(
         &mut self,
         frame: u32,
         counters: BackendCounters,
         rasterized: bool,
+        loading_frames: u32,
     ) -> Option<String> {
         let made = BackendCounters {
             pipelines: counters.pipelines.saturating_sub(self.counted.pipelines),
@@ -112,7 +115,7 @@ impl PhaseTimer {
             return None;
         }
         let line = format!(
-            "{{\"frame\":{frame},\"rec\":\"slow-frame\",\"ms\":{:.1},\"pump\":{:.1},\"tick\":{:.1},\"draw\":{:.1},\"rasterized\":{rasterized},\"pipelines\":{},\"textures\":{},\"texture_kb\":{},\"gpu_waits\":{}}}",
+            "{{\"frame\":{frame},\"rec\":\"slow-frame\",\"ms\":{:.1},\"pump\":{:.1},\"tick\":{:.1},\"draw\":{:.1},\"rasterized\":{rasterized},\"pipelines\":{},\"textures\":{},\"texture_kb\":{},\"gpu_waits\":{},\"loading_frames\":{loading_frames}}}",
             ms(busy),
             ms(self.current[1]),
             ms(self.current[2]),
@@ -213,16 +216,18 @@ mod tests {
         // A quick frame: no line, the counters taken.
         t.add(0, Duration::from_millis(500));
         t.add(2, Duration::from_millis(10));
-        assert_eq!(t.end_frame(1, counters(3, 2), true), None);
+        assert_eq!(t.end_frame(1, counters(3, 2), true, 0), None);
         // The pacing sleep does not count; the rest does.
         t.add(0, Duration::from_millis(30));
         t.add(1, Duration::from_millis(1));
         t.add(2, Duration::from_millis(20));
         t.add(3, Duration::from_millis(40));
-        let line = t.end_frame(2, counters(10, 5), true).expect("a slow frame");
+        let line = t
+            .end_frame(2, counters(10, 5), true, 4)
+            .expect("a slow frame");
         assert_eq!(
             line,
-            "{\"frame\":2,\"rec\":\"slow-frame\",\"ms\":61.0,\"pump\":1.0,\"tick\":20.0,\"draw\":40.0,\"rasterized\":true,\"pipelines\":7,\"textures\":3,\"texture_kb\":12,\"gpu_waits\":0}"
+            "{\"frame\":2,\"rec\":\"slow-frame\",\"ms\":61.0,\"pump\":1.0,\"tick\":20.0,\"draw\":40.0,\"rasterized\":true,\"pipelines\":7,\"textures\":3,\"texture_kb\":12,\"gpu_waits\":0,\"loading_frames\":4}"
         );
         assert_eq!(t.slow_lines(), std::slice::from_ref(&line));
         let lines = t.summary();

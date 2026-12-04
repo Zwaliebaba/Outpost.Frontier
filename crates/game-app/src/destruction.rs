@@ -86,6 +86,9 @@ pub struct Destruction {
     pub debris: Vec<DebrisObject>,
     /// The debris archetypes (`[Data] debris`); `None` makes no debris.
     pub debris_db: Option<Rc<DebrisArchDb>>,
+    /// The blasts that reached the player's ship since the space frame
+    /// last took them (`FlashTowardsPoint`'s points).
+    pub damage_flashes: Vec<Vector>,
 }
 
 impl Destruction {
@@ -140,10 +143,11 @@ impl Destruction {
             .get(death.handle)
             .map_or(Vector::ZERO, |o| o.engine.position);
         let db = self.debris_db.clone();
-        let (action, _flash, outcome) = {
+        let (action, flash, outcome) = {
             let mut ecx = explode_cx(cx, db.as_deref());
             ExplodeAction::create(&explosion, death.handle, position, &mut ecx, false)
         };
+        self.damage_flashes.extend(flash);
         let mut running = Running {
             action,
             key: Some(death.key),
@@ -276,10 +280,11 @@ impl Destruction {
             .world
             .get(owner)
             .map_or(Vector::ZERO, |o| o.engine.position);
-        let (action, _flash, outcome) = {
+        let (action, flash, outcome) = {
             let mut ecx = explode_cx(cx, Some(&db));
             ExplodeAction::create(&explosion, piece, at, &mut ecx, false)
         };
+        self.damage_flashes.extend(flash);
         let mut running = Running {
             action,
             key: Some(key),
@@ -335,10 +340,11 @@ impl Destruction {
             return;
         };
         let db = self.debris_db.clone();
-        let (action, _flash, outcome) = {
+        let (action, flash, outcome) = {
             let mut ecx = explode_cx(cx, db.as_deref());
             ExplodeAction::create(&explosion, piece.handle, at, &mut ecx, false)
         };
+        self.damage_flashes.extend(flash);
         let mut running = Running {
             action,
             key: Some(piece.key),

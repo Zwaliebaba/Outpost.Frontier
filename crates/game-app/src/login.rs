@@ -59,9 +59,26 @@ impl LoginSettings {
 /// always 1.
 pub fn wait_for_server_response<T, S>(
     link: &mut ClientLink<T>,
+    session: Option<&mut S>,
+    done: impl Fn(&ClientReceiver) -> bool,
+    now: &mut dyn FnMut() -> f64,
+) -> i32
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+    S: Session + ?Sized,
+{
+    wait_for_server_response_refreshing(link, session, done, now, &mut |_| {})
+}
+
+/// [`wait_for_server_response`] with the loading screen's refresh after
+/// each of the server's ticks (`IServer::Update`, whose dispatches call
+/// `RefreshLoadingProgress` in the reference; D1305), at the time then.
+pub fn wait_for_server_response_refreshing<T, S>(
+    link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
     done: impl Fn(&ClientReceiver) -> bool,
     now: &mut dyn FnMut() -> f64,
+    refresh: &mut dyn FnMut(f64),
 ) -> i32
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -73,6 +90,7 @@ where
             break;
         };
         tick_modal_server(Some(s), true, |s| link.deliver_all(Some(s.world())));
+        refresh(now());
         if SP_TIMEOUT < now() - start {
             break;
         }

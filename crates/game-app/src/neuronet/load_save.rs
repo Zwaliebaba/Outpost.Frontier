@@ -5,19 +5,14 @@
 //! panel of the selected one, the description edit box in save mode and
 //! the save, load, delete, main menu and resume buttons.
 //!
-//! The port so far: the construction (`Create`, with `RefreshSaveList` over
-//! the roster its owner gives it and `SelectSave(-1)`), [`open`]
-//! (`OpenNnLoadSave`'s make, offset, the lists' positions and the mouse
-//! capture), `SelectSave` of a row, the list clicks, the scroll, the
-//! buttons' hover and `OnEvent`'s close on `USER_CANCEL`. Left for later
-//! (D1181): the save itself and its overwrite question (`IServer::SaveGame`),
-//! the load (`QueueLoadGameCharacter` and the fade), the delete and main menu
-//! questions and their answers (`NN_Confirm`, `G_LoginMgr.DestroyCharacter`,
-//! `USER_EXIT_GAME`), the failed-saves error (`NN_Error`), the roster's
-//! request (`G_LoginMgr.RequestCharacterInfo`, the dates through the
-//! locale, D1110 and D1301), the server tick and the cursor flag
-//! (`NnModalPauseGame`, `NnModalResumeGame`), the hover row in `Update`,
-//! and `Draw`'s overlay flush and save gate.
+//! The window asks the client for what it cannot reach itself (decision
+//! O70): the server's tick held and resumed (`NnModalPauseGame`,
+//! `NnModalResumeGame`), the save (`IServer::SaveGame`) and the delete
+//! (`G_LoginMgr.DestroyCharacter`), after which the client refills the list
+//! ([`refresh`], `RefreshSaveList` over the new character list), and the
+//! load (`QueueLoadGameCharacter` with its `FadeIn`), which the client's
+//! frame takes after the interface update. The roster its owner opens it
+//! with is the login manager's list with the records' dates (D1110).
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, create_button_control, create_static_control,
@@ -49,6 +44,52 @@ pub const MODE_SAVE: i32 = 2;
 /// The mission log's load: no delete, resume or close, and `USER_CANCEL`
 /// ignored.
 pub const MODE_STORY_STAR: i32 = 3;
+
+/// "Overwrite?" (`SaveGame`'s question).
+const IDS_OVERWRITE: u32 = 0x706;
+/// "Delete %s?" (the delete button's question, formatted with the name).
+const IDS_DELETE: u32 = 0x75c;
+/// The error box of the saves that failed while away.
+const IDS_SAVES_FAILED: u32 = 0x5cd;
+/// `GetText(SaveName, 0x1f)`: at most 0x1e characters.
+const SAVE_NAME_CHARS: i32 = 0x1f;
+
+/// `swprintf(Text, 0x400, Format, Name)` for the delete question: the
+/// format's first `%s` (or `%ls`) replaced by the name, `%%` by `%`, the
+/// result cut to 0x3ff characters.
+fn format_name(format: &[u16], name: &[u16]) -> Vec<u16> {
+    let percent = u16::from(b'%');
+    let mut out = Vec::with_capacity(format.len() + name.len());
+    let mut used = false;
+    let mut i = 0;
+    while i < format.len() {
+        let c = format[i];
+        if c == percent && i + 1 < format.len() {
+            let next = format[i + 1];
+            if next == percent {
+                out.push(percent);
+                i += 2;
+                continue;
+            }
+            let (spec, len) =
+                if next == u16::from(b'l') && format.get(i + 2) == Some(&u16::from(b's')) {
+                    (true, 3)
+                } else {
+                    (next == u16::from(b's'), 2)
+                };
+            if spec && !used {
+                out.extend_from_slice(name);
+                used = true;
+                i += len;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out.truncate(0x3ff);
+    out
+}
 
 const BLACK_PLANE_MESH: &[u8] = b"Interface\\NeuroNet\\MISC_bigblackplane.3db";
 const FRAME_MESH: &[u8] = b"Interface\\LoadSave\\LS_background.cmp";
@@ -88,6 +129,9 @@ pub struct LoadSaveInput {
     /// `G_LoginMgr`'s character list (`RequestCharacterInfo`, then
     /// `Characters`), as the Load Game page reads it.
     pub roster: Roster,
+    /// `G_LoginMgr.SaveFailureCount`: the saves that failed while away
+    /// (the character list's).
+    pub save_failures: u32,
 }
 
 /// The window (`NN_LoadSave`'s `WinControl` face and its state).
@@ -132,8 +176,24 @@ pub struct NnLoadSave {
     pub close_button: Option<NodeId>,
     /// `+0x330`: the cursor's draw flag when the window opened.
     pub cursor_draw_flag: bool,
+    /// `+0x338`: the question `NN_Confirm` is answering (1 delete, 2 the
+    /// main menu, 4 overwrite), 0 for none.
+    pub confirm_mode: i32,
+    /// The main menu's question said yes: the next `Update` posts
+    /// `USER_EXIT_GAME` and closes the window.
+    pub exit_to_main_menu: bool,
     /// The window asked to close (`ResumeAndDelete`); its owner deletes it.
     pub close_pending: bool,
+    /// `+0x34c`: the generated save names' prefix (ids 0x65d).
+    pub save_name_prefix: Vec<u16>,
+    /// `+0x368`: the record a save overwrites; empty for a new save.
+    pub overwrite_id: Vec<u8>,
+    /// `+0x568`: the save's name (at most 0x1e characters).
+    pub save_name: Vec<u16>,
+    /// `+0x33d`: Enter may save (`Draw` sets it once the list is back).
+    pub save_allowed: bool,
+    /// `+0x33e`: the list was refilled after the last save.
+    pub list_refreshed: bool,
 }
 
 fn prop(ui: &mut Ui, id: Option<NodeId>, property: Property<'_>) {
@@ -513,10 +573,13 @@ impl NnLoadSave {
 
     /// `RefreshSaveList` over the roster its owner gave the window: a row
     /// per record that is not the restart save (only with the request's
-    /// answer 1), the next generated number, at most 0x100 rows into the
-    /// lists, and the scroll bar's range and visibility. (The failed-saves
-    /// error is D1181's.)
-    pub fn refresh_save_list(&mut self, ui: &mut Ui, prefix: &[u16]) {
+    /// answer 1), and with saves that failed while away the error box ids
+    /// 0x5cd over the window (`+0x338 = 3`, the edit box put down); then the
+    /// next generated number, at most 0x100 rows into the lists, and the
+    /// scroll bar's range and visibility.
+    pub fn refresh_save_list(&mut self, ui: &mut Ui, id: Option<NodeId>) {
+        let prefix = self.save_name_prefix.clone();
+        let prefix = prefix.as_slice();
         self.entries.clear();
         if self.input.roster.status == 1 {
             self.entries = self
@@ -527,6 +590,18 @@ impl NnLoadSave {
                 .filter(|r| !r.is_restart)
                 .cloned()
                 .collect();
+            if self.input.save_failures != 0 {
+                self.confirm_mode = 3;
+                with_edit(ui, self.descrip_edit, |e, ui, eid| {
+                    e.edit.deactivate(ui, eid, false);
+                });
+                let _ = super::error::open(ui, IDS_SAVES_FAILED, id);
+            }
+        } else {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                "Client\\NeuroNet\\NN_LoadSave.cpp(1094) : *** ERROR: Failed to retrieve available save games\n",
+            );
         }
         // The largest N of the rows named <prefix>N, plus 1.
         let mut largest = 0i64;
@@ -626,9 +701,8 @@ impl NnLoadSave {
             e.edit.clear_text(ui, eid);
             e.edit.set_text(&name, None);
         });
-        // The autosave flag is not on the roster yet (D1181): only the
-        // restart record is held back.
-        if row.is_restart {
+        // A restart or an autosave record cannot be saved over or deleted.
+        if row.is_restart || row.is_auto_save {
             self.set_buttons(ui, [false, true, false, true, true]);
         } else {
             self.set_buttons(ui, [true; 5]);
@@ -642,10 +716,148 @@ impl NnLoadSave {
         }
     }
 
-    /// `ResumeAndDelete`'s window part: the mouse released and the window
-    /// marked for its owner to delete. (The tick and the cursor are
-    /// D1181's.)
+    /// `ResumeAndDelete`: `NnModalResumeGame` (the server's tick resumed by
+    /// the client as the call returns, the cursor flag put back), the mouse
+    /// released and the window marked for deletion (its caller's, or the
+    /// next `Update`'s).
+    /// `ClearListsAndSelection`: both lists emptied with no selection, then
+    /// `SelectSave(-1)`.
+    fn clear_lists_and_selection(&mut self, ui: &mut Ui) {
+        for list in [self.name_list, self.time_list] {
+            with_list(ui, list, |l, _| {
+                l.item_count = 0;
+                l.selected_index = -1;
+            });
+        }
+        self.select_save(ui, -1);
+    }
+
+    /// The selected row of the name list, `-1` for none.
+    fn selected(&self, ui: &mut Ui) -> i32 {
+        with_list(ui, self.name_list, |l, _| l.selected_index).unwrap_or(-1)
+    }
+
+    /// The entry at `index`, when there is one.
+    fn entry(&self, index: i32) -> Option<&RosterRow> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.entries.get(i))
+    }
+
+    /// A list click (0xF001) or double click (0xF002): the row selected in
+    /// the lists it fits, the date list following the name list, then
+    /// `SelectSave`; a double click loads the row, in the load and story
+    /// star modes only.
+    fn pick(&mut self, ui: &mut Ui, id: NodeId, row: i32, double_click: bool) {
+        if double_click && self.mode != MODE_LOAD && self.mode != MODE_STORY_STAR {
+            return;
+        }
+        let names = with_list(ui, self.name_list, |l, _| l.item_count).unwrap_or(0);
+        let times = with_list(ui, self.time_list, |l, _| l.item_count).unwrap_or(0);
+        if row >= -1 {
+            if row < names {
+                with_list(ui, self.name_list, |l, _| l.selected_index = row);
+            }
+            if row < times {
+                with_list(ui, self.time_list, |l, _| l.selected_index = row);
+            }
+        }
+        let selected = self.selected(ui);
+        if selected >= -1 && selected < times {
+            with_list(ui, self.time_list, |l, _| l.selected_index = selected);
+        }
+        self.select_save(ui, selected);
+        if double_click && selected != -1 {
+            self.load_save(ui, id, selected);
+        }
+    }
+
+    /// `SaveGame`: the selected row's record is the one overwritten, unless
+    /// the name differs from the row's; no name gives the prefix and the
+    /// next number. An overwrite asks first ("overwrite?", ids 0x706, style
+    /// "ConfirmText", `+0x338 = 4`, the edit box and lists put down);
+    /// otherwise the save is made.
+    fn save_game(&mut self, ui: &mut Ui, id: NodeId) {
+        let selected = self.selected(ui);
+        let selected_row = self.entry(selected).cloned();
+        if let Some(row) = &selected_row {
+            self.overwrite_id.clone_from(&row.character_id);
+        }
+        let mut name = Vec::new();
+        with_edit(ui, self.descrip_edit, |e, _, _| {
+            name = e.edit.get_text(SAVE_NAME_CHARS).0;
+        });
+        self.save_name = name;
+        if let Some(row) = &selected_row
+            && row.name != self.save_name
+        {
+            self.overwrite_id.clear();
+        }
+        if self.save_name.is_empty() {
+            self.save_name.clone_from(&self.save_name_prefix);
+            self.save_name
+                .extend(self.next_save_number.to_string().encode_utf16());
+        }
+        if !self.overwrite_id.is_empty() {
+            let text = super::arrival_text::ids_text(ui.catalogs.as_deref(), IDS_OVERWRITE, 0x400);
+            self.confirm_mode = 4;
+            self.put_down(ui);
+            super::confirm::open(ui, Some(id), &text, Some(b"ConfirmText"));
+            return;
+        }
+        self.make_save(ui);
+    }
+
+    /// The save itself: the record id taken, the rows and lists cleared, the
+    /// save gate closed, and the save asked of the client
+    /// (`IServer::SaveGame`), which refills the window's list
+    /// ([`refresh`]) and so reopens the gate at the next `Draw`.
+    fn make_save(&mut self, ui: &mut Ui) {
+        let character_id = std::mem::take(&mut self.overwrite_id);
+        self.entries.clear();
+        self.clear_lists_and_selection(ui);
+        self.save_allowed = false;
+        self.list_refreshed = false;
+        ui.request(crate::client::ClientRequest::LoadSaveSave {
+            character_id,
+            description: self.save_name.clone(),
+        });
+    }
+
+    /// `LoadSave(index)`: an index out of the rows reports an error;
+    /// otherwise the record is queued to load (`QueueLoadGameCharacter`,
+    /// told the autosave flag), the window closes and the screen fades in
+    /// (the client's, as it takes the queued load).
+    fn load_save(&mut self, ui: &mut Ui, id: NodeId, index: i32) {
+        let Some(row) = self.entry(index).cloned() else {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "Client\\NeuroNet\\NN_LoadSave.cpp(1282) : *** ERROR: Invalid index {index} for savegame\n"
+                ),
+            );
+            return;
+        };
+        ui.request(crate::client::ClientRequest::QueueLoadGame {
+            character_id: row.character_id,
+            auto_save: row.is_auto_save,
+        });
+        self.resume_and_delete(ui, id);
+    }
+
+    /// A question's start: the edit box put down and both lists made
+    /// unselectable.
+    fn put_down(&mut self, ui: &mut Ui) {
+        with_edit(ui, self.descrip_edit, |e, ui, eid| {
+            e.edit.deactivate(ui, eid, false);
+        });
+        with_list(ui, self.name_list, |l, _| l.selectable = false);
+        with_list(ui, self.time_list, |l, _| l.selectable = false);
+    }
+
     fn resume_and_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.request(crate::client::ClientRequest::ModalTick(false));
+        ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
             self.control.captured = false;
             ui.remove_capture(id);
@@ -698,6 +910,9 @@ impl Widget for NnLoadSave {
         _payload: &mut Payload<'_>,
     ) -> bool {
         self.mode = self.input.mode;
+        // The constructor's `bSaveAllowed` and `bListRefreshed`.
+        self.save_allowed = true;
+        self.list_refreshed = true;
         // The children are made with the window in its node (so that they
         // find it as their parent control), into a copy of its state.
         let mut built = NnLoadSave {
@@ -720,14 +935,21 @@ impl Widget for NnLoadSave {
             })
             .unwrap_or_default();
         built.control = std::mem::take(&mut self.control);
+        built.save_allowed = true;
+        built.list_refreshed = true;
+        built.save_name_prefix = prefix;
         *self = built;
         if let Some(n) = ui.node_mut(id) {
             n.draw_layer = 0x6e;
             n.draw_sub_layer = 6;
         }
-        self.cursor_draw_flag = true;
+        // `NnModalPauseGame`: the server's tick held (the client's, as this
+        // returns), the cursor flag kept and forced on.
+        ui.request(crate::client::ClientRequest::ModalTick(true));
+        self.cursor_draw_flag = ui.cursor_drawn;
+        ui.cursor_drawn = true;
         ui.services.register_event(id, 0xf);
-        self.refresh_save_list(ui, &prefix);
+        self.refresh_save_list(ui, Some(id));
         self.select_save(ui, -1);
         ui.base_create(id, parent)
     }
@@ -738,44 +960,231 @@ impl Widget for NnLoadSave {
         ui.services.unregister_event(id, 0xf);
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `Update`: `WinControl`'s; outside the main menu's question the row
+    /// under the pointer in either list marked in both (`+0x80`); then a
+    /// confirmed main menu posts `USER_EXIT_GAME` and closes, and a pending
+    /// close deletes the window.
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.base_update(id);
+        if self.confirm_mode != 2 {
+            let mut row = -1;
+            let names = with_list(ui, self.name_list, |l, _| (l.hover_index, l.item_count));
+            let times = with_list(ui, self.time_list, |l, _| (l.hover_index, l.item_count));
+            if let Some((hover, _)) = names
+                && hover != -1
+            {
+                row = hover;
+            }
+            if let Some((hover, _)) = times
+                && hover != -1
+            {
+                row = hover;
+            }
+            if row >= -1 {
+                if names.is_some_and(|(_, count)| row < count) {
+                    with_list(ui, self.name_list, |l, _| l.field_80 = row);
+                }
+                if times.is_some_and(|(_, count)| row < count) {
+                    with_list(ui, self.time_list, |l, _| l.field_80 = row);
+                }
+            }
+        }
+        if self.exit_to_main_menu {
+            self.exit_to_main_menu = false;
+            ui.post_command(0xc5);
+            self.resume_and_delete(ui, id);
+        }
+        if self.close_pending {
+            ui.lend(id, self, |ui| {
+                ui.reparent(id, None);
+                ui.delete_tree(id);
+            });
+        }
+    }
+    /// `Draw`: the software cursor forced on, the overlay batch flushed
+    /// (`Win3DFlushBeforeOverlayDraw`), then `WinControl`'s.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if !ui.cursor_drawn {
+            ui.cursor_drawn = true;
+        }
+        host.flush_before_overlay();
         ui.draw_children(id, host);
+        if self.list_refreshed {
+            self.save_allowed = true;
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
+    /// `Slot23`: `NN_Confirm`'s answer (0x3006), the edit box's Escape
+    /// (0xF003, `OnEvent(USER_CANCEL)`: closed outside the story star mode)
+    /// and Enter (0xF004: a save, when allowed in the save mode) go on to
+    /// `SetProperty`. Always false.
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
+        match msg {
+            super::confirm::MSG_ANSWER => {
+                self.property(ui, id, Property::Other(0x3006, a as usize, b as usize));
+            }
+            0xf003 if self.mode != MODE_STORY_STAR => self.resume_and_delete(ui, id),
+            0xf004 if self.save_allowed && self.mode == MODE_SAVE => self.save_game(ui, id),
+            _ => {}
+        }
+        false
+    }
+    /// The lists' picks (their slot 23's 0xF001 and 0xF002) and the edit
+    /// box's Escape and Enter (0xF003, 0xF004).
+    fn child_message(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        message: &neuron_client::ui::tree::ChildMessage,
+    ) -> bool {
+        use neuron_client::ui::tree::ChildMessage;
+        match message {
+            ChildMessage::ListPick {
+                double_click,
+                index,
+                ..
+            } => self.pick(ui, id, *index, *double_click),
+            ChildMessage::EditEscape { .. } => {
+                let _ = self.broadcast(ui, id, 0xf003, 0, 0);
+            }
+            ChildMessage::EditEnter { .. } => {
+                let _ = self.broadcast(ui, id, 0xf004, 0, 0);
+            }
+            _ => return false,
+        }
+        false
+    }
     /// `SetProperty`: the lists' click (0xF001: the row in both lists and
-    /// `SelectSave`), the close button (0x26), the buttons' hover (0x2c,
-    /// 0x2d) and the scroll (0x3e). The other buttons, the double click and
-    /// the confirmation's answer are D1181's. Nothing reaches
-    /// `WinControl`'s.
+    /// `SelectSave`), the close (0x26), main menu and resume buttons, the
+    /// confirmation's answer for the main menu (0x3006), the buttons' hover
+    /// (0x2c, 0x2d) and the scroll (0x3e). Save, load, delete and the double
+    /// click are D1181's. Nothing reaches `WinControl`'s.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
             Property::FromChild {
                 msg: 0xf001, value, ..
             } => {
-                let row = value;
-                let names = with_list(ui, self.name_list, |l, _| l.item_count).unwrap_or(0);
-                let times = with_list(ui, self.time_list, |l, _| l.item_count).unwrap_or(0);
-                if row >= -1 {
-                    if row < names {
-                        with_list(ui, self.name_list, |l, _| l.selected_index = row);
-                    }
-                    if row < times {
-                        with_list(ui, self.time_list, |l, _| l.selected_index = row);
-                    }
+                self.pick(ui, id, value, false);
+                0
+            }
+            Property::FromChild {
+                msg: 0xf002, value, ..
+            } => {
+                self.pick(ui, id, value, true);
+                0
+            }
+            // The save button (0).
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.buttons[0] => {
+                if self.button_enabled[0] {
+                    self.save_game(ui, id);
                 }
-                let selected = with_list(ui, self.name_list, |l, _| l.selected_index).unwrap_or(-1);
-                if selected >= -1 && selected < times {
-                    with_list(ui, self.time_list, |l, _| l.selected_index = selected);
+                0
+            }
+            // The load button (1): the selected row.
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.buttons[1] => {
+                let selected = self.selected(ui);
+                if self.button_enabled[1] && selected != -1 {
+                    self.load_save(ui, id, selected);
                 }
-                self.select_save(ui, selected);
+                0
+            }
+            // The delete button (2): "delete <name>?" (ids 0x75c with the
+            // row's name), style "ConfirmPlayerText", the edit box put down.
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.buttons[2] => {
+                let selected = self.selected(ui);
+                if !self.button_enabled[2] || selected == -1 {
+                    return 0;
+                }
+                let name = self
+                    .entry(selected)
+                    .map(|r| r.name.clone())
+                    .unwrap_or_default();
+                self.confirm_mode = 1;
+                with_edit(ui, self.descrip_edit, |e, ui, eid| {
+                    e.edit.deactivate(ui, eid, false);
+                });
+                let format =
+                    super::arrival_text::ids_text(ui.catalogs.as_deref(), IDS_DELETE, 0x400);
+                let text = format_name(&format, &name);
+                super::confirm::open(ui, Some(id), &text, Some(b"ConfirmPlayerText"));
                 0
             }
             Property::FromChild {
                 msg: 0x26, from, ..
             } if Some(from) == self.close_button => {
                 self.resume_and_delete(ui, id);
+                0
+            }
+            // The main menu button (3): "quit to the main menu?" (ids
+            // 0x75b) under the window, the edit box deactivated and both
+            // lists unselectable while it is up.
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.buttons[3] => {
+                if self.button_enabled[3] {
+                    let text = super::arrival_text::ids_text(ui.catalogs.as_deref(), 0x75b, 0x400);
+                    self.confirm_mode = 2;
+                    with_edit(ui, self.descrip_edit, |e, ui, eid| {
+                        e.edit.deactivate(ui, eid, false);
+                    });
+                    with_list(ui, self.name_list, |l, _| l.selectable = false);
+                    with_list(ui, self.time_list, |l, _| l.selectable = false);
+                    super::confirm::open(ui, Some(id), &text, None);
+                }
+                0
+            }
+            // The resume button (4): `NnModalResumeGame`, the window closed.
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.buttons[4] => {
+                if self.button_enabled[4] {
+                    self.resume_and_delete(ui, id);
+                }
+                0
+            }
+            // `NN_Confirm`'s answer to the question `+0x338` names: the main
+            // menu's yes closes at the next `Update`; then the question is
+            // over (the edit box back, both lists selectable). (The delete's
+            // and the overwrite's are D1181's.)
+            Property::Other(0x3006, a, _) => {
+                match self.confirm_mode {
+                    // Delete the selected record: its id taken, the rows and
+                    // lists cleared, and the delete asked of the client
+                    // (`G_LoginMgr.DestroyCharacter`), which refills the
+                    // list ([`refresh`]).
+                    1 if a == 1 => {
+                        let selected = self.selected(ui);
+                        if let Some(row) = self.entry(selected).cloned() {
+                            self.entries.clear();
+                            self.clear_lists_and_selection(ui);
+                            ui.request(crate::client::ClientRequest::LoadSaveDelete(
+                                row.character_id,
+                            ));
+                        }
+                    }
+                    2 if a == 1 => self.exit_to_main_menu = true,
+                    // The overwrite: the save the question held back.
+                    4 if a == 1 => self.make_save(ui),
+                    1..=4 => {}
+                    mode => neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        &format!(
+                            "Client\\NeuroNet\\NN_LoadSave.cpp(732) : *** ERROR: Invalid confirmation mode {mode}\n"
+                        ),
+                    ),
+                }
+                self.confirm_mode = 0;
+                with_edit(ui, self.descrip_edit, |e, ui, eid| e.edit.activate(ui, eid));
+                with_list(ui, self.name_list, |l, _| l.selectable = true);
+                with_list(ui, self.time_list, |l, _| l.selectable = true);
                 0
             }
             Property::FromChild {
@@ -818,6 +1227,23 @@ pub fn register(factory: &mut Factory) {
 #[must_use]
 pub fn find(ui: &Ui) -> Option<NodeId> {
     ui.find_by_class_name(CLASS)
+}
+
+/// The window's list after the client served its save or delete: the new
+/// roster and failure count, `RefreshSaveList`, and (after a save)
+/// `bListRefreshed`, which reopens the save gate at the next `Draw`.
+pub fn refresh(ui: &mut Ui, roster: Roster, save_failures: u32) {
+    let Some(id) = find(ui) else {
+        return;
+    };
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(w) = w.as_any_mut().downcast_mut::<NnLoadSave>() {
+            w.input.roster = roster;
+            w.input.save_failures = save_failures;
+            w.refresh_save_list(ui, Some(id));
+            w.list_refreshed = true;
+        }
+    });
 }
 
 /// `OpenNnLoadSave(mode)`: nothing while an `NN_LoadSave` exists;
@@ -889,6 +1315,276 @@ pub fn cancel(ui: &mut Ui, id: NodeId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ClientRequest::{self, ModalTick};
+    use neuron_client::ui::tree::PostedCommand;
+    use neuron_client::ui::widescreen::Surface;
+
+    /// The requests the window made, the client's and the posted commands.
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        Client(ClientRequest),
+        Posted(u32),
+    }
+
+    fn asked(ui: &mut Ui) -> Vec<Asked> {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            let request = match request.downcast::<ClientRequest>() {
+                Ok(r) => Asked::Client(*r),
+                Err(other) => Asked::Posted(
+                    other
+                        .downcast::<PostedCommand>()
+                        .expect("a command")
+                        .command,
+                ),
+            };
+            asked.push(request);
+        });
+        asked
+    }
+
+    /// The save window opened over an empty roster with the cursor off.
+    fn opened(mode: i32) -> (Ui, NodeId) {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.cursor_drawn = false;
+        let input = LoadSaveInput {
+            mode,
+            roster: Roster::default(),
+            save_failures: 0,
+        };
+        let id = open(&mut ui, input).expect("NN_LoadSave");
+        (ui, id)
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// Two saves, the second an autosave, under `mode`.
+    fn with_saves(mode: i32) -> (Ui, NodeId) {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let row = |name: &str, id: &[u8], auto: bool| RosterRow {
+            name: wide(name),
+            time: wide("today"),
+            character_id: id.to_vec(),
+            is_auto_save: auto,
+            ..RosterRow::default()
+        };
+        let input = LoadSaveInput {
+            mode,
+            roster: Roster {
+                status: 1,
+                rows: vec![row("Trent", b"save1", false), row("Auto", b"auto", true)],
+            },
+            save_failures: 0,
+        };
+        let id = open(&mut ui, input).expect("NN_LoadSave");
+        let _ = asked(&mut ui);
+        (ui, id)
+    }
+
+    fn pick_row(ui: &mut Ui, id: NodeId, index: i32, double_click: bool) {
+        let from = ui
+            .widget::<NnLoadSave>(id)
+            .unwrap()
+            .name_list
+            .expect("the list");
+        let _ = ui.send_child_message(
+            id,
+            &neuron_client::ui::tree::ChildMessage::ListPick {
+                from,
+                double_click,
+                text: None,
+                index,
+            },
+        );
+    }
+
+    #[test]
+    fn the_delete_question_names_the_save() {
+        let format = wide("Delete %s? 100%%");
+        assert_eq!(
+            format_name(&format, &wide("Trent")),
+            wide("Delete Trent? 100%")
+        );
+        assert_eq!(format_name(&wide("%ls!"), &wide("A")), wide("A!"));
+    }
+
+    #[test]
+    fn a_new_save_is_asked_of_the_client_and_the_refill_reopens_the_gate() {
+        let (mut ui, id) = with_saves(MODE_SAVE);
+        let w = ui.widget::<NnLoadSave>(id).unwrap();
+        assert_eq!(w.entries.len(), 2);
+        assert_eq!(w.next_save_number, 1);
+        click(&mut ui, id, 0);
+        // No row selected and no name: the prefix (none here) and the next
+        // number, a new record.
+        assert_eq!(
+            asked(&mut ui),
+            [Asked::Client(ClientRequest::LoadSaveSave {
+                character_id: Vec::new(),
+                description: wide("1"),
+            })]
+        );
+        let w = ui.widget::<NnLoadSave>(id).unwrap();
+        assert!(w.entries.is_empty() && !w.save_allowed && !w.list_refreshed);
+        // Enter cannot save while the gate is shut.
+        let _ = ui.send_broadcast(id, 0xf004, 0, 0);
+        assert!(asked(&mut ui).is_empty());
+        // The client's refill, then the next draw.
+        let rows = vec![RosterRow {
+            name: wide("1"),
+            character_id: b"new".to_vec(),
+            ..RosterRow::default()
+        }];
+        refresh(&mut ui, Roster { status: 1, rows }, 0);
+        let w = ui.widget::<NnLoadSave>(id).unwrap();
+        assert_eq!((w.entries.len(), w.next_save_number), (1, 2));
+        assert!(w.list_refreshed && !w.save_allowed);
+        let mut host = neuron_client::ui::tree::QuadHost::default();
+        ui.draw_node(id, &mut host);
+        assert!(ui.widget::<NnLoadSave>(id).unwrap().save_allowed);
+        let _ = ui.send_broadcast(id, 0xf004, 0, 0);
+        assert!(matches!(
+            asked(&mut ui)[..],
+            [Asked::Client(ClientRequest::LoadSaveSave { .. })]
+        ));
+    }
+
+    #[test]
+    fn an_overwrite_saves_over_the_record_once_confirmed() {
+        let (mut ui, id) = with_saves(MODE_SAVE);
+        ui.with_widget(id, (), |w, _| {
+            let w = w.as_any_mut().downcast_mut::<NnLoadSave>().unwrap();
+            w.confirm_mode = 4;
+            w.overwrite_id = b"save1".to_vec();
+            w.save_name = wide("Trent");
+        });
+        let _ = ui.send_broadcast(id, super::super::confirm::MSG_ANSWER, 1, 0);
+        assert_eq!(
+            asked(&mut ui),
+            [Asked::Client(ClientRequest::LoadSaveSave {
+                character_id: b"save1".to_vec(),
+                description: wide("Trent"),
+            })]
+        );
+        assert_eq!(ui.widget::<NnLoadSave>(id).unwrap().confirm_mode, 0);
+    }
+
+    #[test]
+    fn the_delete_asks_first_and_a_yes_asks_the_client() {
+        let (mut ui, id) = with_saves(MODE_SAVE);
+        pick_row(&mut ui, id, 0, false);
+        click(&mut ui, id, 2);
+        assert!(super::super::confirm::find(&ui).is_some(), "the question");
+        assert_eq!(ui.widget::<NnLoadSave>(id).unwrap().confirm_mode, 1);
+        let _ = ui.send_broadcast(id, super::super::confirm::MSG_ANSWER, 1, 0);
+        assert_eq!(
+            asked(&mut ui),
+            [Asked::Client(ClientRequest::LoadSaveDelete(
+                b"save1".to_vec()
+            ))]
+        );
+        assert!(ui.widget::<NnLoadSave>(id).unwrap().entries.is_empty());
+        // An autosave cannot be deleted: the button is greyed.
+        pick_row(&mut ui, id, 1, false);
+        assert!(!ui.widget::<NnLoadSave>(id).unwrap().button_enabled[2]);
+    }
+
+    #[test]
+    fn a_double_click_loads_in_the_load_mode_only() {
+        let (mut ui, id) = with_saves(MODE_SAVE);
+        pick_row(&mut ui, id, 1, true);
+        assert!(asked(&mut ui).is_empty(), "no load in the save mode");
+
+        let (mut ui, id) = with_saves(MODE_LOAD);
+        pick_row(&mut ui, id, 1, true);
+        assert_eq!(
+            asked(&mut ui),
+            [
+                Asked::Client(ClientRequest::QueueLoadGame {
+                    character_id: b"auto".to_vec(),
+                    auto_save: true,
+                }),
+                Asked::Client(ModalTick(false)),
+            ]
+        );
+        assert!(ui.widget::<NnLoadSave>(id).unwrap().close_pending);
+    }
+
+    #[test]
+    fn failed_saves_raise_the_error_over_the_window() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        super::super::error::register(&mut ui.factory);
+        let input = LoadSaveInput {
+            mode: MODE_LOAD,
+            roster: Roster {
+                status: 1,
+                rows: Vec::new(),
+            },
+            save_failures: 2,
+        };
+        let id = open(&mut ui, input).expect("NN_LoadSave");
+        assert_eq!(ui.widget::<NnLoadSave>(id).unwrap().confirm_mode, 3);
+        let error = super::super::error::find(&ui).expect("the error box");
+        assert_eq!(ui.parent(error), Some(id));
+    }
+
+    fn click(ui: &mut Ui, id: NodeId, button: usize) {
+        let from = ui.widget::<NnLoadSave>(id).unwrap().buttons[button].expect("the button");
+        let _ = ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn the_window_holds_the_tick_and_resume_gives_it_back() {
+        let (mut ui, id) = opened(MODE_LOAD);
+        assert!(ui.cursor_drawn, "forced on");
+        assert_eq!(asked(&mut ui), [Asked::Client(ModalTick(true))]);
+        click(&mut ui, id, 4);
+        assert!(!ui.cursor_drawn, "the flag it found put back");
+        assert_eq!(asked(&mut ui), [Asked::Client(ModalTick(false))]);
+        ui.update_node(id);
+        assert!(!ui.contains(id), "deleted at its update");
+    }
+
+    #[test]
+    fn the_main_menu_asks_first_and_a_yes_exits_at_the_next_update() {
+        let (mut ui, id) = opened(MODE_SAVE);
+        let _ = asked(&mut ui);
+        click(&mut ui, id, 3);
+        let dialog = super::super::confirm::find(&ui).expect("NN_Confirm");
+        assert_eq!(ui.parent(dialog), Some(id));
+        let w = ui.widget::<NnLoadSave>(id).unwrap();
+        assert_eq!(w.confirm_mode, 2);
+        let (names, times) = (w.name_list, w.time_list);
+        let selectable = |ui: &mut Ui, list| with_list(ui, list, |l, _| l.selectable);
+        assert_eq!(selectable(&mut ui, names), Some(false));
+        assert_eq!(selectable(&mut ui, times), Some(false));
+        // A no: the question over, nothing more.
+        let _ = ui.send_broadcast(id, super::super::confirm::MSG_ANSWER, 0, 0);
+        assert_eq!(ui.widget::<NnLoadSave>(id).unwrap().confirm_mode, 0);
+        assert_eq!(selectable(&mut ui, names), Some(true));
+        ui.update_node(id);
+        assert!(ui.contains(id));
+        assert!(asked(&mut ui).is_empty());
+        // A yes: USER_EXIT_GAME and the tick resumed at the next update.
+        click(&mut ui, id, 3);
+        let _ = ui.send_broadcast(id, super::super::confirm::MSG_ANSWER, 1, 0);
+        assert!(ui.contains(id));
+        ui.update_node(id);
+        assert_eq!(
+            asked(&mut ui),
+            [Asked::Posted(0xc5), Asked::Client(ModalTick(false))]
+        );
+        assert!(!ui.contains(id));
+    }
 
     #[test]
     fn the_steps_are_taken_in_the_53_bit_registers() {

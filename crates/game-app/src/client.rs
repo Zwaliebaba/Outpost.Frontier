@@ -111,6 +111,11 @@ pub trait Interface {
     fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
         self.with_ui_and_sound(&mut |ui, sound| f(ui, sound, None));
     }
+    /// The perf options' sound applies on the client's sounds (D524):
+    /// the `audio_*` masters (`SetClientAudio*Volume`), the sound level of
+    /// detail (`SetClientSoundLod`) and the values the sound code reads.
+    /// Nothing without an engine.
+    fn apply_perf_sound(&mut self, _sound: &crate::perf_options::PerfSound) {}
     /// `GetGameOption(index)`: the reference's default without an engine.
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
@@ -172,6 +177,16 @@ pub trait Interface {
     fn draw_logo(&mut self) {}
     /// `Image::Release` of the logo.
     fn release_logo(&mut self) {}
+    /// `LoadingScreen::Update`'s frame, begun, drawn and presented now,
+    /// inside a load ([`neuron_client::engine::loading_frame`]). Nothing
+    /// without an engine.
+    /// Whether one was presented.
+    fn present_loading_frame(
+        &mut self,
+        _frame: neuron_client::engine::loading_frame::LoadingFrame<'_>,
+    ) -> bool {
+        false
+    }
     /// `f` on the UI manager beside the oracle mode's device (the
     /// renderer's screenshot, the window's posted keys); without an engine
     /// a device that has neither.
@@ -245,6 +260,28 @@ impl<B: Backend + 'static> Interface for Engine<B> {
             f(ui, &mut SoundLayer { sound, env }, Some(&mut instances));
         });
     }
+    fn apply_perf_sound(&mut self, perf: &crate::perf_options::PerfSound) {
+        let options = self.sound_options_mut();
+        if let Some(v) = perf.max_distance_scale {
+            options.max_distance_scale = v;
+        }
+        if let Some(v) = perf.use_3d_sounds {
+            options.use_3d_sounds = v;
+        }
+        if let Some(v) = perf.max_submitted_sounds {
+            options.max_submitted_sounds = v;
+        }
+        self.with_client_sound(|sound, mut env| {
+            for (which, volume) in (0u32..).zip(perf.volumes) {
+                if let Some(v) = volume {
+                    sound.set_category_volume(which, v);
+                }
+            }
+            if let Some(lod) = perf.lod {
+                sound.set_lod(&mut env, lod);
+            }
+        });
+    }
     fn game_option(&self, index: u32) -> i32 {
         self.options.get(index)
     }
@@ -282,6 +319,12 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     }
     fn release_logo(&mut self) {
         self.release_screen_image();
+    }
+    fn present_loading_frame(
+        &mut self,
+        frame: neuron_client::engine::loading_frame::LoadingFrame<'_>,
+    ) -> bool {
+        Engine::present_loading_frame(self, frame).presented
     }
     fn with_oracle_device(
         &mut self,
@@ -355,6 +398,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
     /// `space_letterbox.cpp`).
     pub cinema: crate::cinema::Cinema,
+    /// The display modes the preferences window set
+    /// (`SetRenderModeWithFallback(g_client.window, &Mode)`), in order, for
+    /// the main loop to give the window and the engine.
+    pub video_modes: Vec<crate::nn_preferences::DisplayMode>,
     /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
     pub nn_voice: crate::nn_voice::NnVoice,
     /// `G_PreloadSounds` and `G_PreloadVoices`: the system's preloads.
@@ -410,11 +457,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_NnMissionMessageGood`); `None` without a scan notice.
     pub scan_notice: Option<u32>,
     pub scan_notice_good: u32,
-    /// The sounds' pause or resume a change of the local server tick's
-    /// pause asked for (`SetClientServerTickPause`'s
-    /// `PauseAllClientSounds` and `ResumePausedClientSounds`), applied as
-    /// the call that made it returns (D2023).
-    pub sound_pauses: Vec<crate::timing::SoundPause>,
+    /// `GUiSoundTable`: the UI sound slots' archetypes (D1306).
+    pub ui_sound_table: crate::ui_sounds::UiSoundTable,
     /// The state's update asked for no frame this time: the intro menu
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
@@ -456,6 +500,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub knowledge_map: Option<crate::neuronet::knowledge_map::KnowledgeMap>,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
+    /// The perf options' sound values last handed to the interface
+    /// ([`Interface::apply_perf_sound`]).
+    pub perf_sound: Option<crate::perf_options::PerfSound>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
     /// the first space entry with a server's data.
     ship_cameras: Option<crate::space_camera_third::ShipCameraTable>,
@@ -467,6 +514,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The HUD's fire commands (`hud::apply_commands`), for the space
     /// state's `after_interface`, before the server's tick (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
+    /// The status panel's auto-level and auto-avoidance toggles
+    /// (`G_StatusAutoLevel`, `G_StatusAutoAvoidance`).
+    pub status_toggles: crate::hud::status::StatusToggles,
     /// The status panel's last mouse-flight states
     /// (`G_StatusLastMouseFlightUnlocked`,
     /// `G_StatusLastMouseFlightHoldReached`): process statics in the
@@ -573,6 +623,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 cinema: crate::cinema::Cinema::default(),
+                video_modes: Vec::new(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
@@ -596,7 +647,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 fmt_names_server: None,
                 scan_notice: None,
                 scan_notice_good: 0,
-                sound_pauses: Vec::new(),
+                ui_sound_table: crate::ui_sounds::UiSoundTable::default(),
                 skip_frame_draw: false,
                 sounds_ticked: false,
                 hud_ini: None,
@@ -610,10 +661,12 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
                 knowledge_map: None,
                 nn_arrival_text: None,
+                perf_sound: None,
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
                 hud_fires: Vec::new(),
+                status_toggles: crate::hud::status::StatusToggles::default(),
                 status_latches: crate::hud::status::StatusLatches::default(),
                 effect_shapes_warm: false,
                 preferences_window: false,
@@ -851,12 +904,16 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// `LoginToServer` in single player; the connection shut down when it
-    /// fails (its error boxes are not shown, D1109).
+    /// fails (its error boxes are not shown, D1109). The difficulty it asks
+    /// of the server (`ReqDifficultyScale`) is the applied
+    /// `DIFFICULTY_SCALE` (`GetPerfOptionSlot(6)`, 0 before it was ever
+    /// applied); the C++'s `+G`, which asks 0, has no port.
     fn login_to_server(&mut self) -> bool {
+        let difficulty = self.preferences.perf.difficulty_slot();
         let Some(link) = self.link.as_mut() else {
             return false;
         };
-        let settings = LoginSettings::single_player(1.0);
+        let settings = LoginSettings::single_player(difficulty);
         if login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now) {
             return true;
         }
@@ -894,6 +951,58 @@ impl<C: Clock> ClientCore<'_, C> {
         }
         self.reset_login();
         self.character_info() != 0
+    }
+
+    /// What the preferences window reads of the client
+    /// ([`PreferencesContext`]): the client's copy with the key map, single
+    /// player and the user folder's `UserKeyMap.ini`.
+    pub(crate) fn preferences_context(&self) -> PreferencesContext {
+        let mut context = self.preferences.clone();
+        context.keymap = self.keymap.clone();
+        context.single_player = !self.multiplayer;
+        context.user_keymap = self
+            .user_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
+        context
+    }
+
+    /// The in-game preferences window after the interface's update (the
+    /// main menu's own is the Options page's): its edits taken
+    /// (`preferences_changed`), `G_bNnScreenUp` as it set it, and, once
+    /// closed (which resumed the game), its last edits taken and the window
+    /// deleted (`Destroy`, `delete this`).
+    fn serve_in_game_preferences(&mut self, ui: &mut Ui) {
+        let Some(id) = ui.find_by_name(PREFERENCES_NAME) else {
+            return;
+        };
+        let mut closed = false;
+        ui.with_widget(id, (), |w, _| {
+            let Some(window) = w
+                .as_any_mut()
+                .downcast_mut::<crate::nn_preferences::NnPreferences>()
+            else {
+                return;
+            };
+            if !window.state.in_game {
+                return;
+            }
+            self.preferences_changed(&mut window.state);
+            self.nn_screen_up = window.state.screen_up;
+            closed = window.state.closed;
+        });
+        if closed {
+            ui.reparent(id, None);
+            ui.delete_tree(id);
+        }
+    }
+
+    /// `ResetGameflowRoomLetterbox`: the letterbox forgets its camera
+    /// (`ForgetLetterboxCamera`), so its next update (`UpdateRoomLetterbox`
+    /// on the room's camera, before the frame is drawn) sets the camera's
+    /// viewport between the bars over the current surface.
+    pub(crate) fn reset_room_letterbox(&mut self) {
+        self.cinema.letterbox.last_camera = None;
     }
 
     /// The roster the Load Game page shows: the character list
@@ -958,7 +1067,10 @@ impl<C: Clock> ClientCore<'_, C> {
     /// ([`ClientServiceState::skip_local_server_tick`]).
     pub(crate) fn sync_server_tick_pause(&mut self) {
         let skip = self.clock.skip_local_server_tick(!self.multiplayer);
-        self.services.borrow_mut().skip_local_server_tick = skip;
+        let paused = self.clock.server_tick_paused();
+        let mut state = self.services.borrow_mut();
+        state.skip_local_server_tick = skip;
+        state.server_tick_paused = paused;
     }
 
     /// The Load Game page's call into the client after the interface
@@ -973,8 +1085,18 @@ impl<C: Clock> ClientCore<'_, C> {
             return;
         };
         if std::mem::take(&mut p.loading_screen_started) {
+            self.loading_screen.clear = true;
             self.loading_screen.started = true;
         }
+    }
+
+    /// The windows' requests a step of the client's own queued (the base's
+    /// step: the navigation bar's `HudPostCommand`), served through
+    /// [`RequestParts::serve`] as the step returns: a posted command goes
+    /// through the HUD's registry (decision O70).
+    pub(crate) fn serve_step_requests(&mut self, ui: &mut Ui) {
+        let mut parts = self.request_parts();
+        ui.drain_requests(&mut |ui, request| parts.serve(ui, None, request));
     }
 
     /// The parts of the client the windows' requests reach, borrowed apart
@@ -989,17 +1111,18 @@ impl<C: Clock> ClientCore<'_, C> {
             clock: &mut self.clock,
             multiplayer: self.multiplayer,
             scan_notice: &mut self.scan_notice,
-            sound_pauses: &mut self.sound_pauses,
             scan_notice_good: self.scan_notice_good,
             story_star: &mut self.story_star,
             nn_main_button: self.nn_main_button,
             nn_arrival_text: self.nn_arrival_text,
             space: None,
             hud_fires: &mut self.hud_fires,
+            status_toggles: &mut self.status_toggles,
             services: &self.services,
             events: &self.events,
             location: (self.location.current_base, self.location.current_room),
             nn_voice_requests: &mut self.nn_voice_requests,
+            rand: &mut self.location_parts.rand,
         }
     }
 }
@@ -1009,8 +1132,48 @@ impl<C: Clock> ClientCore<'_, C> {
 /// [`RequestParts::serve`] when the call that ran the window returns (the
 /// input router's dispatch, the oracle's line, a top-level window's
 /// update). The rows the channel serves add their requests here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientRequest {
+    /// `NN_LoadSave`'s save (`IServer::SaveGame(id, name, connection)`,
+    /// an empty id for a new save), then its `RefreshSaveList`.
+    LoadSaveSave {
+        character_id: Vec<u8>,
+        description: Vec<u16>,
+    },
+    /// `NN_LoadSave`'s delete (`G_LoginMgr.DestroyCharacter(id)`), then
+    /// its `RefreshSaveList`.
+    LoadSaveDelete(Vec<u8>),
+    /// The forced mission log's `LoadAutosave` (single player): the
+    /// character list asked for, the first autosave queued to load
+    /// (`QueueLoadGameCharacter(id, true)`, no fade); without one the
+    /// load window in its mission-log mode (`OpenNnLoadSave(3)`).
+    LoadAutosave,
+    /// The forced mission log's main menu: `SetClientQuitRequested(true)`,
+    /// which the client takes after the interface update.
+    QuitRequested,
+    /// `NN_Help::Create`'s goods (`NnHelpAppendBaseGoods`): the base's
+    /// market drawn (`ClientMarketFill`, a `rand` per good) and the
+    /// sections handed to the window ([`crate::neuronet::help::set_goods`]).
+    HelpGoods {
+        window: NodeId,
+        base_id: u32,
+        wanted: crate::neuronet::help::GoodsWanted,
+    },
+    /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
+    /// `FadeIn(true)`, which the client's frame takes after the interface's
+    /// update.
+    QueueLoadGame {
+        character_id: Vec<u8>,
+        auto_save: bool,
+    },
+    /// `NN_PlayerInfo::Draw`'s `IServer::RequestPlayerStats(connection,
+    /// &0, 4)`: the statistics asked of the server, whose answer comes back
+    /// through IClient slot 94.
+    RequestPlayerStats,
+    /// `SetPlayerVisitFlagsbaseline(id, flags, true)` from a window (the
+    /// player information sheet's constructor): the player's visit map
+    /// and, when it changed, the record sent to the server.
+    SetPlayerVisitFlags(u32, u8),
     /// The mission message's answer (`IServer::PopUpDialog(connection,
     /// answer)`, `NeuroNetMissionMessage::SetProperty` and `Update`).
     PopUpAnswer(u32),
@@ -1063,6 +1226,19 @@ pub enum ClientRequest {
     /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)`: a left press no
     /// handler took (`MouseDispatchEvents`).
     UnclaimedPress,
+    /// `OpenNnLoadSave(mode)` from the pause menu's save (2) and load (1)
+    /// rows: the window over the login manager's character list
+    /// (`RequestCharacterInfo`, then `Characters`).
+    OpenLoadSave(i32),
+    /// The pause menu's options row: the in-game preferences window, which
+    /// the client opens with its context at the next interface update.
+    OpenPreferences,
+    /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
+    /// and `IServer::RequestRankLevel` with a zeroed block.
+    RequestRankRefresh,
+    /// The mission vendor's accept: `IServer::MissionResponse(target,
+    /// system, true, session)` for the selected offer.
+    MissionVendorAccept { target_id: u32, system_id: u32 },
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1089,9 +1265,6 @@ pub struct RequestParts<'p> {
     /// The open scan notice's scanner (`G_NnMissionMessageScanner`) and
     /// good.
     pub scan_notice: &'p mut Option<u32>,
-    /// The sounds' pause or resume the requests ask for
-    /// ([`ClientCore::sound_pauses`]).
-    pub sound_pauses: &'p mut Vec<crate::timing::SoundPause>,
     pub scan_notice_good: u32,
     /// The story star's lists.
     pub story_star: &'p mut crate::story_star_model::StoryStar,
@@ -1104,6 +1277,8 @@ pub struct RequestParts<'p> {
     /// The fires a caller without the controller or the effects leaves for
     /// the space state's `after_interface` (the frame's own pass).
     pub hud_fires: &'p mut Vec<crate::hud::fire::FireRequest>,
+    /// The status panel's toggles ([`ClientCore::status_toggles`]).
+    pub status_toggles: &'p mut crate::hud::status::StatusToggles,
     /// What the client tells the windows' services: the server tick's
     /// pause is handed over again when a request changes it
     /// ([`ClientServiceState::skip_local_server_tick`]).
@@ -1118,9 +1293,53 @@ pub struct RequestParts<'p> {
     /// The voice messages asked for in the client's own passes
     /// (`NnVoiceEnqueue`, [`ClientCore::nn_voice_requests`]).
     pub nn_voice_requests: &'p mut Vec<(u32, bool)>,
+    /// The client's C runtime `rand` (the location's generator, linked to
+    /// the in-process server's in single player, D1421): the help window's
+    /// market draws.
+    pub rand: &'p mut neuron_core::rng::CrtRand,
 }
 
 impl RequestParts<'_> {
+    /// `OpenNnLoadSave(mode)`: the window in `mode` with the character list
+    /// as the login manager answers it now (nothing without a server: an
+    /// empty list with status 0).
+    /// The load and save window's list after a save or a delete:
+    /// `RequestCharacterInfo` and the rows ([`roster_rows`]) handed to the
+    /// window ([`crate::neuronet::load_save::refresh`]) with the failure
+    /// count.
+    fn refresh_load_save(&mut self, ui: &mut Ui) {
+        let status = match self.link.as_mut() {
+            Some(link) => {
+                login::request_character_info(link, self.session.as_deref_mut(), &mut *self.now)
+            }
+            None => 0,
+        };
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        let rows = roster_rows(self.link.as_ref(), data, ui);
+        crate::neuronet::load_save::refresh(
+            ui,
+            Roster { status, rows },
+            save_failures(self.link.as_ref()),
+        );
+    }
+
+    fn open_load_save(&mut self, ui: &mut Ui, mode: i32) {
+        let status = match self.link.as_mut() {
+            Some(link) => {
+                login::request_character_info(link, self.session.as_deref_mut(), &mut *self.now)
+            }
+            None => 0,
+        };
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        let rows = roster_rows(self.link.as_ref(), data, ui);
+        let input = crate::neuronet::load_save::LoadSaveInput {
+            mode,
+            roster: Roster { status, rows },
+            save_failures: save_failures(self.link.as_ref()),
+        };
+        let _ = crate::neuronet::load_save::open(ui, input);
+    }
+
     /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)`: nothing while the
     /// cursor is not drawn or a NeuroNet screen is up. In space the press
     /// goes to mouse flight (`OnMouseFlightRawMessage`, the steering's
@@ -1190,6 +1409,8 @@ impl RequestParts<'_> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut fires,
+                voices: &mut *self.nn_voice_requests,
+                toggles: &mut *self.status_toggles,
             },
         );
         for message in messages {
@@ -1228,12 +1449,21 @@ impl RequestParts<'_> {
         // its handlers' own requests served as they return.
         let request = match request.downcast::<neuron_client::ui::tree::PostedCommand>() {
             Ok(posted) => {
+                // The effects the caller lent go on to the posted command's
+                // handlers (the HUD's fire commands).
                 let events = self.events;
+                let mut fx = fx;
                 crate::hud_events::post_command(
                     ui,
                     events,
-                    posted.0,
-                    Some(&mut |ui: &mut Ui, request| self.serve(ui, None, request)),
+                    posted.command,
+                    posted.skip_mods,
+                    Some(&mut |ui: &mut Ui, request| {
+                        let fx = fx
+                            .as_mut()
+                            .map(|f| &mut **f as &mut dyn crate::fx_host::FxHost);
+                        self.serve(ui, fx, request);
+                    }),
                 );
                 return;
             }
@@ -1243,6 +1473,47 @@ impl RequestParts<'_> {
             return;
         };
         match *request {
+            ClientRequest::RequestRankRefresh => {
+                if let Some(link) = self.link.as_mut() {
+                    let request = link.receiver.player.request_rank_refresh();
+                    link.send(ToServer::Common(request.into()));
+                }
+            }
+            ClientRequest::RequestPlayerStats => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(crate::neuronet::player_info::stats_request());
+                }
+            }
+            ClientRequest::SetPlayerVisitFlags(id, flags) => {
+                if let Some(link) = self.link.as_mut() {
+                    let mut notices = Vec::new();
+                    crate::hud::visits::set_visit_flags(
+                        &mut link.receiver.player.visited,
+                        id,
+                        flags,
+                        &mut notices,
+                    );
+                    for data in notices {
+                        link.send(ToServer::Common(CommonMessage::SetVisitedState(
+                            game_sim::protocol::common::SetVisitedState { data },
+                        )));
+                    }
+                }
+            }
+            ClientRequest::MissionVendorAccept {
+                target_id,
+                system_id,
+            } => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::MissionResponse(
+                        game_sim::protocol::to_server::MissionResponse {
+                            field_00: target_id,
+                            mission_id: system_id,
+                            accepted: 1,
+                        },
+                    )));
+                }
+            }
             ClientRequest::PopUpAnswer(answer) => {
                 if let Some(link) = self.link.as_mut() {
                     link.send(ToServer::Common(CommonMessage::PopUpDialog(PopUpDialog {
@@ -1331,7 +1602,7 @@ impl RequestParts<'_> {
             }
             ClientRequest::ModalTick(pause) => {
                 if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
-                    self.sound_pauses.push(sounds);
+                    self.services.borrow_mut().push_pause(sounds);
                 }
                 self.services.borrow_mut().skip_local_server_tick =
                     self.clock.skip_local_server_tick(!self.multiplayer);
@@ -1339,6 +1610,103 @@ impl RequestParts<'_> {
             }
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
+            ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
+            ClientRequest::HelpGoods {
+                window,
+                base_id,
+                wanted,
+            } => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let rand = &mut *self.rand;
+                let market =
+                    crate::neuronet::market::client_market(data, base_id, &mut || rand.rand());
+                let catalogs = ui.catalogs.clone();
+                let name = |ids: u32| {
+                    crate::neuronet::arrival_text::ids_text(catalogs.as_deref(), ids, 0x40)
+                };
+                let sections = crate::neuronet::help::base_goods(data, &market, wanted, &name);
+                crate::neuronet::help::set_goods(ui, window, sections);
+            }
+            ClientRequest::LoadSaveSave {
+                character_id,
+                description,
+            } => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::SaveGame(
+                        game_sim::protocol::to_server::SaveGame {
+                            character_id,
+                            description,
+                        },
+                    )));
+                } else {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        "Client\\NeuroNet\\NN_LoadSave.cpp(870) : *** ERROR: No server, cannot save\n",
+                    );
+                }
+                self.refresh_load_save(ui);
+            }
+            ClientRequest::LoadSaveDelete(id) => {
+                let answer = match self.link.as_mut() {
+                    Some(link) => login::destroy_character(
+                        link,
+                        self.session.as_deref_mut(),
+                        &id,
+                        &mut *self.now,
+                    ),
+                    None => 0,
+                };
+                if answer != 1 {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        "Client\\NeuroNet\\NN_LoadSave.cpp(939) : *** ERROR: Failed to delete character\n",
+                    );
+                }
+                self.refresh_load_save(ui);
+            }
+            ClientRequest::LoadAutosave => {
+                let id = self.link.as_mut().and_then(|link| {
+                    let status = login::request_character_info(
+                        link,
+                        self.session.as_deref_mut(),
+                        &mut *self.now,
+                    );
+                    if status != 1 {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::ERROR,
+                            "Client\\nn\\NN_StoryStar.cpp(1745) : *** ERROR: Failed to retrieve available save games\n",
+                        );
+                        return None;
+                    }
+                    login::find_auto_save_character(&link.receiver).map(|r| r.character_id.clone())
+                });
+                match id.filter(|id| !id.is_empty()) {
+                    Some(id) => {
+                        self.services.borrow_mut().queued_load = Some((id, true, false));
+                    }
+                    None => {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::ERROR,
+                            "Client\\nn\\NN_StoryStar.cpp(1755) : *** ERROR: Failed to find character to reload\n",
+                        );
+                        self.open_load_save(ui, crate::neuronet::load_save::MODE_STORY_STAR);
+                    }
+                }
+            }
+            ClientRequest::QuitRequested => {
+                self.services.borrow_mut().quit_requested = true;
+            }
+            ClientRequest::QueueLoadGame {
+                character_id,
+                auto_save,
+            } => {
+                self.services.borrow_mut().queued_load = Some((character_id, auto_save, true));
+            }
+            ClientRequest::OpenPreferences => {
+                self.services.borrow_mut().open_preferences = true;
+            }
             ClientRequest::FinishDelete { page } => {
                 let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
                     ui.with_widget(page, (), |w, ui| {
@@ -1381,7 +1749,7 @@ impl RequestParts<'_> {
             // `ResumePausedClientSounds` when the last pause goes, applied
             // as the call that served this returns.
             if let Some(sounds) = self.clock.set_server_tick_pause(false, !self.multiplayer) {
-                self.sound_pauses.push(sounds);
+                self.services.borrow_mut().push_pause(sounds);
             }
             self.services.borrow_mut().skip_local_server_tick =
                 self.clock.skip_local_server_tick(!self.multiplayer);
@@ -1438,7 +1806,7 @@ impl RequestParts<'_> {
         }
         let caption = self
             .nn_arrival_text
-            .is_some_and(|c| arrival_text::caption_visible(ui, c));
+            .is_some_and(|c| arrival_text::is_caption_visible(ui, c));
         let story = &mut *self.story_star;
         if caption || mission_objective::find(ui).is_some() {
             story.idle_time = 0.0;
@@ -1494,11 +1862,18 @@ impl RequestParts<'_> {
     }
 }
 
+/// `G_LoginMgr.SaveFailureCount`: the character list's count of the saves
+/// that failed while away, 0 without a list.
+fn save_failures(link: Option<&ClientLink<LocalClientEnd>>) -> u32 {
+    link.and_then(|l| l.receiver.login.characters.as_ref())
+        .map_or(0, |c| c.save_failure_count)
+}
+
 /// The Load Game page's rows: one per record of the character list, the
 /// data word its place from 1. A record's text is its description or its
-/// `DescripStrId` (`NnLoadSaveEntryText`), its ship's and system's names
-/// those `ShowDetails` writes, from the session's game data; its time is
-/// not given yet (D1110).
+/// `DescripStrId` (`NnLoadSaveEntryText`), its time `filetime_to_wstring`'s
+/// (the system locale's, D1301) and its ship's and system's names those
+/// `ShowDetails` writes, from the session's game data.
 fn roster_rows(
     link: Option<&ClientLink<LocalClientEnd>>,
     data: Option<&game_sim::data::config::GameData>,
@@ -1549,9 +1924,10 @@ fn roster_rows(
             } else {
                 r.description.clone()
             },
-            time: Vec::new(),
+            time: neuron_client::text::time::filetime_to_wstring(r.timestamp_low, r.timestamp_high),
             data,
             is_restart: r.is_restart != 0,
+            is_auto_save: r.is_auto_save != 0,
             details: RowDetails {
                 money: r.money.cast_signed(),
                 rank: r.rank.cast_signed(),
@@ -1670,21 +2046,22 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let page = *self
             .options_page
             .get_or_insert_with(|| options::make_page(ui));
-        let mut context = self.preferences.clone();
-        context.keymap = self.keymap.clone();
-        context.single_player = !self.multiplayer;
-        context.user_keymap = self
-            .user_dir
-            .as_ref()
-            .and_then(|dir| std::fs::read(dir.join(crate::keymap::USER_KEY_MAP_FILE)).ok());
+        let context = self.preferences_context();
         options::enter_options_page(ui, page, context);
         page
     }
     /// The window's edits reach the client: its options and key bindings,
-    /// the files it writes, the difficulty scale it asks of the server.
-    /// The video modes it sets are not set on the renderer (D1106).
+    /// the files it writes, the difficulty scale it asks of the server,
+    /// the room letterbox's reset and the video modes it sets, which the
+    /// main loop gives the window and the engine.
     fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
         let changes = std::mem::take(&mut state.changes);
+        // `TryApplyVideoMode` from the menu: `ResetGameflowRoomLetterbox`,
+        // then the mode (`SetRenderModeWithFallback`).
+        if changes.reset_room_letterbox {
+            self.reset_room_letterbox();
+        }
+        self.video_modes.extend(changes.video_modes.iter().copied());
         if changes.client {
             self.keymap.commands.clone_from(&state.ctx.keymap.commands);
             // `ApplyGammaRampOption` when `gamma_ramp`'s applied value moved.
@@ -1697,6 +2074,26 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
                     && let Some(gamma) = crate::perf_options::gamma_of_option(new)
                 {
                     self.services.borrow_mut().gamma = Some(gamma);
+                }
+            }
+            // `ApplyTurnSensitivity` when `TurnSensitivity`'s applied value
+            // moved: the player's ship's behaviour manager, when there is
+            // a ship with one (`set_turn_sensitivity`).
+            if let Some(index) = crate::perf_options::PerfOptions::find(b"TurnSensitivity") {
+                let (old, new) = (
+                    self.preferences.perf.options[index].applied,
+                    state.ctx.perf.options[index].applied,
+                );
+                let ship = self.link.as_ref().and_then(|l| {
+                    l.receiver
+                        .objects
+                        .find(l.receiver.player.character_id, 1)
+                        .and_then(|(_, o)| o.handle)
+                });
+                if old.to_bits() != new.to_bits()
+                    && let (Some(ship), Some(session)) = (ship, self.session.as_deref_mut())
+                {
+                    session.world().set_turn_sensitivity(ship, new);
                 }
             }
             self.preferences.perf = state.ctx.perf.clone();
@@ -1742,7 +2139,10 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             r.location_id = 0;
         }
     }
+    /// The menu's `LoadingScreenSetClear(1)` and `LoadingScreenStart`; the
+    /// start's frame is not drawn from inside the menu's update (D1105).
     fn start_loading_screen(&mut self) {
+        self.loading_screen.clear = true;
         self.loading_screen.started = true;
         self.loading_requested = true;
     }
@@ -1785,10 +2185,11 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .and_then(|l| l.receiver.login.selected.as_ref())
             .map_or(0, |r| r.base_id)
     }
-    /// `LoadingScreenCreateProgressBar`; the startup image and the clear
-    /// flag have no state yet.
+    /// `LoadingScreenCreateProgressBar` and `LoadingScreenSetClear(0)`
+    /// (the port sets no startup image to release).
     fn first_settled_frame(&mut self, ui: &mut Ui) {
         self.loading_screen.create_progress_bar(ui);
+        self.loading_screen.clear = false;
     }
 }
 
@@ -1798,13 +2199,16 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
             run.script.note_screen("client", id.cast_unsigned());
         }
     }
-    /// The loading screen's progress has nothing to show between loads.
-    fn refresh_loading_progress(&mut self) {}
+    /// `RefreshLoadingProgress`: the loading screen's `Refresh`.
+    fn refresh_loading_progress(&mut self) {
+        let now = (self.core.now)();
+        self.core.loading_screen.refresh(&mut self.interface, now);
+    }
+    /// `LoadingScreenSetClear(1)` and `LoadingScreenStart`: the screen's
+    /// frame drawn at once.
     fn start_loading_screen(&mut self) {
-        self.core.loading_screen.started = true;
-        if let Some(ui) = self.interface.ui() {
-            self.core.loading_screen.set_started(ui, true);
-        }
+        let now = (self.core.now)();
+        self.core.loading_screen.start(&mut self.interface, now);
     }
     fn post_quit(&mut self) {
         self.core.quit_posted = true;
@@ -1852,6 +2256,10 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
     }
     fn set_quit_requested(&mut self, quit: bool) {
         self.core.quit_requested = quit;
+    }
+    fn note_current_state(&mut self, current: Option<EnvironmentKind>) {
+        self.core.services.borrow_mut().intro_environment =
+            current == Some(EnvironmentKind::IntroFocus);
     }
 }
 
@@ -2021,6 +2429,36 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// `f` on the story star with the client's host; the mission-log
+    /// blocks it asked to send are sent after. `None` without a link.
+    fn with_story_host<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::story_star_model::StoryStar, &mut ClientStoryHost<'_>) -> R,
+    ) -> Option<R> {
+        self.core.link.as_ref()?;
+        let single = !self.core.multiplayer;
+        let (interface, core) = (&mut self.interface, &mut self.core);
+        let mut host = ClientStoryHost {
+            ui: interface.ui(),
+            world: core.session.as_deref_mut().map(|s| s.world()),
+            single,
+            sends: Vec::new(),
+        };
+        let out = f(&mut core.story_star, &mut host);
+        let sends = std::mem::take(&mut host.sends);
+        drop(host);
+        if let Some(link) = core.link.as_mut() {
+            for data in sends {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetMissionLog(
+                        game_sim::protocol::common::SetMissionLog { data },
+                    ),
+                ));
+            }
+        }
+        Some(out)
+    }
+
     /// The story star's calls the receiver queued, in order:
     /// `StoryStarLoadHistory` for a mission-log block,
     /// `StoryStarOnMissionMessage` for a mission message (its mission log
@@ -2036,29 +2474,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     self.core.story_star.load_history(&data);
                 }
                 crate::receiver::StoryEvent::Message(text, kind) => {
-                    let single = !self.core.multiplayer;
-                    let (interface, core) = (&mut self.interface, &mut self.core);
-                    let mut host = ClientStoryHost {
-                        ui: interface.ui(),
-                        world: core.session.as_deref_mut().map(|s| s.world()),
-                        single,
-                        sends: Vec::new(),
-                    };
-                    let open = core.story_star.on_mission_message(&text, kind, &mut host);
-                    let sends = std::mem::take(&mut host.sends);
-                    drop(host);
-                    if let Some(link) = core.link.as_mut() {
-                        for data in sends {
-                            link.send(ToServer::Common(
-                                game_sim::protocol::CommonMessage::SetMissionLog(
-                                    game_sim::protocol::common::SetMissionLog { data },
-                                ),
-                            ));
-                        }
-                    }
-                    if open == crate::story_star_model::MissionLogOpen::Open {
+                    let open = self
+                        .with_story_host(|star, host| star.on_mission_message(&text, kind, host));
+                    if open == Some(crate::story_star_model::MissionLogOpen::Open) {
                         self.open_mission_log();
                     }
+                }
+                // `BestPathObjectivesChanged`'s requests.
+                crate::receiver::StoryEvent::Reset => {
+                    let _ = self.with_story_host(|star, host| star.reset(host));
+                }
+                crate::receiver::StoryEvent::AddHistory(marker) => {
+                    let _ =
+                        self.with_story_host(|star, host| star.add_history(Some(&marker), host));
+                }
+                crate::receiver::StoryEvent::PushPending(marker) => {
+                    let _ = self.with_story_host(|star, host| star.push_pending(&marker, host));
                 }
             }
         }
@@ -2127,6 +2558,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             ui,
             &events,
             0x67,
+            false,
             Some(&mut |ui: &mut Ui, request| parts.serve(ui, None, request)),
         );
         set_screen_up(ui, true);
@@ -2141,6 +2573,15 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// (`NnModalPauseGame`). The player counts as docked while the client
     /// is in a base (`IsPlayerDockedbaseline`).
     fn open_pop_ups(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let stats = std::mem::take(&mut link.receiver.player.player_stats);
+        if !stats.is_empty()
+            && let Some(ui) = self.interface.ui()
+        {
+            crate::neuronet::player_info::deliver_player_stats(ui, &stats);
+        }
         let Some(link) = self.core.link.as_mut() else {
             return;
         };
@@ -2175,11 +2616,28 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     .clock
                     .set_server_tick_pause(true, !self.core.multiplayer)
                 {
-                    self.core.sound_pauses.push(sounds);
+                    self.core.services.borrow_mut().push_pause(sounds);
                 }
                 self.core.sync_server_tick_pause();
                 apply_sound_pauses(self);
             }
+        }
+    }
+
+    /// `SendServerGFMissionVendorAcceptance`'s
+    /// `NN_MissionVendor::OnAcceptResult`: the answer the delivery left,
+    /// for the open mission vendor.
+    fn apply_vendor_acceptance(&mut self) {
+        let Some(result) = self
+            .core
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.location.vendor_acceptance.take())
+        else {
+            return;
+        };
+        if let Some(ui) = self.interface.ui() {
+            crate::neuronet::mission_vendor::on_accept_result(ui, &result);
         }
     }
 
@@ -2335,6 +2793,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut core.hud_fires,
+                voices: &mut core.nn_voice_requests,
+                toggles: &mut core.status_toggles,
             },
         );
         for message in messages {
@@ -2404,17 +2864,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             clock: &mut core.clock,
             multiplayer: core.multiplayer,
             scan_notice: &mut core.scan_notice,
-            sound_pauses: &mut core.sound_pauses,
             scan_notice_good: core.scan_notice_good,
             story_star: &mut core.story_star,
             nn_main_button: core.nn_main_button,
             nn_arrival_text: core.nn_arrival_text,
             space,
             hud_fires: &mut core.hud_fires,
+            status_toggles: &mut core.status_toggles,
             services: &core.services,
             events: &core.events,
             location: (core.location.current_base, core.location.current_room),
             nn_voice_requests: &mut core.nn_voice_requests,
+            rand: &mut core.location_parts.rand,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
@@ -2461,6 +2922,14 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
     fn take_pending_state(&mut self) -> Option<i32> {
         self.core.pending_state.take().map(u32::cast_signed)
+    }
+    fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
+        let (id, auto_save, fade) = self.core.services.borrow_mut().queued_load.take()?;
+        // `LoadSave`'s `FadeIn(true)` after the queue and the close.
+        if fade {
+            self.core.cinema.fade.fade_in(true);
+        }
+        Some((id, auto_save))
     }
     fn skip_local_server_tick(&self) -> bool {
         self.core
@@ -2534,6 +3003,19 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .and_then(|l| l.receiver.login.selected.as_ref())
                 .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
+        // The perf options' sound applies, once their applied values
+        // changed (D524).
+        let perf_sound = self.core.preferences.perf.sound();
+        if self.core.perf_sound != Some(perf_sound) {
+            self.interface.apply_perf_sound(&perf_sound);
+            self.core.perf_sound = Some(perf_sound);
+        }
+        // `BindClientBackgroundMusic` as the preferences' music slider asks
+        // it.
+        let mut bound = false;
+        self.interface
+            .with_sound(&mut |s| bound = s.background_music_bound());
+        self.core.services.borrow_mut().background_music_bound = bound;
         // The names a format string's values stand for, once per server.
         if self.core.fmt_names_server != Some(self.core.server_count) {
             let table = self.core.session.as_deref_mut().map(|s| {
@@ -2575,19 +3057,33 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
+        // The pause menu's options row: the in-game preferences window with
+        // the client's context, before the update that first runs it.
+        if std::mem::take(&mut self.core.services.borrow_mut().open_preferences) {
+            let context = self.core.preferences_context();
+            let _ = crate::nn_preferences::open_in_game(ui, context);
+        }
         let mut parts = self.core.request_parts();
         ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
         apply_sound_pauses(self);
+        // A window's `SetClientQuitRequested(true)` (the forced mission
+        // log's main menu), served in the update or the dispatch before it.
+        if std::mem::take(&mut self.core.services.borrow_mut().quit_requested) {
+            self.core.quit_requested = true;
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };
         self.core.serve_load_game_page(ui);
+        self.core.serve_in_game_preferences(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
         self.update_comm();
         self.update_nn_voice();
+        // The comm's UI sounds, queued after the drain above.
+        apply_sound_pauses(self);
     }
     fn tick_local_server(&mut self, dt: f32) {
         // One CRT state per thread in the reference: in single player the
@@ -2632,6 +3128,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             });
         }
         self.apply_story_events();
+        self.apply_vendor_acceptance();
         self.open_pop_ups();
     }
 }
@@ -2727,6 +3224,11 @@ fn fade_from_black(fade: &mut crate::cinema::FadeToBlack) {
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::IntroFocus
+    }
+
+    /// `IntroFocus::Resize`: `ResetGameflowRoomLetterbox`.
+    fn resize(&mut self, cx: &mut ClientContext<'_, I, C>, _width: i32, _height: i32) {
+        cx.core.reset_room_letterbox();
     }
 
     /// `IntroFocus::Init`: the connection shut down, the login manager
@@ -2833,6 +3335,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         if self.nav.entered {
             return code;
         }
+        // The frame's `LoadingScreenReset`, first in its draw.
+        let now = (cx.core.now)();
+        cx.core.loading_screen.reset(cx.interface.ui(), now);
         cx.interface.draw_logo();
         if cx.core.intro_config.draw_scripts {
             let uncapped = dt;
@@ -3178,6 +3683,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         EnvironmentKind::Space
     }
 
+    /// `SpaceApp::Resize`: the cameras over the new surface, the active one
+    /// with the whole of it as its viewport (`GameCameraApplyViewport`),
+    /// and the letterbox's camera forgotten (`ForgetLetterboxCamera`).
+    fn resize(&mut self, cx: &mut ClientContext<'_, I, C>, width: i32, height: i32) {
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        let surface = neuron_client::ui::widescreen::Surface::new(width, height);
+        if app.cameras.resize(surface) {
+            cx.core.cinema.letterbox.last_camera = None;
+        }
+    }
+
     /// The controller's effects, walked in the engine's draw phase
     /// (`SpaceEffectsDrawFrame`, P5.6).
     fn scene_effects(&mut self) -> Option<&mut crate::space_effects::SpaceEffects> {
@@ -3209,6 +3727,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     /// installed, as `InitSpaceState` installs it when none is.
     fn init(&mut self, cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
         let single_player = !cx.core.multiplayer;
+        // `LoadingScreenStart`: its frame drawn at once.
+        let now = (cx.core.now)();
+        cx.core.loading_screen.start_screen(&mut cx.interface, now);
         // `NnSystemInit(true)`: the NeuroNet bar, before the server's part.
         if let Some(ui) = cx.interface.ui() {
             crate::neuronet::main_button::system_init(
@@ -3221,11 +3742,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // `RegisterAcceleratorGroup("IDR_SPACE")` (the map was loaded at
         // start-up: no file is read).
+        // `RefreshLoadingProgress` after `NnSystemInit`.
+        cx.refresh_loading_progress();
         let _ = cx
             .core
             .keymap
             .register_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
-        let core = &mut cx.core;
+        let ClientContext { interface, core } = &mut *cx;
         let Some(link) = core.link.as_mut() else {
             return false;
         };
@@ -3234,12 +3757,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+        let loading_screen = &mut core.loading_screen;
         let entry = space_state::enter_space(
             link,
             core.session.as_deref_mut(),
             &mut core.gate_tunnels,
             &mut core.entry_fields,
             &mut *core.now,
+            &mut |now| loading_screen.refresh(interface, now),
         );
         if entry == SpaceEntry::Quit {
             core.quit_requested = true;
@@ -3299,18 +3824,33 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.scene.apply_detail(value);
         }
+        // `ApplyGenericEffectPerf`: `G_GenericEffectPerf = 1 - value`,
+        // which the effects' type and priority tests read (1 until the
+        // option is applied).
+        if let Some(value) = cx.core.preferences.perf.applied(b"generic_effect_perf")
+            && value.to_bits() != (-1.0f32).to_bits()
+        {
+            app.effects.walk.generic_effect_perf = crate::perf_options::generic_effect_perf(value);
+        }
         // `ApplySunEffect`: the quality the suns' effects draw at.
         if let Some(value) = cx.core.preferences.perf.applied(b"SunEffect")
             && value >= 0.0
         {
             app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
         }
+        // The system's scene libraries, which the port loads here rather
+        // than in `StarSysEnter`: the refresh after it.
+        cx.refresh_loading_progress();
         // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
         // `ResetMouseFlightState`.
         if let Some(ui) = cx.interface.ui() {
             self.hud = Some(load_hud(ui, &mut cx.core));
             app.flight.reset_mouse_flight();
-            // `NnArrivalTextShowSystemNow`.
+        }
+        // The refreshes around `InstallSpaceCamera` and the cameras' file,
+        // and the one before `NnArrivalTextShowSystemNow`.
+        cx.refresh_loading_progress();
+        if let Some(ui) = cx.interface.ui() {
             let strid = player_system_strid(cx.core.session.as_deref_mut(), system);
             crate::neuronet::arrival_text::show_system_now(ui, &mut cx.core.nn_arrival_text, strid);
         }
@@ -3342,6 +3882,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut cx.core.keymap,
             &cx.core.events,
         );
+        // The last `RefreshLoadingProgress`.
+        cx.refresh_loading_progress();
         true
     }
     /// `DestroySpaceState` (`space_state.cpp:1210`): the `IDR_SPACE` group
@@ -3365,6 +3907,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         cx.core.gate_tunnels.tunnels.clear();
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.jumps.tunnels.clear();
+        }
+        // `StarSysLeave`'s `TradeLaneShutdown`: the lanes' nodes go (with
+        // the single-player world the rings' game objects are read from).
+        if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            let receiver = &mut link.receiver;
+            let player = receiver
+                .objects
+                .find(receiver.player.character_id, 1)
+                .map(|(k, _)| k);
+            receiver.lanes.shutdown(&crate::tradelane::LaneView {
+                world: &*session.world(),
+                objects: &receiver.objects,
+                player,
+            });
         }
         // The asteroid fields and the sound and voice preloads go with the
         // system (`StarSysLeave`).
@@ -3500,6 +4057,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
+        app.audio_option = interface.game_option(crate::engine_sound::OPT_AUDIO);
+        app.surface_hits = interface.game_option(crate::hit_effects::OPT_SURFACE_HIT_EFFECTS) != 0;
+        app.splash_hits = interface.game_option(crate::hit_effects::OPT_SPLASH_HIT_EFFECTS) != 0;
+        // `GetFadeDuration`, which the docking camera's sequence reads.
+        app.fade_duration = core.cinema.fade.duration;
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -3529,6 +4091,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
+        // The last ring's exit in this frame's `TradeLaneDetachTick`:
+        // `NnArrivalTextShowNamed` with the lane's space name.
+        if let Some(name) = link.receiver.lanes.arrival_text.take() {
+            let strid = player_system_strid(core.session.as_deref_mut(), app.system);
+            if let Some(ui) = interface.ui() {
+                crate::neuronet::arrival_text::show_named(
+                    ui,
+                    &mut core.nn_arrival_text,
+                    name,
+                    strid,
+                );
+            }
+        }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {
             match step {
@@ -3555,39 +4130,51 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
         }
         for effect in std::mem::take(&mut app.script_effects) {
-            if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
-                let opaque = core.cinema.fade.opaque();
-                core.cinema.letterbox.set_target(target, speed, opaque);
+            match effect {
+                crate::space_camera_script::ScriptEffect::Letterbox { target, speed } => {
+                    let opaque = core.cinema.fade.opaque();
+                    core.cinema.letterbox.set_target(target, speed, opaque);
+                }
+                // The docking camera's `FadeOut`.
+                crate::space_camera_script::ScriptEffect::FadeOut => core.cinema.fade.fade_out(),
+                crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
             }
         }
         // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
-        // makes them: the piloting modes' cross cursor drawn, the cinematic
-        // modes' cursor not drawn.
-        for change in std::mem::take(&mut app.cameras.cursor_changes) {
-            let drawn = change == crate::space_camera::CursorChange::Cross;
-            core.cursor_drawn = drawn;
-            if let Some(ui) = interface.ui() {
-                if drawn {
-                    ui.set_mouse_cursor(b"Cross", true);
+        // makes them (the piloting modes' cross cursor drawn, the cinematic
+        // modes' cursor not drawn), and `HudCameraUpdate`'s cursor and
+        // letterbox latch, in the order the update made them. Nothing the
+        // update ran after them reads the cursor flag or the bars'
+        // visibility, which moves only with the bars' update below.
+        let changes = std::mem::take(&mut app.cameras.cursor_changes);
+        for step in crate::hud_camera::cursor_steps(&changes, app.hud_latch.take()) {
+            match step {
+                crate::hud_camera::CursorStep::Switch(change) => {
+                    let drawn = change == crate::space_camera::CursorChange::Cross;
+                    core.cursor_drawn = drawn;
+                    if let Some(ui) = interface.ui() {
+                        if drawn {
+                            ui.set_mouse_cursor(b"Cross", true);
+                        }
+                        ui.cursor_drawn = drawn;
+                    }
                 }
-                ui.cursor_drawn = drawn;
-            }
-        }
-        // `HudCameraUpdate`'s cursor and letterbox latch (D2019).
-        if let Some(latch) = app.hud_latch.take() {
-            let (drawn, target) =
-                crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
-            core.cursor_drawn = drawn;
-            if let Some(ui) = interface.ui() {
-                ui.cursor_drawn = drawn;
-            }
-            if let Some(target) = target {
-                let opaque = core.cinema.fade.opaque();
-                core.cinema.letterbox.set_target(
-                    target,
-                    crate::hud_camera::LATCH_LETTERBOX_SPEED,
-                    opaque,
-                );
+                crate::hud_camera::CursorStep::Latch(latch) => {
+                    let (drawn, target) =
+                        crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
+                    core.cursor_drawn = drawn;
+                    if let Some(ui) = interface.ui() {
+                        ui.cursor_drawn = drawn;
+                    }
+                    if let Some(target) = target {
+                        let opaque = core.cinema.fade.opaque();
+                        core.cinema.letterbox.set_target(
+                            target,
+                            crate::hud_camera::LATCH_LETTERBOX_SPEED,
+                            opaque,
+                        );
+                    }
+                }
             }
         }
         if let Some(mode) = app.cameras.active() {
@@ -3742,6 +4329,20 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     .collect(),
             };
             crate::hud::update_flight(ui, hud, player);
+            // The frame's hits on the player's ship flash the damage
+            // arrows (`GetHudDamageIndicator()->Flash*`, D1117).
+            let flashes = std::mem::take(&mut app.damage_flashes);
+            if let (Some(session), Some(h)) = (core.session.as_deref_mut(), ship) {
+                let world = session.world();
+                if let Some(o) = world.get(h) {
+                    let transform =
+                        neuron_core::math::Transform::new(o.engine.orientation, o.engine.position);
+                    let (radius, center) = world.physical_radius_r(h);
+                    crate::hud::damage_indicator::apply_flashes(
+                        ui, &flashes, &transform, radius, center,
+                    );
+                }
+            }
             if watching && options {
                 // What the steering arrow reads: the ship's behaviour
                 // manager's +0x168 byte and its trade lane, the mouse
@@ -3831,6 +4432,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let dt = frame.frame_time as f32;
             let world = session.world();
             app.scene.record = core.oracle.is_some();
+            app.scene.envmap_slot = core.preferences.perf.envmap_slot();
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
@@ -3876,7 +4478,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // `LoadingScreenReset` at the frame's end.
         if had_camera {
-            core.loading_screen.reset(interface.ui());
+            let now = (core.now)();
+            core.loading_screen.reset(interface.ui(), now);
         }
         next
     }
@@ -3901,22 +4504,20 @@ fn stop_all_client_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, 
     with_client_sounds(cx, &mut |s| s.stop_all_except(0));
 }
 
-/// The sounds' pauses and resumes the client's requests asked for
-/// ([`ClientCore::sound_pauses`]), in their order, on the client's
-/// sounds, logged in the oracle mode.
+/// The windows' UI sound calls and the requests' sound pauses
+/// ([`ClientServiceState::sound_requests`]), in call order, on the
+/// client's sounds (D1306); the pauses logged in the oracle mode, the UI
+/// sounds not (the reference's `audio.jsonl` has no hook in them).
 pub(crate) fn apply_sound_pauses<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
-    if cx.core.sound_pauses.is_empty() {
+    let requests = std::mem::take(&mut cx.core.services.borrow_mut().sound_requests);
+    if requests.is_empty() {
         return;
     }
-    let pauses = std::mem::take(&mut cx.core.sound_pauses);
+    let mut table = std::mem::take(&mut cx.core.ui_sound_table);
     with_client_sounds(cx, &mut |s| {
-        for pause in &pauses {
-            match pause {
-                crate::timing::SoundPause::PauseAll => s.pause_all(),
-                crate::timing::SoundPause::ResumePaused => s.resume_paused(),
-            }
-        }
+        crate::ui_sounds::play_requests(s, &mut table, &requests);
     });
+    cx.core.ui_sound_table = table;
 }
 
 /// `f` on the client's sounds, logged in the oracle mode (`audio.jsonl`).
@@ -4064,10 +4665,63 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.player.ship_arch);
+    // `GetPlayerEquipDescList`: the player's equipment as the server last
+    // set it, which the player's ship on its pad shows.
+    let player_equipment: Vec<crate::base::equip_visuals::LoadoutItem> =
+        core.link.as_ref().map_or_else(Vec::new, |l| {
+            l.receiver
+                .player
+                .equipment
+                .iter()
+                .map(crate::base::equip_visuals::LoadoutItem::from_record)
+                .collect()
+        });
     let player_connection = core
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // `StartEngineSound`'s engines: each engine of the player's equipment,
+    // its companion's loop and rumble sounds, and the ship's nozzles.
+    let cli = core.weapon_data().cli;
+    let engine_sounds = core.link.as_ref().map_or_else(Default::default, |l| {
+        let engines = l
+            .receiver
+            .player
+            .equipment
+            .iter()
+            .filter(|e| {
+                game.archetypes
+                    .equipment
+                    .get(&e.arch_id)
+                    .is_some_and(|a| a.class() == 0xC)
+            })
+            .filter_map(|e| match cli.equipment(e.arch_id) {
+                Some(crate::cli_arch::EqCompanion::Engine(c)) => {
+                    Some((c.character_loop_sound, c.rumble_sound))
+                }
+                _ => None,
+            })
+            .collect();
+        crate::base::location_host::EngineSounds {
+            engines,
+            nozzles: game
+                .archetypes
+                .ships
+                .get(&player_ship_archetype)
+                .map_or(0, |s| s.num_exhaust_nozzles),
+        }
+    });
+    // `NnRepair::PlayerNeedsRepair` over `G_PlayerHealthScale` (0 before
+    // a character is selected), the collision groups and the equipment.
+    let player_needs_repair = core.link.as_ref().is_some_and(|l| {
+        let selected = l.receiver.login.selected.as_ref();
+        crate::neuronet::repair::player_state_needs_repair(
+            selected.map_or(0.0, |r| r.hull_status),
+            selected.map_or(&[][..], |r| &r.collision_groups),
+            &l.receiver.player.equipment,
+            &game.archetypes.equipment,
+        )
+    });
     // `CheckLaunchEquipment`'s finds in the player's equipment.
     let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
         crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
@@ -4120,13 +4774,17 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.arrival_text = Some(&mut core.nn_arrival_text);
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
+        host.player_equipment = player_equipment.clone();
+        host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
         host.skip_latch = core.preferences.perf.skip_transition_latch();
+        host.envmap_slot = core.preferences.perf.envmap_slot();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
         host.launch_equipment = launch_equipment;
+        host.engine_sounds = engine_sounds.clone();
         host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;
@@ -4134,6 +4792,11 @@ fn with_location_host<I: Interface, C: Clock, R>(
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
+    // The windows' requests the base's step queued (the navigation bar's
+    // `HudPostCommand`, decision O70), served as the step returns.
+    if let Some(ui) = interface.ui() {
+        core.serve_step_requests(ui);
+    }
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
@@ -4159,6 +4822,10 @@ fn with_location_host<I: Interface, C: Clock, R>(
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::Gameflow
+    }
+    /// `GF::Resize`: `ResetGameflowRoomLetterbox`.
+    fn resize(&mut self, cx: &mut ClientContext<'_, I, C>, _width: i32, _height: i32) {
+        cx.core.reset_room_letterbox();
     }
     /// `GF::Init(Param)`.
     fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, param: i32) -> bool {
@@ -4262,11 +4929,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             }
             self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
-            cx.core.loading_screen.reset(cx.interface.ui());
+            let now = (cx.core.now)();
+            cx.core.loading_screen.reset(cx.interface.ui(), now);
             return next;
         }
         // The black frame's `LoadingScreenReset`.
-        cx.core.loading_screen.reset(cx.interface.ui());
+        let now = (cx.core.now)();
+        cx.core.loading_screen.reset(cx.interface.ui(), now);
         0
     }
 }

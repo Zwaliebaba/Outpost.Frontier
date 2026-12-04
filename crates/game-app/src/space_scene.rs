@@ -32,6 +32,8 @@ pub const OPT_STARS: u32 = 0x1a;
 pub const OPT_OBJECTS: u32 = 0x1b;
 /// `kGameOptShips`, "SHIPS".
 pub const OPT_SHIPS: u32 = 0x1d;
+/// `kGameOptProjectiles`, "PROJECTILES".
+pub const OPT_PROJECTILES: u32 = 0x1e;
 /// `kGameOptDebris`, "DEBRIS".
 pub const OPT_DEBRIS: u32 = 0x1f;
 /// `kGameOptSolar`, "SOLAR".
@@ -73,6 +75,13 @@ pub trait SceneModels {
     /// material for its draw; `None` removes both.
     fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
         let _ = (model, opacity, cloak_material);
+    }
+    /// `GameobjSubmitDraw`'s environment map: `Some(name)` stored as the
+    /// model's instance value with the environment-map override material
+    /// for its draw (unless the cloak's override holds it); `None` draws
+    /// it without.
+    fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
+        let _ = (model, name);
     }
     /// `DetachInstance`: the part of `model` named by the CRC `part` leaves
     /// it as a model of its own (a debris piece); `None` without the part.
@@ -166,6 +175,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             cloak_material,
         );
     }
+    fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
+        neuron_client::engine::Engine::set_model_envmap(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            name,
+        );
+    }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
         self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
             .map(neuron_client::engine::ModelId::index)
@@ -235,6 +251,8 @@ pub struct SceneOptions {
     pub objects: bool,
     /// "SHIPS".
     pub ships: bool,
+    /// "PROJECTILES".
+    pub projectiles: bool,
     /// "DEBRIS".
     pub debris: bool,
     /// "SOLAR".
@@ -253,6 +271,7 @@ impl SceneOptions {
             stars: option(OPT_STARS) != 0,
             objects: option(OPT_OBJECTS) != 0,
             ships: option(OPT_SHIPS) != 0,
+            projectiles: option(OPT_PROJECTILES) != 0,
             debris: option(OPT_DEBRIS) != 0,
             solar: option(OPT_SOLAR) != 0,
             planets: option(OPT_PLANETS) != 0,
@@ -305,7 +324,7 @@ struct Layer {
 }
 
 /// One object's model.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ObjectModel {
     /// The engine's model; `None` when the file did not load (not tried
     /// again).
@@ -320,6 +339,9 @@ struct ObjectModel {
     /// `FClientEquippedObj` +0xe0 with the value: the opacity's bits the
     /// cloak stored as the root's instance value.
     cloaked: Option<u32>,
+    /// The archetype companion's `envmap_material` and `distance_render`
+    /// (`None` without a name).
+    envmap: Option<(Vec<u8>, f32)>,
 }
 
 /// What the oracle's `spaceobj` record says of an object the object pass
@@ -348,6 +370,9 @@ pub struct SceneNote {
 pub struct SpaceScene {
     /// The oracle mode notes each object's decision ([`SceneNote`]).
     pub record: bool,
+    /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
+    /// the caller sets each frame (0: no environment maps).
+    pub envmap_slot: f32,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
@@ -403,6 +428,7 @@ impl Default for SpaceScene {
     fn default() -> Self {
         Self {
             record: false,
+            envmap_slot: 0.0,
             notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
@@ -638,11 +664,23 @@ impl SpaceScene {
         self.notes.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
+            // The projectiles (manager kinds 4 to 6: missiles, mines and
+            // counter-measures), enqueued as ships are behind
+            // "PROJECTILES"; a bullet (kind 3) is an effect.
+            let projectile = matches!(
+                object.kind,
+                ClientObjectKind::Guided
+                    | ClientObjectKind::Mine
+                    | ClientObjectKind::CounterMeasure
+            );
             // Debris (manager kind 10, `CreateDebrisGameobjForObject`'s
             // objects): enqueued as a ship is, behind "DEBRIS" (D1438).
             let debris = object.kind == ClientObjectKind::Object;
+            // Loot (manager kind 7): enqueued as debris is, behind "DEBRIS"
+            // (D1432), with its archetype's model.
+            let loot = object.kind == ClientObjectKind::Loot;
             let solar = object.kind == ClientObjectKind::Solar;
-            if !ship && !debris && !solar {
+            if !ship && !projectile && !debris && !loot && !solar {
                 continue;
             }
             let Some(pose) = frame.view.pose(object) else {
@@ -672,6 +710,7 @@ impl SpaceScene {
                         lod_pick: -1.0,
                         visible: true,
                         cloaked: None,
+                        envmap: frame.view.envmap(object),
                     },
                 );
             }
@@ -719,18 +758,13 @@ impl SpaceScene {
                     lod_pick,
                     visible: true,
                     cloaked: None,
+                    envmap: frame.view.envmap(object),
                 }
             });
             let ival = entry.cloaked;
             let note = |queued: bool, lod: f32, model: bool| SceneNote {
                 id: object.id,
-                kind: if ship {
-                    1
-                } else if debris {
-                    10
-                } else {
-                    2
-                },
+                kind: object.kind as i32,
                 pos: [pose.position.x, pose.position.y, pose.position.z],
                 orient: pose.orientation.m,
                 dist: frame
@@ -754,7 +788,9 @@ impl SpaceScene {
                 options.objects
                     && if ship {
                         options.ships && !(frame.first_person && frame.player == Some(key))
-                    } else if debris {
+                    } else if projectile {
+                        options.projectiles
+                    } else if debris || loot {
                         options.debris
                     } else if large {
                         options.solar && (options.planets || type_bits & 7 == 0)
@@ -870,10 +906,12 @@ impl SpaceScene {
                 // material fade by it) and, unless the archetype is
                 // `veilborn`, the cloak material over the model; back at 0
                 // the value goes (+0xe0).
+                let mut cloak_override = false;
                 match cloak {
                     Some(c) if c > 0.0 => {
                         let opacity = (1.0 - f64::from(c)) as f32;
-                        models.set_model_cloak(model, Some(opacity), !frame.view.veilborn(object));
+                        cloak_override = !frame.view.veilborn(object);
+                        models.set_model_cloak(model, Some(opacity), cloak_override);
                         entry.cloaked = Some(opacity.to_bits());
                     }
                     _ if entry.cloaked.is_some() => {
@@ -881,6 +919,21 @@ impl SpaceScene {
                         entry.cloaked = None;
                     }
                     _ => {}
+                }
+                // `GameobjSubmitDraw`'s environment map: perf slot 0 above
+                // 0 (`use_environment_maps`), the LOD's high word below 1
+                // (no `distance_render`, or the camera closer than it), no
+                // override from the cloak and an `envmap_material`: the
+                // name as the root's instance value and `EnvMapMaterial`
+                // over the model's draw.
+                if let Some((name, distance_render)) = &entry.envmap {
+                    let near = *distance_render <= 0.0
+                        || frame.camera.is_some_and(|camera| {
+                            let d = f64::from(narrow_f32(distance_sq(camera, pose.position)));
+                            d < f64::from(*distance_render) * f64::from(*distance_render)
+                        });
+                    let envmap = self.envmap_slot > 0.0 && near && !cloak_override;
+                    models.set_model_envmap(model, envmap.then_some(name.as_slice()));
                 }
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
@@ -1084,6 +1137,7 @@ mod tests {
         passes: BTreeMap<usize, (neuron_client::engine::ModelPass, f32)>,
         detached: Vec<(usize, u32)>,
         cloaks: Vec<(usize, Option<f32>, bool)>,
+        envmaps: Vec<(usize, Option<Vec<u8>>)>,
     }
 
     impl SceneModels for Models {
@@ -1116,6 +1170,9 @@ mod tests {
         }
         fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
             self.cloaks.push((model, opacity, cloak_material));
+        }
+        fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
+            self.envmaps.push((model, name.map(<[u8]>::to_vec)));
         }
         fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
             if part == 0 || !self.live.contains_key(&model) {
@@ -1203,6 +1260,7 @@ mod tests {
         stars: true,
         objects: true,
         ships: true,
+        projectiles: true,
         debris: true,
         solar: true,
         planets: true,
@@ -1471,7 +1529,8 @@ mod tests {
         scene.update(&mut models, &f);
         // Every ship and solar has its model (the ship without one is
         // reported once); the small solar beyond the spatial range is
-        // hidden, the loot has none.
+        // hidden; the loot's model file is missing too (D1432: loot is
+        // drawn as debris is).
         assert_eq!(
             models.made,
             [
@@ -1484,7 +1543,10 @@ mod tests {
         let far_model = scene.object_model(far).expect("far solar model");
         assert_eq!(models.hidden, [far_model]);
         assert_eq!(scene.object_model(broken), None);
-        assert_eq!(scene.missing, [b"missing/ship.cmp".to_vec()]);
+        assert_eq!(
+            scene.missing,
+            [b"missing/ship.cmp".to_vec(), b"missing/loot.cmp".to_vec()]
+        );
         // Lit with LIGHTING off in the test frame: a white ambient.
         assert_eq!(
             models
@@ -1523,6 +1585,35 @@ mod tests {
     /// piece split off an object draws the part it took from the owner's
     /// model, posed from the world, and keeps it after the owner's model
     /// goes; other debris loads its archetype's model.
+    #[test]
+    fn missiles_mines_and_counter_measures_are_drawn_behind_projectiles() {
+        let view = View(vec![
+            (1, pose(100.0, 2.0, 0), b"munitions/missile.cmp"),
+            (2, pose(150.0, 2.0, 0), b"munitions/mine.cmp"),
+            (3, pose(200.0, 2.0, 0), b"munitions/cm.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let keys = [
+            objects.register(object(1, ClientObjectKind::Guided), &view),
+            objects.register(object(2, ClientObjectKind::Mine), &view),
+            objects.register(object(3, ClientObjectKind::CounterMeasure), &view),
+        ];
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made.len(), 3);
+        assert!(keys.iter().all(|&k| scene.object_drawn(k)));
+        // PROJECTILES off: their models stay, hidden.
+        let off = SceneOptions {
+            projectiles: false,
+            ..ALL
+        };
+        scene.update(&mut models, &frame(&objects, &view, off));
+        assert!(keys.iter().all(|&k| !scene.object_drawn(k)));
+        assert_eq!(models.made.len(), 3, "nothing made again");
+        scene.release(&mut models);
+    }
+
     #[test]
     fn debris_draws_its_part_of_the_owners_model() {
         use game_sim::object::ObjHandle;
@@ -1576,6 +1667,29 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// D1432: loot (manager kind 7) is drawn as debris is, behind
+    /// "DEBRIS", with its archetype's model.
+    #[test]
+    fn loot_is_drawn_with_the_debris() {
+        let view = View(vec![(4, pose(120.0, 3.0, 0), b"loot_crate.cmp")]);
+        let mut objects = ClientObjects::default();
+        let crate_key = objects.register(object(4, ClientObjectKind::Loot), &view);
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let model = scene
+            .object_model(crate_key)
+            .expect("the container's model");
+        assert_eq!(models.made[model], b"loot_crate.cmp");
+        assert!(scene.object_drawn(crate_key));
+        let off = SceneOptions {
+            debris: false,
+            ..ALL
+        };
+        scene.update(&mut models, &frame(&objects, &view, off));
+        assert!(!scene.object_drawn(crate_key), "DEBRIS off");
     }
 
     /// D1437/D1438: `EquippedObjSubmitDraw`'s cloak. Fading (cloak above
@@ -1637,6 +1751,66 @@ mod tests {
             assert!(scene.object_drawn(ship));
             assert_eq!(models.cloaks.last(), Some(&(model, None, false)));
             assert_eq!(models.cloaks.len(), 3);
+        }
+    }
+
+    /// `GameobjSubmitDraw`'s environment map: with perf slot 0 above 0 an
+    /// object whose archetype names an `envmap_material` draws with it
+    /// while the camera is inside its `distance_render` (or it has none)
+    /// and no cloak override holds the draw; slot 0 at 0 draws none.
+    #[test]
+    fn an_envmapped_hull_draws_its_environment_map_near() {
+        use std::cell::Cell;
+        struct Mapped {
+            inner: View,
+            distance_render: f32,
+            cloak: Cell<f32>,
+        }
+        impl ObjectView for Mapped {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn envmap(&self, _: &ClientObject) -> Option<(Vec<u8>, f32)> {
+                Some((b"envmapbasic".to_vec(), self.distance_render))
+            }
+            fn cloak_percent(&self, _: &ClientObject) -> Option<f32> {
+                Some(self.cloak.get())
+            }
+        }
+        let name = Some(b"envmapbasic".to_vec());
+        // The ship is 100 from the camera.
+        for (distance_render, slot, want) in [
+            (-1.0, 1.0, name.clone()),
+            (200.0, 1.0, name.clone()),
+            (50.0, 1.0, None),
+            (-1.0, 0.0, None),
+        ] {
+            let view = Mapped {
+                inner: View(vec![(1, pose(100.0, 10.0, 0), b"ship.cmp")]),
+                distance_render,
+                cloak: Cell::new(0.0),
+            };
+            let mut objects = ClientObjects::default();
+            let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let mut models = Models::default();
+            let mut scene = SpaceScene {
+                envmap_slot: slot,
+                ..SpaceScene::default()
+            };
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            let model = scene.object_model(ship).expect("the model");
+            assert_eq!(
+                models.envmaps,
+                [(model, want.clone())],
+                "distance_render {distance_render}, slot {slot}"
+            );
+            // A cloak's override material holds the draw: no envmap.
+            view.cloak.set(0.5);
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert_eq!(models.envmaps.last(), Some(&(model, None)));
         }
     }
 

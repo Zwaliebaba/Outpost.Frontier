@@ -42,9 +42,11 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
-//! A port that takes one of them removes it here.
+//! A port that takes one of them removes it here. Slot 94
+//! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
+//! 2026-12-04: the single-player sheet's answer comes through it; it is taken.
 
 pub mod args;
 mod damage;
@@ -160,6 +162,8 @@ pub const SLOT_SET_VISITED_STATE: i32 = 92;
 pub const SLOT_SET_MISSION_LOG: i32 = 97;
 /// `SendCommonRequestBestPath`.
 pub const SLOT_REQUEST_BEST_PATH: i32 = 93;
+/// `SendCommonRequestPlayerStats`.
+pub const SLOT_REQUEST_PLAYER_STATS: i32 = 94;
 /// `IClient` slot 98.
 pub const SLOT_SET_INTERFACE_STATE: i32 = 98;
 /// `IClient` slot 99.
@@ -209,6 +213,13 @@ pub enum StoryEvent {
     Message(game_sim::protocol::fmtstr::FmtStr, u32),
     /// `SendCommonSetMissionLog` (slot 97): the block.
     LoadHistory(Vec<u8>),
+    /// `BestPathObjectivesChanged`'s one-shot requests (slot 72), in its
+    /// records' order: `StoryStarReset` (bit 0x80),
+    /// `StoryStarAddHistory(marker)` (0x20) and
+    /// `StoryStarPushPending(marker)` (0x10).
+    Reset,
+    AddHistory(game_sim::protocol::fmtstr::FmtStr),
+    PushPending(game_sim::protocol::fmtstr::FmtStr),
 }
 
 /// The player's counts slots 78 to 80 set.
@@ -343,6 +354,9 @@ pub struct PlayerState {
     /// client's mission message window: the title, the text and the
     /// button bits.
     pub pop_ups: Vec<(FmtStr, FmtStr, u32)>,
+    /// The server's statistics blocks (`SendCommonRequestPlayerStats`),
+    /// queued for the player information sheet.
+    pub player_stats: Vec<Vec<u8>>,
     /// The scan notices (`SendServerScanNotify`) queued for the mission
     /// message window: the scanner and the good.
     pub scan_notices: Vec<(u32, u32)>,
@@ -372,6 +386,10 @@ pub struct ClientReceiver {
     pub location: location::LocationDb,
     /// The jumps under way and the jump effect descriptors (D1425).
     pub jumps: crate::jump::Jumps,
+    /// The player's landing at a dock asked for the docking camera
+    /// (`RequestLand`): the dock's `HPDockCamA` frame (`get_hardpoint`;
+    /// none when the dock has no such hardpoint), for the space frame.
+    pub docking_camera: Option<Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>>,
     /// The ships landing at a dock (`Action_Land` on their action list):
     /// each ship's id and whether it is the player's, in the order they
     /// asked.
@@ -423,6 +441,7 @@ impl ClientReceiver {
             location: location::LocationDb::default(),
             jumps: crate::jump::Jumps::default(),
             lands: Vec::new(),
+            docking_camera: None,
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
@@ -536,7 +555,7 @@ impl ClientReceiver {
                 ServerMessage::SetStoryCue(m) => self.set_story_cue(c, m.value),
                 ServerMessage::ItemTractored(m) => self.item_tractored(world, c, &m),
                 ServerMessage::UseItem(m) => self.use_item(c, &m),
-                ServerMessage::RequestReturned(m) => self.request_returned(c, &m),
+                ServerMessage::RequestReturned(m) => self.request_returned(world, c, &m),
                 ServerMessage::FormationUpdate(m) => self.formation_update(world, c, &m),
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
@@ -582,6 +601,7 @@ impl ClientReceiver {
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
+                CommonMessage::RequestPlayerStats(m) => self.request_player_stats(c, m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
                 CommonMessage::RequestRankLevel(m) => self.request_rank_level(c, &m),
                 CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
@@ -972,6 +992,15 @@ impl ClientReceiver {
         );
         let p = &mut self.player;
         p.best_paths.set_objectives(info, &mut p.waypoints);
+        // The story star's calls, queued with the mission messages so they
+        // keep their order.
+        for request in std::mem::take(&mut p.best_paths.story_requests) {
+            p.story_events.push(match request {
+                crate::best_path::StoryRequest::Reset => StoryEvent::Reset,
+                crate::best_path::StoryRequest::AddHistory(m) => StoryEvent::AddHistory(m),
+                crate::best_path::StoryRequest::PushPending(m) => StoryEvent::PushPending(m),
+            });
+        }
     }
 
     /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
@@ -1184,6 +1213,10 @@ impl ClientReceiver {
             if w.land_state(ship).is_some() {
                 self.lands.push((info.field_00, is_player));
             }
+            // The player's view: the dock's "HPDockCam" 'A' hardpoint.
+            if is_player {
+                self.docking_camera = Some(w.hardpoint_world(dock_handle, b"HPDockCamA"));
+            }
         }
         self.request_land(dock.is_some(), is_player, info.field_08);
     }
@@ -1210,19 +1243,14 @@ impl ClientReceiver {
     /// `FClientShipGameobj::RequestLand(dock, &base)`
     /// (`client_gameobj.cpp:4080`), as far as the client's state goes. With
     /// a dock, the landing action (`Action_Land`, which asks for the base
-    /// once its run ends) and the zero axis throttle are [`Self::land`]'s;
-    /// the player's docking camera is not ported (D1290), nor is the flag
-    /// bit 3 of +0x18c. Without one, the player's ship asks for the base
+    /// once its run ends), the zero axis throttle and the player's docking
+    /// camera are [`Self::land`]'s; the flag bit 3 of +0x18c is not kept. Without one, the player's ship asks for the base
     /// (an error for base 0, the base asked for anyway:
     /// `SetPendingLandBase`) and the fade cuts to covered
     /// (`SetFadeImmediate(1.0f)`); any other ship's slot 87 (`Slot15c(true)`,
     /// D1290) is not ported.
     fn request_land(&mut self, dock: bool, is_player: bool, base: u32) {
         if dock {
-            // The docking camera (D1290).
-            if is_player {
-                self.unported_effect("SendServerLand");
-            }
             return;
         }
         if !is_player {
@@ -1397,12 +1425,14 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerRequestReturned` (slot 83; rpclocal widens
     /// the type byte unsigned, the response and the extra byte signed):
     /// nothing without the ship (any bucket); otherwise its
-    /// `RequestReturned(type, response, extra)`: the pending request's
-    /// callback (`+0xec`, set by the ship's `slot_5c`) hears the answer, a
-    /// stale one is reported, and the player's ship says the docking voice
-    /// line. The client ships' requests and the NeuroNet voice are not
-    /// ported (D1292).
-    fn request_returned(&mut self, client_id: u32, m: &RequestReturned) {
+    /// `SendServerRequestReturned` and `FClientShipGameobj::RequestReturned
+    /// (type, response, extra)` on the found object: without a pending
+    /// request ("stale request detected") nothing more; otherwise the
+    /// requesting behaviour hears the answer (its `OnResult`, the world's
+    /// `request_returned`), and on the player's ship the docking voice line
+    /// goes to the NeuroNet queue ([`dock_voice`]). In single player the
+    /// player's ship's requests are the client's (D1292).
+    fn request_returned(&mut self, world: Option<&mut World>, client_id: u32, m: &RequestReturned) {
         let request_type = i32::from(m.request_type);
         let response = i32::from(i8::from_ne_bytes([m.response]));
         let extra = i32::from(i8::from_ne_bytes([m.field_26]));
@@ -1413,8 +1443,27 @@ impl ClientReceiver {
                 .int("Response", response)
                 .int("Extra", extra);
         });
-        if self.objects.find(m.object_id, 0).is_some() {
-            self.unported_effect("SendServerRequestReturned");
+        let Some((_, object)) = self.objects.find(m.object_id, 0) else {
+            return;
+        };
+        let pending = object
+            .handle
+            .zip(world)
+            .and_then(|(h, w)| w.request_returned(h, request_type, response, extra));
+        if pending.is_none() {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::WARNING,
+                "Client\\space\\ship.cpp(2147) : *** WARNING: stale request detected",
+            );
+            return;
+        }
+        if m.object_id != self.player.character_id {
+            return;
+        }
+        if let Some(voice) = dock_voice(request_type, response) {
+            self.player
+                .nn_voice_requests
+                .push((neuron_core::id::create_id(voice), false));
         }
     }
 
@@ -2614,6 +2663,21 @@ impl ClientReceiver {
         self.player.nav_map_no_best_path = no_path;
     }
 
+    /// `IClientImpl::SendCommonRequestPlayerStats` (slot 94):
+    /// `NnPlayerInfoOnPlayerStats` over the block, queued for the client.
+    fn request_player_stats(&mut self, client_id: u32, data: Vec<u8>) {
+        self.call(
+            SLOT_REQUEST_PLAYER_STATS,
+            "SendCommonRequestPlayerStats",
+            |a| {
+                a.uint("ClientId", client_id)
+                    .bytes("Data", &data)
+                    .uint("Size", block_size(&data));
+            },
+        );
+        self.player.player_stats.push(data);
+    }
+
     /// `IClientImpl::SendCommonSetInterfaceState` (slot 98):
     /// `AssignGameSessionFlags` with the block's first dword.
     fn set_interface_state(&mut self, client_id: u32, m: &SetInterfaceState) {
@@ -2732,6 +2796,23 @@ where
             return false;
         };
         self.transport.send(connection, message.into()).is_ok()
+    }
+}
+
+/// `FClientShipGameobj::RequestReturned`'s docking voice line: a dock
+/// request's answer (type 0) by its response, denied hostile (0) or
+/// locked (1), cannot dock (2 and 5), waiting (3) or granted (4); a
+/// trade lane's (type 2) granted (4), nothing for waiting (3), cannot dock
+/// otherwise; nothing for any other type or a response above 5.
+#[must_use]
+pub fn dock_voice(request_type: i32, response: i32) -> Option<&'static [u8]> {
+    match (request_type, response) {
+        (0, 0) => Some(b"dock_denied_hostile"),
+        (0, 1) => Some(b"dock_denied_locked"),
+        (0, 2 | 5) | (2, 0 | 1 | 2 | 5) => Some(b"cannot_dock"),
+        (0, 3) => Some(b"waiting_to_dock"),
+        (0 | 2, 4) => Some(b"dock_granted"),
+        _ => None,
     }
 }
 
@@ -3074,8 +3155,9 @@ mod tests {
         let selected = r.login.selected.as_ref().unwrap();
         assert_eq!((selected.base_id, selected.location_id), (0, 0));
         assert_eq!(r.player.pending_land_base, 0);
-        // The docking camera (D1290).
-        assert_eq!(r.unported_effects.get("SendServerLand"), Some(&1));
+        // Without a world there is no landing or docking camera to ask for.
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(r.docking_camera, None);
     }
 
     #[test]
@@ -3301,11 +3383,10 @@ mod tests {
             r.deliver(None, 1, ToClient::Server(m.into()));
         }
         assert!(r.unported.is_empty());
-        // Only the found ship's answer reaches the unported callback.
-        assert_eq!(
-            r.unported_effects.get("SendServerRequestReturned"),
-            Some(&1)
-        );
+        // The found ship has no pending request (no world, no behaviour):
+        // the answer is stale, nothing is voiced (D1292).
+        assert!(r.unported_effects.is_empty());
+        assert!(r.player.nn_voice_requests.is_empty());
         assert_eq!(
             log_lines(&r),
             [
@@ -3313,6 +3394,21 @@ mod tests {
                 r#"{"frame":0,"seq":2,"slot":83,"m":"SendServerRequestReturned","a":{"ClientId":1,"ShipId":11,"RequestType":254,"Response":4,"Extra":-1}}"#,
             ]
         );
+    }
+
+    #[test]
+    fn the_docking_voice_lines_follow_the_answer() {
+        assert_eq!(dock_voice(0, 0), Some(&b"dock_denied_hostile"[..]));
+        assert_eq!(dock_voice(0, 1), Some(&b"dock_denied_locked"[..]));
+        assert_eq!(dock_voice(0, 2), Some(&b"cannot_dock"[..]));
+        assert_eq!(dock_voice(0, 3), Some(&b"waiting_to_dock"[..]));
+        assert_eq!(dock_voice(0, 4), Some(&b"dock_granted"[..]));
+        assert_eq!(dock_voice(0, 5), Some(&b"cannot_dock"[..]));
+        assert_eq!(dock_voice(0, 6), None);
+        assert_eq!(dock_voice(1, 4), None, "a formation's answer");
+        assert_eq!(dock_voice(2, 3), None);
+        assert_eq!(dock_voice(2, 4), Some(&b"dock_granted"[..]));
+        assert_eq!(dock_voice(2, 1), Some(&b"cannot_dock"[..]));
     }
 
     #[test]
@@ -3478,6 +3574,45 @@ mod tests {
                 r#"{"frame":0,"seq":2,"slot":99,"m":"SendCommonRequestRankLevel","a":{"ClientId":1,"Data":"07000000","Size":4}}"#,
             ]
         );
+    }
+
+    /// Slot 72's `BestPathObjectivesChanged`: a record's bits 0x80, 0x20
+    /// and 0x10 reach the story star (`StoryStarReset`,
+    /// `StoryStarAddHistory`, `StoryStarPushPending`) after the messages
+    /// queued before it, in order (D2018).
+    #[test]
+    fn the_objectives_story_requests_are_queued_for_the_story_star() {
+        use game_sim::protocol::fmtstr::FmtStr;
+        use game_sim::protocol::to_client::MissionObjective;
+        let mut r = ClientReceiver::new(true);
+        let message = SetMissionMessage {
+            kind: 8,
+            text: FmtStr::new(0x1234).flatten().expect("flattens"),
+        };
+        r.deliver(None, 1, ToClient::Server(message.into()));
+        let mut marker = FmtStr::new(100);
+        marker.append_base(0x77);
+        let info = SetMissionObjectives {
+            field_00: 9,
+            state: 3,
+            text_a: FmtStr::new(50).flatten().unwrap(),
+            text_b: FmtStr::new(51).flatten().unwrap(),
+            objectives: vec![MissionObjective {
+                state: 0xb3,
+                text: marker.flatten().expect("flattens"),
+            }],
+        };
+        r.deliver(None, 1, ToClient::Server(info.into()));
+        assert_eq!(
+            r.player.story_events,
+            [
+                StoryEvent::Message(FmtStr::new(0x1234), 8),
+                StoryEvent::Reset,
+                StoryEvent::AddHistory(marker.clone()),
+                StoryEvent::PushPending(marker),
+            ]
+        );
+        assert!(r.player.best_paths.story_requests.is_empty());
     }
 
     #[test]

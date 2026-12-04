@@ -72,14 +72,14 @@ fn run(world: &mut World, system: u32, frames: u32) -> Vec<ClientMessage> {
 fn run_hits(world: &mut World, system: u32, frames: u32) -> (Vec<ClientMessage>, Vec<MunitionHit>) {
     let objects = ClientObjects::default();
     let mut all = Vec::new();
-    let mut hits = Vec::new();
+    let mut hits = game_app::space_frame::FrameHits::default();
     for _ in 0..frames {
         all.extend(simulate(world, &objects, system, 1, 1.0 / 30.0, &mut hits));
         if !all.is_empty() {
             break;
         }
     }
-    (all, hits)
+    (all, hits.munitions)
 }
 
 #[test]
@@ -182,4 +182,282 @@ fn two_ships_report_each_other() {
         pairs.contains(&(a_id, b_id)) && pairs.contains(&(b_id, a_id)),
         "{pairs:?}"
     );
+}
+
+/// D1117: the collision pass tells each side of a ship-to-ship collision
+/// (`Slot1a0`) with the contact point, which the player's ship's damage
+/// arrows read (`FlashFromPosition`).
+#[test]
+fn a_collision_tells_both_ships_where_it_struck() {
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let a = ship(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let b = ship(&mut world, system, Vector::new(0.0, 0.0, -40.0));
+    world.add_to_velocity(a, Vector::new(0.0, 0.0, -50.0));
+    world.add_to_velocity(b, Vector::new(0.0, 0.0, 50.0));
+    let objects = ClientObjects::default();
+    let mut hits = game_app::space_frame::FrameHits::default();
+    for _ in 0..30 {
+        let reports = simulate(&mut world, &objects, system, 1, 1.0 / 30.0, &mut hits);
+        if !reports.is_empty() {
+            break;
+        }
+    }
+    let told: Vec<ObjHandle> = hits.collisions.iter().map(|c| c.target).collect();
+    assert!(told.contains(&a) && told.contains(&b), "{told:?}");
+    // The contact lies between the two ships, and each side was struck by
+    // the other.
+    for c in &hits.collisions {
+        assert!(c.point.z < 0.0 && c.point.z > -40.0, "{:?}", c.point);
+        assert_eq!(c.other, if c.target == a { b } else { a });
+    }
+    assert!(hits.munitions.is_empty());
+    assert_eq!(
+        hits.order,
+        (0..hits.collisions.len())
+            .map(game_app::space_frame::FrameHit::Collision)
+            .collect::<Vec<_>>()
+    );
+    // D1423: each side's `Slot1a0` shows its surface effect for the
+    // collision (the hull's record, or its shield's), each drawing from
+    // the client's `rand`.
+    use game_app::cli_arch::CliArchDb;
+    use game_app::effect_arch::EffectArchDb;
+    use game_app::effect_spawn::SpawnOptions;
+    use game_app::hit_effects::{HitCx, HitEffects};
+    use game_app::objects::{ClientObject, ClientObjectKind};
+    use game_app::space_effects::SpaceEffects;
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config");
+    let source = Host::new(root.join("data"));
+    let mut strings = world.data().strings.clone();
+    let db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let cli = CliArchDb::from_config(&source, &config);
+    let mut objects = ClientObjects::default();
+    for h in [a, b] {
+        let id = world.get(h).expect("the ship").simple.id;
+        objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut cx = HitCx {
+        world: &world,
+        objects: &objects,
+        effects: &mut effects,
+        db: &db,
+        cli: &cli,
+        fx: &mut fx,
+        options: SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        rng: &mut rng,
+        player: None,
+        surface_hits: true,
+        splash_hits: false,
+    };
+    let mut slots = HitEffects::default();
+    for c in &hits.collisions {
+        slots.slot_1a0(c, &mut cx);
+    }
+    let subs: Vec<u16> = hits.collisions.iter().map(|c| c.target_sub).collect();
+    println!(
+        "collision effects: {} live, subs {subs:x?}, next rand {}",
+        effects.live(),
+        rng.rand()
+    );
+    assert_eq!(effects.live(), hits.collisions.len(), "one effect per side");
+    // The same contacts on the hulls: the hull's `surface_hit_effects`
+    // record for `CalcCollisionDamage(|point|, own mass, other's mass)`.
+    let mut effects = SpaceEffects::default();
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut cx = HitCx {
+        world: &world,
+        objects: &objects,
+        effects: &mut effects,
+        db: &db,
+        cli: &cli,
+        fx: &mut fx,
+        options: SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        rng: &mut rng,
+        player: None,
+        surface_hits: true,
+        splash_hits: false,
+    };
+    for c in &hits.collisions {
+        let hull = game_app::hit_effects::CollisionHit {
+            target_sub: 1,
+            ..*c
+        };
+        slots.slot_1a0(&hull, &mut cx);
+    }
+    assert_eq!(
+        effects.live(),
+        hits.collisions.len(),
+        "one hull effect per side"
+    );
+}
+
+/// D1423: the player's ship shows its own surface hit only with
+/// `SURFACE_HIT_EFFECTS` on and its splash only with `SPLASH_HIT_EFFECTS`
+/// on (off by default); another ship shows both, and the picks draw the
+/// same either way.
+#[test]
+fn the_players_own_hits_follow_the_hit_effect_options() {
+    use game_app::cli_arch::CliArchDb;
+    use game_app::effect_arch::EffectArchDb;
+    use game_app::effect_spawn::SpawnOptions;
+    use game_app::hit_effects::{HitCx, HitEffects};
+    use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+    use game_app::space_effects::SpaceEffects;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config");
+    let source = Host::new(root.join("data"));
+    let mut strings = world.data().strings.clone();
+    let db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let cli = CliArchDb::from_config(&source, &config);
+    let shooter = ship(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let target = ship(&mut world, system, Vector::new(0.0, 0.0, -200.0));
+    let shooter_id = world.get(shooter).expect("shooter").simple.id;
+    let target_id = world.get(target).expect("target").simple.id;
+    let munition = create_id(b"veilborn_torpedo01_rtc_ammo");
+    world
+        .create_bullet(
+            system,
+            &ProjectileSpawn {
+                archetype: munition,
+                owner: shooter_id,
+                position: Vector::new(0.0, 0.0, -30.0),
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(0.0, 0.0, -600.0),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the bullet");
+    let (_, hits) = run_hits(&mut world, system, 30);
+    let [hit] = hits.as_slice() else {
+        panic!("one munition hit: {hits:?}");
+    };
+    assert!(
+        (0xfff0..0xffff).contains(&hit.target_sub),
+        "the target's shield takes the hit"
+    );
+    let shield_hit = *hit;
+    // The options' cases on the hull's path: the hit moved to the hull.
+    let hit = &MunitionHit {
+        target_sub: 1,
+        ..*hit
+    };
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id: target_id,
+            kind: ClientObjectKind::Ship,
+            archetype: 0,
+            handle: Some(target),
+            remote_physics: false,
+        },
+        &world,
+    );
+    // The effects one hit makes, and the draws it takes, with the target
+    // the player's ship or not and the two options.
+    let effects_of_hit = |hit: &MunitionHit, player: bool, surface: bool, splash: bool| {
+        let mut effects = SpaceEffects::default();
+        let mut fx = game_app::fx_host::no_fx();
+        let mut rng = neuron_core::rng::CrtRand::default();
+        let mut cx = HitCx {
+            world: &world,
+            objects: &objects,
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            rng: &mut rng,
+            player: player.then_some(target),
+            surface_hits: surface,
+            splash_hits: splash,
+        };
+        HitEffects::default().slot_1a4(hit, &mut cx);
+        let visuals: Vec<Vec<u8>> = effects
+            .particles
+            .iter()
+            .filter_map(|(_, p)| p.vis.as_ref().map(|v| v.nickname.clone()))
+            .collect();
+        (effects.live(), rng.rand(), visuals)
+    };
+    let effects_of = |player: bool, surface: bool, splash: bool| {
+        let (live, next, _) = effects_of_hit(hit, player, surface, splash);
+        (live, next)
+    };
+    // Another ship's hit: the surface effect and the splash, whatever
+    // the options.
+    let (all, next) = effects_of(false, false, false);
+    assert_eq!(all, 2, "another ship shows its hit");
+    // The player's own hit: the defaults (surface on, splash off) show
+    // the surface effect only; both off nothing; both on everything.
+    let (defaults, next_defaults) = effects_of(true, true, false);
+    let (none, next_none) = effects_of(true, false, false);
+    let (splash, _) = effects_of(true, false, true);
+    let (both, _) = effects_of(true, true, true);
+    assert_eq!((defaults, none, splash, both), (1, 0, 1, 2));
+    // The picks draw the same whatever is shown.
+    assert_eq!((next, next_defaults), (next_none, next_none));
+
+    // The hit on the shield (`CliShieldEquipFxMunitionHit`): the dominant
+    // generator's `shield_hit_effects` pick as the surface effect, then
+    // the munition's splash, with the same draws as the hull's path.
+    let generator = world
+        .get(target)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| eq.equipment.by_id(shield_hit.target_sub))
+        .and_then(|e| match &e.kind {
+            game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
+            _ => None,
+        })
+        .expect("the shield's dominant generator");
+    let Some(game_app::cli_arch::EqCompanion::ShieldGenerator { hit_effects, .. }) =
+        cli.equipment(generator)
+    else {
+        panic!("the generator's companion");
+    };
+    let shield_visuals: Vec<Vec<u8>> = hit_effects
+        .iter()
+        .flat_map(|(_, ids)| ids.iter())
+        .filter_map(|&id| db.find(id).and_then(|a| a.vis_effect.clone()))
+        .map(|v| v.to_ascii_lowercase())
+        .collect();
+    assert!(!shield_visuals.is_empty(), "the generator has hit effects");
+    let (live, shield_next, visuals) = effects_of_hit(&shield_hit, false, true, false);
+    assert_eq!(live, 2, "the shield's hit effect and the splash");
+    assert!(
+        visuals
+            .iter()
+            .any(|v| shield_visuals.contains(&v.to_ascii_lowercase())),
+        "the shield's own hit effect shows: {visuals:?}"
+    );
+    assert_eq!(shield_next, next, "the same two draws as the hull's path");
 }

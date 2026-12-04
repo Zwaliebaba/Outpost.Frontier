@@ -983,6 +983,30 @@ impl ClientSound {
         self.play(env, arch, key, want_handle)
     }
 
+    /// `PlayOrRewindClientSoundArch`: the first playing source of `arch`,
+    /// from the front of the playing list, rewound to its start
+    /// (`SetStartOffset(0)`); with none, `arch` played. Nothing is stopped.
+    /// The handle (`OutHandle`) is the new source's when one was played and
+    /// `want_handle` asks for it; a rewind writes none.
+    pub fn play_or_rewind(
+        &mut self,
+        env: &mut SoundEnv<'_>,
+        arch: ArchRef,
+        key: Option<&PlayKey>,
+        want_handle: bool,
+    ) -> Option<SourceKey> {
+        let first = self
+            .playing
+            .iter()
+            .copied()
+            .find(|&k| self.slots.0[k as usize].as_ref().and_then(|s| s.arch) == Some(arch));
+        if let Some(k) = first {
+            self.set_start_offset(env, SourceKey(k), 0);
+            return None;
+        }
+        self.play(env, arch, key, want_handle).1
+    }
+
     /// `CountClientSoundArchSources`.
     #[must_use]
     pub fn count_playing(&self, arch: ArchRef) -> usize {

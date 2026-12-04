@@ -8,14 +8,23 @@
 //! character info, the base or system the save names, the mission it starts
 //! and everything the server sends after.
 //!
-//! The report (one row per point: the IClient lines compared, equal or the
-//! first difference) goes to `oracle-out/save-interchange/report.md`, which
-//! the compare job adds to the run's summary for the gate report (G5.6).
+//! Direction 2, the C++ build loads the port's save: the job's
+//! save-interchange job writes each point's save again through the port's
+//! in-process server (apps/outpost-frontier's `tests/save_interchange_port.rs`)
+//! and runs the C++ client on it with the point's script (`x-<cpp>`); its
+//! `iclient.jsonl` equals the C++ run's from its own save, line for line, up
+//! to that run's last dump.
+//!
+//! The report (one row per point and direction: the IClient lines compared,
+//! equal or the first difference) goes to
+//! `oracle-out/save-interchange/report.md`, which the compare job adds to the
+//! run's summary for the gate report (G5.6).
 //!
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder; without it the
 //! test prints a notice. `OUTPOST_PORT_RUNS` names the port runs a branch's
 //! job runs (unset or empty: all of them); a point whose port run did not run
-//! is reported as such. A comparison that judges nothing fails.
+//! is reported as such. A comparison that judges nothing fails, unless
+//! every point of that direction is reported under a temporary row.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -29,6 +38,8 @@ struct Point {
     port: String,
     /// `None` when judged, else the temporary row the point is reported under.
     reported: Option<String>,
+    /// Direction 2's verdict, the same.
+    reported2: Option<String>,
 }
 
 fn parse_points(text: &str) -> Vec<Point> {
@@ -37,12 +48,13 @@ fn parse_points(text: &str) -> Vec<Point> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            assert_eq!(f.len(), 4, "save_matrix.txt: {l}");
+            assert_eq!(f.len(), 5, "save_matrix.txt: {l}");
             Point {
                 name: f[0].to_owned(),
                 cpp: f[1].to_owned(),
                 port: f[2].to_owned(),
                 reported: (f[3] != "judged").then(|| f[3].to_owned()),
+                reported2: (f[4] != "judged").then(|| f[4].to_owned()),
             }
         })
         .collect()
@@ -107,7 +119,7 @@ fn the_matrix_names_each_point_once_with_a_known_verdict() {
     assert_eq!(names.len(), points.len(), "a point named twice");
     for p in &points {
         assert_eq!(p.port, format!("port-{}", p.cpp), "{}", p.name);
-        if let Some(row) = &p.reported {
+        for row in p.reported.iter().chain(&p.reported2) {
             assert!(
                 row.starts_with('D'),
                 "{}: {row} is not a divergence row",
@@ -117,27 +129,28 @@ fn the_matrix_names_each_point_once_with_a_known_verdict() {
     }
 }
 
-#[test]
-fn the_port_loads_the_cpp_builds_saves() {
-    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
-        println!("OUTPOST_CLIENT_ORACLE_ROOT is not set: the save matrix is not compared");
-        return;
-    };
+/// One direction's comparison over the matrix: for each point, the IClient
+/// lines of the run `other(point)` against the C++ run's, up to the C++
+/// run's last dump; the report's table rows, the judged count and the
+/// failures.
+fn compare(
+    root: &Path,
+    other: impl Fn(&Point) -> String,
+    verdict: impl Fn(&Point) -> Option<&String>,
+    report: &mut String,
+    failures: &mut Vec<String>,
+) -> usize {
     let only = std::env::var("OUTPOST_PORT_RUNS").unwrap_or_default();
-    let mut report = String::from(
-        "## Gate G5.2: save interchange\n\nDirection 1, the port loads the C++ build's save: \
-         the port's IClient log against the C++ client's, up to the C++ run's last dump.\n\n\
-         | point | C++ run | port run | verdict | IClient lines | result |\n|---|---|---|---|---|---|\n",
-    );
-    let mut failures = Vec::new();
     let mut judged = 0usize;
     for p in parse_points(&fixture()) {
-        let verdict = p.reported.as_deref().unwrap_or("judged");
+        let reported = verdict(&p).cloned();
+        let shown = reported.as_deref().unwrap_or("judged");
+        let run = other(&p);
         let row = |report: &mut String, lines: &str, result: &str| {
             let _ = writeln!(
                 report,
-                "| {} | {} | {} | {verdict} | {lines} | {result} |",
-                p.name, p.cpp, p.port
+                "| {} | {} | {run} | {shown} | {lines} | {result} |",
+                p.name, p.cpp
             );
         };
         if only.split_whitespace().next().is_some() && !only.split_whitespace().any(|n| n == p.port)
@@ -146,13 +159,13 @@ fn the_port_loads_the_cpp_builds_saves() {
                 "{}: {} not run on this branch (OUTPOST_PORT_RUNS)",
                 p.name, p.port
             );
-            row(&mut report, "", "not run on this branch");
+            row(report, "", "not run on this branch");
             continue;
         }
-        let (cpp, port) = (root.join(&p.cpp), root.join(&p.port));
+        let (cpp, theirs) = (root.join(&p.cpp), root.join(&run));
         let Some(end) = last_dump(&cpp) else {
             failures.push(format!("{}: the C++ run {} has no dump", p.name, p.cpp));
-            row(&mut report, "", "the C++ run has no dump");
+            row(report, "", "the C++ run has no dump");
             continue;
         };
         let upto = |dir: &Path| -> Vec<String> {
@@ -161,35 +174,81 @@ fn the_port_loads_the_cpp_builds_saves() {
                 .filter(|l| frame(l).is_some_and(|f| f <= end))
                 .collect()
         };
-        let (c, q) = (upto(&cpp), upto(&port));
+        let (c, q) = (upto(&cpp), upto(&theirs));
         if c.is_empty() {
             failures.push(format!(
                 "{}: the C++ run {} has no IClient lines",
                 p.name, p.cpp
             ));
-            row(&mut report, "0", "the C++ run has no IClient lines");
+            row(report, "0", "the C++ run has no IClient lines");
             continue;
         }
         match first_difference(&c, &q) {
             None => {
-                println!("{}: {} IClient lines equal to frame {end}", p.name, c.len());
-                row(&mut report, &c.len().to_string(), "equal");
-                if p.reported.is_none() {
+                println!(
+                    "{} ({run}): {} IClient lines equal to frame {end}",
+                    p.name,
+                    c.len()
+                );
+                row(report, &c.len().to_string(), "equal");
+                if reported.is_none() {
                     judged += 1;
                 }
             }
             Some(diff) => {
-                println!("{}: {diff}", p.name);
-                row(&mut report, &c.len().to_string(), &diff.replace('|', "\\|"));
-                if p.reported.is_none() {
-                    failures.push(format!("{}: {diff}", p.name));
+                println!("{} ({run}): {diff}", p.name);
+                row(report, &c.len().to_string(), &diff.replace('|', "\\|"));
+                if reported.is_none() {
+                    failures.push(format!("{} ({run}): {diff}", p.name));
                 }
             }
         }
     }
+    judged
+}
+
+/// Both directions of the matrix, one report.
+#[test]
+fn the_saves_interchange_both_ways() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("OUTPOST_CLIENT_ORACLE_ROOT is not set: the save matrix is not compared");
+        return;
+    };
+    let mut report = String::from(
+        "## Gate G5.2: save interchange\n\nDirection 1, the port loads the C++ build's save: \
+         the port's IClient log against the C++ client's, up to the C++ run's last dump.\n\n\
+         | point | C++ run | port run | verdict | IClient lines | result |\n|---|---|---|---|---|---|\n",
+    );
+    let mut failures = Vec::new();
+    let judged = compare(
+        &root,
+        |p| p.port.clone(),
+        |p| p.reported.as_ref(),
+        &mut report,
+        &mut failures,
+    );
+    report.push_str(
+        "\nDirection 2, the C++ build loads the port's save: the C++ client's IClient log on \
+         the port's save (`x-<cpp>`) against its log on its own save, up to the C++ run's last \
+         dump.\n\n\
+         | point | C++ run | run on the port's save | verdict | IClient lines | result |\n\
+         |---|---|---|---|---|---|\n",
+    );
+    let judged2 = compare(
+        &root,
+        |p| format!("x-{}", p.cpp),
+        |p| p.reported2.as_ref(),
+        &mut report,
+        &mut failures,
+    );
     let out = root.join("save-interchange");
     let _ = fs::create_dir_all(&out);
     let _ = fs::write(out.join("report.md"), &report);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(judged > 0, "the save matrix judged no point");
+    assert!(judged > 0, "direction 1 judged no point");
+    // While every direction-2 point is reported (D1440) nothing is judged.
+    let any_judged2 = parse_points(&fixture())
+        .iter()
+        .any(|p| p.reported2.is_none());
+    assert!(judged2 > 0 || !any_judged2, "direction 2 judged no point");
 }

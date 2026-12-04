@@ -378,6 +378,14 @@ pub enum ComponentKind {
     Deformable(Box<Deformable>),
     /// `SceneScript_Light`: an engine light in the script light registry.
     Light(Box<ScriptLight>),
+    /// `SceneScript_PlayerEngineSound`: the player ship's engine sounds
+    /// (`GfObjectShip`'s `StartEngineSound`, `StopEngineSound`,
+    /// `SetEngineSoundAttenuation`), queued for the host; its attenuation
+    /// (`+0x6c`).
+    PlayerEngineSound {
+        attenuation: f32,
+        sounds: SharedSounds,
+    },
 }
 
 /// `SceneScript_Light` (`gf_scenescript_light.cpp`): its light wrapper
@@ -817,6 +825,13 @@ pub enum SoundCommand {
     },
     /// `SnapClientAudioFade`: the background ambience's attenuation.
     SnapFade(f32),
+    /// `FObjectShip::StartEngineSound`: each engine's loop and rumble
+    /// sounds on the ship's nozzle hardpoints.
+    EngineStart,
+    /// `FObjectShip::StopEngineSound`: their looping off.
+    EngineStop,
+    /// `FObjectShip::SetEngineSoundAttenuation`.
+    EngineAttenuation(f32),
     /// `RefreshSound` of a background sound: the room's background music
     /// or ambience source (`BindClientBackgroundMusic`,
     /// `BindClientBackgroundAmbient`) takes the attenuation (no script
@@ -1210,6 +1225,35 @@ pub struct Compound {
     /// to another entity's hardpoint (`SetEntityPropDetached`), so the
     /// prop's own draw and its teardown leave the instance alone.
     pub detached: bool,
+    /// Its room object (`+0x6c`: a referenced room prop, the Gf ship or a
+    /// prop given to the room), by room and instance, and the queue its
+    /// writes go to.
+    pub room_object: Option<(u32, InstanceId, super::script_sequence::SharedRoomProps)>,
+}
+
+/// The flags a compound sets on its room object: `SpawnCompound`'s light
+/// group, layer and render type, then `SetFlags`' visibility, light, fog
+/// and running lights (`+0x14`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomObjectFlags {
+    pub light_group: u8,
+    pub layer: u8,
+    pub render: i32,
+    pub visible: bool,
+    pub lit: bool,
+    pub fog: bool,
+    pub running_lights: bool,
+}
+
+/// A write to a room's object (a room prop or the Gf ship) found by its
+/// engine instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomObjectWrite {
+    pub room: u32,
+    pub instance: InstanceId,
+    /// `Some`: the spawn's flags; `None`: `Stop`'s reset (light group 3,
+    /// layer 0, render 0, running lights off).
+    pub flags: Option<RoomObjectFlags>,
 }
 
 impl std::fmt::Debug for Compound {
@@ -1268,7 +1312,29 @@ impl Compound {
             hardpoints,
             scene,
             detached: false,
+            room_object: None,
         }
+    }
+
+    /// The compound's room object, when it has a room and an instance:
+    /// the spawn's flags written to it now (`SpawnCompound`, `SetFlags`).
+    pub fn bind_room_object(
+        &mut self,
+        room: Option<u32>,
+        changes: &super::script_sequence::SharedRoomProps,
+        flags: Option<RoomObjectFlags>,
+    ) {
+        let (Some(room), Some(instance)) = (room, self.instance) else {
+            return;
+        };
+        if flags.is_some() {
+            changes.borrow_mut().writes.push(RoomObjectWrite {
+                room,
+                instance,
+                flags,
+            });
+        }
+        self.room_object = Some((room, instance, changes.clone()));
     }
 
     /// The instance's world pose (`GetInstancePosition`,
@@ -1343,7 +1409,9 @@ impl Compound {
         self.playing[slot] = false;
     }
 
-    /// `Stop`: the hardpoints dropped, every playing slot stopped.
+    /// `Stop`: the hardpoints dropped, every playing slot stopped, and the
+    /// room object back to light group 3, layer 0, render 0 and no
+    /// running lights.
     pub fn stop(&mut self) {
         self.hardpoints.entries.clear();
         for slot in 0..MOTION_SLOTS {
@@ -1354,6 +1422,13 @@ impl Compound {
         self.playback = [None; MOTION_SLOTS];
         self.event = [-1; MOTION_SLOTS];
         self.playing = [false; MOTION_SLOTS];
+        if let Some((room, instance, changes)) = &self.room_object {
+            changes.borrow_mut().writes.push(RoomObjectWrite {
+                room: *room,
+                instance: *instance,
+                flags: None,
+            });
+        }
     }
 }
 
@@ -1466,6 +1541,7 @@ impl SpawnRecord {
                 }
                 ComponentKind::Reference { .. }
                 | ComponentKind::Sound(_)
+                | ComponentKind::PlayerEngineSound { .. }
                 | ComponentKind::Light(_) => SpawnDetail::None,
             },
             None => SpawnDetail::None,
@@ -1518,6 +1594,9 @@ impl Component {
             ComponentKind::Camera { slot } => pool.free(*slot),
             ComponentKind::Compound(c) => c.stop(),
             ComponentKind::Sound(s) => s.stop_sound(),
+            ComponentKind::PlayerEngineSound { sounds, .. } => {
+                sounds.borrow_mut().commands.push(SoundCommand::EngineStop);
+            }
             ComponentKind::Deformable(d) => d.stop(),
             ComponentKind::Light(l) => l.stop(&mut pool.lights),
             _ => {}
@@ -1958,10 +2037,12 @@ impl EntityControls for Controls {
         if self.is_reference() {
             return 0;
         }
-        self.with(|c, _| {
-            if let ComponentKind::Sound(s) = &mut c.kind {
-                s.start_sound(false, offset, looping, event.id);
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Sound(s) => s.start_sound(false, offset, looping, event.id),
+            ComponentKind::PlayerEngineSound { sounds, .. } => {
+                sounds.borrow_mut().commands.push(SoundCommand::EngineStart);
             }
+            _ => {}
         });
         0
     }
@@ -1970,10 +2051,12 @@ impl EntityControls for Controls {
         if self.is_reference() {
             return;
         }
-        self.with(|c, _| {
-            if let ComponentKind::Sound(s) = &mut c.kind {
-                s.stop_sound();
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Sound(s) => s.stop_sound(),
+            ComponentKind::PlayerEngineSound { sounds, .. } => {
+                sounds.borrow_mut().commands.push(SoundCommand::EngineStop);
             }
+            _ => {}
         });
     }
 
@@ -1983,10 +2066,20 @@ impl EntityControls for Controls {
         mask: i32,
     ) {
         let words = audio_words(props);
-        self.with(|c, _| {
-            if let ComponentKind::Sound(s) = &mut c.kind {
-                s.set_audio_props(&words, mask);
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Sound(s) => s.set_audio_props(&words, mask),
+            // Mask bit 0 only: the attenuation, then the ship's.
+            ComponentKind::PlayerEngineSound {
+                attenuation,
+                sounds,
+            } if mask & 1 != 0 => {
+                *attenuation = props.attenuation;
+                sounds
+                    .borrow_mut()
+                    .commands
+                    .push(SoundCommand::EngineAttenuation(*attenuation));
             }
+            _ => {}
         });
     }
 
@@ -1995,6 +2088,18 @@ impl EntityControls for Controls {
         props: &mut neuron_core::scene_script::entity::AudioProps,
         mask: i32,
     ) {
+        if let Some(a) = self
+            .with(|c, _| match &c.kind {
+                ComponentKind::PlayerEngineSound { attenuation, .. } => Some(*attenuation),
+                _ => None,
+            })
+            .flatten()
+        {
+            if mask & 1 != 0 {
+                props.attenuation = a;
+            }
+            return;
+        }
         self.with(|c, _| {
             if let ComponentKind::Sound(s) = &c.kind {
                 let w = &s.props;
@@ -2263,6 +2368,84 @@ mod tests {
                 y: 0.0,
                 z: 0.0
             }
+        );
+    }
+
+    /// `SceneScript_PlayerEngineSound`: its attenuation (mask bit 0 only)
+    /// goes to the ship's sounds, and its `Stop` stops them.
+    #[test]
+    fn the_player_engine_sound_drives_the_ships_sounds() {
+        let sounds = SharedSounds::default();
+        let engine = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Engine".to_vec()),
+            entity_type: entity::SOUND,
+            reference: false,
+            kind: ComponentKind::PlayerEngineSound {
+                attenuation: 0.0,
+                sounds: sounds.clone(),
+            },
+        }));
+        let mut controls = Controls {
+            component: engine.clone(),
+            pool: Rc::default(),
+            spawned: None,
+        };
+        let props = neuron_core::scene_script::entity::AudioProps {
+            attenuation: -12.0,
+            ..Default::default()
+        };
+        controls.set_audio_props(&props, 2);
+        controls.set_audio_props(&props, 1);
+        let mut out = neuron_core::scene_script::entity::AudioProps::default();
+        controls.get_audio_props(&mut out, 1);
+        assert_eq!(out.attenuation, -12.0);
+        engine.borrow_mut().stop(&mut CameraPool::default());
+        assert_eq!(
+            sounds.borrow().commands,
+            [
+                SoundCommand::EngineAttenuation(-12.0),
+                SoundCommand::EngineStop
+            ]
+        );
+    }
+
+    /// A compound bound to its room object writes the spawn's flags at
+    /// once and `Stop`'s reset when it stops; one without an instance or a
+    /// room writes nothing.
+    #[test]
+    fn a_compound_writes_its_room_objects_flags_and_resets_them_at_stop() {
+        let changes = super::super::script_sequence::SharedRoomProps::default();
+        let instance = InstanceId::from_index(5);
+        let flags = RoomObjectFlags {
+            light_group: 2,
+            layer: 4,
+            render: 1,
+            visible: true,
+            lit: false,
+            fog: true,
+            running_lights: true,
+        };
+        let mut c = Compound::new(Some(instance), None, 6, false, Frame::IDENTITY, None);
+        c.bind_room_object(Some(9), &changes, Some(flags));
+        c.stop();
+        let mut none = Compound::new(None, None, 6, false, Frame::IDENTITY, None);
+        none.bind_room_object(Some(9), &changes, Some(flags));
+        none.stop();
+        assert_eq!(
+            changes.borrow().writes,
+            [
+                RoomObjectWrite {
+                    room: 9,
+                    instance,
+                    flags: Some(flags)
+                },
+                RoomObjectWrite {
+                    room: 9,
+                    instance,
+                    flags: None
+                }
+            ]
         );
     }
 

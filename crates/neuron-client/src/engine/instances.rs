@@ -129,6 +129,18 @@ impl SceneHandle {
         self.scene.borrow_mut().destroy_instance(instance);
     }
 
+    /// `IEngine::CreateJoint(parent, child, payload)`: `child` joined to
+    /// `parent` by the joint; false when either is missing or `child`
+    /// has a parent already.
+    pub fn create_joint(
+        &self,
+        parent: Option<InstanceId>,
+        child: Option<InstanceId>,
+        payload: &neuron_core::scene::JointPayload,
+    ) -> bool {
+        self.scene.borrow_mut().create_joint(parent, child, payload)
+    }
+
     /// `IEngine::DestroyJoint(parent, child)`: `child` taken off its
     /// parent; true when it was joined (the reference's 1).
     pub fn destroy_joint(&self, child: Option<InstanceId>) -> bool {

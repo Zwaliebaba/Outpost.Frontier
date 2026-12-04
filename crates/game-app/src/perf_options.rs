@@ -18,6 +18,41 @@
 //! speed and `high_detail_textures` (the renderer's material records,
 //! texture slot and pipeline state) at startup, the scene's options at
 //! space entry.
+//!
+//! Where each option of the C++'s table takes effect in the port (the audit
+//! of 2026-12-04; "start-up" is `game-app`'s engine start, "entry" the space
+//! state's entry):
+//!
+//! | option | C++ apply | port |
+//! |---|---|---|
+//! | `mouse_speed` | the mouse's speed | applied at start-up |
+//! | `gamma_ramp` | `G_RenderGamma`, `RenderMgrApplyGamma` | applied at start-up and on change |
+//! | `DitherControl` | `G_bRenderDither`, read for a 16-bit back buffer only | not applicable: the port's back buffer is 32-bit (dithering off, D455) |
+//! | `MipFilterControlCallback` | `G_RenderMipFilter = 1` whatever the value | equivalent: the frame sets stage 0's mip filter to 1 |
+//! | `TurnSensitivity` | the player's ship's manager (`set_turn_sensitivity`), when there is one | applied on change, to the player's ship's manager |
+//! | `generic_effect_perf` | `G_GenericEffectPerf = 1 - value` | applied at entry (the effects' walk) |
+//! | `Nebula`, `Asteroids` | the fields' detail | applied at entry |
+//! | `SunEffect` | the suns' effect quality | applied at entry |
+//! | `space_dust_detail` | `G_SpaceDustDetail` | applied at entry |
+//! | `star_sphere` | the star sphere's detail | applied at entry |
+//! | `AtmosphereMaterialConfig`, `HUDAnimConfig` | material global records 1 and 4 | applied at start-up |
+//! | `level_of_detail` | the archetypes' LOD ranges | applied at entry |
+//! | `use_environment_maps` | `G_Slots[0]`, the environment maps of the ships' and rooms' objects | not applied: the environment-map draw is not ported |
+//! | `high_detail_textures` | material records 0 and 2, texture slot 4, pipeline state 4 | applied at start-up |
+//! | `sound_max_dist_scale`, `sound_level_of_detail`, `USE_3D_SOUNDS`, `audio_*`, `max_submitted_sounds` | the sound code | applied through [`PerfOptions::sound`] |
+//! | `rtc_performance` | `RtcSlider::set_slider` | applied |
+//! | `general_graphics`, `advanced_graphics`, `default_graphics` | the preferences' graphics rows | read by `nn_preferences` |
+//! | `skip_transition_scripts` | the scene sequences' skip latch | applied ([`PerfOptions::skip_transition_latch`]) |
+//! | `enable_tooltips`, `enable_rollover` | the tooltips | read by the client's services |
+//! | `cockpit`, `USE_DYNAMIC_COMM_HEAD` | the cockpit view, the comm portrait | read by the client |
+//! | `DIFFICULTY_SCALE` | `G_Slots[6]`, the login's `ReqDifficultyScale` and the preferences' | read by the preferences; the single-player login still asks 1.0 (see below) |
+//! | `autohide_maneuver_bar` | `G_bAutohideManeuverBar` | not applicable: the C++ has no reader |
+//!
+//! Open: the single-player login asks the server for a difficulty of 1.0,
+//! where the C++ asks for the applied `DIFFICULTY_SCALE` (`G_Slots[6]`,
+//! 0 under `+G`), and the renderer's options (`high_detail_textures`,
+//! `AtmosphereMaterialConfig`, `HUDAnimConfig`) are applied at start-up
+//! only, where the C++ applies a change at once (D1439).
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
 //! `optlist.ini`'s defaults and the machine's graphics score,
 //! [`machine_graphics_level`]) runs when the file is not current
@@ -136,6 +171,26 @@ fn ftol_float(value: f64) -> i32 {
     trunc_to_i32(f64::from(value as f32))
 }
 
+/// What the perf options' sound applies left (`ApplyAudioSfx` and the
+/// other volumes, `ApplySoundMaxDistScale`, `ApplySoundLevelOfDetail`,
+/// `ApplyUse3dSounds`, `ApplyMaxSubmittedSounds`): `None` for an option
+/// never applied, whose reader keeps its first-run value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PerfSound {
+    /// The `audio_*` volumes (0..1) in `set_category_volume`'s order:
+    /// sfx, interface, music, ambient, voice.
+    pub volumes: [Option<f32>; 5],
+    /// Perf slot 2.
+    pub max_distance_scale: Option<f32>,
+    /// `SetClientSoundLod(floor(2 * (1 - v)))`.
+    pub lod: Option<i32>,
+    /// Perf slot 4.
+    pub use_3d_sounds: Option<f32>,
+    /// `G_MaxSubmittedSounds`: `v * 100 + 0.5` truncated, the product and
+    /// sum at extended precision.
+    pub max_submitted_sounds: Option<i32>,
+}
+
 impl PerfOptions {
     /// `FindPerfOption`: the first option named exactly `name`.
     #[must_use]
@@ -154,6 +209,36 @@ impl PerfOptions {
     #[must_use]
     pub fn applied(&self, name: &[u8]) -> Option<f32> {
         Self::find(name).map(|i| self.options[i].applied)
+    }
+
+    /// The applied value of `name`, `None` while it was never applied
+    /// (the registry's -1).
+    fn applied_set(&self, name: &[u8]) -> Option<f32> {
+        self.applied(name)
+            .filter(|v| v.to_bits() != (-1.0f32).to_bits())
+    }
+
+    /// The sound code's values as the options' applies set them.
+    #[must_use]
+    pub fn sound(&self) -> PerfSound {
+        let volume = |name: &[u8]| self.applied_set(name);
+        PerfSound {
+            volumes: [
+                volume(b"audio_sfx"),
+                volume(b"audio_interface"),
+                volume(b"audio_music"),
+                volume(b"audio_ambient"),
+                volume(b"audio_voice"),
+            ],
+            max_distance_scale: self.applied_set(b"sound_max_dist_scale"),
+            lod: self
+                .applied_set(b"sound_level_of_detail")
+                .map(|v| trunc_to_i32((2.0 * (1.0 - f64::from(v))).floor())),
+            use_3d_sounds: self.applied_set(b"USE_3D_SOUNDS"),
+            max_submitted_sounds: self
+                .applied_set(b"max_submitted_sounds")
+                .map(|v| trunc_to_i32(f64::from(v) * 100.0 + 0.5)),
+        }
     }
 
     /// `GfScriptSequenceSkipLatch` (`gf_script_object.cpp:45-62`): set
@@ -177,6 +262,17 @@ impl PerfOptions {
         }
         option.applied = option.value;
         true
+    }
+
+    /// `GetPerfOptionSlot(0)`: what `ApplyUseEnvironmentMaps` last stored,
+    /// the applied `use_environment_maps` when above 0 and the device
+    /// answers its environment-map ability (8) — the port's renderer
+    /// does, as a Direct3D 12 device — else 0; 0 before it was ever
+    /// applied.
+    #[must_use]
+    pub fn envmap_slot(&self) -> f32 {
+        let applied = Self::find(b"use_environment_maps").map_or(-1.0, |i| self.options[i].applied);
+        if applied > 0.0 { applied } else { 0.0 }
     }
 
     /// `GetPerfOptionSlot(6)`: the difficulty scale `DIFFICULTY_SCALE`'s
@@ -355,6 +451,20 @@ impl PerfOptions {
     }
 }
 
+/// `ApplyGenericEffectPerf`: `1 - value`, evaluated in `f64` and stored
+/// to a float (`G_GenericEffectPerf`).
+#[must_use]
+pub fn generic_effect_perf(value: f32) -> f32 {
+    (1.0 - f64::from(value)) as f32
+}
+
+/// The options whose apply is `ApplyMaterialRecordOption(record, value)`
+/// (the material library's global record set to whether the option is
+/// above 0.999): `AtmosphereMaterialConfig` (record 1, the atmospheres)
+/// and `HUDAnimConfig` (record 4).
+pub const MATERIAL_RECORD_OPTIONS: [(&[u8], u32); 2] =
+    [(b"AtmosphereMaterialConfig", 1), (b"HUDAnimConfig", 4)];
+
 /// The machine speed the first-run seed scores with (`Timing::GetMachineSpeed`):
 /// above the score's 1000 MHz threshold, unmeasured (`TestClockSpeed`
 /// samples the CPU's time-stamp counter; D533).
@@ -394,6 +504,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generic_effect_perf_is_one_minus_the_option() {
+        assert_eq!(generic_effect_perf(0.0), 1.0);
+        assert_eq!(generic_effect_perf(1.0), 0.0);
+        assert_eq!(generic_effect_perf(0.3), (1.0 - f64::from(0.3f32)) as f32);
+    }
+
+    #[test]
     fn the_machine_score_is_the_lesser_of_the_device_and_the_cpu() {
         // Hardware transform and lighting: the CPU decides.
         assert!((machine_graphics_level(1, 0, 2000) - 1.0).abs() < f32::EPSILON);
@@ -405,6 +522,57 @@ mod tests {
         assert!((machine_graphics_level(0, 32 << 20, 2000) - 0.75).abs() < f32::EPSILON);
         assert!((machine_graphics_level(0, 16 << 20, 2000) - 0.5).abs() < f32::EPSILON);
         assert!((machine_graphics_level(0, 32 << 20, 900) - 0.6).abs() < f32::EPSILON);
+    }
+
+    /// The owner's file (every sound option at 1.00) gives the C++ values:
+    /// the volumes at 1, level of detail 0, 3D sounds on, a distance scale
+    /// of 1 and a cap of 100 submitted sounds; lower values map as the
+    /// reference's applies do; an option never applied is `None`.
+    #[test]
+    fn the_sound_options_apply_as_the_reference() {
+        let mut options = PerfOptions::default();
+        assert_eq!(options.sound(), PerfSound::default(), "never applied");
+        let set = |options: &mut PerfOptions, name: &[u8], v: f32| {
+            let i = PerfOptions::find(name).expect("an option");
+            options.options[i].value = v;
+        };
+        for name in [
+            &b"sound_max_dist_scale"[..],
+            b"sound_level_of_detail",
+            b"USE_3D_SOUNDS",
+            b"audio_music",
+            b"audio_ambient",
+            b"audio_sfx",
+            b"audio_interface",
+            b"audio_voice",
+            b"max_submitted_sounds",
+        ] {
+            set(&mut options, name, 1.0);
+        }
+        options.apply_changed();
+        assert_eq!(
+            options.sound(),
+            PerfSound {
+                volumes: [Some(1.0); 5],
+                max_distance_scale: Some(1.0),
+                lod: Some(0),
+                use_3d_sounds: Some(1.0),
+                max_submitted_sounds: Some(100),
+            }
+        );
+        set(&mut options, b"sound_level_of_detail", 0.5);
+        set(&mut options, b"max_submitted_sounds", 0.32);
+        set(&mut options, b"audio_voice", 0.25);
+        set(&mut options, b"audio_music", 0.0);
+        options.apply_changed();
+        let sound = options.sound();
+        assert_eq!(sound.lod, Some(1));
+        assert_eq!(sound.max_submitted_sounds, Some(32));
+        assert_eq!(sound.volumes[4], Some(0.25), "voice is the fifth");
+        assert_eq!(sound.volumes[2], Some(0.0), "music is the third");
+        set(&mut options, b"sound_level_of_detail", 0.0);
+        options.apply_changed();
+        assert_eq!(options.sound().lod, Some(2));
     }
 
     #[test]
@@ -421,6 +589,20 @@ mod tests {
         options.options[at].value = f32::NAN;
         options.apply_changed();
         assert!(options.skip_transition_latch());
+    }
+
+    /// `ApplyUseEnvironmentMaps`: the applied value in slot 0 when above
+    /// 0, else 0 (never applied: 0).
+    #[test]
+    fn the_envmap_slot_holds_the_option_above_0() {
+        let mut options = PerfOptions::default();
+        assert_eq!(options.envmap_slot(), 0.0);
+        let at = PerfOptions::find(b"use_environment_maps").unwrap();
+        for (value, slot) in [(1.0, 1.0), (0.5, 0.5), (0.0, 0.0)] {
+            options.options[at].value = value;
+            options.apply_changed();
+            assert_eq!(options.envmap_slot(), slot, "{value}");
+        }
     }
 
     #[test]
@@ -458,6 +640,32 @@ mod tests {
         assert_eq!(back.applied(b"DitherControl"), Some(0.25));
         assert_eq!(back.applied(b"MipFilterControlCallback"), Some(0.38));
         assert_eq!(PerfOptions::find_by_ids(0), Some(3));
+    }
+
+    /// A current `PerfOptions.ini` applies its `DIFFICULTY_SCALE` at load
+    /// (`LoadPerfOptions`' `ApplyChangedPerfOptions`), so the login asks
+    /// the server for the saved value (`GetPerfOptionSlot(6)`); the
+    /// first-run seed runs only without a current file.
+    #[test]
+    fn a_saved_difficulty_scale_is_applied_at_load() {
+        let mut saved = PerfOptions::default();
+        let at = PerfOptions::find(b"DIFFICULTY_SCALE").unwrap();
+        for o in &mut saved.options {
+            o.value = 0.0;
+        }
+        saved.options[at].value = 1.0;
+        saved.apply_changed();
+        let display = PerfDisplay {
+            width: 1024,
+            height: 768,
+            color_bpp: 32,
+            depth_bpp: 24,
+        };
+        let mut back = PerfOptions::default();
+        assert_eq!(back.difficulty_slot(), 0.0);
+        let applied = back.load(Some(saved.save(&display)), None).unwrap();
+        assert!(applied.contains(&at));
+        assert_eq!(back.difficulty_slot(), 1.0);
     }
 
     #[test]

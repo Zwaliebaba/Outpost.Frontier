@@ -420,7 +420,7 @@ fn the_fire_commands_pick_their_launchers() {
             create_id(b"he01"),
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         );
     }
     let mut effects = SpaceEffects {
