@@ -293,7 +293,7 @@ pub struct ProjectileSpawn {
     pub angular_velocity: Vector,
 }
 
-fn simple_for(root: &Root) -> Simple {
+pub(crate) fn simple_for(root: &Root) -> Simple {
     Simple {
         max_hit_pts: root.hit_pts,
         type_bits: root.object_type,
