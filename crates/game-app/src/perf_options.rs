@@ -136,6 +136,26 @@ fn ftol_float(value: f64) -> i32 {
     trunc_to_i32(f64::from(value as f32))
 }
 
+/// What the perf options' sound applies left (`ApplyAudioSfx` and the
+/// other volumes, `ApplySoundMaxDistScale`, `ApplySoundLevelOfDetail`,
+/// `ApplyUse3dSounds`, `ApplyMaxSubmittedSounds`): `None` for an option
+/// never applied, whose reader keeps its first-run value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PerfSound {
+    /// The `audio_*` volumes (0..1) in `set_category_volume`'s order:
+    /// sfx, interface, music, ambient, voice.
+    pub volumes: [Option<f32>; 5],
+    /// Perf slot 2.
+    pub max_distance_scale: Option<f32>,
+    /// `SetClientSoundLod(floor(2 * (1 - v)))`.
+    pub lod: Option<i32>,
+    /// Perf slot 4.
+    pub use_3d_sounds: Option<f32>,
+    /// `G_MaxSubmittedSounds`: `v * 100 + 0.5` truncated, the product and
+    /// sum at extended precision.
+    pub max_submitted_sounds: Option<i32>,
+}
+
 impl PerfOptions {
     /// `FindPerfOption`: the first option named exactly `name`.
     #[must_use]
@@ -154,6 +174,36 @@ impl PerfOptions {
     #[must_use]
     pub fn applied(&self, name: &[u8]) -> Option<f32> {
         Self::find(name).map(|i| self.options[i].applied)
+    }
+
+    /// The applied value of `name`, `None` while it was never applied
+    /// (the registry's -1).
+    fn applied_set(&self, name: &[u8]) -> Option<f32> {
+        self.applied(name)
+            .filter(|v| v.to_bits() != (-1.0f32).to_bits())
+    }
+
+    /// The sound code's values as the options' applies set them.
+    #[must_use]
+    pub fn sound(&self) -> PerfSound {
+        let volume = |name: &[u8]| self.applied_set(name);
+        PerfSound {
+            volumes: [
+                volume(b"audio_sfx"),
+                volume(b"audio_interface"),
+                volume(b"audio_music"),
+                volume(b"audio_ambient"),
+                volume(b"audio_voice"),
+            ],
+            max_distance_scale: self.applied_set(b"sound_max_dist_scale"),
+            lod: self
+                .applied_set(b"sound_level_of_detail")
+                .map(|v| trunc_to_i32((2.0 * (1.0 - f64::from(v))).floor())),
+            use_3d_sounds: self.applied_set(b"USE_3D_SOUNDS"),
+            max_submitted_sounds: self
+                .applied_set(b"max_submitted_sounds")
+                .map(|v| trunc_to_i32(f64::from(v) * 100.0 + 0.5)),
+        }
     }
 
     /// `GfScriptSequenceSkipLatch` (`gf_script_object.cpp:45-62`): set
@@ -405,6 +455,57 @@ mod tests {
         assert!((machine_graphics_level(0, 32 << 20, 2000) - 0.75).abs() < f32::EPSILON);
         assert!((machine_graphics_level(0, 16 << 20, 2000) - 0.5).abs() < f32::EPSILON);
         assert!((machine_graphics_level(0, 32 << 20, 900) - 0.6).abs() < f32::EPSILON);
+    }
+
+    /// The owner's file (every sound option at 1.00) gives the C++ values:
+    /// the volumes at 1, level of detail 0, 3D sounds on, a distance scale
+    /// of 1 and a cap of 100 submitted sounds; lower values map as the
+    /// reference's applies do; an option never applied is `None`.
+    #[test]
+    fn the_sound_options_apply_as_the_reference() {
+        let mut options = PerfOptions::default();
+        assert_eq!(options.sound(), PerfSound::default(), "never applied");
+        let set = |options: &mut PerfOptions, name: &[u8], v: f32| {
+            let i = PerfOptions::find(name).expect("an option");
+            options.options[i].value = v;
+        };
+        for name in [
+            &b"sound_max_dist_scale"[..],
+            b"sound_level_of_detail",
+            b"USE_3D_SOUNDS",
+            b"audio_music",
+            b"audio_ambient",
+            b"audio_sfx",
+            b"audio_interface",
+            b"audio_voice",
+            b"max_submitted_sounds",
+        ] {
+            set(&mut options, name, 1.0);
+        }
+        options.apply_changed();
+        assert_eq!(
+            options.sound(),
+            PerfSound {
+                volumes: [Some(1.0); 5],
+                max_distance_scale: Some(1.0),
+                lod: Some(0),
+                use_3d_sounds: Some(1.0),
+                max_submitted_sounds: Some(100),
+            }
+        );
+        set(&mut options, b"sound_level_of_detail", 0.5);
+        set(&mut options, b"max_submitted_sounds", 0.32);
+        set(&mut options, b"audio_voice", 0.25);
+        set(&mut options, b"audio_music", 0.0);
+        options.apply_changed();
+        let sound = options.sound();
+        assert_eq!(sound.lod, Some(1));
+        assert_eq!(sound.max_submitted_sounds, Some(32));
+        assert_eq!(sound.volumes[4], Some(0.25), "voice is the fifth");
+        assert_eq!(sound.volumes[2], Some(0.0), "music is the third");
+        set(&mut options, b"sound_level_of_detail", 0.0);
+        options.apply_changed();
+        assert_eq!(options.sound().lod, Some(2));
     }
 
     #[test]
