@@ -63,7 +63,7 @@ pub const EVENTS: [u32; 16] = [
     0x5f, 0x21, 0x22, 0xcc, 0x54, 0x58, 0x59, 0x8b, 0x24, 0x25, 0x26, 0xbb, 0xc9, 0xca, 0x23, 0x8a,
 ];
 /// `SUBOBJ_ID_NONE`.
-pub const SUBOBJ_ID_NONE: u16 = 0xffff;
+pub const SUBOBJ_ID_NONE: u16 = game_sim::equip::SUBOBJ_ID_NONE;
 
 /// `kAnimSeconds`.
 const ANIM_SECONDS: f32 = 0.3;
@@ -605,6 +605,10 @@ pub struct TargetView {
     /// More than 10 km from the player's ship (the squared distance above
     /// `kFarTargetSquared`).
     pub far: bool,
+    /// `SyncPlayerTarget`'s test of the view: the target has no client
+    /// object (`ClientObjDb_FindObject(id, 0)`; the client removes a done
+    /// object at once, so "gone" covers the reference's done flag).
+    pub lost: bool,
     /// What the view camera and the sub-target pick read.
     pub geometry: view_camera::ViewGeometry,
 }
@@ -1458,12 +1462,13 @@ impl Widget for HudTarget {
                 self.slot12(ui);
             }
         }
-        // `SyncPlayerTarget`, then the clear of a target that is a ship
-        // cloaked to at least 1 or more than 10 km away (`ClearTargetOf`):
-        // the panel sees the target gone at once, the client clears it
-        // after the interface's update, before the server's tick.
+        // `SyncPlayerTarget` (its clear of a target without a client
+        // object), then the clear of a target that is a ship cloaked to at
+        // least 1 or more than 10 km away (`ClearTargetOf`): the panel sees
+        // the target gone at once, the client clears it after the
+        // interface's update, before the server's tick.
         if let Some(Some(view)) = self.player_target.as_ref()
-            && (view.cloaked || view.far)
+            && (view.lost || view.cloaked || view.far)
         {
             self.pending_lost_clear = Some(view.id);
             self.player_target = Some(None);

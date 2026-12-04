@@ -94,6 +94,11 @@ pub struct SpaceEffects {
     pub light_db: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
     /// The objects whose effect lists the frame swept (drawn this frame).
     pub swept: Vec<crate::objects::GameobjKey>,
+    /// The effects' game lights (`G_GameLightHead` without the system's
+    /// lights, which the scene keeps).
+    pub game_lights: crate::game_light::GameLights,
+    /// The light animations (`fx\lightanim.ini`).
+    pub light_anims: Option<std::rc::Rc<crate::game_light::LightAnimDb>>,
 }
 
 /// One sun of the frame: where its solar is and what its draw reads
@@ -364,6 +369,8 @@ impl Default for SpaceEffects {
             equip_lights: Vec::new(),
             light_db: None,
             swept: Vec::new(),
+            game_lights: crate::game_light::GameLights::default(),
+            light_anims: None,
         }
     }
 }
