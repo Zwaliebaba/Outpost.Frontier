@@ -11,10 +11,11 @@
 //! close (`Close`), which deletes the dialog, and a quit's
 //! `DestroyWindow(g_client.window)`, which the interface's services
 //! ([`neuron_client::ui::services::UiServices::destroy_window`]) ask of the
-//! client. Left for later (D1190): the bar panel's close
-//! (`NnMainButtonOnModalOpen`), `NavBarCloseService`, the server tick's
-//! hold (`NnModalPauseGame`, `NnModalResumeGame`), `Update`'s immediate
-//! close and `Draw`'s cursor flag and overlay flush.
+//! client, the bar panel's close (`NnMainButtonOnModalOpen`),
+//! `NavBarCloseService`, the server tick's hold (`NnModalPauseGame`,
+//! `NnModalResumeGame`, served by the client as the call returns) and
+//! `Draw`'s cursor flag and overlay flush. No ported window opens it with
+//! `Update`'s immediate close (0xf003).
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -169,12 +170,15 @@ impl NnExit {
         made
     }
 
-    /// `Close` and, on a quit, `DestroyWindow`: the mouse released (the
-    /// tick's resume is D1190's, the unset `ResultFn` D1296's), the dialog's
+    /// `Close` and, on a quit, `DestroyWindow`: `NnModalResumeGame` (the
+    /// server's tick resumed by the client as this returns, the cursor flag
+    /// put back), the mouse released (the unset `ResultFn` is D1296's), the dialog's
     /// tree deleted with the window back in its node, so its destructor
     /// pops the input focus and drops its events, then the game window's
     /// destruction asked of the client.
     fn close(&mut self, ui: &mut Ui, id: NodeId, answer: ExitAnswer) {
+        ui.request(crate::client::ClientRequest::ModalTick(false));
+        ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
             self.control.captured = false;
             ui.remove_capture(id);
@@ -216,7 +220,10 @@ impl Widget for NnExit {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
-        // `NnMainButtonOnModalOpen` (unless the panel is held open): D1190.
+        // `NnMainButtonOnModalOpen`, unless the panel is held open.
+        if !super::main_button::keep_panel_open(ui) {
+            super::main_button::on_modal_open(ui);
+        }
         // `NavBarCloseService(true)`: the navigation bar's open service tab.
         crate::base::nav_services::close_open_service(ui, true);
         if let Some(pause) = ui.find_by_name(super::pause::CLASS) {
@@ -232,8 +239,11 @@ impl Widget for NnExit {
             n.draw_layer = 0x6e;
             n.draw_sub_layer = 6;
         }
-        // `NnModalPauseGame`: the cursor forced on (D1190 for the tick).
-        self.cursor_draw_flag = true;
+        // `NnModalPauseGame`: the server's tick paused (the client's, as
+        // this returns), the cursor flag kept and forced on.
+        ui.request(crate::client::ClientRequest::ModalTick(true));
+        self.cursor_draw_flag = ui.cursor_drawn;
+        ui.cursor_drawn = true;
         ui.services.push_input_focus(id);
         for msg in EVENTS {
             ui.services.register_event(id, msg);
@@ -252,7 +262,13 @@ impl Widget for NnExit {
         }
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `Draw`: the cursor flag forced on, the overlay batch flushed
+    /// (`Win3DFlushBeforeOverlayDraw`), then `WinControl`'s.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if !ui.cursor_drawn {
+            ui.cursor_drawn = true;
+        }
+        host.flush_before_overlay();
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
@@ -428,6 +444,34 @@ mod tests {
             assert_eq!(click(&mut c.ui, dialog, index), Some(answer));
             assert_closed(&c, dialog, answer == ExitAnswer::Quit);
         }
+    }
+
+    fn asked(ui: &mut Ui) -> Vec<crate::client::ClientRequest> {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            asked.push(
+                *request
+                    .downcast::<crate::client::ClientRequest>()
+                    .expect("the client's"),
+            );
+        });
+        asked
+    }
+
+    /// `NnModalPauseGame` at the open and `NnModalResumeGame` at the close:
+    /// the server's tick paused and resumed through the client, the cursor
+    /// flag forced on and then put back.
+    #[test]
+    fn the_dialog_holds_the_tick_and_the_cursor_while_it_is_up() {
+        use crate::client::ClientRequest::ModalTick;
+        let mut c = client();
+        c.ui.cursor_drawn = false;
+        let dialog = open_dialog(&mut c);
+        assert!(c.ui.cursor_drawn);
+        assert_eq!(asked(&mut c.ui), [ModalTick(true)]);
+        assert_eq!(click(&mut c.ui, dialog, 1), Some(ExitAnswer::Back));
+        assert!(!c.ui.cursor_drawn, "the flag it found put back");
+        assert_eq!(asked(&mut c.ui), [ModalTick(false)]);
     }
 
     #[test]
