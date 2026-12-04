@@ -1682,6 +1682,7 @@ fn roster_rows(
             time: neuron_client::text::time::filetime_to_wstring(r.timestamp_low, r.timestamp_high),
             data,
             is_restart: r.is_restart != 0,
+            is_auto_save: r.is_auto_save != 0,
             details: RowDetails {
                 money: r.money.cast_signed(),
                 rank: r.rank.cast_signed(),
