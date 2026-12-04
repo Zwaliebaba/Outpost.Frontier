@@ -84,6 +84,7 @@ pub mod system_preloads;
 pub mod table_layouts;
 pub mod timing;
 pub mod tradelane;
+pub mod ui_sounds;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
