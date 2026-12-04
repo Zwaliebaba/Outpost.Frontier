@@ -491,6 +491,14 @@ pub fn close_open_service(ui: &mut Ui, notify: bool) {
     });
 }
 
+/// `NavBarHasServiceWindow`: with the NavBar, whether a base-service
+/// window (repair, ship dealer, news or mission vendor) is open.
+#[must_use]
+pub fn has_service_window(ui: &Ui) -> bool {
+    ui.find_by_name(b"NavBar").is_some()
+        && SERVICE_WINDOWS.iter().any(|w| ui.find_by_name(w).is_some())
+}
+
 /// `NavBarRefreshRepairTab(force)`: the NavBar's repair tab refreshed.
 pub fn refresh_bar_repair_tab(ui: &mut Ui, force: bool) {
     let Some(bar) = ui.find_by_name(b"NavBar") else {

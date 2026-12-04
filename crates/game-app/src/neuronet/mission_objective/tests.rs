@@ -22,6 +22,20 @@ fn banner(ui: &Ui, id: NodeId) -> &MissionObjectiveWindow {
     ui.widget::<MissionObjectiveWindow>(id).expect("the banner")
 }
 
+/// The banner's end as it asked the client (decision O70), other
+/// requests (the bar's tick) left out.
+fn banner_end(ui: &mut Ui) -> Vec<ClientRequest> {
+    let mut out = Vec::new();
+    ui.drain_requests(&mut |_, r| {
+        if let Ok(r) = r.downcast::<ClientRequest>()
+            && matches!(*r, ClientRequest::EndObjectiveBanner { .. })
+        {
+            out.push(*r);
+        }
+    });
+    out
+}
+
 fn text_of(ui: &Ui, id: NodeId) -> String {
     let t = banner(ui, id).text.expect("the text");
     let w = ui.widget::<TextControlWidget>(t).expect("a text control");
@@ -50,7 +64,7 @@ fn the_banner_fades_in_holds_and_fades_out_then_pops_its_objective() {
     let mut ui = ui();
     let id = open(&mut ui, false, 0.0, &[]).expect("the banner");
     let mut frames = 0;
-    while !banner(&ui, id).outcome.closed {
+    while !banner(&ui, id).closed {
         ui.update_all(0.05);
         frames += 1;
         assert!(frames < 200, "the banner never ends");
@@ -58,12 +72,15 @@ fn the_banner_fades_in_holds_and_fades_out_then_pops_its_objective() {
     // Fade-in at 0.1 a frame (11 frames), hold 2.5 s, fade-out 1 s.
     assert!((80..=90).contains(&frames), "{frames} frames");
     assert_eq!(
-        take_outcome(&mut ui, id),
-        Some(Outcome {
-            pop: true,
-            closed: true
-        })
+        banner_end(&mut ui),
+        [ClientRequest::EndObjectiveBanner {
+            window: id,
+            pop: true
+        }]
     );
+    // Once closed it asks nothing more.
+    ui.update_all(0.05);
+    assert_eq!(banner_end(&mut ui), []);
 }
 
 #[test]
@@ -82,10 +99,16 @@ fn an_open_bar_panel_cuts_the_banner_short_and_keeps_the_objective() {
     ui.update_all(0.05);
     let b = banner(&ui, id);
     assert!(b.interrupted && !b.fading_in && !b.holding);
-    while !banner(&ui, id).outcome.closed {
+    while !banner(&ui, id).closed {
         ui.update_all(0.05);
     }
-    assert_eq!(take_outcome(&mut ui, id).map(|o| o.pop), Some(false));
+    assert_eq!(
+        banner_end(&mut ui),
+        [ClientRequest::EndObjectiveBanner {
+            window: id,
+            pop: false
+        }]
+    );
 }
 
 #[test]
