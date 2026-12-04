@@ -1568,7 +1568,7 @@ impl RequestParts<'_> {
         }
         let caption = self
             .nn_arrival_text
-            .is_some_and(|c| arrival_text::caption_visible(ui, c));
+            .is_some_and(|c| arrival_text::is_caption_visible(ui, c));
         let story = &mut *self.story_star;
         if caption || mission_objective::find(ui).is_some() {
             story.idle_time = 0.0;
