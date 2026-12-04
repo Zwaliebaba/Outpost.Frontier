@@ -1170,6 +1170,18 @@ impl RequestParts<'_> {
                 down,
             } => {
                 let ship = self.player_ship();
+                // The view at the click: the space state's listener camera
+                // (its active camera), star system and the player's ship,
+                // as `Render` reads them (D1283).
+                let live = self.space.as_deref().and_then(|app| {
+                    app.cameras
+                        .active_camera()
+                        .map(|c| crate::hud::targetable_objects::PickView {
+                            listener: c.camera,
+                            system: app.system,
+                            ship,
+                        })
+                });
                 let (Some(session), Some(link)) = (self.session.as_deref_mut(), self.link.as_mut())
                 else {
                     return;
@@ -1180,6 +1192,7 @@ impl RequestParts<'_> {
                     window,
                     cursor,
                     down,
+                    live,
                     world,
                     &link.receiver.objects,
                 ) {
