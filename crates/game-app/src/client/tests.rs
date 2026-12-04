@@ -1224,3 +1224,58 @@ fn the_roster_names_only_what_the_data_knows() {
         assert!(rows.iter().all(|r| r.details.ship_name.is_none()));
     });
 }
+
+/// The pause menu's load row (`OpenNnLoadSave(1)`): the window opens in its
+/// mode over the character list the login manager asks for now (the test
+/// server answers status 3 with no records, so no row).
+#[test]
+fn the_pause_menus_load_row_opens_the_load_and_save_window() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let ui = cx.interface.ui().unwrap();
+        cx.core
+            .request_parts()
+            .serve(ui, None, Box::new(ClientRequest::OpenLoadSave(1)));
+        let ui = cx.interface.ui().unwrap();
+        let id = crate::neuronet::load_save::find(ui).expect("the window");
+        let window = ui
+            .widget::<crate::neuronet::load_save::NnLoadSave>(id)
+            .unwrap();
+        assert_eq!(window.input.mode, 1);
+        assert!(window.input.roster.rows.is_empty());
+    });
+}
+
+/// The pause menu's options row (`OpenPreferences`): the in-game
+/// preferences window opens at the next interface update with the client's
+/// context, holds the server's tick (`NnModalPauseGame`) and raises the
+/// NeuroNet screen; once it closes it resumes the game and the client
+/// deletes it.
+#[test]
+fn the_pause_menus_options_row_opens_the_in_game_preferences_window() {
+    use crate::nn_preferences::NnPreferences;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        assert!(!cx.core.clock.server_tick_paused());
+        cx.core.services.borrow_mut().open_preferences = true;
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        let id = ui.find_by_name(b"NN_Preferences").expect("the window");
+        assert!(ui.widget::<NnPreferences>(id).unwrap().state.in_game);
+        assert!(cx.core.nn_screen_up);
+        assert!(cx.core.clock.server_tick_paused());
+        // Main Menu in game: closed, the screen down.
+        {
+            let w = ui.widget_mut::<NnPreferences>(id).unwrap();
+            w.state.closed = true;
+            w.state.screen_up = false;
+        }
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        assert!(ui.find_by_name(b"NN_Preferences").is_none());
+        assert!(!cx.core.nn_screen_up);
+        assert!(!cx.core.clock.server_tick_paused());
+    });
+}

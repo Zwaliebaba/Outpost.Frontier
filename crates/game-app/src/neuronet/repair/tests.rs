@@ -86,3 +86,51 @@ fn grouped_numbers_take_commas_and_zero_padding() {
     assert_eq!(text(12_000_042), "12,000,042");
     assert_eq!(text(-5), "");
 }
+
+#[test]
+fn the_players_state_needs_repair_unless_only_hp_class_one_items_are_damaged() {
+    use game_sim::data::archetype::equipment::Equipment;
+    use game_sim::protocol::records::{CollisionGroup, EquipRecord};
+
+    // An engine is internal (hp class 2); a gun without a projectile has
+    // hp type 0, class 1, which is never repaired.
+    let all = BTreeMap::from([(10, Equipment::new(0xC)), (11, Equipment::new(0x11))]);
+    assert_eq!(equipment_hp_class(10, &all), 2);
+    assert_eq!(equipment_hp_class(11, &all), 1);
+    assert_eq!(equipment_hp_class(12, &all), 0);
+    let item = |arch_id, health| EquipRecord {
+        arch_id,
+        health,
+        count: 1,
+        ..EquipRecord::default()
+    };
+    let whole = [CollisionGroup { id: 1, health: 1.0 }];
+    assert!(!player_state_needs_repair(
+        1.0,
+        &whole,
+        &[item(10, 1.0)],
+        &all
+    ));
+    assert!(!player_state_needs_repair(
+        1.0,
+        &whole,
+        &[item(11, 0.5)],
+        &all
+    ));
+    assert!(player_state_needs_repair(
+        1.0,
+        &whole,
+        &[item(10, 0.5)],
+        &all
+    ));
+    // An unknown archetype is class 0, repaired.
+    assert!(player_state_needs_repair(
+        1.0,
+        &whole,
+        &[item(12, 0.5)],
+        &all
+    ));
+    assert!(player_state_needs_repair(0.5, &whole, &[], &all));
+    let dented = [CollisionGroup { id: 1, health: 0.9 }];
+    assert!(player_state_needs_repair(1.0, &dented, &[], &all));
+}
