@@ -470,12 +470,18 @@ impl HudManeuvers {
             })),
             0x45 => self.pending.push(C::ToggleCruise),
             // USER_CANCEL: the main button's open panel takes it first;
-            // with a maneuver or cruise running, it cancels them. (The
-            // turret view's 0xbf is D1112's; a failed free-flight request
+            // the turret view (without the rear view) is left through
+            // `HudPostCommand(0xbf, 0)`; with a maneuver or cruise
+            // running, it cancels them. (A failed free-flight request
             // answering false is D2005's.)
             0x0f => {
                 if main_button_has_active_panel(ui) {
                     return false;
+                }
+                let (turret, rear) = super::status_views(ui);
+                if !rear && turret {
+                    ui.post_command(0xbf);
+                    return true;
                 }
                 let maneuver = current != -1 && current != 0x13;
                 if maneuver || flight.cruise_active {
@@ -1149,5 +1155,29 @@ mod tests {
         // The keys' ids are the keymap's.
         assert_eq!(crate::keymap::nickname_id(b"USER_MANEUVER_DOCK"), 0x79);
         assert!(!on_event(&mut ui, 0x1234, gates(true)));
+        // USER_CANCEL in the turret view (not the rear view) leaves it
+        // (`HudPostCommand(0xbf, 0)`) and queues nothing more.
+        let status = ui.alloc(Some(Box::new(crate::hud::status::HudStatus::default())));
+        ui.register(status);
+        ui.widget_mut::<crate::hud::status::HudStatus>(status)
+            .unwrap()
+            .state
+            .turret_view = true;
+        assert!(on_event(&mut ui, 0x0f, gates(true)));
+        let mut posted = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            if let Ok(p) = request.downcast::<neuron_client::ui::tree::PostedCommand>() {
+                posted.push(p.0);
+            }
+        });
+        assert_eq!(posted, [0xbf]);
+        assert!(ui.widget::<HudManeuvers>(id).unwrap().pending.is_empty());
+        // With the rear view up too, the cancel goes on as before.
+        ui.widget_mut::<crate::hud::status::HudStatus>(status)
+            .unwrap()
+            .state
+            .rear_view = true;
+        assert!(on_event(&mut ui, 0x0f, gates(true)));
+        assert_eq!(ui.pending_requests(), 0);
     }
 }

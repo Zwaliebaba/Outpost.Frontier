@@ -294,8 +294,10 @@ fn run_callback(
             CameraDone::CharacterBehaviorStopped { role } => {
                 nav.open_role_dealer(ui, role, room, calls);
             }
-            // `tick_room_scene` takes the launch script's stop itself.
-            CameraDone::LaunchScriptStopped => {}
+            // `tick_room_scene` takes the launch script's stop itself; the
+            // landing's sets the ship's script state back, which only walk
+            // mode reads.
+            CameraDone::LaunchScriptStopped | CameraDone::LandingScriptStopped => {}
         },
     );
 }

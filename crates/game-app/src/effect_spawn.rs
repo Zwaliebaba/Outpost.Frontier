@@ -9,8 +9,9 @@
 //! (`{arch, sound, particle, light}`) holds a reference to each part; an
 //! owner's list holds companions for the effects attached to it.
 //!
-//! The particle and sound parts are ported. The light part is not yet: a
-//! spawn whose only part would be the light makes nothing (D1406).
+//! The light is a game light ([`crate::game_light`]): a point light of the
+//! archetype's colour and radius, with its `lgt_effect` animation, which
+//! lives in the frame's light list until the animation ends.
 
 use neuron_client::audio::client::SourceKey;
 use neuron_client::render::effects::host::{ParticleHost, ParticleVis};
@@ -21,6 +22,7 @@ use neuron_core::math::{Transform, Vector};
 use crate::audio::SoundSources;
 use crate::effect_arch::{EffectArch, EffectArchDb, VisEffectArch};
 use crate::fx_host::FxHost;
+use crate::game_light::GameLightId;
 use crate::space_effects::{SpaceEffects, walk_frame};
 
 /// The game options a spawn reads.
@@ -45,11 +47,14 @@ pub struct Companion {
     /// +0x08 when the slot holds a beam instead (the beam weapons'
     /// companion, `CliBeamActivateEffects`): at most one of the two is set.
     pub beam: Option<EffectId>,
+    /// +0x0c the game light.
+    pub light: Option<GameLightId>,
 }
 
 impl Companion {
-    /// `CreateEffectCompanionAlive`: a particle that is not dead, or a
-    /// sound that is playing (the light part is not ported, D1406).
+    /// `CreateEffectCompanionAlive`: a particle that is not dead, a sound
+    /// that is playing, or a light with no animation bound (as the
+    /// reference tests `Anim.Keys`, an animating light does not count).
     #[must_use]
     pub fn alive(&self, effects: &SpaceEffects, sounds: &dyn SoundSources) -> bool {
         let particle = self
@@ -62,6 +67,10 @@ impl Companion {
             .map(|b| b.base.flags);
         particle.or(beam).is_some_and(|flags| flags & 2 == 0)
             || self.sound.is_some_and(|s| sounds.is_active(s))
+            || self
+                .light
+                .and_then(|id| effects.game_lights.get(id))
+                .is_some_and(|l| !l.animating())
     }
 
     /// A copy with its own references (`CliEffectListCopyPayload`).
@@ -76,12 +85,16 @@ impl Companion {
         if let Some(s) = self.sound {
             sounds.add_ref(s);
         }
+        if let Some(id) = self.light {
+            effects.game_lights.add_ref(id);
+        }
         *self
     }
 
     /// `CliEffectCompanionArmStop`: the effect killed (its slot 1, a
-    /// particle's or a beam's), and the sound detached
-    /// (`SetPose(-1, identity)`) and stopped.
+    /// particle's or a beam's), the sound detached
+    /// (`SetPose(-1, identity)`) and stopped, and the light's animation
+    /// unbound and the light disabled.
     pub fn arm_stop(&self, effects: &mut SpaceEffects, host: &dyn EffectHost, fx: &mut dyn FxHost) {
         if let Some(id) = self.particle {
             let SpaceEffects {
@@ -109,6 +122,10 @@ impl Companion {
             fx.set_pose(s, None, &Transform::IDENTITY.to_words());
             fx.stop(s);
         }
+        if let Some(id) = self.light {
+            effects.game_lights.anim_detach(id);
+            effects.game_lights.disable(id);
+        }
     }
 
     /// `CliEffectCompanionClear`: each reference released, the companion
@@ -122,6 +139,9 @@ impl Companion {
         }
         if let Some(s) = self.sound.take() {
             fx.release(s);
+        }
+        if let Some(id) = self.light.take() {
+            effects.game_lights.release(id);
         }
         self.arch = None;
     }
@@ -162,6 +182,7 @@ impl EffectList {
             n.particle == companion.particle
                 && n.beam == companion.beam
                 && n.sound == companion.sound
+                && n.light == companion.light
         }) else {
             return false;
         };
@@ -209,8 +230,8 @@ impl EffectList {
     /// to the end of the new owner's list and follows the new owner;
     /// every other is stopped and released. The node's instance is its
     /// particle's, else its sound's attach handle; a node with neither, or
-    /// attached to no instance (-1), stays. (The light part is not ported,
-    /// D1406.)
+    /// attached to no instance (-1), stays (a light-only node, whose
+    /// instance the reference reads from address 0x40, stays too).
     pub fn detach_part(
         &mut self,
         part: i32,
@@ -526,6 +547,26 @@ pub fn create_one_shot(
     let mut particle = None;
     let make_particle = wants_particle(db, arch, options);
     let mut sound = arch.snd_effect.and_then(|_| fx.create_source_3d());
+    // The factory's slot 2 for `lgt_radius` above 0, placed as the
+    // particle is: at the instance (`CliExplosionAttachLocalXform`) or in
+    // the world with the velocity (`GameLightSetFreeMotionOffset`).
+    let mut light = (arch.lgt_radius > 0.0).then(|| effects.game_lights.create());
+    if let Some(l) = light {
+        match placement {
+            Placement::Attached {
+                engine_index,
+                local,
+                ..
+            } => effects
+                .game_lights
+                .attach_local(l, engine_index, local, host),
+            Placement::World { local, velocity } => {
+                effects
+                    .game_lights
+                    .place_world(l, local, velocity.to_words());
+            }
+        }
+    }
     if let Some(s) = sound {
         match placement {
             Placement::Attached {
@@ -598,11 +639,15 @@ pub fn create_one_shot(
     {
         effects.sound_frames.note(instance, owner, s);
     }
+    if let Some(l) = light {
+        light = start_light(effects, arch, l);
+    }
     let mut local = Companion {
         arch: Some(arch.nickname_id),
         sound,
         particle,
         beam: None,
+        light,
     };
     if !local.alive(effects, fx) {
         local.clear(effects, fx);
@@ -614,6 +659,40 @@ pub fn create_one_shot(
     }
     local.clear(effects, fx);
     Some(out)
+}
+
+/// The spawn's light started: a point light (type 1 with bit 0) of the
+/// archetype's colour and radius, enabled, with the `lgt_effect` animation
+/// bound (`lgt_range_scale` its intensity scale, `lgt_time_scale` its time
+/// scale) when the animations have it; `None` when it does not enable.
+fn start_light(
+    effects: &mut SpaceEffects,
+    arch: &EffectArch,
+    l: GameLightId,
+) -> Option<GameLightId> {
+    if let Some(g) = effects.game_lights.get_mut(l) {
+        g.light.set_type(1, true);
+        let [r, g_, b, _] = arch.lgt_color;
+        g.light.set_color_bytes([r, g_, b]);
+        g.light.set_radius(arch.lgt_radius);
+    }
+    if !effects.game_lights.enable(l) {
+        effects.game_lights.release(l);
+        return None;
+    }
+    if !arch.lgt_effect.is_empty()
+        && let Some(anims) = effects.light_anims.clone()
+        && let Some(index) = anims.find(&arch.lgt_effect)
+    {
+        effects.game_lights.attach_anim(
+            l,
+            &anims.anims[index],
+            arch.lgt_range_scale,
+            arch.lgt_time_scale,
+            0.0,
+        );
+    }
+    Some(l)
 }
 
 #[cfg(test)]
@@ -687,6 +766,105 @@ mod tests {
         assert_eq!(p.base.watch, Some(7));
         assert_eq!(list.nodes.len(), 1);
         assert_eq!(list.nodes[0].particle, Some(id));
+    }
+
+    /// A light-only archetype: radius 40, orange, with `lgt_effect` when
+    /// `anim`.
+    fn light_arch(anim: bool) -> EffectArch {
+        EffectArch {
+            nickname_id: 9,
+            lgt_radius: 40.0,
+            lgt_color: [255, 128, 0, 255],
+            lgt_effect: if anim { b"flash".to_vec() } else { Vec::new() },
+            ..EffectArch::default()
+        }
+    }
+
+    fn light_effects() -> SpaceEffects {
+        SpaceEffects {
+            light_anims: Some(std::rc::Rc::new(crate::game_light::LightAnimDb::load(
+            b"lightanim.ini",
+            b"[LightAnim]\nname = flash\nframe = 0, 255, 255, 255, 1\nframe = 1, 0, 0, 0, 0.5\n"
+                .to_vec(),
+        ))),
+            ..SpaceEffects::default()
+        }
+    }
+
+    #[test]
+    fn a_steady_light_lives_in_its_companion_and_the_list_puts_it_out() {
+        let (db, _) = db();
+        let arch = light_arch(false);
+        let mut effects = light_effects();
+        let mut list = EffectList::default();
+        let mut local = Transform::IDENTITY;
+        local.translation = Vector::new(1.0, 2.0, 3.0);
+        let placement = Placement::Attached {
+            owner: Some(7),
+            engine_index: 3,
+            local,
+        };
+        let companion = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            placement,
+            Some(&mut list),
+            ON,
+            true,
+            &Alive,
+            &mut no_fx(),
+        )
+        .expect("made")
+        .expect("the companion");
+        let id = companion.light.expect("a light");
+        let light = effects.game_lights.get(id).expect("live");
+        // The list's, the node's and the companion's references.
+        assert_eq!(light.refs, 3);
+        assert!(light.light.enabled());
+        assert_eq!(light.light.position, [1.0, 2.0, 3.0]);
+        assert_eq!(light.light.d3d.range, 40.0);
+        assert_eq!(light.light.d3d.diffuse[1], 128.0 / 255.0);
+        assert!(companion.alive(&effects, &no_fx()));
+        assert_eq!(effects.game_lights.enabled_lights().len(), 1);
+        list.clear(None, &mut effects, &Alive, &mut no_fx());
+        assert!(effects.game_lights.enabled_lights().is_empty());
+        assert_eq!(effects.game_lights.get(id).expect("held").refs, 1);
+        let mut companion = companion;
+        companion.clear(&mut effects, &mut no_fx());
+        assert!(effects.game_lights.is_empty());
+    }
+
+    #[test]
+    fn an_animated_light_alone_makes_no_companion_but_burns_out_in_the_list() {
+        let (db, _) = db();
+        let arch = light_arch(true);
+        let mut effects = light_effects();
+        let placement = Placement::World {
+            local: Transform::IDENTITY,
+            velocity: Vector::new(2.0, 0.0, 0.0),
+        };
+        let made = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            placement,
+            None,
+            ON,
+            true,
+            &Alive,
+            &mut no_fx(),
+        );
+        // An animating light does not keep the spawn alive.
+        assert!(made.is_none());
+        assert_eq!(effects.game_lights.enabled_lights().len(), 1);
+        effects.game_lights.tick_all(0.5, &Alive);
+        let lights = effects.game_lights.enabled_lights();
+        assert_eq!(lights[0].position, [1.0, 0.0, 0.0]);
+        // Halfway through: range 40 * 0.75.
+        assert_eq!(lights[0].d3d.range, 30.0);
+        effects.game_lights.tick_all(0.6, &Alive);
+        assert!(effects.game_lights.is_empty());
     }
 
     #[test]
@@ -853,6 +1031,7 @@ mod tests {
             sound: None,
             particle: None,
             beam: Some(id),
+            light: None,
         };
         assert!(companion.alive(&effects, &no_fx()));
         let mut copy = companion.copy(&mut effects, &mut no_fx());

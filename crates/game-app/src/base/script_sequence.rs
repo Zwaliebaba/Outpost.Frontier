@@ -475,6 +475,12 @@ pub trait RoomSource {
     fn room_prop(&self, _room: u32, _name: &[u8]) -> Option<RoomPropRef> {
         None
     }
+    /// `GfObjectShip()` as a script in `room` finds it: `None` without a
+    /// player's ship on a pad; else its engine instance (`None` without
+    /// an engine).
+    fn player_ship(&self, _room: u32) -> Option<Option<InstanceId>> {
+        None
+    }
     /// The room's character `find` names
     /// ([`RoomRuntime::find_character`]).
     fn room_character(
@@ -493,6 +499,17 @@ pub trait RoomSource {
 pub struct RoomPropRef {
     pub instance: Option<InstanceId>,
     pub script: Option<Arc<AnimScript>>,
+}
+
+/// The player's ship on one of the runtime's pads (`FRoomShipPad`'s
+/// `FObjectShip`): its engine instance.
+#[must_use]
+pub fn runtime_player_ship(runtime: &RoomRuntime) -> Option<Option<InstanceId>> {
+    runtime
+        .ships
+        .iter()
+        .find(|s| s.player)
+        .map(|s| s.object.instance())
 }
 
 /// A room runtime's props as `RoomControlFindProp` reads them.
@@ -1150,8 +1167,21 @@ impl GfScript {
                     let template = snap.template_name.unwrap_or_default();
                     let scene = sc.cx.engine.as_deref().and_then(|e| e.scene_handle());
                     if category == 1 && eq_ignore_case(template, b"PlayerShip") {
-                        // `GfObjectShip()` is null in the port's rooms (D1708).
-                        None
+                        // `SpawnCompound`: nothing without `GfObjectShip()`;
+                        // else the ship's instance, no script, category 1,
+                        // at its `HpMount` offset (`ResolveCompoundTarget`).
+                        sc.room
+                            .and_then(|r| sc.cx.rooms.player_ship(r))
+                            .and_then(|ship| {
+                                let offset = scene.as_ref().map_or(Frame::IDENTITY, |s| {
+                                    s.with_scene(|e| {
+                                        super::scene_components::ship_mount_offset(e, ship)
+                                    })
+                                });
+                                make(ComponentKind::Compound(Box::new(Compound::new(
+                                    ship, None, 1, false, offset, scene,
+                                ))))
+                            })
                     } else if reference {
                         let found = sc.room.and_then(|r| {
                             sc.cx

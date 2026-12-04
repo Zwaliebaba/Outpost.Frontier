@@ -256,6 +256,8 @@ impl RoomRuntime {
             s.apply_spatial = true;
             s.restore_camera = true;
             s.priority = 1;
+            // `FObjectShip::OnScriptStopped` with the ship.
+            s.callback = Some(super::room_camera::CameraDone::LandingScriptStopped);
             s.props_to_room = true;
             s.play(cx);
             played.sequences.push((SceneSource::Landing, id));
