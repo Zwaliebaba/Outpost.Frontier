@@ -306,3 +306,12 @@ fn a_mission_fails_when_its_last_player_dies_in_the_area() {
         assert!(rm(cx, mission).is_none_or(|r| r.pending_destroy && r.fail_reason == 3));
     });
 }
+
+/// A loot record's cargo slot starts and is reset at `SUBOBJ_ID_NONE`,
+/// Common's 0, which `pub::Player::RemoveCargo` then receives
+/// (`RandomMissionMachine.cpp:828, 875, 1984`).
+#[test]
+fn a_loot_records_cargo_slot_is_commons_subobj_id_none() {
+    assert_eq!(super::sub::SUBOBJ_ID_NONE, 0);
+    assert_eq!(SpawnRecord::default().cargo_slot, 0);
+}

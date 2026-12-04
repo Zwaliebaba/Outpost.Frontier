@@ -168,6 +168,7 @@ fn the_shots_equal_the_cpp_clients() {
         debris: std::rc::Rc::default(),
         fuses: std::rc::Rc::default(),
         lights: std::rc::Rc::default(),
+        light_anims: std::rc::Rc::default(),
     };
     let equipment = newplayer_equipment(&mut data);
     let data = Arc::new(data);

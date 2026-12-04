@@ -10,9 +10,9 @@
 //! The room runtimes are the data side of `CreateRoomRuntime`
 //! (`room_runtime`), with their props' engine instances when the host has
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
-//! its instance calls beside the UI and the sound). Not yet the host's: the base's solar and visit flags
-//! after its load (`StoryStarForgetLastObjective` and the visit tail of
-//! `SetPlayerBaseId`), the rest of the room's runtime, what the room's
+//! its instance calls beside the UI and the sound). The base's solar and
+//! the visit flags are the controller's, through its server. Not yet the
+//! host's: `StoryStarForgetLastObjective` after the base's load, the rest of the room's runtime, what the room's
 //! scene sequences do to the rest of the client (`room_scenes`,
 //! `script_sequence`, divergences D1705 and D1706), and the navigation
 //! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
@@ -45,6 +45,7 @@ use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, MotionCommand, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
+    runtime_player_ship,
 };
 use crate::audio::SoundCalls;
 use crate::cinema::Cinema;
@@ -60,6 +61,7 @@ use crate::oracle::room::{
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
 use neuron_client::audio::client::SourceKey;
+use neuron_core::scene::InstanceId;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
 const INVENTORY: &[u8] = b"NN_Inventory";
@@ -103,6 +105,9 @@ pub struct GameflowEffects {
     /// bar's scripts' `NavBar::ScriptDone` and the clicked characters'
     /// `OnBehaviorScriptStopped`.
     pub sequence_callbacks: Vec<CameraDone>,
+    /// The visit marks the bar's calls asked for, in order, which the base
+    /// flow makes through the controller's server after the bar's step.
+    pub visit_marks: Vec<super::location_controller::VisitMark>,
 }
 
 impl GameflowEffects {
@@ -541,6 +546,11 @@ impl RoomSource for EnteringRoom<'_> {
             0
         }
     }
+    fn player_ship(&self, room: u32) -> Option<Option<InstanceId>> {
+        (room == self.room)
+            .then(|| runtime_player_ship(self.runtime))
+            .flatten()
+    }
     fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
         (room == self.room)
             .then(|| find_room_prop(self.runtime, name))
@@ -574,6 +584,14 @@ impl RoomSource for HostRooms<'_> {
     }
     fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
         find_room_prop(self.runtimes.get(&room)?, name)
+    }
+    /// The room's player ship, else any runtime's of the base
+    /// (`GfObjectShip`, the one player ship the pads made).
+    fn player_ship(&self, room: u32) -> Option<Option<InstanceId>> {
+        self.runtimes
+            .get(&room)
+            .and_then(runtime_player_ship)
+            .or_else(|| self.runtimes.values().find_map(runtime_player_ship))
     }
     fn room_character(
         &self,
@@ -1033,8 +1051,8 @@ impl LocationHost for ClientLocationHost<'_> {
     fn rand(&mut self) -> i32 {
         self.rand.rand()
     }
-    /// The base's solar and visit flags are not the host's yet (module
-    /// documentation).
+    /// `StoryStarForgetLastObjective` is not the host's yet (module
+    /// documentation); the solar and its visit flags are the controller's.
     fn base_loaded(&mut self, _base: u32) {}
     fn sync_failed(&mut self) {
         self.sync_failed = true;
@@ -1342,6 +1360,9 @@ impl LocationHost for ClientLocationHost<'_> {
     }
     fn take_rtc_done(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.rtc_done)
+    }
+    fn take_visit_marks(&mut self) -> Vec<super::location_controller::VisitMark> {
+        std::mem::take(&mut self.effects.visit_marks)
     }
     fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
         std::mem::take(&mut self.mission_responses)
@@ -1668,6 +1689,7 @@ impl LocationHost for ClientLocationHost<'_> {
             voices: Vec::new(),
             notify: Vec::new(),
             starts: Vec::new(),
+            visits: Vec::new(),
         };
         ui.with_widget(bar, (), |w, ui| {
             if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
@@ -1678,9 +1700,11 @@ impl LocationHost for ClientLocationHost<'_> {
             notify,
             starts,
             launch,
+            visits,
             voices,
             ..
         } = calls;
+        self.effects.visit_marks.extend(visits);
         self.voice_requests.extend(voices);
         self.hand_panel_hold();
         if launch {
@@ -2013,9 +2037,11 @@ struct NavCalls<'b> {
     notify: Vec<i32>,
     /// The sequences the bar's step started, in order, played after it.
     starts: Vec<NavStart>,
+    /// The visit marks of the bar's step, in order.
+    visits: Vec<super::location_controller::VisitMark>,
 }
 
-/// A sequence a NavBar step started (D1720, D1721).
+/// A sequence a NavBar step started (D1721).
 enum NavStart {
     /// `StartScript`'s script: the name, fade and letterbox.
     Script {
@@ -2116,6 +2142,14 @@ impl NavBarCalls for NavCalls<'_> {
     }
     fn select_object(&mut self, key: u32) {
         self.starts.push(NavStart::Select(key));
+    }
+    fn mark_base_visit(&mut self, flag: u8) {
+        self.visits
+            .push(super::location_controller::VisitMark::Base(flag));
+    }
+    fn mark_faction_met(&mut self, faction: u32) {
+        self.visits
+            .push(super::location_controller::VisitMark::Faction(faction));
     }
     /// `NnInventoryOpenDealer` under the NeuroNet bar's inventory button
     /// (`NnMainButtonGetPanelButton(0x66)`), then the bar's re-open of the
@@ -2411,6 +2445,7 @@ mod tests {
             voices: Vec::new(),
             notify: Vec::new(),
             starts: Vec::new(),
+            visits: Vec::new(),
         };
         for (equipment, line) in [
             (
