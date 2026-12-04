@@ -118,7 +118,15 @@ mod tests {
         // 1970-01-01 12:34:56, a Thursday.
         let t = CivilTime::from_filetime(ticks(134_774, 12, 34, 56)).unwrap();
         assert_eq!(
-            (t.year, t.month, t.day, t.hour, t.minute, t.second, t.day_of_week),
+            (
+                t.year,
+                t.month,
+                t.day,
+                t.hour,
+                t.minute,
+                t.second,
+                t.day_of_week
+            ),
             (1970, 1, 1, 12, 34, 56, 4)
         );
         // 2004-02-29, a leap day (a Sunday): 147 251 days after 1601.

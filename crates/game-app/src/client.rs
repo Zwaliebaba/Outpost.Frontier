@@ -1501,10 +1501,7 @@ fn roster_rows(
             } else {
                 r.description.clone()
             },
-            time: neuron_client::text::time::filetime_to_wstring(
-                r.timestamp_low,
-                r.timestamp_high,
-            ),
+            time: neuron_client::text::time::filetime_to_wstring(r.timestamp_low, r.timestamp_high),
             data,
             is_restart: r.is_restart != 0,
             details: RowDetails {
