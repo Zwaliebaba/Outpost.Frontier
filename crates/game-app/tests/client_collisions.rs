@@ -72,14 +72,14 @@ fn run(world: &mut World, system: u32, frames: u32) -> Vec<ClientMessage> {
 fn run_hits(world: &mut World, system: u32, frames: u32) -> (Vec<ClientMessage>, Vec<MunitionHit>) {
     let objects = ClientObjects::default();
     let mut all = Vec::new();
-    let mut hits = Vec::new();
+    let mut hits = game_app::space_frame::FrameHits::default();
     for _ in 0..frames {
         all.extend(simulate(world, &objects, system, 1, 1.0 / 30.0, &mut hits));
         if !all.is_empty() {
             break;
         }
     }
-    (all, hits)
+    (all, hits.munitions)
 }
 
 #[test]
@@ -182,4 +182,34 @@ fn two_ships_report_each_other() {
         pairs.contains(&(a_id, b_id)) && pairs.contains(&(b_id, a_id)),
         "{pairs:?}"
     );
+}
+
+/// D1117: the collision pass tells each side of a ship-to-ship collision
+/// (`Slot1a0`) with the contact point, which the player's ship's damage
+/// arrows read (`FlashFromPosition`).
+#[test]
+fn a_collision_tells_both_ships_where_it_struck() {
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let a = ship(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let b = ship(&mut world, system, Vector::new(0.0, 0.0, -40.0));
+    world.add_to_velocity(a, Vector::new(0.0, 0.0, -50.0));
+    world.add_to_velocity(b, Vector::new(0.0, 0.0, 50.0));
+    let objects = ClientObjects::default();
+    let mut hits = game_app::space_frame::FrameHits::default();
+    for _ in 0..30 {
+        let reports = simulate(&mut world, &objects, system, 1, 1.0 / 30.0, &mut hits);
+        if !reports.is_empty() {
+            break;
+        }
+    }
+    let told: Vec<ObjHandle> = hits.collisions.iter().map(|&(h, _)| h).collect();
+    assert!(told.contains(&a) && told.contains(&b), "{told:?}");
+    // The contact lies between the two ships.
+    for &(_, at) in &hits.collisions {
+        assert!(at.z < 0.0 && at.z > -40.0, "{at:?}");
+    }
+    assert!(hits.munitions.is_empty());
 }
