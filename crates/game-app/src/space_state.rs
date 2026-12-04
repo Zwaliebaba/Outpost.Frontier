@@ -1282,6 +1282,7 @@ where
                     first_person: app.cameras.active()
                         == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
                     single_player,
+                    player_state: Some(&mut link.receiver.player),
                 };
                 #[allow(clippy::cast_possible_wrap)]
                 let messages =
@@ -1533,6 +1534,7 @@ where
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
+        player_state: Some(&mut link.receiver.player),
     };
     let (lines, messages) =
         crate::weapons_fx::oracle_fire(&mut app.weapons, &mut cx, ship, distance, frame);
@@ -1597,6 +1599,7 @@ pub fn remote_fire<T>(
             first_person: app.cameras.active()
                 == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
             single_player,
+            player_state: Some(&mut link.receiver.player),
         };
         let _ = app
             .weapons
@@ -1674,6 +1677,7 @@ pub fn hud_fire<T, S>(
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
+        player_state: Some(&mut link.receiver.player),
     };
     let mut messages = Vec::new();
     for fire in fires {
