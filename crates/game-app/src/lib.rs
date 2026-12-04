@@ -791,6 +791,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .jumps
                 .player_tunnel(l.receiver.player.character_id)
         });
+        let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
+            l.receiver
+                .jumps
+                .player_in_tunnel(l.receiver.player.character_id)
+                .is_some()
+        });
         let view = cx
             .core
             .session
@@ -805,6 +811,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         objects,
                         view,
                         tunnel,
+                        in_tunnel,
                     })
                 }
                 _ => space_effects::Frame::Free(effects),
