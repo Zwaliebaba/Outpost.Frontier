@@ -12,9 +12,11 @@
 //! `Draw`'s conditions and `SetProperty`'s 0x4f while animating. The panel
 //! windows are made by the owner's [`PanelMaker`] (the reference's
 //! `WinFactoryCreate` reads the client's globals in each window's
-//! `Create`). Still out (D1135): `Update`'s story star tick and voice queue,
-//! `OnEvent` 0x6e's objective requeue, `Draw`'s `NavMapPostPendingOpen`,
-//! `OpenPanel`'s `NavBarCloseService` and the multiplayer trade's end.
+//! `Create`), `OnEvent` 0x6e's objective requeue and the icons' and the
+//! dealer's posted commands (`HudPostCommand`, the client's dispatch as
+//! the call returns, decision O70). Still out: `Draw`'s
+//! `NavMapPostPendingOpen`, whose request the navigation map's focus sets
+//! (D1240, D1170), and the multiplayer trade's end (P6.1, D1135).
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -462,9 +464,12 @@ impl NnMainButton {
             return false;
         }
         match msg {
-            // `StoryStarRequeueLastObjective` (the story star's pending
-            // list, D1135).
-            0x6e => true,
+            // `StoryStarRequeueLastObjective`: the client's story star
+            // lists, served as this returns.
+            0x6e => {
+                ui.request(crate::client::ClientRequest::RequeueLastObjective);
+                true
+            }
             0x10 => {
                 self.close_panel(ui, id);
                 true
@@ -841,8 +846,8 @@ impl Widget for NnMainButton {
     /// (with their finish handlers), the story star's tick (the client's,
     /// asked as `StoryStarTick` is called: decision O70), then the
     /// inventory re-open once the dealer window has gone, or while it is
-    /// still there. The multiplayer forced mission log and the voice queue
-    /// are D1135's.
+    /// still there. The multiplayer forced mission log is P6.1's; the
+    /// voice queue runs in the client (D2022).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let dt = ui.frame_time;
@@ -869,7 +874,7 @@ impl Widget for NnMainButton {
                 } else {
                     self.inventory_with_dealer = false;
                 }
-                ui.services.post_command(0x66);
+                ui.post_command(0x66);
             }
         }
     }
@@ -878,7 +883,8 @@ impl Widget for NnMainButton {
     /// letterbox, or with a NeuroNet screen up and no panel open; then the
     /// children in list order, the closing button skipped while the
     /// background shrinks and the arrived open button drawing only its
-    /// children. `NavMapPostPendingOpen` is D1135's.
+    /// children. `NavMapPostPendingOpen` comes with the map's focus request
+    /// (D1240, D1170).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if self.mouse_pick_blocked(ui) && !self.gates.nn_screen_up {
             if self.open_button.is_some() && !self.mover.is_active() && !self.keep_panel_open {
@@ -1055,6 +1061,28 @@ pub fn reset_panel(ui: &mut Ui) {
             && b.mover.finish(ui)
         {
             b.on_move_finished(ui, bar);
+        }
+    });
+}
+
+/// `G_bNnKeepPanelOpen`: the bar's flag (found by its name), false
+/// without a bar.
+#[must_use]
+pub fn keep_panel_open(ui: &Ui) -> bool {
+    ui.find_by_name(CLASS)
+        .and_then(|bar| ui.widget::<NnMainButton>(bar))
+        .is_some_and(|b| b.keep_panel_open)
+}
+
+/// `NnMainButtonOnModalOpen`: the bar's `ClosePanel` (`G_NnMainButton`,
+/// found by its name); nothing without a bar.
+pub fn on_modal_open(ui: &mut Ui) {
+    let Some(bar) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(b) = w.as_any_mut().downcast_mut::<NnMainButton>() {
+            b.close_panel(ui, bar);
         }
     });
 }

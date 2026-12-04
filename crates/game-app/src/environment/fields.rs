@@ -70,6 +70,12 @@ pub struct SpaceNebula {
     pub cloud_reaches: Vec<f32>,
     /// `+0x2a0`: the `[Fog]` colour.
     pub fog_color: [f32; 3],
+    /// `+0x2cc` and `+0x2cd`: the `[NebulaLight]` ambient bytes, when the
+    /// file names them (`GetAmbientBytes`).
+    pub ambient: Option<[u8; 3]>,
+    /// `+0x2c4` and `+0x2c8`: the `[NebulaLight]`
+    /// `sun_burnthrough_intensity` and `sun_burnthrough_scaler`.
+    pub sun_burnthrough: [f32; 2],
     /// `[BackgroundLightning]` (`+0x250` to `+0x268`); its `timer` is
     /// `+0x258`, which [`SpaceNebula::fill_fog_rgb`] runs.
     pub background_lightning: crate::environment::nebula::BackgroundLightning,
@@ -101,6 +107,8 @@ impl SpaceNebula {
             reloaded: true,
             cloud_reaches: Vec::new(),
             fog_color: [0.0; 3],
+            ambient: None,
+            sun_burnthrough: [0.5, 1.75],
             background_lightning: crate::environment::nebula::BackgroundLightning::default(),
             flashing: false,
             dt: 0.0,
@@ -147,6 +155,36 @@ impl SpaceNebula {
         let blue = r(e(blue) + e(self.fog_color[2]));
         let keep = |v: f32| if v < 1.0 { v } else { 1.0 };
         [keep(red), keep(green), keep(blue)]
+    }
+
+    /// `FogFactor(pos)`: the fog end for an object at `pos`. With an
+    /// exclusion zone the camera is in, the zone's immersion at `pos` blends
+    /// `fog_near + fog_distance` toward the fog far distance; otherwise the
+    /// far distance, over the square of the exterior factor (at least 1e-4)
+    /// when that factor is below 1.
+    #[must_use]
+    pub fn fog_end_at(&self, pos: [f32; 3]) -> f32 {
+        let far = self.fog_far;
+        if let (Some(i), Some(mgr)) = (self.exclusion, self.exclusions.as_ref())
+            && let Some(x) = mgr.zones.get(i)
+        {
+            let inside = x.zone.immersion(Vector {
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+            });
+            let span = r(e(self.fog_near) + e(self.fog_distance));
+            return r((1.0 - inside) * e(span) + inside * e(far));
+        }
+        let f = e(self.zone_exterior_factor(pos));
+        if f >= 1.0 || f.is_nan() {
+            return far;
+        }
+        let mut f2 = f * f;
+        if f2 < f64::from(0.0001f32) {
+            f2 = f64::from(0.0001f32);
+        }
+        r(e(far) / f2)
     }
 
     /// `ZoneExteriorFactor(pos)`: 0 outside the zone's bounding sphere or
@@ -221,6 +259,11 @@ pub fn system_nebulae(
         made.exclusions = exclusions;
         made.shells = shells;
         made.fog_color = nebula.fog.color;
+        made.ambient = nebula.light.ambient;
+        made.sun_burnthrough = [
+            nebula.light.sun_burnthrough_intensity,
+            nebula.light.sun_burnthrough_scaler,
+        ];
         made.background_lightning = nebula.background_lightning.clone();
         made.cloud_reaches = nebula
             .clouds
@@ -558,6 +601,27 @@ mod tests {
         let mut n = SpaceNebula::new(zone, 100.0, 0.0);
         n.fog_far = 50.0;
         n
+    }
+
+    /// `FogFactor(pos)` without an exclusion zone: the far distance from
+    /// an exterior factor of 1, else the far distance over its square (at
+    /// least 1e-4).
+    #[test]
+    fn the_fog_end_grows_toward_the_nebulas_edge() {
+        let n = sphere([0.0; 3], 1000.0);
+        let deep = n.zone_exterior_factor([0.0; 3]);
+        assert!(deep >= 1.0);
+        assert_eq!(n.fog_end_at([0.0; 3]), 50.0);
+        let p = (0..1000)
+            .map(|x| [x as f32, 0.0, 0.0])
+            .find(|&p| {
+                let f = n.zone_exterior_factor(p);
+                f > 0.0 && f < 1.0
+            })
+            .expect("a point in the nebula's edge");
+        let f = f64::from(n.zone_exterior_factor(p));
+        let want = (50.0 / (f * f).max(f64::from(0.0001f32))) as f32;
+        assert_eq!(n.fog_end_at(p), want);
     }
 
     /// `FillFogRgb`: the fog colour until the timer passes 0, then

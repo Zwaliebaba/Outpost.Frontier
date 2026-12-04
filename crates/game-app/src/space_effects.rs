@@ -77,6 +77,9 @@ pub struct SpaceEffects {
     /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn in the
     /// engine's backdrop pass.
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
+    /// Their `DrawBillboard` alpha and scale
+    /// ([`crate::space_scene::SpaceScene::star_factors`]).
+    pub star_factors: (f32, f32),
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -84,6 +87,13 @@ pub struct SpaceEffects {
     pub sun_frame: Vec<SunFrame>,
     /// The sun effects' frame-wide inputs.
     pub sun_inputs: SunInputs,
+    /// The running lights ([`crate::equip_light`]), in the order they were
+    /// made.
+    pub equip_lights: Vec<crate::equip_light::EquipLight>,
+    /// The light archetypes' companions.
+    pub light_db: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
+    /// The objects whose effect lists the frame swept (drawn this frame).
+    pub swept: Vec<crate::objects::GameobjKey>,
 }
 
 /// One sun of the frame: where its solar is and what its draw reads
@@ -347,9 +357,13 @@ impl Default for SpaceEffects {
             sound_frames: SoundFrames::default(),
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
+            star_factors: (1.0, 1.0),
             suns: std::collections::BTreeMap::new(),
             sun_frame: Vec::new(),
             sun_inputs: SunInputs::default(),
+            equip_lights: Vec::new(),
+            light_db: None,
+            swept: Vec::new(),
         }
     }
 }
@@ -520,6 +534,75 @@ impl SpaceEffects {
 }
 
 impl SpaceEffects {
+    /// The running lights' part of the frame. The lights follow the
+    /// objects' light wrappers (one made for each new seed, one whose
+    /// owner or wrapper is gone dropped). Each light of an owner the frame
+    /// swept ticks its blink by the walk's clamped `dt` (`TickDraw`) and,
+    /// with the `FLASHLIGHTS` option at 1, draws its flare with the
+    /// "shine" texture (`BuildGeometry`, `CliEquipLightDrawFlare`) at its
+    /// world frame (its instance's transform times the hardpoint's).
+    pub fn draw_lights<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        objects: &ClientObjects,
+        view: &dyn ObjectView,
+    ) {
+        use crate::equip_light::EquipLight;
+        self.equip_lights.retain(|l| {
+            objects
+                .light_seeds
+                .get(&l.owner)
+                .is_some_and(|seeds| seeds.iter().any(|s| s.equip == l.equip))
+        });
+        if let Some(db) = self.light_db.clone() {
+            for (&key, seeds) in &objects.light_seeds {
+                for seed in seeds {
+                    if !self
+                        .equip_lights
+                        .iter()
+                        .any(|l| l.owner == key && l.equip == seed.equip)
+                    {
+                        let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
+                        self.equip_lights.push(EquipLight::new(key, *seed, arch));
+                    }
+                }
+            }
+        }
+        if self.swept.is_empty() {
+            return;
+        }
+        let option = scene.game_option(crate::flash_light::OPT_FLASHLIGHTS);
+        let dt = scene.dt.min(0.1);
+        let shine = if option == 1 {
+            scene.effect_shape_frame(b"shine")
+        } else {
+            None
+        };
+        let mut batches = Vec::new();
+        for light in &mut self.equip_lights {
+            if !self.swept.contains(&light.owner) {
+                continue;
+            }
+            light.tick(dt);
+            let Some(shine) = shine else {
+                continue;
+            };
+            let parent = light
+                .instance
+                .and_then(|i| {
+                    view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
+                })
+                .unwrap_or(Transform::IDENTITY);
+            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            batches.extend(light.flare(&world, scene.camera(), shine));
+        }
+        if !batches.is_empty() {
+            scene.draw_screen_batches(&batches);
+        }
+    }
+}
+
+impl SpaceEffects {
     /// The suns' billboards for the frame's camera (`DrawSimple`:
     /// `DrawBillboard(cam, 1, 1)`).
     #[must_use]
@@ -534,7 +617,14 @@ impl SpaceEffects {
         let orientation = camera.orientation();
         self.star_billboards
             .iter()
-            .flat_map(|b| b.fans(position, orientation, 1.0, 1.0))
+            .flat_map(|b| {
+                b.fans(
+                    position,
+                    orientation,
+                    self.star_factors.0,
+                    self.star_factors.1,
+                )
+            })
             .collect()
     }
 }
@@ -605,6 +695,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         };
         self.effects.draw_frame(scene, &host);
         self.effects.field_frame = frame;
+        self.effects.draw_lights(scene, self.objects, self.view);
         self.effects.draw_suns(scene, self.view);
     }
 }

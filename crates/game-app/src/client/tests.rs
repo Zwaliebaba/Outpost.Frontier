@@ -638,7 +638,8 @@ fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
 
 /// The script's quit (state 1) destroys the current state in the frame;
 /// the exit's teardown (`ClientAtExitTeardown`) then has none to destroy,
-/// shuts the server down and stops every sound (`main.cpp:474`), which
+/// shuts the server down, runs the space state's `Shutdown` (its `Destroy`,
+/// which stops every sound) and stops every sound (`main.cpp:474`), which
 /// `audio.jsonl` logs at the quit's frame.
 #[test]
 fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
@@ -667,12 +668,16 @@ fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
         assert!(cx.core.link.is_none());
         assert_eq!(states.current(), None);
         let run = cx.core.oracle.as_ref().unwrap();
+        // The space state's `Shutdown` (its `Destroy`, current or not),
+        // then `main.cpp:474`'s.
+        let stop = |seq: usize| {
+            format!(
+                r#"{{"frame":{quit},"rec":"snd","seq":{seq},"m":"StopAllClientSoundsExceptArch","a":[0],"r":null}}"#
+            )
+        };
         assert_eq!(
             run.audio.lines[before..],
-            [format!(
-                r#"{{"frame":{quit},"rec":"snd","seq":{},"m":"StopAllClientSoundsExceptArch","a":[0],"r":null}}"#,
-                before + 1
-            )]
+            [stop(before + 1), stop(before + 2)]
         );
     });
 }
@@ -958,4 +963,41 @@ fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
             assert!(!skip(cx));
         },
     );
+}
+
+/// `StoryStarOnMissionMessage`'s open of the log with a NeuroNet screen
+/// up: `G_bNnScreenUp` goes down around `HudPostCommand(0x67)` for the
+/// client, the bar's gates and the services alike, so the bar takes the
+/// command and opens the mission log's panel; the flag is up again after.
+#[test]
+fn the_mission_logs_open_reaches_the_bar_with_a_screen_up() {
+    use crate::neuronet::main_button::{self, BarGates, NnMainButton};
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    let mut ui = plain_ui();
+    crate::neuronet::register(&mut ui.factory);
+    run_with(ui, "wait 1000\n", &calls, &mut start, |_, cx| {
+        let mut bar = None;
+        main_button::system_init(&mut cx.interface, &mut bar, true, true);
+        let bar = bar.expect("the NeuroNet bar");
+        cx.core.nn_main_button = Some(bar);
+        main_button::set_gates(
+            &mut cx.interface,
+            Some(bar),
+            BarGates {
+                nn_screen_up: true,
+                docked: true,
+                ..BarGates::default()
+            },
+        );
+        cx.core.services.borrow_mut().nn_screen_up = true;
+        cx.core.nn_screen_up = true;
+        cx.open_mission_log();
+        let b = cx.interface.widget::<NnMainButton>(bar).expect("the bar");
+        assert_eq!(b.open_panel_id, 0x67, "the mission log's panel");
+        assert!(b.open_button.is_some());
+        assert!(main_button::gates(&cx.interface, Some(bar)).nn_screen_up);
+        assert!(cx.core.services.borrow().nn_screen_up);
+        assert!(cx.core.nn_screen_up);
+    });
 }

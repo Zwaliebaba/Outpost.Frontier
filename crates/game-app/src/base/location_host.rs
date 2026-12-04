@@ -409,6 +409,11 @@ impl SequenceHost for RoomCameras<'_> {
             .script_sounds()
             .is_some_and(|s| s.is_streamer(sound_id))
     }
+    fn voice_check(&mut self, profile: u32, msg: u32) -> Result<(), Option<Vec<u8>>> {
+        self.sound
+            .script_sounds()
+            .map_or(Ok(()), |s| s.voice_check(profile, msg))
+    }
     fn fade_duration(&self) -> f32 {
         self.cinema.as_deref().map_or(0.0, |c| c.fade.duration)
     }
@@ -960,6 +965,18 @@ impl ClientLocationHost<'_> {
                     {
                         let fade = if use_fade { s.audio_fade() } else { 0.0 };
                         s.refresh(key, fade + attenuation, pan, position);
+                    }
+                }
+                SoundCommand::RefreshBackground {
+                    music,
+                    attenuation,
+                    pan,
+                    position,
+                } => {
+                    if let Some(s) = self.sound.script_sounds()
+                        && let Some(key) = s.background_source(music)
+                    {
+                        s.refresh(key, attenuation, pan, position);
                     }
                 }
             }
