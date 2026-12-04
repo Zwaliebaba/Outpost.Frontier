@@ -3509,6 +3509,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // before its loading screen reset.
         let had_camera = app.cameras.active().is_some();
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
+        // `GetFadeDuration`, which the docking camera's sequence reads.
+        app.fade_duration = core.cinema.fade.duration;
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -3564,9 +3566,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
         }
         for effect in std::mem::take(&mut app.script_effects) {
-            if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
-                let opaque = core.cinema.fade.opaque();
-                core.cinema.letterbox.set_target(target, speed, opaque);
+            match effect {
+                crate::space_camera_script::ScriptEffect::Letterbox { target, speed } => {
+                    let opaque = core.cinema.fade.opaque();
+                    core.cinema.letterbox.set_target(target, speed, opaque);
+                }
+                // The docking camera's `FadeOut`.
+                crate::space_camera_script::ScriptEffect::FadeOut => core.cinema.fade.fade_out(),
+                crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
             }
         }
         // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
