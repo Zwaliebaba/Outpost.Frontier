@@ -348,4 +348,81 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
         r.lands.is_empty() && world.land_state(ship).is_none(),
         "the action went"
     );
+    assert!(r.objects.find(id, 1).is_some(), "the player's ship stays");
+}
+
+/// D1290: another ship's landing at a dock ends (here at once: the first
+/// docking station of the system has no `docking_camera`) and the ship
+/// leaves the client's records (`Slot15c(true)` and the frame's reap), its collisions
+/// off; the player's request is not touched and no camera is asked for.
+#[test]
+fn another_ships_landing_ends_with_it_reaped() {
+    use game_sim::protocol::to_client::Land;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let dock = world
+        .load_system_solars(system)
+        .into_iter()
+        .find(|&h| {
+            world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .is_some_and(|e| e.docking_point_base != 0)
+                && world.launch_pos(h, 0).0
+        })
+        .expect("a docking station");
+    let base = world
+        .get(dock)
+        .and_then(|o| o.as_equipped())
+        .map(|e| e.docking_point_base)
+        .expect("its base");
+    let (_, at, _) = world.launch_pos(dock, 0);
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(at.x + 300.0, at.y, at.z),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    let dock_id = world.get(dock).expect("dock").simple.id;
+    let mut r = ClientReceiver::new(true);
+    r.objects.physics_active = true;
+    for (oid, kind, h) in [
+        (id, ClientObjectKind::Ship, ship),
+        (dock_id, ClientObjectKind::Solar, dock),
+    ] {
+        r.objects.register(
+            ClientObject {
+                id: oid,
+                kind,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    let land = Land {
+        field_00: id,
+        field_04: dock_id,
+        field_08: base,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
+    assert_eq!(r.lands, [(id, false)]);
+    assert!(r.docking_camera.is_none(), "no camera for another ship");
+    let mut frames = 0;
+    while r.objects.find(id, 1).is_some() && frames < 200 {
+        world.step(system, 1.0 / 30.0);
+        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        frames += 1;
+    }
+    assert!(
+        r.objects.find(id, 1).is_none(),
+        "reaped after {frames} frames"
+    );
+    assert_eq!(r.player.pending_land_base, 0);
+    assert!(r.lands.is_empty() && world.land_state(ship).is_none());
 }
