@@ -762,3 +762,31 @@ fn a_request_made_while_serving_is_served_first() {
     assert_eq!(order, [1, 10, 11, 2, 20, 21]);
     assert_eq!(ui.pending_requests(), 0);
 }
+
+/// `HudPostCommand`: the services hear the command and the client gets it
+/// as a request, behind the requests already queued.
+#[test]
+fn a_posted_command_reaches_the_services_and_queues_for_the_client() {
+    #[derive(Default)]
+    struct Posts(Rc<RefCell<Vec<u32>>>);
+    impl crate::ui::services::UiServices for Posts {
+        fn post_command(&mut self, command: u32) {
+            self.0.borrow_mut().push(command);
+        }
+    }
+    let mut ui = ui();
+    let posts = Posts::default();
+    let heard = Rc::clone(&posts.0);
+    ui.services = Box::new(posts);
+    ui.request(1_u32);
+    ui.post_command(0x63);
+    assert_eq!(*heard.borrow(), [0x63]);
+    let mut order = Vec::new();
+    ui.drain_requests(
+        &mut |_, request| match request.downcast::<PostedCommand>() {
+            Ok(posted) => order.push(posted.0),
+            Err(other) => order.push(*other.downcast::<u32>().expect("the test's type")),
+        },
+    );
+    assert_eq!(order, [1, 0x63]);
+}

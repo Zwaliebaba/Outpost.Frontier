@@ -706,6 +706,12 @@ pub struct Ui {
     event_taken: bool,
 }
 
+/// A command a window posted to the HUD's dispatcher
+/// ([`Ui::post_command`], `HudPostCommand(command, 0)`), queued for the
+/// client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostedCommand(pub u32);
+
 /// The client's server of the windows' requests (decision O70): called with
 /// the interface back and one request, which it downcasts to its own type.
 pub type Serve<'a> = dyn FnMut(&mut Ui, Box<dyn std::any::Any>) + 'a;
@@ -1064,6 +1070,16 @@ impl Ui {
     /// returns at once; it never holds the client.
     pub fn request<R: std::any::Any>(&mut self, request: R) {
         self.requests.push_back(Box::new(request));
+    }
+
+    /// `HudPostCommand(command, 0)`: the services hear it (their
+    /// `post_command`), and the command is queued as a request
+    /// ([`PostedCommand`]) that the client dispatches through the HUD's
+    /// registry when the posting call returns (decision O70), where the
+    /// reference dispatches it inside the call.
+    pub fn post_command(&mut self, command: u32) {
+        self.services.post_command(command);
+        self.request(PostedCommand(command));
     }
 
     /// A served request answers for its handler: the event the handler

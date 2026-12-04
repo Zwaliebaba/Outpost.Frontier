@@ -951,6 +951,7 @@ impl<C: Clock> ClientCore<'_, C> {
             space: None,
             hud_fires: &mut self.hud_fires,
             services: &self.services,
+            events: &self.events,
         }
     }
 }
@@ -999,6 +1000,8 @@ pub enum ClientRequest {
     /// (`PageCharacterSelectSingle::Slot23`, from `G_LoginMgr.
     /// DestroyCharacter` on; D1103).
     FinishDelete { page: NodeId },
+    /// `StoryStarRequeueLastObjective`, from the NeuroNet bar's event 0x6e.
+    RequeueLastObjective,
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1044,6 +1047,9 @@ pub struct RequestParts<'p> {
     /// pause is handed over again when a request changes it
     /// ([`ClientServiceState::skip_local_server_tick`]).
     pub services: &'p RefCell<ClientServiceState>,
+    /// The HUD's registry, which the windows' posted commands go through
+    /// (`HudPostCommand`).
+    pub events: &'p RefCell<HudEvents>,
 }
 
 impl RequestParts<'_> {
@@ -1114,6 +1120,21 @@ impl RequestParts<'_> {
         fx: Option<&mut dyn crate::fx_host::FxHost>,
         request: Box<dyn std::any::Any>,
     ) {
+        // A window's `HudPostCommand`: dispatched through the HUD's registry,
+        // its handlers' own requests served as they return.
+        let request = match request.downcast::<neuron_client::ui::tree::PostedCommand>() {
+            Ok(posted) => {
+                let events = self.events;
+                crate::hud_events::post_command(
+                    ui,
+                    events,
+                    posted.0,
+                    Some(&mut |ui: &mut Ui, request| self.serve(ui, None, request)),
+                );
+                return;
+            }
+            Err(request) => request,
+        };
         let Ok(request) = request.downcast::<ClientRequest>() else {
             return;
         };
@@ -1181,6 +1202,10 @@ impl RequestParts<'_> {
                 );
             }
             ClientRequest::StoryStarTick => self.story_star_tick(ui),
+            ClientRequest::RequeueLastObjective => {
+                let banner = crate::neuronet::mission_objective::find(ui).is_some();
+                self.story_star.requeue_last_objective(banner);
+            }
             ClientRequest::FinishDelete { page } => {
                 let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
                     ui.with_widget(page, (), |w, ui| {
@@ -1882,7 +1907,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
         force(ui);
         self.core.nn_screen_up = false;
-        ui.services.post_command(0x67);
+        crate::hud_events::post_command(ui, &self.core.events, 0x67, None);
         self.core.nn_screen_up = true;
     }
 
@@ -2160,6 +2185,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             space,
             hud_fires: &mut core.hud_fires,
             services: &core.services,
+            events: &core.events,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,

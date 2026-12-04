@@ -552,6 +552,29 @@ pub fn dispatch_serving(
     served(ui, true)
 }
 
+/// `HudPostCommand(msg, 0)`: the record cleared but for the modifiers
+/// (the live keys' in the reference; here the last routed input's, which
+/// the router sets with the live modifiers) and the posted flag, then
+/// `HudDispatchCommand(msg, 0)` with the client's requests served. Whether
+/// a handler took it.
+pub fn post_command(
+    ui: &mut Ui,
+    events: &RefCell<HudEvents>,
+    msg: u32,
+    serve: Option<&mut neuron_client::ui::tree::Serve<'_>>,
+) -> bool {
+    {
+        let mut events = events.borrow_mut();
+        let modifiers = events.record.modifiers;
+        events.record = HudRecord {
+            modifiers,
+            down: true,
+            ..HudRecord::default()
+        };
+    }
+    dispatch_serving(ui, events, msg, 0, serve)
+}
+
 /// The services the context installs on its interface: the given ones,
 /// but the input focus and the event registrations, which go to the
 /// context's [`HudEvents`].
@@ -708,6 +731,36 @@ mod tests {
         events.unregister(c, EVENT_CANCEL);
         events.unregister_all(b);
         assert_eq!(events.registry, [(15, Handler::Node(a))]);
+    }
+
+    /// `HudPostCommand`: the record cleared but for the modifiers, the
+    /// posted flag set, and the command dispatched in mode 0; a window's
+    /// request made by a handler is served as it returns.
+    #[test]
+    fn a_posted_command_is_dispatched_with_a_fresh_record() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        events.borrow_mut().record = HudRecord {
+            key: 0x41,
+            modifiers: 1,
+            message: WM_KEYDOWN,
+            down: false,
+            ..HudRecord::default()
+        };
+        assert!(post_command(&mut ui, &events, USER_SCREEN_SHOT, None));
+        let e = events.borrow();
+        assert_eq!(e.main.screen_shots, 1);
+        assert_eq!(
+            e.record,
+            HudRecord {
+                modifiers: 1,
+                down: true,
+                ..HudRecord::default()
+            }
+        );
+        drop(e);
+        // Nothing takes an unregistered command.
+        assert!(!post_command(&mut ui, &events, 0x3333, None));
     }
 
     /// The interface with the arrival caption's class, and the caption.
