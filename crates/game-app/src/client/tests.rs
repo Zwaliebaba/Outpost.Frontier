@@ -1001,3 +1001,80 @@ fn the_mission_logs_open_reaches_the_bar_with_a_screen_up() {
         assert!(cx.core.nn_screen_up);
     });
 }
+
+/// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)` docked: with the bar up
+/// and nothing open, the rollover shows the click hint for eight seconds
+/// (0x3a0 in the base's Cityscape, else 0x45e) and the voice line is
+/// queued; a NeuroNet screen or a hidden cursor keeps it quiet, and out of
+/// a base without the space state nothing happens.
+#[test]
+fn an_unclaimed_press_docked_shows_the_click_hint() {
+    use neuron_client::ui::controls::tooltip::Rollover;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let ui = cx.interface.ui().unwrap();
+        crate::neuronet::register(&mut ui.factory);
+        crate::neuronet::main_button::system_init(ui, &mut cx.core.nn_main_button, true, true);
+        assert!(cx.core.nn_main_button.is_some());
+        let roll = ui
+            .create_by_class(
+                Some(b"Rollover"),
+                b"Rollover",
+                None,
+                &mut neuron_client::ui::tree::Payload::None,
+            )
+            .unwrap();
+        ui.cursor_drawn = true;
+        let base = neuron_core::id::create_id(b"li01_01_base");
+        cx.core.location.current_base = base;
+        cx.core.location.current_room = neuron_core::id::make_location_id(base, b"Cityscape");
+        let shown = |ui: &Ui| {
+            let r = ui.widget::<Rollover>(roll).unwrap();
+            (r.entry.ids_alt, r.hold_seconds)
+        };
+        let press = |cx: &mut Cx<'_>| {
+            let ui = cx.interface.ui().unwrap();
+            cx.core
+                .request_parts()
+                .serve(ui, None, Box::new(ClientRequest::UnclaimedPress));
+        };
+        press(cx);
+        assert_eq!(shown(cx.interface.ui().unwrap()), (0x3a0, 8.0));
+        let voice = neuron_core::id::create_id(b"click_on_characters_and_buttons");
+        assert_eq!(cx.core.nn_voice_requests, [(voice, false)]);
+        // Another room: the general hint.
+        cx.core.location.current_room = 7;
+        cx.core.nn_voice_requests.clear();
+        let ui = cx.interface.ui().unwrap();
+        ui.with_widget(roll, (), |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<Rollover>()
+                .unwrap()
+                .hide(ui, roll);
+        });
+        press(cx);
+        assert_eq!(shown(cx.interface.ui().unwrap()), (0x45e, 8.0));
+        // A NeuroNet screen up, or the cursor hidden: nothing.
+        cx.core.nn_voice_requests.clear();
+        cx.core.nn_screen_up = true;
+        press(cx);
+        cx.core.nn_screen_up = false;
+        cx.interface.ui().unwrap().cursor_drawn = false;
+        press(cx);
+        // In space without the space state: nothing to steer.
+        cx.interface.ui().unwrap().cursor_drawn = true;
+        cx.core.location.current_base = 0;
+        press(cx);
+        assert!(cx.core.nn_voice_requests.is_empty());
+        // With it, the press is mouse flight's raw message: the steering's
+        // one-shot, and no hint.
+        let mut app = crate::space_state::SpaceApp::new(Surface::new(1024, 768), 1);
+        let ui = cx.interface.ui().unwrap();
+        let mut parts = cx.core.request_parts();
+        parts.space = Some(&mut app);
+        parts.serve(ui, None, Box::new(ClientRequest::UnclaimedPress));
+        assert!(app.flight.button_trigger);
+        assert!(cx.core.nn_voice_requests.is_empty());
+    });
+}

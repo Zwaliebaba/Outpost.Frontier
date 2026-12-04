@@ -634,6 +634,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     hud_fires: &mut cx.core.hud_fires,
                     services: &cx.core.services,
                     events: &cx.core.events,
+                    location: (cx.core.location.current_base, cx.core.location.current_room),
+                    nn_voice_requests: &mut cx.core.nn_voice_requests,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,
