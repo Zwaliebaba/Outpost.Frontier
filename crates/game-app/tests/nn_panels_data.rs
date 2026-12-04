@@ -533,6 +533,7 @@ fn help_input(dir: &Path, data: &GameData, base_id: u32) -> HelpInput {
         .unwrap_or_default();
     HelpInput {
         docked: true,
+        base_id,
         system_name_ids: system.strid_name,
         base_name_ids: base.strid_name,
         base_ids_info: object.ids_info,
