@@ -190,6 +190,17 @@ pub struct SceneLights {
     grid: LightGrid,
 }
 
+/// The nebula an object is in (`GameObject` +0x38 and +0x3c, which
+/// `StarSysFindNebula` at its position leaves): its `[NebulaLight]` ambient,
+/// the object's depth in it (the exterior factor) and its fog over the
+/// object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectNebula {
+    pub ambient: Option<[u8; 3]>,
+    pub depth: f32,
+    pub fog: Option<neuron_client::engine::light::ModelFog>,
+}
+
 /// What an object's lighting reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LightingOptions {
@@ -311,14 +322,48 @@ impl SceneLights {
         options: LightingOptions,
         now: f32,
     ) -> ModelLighting {
+        self.object_lighting_in(pos, radius, flag, base_ambient, options, now, None)
+    }
+
+    /// [`SceneLights::object_lighting`] for an object in a nebula
+    /// (`StarSysApplyObjectLighting`'s nebula and depth): the ambient
+    /// (the system's plus the option) lerped toward the nebula's
+    /// `[NebulaLight]` ambient by the object's depth, per channel
+    /// `(nebula - work) * depth + work + 0.5` truncated, the low byte kept;
+    /// and the nebula's fog over the object.
+    #[allow(clippy::too_many_arguments)]
+    pub fn object_lighting_in(
+        &mut self,
+        pos: [f32; 3],
+        radius: f32,
+        flag: bool,
+        base_ambient: [u8; 3],
+        options: LightingOptions,
+        now: f32,
+        nebula: Option<&ObjectNebula>,
+    ) -> ModelLighting {
         if !options.lighting {
             return ModelLighting {
                 ambient: ambient_bytes([0xff; 3]),
                 lights: Vec::new(),
+                fog: None,
             };
         }
-        let work = base_ambient
+        let mut work = base_ambient
             .map(|c| u8::try_from((i32::from(c) + options.ambient).min(0xff)).unwrap_or(0));
+        if let Some(ObjectNebula {
+            ambient: Some(src),
+            depth,
+            ..
+        }) = nebula
+        {
+            for (w, s) in work.iter_mut().zip(src) {
+                let diff = i32::from(*s) - i32::from(*w);
+                let v = f64::from(diff) * f64::from(*depth) + f64::from(*w) + 0.5;
+                let [low, ..] = neuron_core::num::trunc_to_i32(v).to_le_bytes();
+                *w = low;
+            }
+        }
         let mut ambient = ambient_fractions(ambient_bytes(work));
         let mut lights = Vec::new();
         for index in self.nearby(pos, radius, flag) {
@@ -330,6 +375,7 @@ impl SceneLights {
         ModelLighting {
             ambient: pack_ambient(ambient),
             lights,
+            fog: nebula.and_then(|n| n.fog),
         }
     }
 
@@ -384,6 +430,41 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         assert_eq!(lit.ambient, 0xff1e_3250);
         assert_eq!(lit.lights.len(), 1);
         assert_eq!(lit.lights[0].0, LIGHT_KEY_BASE);
+    }
+
+    /// `StarSysApplyObjectLighting` in a nebula: the ambient lerped toward
+    /// the nebula's by the object's depth (each channel's
+    /// `(nebula - work) * depth + work + 0.5`, truncated), then lit as
+    /// outside, and the nebula's fog carried to the model.
+    #[test]
+    fn a_nebula_lerps_the_ambient_and_fogs_the_object() {
+        let fog = neuron_client::engine::light::ModelFog {
+            color: 0xff10_2030,
+            start: 5.0,
+            end: 50.0,
+        };
+        let nebula = ObjectNebula {
+            ambient: Some([130, 50, 0]),
+            depth: 0.5,
+            fog: Some(fog),
+        };
+        let at = [5000.0, 0.0, 5000.0];
+        let lit =
+            lights().object_lighting_in(at, 100.0, true, [30, 50, 80], ON, 0.0, Some(&nebula));
+        // 30 -> 80.5, 50 -> 50.5, 80 -> 40.5: as outside with 80, 50, 40.
+        let plain = lights().object_lighting(at, 100.0, true, [80, 50, 40], ON, 0.0);
+        assert_eq!(lit.ambient, plain.ambient);
+        assert_eq!(lit.lights, plain.lights);
+        assert_eq!(lit.fog, Some(fog));
+        assert_eq!(plain.fog, None);
+        // Without the nebula's ambient the ambient stays; the fog applies.
+        let bare = ObjectNebula {
+            ambient: None,
+            ..nebula
+        };
+        let lit = lights().object_lighting_in(at, 100.0, true, [80, 50, 40], ON, 0.0, Some(&bare));
+        assert_eq!(lit.ambient, plain.ambient);
+        assert_eq!(lit.fog, Some(fog));
     }
 
     #[test]

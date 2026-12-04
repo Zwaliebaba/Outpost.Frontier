@@ -249,6 +249,7 @@ pub fn object_lighting(
             lighting: ModelLighting {
                 ambient,
                 lights: Vec::new(),
+                fog: None,
             },
         };
     }
@@ -274,6 +275,7 @@ pub fn object_lighting(
         lighting: ModelLighting {
             ambient: pack_ambient(fractions),
             lights,
+            fog: None,
         },
     }
 }

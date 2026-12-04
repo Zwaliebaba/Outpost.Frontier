@@ -568,6 +568,7 @@ pub fn update_scene<T>(
     app.effects
         .star_billboards
         .clone_from(&app.scene.star_billboards);
+    app.effects.star_factors = app.scene.star_factors;
     update_suns(app, link, world, player, first_person, camera, dt);
     // The end of `DrawScene`: the colour the next frame clears with.
     app.clear_color = app.clear_next;
