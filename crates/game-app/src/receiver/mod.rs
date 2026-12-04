@@ -372,6 +372,10 @@ pub struct ClientReceiver {
     pub location: location::LocationDb,
     /// The jumps under way and the jump effect descriptors (D1425).
     pub jumps: crate::jump::Jumps,
+    /// The player's landing at a dock asked for the docking camera
+    /// (`RequestLand`): the dock's `HPDockCamA` frame (`get_hardpoint`;
+    /// none when the dock has no such hardpoint), for the space frame.
+    pub docking_camera: Option<Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>>,
     /// The ships landing at a dock (`Action_Land` on their action list):
     /// each ship's id and whether it is the player's, in the order they
     /// asked.
@@ -423,6 +427,7 @@ impl ClientReceiver {
             location: location::LocationDb::default(),
             jumps: crate::jump::Jumps::default(),
             lands: Vec::new(),
+            docking_camera: None,
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
@@ -536,7 +541,7 @@ impl ClientReceiver {
                 ServerMessage::SetStoryCue(m) => self.set_story_cue(c, m.value),
                 ServerMessage::ItemTractored(m) => self.item_tractored(world, c, &m),
                 ServerMessage::UseItem(m) => self.use_item(c, &m),
-                ServerMessage::RequestReturned(m) => self.request_returned(c, &m),
+                ServerMessage::RequestReturned(m) => self.request_returned(world, c, &m),
                 ServerMessage::FormationUpdate(m) => self.formation_update(world, c, &m),
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
@@ -1184,6 +1189,10 @@ impl ClientReceiver {
             if w.land_state(ship).is_some() {
                 self.lands.push((info.field_00, is_player));
             }
+            // The player's view: the dock's "HPDockCam" 'A' hardpoint.
+            if is_player {
+                self.docking_camera = Some(w.hardpoint_world(dock_handle, b"HPDockCamA"));
+            }
         }
         self.request_land(dock.is_some(), is_player, info.field_08);
     }
@@ -1210,19 +1219,14 @@ impl ClientReceiver {
     /// `FClientShipGameobj::RequestLand(dock, &base)`
     /// (`client_gameobj.cpp:4080`), as far as the client's state goes. With
     /// a dock, the landing action (`Action_Land`, which asks for the base
-    /// once its run ends) and the zero axis throttle are [`Self::land`]'s;
-    /// the player's docking camera is not ported (D1290), nor is the flag
-    /// bit 3 of +0x18c. Without one, the player's ship asks for the base
+    /// once its run ends), the zero axis throttle and the player's docking
+    /// camera are [`Self::land`]'s; the flag bit 3 of +0x18c is not kept. Without one, the player's ship asks for the base
     /// (an error for base 0, the base asked for anyway:
     /// `SetPendingLandBase`) and the fade cuts to covered
     /// (`SetFadeImmediate(1.0f)`); any other ship's slot 87 (`Slot15c(true)`,
     /// D1290) is not ported.
     fn request_land(&mut self, dock: bool, is_player: bool, base: u32) {
         if dock {
-            // The docking camera (D1290).
-            if is_player {
-                self.unported_effect("SendServerLand");
-            }
             return;
         }
         if !is_player {
@@ -1397,12 +1401,14 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerRequestReturned` (slot 83; rpclocal widens
     /// the type byte unsigned, the response and the extra byte signed):
     /// nothing without the ship (any bucket); otherwise its
-    /// `RequestReturned(type, response, extra)`: the pending request's
-    /// callback (`+0xec`, set by the ship's `slot_5c`) hears the answer, a
-    /// stale one is reported, and the player's ship says the docking voice
-    /// line. The client ships' requests and the NeuroNet voice are not
-    /// ported (D1292).
-    fn request_returned(&mut self, client_id: u32, m: &RequestReturned) {
+    /// `SendServerRequestReturned` and `FClientShipGameobj::RequestReturned
+    /// (type, response, extra)` on the found object: without a pending
+    /// request ("stale request detected") nothing more; otherwise the
+    /// requesting behaviour hears the answer (its `OnResult`, the world's
+    /// `request_returned`), and on the player's ship the docking voice line
+    /// goes to the NeuroNet queue ([`dock_voice`]). In single player the
+    /// player's ship's requests are the client's (D1292).
+    fn request_returned(&mut self, world: Option<&mut World>, client_id: u32, m: &RequestReturned) {
         let request_type = i32::from(m.request_type);
         let response = i32::from(i8::from_ne_bytes([m.response]));
         let extra = i32::from(i8::from_ne_bytes([m.field_26]));
@@ -1413,8 +1419,27 @@ impl ClientReceiver {
                 .int("Response", response)
                 .int("Extra", extra);
         });
-        if self.objects.find(m.object_id, 0).is_some() {
-            self.unported_effect("SendServerRequestReturned");
+        let Some((_, object)) = self.objects.find(m.object_id, 0) else {
+            return;
+        };
+        let pending = object
+            .handle
+            .zip(world)
+            .and_then(|(h, w)| w.request_returned(h, request_type, response, extra));
+        if pending.is_none() {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::WARNING,
+                "Client\\space\\ship.cpp(2147) : *** WARNING: stale request detected",
+            );
+            return;
+        }
+        if m.object_id != self.player.character_id {
+            return;
+        }
+        if let Some(voice) = dock_voice(request_type, response) {
+            self.player
+                .nn_voice_requests
+                .push((neuron_core::id::create_id(voice), false));
         }
     }
 
@@ -2735,6 +2760,23 @@ where
     }
 }
 
+/// `FClientShipGameobj::RequestReturned`'s docking voice line: a dock
+/// request's answer (type 0) by its response, denied hostile (0) or
+/// locked (1), cannot dock (2 and 5), waiting (3) or granted (4); a
+/// trade lane's (type 2) granted (4), nothing for waiting (3), cannot dock
+/// otherwise; nothing for any other type or a response above 5.
+#[must_use]
+pub fn dock_voice(request_type: i32, response: i32) -> Option<&'static [u8]> {
+    match (request_type, response) {
+        (0, 0) => Some(b"dock_denied_hostile"),
+        (0, 1) => Some(b"dock_denied_locked"),
+        (0, 2 | 5) | (2, 0 | 1 | 2 | 5) => Some(b"cannot_dock"),
+        (0, 3) => Some(b"waiting_to_dock"),
+        (0 | 2, 4) => Some(b"dock_granted"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3074,8 +3116,9 @@ mod tests {
         let selected = r.login.selected.as_ref().unwrap();
         assert_eq!((selected.base_id, selected.location_id), (0, 0));
         assert_eq!(r.player.pending_land_base, 0);
-        // The docking camera (D1290).
-        assert_eq!(r.unported_effects.get("SendServerLand"), Some(&1));
+        // Without a world there is no landing or docking camera to ask for.
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(r.docking_camera, None);
     }
 
     #[test]
@@ -3301,11 +3344,10 @@ mod tests {
             r.deliver(None, 1, ToClient::Server(m.into()));
         }
         assert!(r.unported.is_empty());
-        // Only the found ship's answer reaches the unported callback.
-        assert_eq!(
-            r.unported_effects.get("SendServerRequestReturned"),
-            Some(&1)
-        );
+        // The found ship has no pending request (no world, no behaviour):
+        // the answer is stale, nothing is voiced (D1292).
+        assert!(r.unported_effects.is_empty());
+        assert!(r.player.nn_voice_requests.is_empty());
         assert_eq!(
             log_lines(&r),
             [
@@ -3313,6 +3355,21 @@ mod tests {
                 r#"{"frame":0,"seq":2,"slot":83,"m":"SendServerRequestReturned","a":{"ClientId":1,"ShipId":11,"RequestType":254,"Response":4,"Extra":-1}}"#,
             ]
         );
+    }
+
+    #[test]
+    fn the_docking_voice_lines_follow_the_answer() {
+        assert_eq!(dock_voice(0, 0), Some(&b"dock_denied_hostile"[..]));
+        assert_eq!(dock_voice(0, 1), Some(&b"dock_denied_locked"[..]));
+        assert_eq!(dock_voice(0, 2), Some(&b"cannot_dock"[..]));
+        assert_eq!(dock_voice(0, 3), Some(&b"waiting_to_dock"[..]));
+        assert_eq!(dock_voice(0, 4), Some(&b"dock_granted"[..]));
+        assert_eq!(dock_voice(0, 5), Some(&b"cannot_dock"[..]));
+        assert_eq!(dock_voice(0, 6), None);
+        assert_eq!(dock_voice(1, 4), None, "a formation's answer");
+        assert_eq!(dock_voice(2, 3), None);
+        assert_eq!(dock_voice(2, 4), Some(&b"dock_granted"[..]));
+        assert_eq!(dock_voice(2, 1), Some(&b"cannot_dock"[..]));
     }
 
     #[test]

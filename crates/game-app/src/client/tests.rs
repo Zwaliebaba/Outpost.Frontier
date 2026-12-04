@@ -754,6 +754,38 @@ fn the_intro_base_registers_the_script_manager_for_the_cancel() {
     });
 }
 
+/// The navigation bar's `HudPostCommand(0x6b)` (the desk tab with the
+/// dealer and the inventory shown) is posted through the interface
+/// (`Ui::post_command`) and reaches the HUD's registry when the base's
+/// step returns: the base host's requests are served through
+/// `RequestParts::serve`, which dispatches a posted command.
+#[test]
+fn the_base_bars_posted_command_reaches_the_huds_registry() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |_states, cx| {
+            let ui = cx.interface.ui().expect("the interface");
+            let node = ui.alloc(None);
+            cx.core.events.borrow_mut().register(node, 0x6b);
+            cx.core.events.borrow_mut().record.down = false;
+            let mut calls = crate::base::nav_bar::tests_support::DefaultCalls;
+            crate::base::nav_bar::NavBarCalls::hud_post_command(&mut calls, ui, 0x6b);
+            assert_eq!(ui.pending_requests(), 1, "queued until the step returns");
+            cx.core.serve_step_requests(ui);
+            assert_eq!(ui.pending_requests(), 0);
+            assert!(
+                cx.core.events.borrow().record.down,
+                "HudPostCommand's record: the command was dispatched"
+            );
+        },
+    );
+}
+
 /// `MissionBriefing::Update`'s first frame: no route to brief without a
 /// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
 /// text names its mission is briefed (not ported, D1431).
@@ -1134,6 +1166,27 @@ fn an_unclaimed_press_docked_shows_the_click_hint() {
     });
 }
 
+/// `IntroFocus::Resize` after a new display mode:
+/// `ResetGameflowRoomLetterbox`, the letterbox's camera forgotten so its
+/// next update sets the room camera's viewport over the new surface.
+#[test]
+fn the_intros_resize_resets_the_room_letterbox() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            assert_eq!(states.current(), Some(EnvironmentKind::IntroFocus));
+            cx.core.cinema.letterbox.last_camera = Some(3);
+            states.resize_current(cx, 1280, 720);
+            assert_eq!(cx.core.cinema.letterbox.last_camera, None);
+        },
+    );
+}
+
 /// The Load Game page's rows (`roster_rows`): a record's ship and system
 /// names come from the game data `ShowDetails` reads; a record without a
 /// ship archetype, or whose ship or system the data does not know, has
@@ -1169,5 +1222,60 @@ fn the_roster_names_only_what_the_data_knows() {
         // Without the game data, none either.
         let rows = roster_rows(cx.core.link.as_ref(), None, ui);
         assert!(rows.iter().all(|r| r.details.ship_name.is_none()));
+    });
+}
+
+/// The pause menu's load row (`OpenNnLoadSave(1)`): the window opens in its
+/// mode over the character list the login manager asks for now (the test
+/// server answers status 3 with no records, so no row).
+#[test]
+fn the_pause_menus_load_row_opens_the_load_and_save_window() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let ui = cx.interface.ui().unwrap();
+        cx.core
+            .request_parts()
+            .serve(ui, None, Box::new(ClientRequest::OpenLoadSave(1)));
+        let ui = cx.interface.ui().unwrap();
+        let id = crate::neuronet::load_save::find(ui).expect("the window");
+        let window = ui
+            .widget::<crate::neuronet::load_save::NnLoadSave>(id)
+            .unwrap();
+        assert_eq!(window.input.mode, 1);
+        assert!(window.input.roster.rows.is_empty());
+    });
+}
+
+/// The pause menu's options row (`OpenPreferences`): the in-game
+/// preferences window opens at the next interface update with the client's
+/// context, holds the server's tick (`NnModalPauseGame`) and raises the
+/// NeuroNet screen; once it closes it resumes the game and the client
+/// deletes it.
+#[test]
+fn the_pause_menus_options_row_opens_the_in_game_preferences_window() {
+    use crate::nn_preferences::NnPreferences;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        assert!(!cx.core.clock.server_tick_paused());
+        cx.core.services.borrow_mut().open_preferences = true;
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        let id = ui.find_by_name(b"NN_Preferences").expect("the window");
+        assert!(ui.widget::<NnPreferences>(id).unwrap().state.in_game);
+        assert!(cx.core.nn_screen_up);
+        assert!(cx.core.clock.server_tick_paused());
+        // Main Menu in game: closed, the screen down.
+        {
+            let w = ui.widget_mut::<NnPreferences>(id).unwrap();
+            w.state.closed = true;
+            w.state.screen_up = false;
+        }
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        assert!(ui.find_by_name(b"NN_Preferences").is_none());
+        assert!(!cx.core.nn_screen_up);
+        assert!(!cx.core.clock.server_tick_paused());
     });
 }

@@ -9,3 +9,4 @@ pub mod font;
 pub mod layout;
 pub mod number;
 pub mod rdl;
+pub mod time;

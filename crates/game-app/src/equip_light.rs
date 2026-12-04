@@ -222,6 +222,9 @@ pub struct EquipLight {
     pub blink_brightness: f32,
     /// `+0x78` where in its period the light is.
     pub blink_phase: f32,
+    /// `+0x98` the real light source of a player-owned light with an
+    /// intensity above zero ([`EquipLight::make_game_light`]).
+    pub game_light: Option<crate::game_light::GameLightId>,
 }
 
 impl EquipLight {
@@ -229,8 +232,8 @@ impl EquipLight {
     /// avg_delay` from the first draw; above zero it gives the rate (its
     /// inverse) and the duty (the blink duration, at most the period,
     /// times the rate); the brightness starts at 1 and the phase is the
-    /// second draw over 32768. (The player's real light source for an
-    /// intensity above zero is not made, D1418.)
+    /// second draw over 32768. The player's real light source for an
+    /// intensity above zero is [`EquipLight::make_game_light`]'s.
     #[must_use]
     pub fn new(owner: GameobjKey, seed: LightSeed, arch: LightArch) -> Self {
         let mut light = Self {
@@ -243,6 +246,7 @@ impl EquipLight {
             blink_duty: 1.0,
             blink_brightness: 1.0,
             blink_phase: 0.0,
+            game_light: None,
         };
         let period_ext = (f64::from(seed.period_rand) * RAND_UNIT * 0.200_000_047_683_715_82
             + 0.899_999_976_158_142_1)
@@ -260,6 +264,61 @@ impl EquipLight {
         }
         light.blink_phase = r(f64::from(seed.phase_rand) * RAND_UNIT);
         light
+    }
+
+    /// `CliEquipLightInit`'s real light: an intensity above zero warns
+    /// when the light also blinks ("real light sources so no longer
+    /// blink"); a player-owned one then gets a game light of its colour
+    /// (each component `floor(c * 255 + 0.5)`, the low byte) and the
+    /// intensity as its radius, a spot of `lightsource_cone` degrees below
+    /// 180 and a point light otherwise, enabled; one that does not enable
+    /// is released.
+    pub fn make_game_light(
+        &mut self,
+        player_owned: bool,
+        lights: &mut crate::game_light::GameLights,
+    ) {
+        if self.arch.intensity <= 0.0 || self.arch.intensity.is_nan() {
+            return;
+        }
+        if self.blink_rate != 0.0 {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::WARNING,
+                "Client\\space\\FlashLight.cpp(141) : *** WARNING: CliEquipLight: real light sources so no longer blink",
+            );
+        }
+        if !player_owned {
+            return;
+        }
+        let id = lights.create();
+        if let Some(g) = lights.get_mut(id) {
+            let rgb = self.arch.color.map(|c| {
+                let [low, ..] =
+                    neuron_core::num::trunc_to_i32((e(c) * 255.0 + 0.5).floor()).to_le_bytes();
+                low
+            });
+            g.light.set_color_bytes(rgb);
+            g.light.set_radius(self.arch.intensity);
+            if self.arch.lightsource_cone < 180.0 {
+                g.light.set_type(2, true);
+                g.light.set_cone_angle(self.arch.lightsource_cone);
+            } else {
+                g.light.set_type(1, true);
+            }
+        }
+        if !lights.enable(id) {
+            lights.release(id);
+            return;
+        }
+        self.game_light = Some(id);
+    }
+
+    /// `~FCliEquipLight`: the real light disabled and released.
+    pub fn drop_game_light(&mut self, lights: &mut crate::game_light::GameLights) {
+        if let Some(id) = self.game_light.take() {
+            lights.disable(id);
+            lights.release(id);
+        }
     }
 
     /// `TickDraw`: without a rate nothing; otherwise the phase advances by
@@ -539,6 +598,56 @@ mod tests {
     /// period jitter 0.9 + r * 0.2 / 32768 of 2, its inverse the rate, the
     /// duty 1 (the duration capped by the period), the phase r / 32768; a
     /// light without `avg_delay` never blinks.
+    #[test]
+    fn a_players_bright_light_is_a_real_light_source() {
+        let arch = LightArch {
+            color: [1.0, 0.5, 0.0],
+            intensity: 30.0,
+            lightsource_cone: 40.0,
+            ..LightArch::default()
+        };
+        let mut lights = crate::game_light::GameLights::default();
+        // Another's light: none.
+        let mut other = EquipLight::new(key(), seed(0, 0), arch);
+        other.make_game_light(false, &mut lights);
+        assert!(other.game_light.is_none() && lights.is_empty());
+        // The player's: a spot of the colour and the intensity, enabled.
+        let mut own = EquipLight::new(key(), seed(0, 0), arch);
+        own.make_game_light(true, &mut lights);
+        let id = own.game_light.expect("a game light");
+        let g = lights.get(id).expect("live");
+        assert!(g.light.enabled());
+        assert_eq!(g.light.d3d.kind, 2);
+        assert_eq!(g.light.d3d.range, 30.0);
+        assert_eq!(g.light.color, [1.0, 128.0 / 255.0, 0.0]);
+        let phi = (40.0f64 * f64::from(std::f32::consts::PI / 180.0)) as f32;
+        assert_eq!(g.light.d3d.phi, phi);
+        assert_eq!(g.light.d3d.theta, (f64::from(phi) * 0.5) as f32);
+        assert_eq!(lights.enabled_lights().len(), 1);
+        // A full cone is a point light; no intensity, no light.
+        let mut point = EquipLight::new(
+            key(),
+            seed(0, 0),
+            LightArch {
+                lightsource_cone: 180.0,
+                ..arch
+            },
+        );
+        point.make_game_light(true, &mut lights);
+        let p = point
+            .game_light
+            .and_then(|id| lights.get(id))
+            .expect("point");
+        assert_eq!(p.light.d3d.kind, 1);
+        let mut dark = EquipLight::new(key(), seed(0, 0), LightArch::default());
+        dark.make_game_light(true, &mut lights);
+        assert!(dark.game_light.is_none());
+        // The light's end takes its source with it.
+        own.drop_game_light(&mut lights);
+        point.drop_game_light(&mut lights);
+        assert!(lights.is_empty());
+    }
+
     #[test]
     fn a_light_blinks_by_its_drawn_period() {
         let arch = LightArch {
