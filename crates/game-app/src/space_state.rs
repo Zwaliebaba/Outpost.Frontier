@@ -341,18 +341,7 @@ where
     let handle = world.map(|w| {
         let spawned = player_ship_spawn(link, w, id, archetype)
             .and_then(|(system, spawn)| w.spawn_ship(system, &spawn).ok());
-        // The game object's slot 92 (`FClientShipGameobj::Slot170`,
-        // `client_gameobj.cpp:2816-2823`): the local player's ship gets its
-        // behaviour interface for the "Player" state graph, before the
-        // launch reaches the server (whose `SpaceEnter` then finds it).
-        if let Some(h) = spawned {
-            let graph = w
-                .data()
-                .state_graphs
-                .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
-            let _ = w.create_behavior_interface(h, graph);
-        }
-        (spawned, &*w)
+        (spawned, w)
     });
     let object = ClientObject {
         id,
@@ -367,6 +356,18 @@ where
             let key = link.receiver.objects.register(object, world);
             if let Some(h) = ship {
                 let _ = link.receiver.objects.activate_lights(world, h, key);
+                // The game object's slot 92 (`FClientShipGameobj::Slot170`,
+                // `client_gameobj.cpp:2816-2823`): after the equipped
+                // object's own (the registration, whose draws come first in
+                // the shared `rand`, D2008), the local player's ship gets
+                // its behaviour interface for the "Player" state graph,
+                // before the launch reaches the server (whose `SpaceEnter`
+                // then finds it).
+                let graph = world
+                    .data()
+                    .state_graphs
+                    .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
+                let _ = world.create_behavior_interface(h, graph);
             }
         }
         None => {
