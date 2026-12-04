@@ -459,6 +459,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The HUD's fire commands (`hud::apply_commands`), for the space
     /// state's `after_interface`, before the server's tick (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
+    /// The status panel's auto-level and auto-avoidance toggles
+    /// (`G_StatusAutoLevel`, `G_StatusAutoAvoidance`).
+    pub status_toggles: crate::hud::status::StatusToggles,
     /// The status panel's last mouse-flight states
     /// (`G_StatusLastMouseFlightUnlocked`,
     /// `G_StatusLastMouseFlightHoldReached`): process statics in the
@@ -603,6 +606,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 weapon_data: None,
                 oracle_fire: None,
                 hud_fires: Vec::new(),
+                status_toggles: crate::hud::status::StatusToggles::default(),
                 status_latches: crate::hud::status::StatusLatches::default(),
                 effect_shapes_warm: false,
                 preferences_window: false,
@@ -950,6 +954,7 @@ impl<C: Clock> ClientCore<'_, C> {
             nn_arrival_text: self.nn_arrival_text,
             space: None,
             hud_fires: &mut self.hud_fires,
+            status_toggles: &mut self.status_toggles,
             services: &self.services,
         }
     }
@@ -1040,6 +1045,8 @@ pub struct RequestParts<'p> {
     /// The fires a caller without the controller or the effects leaves for
     /// the space state's `after_interface` (the frame's own pass).
     pub hud_fires: &'p mut Vec<crate::hud::fire::FireRequest>,
+    /// The status panel's toggles ([`ClientCore::status_toggles`]).
+    pub status_toggles: &'p mut crate::hud::status::StatusToggles,
     /// What the client tells the windows' services: the server tick's
     /// pause is handed over again when a request changes it
     /// ([`ClientServiceState::skip_local_server_tick`]).
@@ -1080,6 +1087,7 @@ impl RequestParts<'_> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut fires,
+                toggles: &mut *self.status_toggles,
             },
         );
         for message in messages {
@@ -2086,6 +2094,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut core.hud_fires,
+                toggles: &mut core.status_toggles,
             },
         );
         for message in messages {
@@ -2159,6 +2168,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             nn_arrival_text: core.nn_arrival_text,
             space,
             hud_fires: &mut core.hud_fires,
+            status_toggles: &mut core.status_toggles,
             services: &core.services,
         };
         self.interface.with_oracle_device(&mut |ui, device| {

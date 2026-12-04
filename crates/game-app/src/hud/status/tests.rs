@@ -236,9 +236,9 @@ fn the_ship_commands_wait_for_the_client() {
         [
             ShipCommand::Afterburner(true),
             ShipCommand::Afterburner(false),
-            ShipCommand::AutoLevel(false),
-            ShipCommand::AutoAvoidance(true),
-            ShipCommand::AutoAvoidance(false),
+            ShipCommand::ToggleAutoLevel,
+            ShipCommand::ToggleAutoAvoidance,
+            ShipCommand::ToggleAutoAvoidance,
         ]
     );
     // While the pick is blocked only the afterburner key's release acts.
@@ -359,8 +359,13 @@ fn the_loot_and_fire_commands_wait_for_the_client() {
             ShipCommand::FireDroppers(false),
         ]
     );
-    // The store and turret commands are not taken yet (D2002).
-    assert!(!on_event(&mut ui, 0xb1, gates));
+    // The store keys are taken (the client stores the group); the turret
+    // and ship steering keys are not yet (D2002).
+    assert!(on_event(&mut ui, 0xb1, gates));
+    assert_eq!(
+        std::mem::take(&mut ui.widget_mut::<HudStatus>(id).unwrap().state.pending),
+        [ShipCommand::StoreGroup(0)]
+    );
     assert!(!on_event(&mut ui, 0xb7, gates));
 }
 

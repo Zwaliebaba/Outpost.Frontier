@@ -630,6 +630,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     nn_arrival_text: cx.core.nn_arrival_text,
                     space: states.space_app(),
                     hud_fires: &mut cx.core.hud_fires,
+                    status_toggles: &mut cx.core.status_toggles,
                     services: &cx.core.services,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
