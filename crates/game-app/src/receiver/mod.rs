@@ -42,7 +42,6 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
-//! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here.
@@ -68,10 +67,10 @@ use game_sim::protocol::to_client::{
     ActivateObject, AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified,
     CharacterInfo, CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine,
     DestroyObject, ExplodeAsteroidMine, FormationUpdate, Land, Launch, LoadHint, MarkObj,
-    MiscObjUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective, RequestCreateShipResp,
-    RequestReturned, RequestSpaceScript, SetAddItem, SetCollisionGroups, SetGroupFeelings,
-    SetGuidedTarget, SetMissionMessage, SetMissionObjectiveState, SetMissionObjectives, SetMusic,
-    SetRemoveItem, SetReputation, SystemSwitchIn, SystemSwitchOut,
+    MiscObjUpdate, ObjectCargoUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective,
+    RequestCreateShipResp, RequestReturned, RequestSpaceScript, SetAddItem, SetCollisionGroups,
+    SetGroupFeelings, SetGuidedTarget, SetMissionMessage, SetMissionObjectiveState,
+    SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation, SystemSwitchIn, SystemSwitchOut,
 };
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
@@ -543,6 +542,9 @@ impl ClientReceiver {
                 ServerMessage::SetGuidedTarget(m) => self.set_guided_target(c, &m),
                 ServerMessage::SystemSwitchOut(m) => self.system_switch_out(world, c, &m),
                 ServerMessage::SystemSwitchIn(m) => self.system_switch_in(world, c, &m),
+                ServerMessage::ObjectCargoUpdate(m) => {
+                    self.object_cargo_update(world.as_deref(), c, &m);
+                }
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -1874,6 +1876,62 @@ impl ClientReceiver {
         if !self.single_player {
             self.unported_effect("SendServerRemoteObjectCargoUpdate");
         }
+    }
+
+    /// `IClientImpl::SendServerObjectCargoUpdate` (slot 86): outside single
+    /// player the object's cargo item first (a remote object, P6's); then,
+    /// for the player's ship (`IsPlayerShipId`), the player's own item: a
+    /// new one added, one with a count changed (`ModifyPlayerEquipbaseline`
+    /// in the bay, not mounted), one with none left removed. The record
+    /// carries no hardpoint: the item is the bay's (`BAY`, an empty name
+    /// here), as the server's cargo items are.
+    fn object_cargo_update(
+        &mut self,
+        world: Option<&World>,
+        client_id: u32,
+        m: &ObjectCargoUpdate,
+    ) {
+        let count = i32::from(m.count);
+        self.call(86, "SendServerObjectCargoUpdate", |a| {
+            a.uint("ClientId", client_id)
+                .uint("ObjectId", m.object_id)
+                .begin_object("Item")
+                .uint("Cached", 0)
+                .uint("Id", u32::from(m.equip_id))
+                .uint("ArchId", m.arch_id)
+                .str_bytes("Hardpoint", b"BAY")
+                .uint("bEquipped", 0)
+                .float("Health", m.status)
+                .int("Count", count)
+                .bool("bMission", m.mission != 0)
+                .uint("Owner", 0)
+                .end_object();
+        });
+        if !self.single_player {
+            self.unported_effect("SendServerObjectCargoUpdate");
+        }
+        let ship = self.player.character_id;
+        if m.object_id & 0x3fff_ffff == 0 || m.object_id != ship {
+            return;
+        }
+        let combinable = |arch: u32| world.is_some_and(|w| w.data().goods.arch_is_combinable(arch));
+        if !self.player.equipment.iter().any(|e| e.id == m.equip_id) {
+            let desc = EquipRecord {
+                count,
+                health: m.status,
+                arch_id: m.arch_id,
+                id: m.equip_id,
+                ..EquipRecord::default()
+            };
+            self.player.add_equipment(&desc, &combinable);
+            return;
+        }
+        if count > 0 {
+            self.player
+                .modify_equipment(m.equip_id, b"", count, m.status, 0, &combinable);
+            return;
+        }
+        self.player.remove_equipment(m.equip_id, -1);
     }
 
     /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
@@ -3532,6 +3590,43 @@ mod tests {
             ]
         );
         assert_eq!(r.unported_effects.len(), 2);
+    }
+
+    #[test]
+    fn a_cargo_update_of_the_player_ship_adds_changes_or_removes_the_item() {
+        let mut r = ClientReceiver::new(true);
+        r.player.character_id = 0x12;
+        let update = |count: u16, object_id: u32| ObjectCargoUpdate {
+            object_id,
+            arch_id: 0xabc,
+            equip_id: 7,
+            count,
+            status: 1.0,
+            mission: 0,
+        };
+        // Another ship's cargo: logged only.
+        r.deliver(None, 1, ToClient::Server(update(5, 0x13).into()));
+        assert!(r.player.equipment.is_empty());
+        r.deliver(None, 1, ToClient::Server(update(5, 0x12).into()));
+        assert_eq!(
+            r.player
+                .equipment
+                .iter()
+                .map(|e| (e.id, e.arch_id, e.count, e.hardpoint.clone()))
+                .collect::<Vec<_>>(),
+            [(7, 0xabc, 5, Vec::new())]
+        );
+        r.deliver(None, 1, ToClient::Server(update(2, 0x12).into()));
+        assert_eq!(r.player.equipment[0].count, 2);
+        r.deliver(None, 1, ToClient::Server(update(0, 0x12).into()));
+        assert!(r.player.equipment.is_empty());
+        assert_eq!(r.player.equip_generation, 3);
+        assert!(r.unported_effects.is_empty());
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(
+            lines[1],
+            r#"{"frame":0,"seq":2,"slot":86,"m":"SendServerObjectCargoUpdate","a":{"ClientId":1,"ObjectId":18,"Item":{"Cached":0,"Id":7,"ArchId":2748,"Hardpoint":"BAY","bEquipped":0,"Health":"3f800000","Count":5,"bMission":false,"Owner":0}}}"#
+        );
     }
 
     #[test]
