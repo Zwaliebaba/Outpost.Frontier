@@ -133,11 +133,15 @@ impl Alerts {
     }
 
     /// `UpdateTrailAlert` with the player's ship's closest trailing ship
-    /// (`None` without a ship or a behaviour manager): below 0.5 nothing;
-    /// at or past the period the timer restarts, the period is 0.5 and the
-    /// phase flips. The icon shows while a ship trails nearer than 500 and
-    /// the phase is off.
-    pub fn update_trail(&mut self, frame_time: f64, closest_trailing: Option<f32>) -> Option<bool> {
+    /// (`None` without a ship or a behaviour manager), asked only once the
+    /// timer is due: below 0.5 nothing; at or past the period the timer
+    /// restarts, the period is 0.5 and the phase flips. The icon shows
+    /// while a ship trails nearer than 500 and the phase is off.
+    pub fn update_trail(
+        &mut self,
+        frame_time: f64,
+        closest_trailing: impl FnOnce() -> Option<f32>,
+    ) -> Option<bool> {
         let timer = frame_time + e(self.trail_blink_timer);
         self.trail_blink_timer = r(timer);
         if !not_below(timer, TRAIL_PERIOD) {
@@ -148,7 +152,7 @@ impl Alerts {
             self.trail_blink_period = TRAIL_PERIOD;
             self.trail_blink_on = !self.trail_blink_on;
         }
-        let shown = closest_trailing.is_some_and(|d| d < TRAIL_RANGE) && !self.trail_blink_on;
+        let shown = closest_trailing().is_some_and(|d| d < TRAIL_RANGE) && !self.trail_blink_on;
         Some(!shown)
     }
 
@@ -241,13 +245,14 @@ mod tests {
     #[test]
     fn the_trail_alert_shows_on_the_off_phase_of_a_near_trailer() {
         let mut a = Alerts::default();
-        assert_eq!(a.update_trail(0.1, Some(100.0)), Some(false));
+        assert_eq!(a.update_trail(0.1, || Some(100.0)), Some(false));
         assert!(!a.trail_blink_on);
         assert_eq!(a.trail_blink_timer, 0.0);
-        assert_eq!(a.update_trail(0.1, Some(100.0)), None);
-        assert_eq!(a.update_trail(0.5, Some(100.0)), Some(true));
-        assert_eq!(a.update_trail(0.5, Some(600.0)), Some(true));
-        assert_eq!(a.update_trail(0.5, None), Some(true));
+        // Not yet due: the trailing ship is not asked.
+        assert_eq!(a.update_trail(0.1, || unreachable!("asked early")), None);
+        assert_eq!(a.update_trail(0.5, || Some(100.0)), Some(true));
+        assert_eq!(a.update_trail(0.5, || Some(600.0)), Some(true));
+        assert_eq!(a.update_trail(0.5, || None), Some(true));
     }
 
     #[test]

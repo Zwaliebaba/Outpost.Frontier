@@ -597,9 +597,16 @@ fn update_alerts(
     let mut alerts = t.alerts;
     let icons = (t.missile_alert, t.trail_alert, t.radiation_alert);
     let missile = alerts.update_missile(dt, &missiles);
-    // The closest trailing ship of the behaviour manager is not kept
-    // (D2007).
-    let trail = alerts.update_trail(dt, None);
+    // `get_behavior_interface()->get_closest_trailing_ship()` of the
+    // player's ship (none without a manager).
+    let trail = alerts.update_trail(dt, || {
+        let ship = scene.ship?;
+        scene
+            .world
+            .get(ship)
+            .filter(|o| o.is(game_sim::object::class::SHIP))?;
+        scene.world.closest_trailing_ship(ship)
+    });
     let radiation = alerts.update_radiation(dt, scene.radiation_warning);
     // Single player updates no lag alert.
     let _ = alerts.update_lag(dt, None);
