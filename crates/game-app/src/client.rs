@@ -982,8 +982,11 @@ pub enum ClientRequest {
     /// The mission message's answer (`IServer::PopUpDialog(connection,
     /// answer)`, `NeuroNetMissionMessage::SetProperty` and `Update`).
     PopUpAnswer(u32),
-    /// The mission message's `G_bNnScreenUp = false`.
+    /// The mission message's and the offer box's destructor's
+    /// `G_bNnScreenUp = false`.
     NnScreenDown,
+    /// The offer box's constructor's `G_bNnScreenUp = true`.
+    NnScreenUp,
     /// The scan notice's Drop Cargo: the scanned good's first non-mission
     /// item, when it is not mounted, jettisoned whole.
     DropScannedCargo,
@@ -1171,7 +1174,13 @@ impl RequestParts<'_> {
                     })));
                 }
             }
-            ClientRequest::NnScreenDown => *self.nn_screen_up = false,
+            // The windows' services read the flag the request left at once,
+            // as the reference's windows read the one global.
+            flag @ (ClientRequest::NnScreenDown | ClientRequest::NnScreenUp) => {
+                let up = flag == ClientRequest::NnScreenUp;
+                *self.nn_screen_up = up;
+                self.services.borrow_mut().nn_screen_up = up;
+            }
             ClientRequest::HudPanelCommands => self.serve_panel_commands(ui, fx),
             ClientRequest::HudPick {
                 window,
@@ -3903,6 +3912,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let mut change = None;
     let mut failed = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
+    let mut voices = Vec::new();
     interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
         let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
             return;
@@ -3957,12 +3967,16 @@ fn with_location_host<I: Interface, C: Clock, R>(
         change = host.base_change;
         failed = host.sync_failed;
         effects = host.effects;
+        voices = std::mem::take(&mut host.voice_requests);
     });
     // The windows' requests the base's step queued (the navigation bar's
     // `HudPostCommand`, decision O70), served as the step returns.
     if let Some(ui) = interface.ui() {
         core.serve_step_requests(ui);
     }
+    // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
+    core.nn_voice_requests
+        .extend(voices.into_iter().map(|id| (id, false)));
     if let Some(c) = change
         && let Some(r) = core
             .link

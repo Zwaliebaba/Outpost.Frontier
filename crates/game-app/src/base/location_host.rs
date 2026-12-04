@@ -201,6 +201,9 @@ pub struct ClientLocationHost<'a> {
     pub launch_equipment: LaunchEquipment,
     /// The NavBar's launch since the last take.
     pub launched: Option<super::location_controller::Launch>,
+    /// The NeuroNet voice lines the frame asked for (`NnVoiceEnqueue(id,
+    /// 0)`), in order; the client's voice queue takes them.
+    pub voice_requests: Vec<u32>,
 }
 
 /// What `CheckLaunchEquipment` finds among the player's equipped items.
@@ -307,6 +310,7 @@ impl LocationParts {
             events: None,
             launch_equipment: LaunchEquipment::default(),
             launched: None,
+            voice_requests: Vec::new(),
         }
     }
 }
@@ -1667,6 +1671,7 @@ impl LocationHost for ClientLocationHost<'_> {
             launch_equipment: self.launch_equipment,
             player_ship_archetype: self.player_ship_archetype,
             launch: false,
+            voices: Vec::new(),
             notify: Vec::new(),
             starts: Vec::new(),
             visits: Vec::new(),
@@ -1681,9 +1686,11 @@ impl LocationHost for ClientLocationHost<'_> {
             starts,
             launch,
             visits,
+            voices,
             ..
         } = calls;
         self.effects.visit_marks.extend(visits);
+        self.voice_requests.extend(voices);
         self.hand_panel_hold();
         if launch {
             // `GfObjectShip()`: the player's ship on the room's pad. With
@@ -2009,6 +2016,8 @@ struct NavCalls<'b> {
     player_ship_archetype: u32,
     /// The launch the bar asked for.
     launch: bool,
+    /// `NnVoiceEnqueue`'s lines, in order.
+    voices: Vec<u32>,
     /// `RoomControlNotifyControllers`' values, in order.
     notify: Vec<i32>,
     /// The sequences the bar's step started, in order, played after it.
@@ -2131,11 +2140,25 @@ impl NavBarCalls for NavCalls<'_> {
     /// (`NnMainButtonGetPanelButton(0x66)`), then the bar's re-open of the
     /// panel (D1135) stood in by [`inventory::panel_opened`] at once.
     /// `CheckLaunchEquipment` and the player's ship archetype: with both,
-    /// the launch is asked for. The missing item's voice line and rollover
-    /// are not played (D1431).
-    fn launch(&mut self) {
+    /// the launch is asked for. The first missing item (engine, power
+    /// plant, scanner) is voiced (`NnVoiceEnqueue`, its
+    /// `must_have_mounted_*_to_launch` line) and its rollover shown for 8
+    /// seconds (`NnRolloverShowIdsGlobal`, 0x49d to 0x49f), and nothing
+    /// launches.
+    fn launch(&mut self, ui: &mut Ui) {
         let e = self.launch_equipment;
-        if !(e.engine && e.power && e.scanner) {
+        let missing: Option<(&[u8], i32)> = if !e.engine {
+            Some((b"must_have_mounted_engine_to_launch", 0x49d))
+        } else if !e.power {
+            Some((b"must_have_mounted_power_plant_to_launch", 0x49e))
+        } else if !e.scanner {
+            Some((b"must_have_mounted_scanner_to_launch", 0x49f))
+        } else {
+            None
+        };
+        if let Some((voice, ids)) = missing {
+            self.voices.push(neuron_core::id::create_id(voice));
+            ui.rollover_show_ids(ids, 8.0, None);
             return;
         }
         if self.player_ship_archetype == 0 {
@@ -2387,6 +2410,67 @@ const GAME_OPT_CHARACTERS: u32 = 0x1c;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `CheckLaunchEquipment`'s refusal: the first missing item in the
+    /// order engine, power plant, scanner is voiced (its
+    /// `must_have_mounted_*_to_launch` line) and nothing launches; with all
+    /// three and a ship the launch is asked for, voicing nothing.
+    #[test]
+    fn a_refused_launch_voices_the_first_missing_item() {
+        use neuron_client::ui::widescreen::Surface;
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let calls = |equipment: LaunchEquipment| NavCalls {
+            runtime: None,
+            behaviors: None,
+            cameras: &[],
+            dealer_input: None,
+            launch_equipment: equipment,
+            player_ship_archetype: 7,
+            launch: false,
+            voices: Vec::new(),
+            notify: Vec::new(),
+            starts: Vec::new(),
+            visits: Vec::new(),
+        };
+        for (equipment, line) in [
+            (
+                LaunchEquipment {
+                    engine: false,
+                    power: false,
+                    scanner: false,
+                },
+                &b"must_have_mounted_engine_to_launch"[..],
+            ),
+            (
+                LaunchEquipment {
+                    engine: true,
+                    power: false,
+                    scanner: false,
+                },
+                b"must_have_mounted_power_plant_to_launch",
+            ),
+            (
+                LaunchEquipment {
+                    engine: true,
+                    power: true,
+                    scanner: false,
+                },
+                b"must_have_mounted_scanner_to_launch",
+            ),
+        ] {
+            let mut c = calls(equipment);
+            c.launch(&mut ui);
+            assert!(!c.launch);
+            assert_eq!(c.voices, [neuron_core::id::create_id(line)]);
+        }
+        let mut c = calls(LaunchEquipment {
+            engine: true,
+            power: true,
+            scanner: true,
+        });
+        c.launch(&mut ui);
+        assert!(c.launch && c.voices.is_empty());
+    }
 
     /// `CheckLaunchEquipment`'s finds: only equipped items count, by their
     /// archetype's class (power 0xb, engine 0xc, scanner 0x14).
