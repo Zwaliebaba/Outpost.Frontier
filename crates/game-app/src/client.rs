@@ -371,6 +371,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
     /// `space_letterbox.cpp`).
     pub cinema: crate::cinema::Cinema,
+    /// The display modes the preferences window set
+    /// (`SetRenderModeWithFallback(g_client.window, &Mode)`), in order, for
+    /// the main loop to give the window and the engine.
+    pub video_modes: Vec<crate::nn_preferences::DisplayMode>,
     /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
     pub nn_voice: crate::nn_voice::NnVoice,
     /// `G_PreloadSounds` and `G_PreloadVoices`: the system's preloads.
@@ -589,6 +593,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 cinema: crate::cinema::Cinema::default(),
+                video_modes: Vec::new(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
@@ -910,6 +915,14 @@ impl<C: Clock> ClientCore<'_, C> {
         }
         self.reset_login();
         self.character_info() != 0
+    }
+
+    /// `ResetGameflowRoomLetterbox`: the letterbox forgets its camera
+    /// (`ForgetLetterboxCamera`), so its next update (`UpdateRoomLetterbox`
+    /// on the room's camera, before the frame is drawn) sets the camera's
+    /// viewport between the bars over the current surface.
+    pub(crate) fn reset_room_letterbox(&mut self) {
+        self.cinema.letterbox.last_camera = None;
     }
 
     /// The roster the Load Game page shows: the character list
@@ -1707,10 +1720,17 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         page
     }
     /// The window's edits reach the client: its options and key bindings,
-    /// the files it writes, the difficulty scale it asks of the server.
-    /// The video modes it sets are not set on the renderer (D1106).
+    /// the files it writes, the difficulty scale it asks of the server,
+    /// the room letterbox's reset and the video modes it sets, which the
+    /// main loop gives the window and the engine.
     fn preferences_changed(&mut self, state: &mut crate::nn_preferences::PreferencesState) {
         let changes = std::mem::take(&mut state.changes);
+        // `TryApplyVideoMode` from the menu: `ResetGameflowRoomLetterbox`,
+        // then the mode (`SetRenderModeWithFallback`).
+        if changes.reset_room_letterbox {
+            self.reset_room_letterbox();
+        }
+        self.video_modes.extend(changes.video_modes.iter().copied());
         if changes.client {
             self.keymap.commands.clone_from(&state.ctx.keymap.commands);
             // `ApplyGammaRampOption` when `gamma_ramp`'s applied value moved.
@@ -2762,6 +2782,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         EnvironmentKind::IntroFocus
     }
 
+    /// `IntroFocus::Resize`: `ResetGameflowRoomLetterbox`.
+    fn resize(&mut self, cx: &mut ClientContext<'_, I, C>, _width: i32, _height: i32) {
+        cx.core.reset_room_letterbox();
+    }
+
     /// `IntroFocus::Init`: the connection shut down, the login manager
     /// reset, the intro mode's request latched; latch 2 or 4 goes back to
     /// the game's return (state 0x13), 3 to the server list (5), 0 and 1 to
@@ -3212,6 +3237,19 @@ fn flight_frame<C: Clock>(
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvironment {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::Space
+    }
+
+    /// `SpaceApp::Resize`: the cameras over the new surface, the active one
+    /// with the whole of it as its viewport (`GameCameraApplyViewport`),
+    /// and the letterbox's camera forgotten (`ForgetLetterboxCamera`).
+    fn resize(&mut self, cx: &mut ClientContext<'_, I, C>, width: i32, height: i32) {
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        let surface = neuron_client::ui::widescreen::Surface::new(width, height);
+        if app.cameras.resize(surface) {
+            cx.core.cinema.letterbox.last_camera = None;
+        }
     }
 
     /// The controller's effects, walked in the engine's draw phase
@@ -3808,6 +3846,20 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     .collect(),
             };
             crate::hud::update_flight(ui, hud, player);
+            // The frame's hits on the player's ship flash the damage
+            // arrows (`GetHudDamageIndicator()->Flash*`, D1117).
+            let flashes = std::mem::take(&mut app.damage_flashes);
+            if let (Some(session), Some(h)) = (core.session.as_deref_mut(), ship) {
+                let world = session.world();
+                if let Some(o) = world.get(h) {
+                    let transform =
+                        neuron_core::math::Transform::new(o.engine.orientation, o.engine.position);
+                    let (radius, center) = world.physical_radius_r(h);
+                    crate::hud::damage_indicator::apply_flashes(
+                        ui, &flashes, &transform, radius, center,
+                    );
+                }
+            }
             if watching && options {
                 // What the steering arrow reads: the ship's behaviour
                 // manager's +0x168 byte and its trade lane, the mouse
@@ -4231,6 +4283,10 @@ fn with_location_host<I: Interface, C: Clock, R>(
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::Gameflow
+    }
+    /// `GF::Resize`: `ResetGameflowRoomLetterbox`.
+    fn resize(&mut self, cx: &mut ClientContext<'_, I, C>, _width: i32, _height: i32) {
+        cx.core.reset_room_letterbox();
     }
     /// `GF::Init(Param)`.
     fn init(&mut self, _cx: &mut ClientContext<'_, I, C>, param: i32) -> bool {
