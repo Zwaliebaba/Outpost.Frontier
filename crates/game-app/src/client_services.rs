@@ -40,10 +40,12 @@ pub struct ClientServiceState {
     /// the main loop destroys the window after the frame's tick, as it does
     /// for a close request.
     pub destroy_window: bool,
-    /// A display gamma the preferences applied (`ApplyGammaRampOption`'s
-    /// `G_RenderGamma`), for the main loop to hand the renderer
-    /// (`RenderMgrApplyGamma`).
-    pub gamma: Option<f32>,
+    /// The performance options whose applied value the options screen
+    /// moved (`SetPerfOptionValue`'s apply), in registry order, with the
+    /// new value: the main loop runs the applies of the engine and the
+    /// window (`ApplyGammaRampOption`, `ApplyHighDetailTextures`,
+    /// `ApplyMaterialRecordOption`, `ApplyMouseSpeedOption`).
+    pub perf_applies: Vec<(usize, f32)>,
     /// The panels' `SetGameSessionFlags(mask, set)` calls since the client
     /// last applied them, in order: the client applies each to its word
     /// (`PlayerState::session_flags`) and sends the server the new word
@@ -297,6 +299,12 @@ impl UiServices for ClientServices {
     }
     fn play_sound_arch(&mut self, name: &[u8]) {
         self.queue(UiSoundCall::Arch(name.to_vec()));
+    }
+    fn start_sound_arch(&mut self, name: &[u8]) {
+        self.queue(UiSoundCall::ArchStart(name.to_vec()));
+    }
+    fn stop_sound_arch(&mut self, name: &[u8]) {
+        self.queue(UiSoundCall::ArchStop(name.to_vec()));
     }
     fn posted_command(&mut self, command: u32) {
         self.inner.posted_command(command);

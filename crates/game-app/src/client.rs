@@ -459,6 +459,10 @@ pub struct ClientCore<'a, C: Clock> {
     pub scan_notice_good: u32,
     /// `GUiSoundTable`: the UI sound slots' archetypes (D1306).
     pub ui_sound_table: crate::ui_sounds::UiSoundTable,
+    /// The options screen moved a performance option's applied value
+    /// since the space state last applied its options
+    /// ([`apply_space_perf`]).
+    pub space_perf_due: bool,
     /// The state's update asked for no frame this time: the intro menu
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
@@ -648,6 +652,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 scan_notice: None,
                 scan_notice_good: 0,
                 ui_sound_table: crate::ui_sounds::UiSoundTable::default(),
+                space_perf_due: false,
                 skip_frame_draw: false,
                 sounds_ticked: false,
                 hud_ini: None,
@@ -2064,17 +2069,23 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.video_modes.extend(changes.video_modes.iter().copied());
         if changes.client {
             self.keymap.commands.clone_from(&state.ctx.keymap.commands);
-            // `ApplyGammaRampOption` when `gamma_ramp`'s applied value moved.
-            if let Some(index) = crate::perf_options::PerfOptions::find(b"gamma_ramp") {
-                let (old, new) = (
-                    self.preferences.perf.options[index].applied,
-                    state.ctx.perf.options[index].applied,
-                );
-                if old.to_bits() != new.to_bits()
-                    && let Some(gamma) = crate::perf_options::gamma_of_option(new)
-                {
-                    self.services.borrow_mut().gamma = Some(gamma);
-                }
+            // `SetPerfOptionValue`'s apply of each option whose applied
+            // value moved: the engine's and the window's by the main loop,
+            // the space scene's by the space state's next update; the
+            // others are read where the game uses them.
+            let moved: Vec<(usize, f32)> = self
+                .preferences
+                .perf
+                .options
+                .iter()
+                .zip(&state.ctx.perf.options)
+                .enumerate()
+                .filter(|(_, (old, new))| old.applied.to_bits() != new.applied.to_bits())
+                .map(|(index, (_, new))| (index, new.applied))
+                .collect();
+            if !moved.is_empty() {
+                self.space_perf_due = true;
+                self.services.borrow_mut().perf_applies.extend(moved);
             }
             // `ApplyTurnSensitivity` when `TurnSensitivity`'s applied value
             // moved: the player's ship's behaviour manager, when there is
@@ -3133,6 +3144,43 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
 }
 
+/// The space scene's options as their last applies left them:
+/// `ApplyLevelOfDetail`, `ApplySpaceDustDetail`, `StarSphereApplyDetail`,
+/// `ApplyGenericEffectPerf` and `ApplySunEffect` (an option never applied, below 0, leaves its
+/// value). Run at the space entry and after the options screen moved one
+/// (`SetPerfOptionValue`'s applies).
+fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options::PerfOptions) {
+    if let Some(value) = perf.applied(b"level_of_detail")
+        && value >= 0.0
+    {
+        app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
+    }
+    if let Some(value) = perf.applied(b"space_dust_detail")
+        && value >= 0.0
+    {
+        app.dust_detail = value;
+    }
+    if let Some(value) = perf.applied(b"star_sphere")
+        && value >= 0.0
+    {
+        app.scene.apply_detail(value);
+    }
+    // `ApplyGenericEffectPerf`: `G_GenericEffectPerf = 1 - value`, which
+    // the effects' type and priority tests read (1 until the option is
+    // applied).
+    if let Some(value) = perf.applied(b"generic_effect_perf")
+        && value.to_bits() != (-1.0f32).to_bits()
+    {
+        app.effects.walk.generic_effect_perf = crate::perf_options::generic_effect_perf(value);
+    }
+    // `ApplySunEffect`: the quality the suns' effects draw at.
+    if let Some(value) = perf.applied(b"SunEffect")
+        && value >= 0.0
+    {
+        app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
+    }
+}
+
 /// `IntroFocus` (client state 6): the intro menu and its state machine.
 #[derive(Debug, Default)]
 pub struct IntroFocus {
@@ -3809,35 +3857,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.cockpit_option = cx.core.cockpit_option();
         app.scene.graphs = graph_library(&mut cx.core);
         app.scene.lods = arch_lods(&mut cx.core);
-        if let Some(value) = cx.core.preferences.perf.applied(b"level_of_detail")
-            && value >= 0.0
-        {
-            app.scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(value);
-        }
-        if let Some(value) = cx.core.preferences.perf.applied(b"space_dust_detail")
-            && value >= 0.0
-        {
-            app.dust_detail = value;
-        }
-        if let Some(value) = cx.core.preferences.perf.applied(b"star_sphere")
-            && value >= 0.0
-        {
-            app.scene.apply_detail(value);
-        }
-        // `ApplyGenericEffectPerf`: `G_GenericEffectPerf = 1 - value`,
-        // which the effects' type and priority tests read (1 until the
-        // option is applied).
-        if let Some(value) = cx.core.preferences.perf.applied(b"generic_effect_perf")
-            && value.to_bits() != (-1.0f32).to_bits()
-        {
-            app.effects.walk.generic_effect_perf = crate::perf_options::generic_effect_perf(value);
-        }
-        // `ApplySunEffect`: the quality the suns' effects draw at.
-        if let Some(value) = cx.core.preferences.perf.applied(b"SunEffect")
-            && value >= 0.0
-        {
-            app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
-        }
+        apply_space_perf(&mut app, &cx.core.preferences.perf);
+        cx.core.space_perf_due = false;
         // The system's scene libraries, which the port loads here rather
         // than in `StarSysEnter`: the refresh after it.
         cx.refresh_loading_progress();
@@ -4030,6 +4051,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let (Some(app), Some(link)) = (self.app.as_mut(), core.link.as_mut()) else {
             return 6;
         };
+        // The options the options screen moved since the last update
+        // (`SetPerfOptionValue`'s applies), the fields' detail among them.
+        if std::mem::take(&mut core.space_perf_due) {
+            apply_space_perf(app, &core.preferences.perf);
+            let perf = &core.preferences.perf;
+            core.entry_fields
+                .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+        }
         // The lock toggles the HUD camera's 0xc8 asked for
         // (`ToggleMouseFlightLock`, its UI sound).
         let sounds =
@@ -4432,6 +4461,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let dt = frame.frame_time as f32;
             let world = session.world();
             app.scene.record = core.oracle.is_some();
+            app.scene.envmap_slot = core.preferences.perf.envmap_slot();
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
@@ -4780,6 +4810,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
         host.skip_latch = core.preferences.perf.skip_transition_latch();
+        host.envmap_slot = core.preferences.perf.envmap_slot();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
         host.launch_equipment = launch_equipment;
         host.engine_sounds = engine_sounds.clone();
