@@ -23,8 +23,8 @@
 //! click); the behaviour script's stop opens the dealer's tab
 //! (`NavBarOpenButton`). `Update`'s return to the desk tab and its pending
 //! click are run by the base frame ([`NavBar::run_update_actions`]).
-//! The services, the virtual rooms and the fades follow (divergences D1710,
-//! D1720 and D1721).
+//! The virtual rooms and their fades follow (divergence D1710); the bar's
+//! scripts are made after its step (D1721).
 
 use std::collections::BTreeMap;
 
@@ -919,21 +919,29 @@ impl NavBar {
 /// The client calls the bar's clicks make outside the bar, on the current
 /// room (`ActivateButton`, `OnButtonClicked`, `StartScript`, the click of
 /// `SetProperty(0x26)` and the character clicks it makes,
-/// `FCharacterObject::Slot12`). Each does nothing by default; the calls
-/// the port has no part for stay so (D1720, D1721).
+/// `FCharacterObject::Slot12`). The interface calls are made by default;
+/// the others do nothing by default.
 pub trait NavBarCalls {
-    /// `NnToolTipHideGlobal` (D1720).
-    fn tool_tip_hide_global(&mut self) {}
+    /// `NnToolTipHideGlobal`.
+    fn tool_tip_hide_global(&mut self, ui: &mut Ui) {
+        ui.hide_tooltip();
+    }
     /// The room's script behaviour `behavior`: its `+0x0a` flag and kind
     /// (`+0x220`), `None` when the room has none such.
     fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
         let _ = behavior;
         None
     }
-    /// `NnMainButtonOnModalOpen` (D1720).
-    fn main_button_on_modal_open(&mut self) {}
-    /// `HudPostCommand(command, 0)` (D1720).
-    fn hud_post_command(&mut self, _command: u32) {}
+    /// `NnMainButtonOnModalOpen`: the NeuroNet bar's open panel closed.
+    fn main_button_on_modal_open(&mut self, ui: &mut Ui) {
+        crate::neuronet::main_button::on_modal_open(ui);
+    }
+    /// `HudPostCommand(command, 0)`: posted through the interface
+    /// ([`Ui::post_command`]), which the client dispatches through the
+    /// HUD's registry when the base's step returns.
+    fn hud_post_command(&mut self, ui: &mut Ui, command: u32) {
+        ui.post_command(command);
+    }
     /// `RoomControlGetField1338`: the room's camera moves.
     fn camera_moving(&self) -> bool {
         false
@@ -976,7 +984,7 @@ pub trait NavBarCalls {
     fn select_object(&mut self, _key: u32) {}
     /// The base's solar marked in the player's visit flags with `flag`
     /// (`GetClientLocationBaseSolarId`, `GetPlayerVisitFlagsbaseline`,
-    /// `SetPlayerVisitFlagsbaseline`; D1720).
+    /// `SetPlayerVisitFlagsbaseline`).
     fn mark_base_visit(&mut self, _flag: u8) {}
     /// `NnInventoryOpenDealer(trade_mode, 0, 0, 0)`.
     fn open_dealer(&mut self, _ui: &mut Ui, _trade_mode: i32) {}
@@ -987,6 +995,14 @@ pub trait NavBarCalls {
     /// `RequestGameflowMissionBriefing`, and the bar and its room controls
     /// destroyed. Nothing without a launch.
     fn launch(&mut self, _ui: &mut Ui) {}
+}
+
+/// The default calls, for tests outside the module.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// Every call as the trait's default.
+    pub struct DefaultCalls;
+    impl super::NavBarCalls for DefaultCalls {}
 }
 
 /// What the bar's clicks read of the current room: its hotspots, which
@@ -1081,7 +1097,7 @@ impl NavBar {
         room: &NavRoom<'_>,
         calls: &mut dyn NavBarCalls,
     ) {
-        calls.tool_tip_hide_global();
+        calls.tool_tip_hide_global(ui);
         self.current = Some(to);
         let Some(to_hotspot) = self.hotspot(to, room) else {
             self.click_current(ui, room, calls);
@@ -1100,7 +1116,7 @@ impl NavBar {
         let behavior = to_hotspot.behavior;
         match behavior {
             8 => {
-                calls.main_button_on_modal_open();
+                calls.main_button_on_modal_open(ui);
                 super::nav_services::notify_service_windows(ui);
                 calls.set_camera_skippable(true);
                 if calls.track_camera(b"Camera_Track_1") {
@@ -1115,7 +1131,7 @@ impl NavBar {
             }
             5 | 7 => {
                 if behavior != 7 {
-                    calls.main_button_on_modal_open();
+                    calls.main_button_on_modal_open(ui);
                 }
                 let camera: &[u8] = if !self.virtual_room.is_empty() && behavior == 5 {
                     b"Camera_Trader_Wide"
@@ -1147,7 +1163,7 @@ impl NavBar {
                     b"Camera_0"
                 };
                 if is_shown_window(ui, b"NN_Dealer") && is_shown_window(ui, b"NN_Inventory") {
-                    calls.hud_post_command(0x6b);
+                    calls.hud_post_command(ui, 0x6b);
                 }
                 super::nav_services::notify_service_window(ui, b"NN_ShipTrader");
                 calls.set_camera_skippable(true);
@@ -1294,7 +1310,7 @@ impl NavBar {
             }
             _ => {
                 if is_shown_window(ui, b"NN_Inventory") {
-                    calls.hud_post_command(0x6b);
+                    calls.hud_post_command(ui, 0x6b);
                 }
                 calls.notify_room_buttons(kind.cast_signed());
             }
@@ -1464,7 +1480,7 @@ impl NavBar {
         {
             self.activate_button(ui, from, desk, room, calls);
         }
-        self.run_service_calls(calls);
+        self.run_service_calls(ui, calls);
         if std::mem::take(&mut self.character_due)
             && let Some(character) = self.pending_character.clone()
         {
@@ -1493,7 +1509,7 @@ impl CharacterClickHost for BarCharacterHost<'_, '_> {
         self.ui.set_mouse_cursor(name, false);
     }
     fn tool_tip_hide_global(&mut self) {
-        self.calls.tool_tip_hide_global();
+        self.calls.tool_tip_hide_global(self.ui);
     }
     fn mark_faction_met(&mut self, faction: u32) {
         self.calls.mark_faction_met(faction);
@@ -1636,7 +1652,7 @@ mod tests {
     }
 
     impl NavBarCalls for Calls {
-        fn main_button_on_modal_open(&mut self) {
+        fn main_button_on_modal_open(&mut self, _ui: &mut Ui) {
             self.modal_opens += 1;
         }
         fn camera_moving(&self) -> bool {

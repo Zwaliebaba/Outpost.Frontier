@@ -774,7 +774,7 @@ pub trait CharacterClickHost {
     fn any_captured(&self) -> bool;
     /// `MouseSetCursor(name, false)`.
     fn set_mouse_cursor(&mut self, name: &[u8]);
-    /// `NnToolTipHideGlobal` (D1720).
+    /// `NnToolTipHideGlobal`.
     fn tool_tip_hide_global(&mut self);
     /// The faction marked met in the player's visit flags unless bit 0 is
     /// set (`GetPlayerVisitFlagsbaseline`, then

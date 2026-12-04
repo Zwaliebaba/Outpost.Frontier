@@ -372,6 +372,10 @@ pub struct ClientReceiver {
     pub location: location::LocationDb,
     /// The jumps under way and the jump effect descriptors (D1425).
     pub jumps: crate::jump::Jumps,
+    /// The player's landing at a dock asked for the docking camera
+    /// (`RequestLand`): the dock's `HPDockCamA` frame (`get_hardpoint`;
+    /// none when the dock has no such hardpoint), for the space frame.
+    pub docking_camera: Option<Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>>,
     /// The ships landing at a dock (`Action_Land` on their action list):
     /// each ship's id and whether it is the player's, in the order they
     /// asked.
@@ -423,6 +427,7 @@ impl ClientReceiver {
             location: location::LocationDb::default(),
             jumps: crate::jump::Jumps::default(),
             lands: Vec::new(),
+            docking_camera: None,
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
@@ -1184,6 +1189,10 @@ impl ClientReceiver {
             if w.land_state(ship).is_some() {
                 self.lands.push((info.field_00, is_player));
             }
+            // The player's view: the dock's "HPDockCam" 'A' hardpoint.
+            if is_player {
+                self.docking_camera = Some(w.hardpoint_world(dock_handle, b"HPDockCamA"));
+            }
         }
         self.request_land(dock.is_some(), is_player, info.field_08);
     }
@@ -1210,19 +1219,14 @@ impl ClientReceiver {
     /// `FClientShipGameobj::RequestLand(dock, &base)`
     /// (`client_gameobj.cpp:4080`), as far as the client's state goes. With
     /// a dock, the landing action (`Action_Land`, which asks for the base
-    /// once its run ends) and the zero axis throttle are [`Self::land`]'s;
-    /// the player's docking camera is not ported (D1290), nor is the flag
-    /// bit 3 of +0x18c. Without one, the player's ship asks for the base
+    /// once its run ends), the zero axis throttle and the player's docking
+    /// camera are [`Self::land`]'s; the flag bit 3 of +0x18c is not kept. Without one, the player's ship asks for the base
     /// (an error for base 0, the base asked for anyway:
     /// `SetPendingLandBase`) and the fade cuts to covered
     /// (`SetFadeImmediate(1.0f)`); any other ship's slot 87 (`Slot15c(true)`,
     /// D1290) is not ported.
     fn request_land(&mut self, dock: bool, is_player: bool, base: u32) {
         if dock {
-            // The docking camera (D1290).
-            if is_player {
-                self.unported_effect("SendServerLand");
-            }
             return;
         }
         if !is_player {
@@ -3112,8 +3116,9 @@ mod tests {
         let selected = r.login.selected.as_ref().unwrap();
         assert_eq!((selected.base_id, selected.location_id), (0, 0));
         assert_eq!(r.player.pending_land_base, 0);
-        // The docking camera (D1290).
-        assert_eq!(r.unported_effects.get("SendServerLand"), Some(&1));
+        // Without a world there is no landing or docking camera to ask for.
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(r.docking_camera, None);
     }
 
     #[test]
