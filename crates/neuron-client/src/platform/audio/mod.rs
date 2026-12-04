@@ -861,6 +861,10 @@ impl VoiceBackend for AudioDevice {
         });
         ok
     }
+    fn stop(&mut self, voice: VoiceId) {
+        self.voices.stop(voice);
+        Trace::line(&mut self.trace, || format!("stop {voice}"));
+    }
     fn set_emitter(&mut self, voice: VoiceId, listener: &Listener, emitter: &Emitter) {
         self.voices.set_emitter(voice, listener, emitter);
     }
