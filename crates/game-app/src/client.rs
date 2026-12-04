@@ -1139,6 +1139,14 @@ pub enum ClientRequest {
     /// `NN_LoadSave`'s delete (`G_LoginMgr.DestroyCharacter(id)`), then
     /// its `RefreshSaveList`.
     LoadSaveDelete(Vec<u8>),
+    /// The forced mission log's `LoadAutosave` (single player): the
+    /// character list asked for, the first autosave queued to load
+    /// (`QueueLoadGameCharacter(id, true)`, no fade); without one the
+    /// load window in its mission-log mode (`OpenNnLoadSave(3)`).
+    LoadAutosave,
+    /// The forced mission log's main menu: `SetClientQuitRequested(true)`,
+    /// which the client takes after the interface update.
+    QuitRequested,
     /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
     /// `FadeIn(true)`, which the client's frame takes after the interface's
     /// update.
@@ -1600,11 +1608,43 @@ impl RequestParts<'_> {
                 }
                 self.refresh_load_save(ui);
             }
+            ClientRequest::LoadAutosave => {
+                let id = self.link.as_mut().and_then(|link| {
+                    let status = login::request_character_info(
+                        link,
+                        self.session.as_deref_mut(),
+                        &mut *self.now,
+                    );
+                    if status != 1 {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::ERROR,
+                            "Client\\nn\\NN_StoryStar.cpp(1745) : *** ERROR: Failed to retrieve available save games\n",
+                        );
+                        return None;
+                    }
+                    login::find_auto_save_character(&link.receiver).map(|r| r.character_id.clone())
+                });
+                match id.filter(|id| !id.is_empty()) {
+                    Some(id) => {
+                        self.services.borrow_mut().queued_load = Some((id, true, false));
+                    }
+                    None => {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::ERROR,
+                            "Client\\nn\\NN_StoryStar.cpp(1755) : *** ERROR: Failed to find character to reload\n",
+                        );
+                        self.open_load_save(ui, crate::neuronet::load_save::MODE_STORY_STAR);
+                    }
+                }
+            }
+            ClientRequest::QuitRequested => {
+                self.services.borrow_mut().quit_requested = true;
+            }
             ClientRequest::QueueLoadGame {
                 character_id,
                 auto_save,
             } => {
-                self.services.borrow_mut().queued_load = Some((character_id, auto_save));
+                self.services.borrow_mut().queued_load = Some((character_id, auto_save, true));
             }
             ClientRequest::OpenPreferences => {
                 self.services.borrow_mut().open_preferences = true;
@@ -2784,10 +2824,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.pending_state.take().map(u32::cast_signed)
     }
     fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
-        let queued = self.core.services.borrow_mut().queued_load.take()?;
+        let (id, auto_save, fade) = self.core.services.borrow_mut().queued_load.take()?;
         // `LoadSave`'s `FadeIn(true)` after the queue and the close.
-        self.core.cinema.fade.fade_in(true);
-        Some(queued)
+        if fade {
+            self.core.cinema.fade.fade_in(true);
+        }
+        Some((id, auto_save))
     }
     fn skip_local_server_tick(&self) -> bool {
         self.core
@@ -2924,6 +2966,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let mut parts = self.core.request_parts();
         ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
         apply_sound_pauses(self);
+        // A window's `SetClientQuitRequested(true)` (the forced mission
+        // log's main menu), served in the update or the dispatch before it.
+        if std::mem::take(&mut self.core.services.borrow_mut().quit_requested) {
+            self.core.quit_requested = true;
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };
