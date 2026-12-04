@@ -87,13 +87,62 @@ pub struct MissionTimer {
     pub index: usize,
 }
 
-/// Appends a trace record when the mission's trace is on.
+/// Appends a trace record when the mission's trace is on, and writes the
+/// play-test trace's line for it (`OUTPOST_MISSION_TRACE`).
 fn trace(cx: &mut Cx<'_>, id: ControllerId, record: impl FnOnce(u32) -> TraceRecord) {
-    if let Some(s) = script_mut(cx, id)
-        && let Some(t) = s.trace.as_mut()
-    {
-        t.records.push(record(t.tick));
+    let live = neuron_core::diag::play_trace::on();
+    let Some(s) = script_mut(cx, id) else { return };
+    if s.trace.is_none() && !live {
+        return;
     }
+    let r = record(s.trace.as_ref().map_or(0, |t| t.tick));
+    if live {
+        play_trace_line(s, &r);
+    }
+    if let Some(t) = s.trace.as_mut() {
+        t.records.push(r);
+    }
+}
+
+/// The play-test trace's line of a record: the trigger by nickname, an
+/// action by its key.
+fn play_trace_line(s: &MissionScript, record: &TraceRecord) {
+    let name = |trigger: u32| {
+        s.triggers.get(&trigger).map_or_else(
+            || format!("{trigger:#x}"),
+            |t| String::from_utf8_lossy(&t.nickname).into_owned(),
+        )
+    };
+    let action = |trigger: u32, index: u32| {
+        s.triggers
+            .get(&trigger)
+            .and_then(|t| t.actions.get(index as usize))
+            .map_or("?", super::action::Action::name)
+    };
+    neuron_core::diag::play_trace::line(|| match *record {
+        TraceRecord::Activate { trigger, .. } => format!("activate {}", name(trigger)),
+        TraceRecord::Fire { trigger, event, .. } => {
+            format!("fire {} (event {event:#x})", name(trigger))
+        }
+        TraceRecord::Action { trigger, index, .. } => {
+            format!(
+                "action {} #{index} {}",
+                name(trigger),
+                action(trigger, index)
+            )
+        }
+        TraceRecord::Timer { trigger, index, .. } => {
+            format!(
+                "timer {} #{index} {}",
+                name(trigger),
+                action(trigger, index)
+            )
+        }
+        TraceRecord::Rearm { trigger, .. } => format!("rearm {}", name(trigger)),
+        TraceRecord::Deactivate { trigger, .. } => format!("deactivate {}", name(trigger)),
+        TraceRecord::State { from, to, .. } => format!("state {from} -> {to}"),
+        ref other => format!("{other:?}"),
+    });
 }
 
 /// Removes the active entry at `at`, keeping every walk on its entry.

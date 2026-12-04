@@ -2423,6 +2423,12 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             }
         });
         for c in completed {
+            neuron_core::diag::play_trace::line(|| {
+                format!(
+                    "client CommComplete {:#x} -> {:#x}, line {:#x}, {:?}",
+                    c.sender, c.receiver, c.msg, c.result
+                )
+            });
             link.send(ToServer::Client(
                 game_sim::protocol::ClientMessage::CommComplete(c.packet()),
             ));
