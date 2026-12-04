@@ -181,7 +181,9 @@ impl Destruction {
                 options: cx.options,
                 rng: &mut *cx.rng,
             };
-            DebrisObject::for_object(separation.piece, &arch, &mut dcx)
+            let mut debris = DebrisObject::for_object(separation.piece, &arch, &mut dcx);
+            debris.split_from(separation.owner, dcx.world);
+            debris
         };
         let key = debris.key;
         self.debris.push(debris);

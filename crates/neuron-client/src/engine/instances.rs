@@ -505,6 +505,15 @@ impl<B: Backend + 'static> Engine<B> {
         self.material_cache.entries.get(&entry.0).map(|e| e.refs)
     }
 
+    /// One more count on the cache's entry (a part detached from a model
+    /// keeps the model's material files, [`Engine::detach_model_part`]);
+    /// nothing for an entry the cache does not hold.
+    pub(super) fn add_material_entry_ref(&mut self, entry: MaterialEntry) {
+        if let Some(cached) = self.material_cache.entries.get_mut(&entry.0) {
+            cached.refs += 1;
+        }
+    }
+
     /// `FlushMaterialCache` at the teardown: every entry's groups handed
     /// to the engine's own list, which the teardown unloads next.
     pub(super) fn flush_material_cache(&mut self) {

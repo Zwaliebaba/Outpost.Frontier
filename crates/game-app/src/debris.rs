@@ -90,6 +90,10 @@ pub struct DebrisObject {
     pub remaining: f32,
     /// +0xbc, 1 until the LOD pick clears it (not ported).
     pub lod_near: bool,
+    /// A piece split off an object (a separated group or a shatter's
+    /// piece): the object it left and the CRC of its part's name, which
+    /// the scene detaches from the owner's model (`DetachInstance`).
+    pub split: Option<(ObjHandle, u32)>,
 }
 
 impl DebrisObject {
@@ -116,6 +120,7 @@ impl DebrisObject {
             explosion: 0,
             remaining: 0.0,
             lod_near: true,
+            split: None,
         };
         debris.init(arch, cx);
         debris
@@ -136,6 +141,14 @@ impl DebrisObject {
             .create_simple_object(system, simple, position)
             .ok()?;
         Some(Self::for_object(handle, arch, cx))
+    }
+
+    /// The piece as split off `owner`: its part's name CRC from the world's
+    /// instance (none for an instance that is no part).
+    pub fn split_from(&mut self, owner: ObjHandle, world: &World) {
+        let instance = world.get(self.handle).and_then(|o| o.engine.instance);
+        let (_, crc) = world.scene().instance_name(instance);
+        self.split = (crc != 0).then_some((owner, crc));
     }
 
     /// `FClientDebrisGameobj::Init(arch)`.
