@@ -2759,6 +2759,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        // The loaded effect types from the space state's first effect on.
+        app.effects.types = crate::space_effects::walk_types(&app.weapon_data.effects.types);
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.lanes.set_companions(&app.weapon_data.cli);
         }
