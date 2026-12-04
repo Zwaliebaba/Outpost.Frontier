@@ -20,6 +20,18 @@ fn window(ui: &Ui, id: NodeId) -> &NeuroNetMissionMessage {
     ui.widget::<NeuroNetMissionMessage>(id).expect("the window")
 }
 
+/// The client's requests the window made, in order (drained as the
+/// client's serving does, decision O70).
+fn requests(ui: &mut Ui) -> Vec<ClientRequest> {
+    let mut out = Vec::new();
+    ui.drain_requests(&mut |_, r| {
+        if let Ok(r) = r.downcast::<ClientRequest>() {
+            out.push(*r);
+        }
+    });
+    out
+}
+
 fn pop_up(ui: &mut Ui, buttons: u32, docked: bool) -> NodeId {
     let w = NeuroNetMissionMessage::pop_up(FmtStr::default(), FmtStr::default(), buttons, docked);
     open(ui, w).expect("the window")
@@ -70,10 +82,7 @@ fn a_docked_pop_up_without_buttons_has_no_close_box_and_does_not_pause() {
     // A click from anything else is not taken.
     let title = w.title.expect("the title");
     assert!(!click(&mut ui, id, title));
-    assert_eq!(
-        take_outcome(&mut ui, id).map(|o| o.0),
-        Some(Outcome::default())
-    );
+    assert_eq!(requests(&mut ui), []);
 }
 
 #[test]
@@ -93,17 +102,25 @@ fn each_button_answers_with_its_bit() {
         assert!(click(&mut ui, id, button));
         // A closed window takes no second click.
         assert!(!click(&mut ui, id, button));
-        let (outcome, paused, _) = take_outcome(&mut ui, id).expect("the window");
-        assert_eq!(
-            outcome,
-            Outcome {
-                answers: vec![answer],
-                screen_down: true,
-                closed: true,
-                drop_cargo: false,
-            }
-        );
-        assert!(!paused);
+        // Yes, No and Later answer, then the flag goes down; Ok and the
+        // close box take the flag down first, then a pop-up answers 8 with
+        // the flag down again. Then the window's delete.
+        let expected = if answer == BUTTON_OK {
+            vec![
+                ClientRequest::NnScreenDown,
+                ClientRequest::PopUpAnswer(answer),
+                ClientRequest::NnScreenDown,
+                ClientRequest::DeleteMissionMessage(id),
+            ]
+        } else {
+            vec![
+                ClientRequest::PopUpAnswer(answer),
+                ClientRequest::NnScreenDown,
+                ClientRequest::DeleteMissionMessage(id),
+            ]
+        };
+        assert_eq!(requests(&mut ui), expected);
+        assert!(window(&ui, id).closed && !window(&ui, id).paused_game);
     }
 }
 
@@ -120,19 +137,15 @@ fn an_open_bar_panel_takes_an_unpaused_pop_up_down_with_later() {
             b.open_button = Some(button);
         }
         ui.update_all(0.0);
-        let (outcome, was_paused, _) = take_outcome(&mut ui, id).expect("the window");
-        assert_eq!(was_paused, paused);
-        let expected = if paused {
-            Outcome::default()
-        } else {
-            Outcome {
-                answers: vec![BUTTON_LATER],
-                screen_down: false,
-                closed: true,
-                drop_cargo: false,
-            }
-        };
-        assert_eq!(outcome, expected);
+        assert_eq!(window(&ui, id).paused_game, paused);
+        // The bar's update asks for the story star's tick first (it is
+        // updated first), then the message answers "later" and goes.
+        let mut expected = vec![ClientRequest::StoryStarTick];
+        if !paused {
+            expected.push(ClientRequest::PopUpAnswer(BUTTON_LATER));
+            expected.push(ClientRequest::DeleteMissionMessage(id));
+        }
+        assert_eq!(requests(&mut ui), expected);
     }
 }
 
@@ -173,16 +186,19 @@ fn the_scan_notice_buttons_drop_cancel_or_close() {
         let w = window(&ui, id);
         let button = [w.drop_cargo_button, w.cancel_button, w.close_button][pick].expect("button");
         assert!(click(&mut ui, id, button));
-        let (outcome, _, _) = take_outcome(&mut ui, id).expect("the window");
-        assert_eq!(
-            outcome,
-            Outcome {
-                answers: Vec::new(),
-                screen_down: pick == 2,
-                closed: true,
-                drop_cargo: pick == 0,
-            }
-        );
+        let expected = match pick {
+            0 => vec![
+                ClientRequest::DropScannedCargo,
+                ClientRequest::DeleteMissionMessage(id),
+            ],
+            1 => vec![ClientRequest::DeleteMissionMessage(id)],
+            // The close box: the flag down; a notice answers nothing.
+            _ => vec![
+                ClientRequest::NnScreenDown,
+                ClientRequest::DeleteMissionMessage(id),
+            ],
+        };
+        assert_eq!(requests(&mut ui), expected);
     }
 }
 
@@ -194,12 +210,12 @@ fn the_scan_notice_closes_after_twenty_seconds_or_at_once_without_its_scanner() 
     for _ in 0..19 {
         ui.update_all(1.0);
     }
-    assert!(!window(ui, id).outcome.closed);
+    assert!(!window(ui, id).closed);
     // 20 seconds is not past 20.
     ui.update_all(1.0);
-    assert!(!window(ui, id).outcome.closed);
+    assert!(!window(ui, id).closed);
     ui.update_all(0.001);
-    assert!(window(ui, id).outcome.closed);
+    assert!(window(ui, id).closed);
 
     let mut ui = super::tests::ui();
     let id = scan_notice(&mut ui, None);
@@ -208,9 +224,9 @@ fn the_scan_notice_closes_after_twenty_seconds_or_at_once_without_its_scanner() 
     }
     // A frame without time keeps it to the compare: 20 is not past 20.
     ui.update_all(0.0);
-    assert!(!window(&ui, id).outcome.closed);
+    assert!(!window(&ui, id).closed);
     ui.update_all(0.016);
-    assert!(window(&ui, id).outcome.closed);
+    assert!(window(&ui, id).closed);
 }
 
 /// A mesh whose engine instance is the loader's count when it was loaded,

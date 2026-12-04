@@ -211,7 +211,7 @@ impl SceneProgram {
 /// the mirror's first, 2 the mirror's entry of the actor, 0 none (any
 /// other is reported), then the sequence's own character of the actor;
 /// still none, a new one from the template's costume at the entity's
-/// pose, the sequence's own (its `rand()` step is not drawn, D1713).
+/// pose, the sequence's own (its `Load`'s `rand()` step drawn).
 #[allow(clippy::too_many_arguments)]
 fn resolve_character(
     cx: &mut ScriptCx<'_>,
