@@ -8,13 +8,13 @@
 //! sets are written as zeros where rpclocal zeroes them.
 
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, SetTarget, TractorObjects,
+    ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, SetTarget, TractorObjects,
 };
 use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
-    BurnFuse, CharSelectVerified, CreateCounter, CreateGuided, CreateMine, DestroyObject,
-    ExplodeAsteroidMine, ItemTractored, Launch, RequestSpaceScript, SetMissionObjectives,
-    SetReputation, SystemSwitchIn, SystemSwitchOut, UseItem,
+    ActivateObject, BurnFuse, CharSelectVerified, CreateCounter, CreateGuided, CreateMine,
+    DestroyObject, ExplodeAsteroidMine, ItemTractored, Launch, RequestSpaceScript,
+    SetMissionObjectives, SetReputation, SystemSwitchIn, SystemSwitchOut, UseItem,
 };
 
 use crate::oracle::json::OracleJson;
@@ -72,6 +72,33 @@ pub fn set_target(info: &SetTarget) -> Vec<u8> {
     out.extend_from_slice(&info.target_id.to_le_bytes());
     out.extend_from_slice(&info.target_sub_obj_id.to_le_bytes());
     out.extend_from_slice(&[0; 2]);
+    out
+}
+
+/// `XGoTradelane` (0x10 bytes): the ship, the two rings, the byte
+/// (`Field_0x0c`, made a bool) and three bytes of padding, which rpclocal's
+/// receiver zeroes (`DeliverGoTradelane`).
+#[must_use]
+pub fn go_trade_lane(info: &GoTradeLane) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x10);
+    for word in [info.object_id, info.tradelane_ring1, info.tradelane_ring2] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.push(u8::from(info.field_0c != 0));
+    out.extend_from_slice(&[0; 3]);
+    out
+}
+
+/// `FPayloadServerActivateObject` (0x0c bytes): the object, the activate
+/// byte and three bytes of padding (zeroed by `DeliverActivateObject`),
+/// the state index.
+#[must_use]
+pub fn activate_object(info: &ActivateObject) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x0c);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.push(info.activate);
+    out.extend_from_slice(&[0; 3]);
+    out.extend_from_slice(&info.field_08.to_le_bytes());
     out
 }
 
@@ -195,24 +222,37 @@ pub fn set_mission_objectives(j: &mut OracleJson, name: &str, info: &SetMissionO
 pub fn equip_desc_vector(j: &mut OracleJson, name: &str, records: &[EquipRecord]) {
     j.begin_array(name);
     for r in records {
-        let hardpoint: &[u8] = if r.hardpoint.is_empty() {
-            b"BAY"
-        } else {
-            &r.hardpoint
-        };
-        j.begin_object_item()
-            .uint("Cached", 0)
-            .uint("Id", u32::from(r.id))
-            .uint("ArchId", r.arch_id)
-            .str_bytes("Hardpoint", hardpoint)
-            .uint("bEquipped", u32::from(r.equipped))
-            .float("Health", r.health)
-            .int("Count", r.count)
-            .bool("bMission", false)
-            .uint("Owner", 0)
-            .end_object();
+        j.begin_object_item();
+        equip_desc_fields(j, r, false);
     }
     j.end_array();
+}
+
+/// `OracleArg(EquipDesc)`: one record as the named object, with its
+/// mission flag.
+pub fn equip_desc(j: &mut OracleJson, name: &str, r: &EquipRecord, mission: bool) {
+    j.begin_object(name);
+    equip_desc_fields(j, r, mission);
+}
+
+/// An `EquipDesc`'s fields and the object's end; the cargo bay for an
+/// empty hardpoint.
+fn equip_desc_fields(j: &mut OracleJson, r: &EquipRecord, mission: bool) {
+    let hardpoint: &[u8] = if r.hardpoint.is_empty() {
+        b"BAY"
+    } else {
+        &r.hardpoint
+    };
+    j.uint("Cached", 0)
+        .uint("Id", u32::from(r.id))
+        .uint("ArchId", r.arch_id)
+        .str_bytes("Hardpoint", hardpoint)
+        .uint("bEquipped", u32::from(r.equipped))
+        .float("Health", r.health)
+        .int("Count", r.count)
+        .bool("bMission", mission)
+        .uint("Owner", 0)
+        .end_object();
 }
 
 /// `XActivateCruise` (8 bytes): the object, the active byte, the second
@@ -543,6 +583,19 @@ mod tests {
         assert_eq!(script.len(), 0x118);
         assert_eq!(&script[4..7], b"ab\0");
         assert_eq!(&script[0x114..], 1u32.to_le_bytes());
+        let lane = go_trade_lane(&GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: 2,
+            tradelane_ring2: 3,
+            field_0c: 7,
+        });
+        assert_eq!(hex(&lane), "0b000000020000000300000001000000");
+        let activated = activate_object(&ActivateObject {
+            object_id: 5,
+            activate: 1,
+            field_08: 2,
+        });
+        assert_eq!(hex(&activated), "050000000100000002000000");
         let tractored = item_tractored(&ItemTractored {
             loot_id: 0x4c,
             ship_id: 0xb,

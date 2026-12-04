@@ -2709,6 +2709,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        if let Some(link) = cx.core.link.as_mut() {
+            link.receiver.lanes.set_companions(&app.weapon_data.cli);
+        }
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.cockpit_option = cx.core.cockpit_option();
         app.scene.graphs = graph_library(&mut cx.core);
