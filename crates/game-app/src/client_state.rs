@@ -93,6 +93,12 @@ pub trait Environment<C> {
     fn after_interface(&mut self, cx: &mut C) {
         let _ = cx;
     }
+    /// `Resize(width, height)` (slot 11), which `RenderMgrCreateBuffers`
+    /// calls on the current state after a new display mode. The default
+    /// does nothing (`MissionBriefing::Resize`).
+    fn resize(&mut self, cx: &mut C, width: i32, height: i32) {
+        let _ = (cx, width, height);
+    }
     /// `Update(dt)` (slot 14): the state's frame, drawn and presented inside
     /// it; the answer is the state id to enter, 0 to stay.
     fn update(&mut self, cx: &mut C, dt: f32) -> i32;
@@ -321,6 +327,13 @@ impl<C: StateHost> ClientStates<C> {
 
     /// The current state's `Update(dt)`, 0 without one
     /// (`TickClientFrame`'s slot 14).
+    /// The current state's [`Environment::resize`], when there is one.
+    pub fn resize_current(&mut self, cx: &mut C, width: i32, height: i32) {
+        if let Some(kind) = self.current {
+            self.state(kind).resize(cx, width, height);
+        }
+    }
+
     /// The current state's [`Environment::after_interface`].
     pub fn after_interface_current(&mut self, cx: &mut C) {
         if let Some(kind) = self.current {

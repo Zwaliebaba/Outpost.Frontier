@@ -201,7 +201,7 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
             system,
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         );
     }
     let at = world.get(ship).expect("ship").engine.position;
@@ -307,6 +307,36 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
     r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
     assert_eq!(r.lands, [(id, true)]);
     assert!(world.land_state(ship).is_some(), "Action_Land on the ship");
+    // The docking camera on the dock's HPDockCamA, its 3 s sequence armed.
+    let frame = r
+        .docking_camera
+        .take()
+        .expect("the docking camera asked for");
+    let (cam_at, _) = frame.expect("the dock's HPDockCamA");
+    let mut app = game_app::space_state::SpaceApp::new(Default::default(), system);
+    let _ = app.cameras.switch_mode(b"player");
+    app.apply_camera_installs(&world);
+    app.request_docking_camera(&world, frame, 3.0);
+    assert_eq!(
+        app.cameras.active(),
+        Some(game_app::space_camera::SpaceCameraMode::Docking)
+    );
+    assert_eq!(
+        app.cameras
+            .camera(game_app::space_camera::SpaceCameraMode::Docking)
+            .camera
+            .world_pos,
+        cam_at
+    );
+    assert!(app.docking.fade_pending);
+    assert!(
+        app.script_effects
+            .contains(&game_app::space_camera_script::ScriptEffect::Letterbox {
+                target: 1.0,
+                speed: 3.0
+            }),
+        "the bars in"
+    );
     let mut frames = 0;
     while r.player.pending_land_base == 0 && frames < 200 {
         world.step(system, 1.0 / 30.0);

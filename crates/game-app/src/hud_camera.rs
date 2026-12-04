@@ -83,6 +83,29 @@ pub fn apply_latch(latch: CinematicLatch, letterbox_visible: bool) -> (bool, Opt
     }
 }
 
+/// One of the space update's cursor steps, as the client applies them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorStep {
+    /// A camera switch's cursor change (`SwitchSpaceCameraMode`).
+    Switch(crate::space_camera::CursorChange),
+    /// `HudCameraUpdate`'s latch.
+    Latch(CinematicLatch),
+}
+
+/// The camera switches' cursor changes and the latch, which came after the
+/// first `at` of them, in the order the space update made them.
+#[must_use]
+pub fn cursor_steps(
+    changes: &[crate::space_camera::CursorChange],
+    latch: Option<(usize, CinematicLatch)>,
+) -> Vec<CursorStep> {
+    let mut steps: Vec<CursorStep> = changes.iter().copied().map(CursorStep::Switch).collect();
+    if let Some((at, latch)) = latch {
+        steps.insert(at.min(steps.len()), CursorStep::Latch(latch));
+    }
+    steps
+}
+
 /// The accelerator group the HUD camera registers (`IDR_COCKPIT`).
 pub const COCKPIT_GROUP: &[u8] = b"IDR_COCKPIT";
 
