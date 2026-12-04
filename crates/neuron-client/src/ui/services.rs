@@ -164,6 +164,12 @@ pub trait UiServices {
     /// `LookupClientSoundArch` of `CreateID(name)` and
     /// `PlayClientSoundArchIfIdle`.
     fn play_sound_arch(&mut self, name: &[u8]) {}
+    /// `LookupClientSoundArch` of `CreateID(name)` and a plain
+    /// `PlayClientSoundArch(arch, 0, 0, 0)`.
+    fn start_sound_arch(&mut self, name: &[u8]) {}
+    /// `LookupClientSoundArch` of `CreateID(name)` and
+    /// `StopClientSoundArch`: every playing source of it stopped.
+    fn stop_sound_arch(&mut self, name: &[u8]) {}
     /// A command a window posted (`HudPostCommand(command, 0)`), heard as
     /// [`crate::ui::tree::Ui::post_command`] queues it for the client;
     /// windows post through that, never through this hook.
