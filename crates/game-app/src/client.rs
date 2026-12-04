@@ -774,6 +774,28 @@ impl<C: Clock> ClientCore<'_, C> {
                 }
             }
         }
+        // The sales, in order: the market and the server's calls, then the
+        // item's count out of the player's list
+        // (`RemovePlayerEquipbaseline`).
+        let sells = std::mem::take(&mut self.services.borrow_mut().dealer_sells);
+        for sell in sells {
+            let Some(market) = self.location.market_mut(base) else {
+                continue;
+            };
+            let messages = crate::neuronet::inventory::sell_messages(market, base, &sell);
+            if messages.is_empty() {
+                continue;
+            }
+            if let Some(link) = self.link.as_mut() {
+                for message in messages {
+                    link.send(ToServer::Client(message));
+                }
+                let _ = link
+                    .receiver
+                    .player
+                    .remove_equipment(sell.item_id, sell.count);
+            }
+        }
     }
 
     fn sync_bar(&mut self, ui: &mut Ui) {
@@ -1267,6 +1289,9 @@ pub enum ClientRequest {
     /// A dealer's purchase (`NN_Inventory::BuyFromDealer`), which the client
     /// makes before its next interface update.
     DealerBuy(crate::neuronet::inventory::DealerBuy),
+    /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
+    /// which the client makes before its next interface update.
+    DealerSell(crate::neuronet::inventory::DealerSell),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1509,6 +1534,9 @@ impl RequestParts<'_> {
         match *request {
             ClientRequest::DealerBuy(buy) => {
                 self.services.borrow_mut().dealer_buys.push(buy);
+            }
+            ClientRequest::DealerSell(sell) => {
+                self.services.borrow_mut().dealer_sells.push(sell);
             }
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {

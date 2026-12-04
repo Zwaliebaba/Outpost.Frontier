@@ -110,6 +110,43 @@ pub struct DealerBuy {
     pub package_price: i32,
 }
 
+/// A sale of the player's selected item (`NN_Inventory::SellSelected`) for
+/// the client to make: the good, the item, the count (capped by the
+/// item's) and the cash it fetches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DealerSell {
+    pub good_id: u32,
+    pub item_id: u16,
+    pub count: i32,
+    pub cash: i32,
+}
+
+/// `SellSelected`'s market and server calls for `sell` at `base`: with the
+/// good on the market, its stock raised by the count; then the cash
+/// gained (`ReqPlayerGainCashbaseline`), `ClientMarketRequestSell` and the
+/// item's count removed (`ReqRemovePlayerEquipbaseline`, whose local
+/// removal is the client's). Nothing for a good not on the market.
+pub fn sell_messages(
+    market: &mut client_market::ClientMarket,
+    base: u32,
+    sell: &DealerSell,
+) -> Vec<game_sim::protocol::ClientMessage> {
+    use game_sim::protocol::ClientMessage;
+    use game_sim::protocol::to_server::{ReqChangeCash, ReqRemoveItem};
+    let Some(entry) = market.get_mut(&sell.good_id) else {
+        return Vec::new();
+    };
+    entry.stock += sell.count;
+    vec![
+        ClientMessage::ReqChangeCash(ReqChangeCash { value: sell.cash }),
+        client_market::sell_request(base, sell.good_id, sell.count),
+        ClientMessage::ReqRemoveItem(ReqRemoveItem {
+            equip_id: u32::from(sell.item_id),
+            count: sell.count,
+        }),
+    ]
+}
+
 /// `BuyFromDealer`'s market and server calls for `buy` at `base`: with
 /// the good in stock, the count capped by the stock (an unsigned compare)
 /// and the stock lowered; then `ClientMarketRequestBuy`, the good into the
@@ -1873,6 +1910,104 @@ impl NnInventory {
         }
     }
 
+    /// `GetSelectedItem` of the player's inventory over its list's rows (the
+    /// hardpoint rows first need the ship view: D1148): the selected row's
+    /// item, counting the items of the window's filter, an equipped weapon
+    /// or equipment not among them.
+    fn selected_loadout_item(&self, ui: &Ui) -> Option<LoadoutRow> {
+        if self.dealer_mode || self.selected_index == -1 || self.input.ship_arch_id == 0 {
+            return None;
+        }
+        self.sorted_loadout(ui)
+            .into_iter()
+            .filter(|r| r.view.filter_mode != 5 && r.view.filter_mode == self.mode)
+            .filter(|r| !(r.equipped && (self.mode == 0 || self.mode == 2)))
+            .nth(usize::try_from(self.selected_index).ok()?)
+    }
+
+    /// `NN_Inventory::SelectRow(row)` of the player's inventory: the row at
+    /// the first row's offset selected (row -1 back to the list's top);
+    /// with a dealer, its quantity at the item's count (the slider's range
+    /// up to it when above 1) and its selection cleared. The item on the
+    /// ship model (`ShowItem`) is D1148's.
+    fn select_row(&mut self, ui: &mut Ui, id: NodeId, row: i32) {
+        if row == -1 {
+            self.first_row = 0;
+            prop(ui, self.inventory_scroll, Property::ScrollValue(0));
+        }
+        self.selected_index = self.first_row + row;
+        let Some(dealer) = self.dealer else {
+            return;
+        };
+        let count = self.selected_loadout_item(ui).map_or(1, |r| r.count);
+        ui.lend(id, self, |ui| {
+            let _ = with_window(ui, Some(dealer), |d, ui, did| {
+                let c = d.dealer_controls;
+                if count > 1 {
+                    prop(ui, c.quantity_slider, Property::ScrollRange(1, count));
+                }
+                d.field_988 = count;
+                prop(ui, c.quantity_slider, Property::ScrollValue(count));
+                let digits: Vec<u16> = count.to_string().encode_utf16().collect();
+                prop(ui, c.quantity_edit, Property::SetText(Some(&digits)));
+                d.clear_selection(ui, did);
+            });
+        });
+    }
+
+    /// `NN_Inventory::SellSelected(count)`: nothing for a count of 0, no
+    /// selected item or a good not on the base's market; otherwise the
+    /// count capped by the item's (unsigned), the cash (a used item, not a
+    /// commodity, not combinable and in the saved list, fetches
+    /// `ftol(health * count * (price * 0.3 + 0.499999))`; anything else
+    /// `ftol(price * count)`), the sale asked of the client
+    /// ([`DealerSell`]), `+0x3b8` set and `+0x4e5` cleared; then the
+    /// navigation bar's repair tab refreshed. The weapon group's hardpoint
+    /// removal of the weapons filter needs the hardpoint rows (D1148).
+    fn sell_selected(&mut self, ui: &mut Ui, count: i32) {
+        if count == 0 {
+            return;
+        }
+        let Some(item) = self.selected_loadout_item(ui) else {
+            return;
+        };
+        let good_id = item.view.arch_good.as_ref().map_or(0, |g| g.id);
+        let on_market = self
+            .input
+            .market
+            .as_deref()
+            .is_some_and(|m| m.market.contains_key(&good_id));
+        if on_market {
+            let mut count = count;
+            if item.count.cast_unsigned() < count.cast_unsigned() {
+                count = item.count;
+            }
+            let price = self
+                .input
+                .market
+                .as_deref()
+                .map_or(0.0, |m| client_market::price(&m.market, good_id));
+            let combinable = item.view.arch_good.as_ref().is_some_and(|g| g.combinable);
+            let cash =
+                if item.view.filter_mode != 4 && !combinable && self.saved_ids.contains(&item.id) {
+                    let unit =
+                        f64::from(price) * 0.300_000_011_920_928_96 + 0.499_998_986_721_038_8;
+                    trunc_to_i32(f64::from(item.health) * f64::from(count) * unit)
+                } else {
+                    trunc_to_i32(f64::from(price) * f64::from(count))
+                };
+            self.field_3b8 = true;
+            ui.request(crate::client::ClientRequest::DealerSell(DealerSell {
+                good_id,
+                item_id: item.id,
+                count,
+                cash,
+            }));
+            self.result_4e5 = false;
+        }
+        crate::base::nav_services::refresh_bar_repair_tab(ui, false);
+    }
+
     /// `NN_Dealer::GetSelectedMarketGood`: with a selection in a commodity
     /// or equipment dealer at a base with a market, the good of the
     /// selected row of the list `RefreshMarketList` shows (the category's
@@ -2069,6 +2204,15 @@ impl NnInventory {
         if self.dealer_mode && self.dealer_controls.buy_sell_trade_button == Some(from) {
             if self.trade_mode == 1 && self.selected_index != -1 {
                 self.buy_from_dealer(ui, id, self.field_988);
+            } else if self.trade_mode != 2
+                && self.selected_index == -1
+                && let Some(partner) = self.inventory
+            {
+                // The partner's selected item sold.
+                let count = self.field_988;
+                ui.lend(id, self, |ui| {
+                    let _ = with_window(ui, Some(partner), |w, ui, _| w.sell_selected(ui, count));
+                });
             }
             self.field_988 = 1;
             let c = self.dealer_controls;
@@ -2079,6 +2223,24 @@ impl NnInventory {
                 Property::SetText(Some(&[u16::from(b'1')])),
             );
             return 1;
+        }
+        // The player's inventory's rows: the first row whose button, view
+        // or good-deal control it is selected (`SelectRow`), `+0x4e0`
+        // cleared and the dealer's selection cleared. Its equip toggle is
+        // D1148's.
+        if !self.dealer_mode
+            && let Some(row) = self
+                .rows
+                .iter()
+                .position(|r| [r.button, r.view, r.good_deal].contains(&Some(from)))
+        {
+            self.select_row(ui, id, i32::try_from(row).unwrap_or(0));
+            self.field_4e0 = false;
+            if let Some(dealer) = self.dealer {
+                ui.lend(id, self, |ui| {
+                    let _ = with_window(ui, Some(dealer), |d, ui, did| d.clear_selection(ui, did));
+                });
+            }
         }
         // The dealer's rows: every row is tested (the reference does not
         // stop at the first match); a click on the row's button also
@@ -3304,9 +3466,11 @@ impl NnInventory {
         hide(ui, c.error_help, true);
         self.field_4e2 = false;
         let own = self.selected_index != -1;
-        // The partner's selected item: none in an empty loadout (with a
-        // ship: D1148).
-        let mut partner = false;
+        // The partner's selected item (`GetSelectedItem`).
+        let mut partner = self
+            .inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .is_some_and(|i| i.selected_loadout_item(ui).is_some());
         let mut any = own || partner;
         if self.field_98c {
             any = false;
@@ -4186,5 +4350,103 @@ mod tests {
         let mut counter = 0;
         window.fill_loadout_rows(&mut ui, &mut counter);
         assert_eq!(counter, 0, "no ship, no list");
+    }
+
+    /// A sale raises the stock, pays the player, asks the server to buy it
+    /// and removes the item's count; a good off the market asks nothing.
+    #[test]
+    fn a_sale_raises_the_stock_and_asks_the_server() {
+        use game_sim::protocol::ClientMessage;
+        let mut market = client_market::ClientMarket::new();
+        market.insert(
+            9,
+            client_market::ClientMarketGood {
+                info: game_sim::data::base::MarketGood {
+                    good_id: 9,
+                    price: 20.0,
+                    min_inventory: 0,
+                    max_inventory: 0,
+                    transaction: game_sim::data::base::TransactionType::BUY_AND_SELL,
+                    min_level: 0.0,
+                    min_rep: -1.0,
+                },
+                stock: 3,
+                price_scale: 1.0,
+            },
+        );
+        let sell = DealerSell {
+            good_id: 9,
+            item_id: 4,
+            count: 2,
+            cash: 40,
+        };
+        let messages = sell_messages(&mut market, 7, &sell);
+        assert_eq!(market[&9].stock, 5);
+        assert_eq!(messages.len(), 3);
+        let ClientMessage::ReqChangeCash(cash) = &messages[0] else {
+            panic!("the payment");
+        };
+        assert_eq!(cash.value, 40);
+        assert_eq!(messages[1], client_market::sell_request(7, 9, 2));
+        let ClientMessage::ReqRemoveItem(removed) = &messages[2] else {
+            panic!("the item's removal");
+        };
+        assert_eq!((removed.equip_id, removed.count), (4, 2));
+        let off = DealerSell { good_id: 8, ..sell };
+        assert!(sell_messages(&mut market, 7, &off).is_empty());
+    }
+
+    /// The inventory's selected row is the filter's item at that position;
+    /// selling it asks the client for the sale, the count capped by the
+    /// item's and the cash at the market's price.
+    #[test]
+    fn the_selected_item_sells_at_the_market_price() {
+        let mut market = client_market::ClientMarket::new();
+        market.insert(
+            1020,
+            client_market::ClientMarketGood {
+                info: game_sim::data::base::MarketGood {
+                    good_id: 1020,
+                    price: 15.0,
+                    min_inventory: 0,
+                    max_inventory: 0,
+                    transaction: game_sim::data::base::TransactionType::BUY_AND_SELL,
+                    min_level: 0.0,
+                    min_rep: -1.0,
+                },
+                stock: 0,
+                price_scale: 1.0,
+            },
+        );
+        let mut window = NnInventory::new_inventory();
+        window.input.ship_arch_id = 5;
+        window.input.market = Some(Rc::new(super::super::market::MarketView {
+            market,
+            stocked: Vec::new(),
+        }));
+        window.input.loadout = vec![cargo(1, 30, 3, 7), cargo(2, 20, 3, 7)];
+        window.mode = 3;
+        window.selected_index = 0;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        assert_eq!(window.selected_loadout_item(&ui).map(|r| r.id), Some(2));
+        window.sell_selected(&mut ui, 10);
+        let mut sold = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && let crate::client::ClientRequest::DealerSell(sell) = *r
+            {
+                sold.push(sell);
+            }
+        });
+        assert_eq!(
+            sold,
+            [DealerSell {
+                good_id: 1020,
+                item_id: 2,
+                count: 3,
+                cash: 45,
+            }]
+        );
+        assert!(window.field_3b8 && !window.result_4e5);
     }
 }
