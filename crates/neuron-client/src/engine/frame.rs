@@ -88,6 +88,13 @@ const RS_AMBIENT: u32 = 0x8B;
 const RS_ZENABLE: u32 = 7;
 /// `D3DRS_FOGENABLE`.
 const RS_FOGENABLE: u32 = 28;
+/// `D3DRS_FOGCOLOR`, `FOGTABLEMODE`, `FOGSTART`, `FOGEND` and
+/// `FOGVERTEXMODE`.
+const RS_FOGCOLOR: u32 = 0x22;
+const RS_FOGTABLEMODE: u32 = 0x23;
+const RS_FOGSTART: u32 = 0x24;
+const RS_FOGEND: u32 = 0x25;
+const RS_FOGVERTEXMODE: u32 = 0x8C;
 /// The packed white `AMBIENT`.
 const AMBIENT_WHITE: u32 = 0xFFFF_FFFF;
 /// `D3DCMP_LESS`.
@@ -689,6 +696,19 @@ impl<B: Backend + 'static> Engine<B> {
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
+                        // `StarSysApplyObjectLighting`: fog off, then the
+                        // object's nebula fog (`FogApplyColorAndRange`).
+                        match lighting.fog {
+                            Some(fog) => {
+                                services.set_render_state(RS_FOGTABLEMODE, 0);
+                                services.set_render_state(RS_FOGVERTEXMODE, 3);
+                                services.set_render_state(RS_FOGCOLOR, fog.color);
+                                services.set_render_state(RS_FOGSTART, fog.start.to_bits());
+                                services.set_render_state(RS_FOGEND, fog.end.to_bits());
+                                services.set_render_state(RS_FOGENABLE, 1);
+                            }
+                            None => services.set_render_state(RS_FOGENABLE, 0),
+                        }
                     }
                     // `DrawSpaceObject` (`space_scene_obj_draw.cpp`): the
                     // render manager's rank 3 and up flushes the batcher, so

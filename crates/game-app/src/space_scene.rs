@@ -381,6 +381,12 @@ pub struct SpaceScene {
     /// The stars to draw this frame, in the object pass's order
     /// (`FClientSolarGameobj::Slot188`'s `DrawSimple`).
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
+    /// The billboards' alpha and scale factors (`DrawBillboard`'s `a` and
+    /// `b`): 1 and 1 from a solar's `DrawSimple`; with the camera in a
+    /// field, the controller's fog amount times its
+    /// `sun_burnthrough_intensity`, and its `sun_burnthrough_scaler`
+    /// (`DrawScene`'s star list, D1427).
+    pub star_factors: (f32, f32),
     /// The stars' effects as they load (`FStarSphere::Load`'s
     /// `lens_glow`, `lens_flare` and `spines`), by their solar's id.
     pub sun_effects: BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -410,6 +416,7 @@ impl Default for SpaceScene {
             star_shapes: BTreeMap::new(),
             star_shapes_loaded: false,
             star_billboards: Vec::new(),
+            star_factors: (1.0, 1.0),
             sun_effects: BTreeMap::new(),
             sun_frame: Vec::new(),
         }
@@ -518,6 +525,10 @@ impl SpaceScene {
             models.load_star_shapes(crate::star_sphere::STAR_ARCH);
         }
         self.star_billboards.clear();
+        // `DrawScene` with the camera in a field draws every star through
+        // the list, with the controller's factors.
+        self.star_factors = star_factors(frame.fields);
+
         self.sun_frame.clear();
         self.update_star_sphere(models, frame);
         self.update_objects(models, frame);
@@ -794,7 +805,11 @@ impl SpaceScene {
                         flare_shape,
                     });
                 }
-                if drawn && options.sun {
+                // In a field `DrawScene`'s list draws every star (D1427).
+                let enclosed = frame
+                    .fields
+                    .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some());
+                if (drawn && options.sun) || enclosed {
                     let glow_shape = self.star_shape(models, &star.glow.shape);
                     let center_shape = match &star.center {
                         Some(c) => self.star_shape(models, &c.shape),
@@ -855,13 +870,16 @@ impl SpaceScene {
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
-                let lighting = self.lights.object_lighting(
-                    pose.position.to_words(),
+                let pos = pose.position.to_words();
+                let nebula = object_nebula(frame, pos);
+                let lighting = self.lights.object_lighting_in(
+                    pos,
                     entry.extent,
                     false,
                     self.base_ambient,
                     frame.lighting,
                     frame.now,
+                    nebula.as_ref(),
                 );
                 models.set_model_lighting(model, Some(lighting));
             }
@@ -913,6 +931,54 @@ impl SpaceScene {
     pub fn object_model(&self, key: GameobjKey) -> Option<usize> {
         self.objects.get(&key).and_then(|e| e.model)
     }
+}
+
+/// `DrawScene`'s star list factors (D1427): with the camera in a field
+/// (enclosure 1 or 2), `a` the controller's fog amount times its
+/// `sun_burnthrough_intensity` (stored as a float), `b` its
+/// `sun_burnthrough_scaler`; 1 and 1 (a solar's `DrawSimple`) otherwise.
+fn star_factors(fields: Option<&crate::space_effects::FieldFrame>) -> (f32, f32) {
+    let controller = fields.and_then(|f| {
+        (f.fields.enclosure != 0)
+            .then_some(f.fields.controller)
+            .flatten()
+            .and_then(|i| f.nebulae.get(i))
+    });
+    controller.map_or((1.0, 1.0), |n| {
+        let [intensity, scaler] = n.sun_burnthrough;
+        (
+            (f64::from(n.fog_amount) * f64::from(intensity)) as f32,
+            scaler,
+        )
+    })
+}
+
+/// `StarSysFindNebula` at an object's position (its +0x38 and +0x3c) and
+/// what `StarSysApplyObjectLighting` takes from the nebula: its ambient
+/// bytes, the object's depth, and its fog (`FogApplyColorAndRange` of the
+/// fog colour, the frame's fog start and `FogFactor` at the object). None
+/// outside every nebula, or without the frame's fields.
+fn object_nebula(
+    frame: &SceneFrame<'_>,
+    pos: [f32; 3],
+) -> Option<crate::scene_lights::ObjectNebula> {
+    let fields = frame.fields?;
+    let (found, depth) =
+        crate::environment::fields::find_nebula(&fields.nebulae, fields.options, pos, None);
+    let n = &fields.nebulae[found?];
+    let [r, g, b] = n.fog_color.map(|c| {
+        u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
+            .unwrap_or(0)
+    });
+    Some(crate::scene_lights::ObjectNebula {
+        ambient: n.ambient,
+        depth,
+        fog: Some(neuron_client::engine::light::ModelFog {
+            color: 0xff00_0000 | r << 16 | g << 8 | b,
+            start: n.fog_near_now,
+            end: n.fog_end_at(pos),
+        }),
+    })
 }
 
 /// `EnqueueObject`'s field rules for an object the other tests keep: past
@@ -1525,5 +1591,30 @@ mod tests {
             assert_eq!(models.cloaks.last(), Some(&(model, None, false)));
             assert_eq!(models.cloaks.len(), 3);
         }
+    }
+
+    /// D1427: in a field the suns' billboards take the controller's
+    /// factors: alpha the fog amount times `sun_burnthrough_intensity`,
+    /// scale `sun_burnthrough_scaler`; outside, 1 and 1.
+    #[test]
+    fn the_suns_burn_through_a_fields_fog() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        assert_eq!(star_factors(None), (1.0, 1.0));
+        let mut n = SpaceNebula::new(game_sim::data::zone::Zone::new(0), 100.0, 0.0);
+        n.fog_amount = 0.5;
+        n.sun_burnthrough = [0.5, 1.75];
+        let mut frame = crate::space_effects::FieldFrame {
+            nebulae: vec![n],
+            fields: SpaceFields::default(),
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+        };
+        assert_eq!(star_factors(Some(&frame)), (1.0, 1.0), "outside");
+        frame.fields.controller = Some(0);
+        frame.fields.enclosure = 1;
+        assert_eq!(star_factors(Some(&frame)), (0.25, 1.75));
     }
 }
