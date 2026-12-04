@@ -147,11 +147,12 @@ jobs:
       - name: Restore the C++ runs
         # Decision O54 (4): the C++ client's outputs change only with CppSource and the oracle
         # scripts (both under CppSource), so a run whose sources an earlier run already ran takes
-        # its outputs. Raise the v-number when the step "Run the oracle scripts" changes.
+        # its outputs. Raise the v-number when the step "Run the oracle scripts" changes; the
+        # owner's options file (bp1o's PerfOptions.ini, D1435) is an input of the runs too.
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v3-${{ hashFiles('CppSource/**') }}
+          key: client-oracle-runs-v4-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
 
       - name: Run the oracle scripts
