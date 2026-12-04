@@ -52,7 +52,7 @@
 //! where the C++ asks for the applied `DIFFICULTY_SCALE` (`G_Slots[6]`,
 //! 0 under `+G`), and the renderer's options (`high_detail_textures`,
 //! `AtmosphereMaterialConfig`, `HUDAnimConfig`) are applied at start-up
-//! only, where the C++ applies a change at once.
+//! only, where the C++ applies a change at once (D1439).
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
 //! `optlist.ini`'s defaults and the machine's graphics score,
 //! [`machine_graphics_level`]) runs when the file is not current
