@@ -1074,6 +1074,25 @@ pub fn keep_panel_open(ui: &Ui) -> bool {
         .is_some_and(|b| b.keep_panel_open)
 }
 
+/// `G_bNnKeepPanelOpen` on the bar (found by its name): the forced
+/// mission log keeps the bar's panel from closing.
+pub fn set_keep_panel_open(ui: &mut Ui, keep: bool) {
+    if let Some(b) = ui
+        .find_by_name(CLASS)
+        .and_then(|bar| ui.widget_mut::<NnMainButton>(bar))
+    {
+        b.keep_panel_open = keep;
+    }
+}
+
+/// `NN_MainButton::GetForceMissionLog` on the bar (found by its name).
+#[must_use]
+pub fn force_mission_log(ui: &Ui) -> bool {
+    ui.find_by_name(CLASS)
+        .and_then(|bar| ui.widget::<NnMainButton>(bar))
+        .is_some_and(|b| b.force_mission_log)
+}
+
 /// `NnMainButtonOnModalOpen`: the bar's `ClosePanel` (`G_NnMainButton`,
 /// found by its name); nothing without a bar.
 pub fn on_modal_open(ui: &mut Ui) {

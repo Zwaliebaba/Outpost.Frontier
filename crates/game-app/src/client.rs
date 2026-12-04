@@ -111,6 +111,11 @@ pub trait Interface {
     fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
         self.with_ui_and_sound(&mut |ui, sound| f(ui, sound, None));
     }
+    /// The perf options' sound applies on the client's sounds (D524):
+    /// the `audio_*` masters (`SetClientAudio*Volume`), the sound level of
+    /// detail (`SetClientSoundLod`) and the values the sound code reads.
+    /// Nothing without an engine.
+    fn apply_perf_sound(&mut self, _sound: &crate::perf_options::PerfSound) {}
     /// `GetGameOption(index)`: the reference's default without an engine.
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
@@ -253,6 +258,28 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
         self.with_ui_sound_and_instances(|ui, sound, env, mut instances| {
             f(ui, &mut SoundLayer { sound, env }, Some(&mut instances));
+        });
+    }
+    fn apply_perf_sound(&mut self, perf: &crate::perf_options::PerfSound) {
+        let options = self.sound_options_mut();
+        if let Some(v) = perf.max_distance_scale {
+            options.max_distance_scale = v;
+        }
+        if let Some(v) = perf.use_3d_sounds {
+            options.use_3d_sounds = v;
+        }
+        if let Some(v) = perf.max_submitted_sounds {
+            options.max_submitted_sounds = v;
+        }
+        self.with_client_sound(|sound, mut env| {
+            for (which, volume) in (0u32..).zip(perf.volumes) {
+                if let Some(v) = volume {
+                    sound.set_category_volume(which, v);
+                }
+            }
+            if let Some(lod) = perf.lod {
+                sound.set_lod(&mut env, lod);
+            }
         });
     }
     fn game_option(&self, index: u32) -> i32 {
@@ -476,6 +503,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub knowledge_map: Option<crate::neuronet::knowledge_map::KnowledgeMap>,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
+    /// The perf options' sound values last handed to the interface
+    /// ([`Interface::apply_perf_sound`]).
+    pub perf_sound: Option<crate::perf_options::PerfSound>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
     /// the first space entry with a server's data.
     ship_cameras: Option<crate::space_camera_third::ShipCameraTable>,
@@ -634,6 +664,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
                 knowledge_map: None,
                 nn_arrival_text: None,
+                perf_sound: None,
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
@@ -1097,8 +1128,40 @@ impl<C: Clock> ClientCore<'_, C> {
 /// [`RequestParts::serve`] when the call that ran the window returns (the
 /// input router's dispatch, the oracle's line, a top-level window's
 /// update). The rows the channel serves add their requests here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientRequest {
+    /// `NN_LoadSave`'s save (`IServer::SaveGame(id, name, connection)`,
+    /// an empty id for a new save), then its `RefreshSaveList`.
+    LoadSaveSave {
+        character_id: Vec<u8>,
+        description: Vec<u16>,
+    },
+    /// `NN_LoadSave`'s delete (`G_LoginMgr.DestroyCharacter(id)`), then
+    /// its `RefreshSaveList`.
+    LoadSaveDelete(Vec<u8>),
+    /// The forced mission log's `LoadAutosave` (single player): the
+    /// character list asked for, the first autosave queued to load
+    /// (`QueueLoadGameCharacter(id, true)`, no fade); without one the
+    /// load window in its mission-log mode (`OpenNnLoadSave(3)`).
+    LoadAutosave,
+    /// The forced mission log's main menu: `SetClientQuitRequested(true)`,
+    /// which the client takes after the interface update.
+    QuitRequested,
+    /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
+    /// `FadeIn(true)`, which the client's frame takes after the interface's
+    /// update.
+    QueueLoadGame {
+        character_id: Vec<u8>,
+        auto_save: bool,
+    },
+    /// `NN_PlayerInfo::Draw`'s `IServer::RequestPlayerStats(connection,
+    /// &0, 4)`: the statistics asked of the server, whose answer comes back
+    /// through IClient slot 94.
+    RequestPlayerStats,
+    /// `SetPlayerVisitFlagsbaseline(id, flags, true)` from a window (the
+    /// player information sheet's constructor): the player's visit map
+    /// and, when it changed, the record sent to the server.
+    SetPlayerVisitFlags(u32, u8),
     /// The mission message's answer (`IServer::PopUpDialog(connection,
     /// answer)`, `NeuroNetMissionMessage::SetProperty` and `Update`).
     PopUpAnswer(u32),
@@ -1221,6 +1284,26 @@ impl RequestParts<'_> {
     /// `OpenNnLoadSave(mode)`: the window in `mode` with the character list
     /// as the login manager answers it now (nothing without a server: an
     /// empty list with status 0).
+    /// The load and save window's list after a save or a delete:
+    /// `RequestCharacterInfo` and the rows ([`roster_rows`]) handed to the
+    /// window ([`crate::neuronet::load_save::refresh`]) with the failure
+    /// count.
+    fn refresh_load_save(&mut self, ui: &mut Ui) {
+        let status = match self.link.as_mut() {
+            Some(link) => {
+                login::request_character_info(link, self.session.as_deref_mut(), &mut *self.now)
+            }
+            None => 0,
+        };
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        let rows = roster_rows(self.link.as_ref(), data, ui);
+        crate::neuronet::load_save::refresh(
+            ui,
+            Roster { status, rows },
+            save_failures(self.link.as_ref()),
+        );
+    }
+
     fn open_load_save(&mut self, ui: &mut Ui, mode: i32) {
         let status = match self.link.as_mut() {
             Some(link) => {
@@ -1233,6 +1316,7 @@ impl RequestParts<'_> {
         let input = crate::neuronet::load_save::LoadSaveInput {
             mode,
             roster: Roster { status, rows },
+            save_failures: save_failures(self.link.as_ref()),
         };
         let _ = crate::neuronet::load_save::open(ui, input);
     }
@@ -1369,6 +1453,27 @@ impl RequestParts<'_> {
             return;
         };
         match *request {
+            ClientRequest::RequestPlayerStats => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(crate::neuronet::player_info::stats_request());
+                }
+            }
+            ClientRequest::SetPlayerVisitFlags(id, flags) => {
+                if let Some(link) = self.link.as_mut() {
+                    let mut notices = Vec::new();
+                    crate::hud::visits::set_visit_flags(
+                        &mut link.receiver.player.visited,
+                        id,
+                        flags,
+                        &mut notices,
+                    );
+                    for data in notices {
+                        link.send(ToServer::Common(CommonMessage::SetVisitedState(
+                            game_sim::protocol::common::SetVisitedState { data },
+                        )));
+                    }
+                }
+            }
             ClientRequest::PopUpAnswer(answer) => {
                 if let Some(link) = self.link.as_mut() {
                     link.send(ToServer::Common(CommonMessage::PopUpDialog(PopUpDialog {
@@ -1466,6 +1571,81 @@ impl RequestParts<'_> {
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
             ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
+            ClientRequest::LoadSaveSave {
+                character_id,
+                description,
+            } => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::SaveGame(
+                        game_sim::protocol::to_server::SaveGame {
+                            character_id,
+                            description,
+                        },
+                    )));
+                } else {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        "Client\\NeuroNet\\NN_LoadSave.cpp(870) : *** ERROR: No server, cannot save\n",
+                    );
+                }
+                self.refresh_load_save(ui);
+            }
+            ClientRequest::LoadSaveDelete(id) => {
+                let answer = match self.link.as_mut() {
+                    Some(link) => login::destroy_character(
+                        link,
+                        self.session.as_deref_mut(),
+                        &id,
+                        &mut *self.now,
+                    ),
+                    None => 0,
+                };
+                if answer != 1 {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        "Client\\NeuroNet\\NN_LoadSave.cpp(939) : *** ERROR: Failed to delete character\n",
+                    );
+                }
+                self.refresh_load_save(ui);
+            }
+            ClientRequest::LoadAutosave => {
+                let id = self.link.as_mut().and_then(|link| {
+                    let status = login::request_character_info(
+                        link,
+                        self.session.as_deref_mut(),
+                        &mut *self.now,
+                    );
+                    if status != 1 {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::ERROR,
+                            "Client\\nn\\NN_StoryStar.cpp(1745) : *** ERROR: Failed to retrieve available save games\n",
+                        );
+                        return None;
+                    }
+                    login::find_auto_save_character(&link.receiver).map(|r| r.character_id.clone())
+                });
+                match id.filter(|id| !id.is_empty()) {
+                    Some(id) => {
+                        self.services.borrow_mut().queued_load = Some((id, true, false));
+                    }
+                    None => {
+                        neuron_core::diag::dump(
+                            neuron_core::diag::DumpFlags::ERROR,
+                            "Client\\nn\\NN_StoryStar.cpp(1755) : *** ERROR: Failed to find character to reload\n",
+                        );
+                        self.open_load_save(ui, crate::neuronet::load_save::MODE_STORY_STAR);
+                    }
+                }
+            }
+            ClientRequest::QuitRequested => {
+                self.services.borrow_mut().quit_requested = true;
+            }
+            ClientRequest::QueueLoadGame {
+                character_id,
+                auto_save,
+            } => {
+                self.services.borrow_mut().queued_load = Some((character_id, auto_save, true));
+            }
             ClientRequest::OpenPreferences => {
                 self.services.borrow_mut().open_preferences = true;
             }
@@ -1568,7 +1748,7 @@ impl RequestParts<'_> {
         }
         let caption = self
             .nn_arrival_text
-            .is_some_and(|c| arrival_text::caption_visible(ui, c));
+            .is_some_and(|c| arrival_text::is_caption_visible(ui, c));
         let story = &mut *self.story_star;
         if caption || mission_objective::find(ui).is_some() {
             story.idle_time = 0.0;
@@ -1622,6 +1802,13 @@ impl RequestParts<'_> {
             story.has_last_objective = true;
         }
     }
+}
+
+/// `G_LoginMgr.SaveFailureCount`: the character list's count of the saves
+/// that failed while away, 0 without a list.
+fn save_failures(link: Option<&ClientLink<LocalClientEnd>>) -> u32 {
+    link.and_then(|l| l.receiver.login.characters.as_ref())
+        .map_or(0, |c| c.save_failure_count)
 }
 
 /// The Load Game page's rows: one per record of the character list, the
@@ -2160,6 +2347,36 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// `f` on the story star with the client's host; the mission-log
+    /// blocks it asked to send are sent after. `None` without a link.
+    fn with_story_host<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::story_star_model::StoryStar, &mut ClientStoryHost<'_>) -> R,
+    ) -> Option<R> {
+        self.core.link.as_ref()?;
+        let single = !self.core.multiplayer;
+        let (interface, core) = (&mut self.interface, &mut self.core);
+        let mut host = ClientStoryHost {
+            ui: interface.ui(),
+            world: core.session.as_deref_mut().map(|s| s.world()),
+            single,
+            sends: Vec::new(),
+        };
+        let out = f(&mut core.story_star, &mut host);
+        let sends = std::mem::take(&mut host.sends);
+        drop(host);
+        if let Some(link) = core.link.as_mut() {
+            for data in sends {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetMissionLog(
+                        game_sim::protocol::common::SetMissionLog { data },
+                    ),
+                ));
+            }
+        }
+        Some(out)
+    }
+
     /// The story star's calls the receiver queued, in order:
     /// `StoryStarLoadHistory` for a mission-log block,
     /// `StoryStarOnMissionMessage` for a mission message (its mission log
@@ -2175,29 +2392,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     self.core.story_star.load_history(&data);
                 }
                 crate::receiver::StoryEvent::Message(text, kind) => {
-                    let single = !self.core.multiplayer;
-                    let (interface, core) = (&mut self.interface, &mut self.core);
-                    let mut host = ClientStoryHost {
-                        ui: interface.ui(),
-                        world: core.session.as_deref_mut().map(|s| s.world()),
-                        single,
-                        sends: Vec::new(),
-                    };
-                    let open = core.story_star.on_mission_message(&text, kind, &mut host);
-                    let sends = std::mem::take(&mut host.sends);
-                    drop(host);
-                    if let Some(link) = core.link.as_mut() {
-                        for data in sends {
-                            link.send(ToServer::Common(
-                                game_sim::protocol::CommonMessage::SetMissionLog(
-                                    game_sim::protocol::common::SetMissionLog { data },
-                                ),
-                            ));
-                        }
-                    }
-                    if open == crate::story_star_model::MissionLogOpen::Open {
+                    let open = self
+                        .with_story_host(|star, host| star.on_mission_message(&text, kind, host));
+                    if open == Some(crate::story_star_model::MissionLogOpen::Open) {
                         self.open_mission_log();
                     }
+                }
+                // `BestPathObjectivesChanged`'s requests.
+                crate::receiver::StoryEvent::Reset => {
+                    let _ = self.with_story_host(|star, host| star.reset(host));
+                }
+                crate::receiver::StoryEvent::AddHistory(marker) => {
+                    let _ =
+                        self.with_story_host(|star, host| star.add_history(Some(&marker), host));
+                }
+                crate::receiver::StoryEvent::PushPending(marker) => {
+                    let _ = self.with_story_host(|star, host| star.push_pending(&marker, host));
                 }
             }
         }
@@ -2281,6 +2491,15 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// (`NnModalPauseGame`). The player counts as docked while the client
     /// is in a base (`IsPlayerDockedbaseline`).
     fn open_pop_ups(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let stats = std::mem::take(&mut link.receiver.player.player_stats);
+        if !stats.is_empty()
+            && let Some(ui) = self.interface.ui()
+        {
+            crate::neuronet::player_info::deliver_player_stats(ui, &stats);
+        }
         let Some(link) = self.core.link.as_mut() else {
             return;
         };
@@ -2604,6 +2823,14 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     fn take_pending_state(&mut self) -> Option<i32> {
         self.core.pending_state.take().map(u32::cast_signed)
     }
+    fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
+        let (id, auto_save, fade) = self.core.services.borrow_mut().queued_load.take()?;
+        // `LoadSave`'s `FadeIn(true)` after the queue and the close.
+        if fade {
+            self.core.cinema.fade.fade_in(true);
+        }
+        Some((id, auto_save))
+    }
     fn skip_local_server_tick(&self) -> bool {
         self.core
             .clock
@@ -2676,6 +2903,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .and_then(|l| l.receiver.login.selected.as_ref())
                 .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
+        // The perf options' sound applies, once their applied values
+        // changed (D524).
+        let perf_sound = self.core.preferences.perf.sound();
+        if self.core.perf_sound != Some(perf_sound) {
+            self.interface.apply_perf_sound(&perf_sound);
+            self.core.perf_sound = Some(perf_sound);
+        }
         // `BindClientBackgroundMusic` as the preferences' music slider asks
         // it.
         let mut bound = false;
@@ -2732,6 +2966,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let mut parts = self.core.request_parts();
         ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
         apply_sound_pauses(self);
+        // A window's `SetClientQuitRequested(true)` (the forced mission
+        // log's main menu), served in the update or the dispatch before it.
+        if std::mem::take(&mut self.core.services.borrow_mut().quit_requested) {
+            self.core.quit_requested = true;
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };

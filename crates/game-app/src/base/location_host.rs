@@ -830,6 +830,56 @@ impl ClientLocationHost<'_> {
     /// The scripts' characters' pose writes made on their bodies, in
     /// order, and the characters deleted with their sequences destroyed.
     fn apply_deform_commands(&mut self) {
+        // `RoomControlAddProp`: the props the scripts gave to their rooms,
+        // added after the room's own; one for a room out of the map (being
+        // entered) waits for it.
+        let changes = std::mem::take(&mut *self.sequences.room_props.borrow_mut());
+        let mut waiting = super::script_sequence::RoomChanges::default();
+        for (room, prop) in changes.props {
+            match self.runtimes.get_mut(&room) {
+                Some(runtime) => runtime.props.push(prop),
+                None => waiting.props.push((room, prop)),
+            }
+        }
+        // The compounds' writes to their room objects: the prop or ship of
+        // that instance (one held by its script is the script's own).
+        for write in changes.writes {
+            let Some(runtime) = self.runtimes.get_mut(&write.room) else {
+                if waiting.props.iter().any(|(r, _)| *r == write.room) {
+                    waiting.writes.push(write);
+                }
+                continue;
+            };
+            let object = runtime
+                .props
+                .iter_mut()
+                .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
+                .find(|p| p.instance() == Some(write.instance));
+            if let Some(p) = object {
+                match write.flags {
+                    Some(f) => {
+                        p.light_group = f.light_group;
+                        p.layer = f.layer;
+                        p.render = f.render;
+                        p.visible = f.visible;
+                        p.lit = f.lit;
+                        p.fog = f.fog;
+                        p.running_lights = f.running_lights;
+                    }
+                    None => {
+                        p.light_group = 3;
+                        p.layer = 0;
+                        p.render = 0;
+                        p.running_lights = false;
+                    }
+                }
+            }
+        }
+        {
+            let mut shared = self.sequences.room_props.borrow_mut();
+            shared.props.extend(waiting.props);
+            shared.writes.extend(waiting.writes);
+        }
         if let Some(on) = self.effects.cursor_draw.take()
             && let Some(ui) = self.ui.as_deref_mut()
         {
@@ -1454,6 +1504,9 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map_or(1, |ui| ui.services.game_option(id))
         };
         let lighting = option(room_lights::OPT_LIGHTING) != 0;
+        // `RoomControlDrawShadow`'s gates: the `SHADOWS` option and the
+        // `shadow_glare` slider (the room's shadow light below).
+        let shadows_option = option(room_lights::OPT_SHADOWS) != 0;
         let fog_options = option(gf_fog::OPT_EFFECTS) != 0 && option(gf_fog::OPT_NEBULA) != 0;
         let shown: Vec<bool> = self.runtimes.get(&room).map_or_else(Vec::new, |r| {
             r.props
@@ -1522,14 +1575,37 @@ impl LocationHost for ClientLocationHost<'_> {
             fog: fog_state.apply(),
             characters: Some(Vec::new()),
         };
+        let shadow_glare = shadows_option
+            && self
+                .game
+                .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
-            let script = script_props.iter().copied().zip(script_shown);
-            let ships = runtime
-                .ships
+            let shadows = shadow_glare && runtime.shadow_light;
+            // `FObjectProp::DrawOpaque`: a type-5 prop casts its shadow at
+            // height 0; the ships on the pads at their shadow height
+            // (`FObjectShip` and `FDealerShipObject`, both made with their
+            // shadow on).
+            let prop_shadow =
+                |p: &super::room_runtime::RuntimeProp| (shadows && p.category == 5).then_some(0.0);
+            let script = script_props
                 .iter()
-                .map(|s| (&s.object, !s.player || player_ship_shown));
-            for (prop, shown) in runtime.props.iter().zip(shown).chain(ships).chain(script) {
+                .copied()
+                .zip(script_shown)
+                .map(|(p, shown)| (p, shown, prop_shadow(p)));
+            let ships = runtime.ships.iter().map(|s| {
+                (
+                    &s.object,
+                    !s.player || player_ship_shown,
+                    shadows.then_some(s.shadow_height),
+                )
+            });
+            let props = runtime
+                .props
+                .iter()
+                .zip(shown)
+                .map(|(p, shown)| (p, shown, prop_shadow(p)));
+            for (prop, shown, shadow) in props.chain(ships).chain(script) {
                 let Some(root) = prop.instance() else {
                     continue;
                 };
@@ -1547,6 +1623,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     render: prop.render,
                     fog: lit.fog,
                     lighting: Some(lit.lighting),
+                    shadow,
                 });
             }
             // Each character's levels (`PickLods`) at its root bone's

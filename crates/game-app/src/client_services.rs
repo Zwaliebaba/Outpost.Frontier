@@ -79,6 +79,14 @@ pub struct ClientServiceState {
     /// window (`WinFactoryCreate("NN_Preferences", ..., 0, 0)`), which the
     /// client opens with its context at the next interface update.
     pub open_preferences: bool,
+    /// `QueueLoadGameCharacter(id, auto_save)` from a window, which the
+    /// client's frame takes after the interface update; the last flag is
+    /// the load and save window's `FadeIn(true)` after it (the story star's
+    /// autosave reload has none).
+    pub queued_load: Option<(Vec<u8>, bool, bool)>,
+    /// `SetClientQuitRequested(true)` from a window (the forced mission
+    /// log's main menu), which the client takes after the interface update.
+    pub quit_requested: bool,
 }
 
 /// A reputation instance's name as `MiscUtilAppendRepInstanceName` writes

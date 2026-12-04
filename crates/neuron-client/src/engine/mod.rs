@@ -311,6 +311,12 @@ pub struct RoomObjectDraw {
     pub render: i32,
     pub fog: bool,
     pub lighting: Option<light::ModelLighting>,
+    /// `RoomControlDrawShadow(room, instance, height, 0)` before the
+    /// object's draw: its fading blob shadow (`DrawFadingShadows`) at this
+    /// height; `None` for none (an object without a shadow, or the
+    /// `SHADOWS` option, the `shadow_glare` slider or the room's shadow
+    /// light off).
+    pub shadow: Option<f32>,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,

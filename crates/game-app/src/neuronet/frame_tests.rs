@@ -202,3 +202,100 @@ fn the_navigation_map_draws_its_frame_after_its_panels() {
         false,
     );
 }
+
+/// The sheet's make asks the client for the constructor's visit flags of
+/// "he_p_grp", and its draw for the statistics once a second.
+#[test]
+fn the_player_information_asks_for_its_flags_and_statistics() {
+    use crate::client::ClientRequest;
+    let (mut ui, button) = ui();
+    let asked = |ui: &mut Ui| {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<ClientRequest>() {
+                asked.push(*r);
+            }
+        });
+        asked
+    };
+    let id = player_info::make(&mut ui, button, player_info::PlayerInfoInput::default())
+        .expect("the player information");
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::SetPlayerVisitFlags(
+            game_sim::data::reputation::group_id(b"he_p_grp"),
+            player_info::HE_P_GRP_VISIT_FLAGS
+        )]
+    );
+    let mut host = MeshHost::default();
+    ui.frame_time = 0.25;
+    ui.draw_node(id, &mut host);
+    assert_eq!(asked(&mut ui), [ClientRequest::RequestPlayerStats]);
+    ui.draw_node(id, &mut host);
+    assert!(asked(&mut ui).is_empty(), "not again within the second");
+}
+
+/// The forced mission log (the player died): the game paused under it with
+/// the cursor drawn, the reload and main menu buttons in place of the close
+/// button and the toggles, each choice asked of the client; the window's
+/// deletion resumes the game and puts the cursor flag back.
+#[test]
+fn the_forced_mission_log_pauses_and_offers_the_reloads() {
+    use crate::client::ClientRequest;
+    let (mut ui, button) = ui();
+    let asked = |ui: &mut Ui| {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<ClientRequest>() {
+                asked.push(*r);
+            }
+        });
+        asked
+    };
+    ui.cursor_drawn = false;
+    let input = story_star::StoryStarInput {
+        single_player: true,
+        force_mission_log: true,
+        ..story_star::StoryStarInput::default()
+    };
+    let id = story_star::make(&mut ui, button, input).expect("the mission log");
+    assert!(ui.cursor_drawn);
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::NnScreenUp, ClientRequest::ModalTick(true)]
+    );
+    let w = ui.widget::<story_star::NeuroNetStoryStar>(id).unwrap();
+    assert!(w.close_button.is_none() && w.mission_button.is_none());
+    let buttons = [
+        w.load_autosave_button.expect("load autosave"),
+        w.load_savegame_button.expect("load savegame"),
+        w.main_menu_button.expect("main menu"),
+    ];
+    assert!(w.main_menu_text.is_some());
+    let click = |ui: &mut Ui, from| {
+        let _ = ui.property(
+            id,
+            neuron_client::ui::tree::Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            },
+        );
+    };
+    click(&mut ui, buttons[0]);
+    assert_eq!(asked(&mut ui), [ClientRequest::LoadAutosave]);
+    click(&mut ui, buttons[1]);
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::OpenLoadSave(load_save::MODE_STORY_STAR)]
+    );
+    click(&mut ui, buttons[2]);
+    assert_eq!(asked(&mut ui), [ClientRequest::QuitRequested]);
+    ui.reparent(id, None);
+    ui.delete_tree(id);
+    assert!(!ui.cursor_drawn, "the flag it found put back");
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::ModalTick(false), ClientRequest::NnScreenDown]
+    );
+}

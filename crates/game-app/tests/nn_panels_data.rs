@@ -779,6 +779,7 @@ fn pause_and_load_save(
         LoadSaveInput {
             mode,
             roster: roster.clone(),
+            save_failures: 0,
         },
     )
     .expect("NN_LoadSave");

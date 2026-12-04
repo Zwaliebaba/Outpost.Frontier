@@ -42,9 +42,11 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
-//! A port that takes one of them removes it here.
+//! A port that takes one of them removes it here. Slot 94
+//! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
+//! 2026-12-04: the single-player sheet's answer comes through it; it is taken.
 
 pub mod args;
 mod damage;
@@ -160,6 +162,8 @@ pub const SLOT_SET_VISITED_STATE: i32 = 92;
 pub const SLOT_SET_MISSION_LOG: i32 = 97;
 /// `SendCommonRequestBestPath`.
 pub const SLOT_REQUEST_BEST_PATH: i32 = 93;
+/// `SendCommonRequestPlayerStats`.
+pub const SLOT_REQUEST_PLAYER_STATS: i32 = 94;
 /// `IClient` slot 98.
 pub const SLOT_SET_INTERFACE_STATE: i32 = 98;
 /// `IClient` slot 99.
@@ -209,6 +213,13 @@ pub enum StoryEvent {
     Message(game_sim::protocol::fmtstr::FmtStr, u32),
     /// `SendCommonSetMissionLog` (slot 97): the block.
     LoadHistory(Vec<u8>),
+    /// `BestPathObjectivesChanged`'s one-shot requests (slot 72), in its
+    /// records' order: `StoryStarReset` (bit 0x80),
+    /// `StoryStarAddHistory(marker)` (0x20) and
+    /// `StoryStarPushPending(marker)` (0x10).
+    Reset,
+    AddHistory(game_sim::protocol::fmtstr::FmtStr),
+    PushPending(game_sim::protocol::fmtstr::FmtStr),
 }
 
 /// The player's counts slots 78 to 80 set.
@@ -343,6 +354,9 @@ pub struct PlayerState {
     /// client's mission message window: the title, the text and the
     /// button bits.
     pub pop_ups: Vec<(FmtStr, FmtStr, u32)>,
+    /// The server's statistics blocks (`SendCommonRequestPlayerStats`),
+    /// queued for the player information sheet.
+    pub player_stats: Vec<Vec<u8>>,
     /// The scan notices (`SendServerScanNotify`) queued for the mission
     /// message window: the scanner and the good.
     pub scan_notices: Vec<(u32, u32)>,
@@ -587,6 +601,7 @@ impl ClientReceiver {
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
+                CommonMessage::RequestPlayerStats(m) => self.request_player_stats(c, m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
                 CommonMessage::RequestRankLevel(m) => self.request_rank_level(c, &m),
                 CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
@@ -977,6 +992,15 @@ impl ClientReceiver {
         );
         let p = &mut self.player;
         p.best_paths.set_objectives(info, &mut p.waypoints);
+        // The story star's calls, queued with the mission messages so they
+        // keep their order.
+        for request in std::mem::take(&mut p.best_paths.story_requests) {
+            p.story_events.push(match request {
+                crate::best_path::StoryRequest::Reset => StoryEvent::Reset,
+                crate::best_path::StoryRequest::AddHistory(m) => StoryEvent::AddHistory(m),
+                crate::best_path::StoryRequest::PushPending(m) => StoryEvent::PushPending(m),
+            });
+        }
     }
 
     /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
@@ -2639,6 +2663,21 @@ impl ClientReceiver {
         self.player.nav_map_no_best_path = no_path;
     }
 
+    /// `IClientImpl::SendCommonRequestPlayerStats` (slot 94):
+    /// `NnPlayerInfoOnPlayerStats` over the block, queued for the client.
+    fn request_player_stats(&mut self, client_id: u32, data: Vec<u8>) {
+        self.call(
+            SLOT_REQUEST_PLAYER_STATS,
+            "SendCommonRequestPlayerStats",
+            |a| {
+                a.uint("ClientId", client_id)
+                    .bytes("Data", &data)
+                    .uint("Size", block_size(&data));
+            },
+        );
+        self.player.player_stats.push(data);
+    }
+
     /// `IClientImpl::SendCommonSetInterfaceState` (slot 98):
     /// `AssignGameSessionFlags` with the block's first dword.
     fn set_interface_state(&mut self, client_id: u32, m: &SetInterfaceState) {
@@ -3535,6 +3574,45 @@ mod tests {
                 r#"{"frame":0,"seq":2,"slot":99,"m":"SendCommonRequestRankLevel","a":{"ClientId":1,"Data":"07000000","Size":4}}"#,
             ]
         );
+    }
+
+    /// Slot 72's `BestPathObjectivesChanged`: a record's bits 0x80, 0x20
+    /// and 0x10 reach the story star (`StoryStarReset`,
+    /// `StoryStarAddHistory`, `StoryStarPushPending`) after the messages
+    /// queued before it, in order (D2018).
+    #[test]
+    fn the_objectives_story_requests_are_queued_for_the_story_star() {
+        use game_sim::protocol::fmtstr::FmtStr;
+        use game_sim::protocol::to_client::MissionObjective;
+        let mut r = ClientReceiver::new(true);
+        let message = SetMissionMessage {
+            kind: 8,
+            text: FmtStr::new(0x1234).flatten().expect("flattens"),
+        };
+        r.deliver(None, 1, ToClient::Server(message.into()));
+        let mut marker = FmtStr::new(100);
+        marker.append_base(0x77);
+        let info = SetMissionObjectives {
+            field_00: 9,
+            state: 3,
+            text_a: FmtStr::new(50).flatten().unwrap(),
+            text_b: FmtStr::new(51).flatten().unwrap(),
+            objectives: vec![MissionObjective {
+                state: 0xb3,
+                text: marker.flatten().expect("flattens"),
+            }],
+        };
+        r.deliver(None, 1, ToClient::Server(info.into()));
+        assert_eq!(
+            r.player.story_events,
+            [
+                StoryEvent::Message(FmtStr::new(0x1234), 8),
+                StoryEvent::Reset,
+                StoryEvent::AddHistory(marker.clone()),
+                StoryEvent::PushPending(marker),
+            ]
+        );
+        assert!(r.player.best_paths.story_requests.is_empty());
     }
 
     #[test]
