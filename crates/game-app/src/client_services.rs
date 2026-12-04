@@ -66,6 +66,9 @@ pub struct ClientServiceState {
     /// the client last applied them, in order: the client stores each
     /// rebuilt name in the vibe store (`Vibe::SetName`).
     pub rep_name_writes: Vec<i32>,
+    /// `BindClientBackgroundMusic` finds a source: the client sets it from
+    /// its sounds before each interface update.
+    pub background_music_bound: bool,
     /// The keys the windows revealed (`KnowledgeMapReveal`) since the
     /// client last applied them, in order: the client marks each in the
     /// player's visit map through its KnowledgeMap
@@ -305,6 +308,9 @@ impl UiServices for ClientServices {
             .map(|options| options.get(index));
         option.unwrap_or_else(|| self.inner.game_option(index))
     }
+    fn background_music_bound(&mut self) -> bool {
+        self.state.borrow().background_music_bound || self.inner.background_music_bound()
+    }
     /// Queued for the client ([`ClientServiceState::reveals`]).
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.state.borrow_mut().reveals.push(ids);
@@ -462,6 +468,23 @@ mod tests {
         services.set_game_session_flags(1, true);
         services.set_game_session_flags(2, false);
         assert_eq!(state.borrow().session_writes, vec![(1, true), (2, false)]);
+    }
+
+    /// `BindClientBackgroundMusic` as the preferences' music slider asks
+    /// it: the client's answer, through the HUD's wrapper too.
+    #[test]
+    fn the_background_music_binding_is_the_clients() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = crate::hud_events::EventServices {
+            inner: Box::new(ClientServices {
+                inner: Box::new(Given),
+                state: Rc::clone(&state),
+            }),
+            events: Rc::default(),
+        };
+        assert!(!services.background_music_bound());
+        state.borrow_mut().background_music_bound = true;
+        assert!(services.background_music_bound());
     }
 
     /// Given services that answer every option with 1, as the default does.

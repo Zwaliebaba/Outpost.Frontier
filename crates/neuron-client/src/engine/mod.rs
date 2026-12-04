@@ -48,6 +48,7 @@ mod frame;
 mod instances;
 pub mod light;
 pub mod lights;
+pub mod loading_frame;
 pub mod options;
 pub mod order;
 mod scene_fx;
