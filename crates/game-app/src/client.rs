@@ -4068,6 +4068,17 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // `NnRepair::PlayerNeedsRepair` over `G_PlayerHealthScale` (0 before
+    // a character is selected), the collision groups and the equipment.
+    let player_needs_repair = core.link.as_ref().is_some_and(|l| {
+        let selected = l.receiver.login.selected.as_ref();
+        crate::neuronet::repair::player_state_needs_repair(
+            selected.map_or(0.0, |r| r.hull_status),
+            selected.map_or(&[][..], |r| &r.collision_groups),
+            &l.receiver.player.equipment,
+            &game.archetypes.equipment,
+        )
+    });
     // `CheckLaunchEquipment`'s finds in the player's equipment.
     let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
         crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
@@ -4120,6 +4131,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.arrival_text = Some(&mut core.nn_arrival_text);
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
+        host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
         host.layout = layout;
