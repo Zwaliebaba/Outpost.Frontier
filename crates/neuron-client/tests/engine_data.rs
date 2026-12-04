@@ -1171,6 +1171,22 @@ fn the_engine_draws_a_planet_and_its_atmosphere() {
     let packets = engine.device().backend.draws.len() - before;
     println!("planet_icemoon_1500: radius {radius}, {packets} draw packets");
     assert_eq!(packets, 10, "the planet's faces and its atmosphere shell");
+    // `AtmosphereMaterialConfig` at 0 (every detail option at 0): the
+    // material library's record 1 off, so the atmosphere is not ready and
+    // its shell draws nothing (`SubmitAtmosphereLock`'s early success).
+    engine.apply_material_record_option(1, 0.0);
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Far);
+    let without = engine.device().backend.draws.len() - before;
+    assert!(
+        without > 0 && without < packets,
+        "the faces without the shell: {without} of {packets}"
+    );
+    // At 1 the shell is back.
+    engine.apply_material_record_option(1, 1.0);
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Far);
+    assert_eq!(engine.device().backend.draws.len() - before, packets);
     engine.destroy_model(planet);
 }
 

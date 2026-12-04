@@ -272,6 +272,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     {
         engine.apply_high_detail_textures(perf.options[index].applied);
     }
+    for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+        if let Some(applied) = &applied
+            && let Some(index) = perf_options::PerfOptions::find(name)
+            && applied.contains(&index)
+        {
+            engine.apply_material_record_option(record, perf.options[index].applied);
+        }
+    }
     if let Some(applied) = &applied
         && let Some(index) = perf_options::PerfOptions::find(b"gamma_ramp")
         && applied.contains(&index)
@@ -378,6 +386,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
         if let Some(index) = changed(b"high_detail_textures") {
             engine.apply_high_detail_textures(perf.options[index].applied);
+        }
+        for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+            if let Some(index) = changed(name) {
+                engine.apply_material_record_option(record, perf.options[index].applied);
+            }
         }
         if let Some(index) = changed(b"gamma_ramp")
             && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
