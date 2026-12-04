@@ -981,11 +981,12 @@ pub trait NavBarCalls {
     /// `NnInventoryOpenDealer(trade_mode, 0, 0, 0)`.
     fn open_dealer(&mut self, _ui: &mut Ui, _trade_mode: i32) {}
     /// `OnButtonClicked`'s launch (type 4): `CheckLaunchEquipment` (an
-    /// equipped engine, power plant and scanner), a player ship archetype,
-    /// then `GfObjectShip()->PlayLaunchScript()` or, without the Gf ship,
+    /// equipped engine, power plant and scanner; the first one missing
+    /// voiced and its rollover shown), a player ship archetype, then
+    /// `GfObjectShip()->PlayLaunchScript()` or, without the Gf ship,
     /// `RequestGameflowMissionBriefing`, and the bar and its room controls
     /// destroyed. Nothing without a launch.
-    fn launch(&mut self) {}
+    fn launch(&mut self, _ui: &mut Ui) {}
 }
 
 /// What the bar's clicks read of the current room: its hotspots, which
@@ -1285,7 +1286,7 @@ impl NavBar {
             return;
         }
         match kind {
-            4 => calls.launch(),
+            4 => calls.launch(ui),
             6 | 9 | 0xa => {}
             5 | 8 => {
                 calls.mark_base_visit(if kind == 5 { 4 } else { 8 });
@@ -1667,7 +1668,7 @@ mod tests {
         fn notify_room_buttons(&mut self, value: i32) {
             self.notified.push(value);
         }
-        fn launch(&mut self) {
+        fn launch(&mut self, _ui: &mut Ui) {
             self.launches += 1;
         }
         fn find_character_by_role(&self, role: i32) -> Option<SharedCharacter> {

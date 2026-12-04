@@ -3837,6 +3837,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let mut change = None;
     let mut failed = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
+    let mut voices = Vec::new();
     interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
         let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
             return;
@@ -3891,7 +3892,11 @@ fn with_location_host<I: Interface, C: Clock, R>(
         change = host.base_change;
         failed = host.sync_failed;
         effects = host.effects;
+        voices = std::mem::take(&mut host.voice_requests);
     });
+    // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
+    core.nn_voice_requests
+        .extend(voices.into_iter().map(|id| (id, false)));
     if let Some(c) = change
         && let Some(r) = core
             .link
