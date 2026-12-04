@@ -110,6 +110,15 @@ pub fn enter_gameflow_base(
     controller.in_transition = true;
     state.arrival_delay_ms = 0;
     host.base_changed(base, location);
+    // `SetPlayerBaseIdbaseline(base)`'s tail: the player's system is the
+    // base's, whose own visit byte without 0x80 or 0x01 is marked with
+    // bit 0 (the server told).
+    if base & 0x3fff_ffff != 0
+        && let Some((system, visit)) = server.base_system(base)
+        && visit & 0x81 == 0
+    {
+        server.set_visit_flags(system, visit | 1);
+    }
     // `SetClientAudioMode(3)` (`gameflow.cpp:704`).
     host.sound().set_audio_mode(3);
     host.fade_in_base();
@@ -254,6 +263,11 @@ fn with_nav_bar(
             f(nav, ui, &nav_room, calls);
         })
     };
+    // The visit flags the bar's calls marked, in order, with the server
+    // told.
+    for mark in host.take_visit_marks() {
+        controller.mark_visit(mark, server);
+    }
     for value in notify {
         notify_room_buttons(room, value, controller, host);
     }

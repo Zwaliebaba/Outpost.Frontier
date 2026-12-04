@@ -855,6 +855,9 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
     pub hit_effects: crate::hit_effects::HitEffects,
+    /// The player's ship's hits since the HUD last took them, for its
+    /// damage arrows (D1117).
+    pub damage_flashes: Vec<crate::hud::damage_indicator::DamageFlash>,
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
@@ -899,6 +902,11 @@ pub struct SpaceApp {
     pub scene: crate::space_scene::SpaceScene,
     /// +0x760 the script camera.
     pub script: crate::space_camera_script::ScriptCamera,
+    /// +0xa9c the docking camera's own fields.
+    pub docking: crate::space_camera_docking::DockingCamera,
+    /// `GetFadeDuration`: the fade's duration as the client last had it,
+    /// which the docking camera's sequence reads.
+    pub fade_duration: f32,
     /// +0xba8 raised by a script request (`SetupSpaceScriptCamera`),
     /// dropped when the finished camera returns to `player`.
     pub script_latch: bool,
@@ -909,9 +917,10 @@ pub struct SpaceApp {
     /// The jump's fades and arrival caption for the client's frame
     /// ([`update_jumps`]).
     pub jump_presentation: Vec<crate::jump::JumpStep>,
-    /// `HudCameraUpdate`'s cursor and letterbox latch this frame, for the
-    /// client to apply after the update (D2019).
-    pub hud_latch: Option<crate::hud_camera::CinematicLatch>,
+    /// `HudCameraUpdate`'s cursor and letterbox latch this frame, with the
+    /// number of camera switches' cursor changes made before it
+    /// (`cameras.cursor_changes`), for the client to apply in that order.
+    pub hud_latch: Option<(usize, crate::hud_camera::CinematicLatch)>,
 }
 
 impl SpaceApp {
@@ -975,6 +984,7 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
+            damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
@@ -996,6 +1006,8 @@ impl SpaceApp {
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
             scene: crate::space_scene::SpaceScene::default(),
             script: crate::space_camera_script::ScriptCamera::new(),
+            docking: crate::space_camera_docking::DockingCamera::default(),
+            fade_duration: 1.0,
             script_latch: false,
             script_effects: Vec::new(),
             jump_presentation: Vec::new(),
@@ -1005,7 +1017,12 @@ impl SpaceApp {
 
     /// The active camera's update (slot 0x6c): the chase camera's own, or
     /// the base's.
-    fn update_camera(&mut self, world: &mut World, dt: f32) {
+    fn update_camera(
+        &mut self,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
+        dt: f32,
+    ) {
         let Some(mode) = self.cameras.active() else {
             return;
         };
@@ -1033,9 +1050,47 @@ impl SpaceApp {
         } else if mode == SpaceCameraMode::Script {
             let cam = self.cameras.camera_mut(mode);
             self.script.update(cam, world, dt);
+        } else if mode == SpaceCameraMode::Docking {
+            let at = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
+            let cam = self.cameras.camera_mut(mode);
+            self.docking
+                .update(cam, at, dt, self.fade_duration, &mut self.script_effects);
         } else {
             self.cameras.camera_mut(mode).update(dt);
         }
+    }
+
+    /// `RequestLand`'s docking camera for the player's ship at a dock:
+    /// unless the docking camera is the active one
+    /// (`IsDockingCameraCurrent`), with the dock's `HPDockCamA` frame it
+    /// takes that frame and becomes the active camera
+    /// (`SetDockingCameraTransform`, `SwitchSpaceCameraMode("docking")`; the
+    /// rear and turret views' close is the HUD's, D1290); then, always, its
+    /// fade sequence over `seconds` (`BeginDockingCameraSequence`, an error
+    /// when it is not the active camera).
+    pub fn request_docking_camera(
+        &mut self,
+        world: &World,
+        frame: Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>,
+        seconds: f32,
+    ) {
+        if self.cameras.active() != Some(SpaceCameraMode::Docking)
+            && let Some((position, orientation)) = frame
+        {
+            self.cameras
+                .camera_mut(SpaceCameraMode::Docking)
+                .camera
+                .set_world(orientation, position);
+            let _ = self.cameras.switch_mode(b"docking");
+            self.apply_camera_installs(world);
+        }
+        if self.cameras.active() != Some(SpaceCameraMode::Docking) {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                "Client\\space\\space.cpp(2221) : *** ERROR: static docking camera must be the active camera before setting the fade out timer",
+            );
+        }
+        self.docking.begin_sequence(seconds);
     }
 
     /// `SetupSpaceScriptCamera(object, transform, name)`: the script
@@ -1060,6 +1115,12 @@ impl SpaceApp {
         for (from, to) in installs {
             if from == Some(SpaceCameraMode::Script) {
                 self.script.deactivate(&mut self.script_effects);
+            }
+            if from == Some(SpaceCameraMode::Docking) {
+                self.docking.deactivate(&mut self.script_effects);
+            }
+            if to == Some(SpaceCameraMode::Docking) {
+                self.docking.activate(&mut self.script_effects);
             }
             if to == Some(SpaceCameraMode::Script) {
                 let cam = self.cameras.camera_mut(SpaceCameraMode::Script);
@@ -1245,7 +1306,7 @@ where
         run_fuses(app, link, world, &mut weapons, |f, cx| f.burn(dt, cx));
     }
     if !skip_local_server_tick {
-        let mut hits = Vec::new();
+        let mut hits = crate::space_frame::FrameHits::default();
         let reports = crate::space_frame::simulate(
             world,
             &link.receiver.objects,
@@ -1254,7 +1315,8 @@ where
             dt,
             &mut hits,
         );
-        munition_hits(app, link, world, &mut weapons, &hits);
+        munition_hits(app, link, world, &mut weapons, &hits.munitions);
+        note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(ToServer::Client(m));
         }
@@ -1263,6 +1325,10 @@ where
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
         update_lands(&mut link.receiver, world, dt);
+        // `RequestLand`'s docking camera, over the landing's 3 s run.
+        if let Some(frame) = link.receiver.docking_camera.take() {
+            app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
+        }
         // `TradeLaneDetachTick(dt)` after the collision pass.
         let receiver = &mut link.receiver;
         let view = crate::tradelane::LaneView {
@@ -1287,7 +1353,7 @@ where
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
         // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
-        app.update_camera(world, dt);
+        app.update_camera(world, ship, dt);
         let hud = app
             .cameras
             .active()
@@ -1299,11 +1365,13 @@ where
         if hud {
             // The head: the cursor and letterbox latch under control
             // exclusion 4.
+            let switches = app.cameras.cursor_changes.len();
             app.hud_latch = crate::hud_camera::cinematic_latch(
                 world,
                 app.cameras.active_camera().and_then(|c| c.watched),
                 skip_local_server_tick,
-            );
+            )
+            .map(|latch| (switches, latch));
             let fire = crate::hud_camera::update_fire(
                 &mut app.hud_camera.borrow_mut(),
                 &mut crate::player_behavior::PlayerShip {
@@ -1530,7 +1598,9 @@ where
                     ));
                 }
             }
-            letterbox @ ScriptEffect::Letterbox { .. } => kept.push(letterbox),
+            kept_effect @ (ScriptEffect::Letterbox { .. } | ScriptEffect::FadeOut) => {
+                kept.push(kept_effect);
+            }
         }
     }
     app.script_effects = kept;
@@ -1658,6 +1728,43 @@ pub fn remote_fire<T>(
             .weapons
             .fire_weapons(&mut cx, h, &fire.hardpoints, Some(target), 0);
     }
+}
+
+/// The player's ship's hits of the collision pass, for the HUD's damage
+/// arrows ([`crate::hud::damage_indicator::DamageFlash`]): a collision's
+/// contact point (`Slot1a0`), a munition's point and velocity (`Slot1a4`),
+/// and the blasts that reached it, in that order.
+fn note_damage_flashes<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    hits: &crate::space_frame::FrameHits,
+) {
+    use crate::hud::damage_indicator::DamageFlash;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let Some(ship) = ship else {
+        app.destruction.damage_flashes.clear();
+        return;
+    };
+    for &(h, at) in &hits.collisions {
+        if h == ship {
+            app.damage_flashes.push(DamageFlash::FromPosition(at));
+        }
+    }
+    for hit in &hits.munitions {
+        if hit.target == ship {
+            app.damage_flashes.push(DamageFlash::AlongRay {
+                origin: hit.point,
+                direction: hit.velocity,
+            });
+        }
+    }
+    let blasts = std::mem::take(&mut app.destruction.damage_flashes);
+    app.damage_flashes
+        .extend(blasts.into_iter().map(DamageFlash::Towards));
 }
 
 /// The effects of the collision pass's munition hits

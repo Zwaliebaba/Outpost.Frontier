@@ -154,7 +154,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
             he01,
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         );
     }
     let at = world.get(ship).expect("ship").engine.position;
@@ -218,7 +218,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         .map(|b| world.get(b.handle).expect("bullet").engine.position)
         .collect();
     let dt = 1.0 / 30.0;
-    space_frame::simulate(&mut world, &objects, he01, 1, dt, &mut Vec::new());
+    space_frame::simulate(&mut world, &objects, he01, 1, dt, &mut Default::default());
     weapons.sweep(
         &world,
         &mut objects,
@@ -234,7 +234,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         assert!(at.z < from.z - 20.0, "the bolt flew: {from:?} to {at:?}");
     }
     for _ in 0..60 {
-        space_frame::simulate(&mut world, &objects, he01, 1, dt, &mut Vec::new());
+        space_frame::simulate(&mut world, &objects, he01, 1, dt, &mut Default::default());
         weapons.sweep(
             &world,
             &mut objects,
@@ -330,7 +330,7 @@ fn the_launchers_that_fire_together_share_a_fire_sound() {
             he01,
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         );
     }
     let mut weapons = WeaponsFx::default();
@@ -408,7 +408,7 @@ fn the_launchers_that_fire_together_share_a_fire_sound() {
             he01,
             1,
             1.0 / 30.0,
-            &mut Vec::new(),
+            &mut Default::default(),
         );
     }
     fx.sounds.calls.clear();
@@ -587,7 +587,7 @@ fn the_players_missile_spends_a_round_of_its_list() {
     let he01 = create_id(b"he01");
     let pass = |world: &mut World, objects: &ClientObjects, frames: usize| {
         for _ in 0..frames {
-            space_frame::simulate(world, objects, he01, 1, 1.0 / 30.0, &mut Vec::new());
+            space_frame::simulate(world, objects, he01, 1, 1.0 / 30.0, &mut Default::default());
         }
     };
     // The launchers' refire clocks start at 0; the missile's delay is long.

@@ -66,6 +66,7 @@ pub mod screen_shot;
 pub mod session;
 pub mod session_flags;
 pub mod space_camera;
+pub mod space_camera_docking;
 pub mod space_camera_first;
 pub mod space_camera_script;
 pub mod space_camera_third;
@@ -805,6 +806,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .jumps
                 .player_tunnel(l.receiver.player.character_id)
         });
+        let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
+            l.receiver
+                .jumps
+                .player_in_tunnel(l.receiver.player.character_id)
+                .is_some()
+        });
         let view = cx
             .core
             .session
@@ -819,6 +826,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         objects,
                         view,
                         tunnel,
+                        in_tunnel,
                     })
                 }
                 _ => space_effects::Frame::Free(effects),
