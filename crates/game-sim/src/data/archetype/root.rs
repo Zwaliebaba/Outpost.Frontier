@@ -133,6 +133,15 @@ pub struct Root {
     /// and its effects' ids, in file order. `inherit` copies them; a
     /// redefinition keeps the record's own.
     pub surface_hit_effects: Vec<(f32, Vec<u32>)>,
+    /// The client companion's `envmap_material` (`FCliObj` `+0x10`, read
+    /// by `ReadUnknown`): the instance value an environment-mapped draw
+    /// names (`CliObjEnvmapMaterial`); empty for none. `inherit` copies
+    /// it.
+    pub envmap_material: CacheString,
+    /// The client companion's `distance_render` (`FCliObj` `+0x08`, -1):
+    /// beyond it the object's draw is the far band (the LOD's high word
+    /// 1), which draws no environment map.
+    pub distance_render: f32,
 }
 
 impl Default for Root {
@@ -152,6 +161,8 @@ impl Default for Root {
             phantom_physics: false,
             material_paths: Vec::new(),
             surface_hit_effects: Vec::new(),
+            envmap_material: CacheString::EMPTY,
+            distance_render: -1.0,
         }
     }
 }
@@ -203,6 +214,12 @@ impl Root {
             };
             let path = strings.alloc(&reader.value_string(), true);
             self.material_paths.push((path, id));
+        } else if reader.is_value(b"envmap_material") {
+            // The companion's `ReadUnknown`.
+            self.envmap_material = strings.alloc(&reader.value_string(), true);
+        } else if reader.is_value(b"distance_render") {
+            // The companion's `ReadUnknown`.
+            self.distance_render = value_f32(reader, 0);
         } else if reader.is_value(b"surface_hit_effects") {
             // The companion's `ReadUnknown`: the threshold, then every
             // value up to the first empty one an effect id.
@@ -221,7 +238,9 @@ impl Root {
     }
 
     /// `Root::redefine`: names, hit points, explosion, mass and rotation
-    /// inertia from a redefinition.
+    /// inertia from a redefinition, and the companion's `distance_render`
+    /// (`FCliObj::Redefine`; its `envmap_material` and material files
+    /// stay).
     pub fn redefine(&mut self, other: &Self) {
         self.ids_name = other.ids_name;
         self.ids_info = other.ids_info;
@@ -232,6 +251,7 @@ impl Root {
         if other.rotation_inertia != self.rotation_inertia {
             self.rotation_inertia = other.rotation_inertia;
         }
+        take_f32(&mut self.distance_render, other.distance_render);
     }
 
     /// `Root::operator=` without the nickname, as the `inherit` copies use

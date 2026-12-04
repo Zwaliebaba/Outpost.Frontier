@@ -438,6 +438,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             fog: false,
             lighting: None,
             shadow: None,
+            envmap: false,
         }],
         fog: None,
         characters: None,
@@ -456,6 +457,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             fog: false,
             lighting: None,
             shadow: Some(1.5),
+            envmap: false,
         }],
         fog: None,
         characters: None,
@@ -1120,6 +1122,110 @@ impl Camera for Far {
     }
 }
 
+/// The draws of one frame, each as its pipeline key and textures.
+fn frame_draws(engine: &mut Engine<RecordingBackend>) -> Vec<String> {
+    let before = engine.device().backend.draws.len();
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    engine.device().backend.draws[before..]
+        .iter()
+        .map(|d| format!("{:?} {:?}", d.key, d.textures))
+        .collect()
+}
+
+/// An engine over `outdir/` with the Starflier loaded with its companion's
+/// materials (`cv_ships.mat` and `fx\envmapbasic.mat`); `None` without
+/// the data.
+fn envmap_engine() -> Option<(Engine<RecordingBackend>, neuron_client::engine::ModelId)> {
+    let base = outdir();
+    let engine_ini = fs::read(base.join("NeuronComponents.ini")).ok()?;
+    let client_ini = fs::read(base.join("OutpostFrontier.ini")).ok()?;
+    let data = base.join("data");
+    if !data.join("SHIPS").is_dir() {
+        return None;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let ship = engine
+        .create_model_with_materials(
+            b"SHIPS\\CIVILIAN\\CV_STARFLIER\\cv_starflier.cmp",
+            &[
+                b"SHIPS\\CIVILIAN\\cv_ships.mat".to_vec(),
+                b"fx\\envmapbasic.mat".to_vec(),
+            ],
+        )
+        .expect("the ship");
+    Some((engine, ship))
+}
+
+/// The draws of a frame that put a texture on the second stage.
+fn second_stage_draws(draws: &[String]) -> usize {
+    draws.iter().filter(|d| !d.ends_with(", None]")).count()
+}
+
+/// A hull's environment map (`GameobjSubmitDraw` and
+/// `RoomControlDrawObject`): with its companion's `fx\envmapbasic.mat`
+/// loaded, the name `envmapbasic` as the model's instance value and the
+/// appearance's `EnvMapMaterial` over its draw put the reflection texture
+/// on the second stage of the hull's draws; without them no draw has one.
+#[test]
+fn an_envmapped_hull_draws_its_reflection() {
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    let plain = frame_draws(&mut engine);
+    assert!(!plain.is_empty());
+    assert_eq!(second_stage_draws(&plain), 0, "{plain:?}");
+    engine.set_model_envmap(ship, Some(b"envmapbasic"));
+    let mapped = frame_draws(&mut engine);
+    println!(
+        "cv_starflier: {} draws, {} with the reflection",
+        mapped.len(),
+        second_stage_draws(&mapped)
+    );
+    assert_eq!(mapped.len(), plain.len());
+    assert!(second_stage_draws(&mapped) > plain.len() / 2);
+
+    // The room's object draw (the model hidden, drawn as the room's).
+    let Some((mut engine, ship)) = envmap_engine() else {
+        return;
+    };
+    let root = engine.model_root(ship).expect("the root");
+    engine.set_model_visible(ship, false);
+    let room = |envmap| neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root,
+            layer: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+            shadow: None,
+            envmap,
+        }],
+        fog: None,
+        characters: None,
+    };
+    engine.set_room_scene(room(false));
+    let plain = frame_draws(&mut engine);
+    assert!(!plain.is_empty());
+    assert_eq!(second_stage_draws(&plain), 0, "{plain:?}");
+    engine.set_room_scene(room(true));
+    let mapped = frame_draws(&mut engine);
+    assert!(
+        second_stage_draws(&mapped) > plain.len() / 2,
+        "the room's reflection"
+    );
+}
+
 /// A planet through the engine (the render residuals): the `SphereMesh`
 /// archetype draws its faces and, with an `AtmosphereMaterial` in its
 /// seventh slot, the atmosphere shell, whose material asks the engine its
@@ -1762,6 +1868,7 @@ fn a_room_objects_batched_glass_draws_in_the_room_pass() {
             fog: false,
             lighting: None,
             shadow: None,
+            envmap: false,
         }],
         fog: None,
         characters: None,

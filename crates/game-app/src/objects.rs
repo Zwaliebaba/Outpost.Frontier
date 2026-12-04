@@ -212,6 +212,13 @@ pub trait ObjectView {
         None
     }
 
+    /// The archetype companion's `envmap_material` (`CliObjEnvmapMaterial`)
+    /// with its `distance_render`; `None` for an object without an
+    /// archetype or with an empty name.
+    fn envmap(&self, _object: &ClientObject) -> Option<(Vec<u8>, f32)> {
+        None
+    }
+
     /// The equipped object's archetype is `veilborn` (`Archetype::EqObj`
     /// +0x80): its skin fades by itself, without the cloak material.
     fn veilborn(&self, _object: &ClientObject) -> bool {
@@ -288,50 +295,26 @@ impl ObjectView for World {
     }
 
     fn model_file(&self, object: &ClientObject) -> Option<Vec<u8>> {
-        let o = self.get(object.handle?)?;
-        let a = &self.data().archetypes;
-        let root = match o.kind {
-            ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
-            ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
-            ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
-            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
-            // A `[Simple]` object (the innards' debris, `CreateDebrisGameobjFromArch`)
-            // is a plain `CObject` of the simples' archetype (D1438).
-            ObjectKind::Object => a
-                .simples
-                .get(&o.archetype)
-                .or_else(|| a.equipment.get(&o.archetype).map(|e| &e.root)),
-            _ => a.equipment.get(&o.archetype).map(|e| &e.root),
-        }?;
+        let root = archetype_root(self, object)?;
         Some(self.strings().get(root.da_archetype).to_vec())
     }
 
     fn material_files(&self, object: &ClientObject) -> Vec<Vec<u8>> {
-        let Some(o) = object.handle.and_then(|h| self.get(h)) else {
-            return Vec::new();
-        };
-        let a = &self.data().archetypes;
-        let root = match o.kind {
-            ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
-            ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
-            ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
-            ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
-            // A `[Simple]` object (the innards' debris, `CreateDebrisGameobjFromArch`)
-            // is a plain `CObject` of the simples' archetype (D1438).
-            ObjectKind::Object => a
-                .simples
-                .get(&o.archetype)
-                .or_else(|| a.equipment.get(&o.archetype).map(|e| &e.root)),
-            _ => a.equipment.get(&o.archetype).map(|e| &e.root),
-        };
-        root.map(|r| {
-            r.material_paths
-                .iter()
-                .map(|(path, _)| self.strings().get(*path).to_vec())
-                .filter(|p| !p.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+        archetype_root(self, object)
+            .map(|r| {
+                r.material_paths
+                    .iter()
+                    .map(|(path, _)| self.strings().get(*path).to_vec())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn envmap(&self, object: &ClientObject) -> Option<(Vec<u8>, f32)> {
+        let root = archetype_root(self, object)?;
+        let name = self.strings().get(root.envmap_material);
+        (!name.is_empty()).then(|| (name.to_vec(), root.distance_render))
     }
 
     fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {
@@ -354,6 +337,29 @@ impl ObjectView for World {
                 .is_some_and(|s| s.eq_obj.veilborn),
             _ => false,
         }
+    }
+}
+
+/// The archetype record an object's model and companion come from: a
+/// ship's, a solar's, an asteroid's, a dynamic asteroid's, a `[Simple]`
+/// object's (the innards' debris, `CreateDebrisGameobjFromArch`, D1438;
+/// else equipment), or an equipment's.
+fn archetype_root<'a>(
+    world: &'a World,
+    object: &ClientObject,
+) -> Option<&'a game_sim::data::archetype::root::Root> {
+    let o = world.get(object.handle?)?;
+    let a = &world.data().archetypes;
+    match o.kind {
+        ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
+        ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
+        ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
+        ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+        ObjectKind::Object => a
+            .simples
+            .get(&o.archetype)
+            .or_else(|| a.equipment.get(&o.archetype).map(|e| &e.root)),
+        _ => a.equipment.get(&o.archetype).map(|e| &e.root),
     }
 }
 

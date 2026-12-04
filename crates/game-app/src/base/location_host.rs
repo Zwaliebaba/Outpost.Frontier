@@ -190,6 +190,9 @@ pub struct ClientLocationHost<'a> {
     /// `GfScriptSequenceSkipLatch`: the sequences that may be skipped run
     /// their scripts out (the `skip_transition_scripts` option).
     pub skip_latch: bool,
+    /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps` (0: the
+    /// room draws no environment maps).
+    pub envmap_slot: f32,
     /// What the sequences asked of the gameflow.
     pub effects: GameflowEffects,
     /// The characters whose start behaviour ran (`RoomControlRunStartScript`'s
@@ -331,6 +334,7 @@ impl LocationParts {
             rtc_done: Vec::new(),
             cinema: None,
             skip_latch: false,
+            envmap_slot: 0.0,
             effects: GameflowEffects::default(),
             obj_selects: Vec::new(),
             mission_responses: Vec::new(),
@@ -1699,6 +1703,9 @@ impl LocationHost for ClientLocationHost<'_> {
                     fog: lit.fog,
                     lighting: Some(lit.lighting),
                     shadow,
+                    // `RoomControlDrawObject`: `bEnvMap` and perf slot 0
+                    // above 0.
+                    envmap: prop.env_map && self.envmap_slot > 0.0,
                 });
             }
             // Each character's levels (`PickLods`) at its root bone's

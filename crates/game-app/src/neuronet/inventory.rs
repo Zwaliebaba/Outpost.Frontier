@@ -20,8 +20,9 @@
 //! 0xEF01) and the draw's state. Left for later (D1148): the player's ship
 //! in the inventory (its hardpoint and loadout rows, the 3D view's ship and
 //! the hold), the selection and everything it drives (the info card, the
-//! buy, sell and quantity controls, the error lines), the windows' events,
-//! clicks, drag and drop, the close, the ship dealer's trade mode 2, the
+//! buy, sell and quantity controls, the error lines), the clicks beyond
+//! the close button, the filters, the scroll and the rows' hover (which
+//! are ported), drag and drop, the ship dealer's trade mode 2, the
 //! own inventory window, the jettison panel out of a base, the draw's bar
 //! quads, and the dealer's rank and player-stats requests.
 
@@ -1740,6 +1741,127 @@ impl NnInventory {
         }
     }
 
+    /// `NN_Dealer::SelectDealerRow`: `SelectRow` (the selected item at
+    /// the first row's offset; row -1 back to the list's top), the quantity
+    /// back to 1 on the slider and the edit box, a commodity dealer's
+    /// partner on the cargo filter (`SetMode(4, false)`) and the partner's
+    /// selection cleared. The row's item on the ship model (`ShowItem`)
+    /// and the hardpoint the good would go on are D1148's.
+    fn select_dealer_row(&mut self, ui: &mut Ui, id: NodeId, row: i32) {
+        if row == -1 {
+            self.first_row = 0;
+            prop(ui, self.inventory_scroll, Property::ScrollValue(0));
+        }
+        self.selected_index = self.first_row + row;
+        self.field_988 = 1;
+        let c = self.dealer_controls;
+        prop(ui, c.quantity_slider, Property::ScrollValue(1));
+        prop(
+            ui,
+            c.quantity_edit,
+            Property::SetText(Some(&[u16::from(b'1')])),
+        );
+        if let Some(partner) = self.inventory {
+            let commodity = self.trade_mode == 1;
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(partner), |w, ui, pid| {
+                    if commodity && w.mode != 4 {
+                        w.set_mode(ui, pid, 4, false);
+                    }
+                    w.clear_selection(ui, pid);
+                });
+            });
+        }
+    }
+
+    /// The hover of a row's control (0x2c in, 0x2d out): the hovered item
+    /// (`+0x3a8`, the first row's offset added) set or, leaving the hovered
+    /// row, cleared; the row's button and view other than the sender get
+    /// the same message. A control of no row changes nothing.
+    fn row_hover(&mut self, ui: &mut Ui, msg: i32, from: NodeId) {
+        let Some(row) = self.rows.iter().position(|r| {
+            [r.button, r.view, r.good_deal, r.damage, r.toggle].contains(&Some(from))
+        }) else {
+            return;
+        };
+        let index = self.first_row + i32::try_from(row).unwrap_or(0);
+        if msg == 0x2d {
+            if self.hover_index == index {
+                self.hover_index = -1;
+            }
+        } else {
+            self.hover_index = index;
+        }
+        let Row { button, view, .. } = self.rows[row];
+        for control in [button, view] {
+            if control != Some(from) {
+                prop(ui, control, Property::Other(msg, 0, 0));
+            }
+        }
+    }
+
+    /// A click (0x26, 0x1a): the close button closes the bar's panel
+    /// (`NnMainButtonOnModalOpen`, whose close reaches `Close` through
+    /// 0xEF02) and answers 1; a filter button sets the mode (`SetMode(mode,
+    /// true)`; in the dealer the partner inventory follows its mode).
+    /// Anything else answers 0.
+    fn click(&mut self, ui: &mut Ui, id: NodeId, from: NodeId) -> isize {
+        if self.close_button == Some(from) {
+            ui.lend(id, self, super::main_button::on_modal_open);
+            return 1;
+        }
+        // The dealer's rows: every row is tested (the reference does not
+        // stop at the first match); a click on the row's button also
+        // clears `+0x984`.
+        if self.dealer_mode {
+            for row in 0..ROWS {
+                let r = self.rows[row];
+                if ![r.button, r.view, r.good_deal].contains(&Some(from)) {
+                    continue;
+                }
+                if r.button == Some(from) {
+                    self.field_984 = false;
+                }
+                self.select_dealer_row(ui, id, i32::try_from(row).unwrap_or(0));
+                self.field_4e0 = false;
+                if let Some(partner) = self.inventory {
+                    ui.lend(id, self, |ui| {
+                        let _ = with_window(ui, Some(partner), |w, ui, pid| {
+                            w.clear_selection(ui, pid);
+                        });
+                    });
+                }
+            }
+        }
+        let mode = [
+            (self.filter_cargo_bay, 3),
+            (self.filter_weapons, 0),
+            (self.filter_equipment, 2),
+            (self.filter_commodity, 4),
+            (self.filter_ammo, 1),
+        ]
+        .into_iter()
+        .find(|&(button, _)| button == Some(from))
+        .map(|(_, mode)| mode);
+        if let Some(mode) = mode {
+            self.set_mode(ui, id, mode, true);
+            if self.dealer_mode
+                && let Some(partner) = self.inventory
+            {
+                // The dealer back in its node: the partner's mirror reaches it.
+                let mode = self.mode;
+                ui.lend(id, self, |ui| {
+                    ui.with_widget(partner, (), |w, ui| {
+                        if let Some(inventory) = w.as_any_mut().downcast_mut::<NnInventory>() {
+                            inventory.set_mode(ui, partner, mode, true);
+                        }
+                    });
+                });
+            }
+        }
+        0
+    }
+
     /// `SetMode`: the filter, the first row and the selection, mirrored on
     /// the dealer outside trade mode 1, and the ship view's mode.
     pub(crate) fn set_mode(&mut self, ui: &mut Ui, id: NodeId, mode: i32, propagate: bool) {
@@ -3009,10 +3131,46 @@ impl Widget for NnInventory {
         base::broadcast(ui, id, self, msg)
     }
     /// `NN_Inventory::SetProperty` / `NN_Dealer::SetProperty`: no message
-    /// reaches `WinControl`'s; the children's clicks and the filters are
-    /// D1148's.
-    fn property(&mut self, _ui: &mut Ui, _id: NodeId, _property: Property<'_>) -> isize {
-        0
+    /// reaches `WinControl`'s. A row's hover (0x2c, 0x2d; the dealer's goes
+    /// to the inventory's), the list's scroll (0x3e) and the clicks (0x26,
+    /// 0x1a) of the close button and the filter buttons; the selection, the
+    /// trade, the quantity controls, the drag and drop and the ship dealer's
+    /// buttons are D1148's.
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::FromChild {
+                msg: msg @ (0x2c | 0x2d),
+                from,
+                ..
+            } => {
+                self.row_hover(ui, msg, from);
+                0
+            }
+            Property::ScrollChanged(from, value) if self.inventory_scroll == Some(from) => {
+                self.first_row = value;
+                0
+            }
+            // The dealer's quantity slider: the quantity (not below 0) and
+            // its edit box.
+            Property::ScrollChanged(from, value)
+                if self.dealer_mode && self.dealer_controls.quantity_slider == Some(from) =>
+            {
+                self.field_988 = value.max(0);
+                let digits: Vec<u16> = self.field_988.to_string().encode_utf16().collect();
+                prop(
+                    ui,
+                    self.dealer_controls.quantity_edit,
+                    Property::SetText(Some(&digits)),
+                );
+                0
+            }
+            Property::FromChild {
+                msg: 0x26 | 0x1a,
+                from,
+                ..
+            } => self.click(ui, id, from),
+            _ => 0,
+        }
     }
 }
 
@@ -3118,9 +3276,12 @@ pub fn open_window(ui: &mut Ui, window: NodeId) {
 
 /// The bar's open of the dealer's inventory panel (`NN_MainButton::
 /// OpenPanel`, then `OnScaleFinished`), which the dealer's re-open through
-/// the bar (D1135) leaves to its caller: the button shown, then placed at
-/// the panel's origin, the window opened (slot 23's 0xEF01) and shown.
+/// the bar (D1135) leaves to its caller: the bar's state as its open leaves
+/// it ([`super::main_button::panel_marked_open`], so its close reaches the
+/// windows), the button shown, then placed at the panel's origin, the
+/// window opened (slot 23's 0xEF01) and shown.
 pub fn panel_opened(ui: &mut Ui, panel_button: NodeId, origin: Vector, window: NodeId) {
+    super::main_button::panel_marked_open(ui, panel_button, PANEL_ID, origin);
     flags_or(ui, Some(panel_button), ACTIVE | VISIBLE);
     ui.set_position(panel_button, origin);
     let _ = with_window(ui, Some(window), |w, ui, id| w.open_window(ui, id));
@@ -3154,5 +3315,125 @@ mod tests {
         let i = NnInventory::new_inventory();
         assert!(!i.dealer_mode);
         assert_eq!(i.hover_index, -1);
+    }
+
+    fn click(ui: &mut Ui, window: NodeId, from: Option<NodeId>) -> isize {
+        ui.property(
+            window,
+            Property::FromChild {
+                msg: 0x26,
+                from: from.expect("the control"),
+                value: 0,
+            },
+        )
+    }
+
+    /// The inventory's filter sets both windows' mode (the equipment
+    /// dealer's has none); a row's hover sets
+    /// the hovered item and leaving clears it; the scroll sets the first
+    /// row; the close button closes the bar's panel, whose close takes the
+    /// windows apart.
+    #[test]
+    fn the_filters_hover_scroll_and_close_reach_the_windows() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let inventory =
+            open_dealer(&mut ui, button, 3, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
+        fn get(ui: &Ui, id: NodeId) -> &NnInventory {
+            ui.widget::<NnInventory>(id).expect("a window")
+        }
+
+        let filter = get(&ui, inventory).filter_weapons;
+        assert_eq!(click(&mut ui, inventory, filter), 0);
+        assert_eq!(get(&ui, inventory).mode, 0);
+        assert_eq!(get(&ui, dealer).mode, 0, "the dealer follows");
+        let filter = get(&ui, inventory).filter_equipment;
+        click(&mut ui, inventory, filter);
+        assert_eq!(get(&ui, inventory).mode, 2);
+        assert_eq!(get(&ui, dealer).mode, 2);
+
+        let first = get(&ui, inventory).rows[1].button.expect("a row");
+        for (msg, hovered) in [(0x2c, 1), (0x2d, -1)] {
+            ui.property(
+                inventory,
+                Property::FromChild {
+                    msg,
+                    from: first,
+                    value: 0,
+                },
+            );
+            assert_eq!(get(&ui, inventory).hover_index, hovered);
+        }
+        let scroll = get(&ui, inventory).inventory_scroll.expect("the scroll");
+        ui.property(inventory, Property::ScrollChanged(scroll, 3));
+        assert_eq!(get(&ui, inventory).first_row, 3);
+
+        let close = get(&ui, dealer).close_button;
+        assert_eq!(click(&mut ui, dealer, close), 1);
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        assert!(!ui.contains(inventory), "the inventory closed");
+        assert!(
+            ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0),
+            "the dealer hidden"
+        );
+    }
+
+    /// A commodity dealer's row click selects the row at the first row's
+    /// offset, resets the quantity to 1, puts the partner on the cargo
+    /// filter and clears its selection; the quantity slider sets the
+    /// quantity, never below 0.
+    #[test]
+    fn a_dealer_row_click_selects_it_and_the_slider_sets_the_quantity() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let inventory =
+            open_dealer(&mut ui, button, 1, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
+        fn get(ui: &Ui, id: NodeId) -> &NnInventory {
+            ui.widget::<NnInventory>(id).expect("a window")
+        }
+        if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
+            i.mode = 0;
+            i.selected_index = 3;
+        }
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.first_row = 1;
+            d.field_988 = 7;
+            d.field_984 = true;
+        }
+        let row = get(&ui, dealer).rows[2].button;
+        click(&mut ui, dealer, row);
+        let d = get(&ui, dealer);
+        assert_eq!((d.selected_index, d.field_988, d.field_984), (3, 1, false));
+        let i = get(&ui, inventory);
+        assert_eq!(
+            (i.mode, i.selected_index),
+            (4, -1),
+            "the partner on cargo, unselected"
+        );
+
+        let slider = get(&ui, dealer)
+            .dealer_controls
+            .quantity_slider
+            .expect("the quantity slider");
+        ui.property(dealer, Property::ScrollChanged(slider, 5));
+        assert_eq!(get(&ui, dealer).field_988, 5);
+        ui.property(dealer, Property::ScrollChanged(slider, -2));
+        assert_eq!(get(&ui, dealer).field_988, 0);
     }
 }

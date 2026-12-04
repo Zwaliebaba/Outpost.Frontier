@@ -602,6 +602,13 @@ impl<B: Backend + 'static> Engine<B> {
         })
     }
 
+    /// Marks the device as asked for and not started ([`AbsentDevice`]):
+    /// no source starts, as on a machine whose audio device failed. For
+    /// the whole-client probes of a run without sound.
+    pub fn set_device_failed(&mut self, failed: bool) {
+        self.sound.device_failed = failed;
+    }
+
     /// The audio device started (on Windows; a silent device stands for it
     /// otherwise).
     #[must_use]
