@@ -1926,8 +1926,35 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             crate::neuronet::main_button::reset_panel(ui);
         }
         force(ui);
+        // `G_bNnScreenUp = false` around the post: the client's flag, the
+        // bar's copy of it (its gates) and the services'; raised again
+        // after, as the reference's global is.
+        let set_screen_up = |ui: &mut Ui, up: bool| {
+            let gates = crate::neuronet::main_button::gates(ui, bar);
+            crate::neuronet::main_button::set_gates(
+                ui,
+                bar,
+                crate::neuronet::main_button::BarGates {
+                    nn_screen_up: up,
+                    ..gates
+                },
+            );
+        };
+        set_screen_up(ui, false);
+        self.core.services.borrow_mut().nn_screen_up = false;
         self.core.nn_screen_up = false;
-        crate::hud_events::post_command(ui, &self.core.events, 0x67, None);
+        // `HudPostCommand(0x67, 0)`, its handlers' requests served as they
+        // return (decision O70).
+        let events = Rc::clone(&self.core.events);
+        let mut parts = self.core.request_parts();
+        crate::hud_events::post_command(
+            ui,
+            &events,
+            0x67,
+            Some(&mut |ui: &mut Ui, request| parts.serve(ui, None, request)),
+        );
+        set_screen_up(ui, true);
+        self.core.services.borrow_mut().nn_screen_up = true;
         self.core.nn_screen_up = true;
     }
 

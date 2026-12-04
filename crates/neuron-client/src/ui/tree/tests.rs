@@ -770,7 +770,7 @@ fn a_posted_command_reaches_the_services_and_queues_for_the_client() {
     #[derive(Default)]
     struct Posts(Rc<RefCell<Vec<u32>>>);
     impl crate::ui::services::UiServices for Posts {
-        fn post_command(&mut self, command: u32) {
+        fn posted_command(&mut self, command: u32) {
             self.0.borrow_mut().push(command);
         }
     }

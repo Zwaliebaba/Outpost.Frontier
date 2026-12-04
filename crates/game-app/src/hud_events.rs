@@ -607,8 +607,8 @@ impl UiServices for EventServices {
     fn play_sound_arch(&mut self, name: &[u8]) {
         self.inner.play_sound_arch(name);
     }
-    fn post_command(&mut self, command: u32) {
-        self.inner.post_command(command);
+    fn posted_command(&mut self, command: u32) {
+        self.inner.posted_command(command);
     }
     fn montage_tile(&mut self, path: &[u8]) -> Option<MontageTile> {
         self.inner.montage_tile(path)

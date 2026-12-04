@@ -1073,12 +1073,12 @@ impl Ui {
     }
 
     /// `HudPostCommand(command, 0)`: the services hear it (their
-    /// `post_command`), and the command is queued as a request
+    /// `posted_command`), and the command is queued as a request
     /// ([`PostedCommand`]) that the client dispatches through the HUD's
     /// registry when the posting call returns (decision O70), where the
     /// reference dispatches it inside the call.
     pub fn post_command(&mut self, command: u32) {
-        self.services.post_command(command);
+        self.services.posted_command(command);
         self.request(PostedCommand(command));
     }
 
