@@ -5,14 +5,15 @@
 //!
 //! The port so far: the construction and, docked without a target, the
 //! base's card (`Create`: the base's and the system's names in ids 0x55c's
-//! format, two line breaks and the base's infocard) over what its owner
-//! gives it ([`HelpInput`]), slot 23's close (0xEF02) and `SetProperty`'s
-//! answers. Left for later (D1161): the ship's target (`ShowObjectInfo`,
-//! and the HUD target panel's refill), the text in space (the system, the
-//! sector and the zone), the infocard map's sections of a docked base (the
-//! base's goods, `NnHelpAppendBaseGoods`, and the extra infocard, which
-//! the player's visit flags gate), a mission-created base's infocard, and
-//! the close button's click (`NnMainButtonOnModalOpen`).
+//! format, two line breaks, the base's infocard, then the infocard map's
+//! sections the player's visit flags allow: the base's goods, which the
+//! client draws the market for ([`base_goods`], [`set_goods`]), and the
+//! extra infocard) over what its owner gives it ([`HelpInput`]), slot 23's
+//! close (0xEF02) and `SetProperty`'s close button
+//! (`NnMainButtonOnModalOpen`). Left for later (D1161): the ship's target
+//! (`ShowObjectInfo`, and the HUD target panel's refill), the text in space
+//! (the system, the sector and the zone) and a mission-created base's
+//! infocard.
 
 use std::collections::BTreeMap;
 
@@ -67,6 +68,8 @@ fn v(x: f32, y: f32, z: f32) -> Vector {
 pub struct HelpInput {
     /// `IsPlayerDocked()`.
     pub docked: bool,
+    /// `GetPlayerBaseIdbaseline()`: the base the goods sections list.
+    pub base_id: u32,
     /// The `strid_name` of the player's system (`ISystem` slot 3), 0 for
     /// none.
     pub system_name_ids: i32,
@@ -171,6 +174,174 @@ pub struct NnHelp {
     pub text: Option<NodeId>,
     /// `+0x334` "PlayerInfoTitle".
     pub title: Option<NodeId>,
+    /// The base's goods sections, once the client has drawn the market
+    /// ([`set_goods`]).
+    pub goods: Option<Vec<GoodsSection>>,
+}
+
+/// A line of the goods sections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoodsLine {
+    /// A name (ids) and the item tail.
+    Name(u32),
+    /// A name (ids), then " " + the price grouped + the item tail
+    /// (`AppendPricedItem`).
+    Priced(u32, i32),
+}
+
+/// A section of `NnHelpAppendBaseGoods`: its title (ids) and its lines;
+/// without any, the "none" line (ids 0x67b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoodsSection {
+    pub title: u32,
+    pub lines: Vec<GoodsLine>,
+}
+
+/// The goods sections a docked card asks for: the commodities, the
+/// equipment and the ships for sale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GoodsWanted {
+    pub commodities: bool,
+    pub equipment: bool,
+    pub ships: bool,
+}
+
+impl GoodsWanted {
+    /// Any section.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self.commodities || self.equipment || self.ships
+    }
+}
+
+/// The section titles and the "none" line.
+const IDS_SHIPS: u32 = 0x669;
+const IDS_COMMODITIES_SOLD: u32 = 0x668;
+const IDS_COMMODITIES_BOUGHT: u32 = 0x667;
+const IDS_EQUIPMENT: u32 = 0x66a;
+const IDS_NONE: u32 = 0x67b;
+/// `AppendSectionTitle`'s style before the title.
+const TITLE_STYLE: u16 = 0xf64;
+/// `kLineBreak`, `kTitleTail`, `kItemTail` and `kPriceLead`.
+const LINE_BREAK: &str = "\n";
+const TITLE_TAIL: &str = "\n    ";
+const ITEM_TAIL: &str = "\n     ";
+const PRICE_LEAD: &str = " ";
+/// `HpAttachmentType` 3: munitions, which the equipment list leaves out.
+const HP_MUNITION: u32 = 3;
+
+/// `_wcsicmp`'s order: each character with A-Z folded to a-z.
+fn wcsicmp(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
+    let fold = |c: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    a.iter().map(|&c| fold(c)).cmp(b.iter().map(|&c| fold(c)))
+}
+
+/// `NnHelpAppendBaseGoods`'s sections over the base's market (filled for
+/// the card, [`crate::neuronet::market::client_market`]), in its order:
+/// the ships for sale (each package's hull's ship); the commodities in
+/// stock that sell here at or below their good-buy price, by name; every
+/// good with an archetype whose price here is at or above its good-sell
+/// price; the equipment in stock but the munitions, by name. `name` is the
+/// ids string of a name (`GetIdsStringWWithRawFallback`, 0x40 wide), which
+/// the sort compares (`NnHelpSortGoodsByName`: a bubble sort by
+/// `_wcsicmp`, which a stable sort repeats). A ship package whose hull or
+/// ship is missing is left out (the reference reads it without a test).
+#[must_use]
+pub fn base_goods(
+    data: &game_sim::data::config::GameData,
+    market: &crate::base::market::ClientMarket,
+    wanted: GoodsWanted,
+    name: &dyn Fn(u32) -> Vec<u16>,
+) -> Vec<GoodsSection> {
+    use crate::base::market::{collect_category, price};
+    use game_sim::data::goods::GoodCategory;
+    let goods = &data.goods;
+    let equipment = &data.archetypes.equipment;
+    let equipment_name = |good: u32| {
+        equipment
+            .get(&goods.good_to_arch(good))
+            .map(|e| e.root.ids_name.cast_unsigned())
+    };
+    let by_name = |ids: &mut Vec<u32>| {
+        let names: std::collections::BTreeMap<u32, Vec<u16>> = ids
+            .iter()
+            .map(|&g| (g, equipment_name(g).map(name).unwrap_or_default()))
+            .collect();
+        ids.sort_by(|a, b| wcsicmp(&names[a], &names[b]));
+    };
+    // `ftol` of the float price.
+    let whole = |p: f32| neuron_core::num::trunc_to_i32(f64::from(p));
+    let mut sections = Vec::new();
+    if wanted.ships {
+        let lines = collect_category(market, goods, GoodCategory::Ship)
+            .into_iter()
+            .filter_map(|g| {
+                let hull = goods.find_by_id(goods.find_by_id(g)?.hull_good_id)?;
+                let ship = data.archetypes.ships.get(&hull.ship_arch_id)?;
+                Some(GoodsLine::Name(ship.eq_obj.root.ids_name.cast_unsigned()))
+            })
+            .collect();
+        sections.push(GoodsSection {
+            title: IDS_SHIPS,
+            lines,
+        });
+    }
+    if wanted.commodities {
+        let mut ids = collect_category(market, goods, GoodCategory::Commodity);
+        by_name(&mut ids);
+        let lines = ids
+            .into_iter()
+            .filter_map(|g| {
+                let arch = goods.good_to_arch(g);
+                let ids_name = equipment.get(&arch)?.root.ids_name.cast_unsigned();
+                let info = goods.find_by_archetype(arch)?;
+                let p = price(market, info.id);
+                (p <= info.good_buy_price).then_some(GoodsLine::Priced(ids_name, whole(p)))
+            })
+            .collect();
+        sections.push(GoodsSection {
+            title: IDS_COMMODITIES_SOLD,
+            lines,
+        });
+        let lines = goods
+            .goods()
+            .iter()
+            .filter(|g| g.arch_id != 0)
+            .filter_map(|g| {
+                let ids_name = equipment.get(&g.arch_id)?.root.ids_name.cast_unsigned();
+                let info = goods.find_by_archetype(g.arch_id)?;
+                let p = price(market, info.id);
+                (p >= info.good_sell_price).then_some(GoodsLine::Priced(ids_name, whole(p)))
+            })
+            .collect();
+        sections.push(GoodsSection {
+            title: IDS_COMMODITIES_BOUGHT,
+            lines,
+        });
+    }
+    if wanted.equipment {
+        let mut ids = collect_category(market, goods, GoodCategory::Equipment);
+        by_name(&mut ids);
+        let lines = ids
+            .into_iter()
+            .filter_map(|g| {
+                let e = equipment.get(&goods.good_to_arch(g))?;
+                (crate::neuronet::market::hp_type(e, equipment) != HP_MUNITION)
+                    .then_some(GoodsLine::Name(e.root.ids_name.cast_unsigned()))
+            })
+            .collect();
+        sections.push(GoodsSection {
+            title: IDS_EQUIPMENT,
+            lines,
+        });
+    }
+    sections
 }
 
 #[derive(Default)]
@@ -225,6 +396,81 @@ impl Controls {
 }
 
 impl NnHelp {
+    /// The card into the text (`ClearContent`, `AppendContent`).
+    fn show_card(&self, ui: &mut Ui) {
+        let card = self.docked_card(ui);
+        if let Some(text) = self.text {
+            ui.with_widget(text, (), |w, _| {
+                if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
+                    r.clear_content();
+                    r.append_content(&card);
+                }
+            });
+        }
+    }
+
+    /// The goods sections the docked card asks for (each when its visit
+    /// bit and the infocard map entry's value are set), none in space or
+    /// without the base's infocard or its entry.
+    #[must_use]
+    pub fn goods_wanted(&self) -> GoodsWanted {
+        let input = &self.input;
+        let docked = input.docked && input.base_name_ids != 0 && input.system_name_ids != 0;
+        match input.infocard {
+            Some(entry) if docked && input.base_ids_info != 0 => {
+                let visit = input.visit_flags;
+                GoodsWanted {
+                    commodities: visit & VISIT_COMMODITIES != 0 && entry.commodities != 0,
+                    equipment: visit & VISIT_EQUIPMENT != 0 && entry.equipment != 0,
+                    ships: visit & VISIT_SHIPS != 0 && entry.ships != 0,
+                }
+            }
+            _ => GoodsWanted::default(),
+        }
+    }
+
+    /// `NnHelpAppendBaseGoods`'s text: the card's style, then each section
+    /// (`AppendSectionTitle`: style 0xf64, a line break, the title, the
+    /// title tail, style 0x9ca4) with its lines or "none" (ids 0x67b).
+    fn append_goods(ui: &Ui, card: &mut RenderDisplayList, sections: &[GoodsSection]) {
+        if sections.is_empty() {
+            return;
+        }
+        let utf16 = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let catalogs = ui.catalogs.as_deref();
+        let ids = |card: &mut RenderDisplayList, ids: u32| {
+            if let Some(c) = catalogs {
+                let _ = load_ids(card, c, ids);
+            }
+        };
+        card.push(RdlNode::Style(CARD_STYLE));
+        for section in sections {
+            card.push(RdlNode::Style(TITLE_STYLE));
+            append_text_maybe_markup(card, &utf16(LINE_BREAK), false);
+            ids(card, section.title);
+            append_text_maybe_markup(card, &utf16(TITLE_TAIL), false);
+            card.push(RdlNode::Style(CARD_STYLE));
+            for line in &section.lines {
+                match *line {
+                    GoodsLine::Name(name) => {
+                        ids(card, name);
+                        append_text_maybe_markup(card, &utf16(ITEM_TAIL), false);
+                    }
+                    GoodsLine::Priced(name, price) => {
+                        ids(card, name);
+                        let mut text = utf16(PRICE_LEAD);
+                        text.extend(super::repair::format_grouped_number(ui, price, -1));
+                        text.extend(utf16(ITEM_TAIL));
+                        append_text_maybe_markup(card, &text, false);
+                    }
+                }
+            }
+            if section.lines.is_empty() {
+                ids(card, IDS_NONE);
+            }
+        }
+    }
+
     /// `Create`'s card of a docked player without a target: the style,
     /// the base's and the system's names in ids 0x55c's format (nothing
     /// more without either), two line breaks and the base's infocard.
@@ -251,15 +497,11 @@ impl NnHelp {
             }
             if let Some(entry) = input.infocard {
                 let visit = input.visit_flags;
-                // The base's goods (`NnHelpAppendBaseGoods`: the ships for
-                // sale, the commodities bought and sold here, the
-                // equipment), each when its visit bit and the entry's value
-                // are set: D1161.
-                let _sections = (
-                    visit & VISIT_COMMODITIES != 0 && entry.commodities != 0,
-                    visit & VISIT_EQUIPMENT != 0 && entry.equipment != 0,
-                    visit & VISIT_SHIPS != 0 && entry.ships != 0,
-                );
+                // The base's goods (`NnHelpAppendBaseGoods`), as the client
+                // drew them for this card.
+                if let Some(sections) = &self.goods {
+                    Self::append_goods(ui, &mut card, sections);
+                }
                 if visit & VISIT_EXTRA != 0 && entry.extra_ids != 0 {
                     append_text_maybe_markup(&mut card, &utf16(EMPTY_PARAGRAPH), false);
                     if let Some(c) = catalogs {
@@ -308,15 +550,18 @@ impl Widget for NnHelp {
         self.close_button = made.close_button;
         self.title = made.title;
         self.text = made.text;
-        let card = self.docked_card(ui);
-        if let Some(text) = self.text {
-            ui.with_widget(text, (), |w, _| {
-                if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
-                    r.clear_content();
-                    r.append_content(&card);
-                }
+        // The goods need the base's market, which the client draws for the
+        // card (`ClientMarketFill`'s `rand` per good) and hands back
+        // ([`set_goods`]) at the window's boundary.
+        let wanted = self.goods_wanted();
+        if wanted.any() {
+            ui.request(crate::client::ClientRequest::HelpGoods {
+                window: id,
+                base_id: self.input.base_id,
+                wanted,
             });
         }
+        self.show_card(ui);
         base::set_offset(ui, id, self, Vector::ZERO);
         let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
         self.set_position(ui, id, position);
@@ -350,17 +595,32 @@ impl Widget for NnHelp {
         }
         base::broadcast(ui, id, self, msg)
     }
-    /// `NN_Help::SetProperty`: a click (0x26) on the close button answers 1
-    /// (its `NnMainButtonOnModalOpen` is D1161's); everything else answers 0
-    /// and nothing reaches `WinControl`'s.
-    fn property(&mut self, _ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    /// `NN_Help::SetProperty`: a click (0x26) on the close button closes
+    /// the bar's panel (`NnMainButtonOnModalOpen`) and answers 1; everything
+    /// else answers 0 and nothing reaches `WinControl`'s.
+    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
         match property {
             Property::FromChild {
                 msg: 0x26, from, ..
-            } if Some(from) == self.close_button => 1,
+            } if Some(from) == self.close_button => {
+                super::main_button::on_modal_open(ui);
+                1
+            }
             _ => 0,
         }
     }
+}
+
+/// The base's goods sections the client drew for the window `id`: the
+/// card made again with them (as `Create` makes it with
+/// `NnHelpAppendBaseGoods`).
+pub fn set_goods(ui: &mut Ui, id: NodeId, sections: Vec<GoodsSection>) {
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(h) = w.as_any_mut().downcast_mut::<NnHelp>() {
+            h.goods = Some(sections);
+            h.show_card(ui);
+        }
+    });
 }
 
 /// `WINFACTORY<NN_Help>`.
