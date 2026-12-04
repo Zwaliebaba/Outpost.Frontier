@@ -50,12 +50,13 @@ port-bp1   basic_play.txt         bp1 main-menu  main-menu  iclient,fade
 # SpaceSave puts inside he01's Badlands nebula, judged as port-e1 is.
 port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
 # port-mb1 is Gate G5.1's story-star windows (P5.11): the objective banner shown again
-# (MissionObjectiveWindow) and the mission-log icon's flights out of and into the NeuroNet's
-# mission-log button (MissionLogMoveFromNNWindow, MissionLogMoveToNNWindow).
+# (MissionObjectiveWindow) and the mission-log icon's flight into the NeuroNet's mission-log
+# button as it goes (MissionLogMoveToNNWindow).
 port-mb1   mission_banner.txt     mb1  banner-gone  space,banner-open,banner-114,banner-117,banner-120,banner-123,banner-126,banner-129,banner-gone  fade
 # port-mp1 is Gate G5.1's NeuroNet mission message (P5.11): Mission_01a's start save past the
-# opening's cityscape scene, whose end asks the server for a pop-up.
-port-mp1   mission_popup.txt      mp1  popup-4079  started,popup-1979,popup-2279,popup-2579,popup-2879,popup-3179,popup-3479,popup-3779,popup-4079  fade
+# opening's cityscape scene, whose end asks the server for a pop-up; its close sets the next
+# objective, whose banner opens with the mission-log icon's flight out of the button.
+port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179,closed-3,closed-6,closed-9,closed-12,closed-15,closed-18,closed-21,closed-24,closed-27,closed-30,closed-120  fade
 # port-o1 is Gate G5.1's offer box (P5.11): Juni clicked in the bar, then her offer scene in the
 # Equipment room.
 port-o1    mission_offer.txt      o1   offer-1500  offer-150,offer-300,offer-450,offer-600,offer-750,offer-900,offer-1050,offer-1200,offer-1350,offer-1500  fade

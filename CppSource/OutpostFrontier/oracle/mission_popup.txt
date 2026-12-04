@@ -3,8 +3,12 @@
 # he01_01_Base plays the opening's cityscape scene (m01a.ini's bse_play_2xe), and its end
 # (rtcd_cityscape, Cnd_RTCDone) asks the server for a pop-up (Act_Popupdialog 21891, 21925, CLOSE):
 # IClient SendCommonPopUpDialog, NnMissionMessagePopUp, the NeuroNetMissionMessage window.
-# mission_start.txt's last dump (frame 1979) comes before the scene ends, so the trees follow it
-# every 300 frames to frame 4079 and the pop-up's frame is read from them.
+# mission_start.txt's last dump (frame 1979) comes before the scene ends; client-oracle run
+# 47413516385 (#564) showed the pop-up between frames 2879 and 3179. Its close (MissionCloseButton,
+# a NeuroNet button: clickat) answers CLOSE, and m01a.ini's pux_objectivepop sets the next
+# objective (Act_SetNNObj mlog_job): its banner opens after more than half a second idle, so the
+# mission-log icon flies out of the button (MissionLogMoveFromNNWindow, 0.2 s), which the trees
+# three frames apart after the click catch.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_popup.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -19,21 +23,32 @@ row CharSelDesc 0
 click LoadCharacter
 wait 600
 dump started
-wait 1200
-tree popup-1979
-wait 300
-tree popup-2279
-wait 300
-tree popup-2579
-wait 300
+wait 2100
 tree popup-2879
 wait 300
-tree popup-3179
-wait 300
-tree popup-3479
-wait 300
-tree popup-3779
-wait 300
-dump popup-4079
+dump popup-3179
+clickat MissionCloseButton
+wait 3
+tree closed-3
+wait 3
+tree closed-6
+wait 3
+tree closed-9
+wait 3
+tree closed-12
+wait 3
+tree closed-15
+wait 3
+tree closed-18
+wait 3
+tree closed-21
+wait 3
+tree closed-24
+wait 3
+tree closed-27
+wait 3
+tree closed-30
+wait 90
+dump closed-120
 
 quit

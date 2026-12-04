@@ -412,11 +412,29 @@ fn the_port_runs_equal_the_cpp_clients() {
 /// Gate G5.1's P5.11 screens (`screen_inventory.rs`): each screen, the
 /// port run that judges it and the compared dumps of that run at least one
 /// of which holds it in the C++ client's tree (a node of that class or
-/// name, at any depth). The icon's flight into the button lasts 0.3 s, so
-/// its dumps are three frames apart around the banner's end.
+/// name, at any depth). The icon's flights last 0.2 s out of the button
+/// and 0.3 s into it, so their dumps are three frames apart: into it as
+/// mb1's banner goes, out of it as mp1's next objective's banner opens
+/// (mb1's banner opens without it: the arrival caption keeps the story
+/// star's idle time short).
 const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
     ("MissionObjectiveWindow", "port-t1", &["client-2"]),
-    ("MissionLogMoveFromNNWindow", "port-mb1", &["banner-open"]),
+    (
+        "MissionLogMoveFromNNWindow",
+        "port-mp1",
+        &[
+            "closed-3",
+            "closed-6",
+            "closed-9",
+            "closed-12",
+            "closed-15",
+            "closed-18",
+            "closed-21",
+            "closed-24",
+            "closed-27",
+            "closed-30",
+        ],
+    ),
     (
         "MissionLogMoveToNNWindow",
         "port-mb1",
@@ -429,20 +447,7 @@ const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
             "banner-129",
         ],
     ),
-    (
-        "NeuroNetMissionMessage",
-        "port-mp1",
-        &[
-            "popup-1979",
-            "popup-2279",
-            "popup-2579",
-            "popup-2879",
-            "popup-3179",
-            "popup-3479",
-            "popup-3779",
-            "popup-4079",
-        ],
-    ),
+    ("NeuroNetMissionMessage", "port-mp1", &["popup-3179"]),
     (
         "NN_OfferDialog",
         "port-o1",
