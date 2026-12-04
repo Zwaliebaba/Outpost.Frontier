@@ -634,8 +634,11 @@ impl SpaceScene {
             // Debris (manager kind 10, `CreateDebrisGameobjForObject`'s
             // objects): enqueued as a ship is, behind "DEBRIS" (D1438).
             let debris = object.kind == ClientObjectKind::Object;
+            // Loot (manager kind 7): enqueued as debris is, behind "DEBRIS"
+            // (D1432), with its archetype's model.
+            let loot = object.kind == ClientObjectKind::Loot;
             let solar = object.kind == ClientObjectKind::Solar;
-            if !ship && !debris && !solar {
+            if !ship && !debris && !loot && !solar {
                 continue;
             }
             let Some(pose) = frame.view.pose(object) else {
@@ -747,7 +750,7 @@ impl SpaceScene {
                 options.objects
                     && if ship {
                         options.ships && !(frame.first_person && frame.player == Some(key))
-                    } else if debris {
+                    } else if debris || loot {
                         options.debris
                     } else if large {
                         options.solar && (options.planets || type_bits & 7 == 0)
@@ -1424,7 +1427,8 @@ mod tests {
         scene.update(&mut models, &f);
         // Every ship and solar has its model (the ship without one is
         // reported once); the small solar beyond the spatial range is
-        // hidden, the loot has none.
+        // hidden; the loot's model file is missing too (D1432: loot is
+        // drawn as debris is).
         assert_eq!(
             models.made,
             [
@@ -1437,7 +1441,10 @@ mod tests {
         let far_model = scene.object_model(far).expect("far solar model");
         assert_eq!(models.hidden, [far_model]);
         assert_eq!(scene.object_model(broken), None);
-        assert_eq!(scene.missing, [b"missing/ship.cmp".to_vec()]);
+        assert_eq!(
+            scene.missing,
+            [b"missing/ship.cmp".to_vec(), b"missing/loot.cmp".to_vec()]
+        );
         // Lit with LIGHTING off in the test frame: a white ambient.
         assert_eq!(
             models
@@ -1529,6 +1536,29 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// D1432: loot (manager kind 7) is drawn as debris is, behind
+    /// "DEBRIS", with its archetype's model.
+    #[test]
+    fn loot_is_drawn_with_the_debris() {
+        let view = View(vec![(4, pose(120.0, 3.0, 0), b"loot_crate.cmp")]);
+        let mut objects = ClientObjects::default();
+        let crate_key = objects.register(object(4, ClientObjectKind::Loot), &view);
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let model = scene
+            .object_model(crate_key)
+            .expect("the container's model");
+        assert_eq!(models.made[model], b"loot_crate.cmp");
+        assert!(scene.object_drawn(crate_key));
+        let off = SceneOptions {
+            debris: false,
+            ..ALL
+        };
+        scene.update(&mut models, &frame(&objects, &view, off));
+        assert!(!scene.object_drawn(crate_key), "DEBRIS off");
     }
 
     /// D1437/D1438: `EquippedObjSubmitDraw`'s cloak. Fading (cloak above
