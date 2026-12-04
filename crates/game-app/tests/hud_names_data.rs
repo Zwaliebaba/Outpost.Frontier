@@ -158,7 +158,7 @@ fn the_target_panel_names_a_mission_npc_by_its_reputation_instance() {
         id,
         ..ContactEntry::default()
     };
-    let name = label::row_name(&entry, Some(look), 0, &[], None, &mut UiText(&ui));
+    let name = label::row_name(&entry, Some(look), 0, &[], None, &[], &mut UiText(&ui));
     assert_eq!(
         name,
         label::RowName::Label {

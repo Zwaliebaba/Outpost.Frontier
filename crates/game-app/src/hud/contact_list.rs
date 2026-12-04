@@ -160,6 +160,12 @@ pub struct HudContactList {
     /// The waypoint rows selected (their kind, 4 or 3, and index), for the
     /// HUD's waypoint ([`take_waypoint_selections`]).
     pub pending_waypoints: Vec<(i32, i32)>,
+    /// The player's waypoints' `AutoId`s as the last rebuild read them,
+    /// for their rows' names.
+    pub waypoint_ids: Vec<i32>,
+    /// The waypoints, best path and HUD waypoint as the last rebuild read
+    /// them, for the waypoint rows' target highlight.
+    pub waypoint_targets: rebuild::WaypointTargets,
     /// The rows' objects as the draw reads them this frame, by id
     /// ([`set_looks`]); a gone object has none.
     pub looks: BTreeMap<u32, label::RowLook>,
@@ -686,6 +692,9 @@ pub fn prepare<S: rebuild::ContactSource>(
         if let Some(entries) = rebuild::rebuild(&src, list.filter_mode, panel_mode, single_player) {
             list.entries = entries;
         }
+        // The waypoints' `AutoId`s the rows' names read.
+        list.waypoint_ids = src.player_waypoints().iter().map(|w| w.auto_id).collect();
+        list.waypoint_targets = rebuild::WaypointTargets::of(&src);
         list.dirty = false;
         list.rebuilt = true;
     }
@@ -753,10 +762,18 @@ impl HudContactList {
         self.labels.get(&object).is_some_and(|l| l.valid(ui))
     }
 
-    /// `IsEntryTarget(entry, player's target, by object)` for an object's
-    /// row; a waypoint's rows are D2003's.
+    /// `IsEntryTarget(entry, player's target, filter mode not 4)`: an
+    /// object's row its object the target; a waypoint's row the HUD
+    /// waypoint on it, or (but in filter mode 4) its object the target.
     fn is_target(&self, entry: &rebuild::ContactEntry) -> bool {
-        self.looks.contains_key(&entry.id) && self.target_id == Some(entry.id)
+        if self.looks.contains_key(&entry.id) && self.target_id == Some(entry.id) {
+            return true;
+        }
+        self.waypoint_targets.is_entry_target(
+            entry,
+            self.target_id.unwrap_or(0),
+            self.filter_mode != 4,
+        )
     }
 
     /// The row's colour: violet for a waypoint, else the object's
@@ -912,6 +929,7 @@ impl HudContactList {
                     self.player_id,
                     &self.own_name,
                     self.system,
+                    &self.waypoint_ids,
                     &mut crate::hud::caption::UiText(ui),
                 ))
             };
