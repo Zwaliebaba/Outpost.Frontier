@@ -454,6 +454,22 @@ pub struct ModelLighting {
     pub ambient: u32,
     /// The lights linked into the registered list.
     pub lights: Vec<(u64, LightData)>,
+    /// The nebula's fog over the object (`FogApplyColorAndRange`); `None`
+    /// draws without fog (`Win3DDisable(fog)`).
+    pub fog: Option<ModelFog>,
+}
+
+/// `FogApplyColorAndRange(rgb, start, end)` on a device without W-fog
+/// (ability 0xd 0): linear vertex fog (`FOGTABLEMODE` 0, `FOGVERTEXMODE` 3)
+/// of the packed colour from `start` to `end`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelFog {
+    /// `FOGCOLOR`: `0xff` then the colour's bytes.
+    pub color: u32,
+    /// `FOGSTART`.
+    pub start: f32,
+    /// `FOGEND`.
+    pub end: f32,
 }
 
 /// `StoreType`: 1, 2, 3 and -2 kept, anything else -1.
