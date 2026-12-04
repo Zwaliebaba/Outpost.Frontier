@@ -126,6 +126,9 @@ pub struct RosterRow {
     pub data: i32,
     /// `+0x200`: the restart save, left out of the lists.
     pub is_restart: bool,
+    /// `+0x201`: an autosave, which the load and save window does not save
+    /// over or delete.
+    pub is_auto_save: bool,
     /// The record's `CHARACTER_ID`, which the delete sends.
     pub character_id: Vec<u8>,
     pub details: RowDetails,

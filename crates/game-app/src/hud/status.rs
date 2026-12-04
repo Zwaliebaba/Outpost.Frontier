@@ -251,27 +251,51 @@ pub struct HudStatus {
     pub control: WinControl,
     pub state: Status,
     pub input: StatusInput,
-    /// `G_StatusAutoLevel` (1 at start) and `G_StatusAutoAvoidance` (0),
-    /// the toggles the panel's commands flip; kept by the panel (D2002).
+}
+
+/// `G_StatusAutoLevel` (1 at start) and `G_StatusAutoAvoidance` (0), the
+/// toggles the panel's commands flip: the process's, so the client keeps
+/// them across HUDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusToggles {
     pub auto_level: bool,
     pub auto_avoidance: bool,
 }
+
+impl Default for StatusToggles {
+    fn default() -> Self {
+        Self {
+            auto_level: true,
+            auto_avoidance: false,
+        }
+    }
+}
+
+/// The turret view's steering commands for the remappable keys (0xb7 to
+/// 0xba, `kTurretCommands`).
+const TURRET_STEER_COMMANDS: [u32; 4] = [0x32, 0x33, 0x34, 0x35];
+/// The ship's steering commands for them (`kShipCommands`).
+const SHIP_STEER_COMMANDS: [u32; 4] = [0x2c, 0x2d, 0x2a, 0x2b];
 
 /// A command of `HUD_Status::OnEvent` to the player's ship.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShipCommand {
     /// `SetPlayerAfterburner`.
     Afterburner(bool),
-    /// `SetPlayerAutoAvoidance`.
-    AutoAvoidance(bool),
-    /// `SetPlayerAutoLevel`.
-    AutoLevel(bool),
+    /// `G_StatusAutoAvoidance` flipped and `SetPlayerAutoAvoidance` with
+    /// it (0x3d; the client's [`StatusToggles`]).
+    ToggleAutoAvoidance,
+    /// `G_StatusAutoLevel` flipped and `SetPlayerAutoLevel` with it (0x3e).
+    ToggleAutoLevel,
     /// The first update with a view object: weapon group 0 stored when it
     /// is new, else activated (`G_WeaponGroups`).
     FirstGroup,
     /// A weapon group selected: the current one stored, the group made
     /// current and activated.
     SelectGroup(i32),
+    /// `StoreActive(group)` (0xb1 to 0xb6): the active launchers stored as
+    /// the group, the groups sent.
+    StoreGroup(i32),
     /// `ToggleLauncher(SubId)`.
     ToggleLauncher(u16),
     /// The nanobots (0x8f).
@@ -837,17 +861,11 @@ impl HudStatus {
             }
             // USER_AUTO_AVOIDANCE, USER_AUTO_LEVEL: the toggle flipped.
             0x3d => {
-                self.auto_avoidance = !self.auto_avoidance;
-                self.state
-                    .pending
-                    .push(ShipCommand::AutoAvoidance(self.auto_avoidance));
+                self.state.pending.push(ShipCommand::ToggleAutoAvoidance);
                 true
             }
             0x3e => {
-                self.auto_level = !self.auto_level;
-                self.state
-                    .pending
-                    .push(ShipCommand::AutoLevel(self.auto_level));
+                self.state.pending.push(ShipCommand::ToggleAutoLevel);
                 true
             }
             // The nanobots and shield batteries (used by the client).
@@ -923,6 +941,30 @@ impl HudStatus {
                 self.state
                     .pending
                     .push(ShipCommand::FireGroup { group, all });
+                true
+            }
+            // USER_ASSIGN_WEAPON_GROUP1 to 6: the active launchers stored as
+            // the group (applied by the client).
+            0xb1..=0xb6 => {
+                let group = i32::try_from(msg - 0xb1).unwrap_or(0);
+                self.state.pending.push(ShipCommand::StoreGroup(group));
+                true
+            }
+            // USER_REMAPPABLE_LEFT, RIGHT, UP and DOWN: nothing in the rear
+            // view; else the turret's steering command (0x32 to 0x35) in the
+            // turret view or the ship's (0x2c, 0x2d, 0x2a, 0x2b), posted with
+            // the key's record kept (`HudPostCommand(command, 1)`).
+            0xb7..=0xba => {
+                if self.state.rear_view {
+                    return true;
+                }
+                let slot = (msg - 0xb7) as usize;
+                let command = if self.state.turret_view {
+                    TURRET_STEER_COMMANDS[slot]
+                } else {
+                    SHIP_STEER_COMMANDS[slot]
+                };
+                ui.post_command_keep_record(command);
                 true
             }
             // USER_LAUNCH_MISSILES, USER_LAUNCH_TORPEDOS,
@@ -1103,10 +1145,7 @@ pub fn update_input(ui: &mut Ui, window: NodeId, input: StatusInput) {
 /// position, makes the window (`Create(0, 0)`), names it "HUD_Status",
 /// sets the hit centre and registers the panel's commands.
 pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> {
-    let mut window = HudStatus {
-        auto_level: true,
-        ..HudStatus::default()
-    };
+    let mut window = HudStatus::default();
     let s = &mut window.state;
     s.select_group = true;
     s.sub_target_id = tool_tip::SUBOBJ_ID_NONE;
