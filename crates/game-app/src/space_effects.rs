@@ -77,6 +77,9 @@ pub struct SpaceEffects {
     /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn in the
     /// engine's backdrop pass.
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
+    /// Their `DrawBillboard` alpha and scale
+    /// ([`crate::space_scene::SpaceScene::star_factors`]).
+    pub star_factors: (f32, f32),
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -347,6 +350,7 @@ impl Default for SpaceEffects {
             sound_frames: SoundFrames::default(),
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
+            star_factors: (1.0, 1.0),
             suns: std::collections::BTreeMap::new(),
             sun_frame: Vec::new(),
             sun_inputs: SunInputs::default(),
@@ -534,7 +538,14 @@ impl SpaceEffects {
         let orientation = camera.orientation();
         self.star_billboards
             .iter()
-            .flat_map(|b| b.fans(position, orientation, 1.0, 1.0))
+            .flat_map(|b| {
+                b.fans(
+                    position,
+                    orientation,
+                    self.star_factors.0,
+                    self.star_factors.1,
+                )
+            })
             .collect()
     }
 }

@@ -1146,6 +1146,10 @@ mod tests {
     struct Host {
         events: Vec<String>,
         sound: Silent,
+        /// The RTC ids of the sequences the scripts' shutdown stops.
+        playing_rtc: Vec<u32>,
+        /// The RTC ids of the sequences stopped, until taken.
+        rtc_done: Vec<u32>,
     }
 
     impl LocationHost for Host {
@@ -1196,6 +1200,10 @@ mod tests {
         }
         fn shutdown_scripts(&mut self) {
             self.events.push("scripts shut down".to_owned());
+            self.rtc_done.append(&mut self.playing_rtc);
+        }
+        fn take_rtc_done(&mut self) -> Vec<u32> {
+            std::mem::take(&mut self.rtc_done)
         }
         fn inventory_location_left(&mut self) {}
         fn base_changed(&mut self, base: u32, location: u32) {
@@ -1245,6 +1253,8 @@ mod tests {
         let host = Host {
             events: Vec::new(),
             sound: Silent::default(),
+            playing_rtc: Vec::new(),
+            rtc_done: Vec::new(),
         };
         (c, server, host)
     }
@@ -1434,7 +1444,17 @@ mod tests {
             1
         );
         host.events.clear();
+        // Two sequences playing with an RTC id: the leave's shutdown stops
+        // them and sends their `RTCDone` at once (`StopPlayback`), after
+        // the controller's leave.
+        host.playing_rtc = vec![7, 9];
+        server.sent.clear();
         leave_gameflow_base(&mut c, &mut server, &mut host);
+        assert_eq!(server.sent[server.sent.len() - 2..], ["RtcDone", "RtcDone"]);
+        assert!(
+            host.rtc_done.is_empty(),
+            "no RTCDone left for a later frame"
+        );
         let tail = &host.events[host.events.len() - 5..];
         assert_eq!(
             tail,

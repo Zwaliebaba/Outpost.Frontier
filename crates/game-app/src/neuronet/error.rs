@@ -17,10 +17,10 @@
 //! explanation), `KeyEvent`'s, `SetProperty`'s and `OnEvent`'s dismissals
 //! and the dismissal itself (`Dismiss`). Left for later (D1220): the
 //! modal loops of `NnErrorRunModal` and `NnErrorRunModalMessage`, whose
-//! caller runs the client's frames until [`find`] has no box; the client
-//! timing pause of the constructor and the destructor; the server tick of
-//! `NnModalPauseGame` and `NnModalResumeGame`; and `Draw`'s overlay batch
-//! flush.
+//! caller runs the client's frames until [`find`] has no box. The client
+//! timing pause of the constructor and the destructor and the server tick
+//! of `NnModalPauseGame` and `NnModalResumeGame` are the client's, served
+//! as the call that made them returns; `Draw` flushes the overlay batch.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -171,14 +171,17 @@ impl NnError {
     }
 
     /// `Dismiss`'s part inside the widget: the parent's slot 23 with
-    /// `(0x3006, 0, 0)` when there is a parent and the mouse released (the
-    /// tick's resume is D1220's). The box is deleted with its children
+    /// `(0x3006, 0, 0)` when there is a parent, `NnModalResumeGame` (the
+    /// server's tick resumed by the client as the call returns, the cursor
+    /// flag put back) and the mouse released. The box is deleted with its children
     /// right after ([`finish`]).
     fn dismiss(&mut self, ui: &mut Ui, id: NodeId) {
         self.dismissed = true;
         if let Some(parent) = ui.parent(id) {
             let _ = ui.send_broadcast(parent, MSG_DISMISSED, 0, 0);
         }
+        ui.request(crate::client::ClientRequest::ModalTick(false));
+        ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
             self.control.captured = false;
             ui.remove_capture(id);
@@ -217,7 +220,9 @@ impl Widget for NnError {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
-        // The constructor's `PushClientTimingPause` is D1220's.
+        // The constructor's `PushClientTimingPause`, served by the client as
+        // this returns.
+        ui.request(crate::client::ClientRequest::TimingPause(true));
         ui.modal_capture_count += 1;
         ui.set_mouse_cursor(b"arrow", false);
         let mut made = Made::default();
@@ -230,8 +235,11 @@ impl Widget for NnError {
             n.draw_layer = 0x6e;
             n.draw_sub_layer = 6;
         }
-        // `NnModalPauseGame`: the cursor forced on (D1220 for the tick).
-        self.cursor_draw_flag = true;
+        // `NnModalPauseGame`: the server's tick paused (the client's, as
+        // this returns), the cursor flag kept and forced on.
+        ui.request(crate::client::ClientRequest::ModalTick(true));
+        self.cursor_draw_flag = ui.cursor_drawn;
+        ui.cursor_drawn = true;
         ui.set_key_focus(Some(id));
         ui.services.push_input_focus(id);
         for msg in EVENTS {
@@ -243,9 +251,9 @@ impl Widget for NnError {
         base::destroy(ui, id, &mut self.control);
     }
     /// The destructors: the modal capture count back, the key focus
-    /// cleared, the input focus popped (the timing pause's pop is D1220's);
-    /// then `Event::Handler`'s (the registrations dropped) and
-    /// `WinControl`'s.
+    /// cleared, the input focus popped, the timing pause popped (served by
+    /// the client as the call returns); then `Event::Handler`'s (the
+    /// registrations dropped) and `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         ui.modal_capture_count -= 1;
         ui.set_key_focus(None);
@@ -253,9 +261,13 @@ impl Widget for NnError {
         for msg in EVENTS {
             ui.services.unregister_event(id, msg);
         }
+        ui.request(crate::client::ClientRequest::TimingPause(false));
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `Draw`: the overlay batch flushed (`Win3DFlushBeforeOverlayDraw`),
+    /// then `WinControl`'s.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        host.flush_before_overlay();
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
@@ -423,4 +435,40 @@ pub fn open_message(ui: &mut Ui, message: &[u8]) -> Option<NodeId> {
     }
     capture(ui, id);
     Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::ClientRequest::{ModalTick, TimingPause};
+    use neuron_client::ui::widescreen::Surface;
+
+    fn asked(ui: &mut Ui) -> Vec<crate::client::ClientRequest> {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            asked.push(
+                *request
+                    .downcast::<crate::client::ClientRequest>()
+                    .expect("the client's"),
+            );
+        });
+        asked
+    }
+
+    /// The constructor's `PushClientTimingPause` and `NnModalPauseGame` at
+    /// the open; `NnModalResumeGame` at the dismissal and the destructor's
+    /// `PopClientTimingPause`, in the reference's order; the cursor flag
+    /// forced on and then put back.
+    #[test]
+    fn the_box_pauses_the_timing_and_the_tick_while_it_is_up() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.cursor_drawn = false;
+        let id = open(&mut ui, 0x5cd, None).expect("NN_Error");
+        assert!(ui.cursor_drawn);
+        assert_eq!(asked(&mut ui), [TimingPause(true), ModalTick(true)]);
+        assert!(click_okay(&mut ui, id));
+        assert!(find(&ui).is_none());
+        assert!(!ui.cursor_drawn, "the flag it found put back");
+        assert_eq!(asked(&mut ui), [ModalTick(false), TimingPause(false)]);
+    }
 }
