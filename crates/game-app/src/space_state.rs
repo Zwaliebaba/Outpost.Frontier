@@ -546,6 +546,12 @@ pub fn update_scene<T>(
         .iter()
         .filter_map(|d| d.split.map(|(owner, part)| (d.key, owner, part)))
         .collect();
+    // `SpaceObjDrawPass`'s jump arm: the player's jump in the tunnel, and
+    // its colour.
+    let in_tunnel = link
+        .receiver
+        .jumps
+        .player_in_tunnel(link.receiver.player.character_id);
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -560,6 +566,7 @@ pub fn update_scene<T>(
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
         pieces: &pieces,
+        jump_tunnel: in_tunnel.is_some(),
     };
     let player = frame.player;
     let first_person = frame.first_person;
@@ -570,9 +577,15 @@ pub fn update_scene<T>(
         .clone_from(&app.scene.star_billboards);
     app.effects.star_factors = app.scene.star_factors;
     update_suns(app, link, world, player, first_person, camera, dt);
-    // The end of `DrawScene`: the colour the next frame clears with.
+    // The end of `DrawScene`: the colour the next frame clears with. The
+    // jump arm runs no `DrawScene`: its `JumpShipEffectColor`, when there is
+    // one, is the clear colour, else the colour stays.
     app.clear_color = app.clear_next;
-    app.clear_next = next_clear_color(app);
+    app.clear_next = match in_tunnel {
+        Some(Some(color)) => color,
+        Some(None) => app.clear_next,
+        None => next_clear_color(app),
+    };
 }
 
 /// The suns' effects for the frame: each star's kept state made from what
