@@ -93,15 +93,48 @@ impl Destruction {
     /// is done. Type 1, with `Slot1b0(nullptr)`: the explosion of the
     /// object's archetype at its position; without one the object is done.
     pub fn die(&mut self, death: Death, cx: &mut DestructionCx<'_>) {
+        // `FClientSimpleGameobj::Slot19c`: `set_hit_pts(0)` first.
+        if let Some(o) = cx.world.get_mut(death.handle) {
+            o.simple.hit_pts = 0.0;
+        }
         if death.destroy_type == 0 {
             done(cx.world, cx.objects, Some(death.key), death.handle);
             return;
+        }
+        // `FClientEquippedObj::Slot1b0`: the attached equipment comes off and
+        // the collision groups die before the explosion. Each piece is the
+        // owner's `notify(5)`, without its separation explosion while the
+        // owner is being destroyed (`Slot154`, set by the type 1 death).
+        for separation in cx.world.client_explode_equipped(death.handle) {
+            self.spawn_part_debris(
+                separation.piece,
+                None,
+                separation.debris_type,
+                0,
+                separation.owner,
+                cx,
+            );
         }
         let arch = explosion_arch(cx.world, death.handle);
         let Some(explosion) = cx.world.data().archetypes.explosions.get(&arch).cloned() else {
             done(cx.world, cx.objects, Some(death.key), death.handle);
             return;
         };
+        // `CliEffectListClear(list, none)`: every effect on the object is
+        // stopped and released.
+        {
+            let host = crate::space_effects::ObjectEffects {
+                objects: &*cx.objects,
+                view: &*cx.world,
+                lod: None,
+                fields: None,
+            };
+            let fx = &mut *cx.fx;
+            cx.effects
+                .with_object_list(death.key.watch(), |effects, list| {
+                    list.clear(None, effects, &host, fx);
+                });
+        }
         let position = cx
             .world
             .get(death.handle)
@@ -164,13 +197,35 @@ impl Destruction {
         separation: game_sim::object::world::GroupSeparation,
         cx: &mut DestructionCx<'_>,
     ) {
+        self.spawn_part_debris(
+            separation.piece,
+            Some(separation.owner),
+            separation.debris_type,
+            separation.separation_explosion,
+            separation.owner,
+            cx,
+        );
+    }
+
+    /// `FClientEquippedObj::SpawnPartDebris(piece, debris_type, explosion)`:
+    /// the piece becomes debris of the `debris_type` record (the default
+    /// one for an unknown type) and a nonzero `explosion` starts on it at
+    /// the owner's position. A piece of the owner's own model (`split_of`,
+    /// a separated group) draws that part; an item's piece its own model.
+    /// Without debris archetypes nothing is made.
+    fn spawn_part_debris(
+        &mut self,
+        piece: game_sim::object::ObjHandle,
+        split_of: Option<game_sim::object::ObjHandle>,
+        debris_type: u32,
+        explosion: u32,
+        owner: game_sim::object::ObjHandle,
+        cx: &mut DestructionCx<'_>,
+    ) {
         let Some(db) = self.debris_db.clone() else {
             return;
         };
-        let arch = db
-            .find(separation.debris_type)
-            .copied()
-            .unwrap_or(db.default);
+        let arch = db.find(debris_type).copied().unwrap_or(db.default);
         let debris = {
             let mut dcx = crate::debris::DebrisCx {
                 world: &mut *cx.world,
@@ -181,13 +236,15 @@ impl Destruction {
                 options: cx.options,
                 rng: &mut *cx.rng,
             };
-            let mut debris = DebrisObject::for_object(separation.piece, &arch, &mut dcx);
-            debris.split_from(separation.owner, dcx.world);
+            let mut debris = DebrisObject::for_object(piece, &arch, &mut dcx);
+            if let Some(from) = split_of {
+                debris.split_from(from, dcx.world);
+            }
             debris
         };
         let key = debris.key;
         self.debris.push(debris);
-        if separation.separation_explosion == 0 {
+        if explosion == 0 {
             return;
         }
         let Some(explosion) = cx
@@ -195,18 +252,18 @@ impl Destruction {
             .data()
             .archetypes
             .explosions
-            .get(&separation.separation_explosion)
+            .get(&explosion)
             .cloned()
         else {
             return;
         };
         let at = cx
             .world
-            .get(separation.owner)
+            .get(owner)
             .map_or(Vector::ZERO, |o| o.engine.position);
         let (action, _flash, outcome) = {
             let mut ecx = explode_cx(cx, Some(&db));
-            ExplodeAction::create(&explosion, separation.piece, at, &mut ecx, false)
+            ExplodeAction::create(&explosion, piece, at, &mut ecx, false)
         };
         let mut running = Running {
             action,
