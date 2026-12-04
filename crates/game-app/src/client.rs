@@ -1063,6 +1063,10 @@ pub enum ClientRequest {
     /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)`: a left press no
     /// handler took (`MouseDispatchEvents`).
     UnclaimedPress,
+    /// `OpenNnLoadSave(mode)` from the pause menu's save (2) and load (1)
+    /// rows: the window over the login manager's character list
+    /// (`RequestCharacterInfo`, then `Characters`).
+    OpenLoadSave(i32),
 }
 
 /// The client's server of the windows' requests with the engine's
@@ -1121,6 +1125,25 @@ pub struct RequestParts<'p> {
 }
 
 impl RequestParts<'_> {
+    /// `OpenNnLoadSave(mode)`: the window in `mode` with the character list
+    /// as the login manager answers it now (nothing without a server: an
+    /// empty list with status 0).
+    fn open_load_save(&mut self, ui: &mut Ui, mode: i32) {
+        let status = match self.link.as_mut() {
+            Some(link) => {
+                login::request_character_info(link, self.session.as_deref_mut(), &mut *self.now)
+            }
+            None => 0,
+        };
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        let rows = roster_rows(self.link.as_ref(), data, ui);
+        let input = crate::neuronet::load_save::LoadSaveInput {
+            mode,
+            roster: Roster { status, rows },
+        };
+        let _ = crate::neuronet::load_save::open(ui, input);
+    }
+
     /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)`: nothing while the
     /// cursor is not drawn or a NeuroNet screen is up. In space the press
     /// goes to mouse flight (`OnMouseFlightRawMessage`, the steering's
@@ -1339,6 +1362,7 @@ impl RequestParts<'_> {
             }
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
+            ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
             ClientRequest::FinishDelete { page } => {
                 let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
                     ui.with_widget(page, (), |w, ui| {

@@ -1171,3 +1171,25 @@ fn the_roster_names_only_what_the_data_knows() {
         assert!(rows.iter().all(|r| r.details.ship_name.is_none()));
     });
 }
+
+/// The pause menu's load row (`OpenNnLoadSave(1)`): the window opens in its
+/// mode over the character list the login manager asks for now (the test
+/// server answers status 3 with no records, so no row).
+#[test]
+fn the_pause_menus_load_row_opens_the_load_and_save_window() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let ui = cx.interface.ui().unwrap();
+        cx.core
+            .request_parts()
+            .serve(ui, None, Box::new(ClientRequest::OpenLoadSave(1)));
+        let ui = cx.interface.ui().unwrap();
+        let id = crate::neuronet::load_save::find(ui).expect("the window");
+        let window = ui
+            .widget::<crate::neuronet::load_save::NnLoadSave>(id)
+            .unwrap();
+        assert_eq!(window.input.mode, 1);
+        assert!(window.input.roster.rows.is_empty());
+    });
+}
