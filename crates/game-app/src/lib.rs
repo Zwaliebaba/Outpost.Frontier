@@ -137,6 +137,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::engine::{EngineConfig, FrameInput, windows::create_engine};
     use neuron_client::platform::window::{Pump, Window, pump};
     use neuron_client::platform::{dpapi::Dpapi, known_folder, machine, registry};
+    use neuron_client::render::ff::device::Backend as _;
     use neuron_client::user_state::{LEGACY_REGISTRY_KEY, UserPaths};
     use neuron_client::window::{DisplayMode, WindowEvent};
     use neuron_core::time::InstantClock;
@@ -543,9 +544,33 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             t.mark(phase);
         }
     };
-    let report_timing = |timer: &Option<oracle::timing::PhaseTimer>, out: &mut dyn Write| {
+    // The summary on the console, and in an oracle run the slow frames'
+    // lines in the port-only `frames.jsonl`.
+    let report_timing = |timer: &Option<oracle::timing::PhaseTimer>,
+                         out: &mut dyn Write,
+                         dir: Option<&std::path::Path>| {
         for line in timer.iter().flat_map(oracle::timing::PhaseTimer::summary) {
             let _ = writeln!(out, "{line}");
+        }
+        if let (Some(t), Some(dir)) = (timer, dir) {
+            let mut text = t.slow_lines().join("\n");
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let _ = std::fs::write(dir.join(oracle::timing::FILE), text);
+        }
+    };
+    // The end of a frame for the timer: its line, printed when slow.
+    let end_frame = |timer: &mut Option<oracle::timing::PhaseTimer>,
+                     out: &mut dyn Write,
+                     frame: u32,
+                     counters: neuron_client::render::ff::device::BackendCounters,
+                     rasterized: bool| {
+        if let Some(line) = timer
+            .as_mut()
+            .and_then(|t| t.end_frame(frame, counters, rasterized))
+        {
+            let _ = writeln!(out, "timing: {line}");
         }
     };
     loop {
@@ -623,7 +648,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
-                    report_timing(&timer, &mut out);
+                    report_timing(
+                        &timer,
+                        &mut out,
+                        cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+                    );
                     if let Some(line) = cx
                         .interface
                         .audio_device()
@@ -644,7 +673,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         } else if let Pump::Quit(code, _) = pump() {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
-            report_timing(&timer, &mut out);
+            report_timing(
+                &timer,
+                &mut out,
+                cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+            );
             if let Some(line) = cx
                 .interface
                 .audio_device()
@@ -662,7 +695,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         frame::tick_client_frame(&mut frame_state, &mut states, &mut cx, dt);
         mark(&mut timer, 2);
         if cx.core.quit_posted {
-            report_timing(&timer, &mut out);
+            report_timing(
+                &timer,
+                &mut out,
+                cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+            );
             if let Some(line) = cx
                 .interface
                 .audio_device()
@@ -685,6 +722,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // presented and the screen keeps the frame before it.
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         if std::mem::take(&mut cx.core.skip_frame_draw) {
+            let counters = cx.interface.device().backend.counters();
+            end_frame(&mut timer, &mut out, cx.core.frame, counters, false);
             continue;
         }
         let mut input = FrameInput {
@@ -791,6 +830,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
         }
         mark(&mut timer, 3);
+        let counters = cx.interface.device().backend.counters();
+        end_frame(&mut timer, &mut out, cx.core.frame, counters, rasterize);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run

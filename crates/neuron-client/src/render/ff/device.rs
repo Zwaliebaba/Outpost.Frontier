@@ -111,6 +111,19 @@ pub enum ResourceEvent<'a> {
     Texture(TextureEvent<'a>),
 }
 
+/// The work a backend has done since it was made (port only, a
+/// measurement for the client's frame timer, `OUTPOST_ORACLE_TIMING`):
+/// the pipeline states and textures it created, the texture bytes it
+/// uploaded and the times it waited for the GPU to go idle. A backend that
+/// counts nothing answers zeros.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackendCounters {
+    pub pipelines: u64,
+    pub textures: u64,
+    pub texture_bytes: u64,
+    pub gpu_waits: u64,
+}
+
 /// What a renderer backend does with the model's output.
 pub trait Backend {
     /// A resource changed; called before the draw that may read it.
@@ -123,6 +136,10 @@ pub trait Backend {
     fn draw(&mut self, packet: DrawPacket);
     fn clear(&mut self, clear: Clear, viewport: Viewport);
     fn present(&mut self);
+    /// The work counted so far ([`BackendCounters`]); zeros by default.
+    fn counters(&self) -> BackendCounters {
+        BackendCounters::default()
+    }
 }
 
 /// A resource event as [`RecordingBackend`] keeps it: what changed and how
