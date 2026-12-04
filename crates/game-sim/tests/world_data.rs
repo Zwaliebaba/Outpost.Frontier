@@ -1804,3 +1804,77 @@ fn the_clients_explosion_separates_the_attached_equipment() {
         "nothing is left to come off"
     );
 }
+
+/// The client's `Action_Land` on the shared world (D1290): a fighter
+/// landing at one of he01's docking stations has its collisions off, the
+/// control exclusion 7 and the throttle 0; with the station's docking
+/// camera each physics step runs it into the dock along the launch
+/// orientation's third column (turned to face in), faster each second;
+/// the landing is due, with the station's base, once its clock reaches
+/// 3 s, and ends.
+#[test]
+fn a_landing_ship_runs_into_the_dock() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing lands");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let dock = world
+        .load_system_solars(system)
+        .into_iter()
+        .find(|&h| {
+            let base = world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .map_or(0, |e| e.docking_point_base);
+            let camera = world.get(h).and_then(|o| {
+                world
+                    .data()
+                    .archetypes
+                    .solars
+                    .get(&o.archetype)
+                    .map(|s| s.eq_obj.docking_camera)
+            });
+            base != 0 && camera == Some(true) && world.launch_pos(h, 0).0
+        })
+        .expect("a docking station with a docking camera");
+    let base = world
+        .get(dock)
+        .and_then(|o| o.as_equipped())
+        .map(|e| e.docking_point_base)
+        .expect("its base");
+    let (_, at, _) = world.launch_pos(dock, 0);
+    let ship = fighter(&mut world, system, Vector::new(at.x + 300.0, at.y, at.z));
+    world.land(ship, dock);
+    let land = *world.land_state(ship).expect("the landing");
+    assert_eq!(land.base_id, base);
+    assert!(!land.no_docking_camera);
+    assert_eq!(
+        world
+            .get(ship)
+            .and_then(|o| o.as_equipped())
+            .map(|e| e.control_exclusion),
+        Some(7)
+    );
+    let start = world.get(ship).expect("ship").engine.position;
+    let mut due = None;
+    let mut frames = 0;
+    while due.is_none() && frames < 200 {
+        world.step(system, 1.0 / 30.0);
+        due = world.land_update(ship, 1.0 / 30.0);
+        frames += 1;
+    }
+    assert_eq!(due, Some(base), "due with the base");
+    assert!((89..=91).contains(&frames), "at 3 s: {frames} frames");
+    let end = world.get(ship).expect("ship").engine.position;
+    let m = &land.orientation.m;
+    let moved = Vector::new(end.x - start.x, end.y - start.y, end.z - start.z);
+    let along = -(moved.x * m[0][2] + moved.y * m[1][2] + moved.z * m[2][2]);
+    assert!(along > 100.0, "it ran in: {along} m along the way in");
+    world.end_land(ship);
+    assert!(world.land_state(ship).is_none());
+}

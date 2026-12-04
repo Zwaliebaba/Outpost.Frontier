@@ -160,6 +160,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         draw_range: 20_000.0,
         fields: None,
         pieces: &[],
+        jump_tunnel: false,
     };
     scene.update(&mut engine, &frame);
     assert!(

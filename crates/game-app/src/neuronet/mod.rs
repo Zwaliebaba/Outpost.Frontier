@@ -28,6 +28,7 @@ pub mod error;
 pub mod exit;
 pub mod help;
 pub mod inventory;
+pub mod knowledge_map;
 pub mod load_save;
 pub mod mad_lib;
 pub mod main_button;
@@ -120,11 +121,10 @@ impl main_button::PanelMaker for SharedPanelMaker {
 /// which deletes its children (`WinControl`'s destructor); then
 /// `NnArrivalTextDestroy`.
 ///
-/// Left out (D1149, the subsystems that come with P5.10's NeuroNet
-/// panels): the trade window's `SetProperty(0xef02, 0, 0)`, the
-/// KnowledgeMap and InfocardMap frees and `StoryStarReset`. The
-/// client makes `NnMissionMessageDestroy` after this, since the window's
-/// pause is the client's (`neuronet::mission_message`).
+/// The client frees the KnowledgeMap and the InfocardMap, runs
+/// `StoryStarReset` and makes `NnMissionMessageDestroy` after this, since
+/// the maps, the story star and the window's pause are the client's. The
+/// trade window's `SetProperty(0xef02, 0, 0)` is P6.1's (D1149).
 pub fn system_shutdown(
     ui: &mut Ui,
     main_button: &mut Option<NodeId>,

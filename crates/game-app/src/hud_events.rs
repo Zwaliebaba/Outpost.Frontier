@@ -108,7 +108,8 @@ pub struct MainCommandState {
     pub pause: PauseInput,
     /// `G_bClientQuitRequested` set by `USER_EXIT_GAME`.
     pub quit_requested: bool,
-    /// `USER_SCREEN_SHOT`s taken, which take no screenshot (D1250).
+    /// `USER_SCREEN_SHOT`s taken since the client last took their
+    /// screenshots ([`crate::screen_shot`]).
     pub screen_shots: u32,
 }
 
@@ -400,7 +401,7 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
 /// `FMainCommandHandler::OnEvent`: `USER_PAUSE` opens the pause menu
 /// (`NnPauseOpen`, behind its gates) and is taken either way; `USER_RESET`
 /// is taken; `USER_EXIT_GAME` requests the client's quit; `USER_SCREEN_SHOT`
-/// is taken (no screenshot, D1250); `USER_FULLSCREEN` and anything else are
+/// is taken (counted for the client's screenshot, `screen_shot`); `USER_FULLSCREEN` and anything else are
 /// not.
 fn main_command_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32) -> bool {
     match msg {
