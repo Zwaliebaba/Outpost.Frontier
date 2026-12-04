@@ -3438,9 +3438,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             #[allow(clippy::cast_possible_truncation)]
             let dt = frame.frame_time as f32;
             let world = session.world();
+            app.scene.record = core.oracle.is_some();
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
+            // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
+            // records, which the next dump writes (D1435).
+            if let Some(run) = core.oracle.as_mut()
+                && let Some(camera) = app.cameras.active_camera()
+            {
+                let frame = run.script.frame();
+                run.script.scene_begin();
+                run.script
+                    .scene_record(crate::oracle::environment::space_camera_line(
+                        frame,
+                        &camera.camera,
+                        app.draw_range,
+                    ));
+                for note in &app.scene.notes {
+                    run.script
+                        .scene_record(crate::oracle::environment::space_object_line(frame, note));
+                }
+            }
         }
         if let Some(change) = app.music_change.take() {
             let frame = core.frame;

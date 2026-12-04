@@ -242,9 +242,33 @@ pub struct OracleScript {
     shot_count: u32,
     session: Vec<String>,
     tree: Vec<String>,
+    /// The last space scene's records and its frame ([`Self::scene_begin`]).
+    scene: Vec<String>,
+    scene_frame: u32,
+    /// The `scenedump` heads and their records the dumps wrote, for
+    /// `layout.jsonl`.
+    scene_dumps: Vec<String>,
 }
 
 impl OracleScript {
+    /// `OracleSceneBegin`: a new space scene's records, drawn in this
+    /// frame (the escorts' draw, D1435).
+    pub fn scene_begin(&mut self) {
+        self.scene.clear();
+        self.scene_frame = self.frame;
+    }
+
+    /// `OracleSceneRecord`: a record of the current scene.
+    pub fn scene_record(&mut self, line: String) {
+        self.scene.push(line);
+    }
+
+    /// The `scenedump` heads and records the dumps wrote.
+    #[must_use]
+    pub fn scene_dumps(&self) -> &[String] {
+        &self.scene_dumps
+    }
+
     /// `Start(script, out)`: the script's lines (each without its line
     /// end) and the `start` record.
     #[must_use]
@@ -273,6 +297,9 @@ impl OracleScript {
             shot_count: 0,
             session: Vec::new(),
             tree: Vec::new(),
+            scene: Vec::new(),
+            scene_frame: 0,
+            scene_dumps: Vec::new(),
         };
         let mut j = s.head("start");
         j.uint("version", 1)
@@ -388,6 +415,20 @@ impl OracleScript {
         }
         if tree {
             self.write_tree(host, dump, label, &shot_name);
+        }
+        // The space scene the screenshot shows: the last scene's records
+        // under a head that names the dump.
+        if !self.scene.is_empty() {
+            let mut j = self.head("scenedump");
+            j.uint("dump", dump)
+                .str("label", label)
+                .uint("drawn", self.scene_frame)
+                .uint(
+                    "records",
+                    u32::try_from(self.scene.len()).unwrap_or(u32::MAX),
+                );
+            self.scene_dumps.push(j.finish());
+            self.scene_dumps.extend(self.scene.iter().cloned());
         }
         let mut j = self.head("dump");
         j.uint("dump", dump)
@@ -764,6 +805,31 @@ mod tests {
             s.session(),
             [
                 r#"{"frame":0,"rec":"start","version":1,"script":"a\\menu_walk.txt","out":"out","lines":4,"frame_seconds":"3fa1111111111111","seed":1330790723,"settle_frames":30}"#
+            ]
+        );
+    }
+
+    /// A dump writes the last space scene's records under a `scenedump`
+    /// head naming the dump and the frame they were drawn in; a dump with
+    /// no scene writes none (the escorts' draw, D1435).
+    #[test]
+    fn a_dump_writes_the_last_scenes_records() {
+        let script = "dump before\nwait 2\ndump in-space\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h); // frame 1: the first dump, then wait 2
+        assert!(s.scene_dumps().is_empty());
+        s.frame_tick(&mut h); // frame 2
+        s.scene_begin();
+        s.scene_record("{\"rec\":\"spacecam\"}".into());
+        s.scene_record("{\"rec\":\"spaceobj\"}".into());
+        s.frame_tick(&mut h); // frame 3: the second dump
+        assert_eq!(
+            s.scene_dumps(),
+            [
+                r#"{"frame":3,"rec":"scenedump","dump":2,"label":"in-space","drawn":2,"records":2}"#,
+                r#"{"rec":"spacecam"}"#,
+                r#"{"rec":"spaceobj"}"#,
             ]
         );
     }

@@ -281,6 +281,7 @@ fn a_new_game_draws_the_station_and_ships() {
                     effects,
                     objects,
                     view,
+                    tunnel: None,
                 })
             }
             _ => game_app::space_effects::Frame::Free(effects),

@@ -723,6 +723,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+        let tunnel = cx.core.link.as_ref().and_then(|l| {
+            l.receiver
+                .jumps
+                .player_tunnel(l.receiver.player.character_id)
+        });
         let view = cx
             .core
             .session
@@ -736,6 +741,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         effects,
                         objects,
                         view,
+                        tunnel,
                     })
                 }
                 _ => space_effects::Frame::Free(effects),

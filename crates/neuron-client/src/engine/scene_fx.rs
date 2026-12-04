@@ -13,6 +13,8 @@ use crate::render::effects::batch::EffectVertexBatch;
 use crate::render::effects::flush::flush;
 use crate::render::ff::device::Backend;
 use crate::render::particles::ParticleDraw;
+use crate::ui::quad_batch::QuadDevice;
+use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer};
 
 use super::space_fx::EngineFx;
 use super::{EffectServices, Engine, RenderSide};
@@ -193,6 +195,31 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
         flush(batch, view, texture, &mut side.stack);
     }
 
+    /// `ITextureLibrary2::GetTextureFrame`'s handle of an effect shape's
+    /// frame (`None` without the shape).
+    pub fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
+        self.engine.effect_shape_handle(name, frame)
+    }
+
+    /// The Win3D immediate layer in the scene, the frame's camera applied
+    /// first (`Win3DApplyCamera`): an immediate-strip entry for the
+    /// owners that draw their geometry vertex by vertex in the scene (the
+    /// gate tunnel's strips).
+    pub fn immediate<R>(&mut self, f: impl FnOnce(&mut SceneImmediate<'_, B>) -> R) -> R {
+        let engine = &mut *self.engine;
+        let mut side = engine.render.borrow_mut();
+        let shading = &mut side.stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        super::frame::apply_camera(&mut engine.win3d, &mut pipe, &mut *self.camera);
+        f(&mut SceneImmediate {
+            layer: &mut engine.win3d,
+            pipe,
+        })
+    }
+
     /// The screen pass of `FStarSphere::Draw` and `DrawFlare`:
     /// blending on, no culling or depth test, the projection the
     /// camera's viewport box (`Win3DSetProjection(l, r, b, t, -1, 0)`),
@@ -251,5 +278,59 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
     /// The particle system's host outside the particle pass (no draws).
     pub fn host(&mut self) -> EngineFx<'_, B> {
         self.engine.effects_host()
+    }
+}
+
+/// The Win3D immediate calls a scene owner makes ([`SceneDraw::immediate`]),
+/// one method per function of the reference's layer.
+pub struct SceneImmediate<'a, B: Backend> {
+    layer: &'a mut Win3dLayer,
+    pipe: FfPipeline<'a, B>,
+}
+
+impl<B: Backend> SceneImmediate<'_, B> {
+    /// `Win3DEnable`.
+    pub fn enable(&mut self, capability: u32) {
+        self.layer.enable(&mut self.pipe, capability);
+    }
+    /// `Win3DDisable`.
+    pub fn disable(&mut self, capability: u32) {
+        self.layer.disable(&mut self.pipe, capability);
+    }
+    /// `Win3DSetDepthWrite`.
+    pub fn set_depth_write(&mut self, on: bool) {
+        self.layer.set_depth_write(&mut self.pipe, u32::from(on));
+    }
+    /// `Win3DSetBlendFunc(src, dest)`.
+    pub fn set_blend_func(&mut self, src: u32, dest: u32) {
+        self.layer.set_blend_func(&mut self.pipe, src, dest);
+    }
+    /// The pipeline's `SetTextureStageState`.
+    pub fn set_stage_state(&mut self, stage: u32, state: u32, value: u32) {
+        self.pipe.set_stage_state(stage, state, value);
+    }
+    /// `Win3DBindTexture`.
+    pub fn bind_texture(&mut self, handle: u32) {
+        self.layer.bind_texture(handle);
+    }
+    /// `Win3DBegin`.
+    pub fn begin(&mut self, primitive: u32) {
+        self.layer.begin(primitive);
+    }
+    /// `Win3DTexCoord2f`.
+    pub fn tex_coord(&mut self, u: f32, v: f32) {
+        self.layer.tex_coord(u, v);
+    }
+    /// `Win3DColor4f`.
+    pub fn color4f(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.layer.color4f(r, g, b, a);
+    }
+    /// `Win3DVertex3f`.
+    pub fn vertex(&mut self, x: f32, y: f32, z: f32) {
+        self.layer.vertex(x, y, z);
+    }
+    /// `Win3DEnd`.
+    pub fn end(&mut self) {
+        self.layer.end(&mut self.pipe);
     }
 }

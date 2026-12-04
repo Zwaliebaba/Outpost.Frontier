@@ -578,8 +578,9 @@ impl GateTunnel {
 pub enum TunnelBlend {
     /// Layer 0: source alpha over inverse source alpha.
     Alpha,
-    /// Layer 1: one over inverse source alpha.
-    Additive,
+    /// Layer 1: one over inverse source alpha (a premultiplied blend, not
+    /// one over one).
+    Premultiplied,
 }
 
 /// A vertex of a tunnel strip, as `EmitLayer` gives it to the immediate
@@ -630,10 +631,17 @@ impl GateTunnel {
     /// from 0.1 behind to 0.01 ahead of the ship, the step count negated
     /// (the strips run backwards along the path).
     pub fn draw(&mut self) -> Option<TunnelDraw> {
+        self.draw_begin();
+        self.geometry()
+    }
+
+    /// The geometry of [`GateTunnel::draw`] without its light switch
+    /// (`None` in state 0).
+    #[must_use]
+    pub fn geometry(&self) -> Option<TunnelDraw> {
         if self.run.state == 0 {
             return None;
         }
-        self.draw_begin();
         let mut strips = Vec::new();
         let steps = -self.num_t_steps;
         for index in 0..self.layers.len() {
@@ -719,7 +727,7 @@ impl GateTunnel {
         };
         let blend = match index {
             0 => TunnelBlend::Alpha,
-            1 => TunnelBlend::Additive,
+            1 => TunnelBlend::Premultiplied,
             _ => return,
         };
         let mut step = r(1.0 / e(steps));
@@ -1213,7 +1221,7 @@ pub(crate) mod tests {
         assert!(t.run.light.as_ref().is_some_and(|l| l.enabled));
         let blends: Vec<_> = draw.strips.iter().map(|s| (s.layer, s.blend)).collect();
         assert!(blends.contains(&(0, TunnelBlend::Alpha)));
-        assert!(blends.contains(&(1, TunnelBlend::Additive)));
+        assert!(blends.contains(&(1, TunnelBlend::Premultiplied)));
         let first = blends.iter().filter(|b| b.0 == 0).count();
         assert!(first > 1, "{first} strips");
         // Twelve steps around: 0 to 1 inclusive, two vertices each.

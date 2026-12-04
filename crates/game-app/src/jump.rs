@@ -378,6 +378,21 @@ impl Jumps {
     /// in, 0 at the end) and, in states 2 and 3, updates with the clamped
     /// step from `rand` and carries the ship along its path
     /// ([`JumpStep::Beam`]); its draw's light switch follows the update.
+    /// The tunnel of `player`'s jump while it is in the tunnel (jump states
+    /// 2 and 3): what `SpaceObjDrawPass`'s jump arm draws
+    /// (`JumpShipEffectDrawTunnel`).
+    #[must_use]
+    pub fn player_tunnel(
+        &self,
+        player: u32,
+    ) -> Option<&crate::environment::gate_tunnel::GateTunnel> {
+        let jump = self.ships.get(&player)?;
+        if jump.state != 2 && jump.state != 3 {
+            return None;
+        }
+        jump.tunnel.and_then(|i| self.tunnels.get(i))
+    }
+
     #[track_caller]
     pub fn update(
         &mut self,
