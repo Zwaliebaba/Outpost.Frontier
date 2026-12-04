@@ -41,6 +41,9 @@ pub struct Trigger {
     pub repeatable: bool,
     /// `Id`: `CreateID(nickname)`.
     pub id: u32,
+    /// The nickname, kept for the play-test trace (the C++ keeps only the
+    /// id).
+    pub nickname: Vec<u8>,
 }
 
 impl Trigger {
@@ -55,6 +58,7 @@ impl Trigger {
             events: Vec::new(),
             repeatable: false,
             id,
+            nickname: Vec::new(),
         }
     }
 }
@@ -122,11 +126,13 @@ pub fn load_section(
 ) {
     while reader.read_value() {
         if reader.is_value(b"nickname") {
-            let id = create_id(&reader.value_string_at(0));
+            let nickname = reader.value_string_at(0);
+            let id = create_id(&nickname);
             if triggers.contains_key(&id) {
                 continue;
             }
             let mut trigger = Trigger::new(id);
+            trigger.nickname = nickname;
             load_trigger(cx, reader, &mut trigger, script);
             if trigger.state == STATE_ACTIVE {
                 initially_active.entry(id).or_insert(id);

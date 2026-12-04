@@ -24,10 +24,12 @@ pub mod arrival_text;
 pub mod cargo_bar;
 pub mod commodity_by_base;
 pub mod confirm;
+pub mod dealer_limits;
 pub mod error;
 pub mod exit;
 pub mod help;
 pub mod inventory;
+pub mod knowledge_map;
 pub mod load_save;
 pub mod mad_lib;
 pub mod main_button;
@@ -106,7 +108,13 @@ impl main_button::PanelMaker for SharedPanelMaker {
         match panel_id {
             0x63 => navmap::make(ui, button, inputs.navmap, inputs.navmap_statics),
             0x66 => inventory::open_own(ui, button, &inputs.inventory),
-            0x67 => story_star::make(ui, button, inputs.story_star),
+            0x67 => {
+                let input = story_star::StoryStarInput {
+                    force_mission_log: main_button::force_mission_log(ui),
+                    ..inputs.story_star
+                };
+                story_star::make(ui, button, input)
+            }
             0x65 => player_info::make(ui, button, inputs.player_info),
             0x6a => help::make(ui, button, inputs.help),
             _ => None,
@@ -120,11 +128,10 @@ impl main_button::PanelMaker for SharedPanelMaker {
 /// which deletes its children (`WinControl`'s destructor); then
 /// `NnArrivalTextDestroy`.
 ///
-/// Left out (D1149, the subsystems that come with P5.10's NeuroNet
-/// panels): the trade window's `SetProperty(0xef02, 0, 0)`, the
-/// KnowledgeMap and InfocardMap frees and `StoryStarReset`. The
-/// client makes `NnMissionMessageDestroy` after this, since the window's
-/// pause is the client's (`neuronet::mission_message`).
+/// The client frees the KnowledgeMap and the InfocardMap, runs
+/// `StoryStarReset` and makes `NnMissionMessageDestroy` after this, since
+/// the maps, the story star and the window's pause are the client's. The
+/// trade window's `SetProperty(0xef02, 0, 0)` is P6.1's (D1149).
 pub fn system_shutdown(
     ui: &mut Ui,
     main_button: &mut Option<NodeId>,

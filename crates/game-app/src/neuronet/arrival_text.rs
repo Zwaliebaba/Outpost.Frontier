@@ -227,8 +227,17 @@ pub fn comm_window_open(ui: &mut Ui) -> bool {
 }
 
 /// The caption's visible bit.
-pub fn caption_visible(ui: &Ui, caption: NodeId) -> bool {
+fn caption_visible(ui: &Ui, caption: NodeId) -> bool {
     ui.node(caption).is_some_and(|n| n.flags & VISIBLE != 0)
+}
+
+/// `NnArrivalText::IsCaptionVisible` of the window `window`: its caption's
+/// (`+0x32c`) visible bit, not the window's own; false without a caption.
+#[must_use]
+pub fn is_caption_visible(ui: &Ui, window: NodeId) -> bool {
+    ui.widget::<NnArrivalText>(window)
+        .and_then(|w| w.caption)
+        .is_some_and(|c| caption_visible(ui, c))
 }
 
 /// The caption shown (`Flags | 3`) or hidden (`Flags & 0xfc`).
@@ -441,6 +450,42 @@ pub fn show_system_arrival(ui: &mut Ui, id: NodeId, system_strid: i32, reset_del
     }
 }
 
+/// `NnArrivalText::ShowNamedArrival(name_ids)` on the window `id`: it does
+/// not wait for the letterbox; with a name and a system, "%s, %s System."
+/// with the name and the system, upper case, the caption's text, and the
+/// delay 2.
+pub fn show_named_arrival(ui: &mut Ui, id: NodeId, name_ids: u32, system_strid: i32) {
+    let Some(w) = ui.widget_mut::<NnArrivalText>(id) else {
+        return;
+    };
+    w.wait_for_letterbox = false;
+    let caption = w.caption;
+    if name_ids == 0 || system_strid == 0 {
+        return;
+    }
+    let catalogs = ui.catalogs.clone();
+    let catalogs = catalogs.as_deref();
+    let half = SCRATCH_CHARS / 2;
+    let format = ids_text(catalogs, IDS_NAMED_FORMAT, FORMAT_CHARS);
+    let name = ids_text(catalogs, name_ids, half);
+    let system = ids_text(catalogs, system_strid.cast_unsigned(), half);
+    let text = char_upper(&format_strings(&format, &[&name, &system]));
+    if let Some(c) = caption {
+        ui.property(c, Property::SetText(Some(&text)));
+    }
+    if let Some(w) = ui.widget_mut::<NnArrivalText>(id) {
+        w.delay = 2.0;
+    }
+}
+
+/// `NnArrivalTextShowNamed(name_ids)`: [`ensure`], then
+/// `ShowNamedArrival`.
+pub fn show_named(ui: &mut Ui, window: &mut Option<NodeId>, name_ids: u32, system_strid: i32) {
+    if let Some(id) = ensure(ui, window) {
+        show_named_arrival(ui, id, name_ids, system_strid);
+    }
+}
+
 /// `kArrivalSecondsPerChar`: the caption types a character each 0.06 s.
 const SECONDS_PER_CHAR: f32 = 0.06;
 
@@ -602,6 +647,23 @@ mod tests {
     }
 
     #[test]
+    fn the_named_arrival_needs_a_name_and_a_system_and_holds_two_seconds() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        show_named(&mut ui, &mut window, 0, 9);
+        let id = window.expect("the window is made without a name");
+        let delay = |ui: &Ui| ui.widget::<NnArrivalText>(id).expect("live").delay;
+        assert_eq!(delay(&ui), 4.0, "Create's delay, untouched");
+        assert!(!ui.widget::<NnArrivalText>(id).unwrap().wait_for_letterbox);
+        show_named(&mut ui, &mut window, 7, 0);
+        assert_eq!(delay(&ui), 4.0, "no system");
+        show_named(&mut ui, &mut window, 7, 9);
+        assert_eq!(window, Some(id));
+        assert_eq!(delay(&ui), 2.0);
+    }
+
+    #[test]
     fn destroy_takes_the_window_and_its_caption_and_clears_the_field() {
         let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
         register(&mut ui.factory);
@@ -615,6 +677,25 @@ mod tests {
         assert!(window.is_none());
         assert!(!ui.contains(id));
         assert!(children.iter().all(|&c| !ui.contains(c)));
+    }
+
+    /// `IsCaptionVisible` reads the caption's visible bit: the shown
+    /// window with its caption still hidden (waiting for its delay) is
+    /// not a visible caption, which the story star's tick waits for.
+    #[test]
+    fn the_caption_is_visible_by_its_own_bit_not_the_windows() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        let id = ensure(&mut ui, &mut window).expect("the window");
+        assert!(ui.node(id).is_some_and(|n| n.flags & VISIBLE != 0));
+        assert!(!is_caption_visible(&ui, id));
+        let caption = ui
+            .widget::<NnArrivalText>(id)
+            .and_then(|w| w.caption)
+            .unwrap();
+        set_caption_flags(&mut ui, caption, true);
+        assert!(is_caption_visible(&ui, id));
     }
 
     #[test]

@@ -489,3 +489,37 @@ fn paused_sources_wait_and_resume_later() {
     // A resume with nothing paused does nothing.
     sound.resume_paused(&mut env(&mut mixer, &mut device, 1600));
 }
+
+/// `PlayOrRewindClientSoundArch`: with no playing source of the
+/// archetype one is started; with one, it is rewound to its start
+/// (`SetStartOffset(0)`) and no second source starts.
+#[test]
+fn play_or_rewind_starts_once_then_rewinds() {
+    let mut mixer = Mixer::new();
+    mixer.max_channels = 4;
+    let mut device = Device::default();
+    let mut sound = ClientSound::new();
+    sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
+    let click = sound.sound(b"click").unwrap();
+    let handle = sound
+        .play_or_rewind(&mut env(&mut mixer, &mut device, 1000), click, None, true)
+        .expect("the new source's handle");
+    assert_eq!(sound.count_playing(click), 1);
+    assert_eq!(sound.playing().next(), Some(handle));
+    // The tick latches the start (`start_tick` becomes the clock's).
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 1000),
+        None,
+        0.0,
+        &NoAttachments,
+    );
+    assert_eq!(sound.source(handle).unwrap().start_tick, 1000);
+    let rewound = sound.play_or_rewind(&mut env(&mut mixer, &mut device, 1050), click, None, true);
+    assert_eq!(rewound, None, "a rewind writes no handle");
+    assert_eq!(sound.count_playing(click), 1, "no second source");
+    assert_eq!(
+        sound.source(handle).unwrap().start_tick,
+        1050,
+        "rewound to the start"
+    );
+}

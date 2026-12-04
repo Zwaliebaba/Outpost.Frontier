@@ -97,6 +97,46 @@ pub struct PlayerStats {
     pub reputations: Vec<(u32, f32)>,
 }
 
+impl PlayerStats {
+    /// The block as `SendCommonRequestPlayerStats` gives it: the 0x34-byte
+    /// head (its two counts at +0x20 and +0x30), the ship kills, then the
+    /// reputations, eight bytes each, little-endian. `None` when the bytes
+    /// are fewer than the counts say.
+    #[must_use]
+    pub fn from_block(b: &[u8]) -> Option<Self> {
+        let word = |at: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+        };
+        let int = |at: usize| word(at).map(u32::cast_signed);
+        let kills = usize::try_from(word(0x20)?).ok()?;
+        let reps = usize::try_from(word(0x30)?).ok()?;
+        let entries = kills.checked_add(reps)?;
+        if b.len() < 0x34usize.checked_add(entries.checked_mul(8)?)? {
+            return None;
+        }
+        let pair = |n: usize| -> Option<(u32, u32)> {
+            let at = 0x34 + 8 * n;
+            Some((word(at)?, word(at + 4)?))
+        };
+        Some(Self {
+            total_missions: int(0)?,
+            total_time_seconds: f32::from_bits(word(0x10)?),
+            systems_visited: int(0x14)?,
+            bases_visited: int(0x18)?,
+            jump_holes_found: int(0x1c)?,
+            level: int(0x24)?,
+            worth: int(0x28)?,
+            next_level_requirement: int(0x2c)?,
+            ship_kills: (0..kills)
+                .map(|n| pair(n).map(|(a, c)| (a, c.cast_signed())))
+                .collect::<Option<_>>()?,
+            reputations: (kills..entries)
+                .map(|n| pair(n).map(|(g, f)| (g, f32::from_bits(f))))
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
 /// What the window reads of the game and the player besides the block (the
 /// reference's globals).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -508,6 +548,20 @@ impl NnPlayerInfo {
     /// `OnPlayerStats`: the statistics' texts, then the faction list rebuilt
     /// from the reputations (each group with a visit entry whose flags have
     /// bit 0 and that is no story faction), sorted, and the scroll's range.
+    /// `Draw`'s statistics timer: the frame time added (the sum stored as a
+    /// float, compared unrounded); past 1 s it loses 1 s and the server is
+    /// asked for the statistics (`IServer::RequestPlayerStats` with a zero
+    /// dword), which the answer is true for.
+    pub fn step_stats_timer(&mut self, frame_time: f64) -> bool {
+        let timer = frame_time + f64::from(self.stats_request_timer);
+        self.stats_request_timer = timer as f32;
+        if timer > 1.0 {
+            self.stats_request_timer = (timer - 1.0) as f32;
+            return true;
+        }
+        false
+    }
+
     pub fn on_player_stats(&mut self, ui: &mut Ui, stats: &PlayerStats) {
         Self::set_int(ui, self.stat_values[6], stats.systems_visited);
         Self::set_int(ui, self.stat_values[7], stats.bases_visited);
@@ -728,14 +782,18 @@ impl Widget for NnPlayerInfo {
     }
     /// `NN_PlayerInfo::Draw` (`nn_player_info.cpp:429`): nothing with the
     /// HUD option off; else the rows, then `WinControl::Draw` (:486): the
-    /// info window's frame mesh `Create` set (:182), then the children.
-    /// (The bars' quads after it and the stats request: D1151.)
+    /// info window's frame mesh `Create` set (:182), then the children;
+    /// last the statistics' timer (:549). (The bars' quads after the
+    /// children: D1151.)
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.game_option(GAME_OPT_HUD) == 0 {
             return;
         }
         self.draw_rows(ui);
         base::draw(ui, id, &self.control, host);
+        if self.step_stats_timer(ui.frame_time) {
+            ui.request(crate::client::ClientRequest::RequestPlayerStats);
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -792,7 +850,7 @@ pub const HE_P_GRP_VISIT_FLAGS: u8 = 0x41;
 
 /// `SetPlayerVisitFlags(id, flags, ...)` on a visit map: an entry that
 /// already has every bit of `flags` stays; otherwise `flags` is stored (not
-/// or-ed). (Telling the server: D1151.)
+/// or-ed).
 pub fn set_player_visit_flags(map: &mut BTreeMap<u32, u8>, id: u32, flags: u8) {
     if map.get(&id).is_some_and(|&f| f & flags == flags) {
         return;
@@ -803,13 +861,16 @@ pub fn set_player_visit_flags(map: &mut BTreeMap<u32, u8>, id: u32, flags: u8) {
 /// The bar's make of the panel's window (`NN_MainButton::OnScaleFinished`:
 /// `WinFactoryCreate("NN_PlayerInfo", ..., button, 0)`): the window made
 /// under the button `button` with `input`, its constructor's visit flags
-/// of "he_p_grp" stored in the player's visit map (`input`'s).
+/// of "he_p_grp" stored in the player's visit map (`input`'s, which the
+/// window reads) and asked of the client, which stores them in its own and
+/// tells the server (`SetPlayerVisitFlagsbaseline(.., true)`).
 pub fn make(ui: &mut Ui, button: NodeId, mut input: PlayerInfoInput) -> Option<NodeId> {
-    set_player_visit_flags(
-        &mut input.visit_flags,
-        group_id(b"he_p_grp"),
+    let he_p_grp = group_id(b"he_p_grp");
+    set_player_visit_flags(&mut input.visit_flags, he_p_grp, HE_P_GRP_VISIT_FLAGS);
+    ui.request(crate::client::ClientRequest::SetPlayerVisitFlags(
+        he_p_grp,
         HE_P_GRP_VISIT_FLAGS,
-    );
+    ));
     if !input.single_player {
         ui.factory.register(CLASS_NAME, multiplayer_sheet);
     }
@@ -833,9 +894,98 @@ pub fn on_player_stats(ui: &mut Ui, id: NodeId, stats: &PlayerStats) {
     });
 }
 
+/// `IServer::RequestPlayerStats(connection, &0, 4)`: the request the
+/// sheet's `Draw` makes once a second, a zero dword.
+#[must_use]
+pub fn stats_request() -> game_sim::protocol::ToServer {
+    game_sim::protocol::ToServer::Common(game_sim::protocol::CommonMessage::RequestPlayerStats(
+        game_sim::protocol::common::RequestPlayerStats {
+            data: 0u32.to_le_bytes().to_vec(),
+        },
+    ))
+}
+
+/// `G_NnPlayerInfo`: the open sheet, found by its class.
+#[must_use]
+pub fn find(ui: &Ui) -> Option<NodeId> {
+    ui.find_by_class_name(CLASS)
+}
+
+/// `NnPlayerInfoOnPlayerStats` for each block the server answered with
+/// (`SendCommonRequestPlayerStats`, IClient slot 94), in order: an open
+/// sheet takes it (`OnPlayerStats`). Without one the reference hands the
+/// reputations to the dealer (`NnDealer::ApplyPlayerStatsFeeling`), which
+/// is the inventory's (D1148); a block shorter than its counts is dropped.
+/// The number of blocks a sheet took.
+pub fn deliver_player_stats(ui: &mut Ui, blocks: &[Vec<u8>]) -> usize {
+    let mut taken = 0;
+    for block in blocks {
+        let Some(stats) = PlayerStats::from_block(block) else {
+            continue;
+        };
+        if let Some(id) = find(ui) {
+            on_player_stats(ui, id, &stats);
+            taken += 1;
+        }
+    }
+    taken
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn block(kills: &[(u32, i32)], reps: &[(u32, f32)]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x34];
+        let put =
+            |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(&mut b, 0, 3);
+        put(&mut b, 0x10, 90.5f32.to_bits());
+        put(&mut b, 0x20, kills.len() as u32);
+        put(&mut b, 0x24, 4);
+        put(&mut b, 0x28, 12_000);
+        put(&mut b, 0x2c, 0x7fff_ffff);
+        put(&mut b, 0x30, reps.len() as u32);
+        for &(a, c) in kills {
+            b.extend_from_slice(&a.to_le_bytes());
+            b.extend_from_slice(&c.to_le_bytes());
+        }
+        for &(g, f) in reps {
+            b.extend_from_slice(&g.to_le_bytes());
+            b.extend_from_slice(&f.to_bits().to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn the_block_reads_its_head_and_both_tables() {
+        let b = block(&[(7, 2)], &[(11, -0.3), (12, 0.65)]);
+        let stats = PlayerStats::from_block(&b).expect("a whole block");
+        assert_eq!(stats.total_missions, 3);
+        assert_eq!(stats.total_time_seconds, 90.5);
+        assert_eq!((stats.level, stats.worth), (4, 12_000));
+        assert_eq!(stats.next_level_requirement, 0x7fff_ffff);
+        assert_eq!(stats.ship_kills, [(7, 2)]);
+        assert_eq!(stats.reputations, [(11, -0.3), (12, 0.65)]);
+        // Fewer bytes than the counts say: dropped.
+        assert_eq!(PlayerStats::from_block(&b[..b.len() - 1]), None);
+        assert_eq!(PlayerStats::from_block(&b[..0x30]), None);
+    }
+
+    #[test]
+    fn the_request_timer_asks_once_a_second() {
+        let mut sheet = NnPlayerInfo {
+            stats_request_timer: 1.0,
+            ..NnPlayerInfo::default()
+        };
+        // The constructor's 1 s: the first frame asks.
+        assert!(sheet.step_stats_timer(0.25));
+        assert_eq!(sheet.stats_request_timer, 0.25);
+        assert!(!sheet.step_stats_timer(0.5));
+        assert!(!sheet.step_stats_timer(0.25), "exactly 1 s waits");
+        assert!(sheet.step_stats_timer(0.5));
+        assert_eq!(sheet.stats_request_timer, 0.5);
+    }
 
     #[test]
     fn bands_and_colours_follow_the_attitude() {

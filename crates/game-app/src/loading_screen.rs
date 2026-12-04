@@ -5,9 +5,17 @@
 //!
 //! The bar shows (and is active) only while the loading screen runs
 //! (`G_LoadingScreenStarted`), which [`LoadingScreen::set_started`] hands
-//! the window. The screen's own draw, its startup image and its progress
-//! steps come with the boot sequence's drawing.
+//! the window.
+//!
+//! The screen itself ([`LoadingScreen`], `G_LoadingScreen`) draws whole
+//! frames from inside the loads: a start (`LoadingScreenStart`) draws one
+//! at once, and each `RefreshLoadingProgress` ([`LoadingScreen::refresh`])
+//! one more when a twentieth of a second has passed, through the
+//! interface's [`Interface::present_loading_frame`]
+//! ([`neuron_client::engine::loading_frame`]). The startup image is not
+//! set (D1105).
 
+use neuron_client::engine::loading_frame::LoadingFrame;
 use neuron_client::ui::children::{
     StaticInit, TextInit, create_static_control, create_text_control,
 };
@@ -15,6 +23,8 @@ use neuron_client::ui::control::{WinControl, base};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, Widget};
 use neuron_core::math::{Matrix, Vector};
+
+use crate::client::Interface;
 
 /// The window's name and class name.
 pub const NAME: &[u8] = b"LoadingProgressBar";
@@ -42,6 +52,28 @@ pub struct LoadingProgressBar {
 }
 
 impl LoadingProgressBar {
+    /// `LoadingScreen::Update`'s step of the bar: a negative `dt` resets
+    /// the phase and the fraction; otherwise the phase advances by `dt`
+    /// (the sum kept unrounded while the period is taken off it) and the
+    /// fraction is `dt` capped at 1 (an unordered `dt` gives 1).
+    pub fn advance(&mut self, dt: f32) {
+        if dt < 0.0 {
+            self.phase = 0.0;
+            self.fraction = 0.0;
+            return;
+        }
+        let period = f64::from(self.period);
+        let mut phase = f64::from(dt) + f64::from(self.phase);
+        self.phase = phase as f32;
+        if phase > period {
+            while phase > period {
+                phase -= period;
+            }
+            self.phase = phase as f32;
+        }
+        self.fraction = if dt < 1.0 { dt } else { 1.0 };
+    }
+
     /// The constructor: a period of 3 s, inactive.
     #[must_use]
     pub fn new() -> Self {
@@ -190,13 +222,59 @@ pub fn start_from_interface(ui: &mut Ui) {
     }
 }
 
-/// The loading screen (`LoadingScreen`): the parts the interface sees.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `LoadingScreen::Refresh`'s least time between two of its frames: an
+/// update runs only when `0.05f < |dt|`.
+const MIN_UPDATE_SECONDS: f32 = 0.05;
+/// `Refresh` starts an unstarted screen more than this long after its
+/// reset.
+const START_AFTER_RESET_SECONDS: f64 = 2.0;
+
+/// The loading screen (`LoadingScreen`, `G_LoadingScreen`).
+///
+/// Its times are the client clock's seconds (`Timing::read`) where the
+/// reference keeps the counter's ticks and converts their difference
+/// (`Timing::seconds(Now - Then)`); the two tests compare those
+/// differences with 2 s and 0.05 s.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoadingScreen {
     /// `+0x24`: the bar, once made.
     pub progress_bar: Option<NodeId>,
     /// `G_LoadingScreenStarted`.
     pub started: bool,
+    /// `+0x10`: when `LoadingScreenReset` last ran.
+    pub reset_time: f64,
+    /// `+0x18`: when `Update` last ran.
+    pub last_update_time: f64,
+    /// `+0x21`: the black clear when there is no startup image.
+    pub clear: bool,
+    /// `+0x22`: the bar is drawn.
+    pub show_bar: bool,
+    /// `+0x23`: `LoadingScreenShutdown` ran.
+    pub disabled: bool,
+    /// `G_LoadingScreenUpdateCount` and `G_LoadingScreenSkipCount`.
+    pub update_count: u32,
+    pub skip_count: u32,
+    /// The frames `Update` presented (port only: the slow-frame record's
+    /// count, [`crate::oracle::timing`]).
+    pub presented: u32,
+}
+
+impl Default for LoadingScreen {
+    /// The constructor: the clear and the bar on, not started.
+    fn default() -> Self {
+        Self {
+            progress_bar: None,
+            started: false,
+            reset_time: 0.0,
+            last_update_time: 0.0,
+            clear: true,
+            show_bar: true,
+            disabled: false,
+            update_count: 0,
+            skip_count: 0,
+            presented: 0,
+        }
+    }
 }
 
 impl LoadingScreen {
@@ -221,14 +299,16 @@ impl LoadingScreen {
     }
 
     /// `LoadingScreenReset`, which the space and base frames call at their
-    /// end: the screen no longer started, so the bar hides. The reset's
-    /// timer, clear flag and show-bar flag have no port state (the screen's
-    /// `Refresh` is not ported).
-    pub fn reset(&mut self, ui: Option<&mut Ui>) {
+    /// end: the time kept, the screen no longer started (so the bar hides),
+    /// the clear off and the bar on.
+    pub fn reset(&mut self, ui: Option<&mut Ui>, now: f64) {
+        self.reset_time = now;
         match ui {
             Some(ui) => self.set_started(ui, false),
             None => self.started = false,
         }
+        self.clear = false;
+        self.show_bar = true;
     }
 
     /// `G_LoadingScreenStarted` set (by the screen's start and stop), and
@@ -241,5 +321,188 @@ impl LoadingScreen {
         {
             bar.started = started;
         }
+    }
+
+    /// `LoadingScreenSetClear(1)` and `LoadingScreenStart`: the clear on,
+    /// the screen started and its frame drawn at once with the bar's phase
+    /// reset (`Update(-1)`).
+    pub fn start<I: Interface + ?Sized>(&mut self, interface: &mut I, now: f64) {
+        self.clear = true;
+        self.start_screen(interface, now);
+    }
+
+    /// `LoadingScreenStart` alone (and `Slot01`): the screen started and
+    /// its frame drawn at once with the bar's phase reset (`Update(-1)`).
+    pub fn start_screen<I: Interface + ?Sized>(&mut self, interface: &mut I, now: f64) {
+        self.started = true;
+        if let Some(ui) = interface.ui() {
+            self.set_started(ui, true);
+        }
+        self.update(interface, now, -1.0);
+    }
+
+    /// `LoadingScreen::Refresh` (`RefreshLoadingProgress`): nothing once
+    /// shut down; an unstarted screen starts (`Slot01`) once more than 2 s
+    /// have passed since its reset; a started one draws a frame when more
+    /// than 0.05 s have passed since its last (the time stored as a float
+    /// for the frame, compared unrounded), else counts a skip.
+    pub fn refresh<I: Interface + ?Sized>(&mut self, interface: &mut I, now: f64) {
+        if self.disabled {
+            return;
+        }
+        if !self.started {
+            if now - self.reset_time > START_AFTER_RESET_SECONDS {
+                self.start_screen(interface, now);
+            }
+            return;
+        }
+        let seconds = now - self.last_update_time;
+        let dt = seconds as f32;
+        if f64::from(MIN_UPDATE_SECONDS) < seconds.abs() {
+            self.update(interface, now, dt);
+            self.update_count += 1;
+        } else {
+            self.skip_count += 1;
+        }
+    }
+
+    /// `LoadingScreen::Update(dt)`: the time kept, then one frame (see
+    /// [`neuron_client::engine::loading_frame`]): the clear (no startup
+    /// image is set in the port), and while the screen runs with its bar
+    /// shown, the bar's phase advanced by `dt` modulo its period (a
+    /// negative `dt` resets it), its fraction `dt` capped at 1, the
+    /// materials ticked by the fraction, the mesh drawn and the caption in
+    /// the pulse's idle colour.
+    pub fn update<I: Interface + ?Sized>(&mut self, interface: &mut I, now: f64, dt: f32) {
+        if self.disabled {
+            return;
+        }
+        self.last_update_time = now;
+        let mut draws = Vec::new();
+        let mut fraction = 0.0;
+        let bar_shows = self.show_bar && self.started;
+        if bar_shows
+            && let Some(id) = self.progress_bar
+            && let Some(ui) = interface.ui()
+            && let Some(bar) = ui.widget_mut::<LoadingProgressBar>(id)
+        {
+            bar.advance(dt);
+            fraction = bar.fraction;
+            let (mesh, text) = (bar.bar, bar.text);
+            if let Some(mesh) = mesh {
+                draws.push(mesh);
+            }
+            if let Some(text) = text {
+                let colour = neuron_client::ui::pulse::palette::IDLE;
+                ui.property(text, Property::Colour(colour.to_le_bytes(), true));
+                draws.push(text);
+            }
+        }
+        let frame = LoadingFrame {
+            clear: self.clear,
+            bar: bar_shows.then_some((&draws[..], fraction)),
+        };
+        if interface.present_loading_frame(frame) {
+            self.presented = self.presented.wrapping_add(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neuron_client::ui::widescreen::Surface;
+
+    /// An interface that notes the loading frames asked of it.
+    struct Frames {
+        ui: Ui,
+        frames: Vec<(bool, Option<(usize, f32)>)>,
+    }
+
+    impl Interface for Frames {
+        fn ui(&mut self) -> Option<&mut Ui> {
+            Some(&mut self.ui)
+        }
+        fn present_loading_frame(&mut self, frame: LoadingFrame<'_>) -> bool {
+            self.frames
+                .push((frame.clear, frame.bar.map(|(d, t)| (d.len(), t))));
+            true
+        }
+    }
+
+    fn interface() -> (Frames, LoadingScreen) {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut screen = LoadingScreen::default();
+        screen.create_progress_bar(&mut ui);
+        let frames = Frames {
+            ui,
+            frames: Vec::new(),
+        };
+        (frames, screen)
+    }
+
+    fn bar(f: &mut Frames, screen: &LoadingScreen) -> (f32, f32, bool) {
+        let b =
+            f.ui.widget::<LoadingProgressBar>(screen.progress_bar.unwrap())
+                .unwrap();
+        (b.phase, b.fraction, b.started)
+    }
+
+    #[test]
+    fn the_bars_phase_wraps_by_its_period_and_its_fraction_is_capped() {
+        let mut b = LoadingProgressBar::new();
+        b.advance(0.5);
+        assert_eq!((b.phase, b.fraction), (0.5, 0.5));
+        b.advance(7.0);
+        // 7.5 less two periods of 3.
+        assert_eq!((b.phase, b.fraction), (1.5, 1.0));
+        b.advance(f32::NAN);
+        assert_eq!(b.fraction, 1.0, "unordered gives 1");
+        b.advance(-1.0);
+        assert_eq!((b.phase, b.fraction), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_start_draws_at_once_and_a_refresh_draws_after_a_twentieth_of_a_second() {
+        let (mut f, mut screen) = interface();
+        screen.reset(Some(&mut f.ui), 10.0);
+        assert!(!screen.clear, "the reset drops the clear");
+        // `LoadingScreenSetClear(1)`, `LoadingScreenStart`: the bar reset
+        // and shown in a cleared frame.
+        screen.start(&mut f, 10.5);
+        assert_eq!(f.frames, [(true, Some((2, 0.0)))]);
+        assert_eq!(bar(&mut f, &screen), (0.0, 0.0, true));
+        // Within 0.05 s: skipped.
+        screen.refresh(&mut f, 10.55);
+        assert_eq!((screen.update_count, screen.skip_count), (0, 1));
+        assert_eq!(f.frames.len(), 1);
+        // Past it: a frame by the time since the last.
+        screen.refresh(&mut f, 10.75);
+        assert_eq!(screen.update_count, 1);
+        assert_eq!(f.frames[1], (true, Some((2, 0.25))));
+        assert_eq!(bar(&mut f, &screen), (0.25, 0.25, true));
+        assert_eq!(screen.presented, 2);
+        // Without the bar: the clear alone.
+        screen.show_bar = false;
+        screen.refresh(&mut f, 11.0);
+        assert_eq!(f.frames[2], (true, None));
+        // Shut down: nothing.
+        screen.disabled = true;
+        screen.refresh(&mut f, 12.0);
+        assert_eq!(f.frames.len(), 3);
+    }
+
+    #[test]
+    fn an_unstarted_screen_starts_two_seconds_after_its_reset() {
+        let (mut f, mut screen) = interface();
+        screen.reset(Some(&mut f.ui), 100.0);
+        screen.refresh(&mut f, 102.0);
+        assert!(!screen.started, "two seconds exactly stays");
+        assert!(f.frames.is_empty());
+        screen.refresh(&mut f, 102.5);
+        assert!(screen.started);
+        // `Slot01` leaves the clear as the reset set it.
+        assert_eq!(f.frames, [(false, Some((2, 0.0)))]);
+        assert!(bar(&mut f, &screen).2, "the bar told");
     }
 }

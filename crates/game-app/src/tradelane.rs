@@ -30,9 +30,12 @@
 //!
 //! The effects (`CliCreateEffectOneShotOn` and its world, camera and
 //! tunnel forms, the companions' stops, the glow's intensity) are counted
-//! in [`TradeLanes::effects`] by name and not played; a created companion
-//! counts as alive until its stop. The exit's lane name for the NeuroNet
-//! arrival text is kept in [`TradeLanes::arrival_text`] (D1726).
+//! in [`TradeLanes::effects`] by name and kept in order in
+//! [`TradeLanes::requests`], which the space frame makes
+//! ([`crate::lane_effects`]); the companions' liveness comes back through
+//! [`TradeLanes::note_alive`]. The exit's lane name for the NeuroNet
+//! arrival text is kept in [`TradeLanes::arrival_text`], which the client
+//! shows after the space frame (D1726).
 
 use std::collections::BTreeMap;
 
@@ -309,16 +312,77 @@ pub struct TradeLanes {
     /// process (`G_TlHpCached`).
     hardpoints: Option<(Vector, Vector)>,
     companions: BTreeMap<u32, TradeLaneCompanion>,
-    /// The effect calls made, by name, with their count (not played,
-    /// D1726).
+    /// The effect calls made, by name, with their count.
     pub effects: BTreeMap<&'static str, u32>,
+    /// The effect calls made since the space frame last took them, in
+    /// order ([`TradeLanes::take_effects`]).
+    pub requests: Vec<LaneEffect>,
     /// The lane's space name the last exit announced
-    /// (`NnArrivalTextShowNamed`), for the NeuroNet arrival text to take
-    /// (D1726).
+    /// (`NnArrivalTextShowNamed`), which the client takes after the space
+    /// frame (D1726).
     pub arrival_text: Option<u32>,
 }
 
+/// An effect call of the lanes, which the space frame makes with its
+/// effects ([`crate::lane_effects`]; the lane code runs where the effects
+/// are not at hand, in the server's deliveries and the detach tick).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LaneEffect {
+    /// `CliCreateEffectOneShotOn` with the standard factory at the ship's
+    /// engine index, identity, no companion: the enter, ship exit and
+    /// ship disrupt effects.
+    OnShip { ship: GameobjKey, effect: u32 },
+    /// `tl_ship_travel` likewise, into the ship's lane companion (`+0x164`).
+    ShipTravel { ship: GameobjKey, effect: u32 },
+    /// `tl_player_travel` on the tunnel factory into the player's tunnel
+    /// companion (`+0x174`): the tunnel particle is not ported (D1726).
+    PlayerTravel { ship: GameobjKey, effect: u32 },
+    /// `CliCreateEffectWorldOneShotOn` with the standard factory at a
+    /// world point, zero velocity: the ship splash.
+    World { effect: u32, at: Vector },
+    /// `TlPlayerCameraOneShot`: the camera-particles factory at
+    /// `(0, 0, -radius)` of the ship's physical radius.
+    Camera { ship: GameobjKey, effect: u32 },
+    /// The ship's effects off it: the player's tunnel companion stopped and
+    /// cleared (`tunnel`), a live lane companion taken off the ship's
+    /// effect list.
+    ShipOff { ship: GameobjKey, tunnel: bool },
+    /// The node's `tl_ring_active` on the ring's engine index at its lane
+    /// hardpoint, into the node's companion (`+0x30`).
+    RingActive {
+        node: usize,
+        ring: GameobjKey,
+        effect: u32,
+        local: Vector,
+    },
+    /// `TlNotifyGlowScale`: the node's effect's intensity.
+    RingGlow { node: usize, glow: f32 },
+    /// The node's companion stopped and cleared.
+    RingOff { node: usize },
+}
+
 impl TradeLanes {
+    /// The effect calls made since the last take, in order.
+    pub fn take_effects(&mut self) -> Vec<LaneEffect> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// `CreateEffectCompanionAlive` of the nodes' ring effects and the
+    /// ships' lane effects as the space frame's companions answer it: an
+    /// effect that ended is no longer alive, so the node's may start again.
+    pub fn note_alive(&mut self, ring: impl Fn(usize) -> bool, lane: impl Fn(GameobjKey) -> bool) {
+        for (r, node) in self.rings.iter_mut().enumerate() {
+            if node.ring_effect && !ring(r) {
+                node.ring_effect = false;
+            }
+        }
+        for (&ship, state) in &mut self.ships {
+            if state.lane_effect && !lane(ship) {
+                state.lane_effect = false;
+            }
+        }
+    }
+
     /// Takes the trade-lane companions of the client archetypes.
     pub fn set_companions(&mut self, cli: &CliArchDb) {
         self.companions = cli
@@ -383,11 +447,12 @@ impl TradeLanes {
 
     /// An effect call: none for an empty id (`ID_String::IsEmpty`),
     /// otherwise counted; true when made.
-    fn effect(&mut self, name: &'static str, id: u32) -> bool {
+    fn effect(&mut self, name: &'static str, id: u32, request: LaneEffect) -> bool {
         if id == 0 {
             return false;
         }
         *self.effects.entry(name).or_default() += 1;
+        self.requests.push(request);
         true
     }
 
@@ -581,6 +646,10 @@ impl TradeLanes {
     /// cleared.
     fn leave_ring_effects(&mut self, view: &LaneView<'_>, ship: GameobjKey) {
         let player = Self::is_player(view, ship);
+        self.requests.push(LaneEffect::ShipOff {
+            ship,
+            tunnel: player,
+        });
         let lane = self.lane(ship);
         if player {
             lane.tunnel_effect = false;
@@ -601,9 +670,15 @@ impl TradeLanes {
         }
         self.lane(ship).flags_185 |= F185_SPLASH | F185_ENTER;
         if player && c.player_enter != 0 {
-            self.effect("tl_player_enter", c.player_enter);
+            let effect = c.player_enter;
+            self.effect(
+                "tl_player_enter",
+                effect,
+                LaneEffect::OnShip { ship, effect },
+            );
         } else {
-            self.effect("tl_ship_enter", c.ship_enter);
+            let effect = c.ship_enter;
+            self.effect("tl_ship_enter", effect, LaneEffect::OnShip { ship, effect });
         }
     }
 
@@ -617,10 +692,20 @@ impl TradeLanes {
         }
         self.lane(ship).flags_184 |= F184_TRAVEL;
         if player {
-            let made = self.effect("tl_player_travel", c.player_travel);
+            let effect = c.player_travel;
+            let made = self.effect(
+                "tl_player_travel",
+                effect,
+                LaneEffect::PlayerTravel { ship, effect },
+            );
             self.lane(ship).tunnel_effect = made;
         } else {
-            let made = self.effect("tl_ship_travel", c.ship_travel);
+            let effect = c.ship_travel;
+            let made = self.effect(
+                "tl_ship_travel",
+                effect,
+                LaneEffect::ShipTravel { ship, effect },
+            );
             self.lane(ship).lane_effect = made;
         }
     }
@@ -637,12 +722,22 @@ impl TradeLanes {
         let ring = self.watched(view, r);
         let c = self.companion(view, ring);
         if player && c.player_splash != 0 {
-            self.effect("tl_player_splash", c.player_splash);
+            let effect = c.player_splash;
+            self.effect(
+                "tl_player_splash",
+                effect,
+                LaneEffect::Camera { ship, effect },
+            );
             return;
         }
         let side = self.flags_184(ship) & F184_SIDE_KEY;
-        let _ = self.lane_hardpoint(view, ring, side);
-        self.effect("tl_ship_splash", c.ship_splash);
+        let local = self.lane_hardpoint(view, ring, side);
+        let at = transform_xform(
+            &ring.map_or(Transform::IDENTITY, |k| view.transform(k)),
+            local,
+        );
+        let effect = c.ship_splash;
+        self.effect("tl_ship_splash", effect, LaneEffect::World { effect, at });
     }
 
     /// `TlOneshot14bf0(Ring, Ship, bAnnounce)`: the exit once (`+0x185`
@@ -683,11 +778,21 @@ impl TradeLanes {
             lane.flags_184 &= !F184_TUNNEL_CARRIED;
         }
         self.lane(ship).lane_effect = false;
+        self.requests.push(LaneEffect::ShipOff {
+            ship,
+            tunnel: player,
+        });
         if player && c.player_exit != 0 {
-            self.effect("tl_player_exit", c.player_exit);
+            let effect = c.player_exit;
+            self.effect(
+                "tl_player_exit",
+                effect,
+                LaneEffect::Camera { ship, effect },
+            );
             return;
         }
-        self.effect("tl_ship_exit", c.ship_exit);
+        let effect = c.ship_exit;
+        self.effect("tl_ship_exit", effect, LaneEffect::OnShip { ship, effect });
     }
 
     /// `TlLeaveOneshot14f20`: leaving a lane early unless the exit ran:
@@ -707,13 +812,27 @@ impl TradeLanes {
             lane.tunnel_effect = false;
         }
         self.lane(ship).lane_effect = false;
+        self.requests.push(LaneEffect::ShipOff {
+            ship,
+            tunnel: player,
+        });
         let lane_idle = true;
         if lane_idle {
             self.oneshot_exit(view, r, ship, false);
         } else if player && c.player_disrupt != 0 {
-            self.effect("tl_player_disrupt", c.player_disrupt);
+            let effect = c.player_disrupt;
+            self.effect(
+                "tl_player_disrupt",
+                effect,
+                LaneEffect::Camera { ship, effect },
+            );
         } else {
-            self.effect("tl_ship_disrupt", c.ship_disrupt);
+            let effect = c.ship_disrupt;
+            self.effect(
+                "tl_ship_disrupt",
+                effect,
+                LaneEffect::OnShip { ship, effect },
+            );
         }
         self.lane(ship).flags_185 |= F185_SPLASH | F185_EXIT;
     }
@@ -888,8 +1007,21 @@ impl TradeLanes {
             probe_ship = Some(view.position(ship));
             if !self.rings[r].ring_effect && self.rings[r].active {
                 let c = self.companion(view, ring);
-                let _ = self.lane_hardpoint(view, ring, side);
-                let made = self.effect("tl_ring_active", c.ring_active);
+                let local = self.lane_hardpoint(view, ring, side);
+                let effect = c.ring_active;
+                let made = match ring {
+                    Some(owner) => self.effect(
+                        "tl_ring_active",
+                        effect,
+                        LaneEffect::RingActive {
+                            node: r,
+                            ring: owner,
+                            effect,
+                            local,
+                        },
+                    ),
+                    None => false,
+                };
                 self.rings[r].ring_effect = made;
             }
         }
@@ -902,6 +1034,7 @@ impl TradeLanes {
         // `TlNotifyGlowScale`: the ring effect's intensity.
         if self.rings[r].ring_effect {
             *self.effects.entry("tl_ring_active_intensity").or_default() += 1;
+            self.requests.push(LaneEffect::RingGlow { node: r, glow });
         }
         true
     }
@@ -926,6 +1059,7 @@ impl TradeLanes {
             }
         }
         self.rings[r].ring_effect = false;
+        self.requests.push(LaneEffect::RingOff { node: r });
     }
 
     // ---- The entry points.
@@ -1058,6 +1192,10 @@ impl TradeLanes {
                 let lane = self.lane(player);
                 lane.lane_effect = false;
                 lane.tunnel_effect = false;
+                self.requests.push(LaneEffect::ShipOff {
+                    ship: player,
+                    tunnel: true,
+                });
             }
         }
         let mut cursor: Option<RingIndex> = None;

@@ -34,7 +34,7 @@ pub const DISPLAY: (u32, u32, i32) = (0x400, 0x300, 0x20);
 
 /// The files of one run (`kStreamFiles`), in stream order, without the
 /// C++'s `server.jsonl`.
-pub const FILES: [&str; 8] = [
+pub const FILES: [&str; 9] = [
     "session.jsonl",
     "tree.jsonl",
     "keymap.jsonl",
@@ -43,6 +43,7 @@ pub const FILES: [&str; 8] = [
     "audio.jsonl",
     "effects.jsonl",
     "rand.jsonl",
+    "mission.jsonl",
 ];
 
 /// One oracle run of the port's client: the script, the output folder and
@@ -64,6 +65,9 @@ pub struct OracleRun {
     pub effects: Vec<String>,
     /// `rand.jsonl`: the thread's `rand` draws ([`Self::take_draws`]).
     pub rand: Vec<String>,
+    /// `mission.jsonl`: the in-process server's live mission trace, taken
+    /// after each local-server tick ([`crate::session::Session::take_mission_trace`]).
+    pub mission: Vec<String>,
 }
 
 impl OracleRun {
@@ -96,6 +100,7 @@ impl OracleRun {
             audio: audio::AudioLog::new(),
             effects: Vec::new(),
             rand: Vec::new(),
+            mission: Vec::new(),
         })
     }
 
@@ -132,7 +137,7 @@ impl OracleRun {
         }
     }
 
-    /// The eight files written, each line ended by `\n`.
+    /// The nine files written, each line ended by `\n`.
     ///
     /// # Errors
     ///
@@ -144,7 +149,7 @@ impl OracleRun {
             .chain(self.script.scene_dumps())
             .cloned()
             .collect();
-        let streams: [&[String]; 8] = [
+        let streams: [&[String]; 9] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
@@ -153,6 +158,7 @@ impl OracleRun {
             &self.audio.lines,
             &self.effects,
             &self.rand,
+            &self.mission,
         ];
         for (name, lines) in FILES.iter().zip(streams) {
             let mut file = std::fs::File::create(self.out.join(name))?;

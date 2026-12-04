@@ -28,6 +28,9 @@ pub const OPT_BACKGROUND: u32 = 0x19;
 pub const OPT_OBJECTS: u32 = 0x1b;
 /// `kGameOptShips`, "SHIPS".
 pub const OPT_SHIPS: u32 = 0x1d;
+/// The `SHADOWS` game option (`kGameOptShadows`, 0x2b, default on), which
+/// `RoomControlDrawShadow` asks.
+pub const OPT_SHADOWS: u32 = 0x2b;
 
 /// The most lights a frame keeps (`FrameLights`' 0x80 slots).
 const MAX_FRAME_LIGHTS: usize = 0x80;

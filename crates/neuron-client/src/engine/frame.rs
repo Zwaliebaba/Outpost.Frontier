@@ -279,6 +279,8 @@ pub struct FrameReport {
     pub room_backdrops: usize,
     /// Room objects drawn with at least one light linked.
     pub room_lit_objects: usize,
+    /// Room objects drawn with their blob shadow ([`RoomObjectDraw::shadow`]).
+    pub room_shadows: usize,
     /// The room's characters ([`RoomScene::characters`]), drawn or not.
     pub room_characters: usize,
     /// Deformable models drawn.
@@ -314,7 +316,7 @@ pub struct FrameReport {
 /// `EndSceneHalf`'s states through the immediate-mode layer: fog off,
 /// depth write on, blending off, the depth test on, `LESSEQUAL`, back
 /// faces culled.
-fn end_scene<B: Backend>(layer: &mut Win3dLayer, pipe: &mut FfPipeline<'_, B>) {
+pub(super) fn end_scene<B: Backend>(layer: &mut Win3dLayer, pipe: &mut FfPipeline<'_, B>) {
     layer.disable(pipe, capability::FOG);
     layer.set_depth_write(pipe, 1);
     layer.disable(pipe, capability::BLEND);
@@ -776,6 +778,20 @@ impl<B: Backend + 'static> Engine<B> {
                         b.set_record_tag_context(1)
                     });
                     let object = &objects[i];
+                    // `FObjectShip::DrawOpaque` and
+                    // `FDealerShipObject::DrawOpaque`: the shadow first
+                    // (`RoomControlDrawShadow`'s fading draw), then the
+                    // object.
+                    if let (Some(height), Some(appearance)) =
+                        (object.shadow, self.appearance.as_mut())
+                    {
+                        let shadow = crate::render::appearance::shadow::ShadowInstance {
+                            instance: object.root.index() as usize,
+                            radius: height,
+                        };
+                        appearance.draw_fading_shadows(&mut services, camera, &[shadow]);
+                        report.room_shadows += 1;
+                    }
                     services.set_render_state(RS_FOGENABLE, u32::from(object.fog));
                     if let Some(lighting) = &object.lighting {
                         let pipe = &mut services.stack.shading.device.lights;
@@ -794,13 +810,30 @@ impl<B: Backend + 'static> Engine<B> {
                     // and not drawn.
                     let instance = object.root.index() as usize;
                     match object.render {
-                        0 => services.render_instance(
-                            &mut *camera,
-                            instance,
-                            1.0,
-                            DRAW_PICK_SWITCH,
-                            None,
-                        ),
+                        0 => {
+                            let envmap = if object.envmap {
+                                self.appearance
+                                    .as_ref()
+                                    .and_then(|a| a.override_material(4).ok())
+                            } else {
+                                None
+                            };
+                            if envmap.is_some() {
+                                services.stack.shading.values.set(
+                                    object.root.index().cast_signed(),
+                                    crate::render::material::surface::InstanceValue::Name(
+                                        b"envmapbasic".to_vec(),
+                                    ),
+                                );
+                            }
+                            services.render_instance(
+                                &mut *camera,
+                                instance,
+                                1.0,
+                                DRAW_PICK_SWITCH,
+                                envmap,
+                            );
+                        }
                         1 | 2 => {
                             report.room_backdrops += 1;
                             if let Some(appearance) = self.appearance.as_mut() {
@@ -1256,7 +1289,7 @@ fn draw_cursor<B: Backend + 'static>(
 /// Every screen-quad list the UI draw filled, flushed to the device in
 /// key order, standing for the renderables' `ScreenQuadFlush` of their
 /// own lists (D452).
-fn flush_quads<B: Backend>(
+pub(super) fn flush_quads<B: Backend>(
     quads: &mut QuadBatcher,
     shading: &mut crate::render::material::Shading<B>,
 ) -> usize {

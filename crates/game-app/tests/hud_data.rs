@@ -1063,6 +1063,7 @@ fn the_contact_list_and_the_target_in_flight() {
                     objects: None,
                     fires: &mut Vec::new(),
                     voices: &mut Vec::new(),
+                    toggles: &mut hud::status::StatusToggles::default(),
                 },
             );
             // The client's order: the interface's update, then the space

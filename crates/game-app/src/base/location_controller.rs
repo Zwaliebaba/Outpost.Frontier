@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use game_sim::data::base::{BaseDataList, MarketGood};
 use game_sim::data::goods::GoodList;
 use game_sim::protocol::to_server::{
-    ClientMessage, EnterBase, EnterLocation, ExitBase, ExitLocation, RequestBaseInfo,
-    RequestLocationInfo,
+    ClientMessage, EnterBase, EnterLocation, ExitBase, ExitLocation, GfSelectObject,
+    RequestBaseInfo, RequestLocationInfo,
 };
 
 use game_sim::protocol::base_props::CharacterProperties;
@@ -64,6 +64,46 @@ pub trait LocationServer {
     /// `WaitForServerResponse(flag, 5.0f, 60.0f)`: the server pumped until
     /// `done` holds or the wait ends; whether `done` holds then.
     fn wait(&mut self, done: &dyn Fn(&LocationDb) -> bool) -> bool;
+
+    /// `LoadLocationBase`'s solar: with the local server
+    /// (`GetLocalServerInterface`), the id (`CreateID`) of the nickname of
+    /// the first object of the player's system's file
+    /// (`GetPlayerStarSystemIdbaseline`) whose `base` is `base`; 0 without
+    /// the server, the system or such an object.
+    fn base_solar(&mut self, base: u32) -> u32 {
+        let _ = base;
+        0
+    }
+    /// The base's system (`Universe::get_base(base)->SystemId`) and that
+    /// system's own `visit` byte (`ISystem::GetVisit`); `None` without
+    /// the base or the system.
+    fn base_system(&mut self, base: u32) -> Option<(u32, u8)> {
+        let _ = base;
+        None
+    }
+    /// `GetPlayerVisitFlagsbaseline(id)`: 0 for an id with no entry.
+    fn visit_flags(&mut self, id: u32) -> u8 {
+        let _ = id;
+        0
+    }
+    /// `SetPlayerVisitFlagsbaseline(id, flags, true)`: unless the entry
+    /// already has every bit, the flags stored and the server told
+    /// (`SetVisitedState`).
+    fn set_visit_flags(&mut self, id: u32, flags: u8) {
+        let _ = (id, flags);
+    }
+}
+
+/// A mark in the player's visit flags the bar's calls asked for, made
+/// through the controller's server after the bar's step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisitMark {
+    /// The base's solar with the flag (`NavBar`'s dealer and ship dealer
+    /// tabs: `GetClientLocationBaseSolarId`, its flags `| flag`).
+    Base(u8),
+    /// A character's faction met (`FCharacterObject::Slot12`: unless bit 0
+    /// is set, the flags `| 0x41`).
+    Faction(u32),
 }
 
 /// What the NavBar's launch asked for.
@@ -88,8 +128,8 @@ pub trait LocationHost {
     fn location_audio_record(&mut self, _location: u32, _keep_audio: bool) {}
     /// The C runtime's `rand` (the base's news item).
     fn rand(&mut self) -> i32;
-    /// After a base's rooms, mirrors and market: the base's solar and its
-    /// visit flags, `StoryStarForgetLastObjective`.
+    /// After a base's rooms, mirrors, market, solar and its visit flags:
+    /// `StoryStarForgetLastObjective`.
     fn base_loaded(&mut self, base: u32);
     /// A synchronisation failed: single player quits, multiplayer is
     /// disconnected.
@@ -273,6 +313,11 @@ pub trait LocationHost {
     fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
         Vec::new()
     }
+    /// The visit marks the bar's calls asked for since the last take, in
+    /// order.
+    fn take_visit_marks(&mut self) -> Vec<VisitMark> {
+        Vec::new()
+    }
 }
 
 /// The controller's server over the client's link: the messages through
@@ -307,6 +352,79 @@ where
         let session = self.session.as_deref_mut();
         wait_for_server_response(self.link, session, |r| done(&r.location), self.now);
         done(&self.link.receiver.location)
+    }
+
+    /// The system's file read through the session's data (single player:
+    /// the local server's universe).
+    ///
+    /// The player's system is `G_PlayerStarSystemId`: the selected
+    /// character's base's system when it is in a base (`SetPlayerBaseId`
+    /// stores it), else its system; 0 without a selected character. In
+    /// multiplayer the port's client has no universe of its own (P6.1).
+    fn base_solar(&mut self, base: u32) -> u32 {
+        let Some(world) = self.session.as_deref().map(Session::world_ref) else {
+            return 0;
+        };
+        let Some(selected) = self.link.receiver.login.selected.as_ref() else {
+            return 0;
+        };
+        let system = if selected.base_id & 0x3fff_ffff != 0 {
+            world
+                .data()
+                .universe
+                .bases
+                .get(&selected.base_id)
+                .map_or(0, |b| b.system)
+        } else {
+            selected.system_id
+        };
+        let (data, Some(source)) = (world.data(), world.data_source()) else {
+            return 0;
+        };
+        let Some(system) = data.universe.systems.get(&system) else {
+            return 0;
+        };
+        data.universe
+            .system_objects(
+                source,
+                system,
+                &data.strings,
+                &mut game_sim::data::Reports::default(),
+            )
+            .iter()
+            .find(|o| o.base == base)
+            .map_or(0, |o| neuron_core::id::create_id(&o.nickname))
+    }
+    fn base_system(&mut self, base: u32) -> Option<(u32, u8)> {
+        let world = self.session.as_deref().map(Session::world_ref)?;
+        let universe = &world.data().universe;
+        let system = universe.bases.get(&base)?.system;
+        Some((system, universe.systems.get(&system)?.visit))
+    }
+    fn visit_flags(&mut self, id: u32) -> u8 {
+        self.link
+            .receiver
+            .player
+            .visited
+            .get(&id)
+            .copied()
+            .unwrap_or(0)
+    }
+    fn set_visit_flags(&mut self, id: u32, flags: u8) {
+        let mut notices = Vec::new();
+        crate::hud::visits::set_visit_flags(
+            &mut self.link.receiver.player.visited,
+            id,
+            flags,
+            &mut notices,
+        );
+        for data in notices {
+            self.link.send(ToServer::Common(
+                game_sim::protocol::CommonMessage::SetVisitedState(
+                    game_sim::protocol::common::SetVisitedState { data },
+                ),
+            ));
+        }
     }
 }
 
@@ -355,6 +473,8 @@ pub struct LocationController {
     /// The bases loaded so far (`LoadLocationBase` calls), which tells a
     /// reader of a base's market that it was filled again.
     base_loads: u32,
+    /// `+0x54`: the loaded base's solar (`GetClientLocationBaseSolarId`).
+    pub base_solar: u32,
 }
 
 impl RoomSource for LocationController {
@@ -430,6 +550,15 @@ impl LocationController {
     #[must_use]
     pub fn base_loads(&self) -> u32 {
         self.base_loads
+    }
+
+    /// A loaded base's market to change (a dealer's purchase lowers its
+    /// stock, `ClientMarketRequestBuy`'s caller).
+    pub fn market_mut(&mut self, base: u32) -> Option<&mut ClientMarket> {
+        self.bases
+            .get_mut(&base)
+            .filter(|b| b.loaded)
+            .map(|b| &mut b.market)
     }
 
     /// A loaded base's market (`GetClientLocationBaseMarket`).
@@ -573,7 +702,33 @@ impl LocationController {
                 host.rand()
             });
         }
+        // With the server, the base's solar, marked visited (`| 0x1e`, the
+        // server told).
+        self.base_solar = server.base_solar(base);
+        if self.base_solar != 0 {
+            let flags = server.visit_flags(self.base_solar) | 0x1e;
+            server.set_visit_flags(self.base_solar, flags);
+        }
         host.base_loaded(base);
+    }
+
+    /// A visit mark the bar's calls asked for, through the server
+    /// (`SetPlayerVisitFlagsbaseline` with the server told).
+    pub fn mark_visit(&self, mark: VisitMark, server: &mut dyn LocationServer) {
+        match mark {
+            VisitMark::Base(flag) => {
+                if self.base_solar != 0 {
+                    let flags = server.visit_flags(self.base_solar) | flag;
+                    server.set_visit_flags(self.base_solar, flags);
+                }
+            }
+            VisitMark::Faction(faction) => {
+                let flags = server.visit_flags(faction);
+                if flags & 1 == 0 {
+                    server.set_visit_flags(faction, flags | 0x41);
+                }
+            }
+        }
     }
 
     /// `UnloadLocationBase`: the base info released, every room unloaded,
@@ -654,6 +809,11 @@ impl LocationController {
         self.drain_characters(server, host);
         let data = self.rooms.get(&room).and_then(|e| e.data.as_ref());
         host.room_entered(room, data, server.db());
+        // `RoomControlRunStartScript`'s `IServer::GFObjSelect(key, session)`
+        // inside the entry, for the start script the entry ran.
+        for key in host.take_obj_selects() {
+            server.send(ClientMessage::GfSelectObject(GfSelectObject { value: key }));
+        }
     }
 
     /// The receiver's `UpsertClientLocationRoomCharacter` forwards to the
@@ -942,6 +1102,10 @@ mod tests {
         db: LocationDb,
         sent: Vec<String>,
         answer: bool,
+        /// The player's visit flags, and each `SetPlayerVisitFlags` that
+        /// told the server.
+        visited: BTreeMap<u32, u8>,
+        visits_told: Vec<(u32, u8)>,
     }
 
     impl LocationServer for Server {
@@ -973,6 +1137,23 @@ mod tests {
         fn wait(&mut self, done: &dyn Fn(&LocationDb) -> bool) -> bool {
             done(&self.db)
         }
+        /// Base 10's solar is 0x5010; its system 0x7000 has visit byte 0.
+        fn base_solar(&mut self, base: u32) -> u32 {
+            if base == 10 { 0x5010 } else { 0 }
+        }
+        fn base_system(&mut self, base: u32) -> Option<(u32, u8)> {
+            (base == 10).then_some((0x7000, 0))
+        }
+        fn visit_flags(&mut self, id: u32) -> u8 {
+            self.visited.get(&id).copied().unwrap_or(0)
+        }
+        fn set_visit_flags(&mut self, id: u32, flags: u8) {
+            let mut notices = Vec::new();
+            crate::hud::visits::set_visit_flags(&mut self.visited, id, flags, &mut notices);
+            if !notices.is_empty() {
+                self.visits_told.push((id, flags));
+            }
+        }
     }
 
     /// Records the host's calls.
@@ -983,6 +1164,10 @@ mod tests {
         playing_rtc: Vec<u32>,
         /// The RTC ids of the sequences stopped, until taken.
         rtc_done: Vec<u32>,
+        /// The character a room's entry runs the start script of.
+        start_character: Option<u32>,
+        /// The characters selected, until taken.
+        selects: Vec<u32>,
     }
 
     impl LocationHost for Host {
@@ -1020,6 +1205,10 @@ mod tests {
         }
         fn room_entered(&mut self, room: u32, _data: Option<&RoomData>, _db: &LocationDb) {
             self.events.push(format!("entered {room}"));
+            self.selects.extend(self.start_character);
+        }
+        fn take_obj_selects(&mut self) -> Vec<u32> {
+            std::mem::take(&mut self.selects)
         }
         fn nav_bar_destroy(&mut self) {
             self.events.push("navbar destroy".to_owned());
@@ -1088,6 +1277,8 @@ mod tests {
             sound: Silent::default(),
             playing_rtc: Vec::new(),
             rtc_done: Vec::new(),
+            start_character: None,
+            selects: Vec::new(),
         };
         (c, server, host)
     }
@@ -1188,6 +1379,26 @@ mod tests {
         assert_eq!((c.current_base, c.current_room), (0, 0));
     }
 
+    /// `RoomControlRunStartScript` selects the start script's character on
+    /// the server inside the room's entry, after its info request.
+    #[test]
+    fn the_start_scripts_character_is_selected_inside_the_rooms_entry() {
+        let (mut c, mut server, mut host) = setup(true);
+        host.start_character = Some(7);
+        c.enter_base(10, &mut server, &mut host);
+        assert_eq!(
+            server.sent,
+            [
+                "EnterBase",
+                "RequestBaseInfo",
+                "EnterLocation",
+                "RequestLocationInfo",
+                "GfSelectObject"
+            ]
+        );
+        assert!(host.selects.is_empty());
+    }
+
     #[test]
     fn an_unanswered_sync_fails_and_stops() {
         let (mut c, mut server, mut host) = setup(false);
@@ -1210,6 +1421,35 @@ mod tests {
         c.queue_change(12, f32::NAN, false);
         c.tick(10.0, &mut server, &mut host);
         assert_eq!(c.current_room, 11);
+    }
+
+    /// `SetPlayerBaseIdbaseline`'s system mark and `LoadLocationBase`'s
+    /// solar mark at the base's entry, then the bar's marks: the dealer
+    /// tabs' flags on the solar (already set by the load's `0x1e`, so the
+    /// server is not told again), a character's faction met once.
+    #[test]
+    fn the_base_and_its_bar_mark_the_visit_flags() {
+        use crate::base::gameflow::{GameflowState, enter_gameflow_base};
+        let (mut c, mut server, mut host) = setup(true);
+        let mut state = GameflowState::default();
+        assert!(enter_gameflow_base(
+            &mut state,
+            &mut c,
+            10,
+            0,
+            &mut server,
+            &mut host
+        ));
+        assert_eq!(c.base_solar, 0x5010);
+        assert_eq!(server.visits_told, [(0x7000, 1), (0x5010, 0x1e)]);
+        server.visits_told.clear();
+        c.mark_visit(VisitMark::Base(4), &mut server);
+        c.mark_visit(VisitMark::Base(0x10), &mut server);
+        assert!(server.visits_told.is_empty(), "the load set 0x1e");
+        c.mark_visit(VisitMark::Base(0x20), &mut server);
+        c.mark_visit(VisitMark::Faction(0x99), &mut server);
+        c.mark_visit(VisitMark::Faction(0x99), &mut server);
+        assert_eq!(server.visits_told, [(0x5010, 0x3e), (0x99, 0x41)]);
     }
 
     #[test]

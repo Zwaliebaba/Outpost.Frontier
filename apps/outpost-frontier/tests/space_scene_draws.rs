@@ -225,6 +225,7 @@ fn a_new_game_draws_the_station_and_ships() {
         audio: game_app::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
+        mission: Vec::new(),
     };
     oracle.script.note_seed(RAND_SEED, 1000.0);
     let mut cx = ClientContext::new(
@@ -282,6 +283,7 @@ fn a_new_game_draws_the_station_and_ships() {
                     objects,
                     view,
                     tunnel: None,
+                    in_tunnel: false,
                 })
             }
             _ => game_app::space_effects::Frame::Free(effects),

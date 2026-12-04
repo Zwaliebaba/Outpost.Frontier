@@ -277,6 +277,11 @@ pub struct ContentState {
     /// The comm system (TU25's admission tables, `GGcsHandlers` and
     /// `GGcsConversations`; P3.6b, [`gcs`]).
     pub gcs: gcs::Gcs,
+    /// The live mission trace of a `+oracle` run (`mission.jsonl`, the
+    /// C++'s `OracleMissionTraceLive`): every script mission's records in
+    /// the engine's order since the client last took them; off when none
+    /// ([`mission::trace::start_live`]).
+    pub mission_live: Option<Vec<mission::trace::TraceRecord>>,
 }
 
 impl ContentState {
@@ -328,6 +333,7 @@ impl ContentState {
             next_bar_scene: bar::FIRST_SCENE_ID,
             bar_scene_bases: BTreeMap::new(),
             gcs: gcs::Gcs::default(),
+            mission_live: None,
         }
     }
 }

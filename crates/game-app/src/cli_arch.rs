@@ -26,7 +26,7 @@ use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
 
 /// The equipment sections whose companion this module keeps, and which.
-const SECTIONS: [(&[u8], Kind); 12] = [
+const SECTIONS: [(&[u8], Kind); 13] = [
     (b"Gun", Kind::Gun),
     (b"MineDropper", Kind::Launcher),
     (b"CounterMeasureDropper", Kind::Launcher),
@@ -39,6 +39,7 @@ const SECTIONS: [(&[u8], Kind); 12] = [
     (b"Tractor", Kind::Tractor),
     (b"TradeLane", Kind::TradeLane),
     (b"Engine", Kind::Engine),
+    (b"ShieldGenerator", Kind::ShieldGenerator),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,7 @@ enum Kind {
     Tractor,
     TradeLane,
     Engine,
+    ShieldGenerator,
 }
 
 /// `FCliEngine` (`CliEQEngine`, 0xac bytes): the engine's sounds and
@@ -202,6 +204,19 @@ pub enum EqCompanion {
     /// `FCliTradeLane` (`CliEQTradeLane`, 0xc8 bytes), which the client's
     /// trade lanes read ([`crate::tradelane`]).
     TradeLane(TradeLaneCompanion),
+    /// `FCliShieldGenerator` (`CliEQShieldGenerator`, 0x70 bytes).
+    ShieldGenerator {
+        /// +0x54 `shield_collapse_particle`.
+        collapse_particle: u32,
+        /// +0x58 `shield_collapse_sound`.
+        collapse_sound: u32,
+        /// +0x5c `shield_rebuilt_sound`.
+        rebuilt_sound: u32,
+        /// +0x60 `shield_hit_effects`: each line's distance threshold and
+        /// its effects' ids, in file order (`PickShieldHitEffect` picks
+        /// one by the hit's damage).
+        hit_effects: Vec<(f32, Vec<u32>)>,
+    },
 }
 
 impl EqCompanion {
@@ -229,6 +244,12 @@ impl EqCompanion {
             },
             Kind::TradeLane => Self::TradeLane(TradeLaneCompanion::default()),
             Kind::Engine => Self::Engine(Box::new(EngineCompanion::new())),
+            Kind::ShieldGenerator => Self::ShieldGenerator {
+                collapse_particle: 0,
+                collapse_sound: 0,
+                rebuilt_sound: 0,
+                hit_effects: Vec::new(),
+            },
             _ => return None,
         })
     }
@@ -299,6 +320,33 @@ impl EqCompanion {
                 }
             }
             Self::TradeLane(lane) => return lane.read(reader),
+            Self::ShieldGenerator {
+                collapse_particle,
+                collapse_sound,
+                rebuilt_sound,
+                hit_effects,
+            } => {
+                if reader.is_value(b"shield_collapse_particle") {
+                    *collapse_particle = id(reader);
+                } else if reader.is_value(b"shield_collapse_sound") {
+                    *collapse_sound = id(reader);
+                } else if reader.is_value(b"shield_rebuilt_sound") {
+                    *rebuilt_sound = id(reader);
+                } else if reader.is_value(b"shield_hit_effects") {
+                    // The threshold (value 0), then every value up to the
+                    // first empty one an effect id.
+                    let threshold = reader.value_float(0) as f32;
+                    let mut ids = Vec::new();
+                    let mut index = 1;
+                    while !reader.is_value_empty(index) {
+                        ids.push(create_id(&reader.value_string_at(index)));
+                        index += 1;
+                    }
+                    hit_effects.push((threshold, ids));
+                } else {
+                    return false;
+                }
+            }
         }
         true
     }
@@ -648,6 +696,35 @@ mod tests {
         let mut db = CliArchDb::default();
         db.read(&mut reader);
         db
+    }
+
+    #[test]
+    fn a_shield_generator_keeps_its_hit_effects_and_sounds() {
+        let db = db("[ShieldGenerator]\n\
+             nickname = gen\n\
+             shield_collapse_sound = collapse\n\
+             shield_hit_effects = 0, a\n\
+             shield_hit_effects = 25.5, b, c\n\
+             shield_rebuilt_sound = rebuilt\n");
+        let Some(EqCompanion::ShieldGenerator {
+            collapse_particle,
+            collapse_sound,
+            rebuilt_sound,
+            hit_effects,
+        }) = db.equipment(create_id(b"gen"))
+        else {
+            panic!("the generator's companion");
+        };
+        assert_eq!(*collapse_particle, 0);
+        assert_eq!(*collapse_sound, create_id(b"collapse"));
+        assert_eq!(*rebuilt_sound, create_id(b"rebuilt"));
+        assert_eq!(
+            hit_effects,
+            &vec![
+                (0.0, vec![create_id(b"a")]),
+                (25.5, vec![create_id(b"b"), create_id(b"c")]),
+            ]
+        );
     }
 
     #[test]

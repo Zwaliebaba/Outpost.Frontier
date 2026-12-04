@@ -4,15 +4,14 @@
 //! objectives and log entries in a rich-text window, and the Mission and Log
 //! toggles in single player.
 //!
-//! The port so far: the construction (`Create`'s controls in single player
-//! without the forced log), `SetMissionMode`, `RebuildHistoryText` over the
-//! history its owner sets ([`StoryStarInput`]), `Update`'s rebuild,
-//! `Draw`'s pending scroll, slot 23's open (0xEF01) and close (0xEF02), and
-//! `SetProperty`'s Mission and Log clicks. Left for later (D1160): the
-//! forced log after the player's death (its pause and its six buttons),
-//! the close button's and the forced log's other clicks, `Create`'s
-//! `NavBarCloseService`, and the best path's markers, compared without
-//! `StoryStarResolveIds`. The history's upkeep is `story_star_model`'s.
+//! After the player's death the bar forces the log open
+//! (`GetForceMissionLog`): the game is paused under it, and the reload and
+//! main menu buttons stand in for the close button and the toggles. Their
+//! choices are the client's ([`crate::client::ClientRequest::LoadAutosave`],
+//! `OpenLoadSave(3)`, `QuitRequested`). The multiplayer rows (respawn, new
+//! player, new server) are P6.1's; the best path's markers are compared
+//! without `StoryStarResolveIds` (D1260). The history's upkeep is
+//! `story_star_model`'s.
 
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup, load_ids};
@@ -69,8 +68,9 @@ fn v(x: f32, y: f32, z: f32) -> Vector {
 pub struct StoryStarInput {
     /// `SinglePlayer()`.
     pub single_player: bool,
-    /// `NN_MainButton::GetForceMissionLog()` (the player died); its path is
-    /// D1160's.
+    /// `NN_MainButton::GetForceMissionLog()` (the player died): the game
+    /// paused under the log and the reload and main menu buttons in place
+    /// of the close button and the toggles.
     pub force_mission_log: bool,
     /// `G_StoryStarHistory`, newest first, as `StoryStarLoadHistory` reads
     /// it from the player's mission log (`SendCommonSetMissionLog`).
@@ -132,6 +132,19 @@ pub struct NeuroNetStoryStar {
     pub log_scroll_y: i32,
     /// `+0x388`: the scroll the next `Draw` applies, -1 for none.
     pub pending_scroll_y: i32,
+    /// `+0x354..+0x368` and their labels: the forced log's load-autosave,
+    /// load-savegame and main menu buttons (single player; the multiplayer
+    /// respawn, new player and new server rows are P6.1's).
+    pub load_autosave_button: Option<NodeId>,
+    pub load_savegame_button: Option<NodeId>,
+    pub main_menu_button: Option<NodeId>,
+    pub load_autosave_text: Option<NodeId>,
+    pub load_savegame_text: Option<NodeId>,
+    pub main_menu_text: Option<NodeId>,
+    /// `+0x38c`: the forced log paused the game (`NnModalPauseGame`).
+    pub paused_game: bool,
+    /// `+0x390`: the cursor's draw flag when it did.
+    pub saved_cursor_draw_flag: bool,
 }
 
 impl NeuroNetStoryStar {
@@ -158,9 +171,19 @@ impl NeuroNetStoryStar {
         })
     }
 
-    /// `Create`'s controls, single player without the forced log (the
-    /// forced log's six buttons are D1160's).
+    /// `Create`'s controls: the close button, or with the forced log the
+    /// game paused (`G_bNnScreenUp`, `NnModalPauseGame`); the title and the
+    /// text; then the forced log's reload and main menu buttons with their
+    /// labels (`G_bNnKeepPanelOpen` raised), or in single player the Mission
+    /// and Log toggles.
     fn create_controls(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.input.force_mission_log {
+            ui.request(crate::client::ClientRequest::NnScreenUp);
+            ui.request(crate::client::ClientRequest::ModalTick(true));
+            self.saved_cursor_draw_flag = ui.cursor_drawn;
+            ui.cursor_drawn = true;
+            self.paused_game = true;
+        }
         if !self.input.force_mission_log {
             self.close_button = create_button_control(
                 ui,
@@ -209,7 +232,9 @@ impl NeuroNetStoryStar {
         self.mission_scroll_y = 0;
         self.log_scroll_y = 0;
         self.pending_scroll_y = -1;
-        if !self.input.force_mission_log && single_player {
+        if self.input.force_mission_log {
+            self.create_forced_buttons(ui, id, single_player);
+        } else if single_player {
             let half = v(f(0x3e08_3127), f(0x3cd4_fdf4), 0.0);
             let toggle = |ui: &mut Ui, name: &[u8], x: u32, tooltip: i32| {
                 create_wire_button_control(
@@ -247,6 +272,63 @@ impl NeuroNetStoryStar {
             self.log_button = toggle(ui, b"LogButton", 0x3e4d_d2f2, 0x324);
             self.log_text = label(ui, b"LogText", 0x3d8b_4396, 0x3e89_374c, 0x629);
         }
+    }
+
+    /// The forced log's buttons (wire buttons, tooltips 0x320 to 0x322) and
+    /// their labels (ids 0x652, 0x653, 0x655), in `Create`'s order; the
+    /// bar keeps its panel open (`G_bNnKeepPanelOpen`).
+    fn create_forced_buttons(&mut self, ui: &mut Ui, id: NodeId, single_player: bool) {
+        super::main_button::set_keep_panel_open(ui, true);
+        let half = v(f(0x3e08_3127), f(0x3cd4_fdf4), 0.0);
+        let button = |ui: &mut Ui, name: &[u8], x: u32, tooltip: i32| {
+            create_wire_button_control(
+                ui,
+                id,
+                name,
+                &WireButtonInit {
+                    sound: Some(SELECT_SOUND),
+                    position: v(f(x), f(0xbe57_0a3d), 0.0),
+                    half_extents: half,
+                    tooltip,
+                    ..WireButtonInit::default()
+                },
+            )
+        };
+        if single_player {
+            self.load_autosave_button = button(ui, b"LoadAutosaveButton", 0xbe8e_5604, 0x320);
+            self.load_savegame_button = button(ui, b"LoadSavegameButton", 0x3e8c_49ba, 0x321);
+        }
+        self.main_menu_button = button(ui, b"MainMenuButton", 0xba83_126f, 0x322);
+        let label = |ui: &mut Ui, name: &[u8], x: u32, ids: u32| {
+            create_text_control(
+                ui,
+                id,
+                name,
+                &TextInit {
+                    style: Some(BUTTON_TEXT_STYLE),
+                    position: v(f(x), f(0xbe42_8f5c), 0.0),
+                    width: f(0x3e86_24dd),
+                    height: f(0x3cf5_c28f),
+                    ids,
+                    justification: 1,
+                    corner_anchor: true,
+                    ..TextInit::default()
+                },
+            )
+        };
+        if single_player {
+            self.load_autosave_text = label(ui, b"LoadAutosaveText", 0xbed1_6873, 0x652);
+            self.load_savegame_text = label(ui, b"LoadSavegameText", 0x3e12_6e98, 0x653);
+        }
+        self.main_menu_text = label(ui, b"MainMenuText", 0xbe05_1eb8, 0x655);
+    }
+
+    /// A choice's first steps: the bar's panel closed
+    /// (`NnMainButtonOnModalOpen`) and the navigation bar's service tab
+    /// (`NavBarCloseService(true)`).
+    fn close_panels(ui: &mut Ui) {
+        super::main_button::on_modal_open(ui);
+        crate::base::nav_services::close_open_service(ui, true);
     }
 
     /// `SetMissionMode(mission)`: the current page's scroll kept, the new
@@ -423,7 +505,17 @@ impl Widget for NeuroNetStoryStar {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The destructor: the bar no longer kept open; a game the forced log
+    /// paused resumes (`NnModalResumeGame` with the kept cursor flag) and
+    /// `G_bNnScreenUp` drops.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        super::main_button::set_keep_panel_open(ui, false);
+        if self.paused_game {
+            ui.request(crate::client::ClientRequest::ModalTick(false));
+            ui.cursor_drawn = self.saved_cursor_draw_flag;
+            self.paused_game = false;
+            ui.request(crate::client::ClientRequest::NnScreenDown);
+        }
         base::on_delete(ui, id, &mut self.control);
     }
     /// `NeuroNetStoryStar::Update`: `Win3D::Update`, then the text rebuilt
@@ -493,6 +585,27 @@ impl Widget for NeuroNetStoryStar {
                 return 1;
             }
             if Some(from) == self.close_button {
+                Self::close_panels(ui);
+                return 1;
+            }
+            // `LoadAutosave`: the client reloads the autosave, or opens the
+            // load window (mode 3) when there is none.
+            if Some(from) == self.load_autosave_button {
+                Self::close_panels(ui);
+                ui.request(crate::client::ClientRequest::LoadAutosave);
+                return 1;
+            }
+            if Some(from) == self.load_savegame_button {
+                Self::close_panels(ui);
+                ui.request(crate::client::ClientRequest::OpenLoadSave(
+                    super::load_save::MODE_STORY_STAR,
+                ));
+                return 1;
+            }
+            // `SetClientQuitRequested(true)`.
+            if Some(from) == self.main_menu_button {
+                Self::close_panels(ui);
+                ui.request(crate::client::ClientRequest::QuitRequested);
                 return 1;
             }
         }

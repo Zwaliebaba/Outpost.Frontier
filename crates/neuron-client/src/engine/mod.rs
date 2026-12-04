@@ -48,6 +48,7 @@ mod frame;
 mod instances;
 pub mod light;
 pub mod lights;
+pub mod loading_frame;
 pub mod options;
 pub mod order;
 mod scene_fx;
@@ -310,6 +311,17 @@ pub struct RoomObjectDraw {
     pub render: i32,
     pub fog: bool,
     pub lighting: Option<light::ModelLighting>,
+    /// `RoomControlDrawShadow(room, instance, height, 0)` before the
+    /// object's draw: its fading blob shadow (`DrawFadingShadows`) at this
+    /// height; `None` for none (an object without a shadow, or the
+    /// `SHADOWS` option, the `shadow_glare` slider or the room's shadow
+    /// light off).
+    pub shadow: Option<f32>,
+    /// `RoomControlDrawObject`'s environment map (render mode 0, the
+    /// object's `bEnvMap` and perf slot 0 above 0): with the appearance's
+    /// override 4 (`EnvMapMaterial`), "envmapbasic" stored as the
+    /// instance's value and the override passed to its draw.
+    pub envmap: bool,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
@@ -549,6 +561,9 @@ pub struct Engine<B: Backend + 'static> {
     sound: sound::EngineSound,
     data: Option<Host>,
     mode: DisplayMode,
+    /// `G_RenderGamma`: the gamma `RenderMgrApplyGamma` applies, again at
+    /// each new mode.
+    gamma: f32,
     fonts: Option<FontSystem>,
     mouse: Option<Mouse>,
     ui: Option<Ui>,
@@ -1047,6 +1062,7 @@ impl<B: Backend + 'static> Engine<B> {
             sound,
             data: Some(data),
             mode,
+            gamma: DEFAULT_GAMMA,
             fonts: None,
             mouse: Some(mouse),
             ui: Some(ui),
@@ -1110,6 +1126,16 @@ impl<B: Backend + 'static> Engine<B> {
             .borrow_mut()
             .stack
             .apply_high_detail_textures(value, false);
+    }
+
+    /// A material record performance option (`AtmosphereMaterialConfig`,
+    /// record 1; `HUDAnimConfig`, record 4;
+    /// [`RenderStack::apply_material_record_option`]).
+    pub fn apply_material_record_option(&self, record: u32, value: f32) {
+        self.render
+            .borrow_mut()
+            .stack
+            .apply_material_record_option(record, value);
     }
 
     /// The render device (through the render side).
@@ -1527,10 +1553,45 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `GameobjSubmitDraw`'s environment map (perf slot 0 above 0, the
+    /// near band, no override from the cloak): with `Some(name)` and the
+    /// appearance's override 4 (`EnvMapMaterial`), the name stored as the
+    /// model root's instance value (`SetAppearanceInstanceValue(get_index,
+    /// name)`), which the material reads, and the override replacing every
+    /// face group's material in the model's draw. `None` draws the model
+    /// without it, leaving the value as the reference leaves it. A model
+    /// whose draw the cloak overrides keeps the cloak's.
+    pub fn set_model_envmap(&mut self, model: ModelId, name: Option<&[u8]>) {
+        let envmap = self
+            .appearance
+            .as_ref()
+            .and_then(|a| a.override_material(4).ok());
+        let Some(Some(m)) = self.models.get_mut(model.0) else {
+            return;
+        };
+        match (name, envmap) {
+            (Some(name), Some(envmap)) if m.extra.is_none() || m.extra == Some(envmap) => {
+                m.extra = Some(envmap);
+                let id = m.root.index().cast_signed();
+                let mut side = self.render.borrow_mut();
+                side.stack.shading.values.set(
+                    id,
+                    crate::render::material::surface::InstanceValue::Name(name.to_vec()),
+                );
+            }
+            _ => {
+                if envmap.is_some() && m.extra == envmap {
+                    m.extra = None;
+                }
+            }
+        }
+    }
+
     /// `RenderMgrApplyGamma` with `G_RenderGamma` = `gamma` (the
     /// `gamma_ramp` option's `ApplyGammaRampOption`): the enable bit from
     /// the mode's full screen, then `SetGammaFunction(7, gamma, 0, 1, 0)`.
     pub fn apply_gamma(&mut self, gamma: f32) {
+        self.gamma = gamma;
         let fullscreen = self.mode().fullscreen;
         let mut side = self.render.borrow_mut();
         apply_gamma(&mut side.stack.shading.device, fullscreen, gamma);
@@ -2262,6 +2323,50 @@ fn apply_extents(scene: &SharedScene, links: &SharedLinks) {
             radius,
             neuron_core::math::Vector::from_words(centre),
         );
+    }
+}
+
+impl<B: Backend + crate::render::pass::ExBackend + 'static> Engine<B> {
+    /// `RenderMgrCreateBuffers` for a new `mode` (the client's
+    /// `SetRenderModeWithFallback`, once the window has its layout): the
+    /// back buffer and every scaled target at the mode's size
+    /// (`CreateBuffers`), the gamma applied again with the mode's full
+    /// screen (`RenderMgrApplyGamma`, `G_RenderGamma`), the full viewport
+    /// (`Win3DSetViewportRect`), the rich text and the fonts for the new
+    /// height (`InitializeRichText`, `ReinitializeRichTextFonts`,
+    /// `FontDeviceReset`), the interface's scene camera over the new surface
+    /// (`SpaceCameraSetViewportEx(GetWin3DSceneCamera(), {0, 0, w - 1,
+    /// h - 1})`) and the mouse's display (`MouseSetEnabled`). The client
+    /// state's `Resize` is the caller's.
+    pub fn set_display_mode(&mut self, mode: DisplayMode) {
+        let (width, height) = mode.back_buffer();
+        {
+            let mut side = self.render.borrow_mut();
+            let device = &mut side.stack.shading.device;
+            device.resize(width, height);
+            device.set_gamma_fullscreen(mode.fullscreen);
+            apply_gamma(device, mode.fullscreen, self.gamma);
+            device.set_viewport(0, 0, width, height);
+        }
+        self.mode = mode;
+        self.win3d.resize_surface(width, height);
+        let surface_width = i32::try_from(width).unwrap_or(i32::MAX);
+        let surface_height = i32::try_from(height).unwrap_or(i32::MAX);
+        if let Some(ui) = self.ui.as_mut() {
+            if let Some(fonts) = ui.fonts.as_mut() {
+                fonts.env.surface_width = surface_width;
+                fonts.env.surface_height = surface_height;
+                fonts
+                    .rich
+                    .initialize(fonts.backend.as_mut(), surface_height);
+                fonts.rich.reinitialize_fonts(fonts.backend.as_mut());
+                fonts.device_reset();
+            }
+            ui.set_surface(Surface::new(surface_width, surface_height));
+        }
+        if let Some(mouse) = self.mouse.as_mut() {
+            mouse.set_display(mode);
+        }
     }
 }
 

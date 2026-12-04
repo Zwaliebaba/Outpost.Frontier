@@ -314,6 +314,7 @@ fn apply(ui: &mut Ui, world: &mut World, me: ObjHandle) -> Vec<game_sim::protoco
             objects: None,
             fires: &mut Vec::new(),
             voices: &mut Vec::new(),
+            toggles: &mut crate::hud::status::StatusToggles::default(),
         },
     )
 }
