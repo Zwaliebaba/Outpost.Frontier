@@ -134,3 +134,44 @@ fn the_players_state_needs_repair_unless_only_hp_class_one_items_are_damaged() {
     let dented = [CollisionGroup { id: 1, health: 0.9 }];
     assert!(player_state_needs_repair(1.0, &dented, &[], &all));
 }
+
+/// The cancel button and property 0x4e take the window apart (the
+/// navigation bar's close is the cancel button's alone, and with no bar
+/// open it finds nothing).
+#[test]
+fn the_cancel_button_and_property_0x4e_close_the_window() {
+    let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+    register(&mut ui.factory);
+    let id = open(&mut ui).expect("the window");
+    let cancel = ui
+        .widget::<NnRepair>(id)
+        .and_then(|w| w.cancel_button)
+        .expect("the cancel button");
+    let ok = ui.widget::<NnRepair>(id).and_then(|w| w.ok_button);
+    // The OK button repairs nothing yet (D1140) and leaves the window.
+    if let Some(ok) = ok {
+        ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: ok,
+                value: 0,
+            },
+        );
+        assert!(ui.contains(id));
+    }
+    ui.property(
+        id,
+        Property::FromChild {
+            msg: 0x26,
+            from: cancel,
+            value: 0,
+        },
+    );
+    assert!(!ui.contains(id), "cancelled");
+    assert!(!ui.contains(cancel), "with its children");
+
+    let id = open(&mut ui).expect("the window again");
+    ui.property(id, Property::Other(0x4e, 0, 0));
+    assert!(!ui.contains(id), "closed from outside");
+}

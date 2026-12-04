@@ -35,7 +35,7 @@ use game_sim::protocol::ClientMessage;
 use game_sim::protocol::to_server::{MunCollision, ObjCollision};
 use neuron_core::math::Vector;
 
-use crate::hit_effects::MunitionHit;
+use crate::hit_effects::{CollisionHit, MunitionHit};
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// `CObject::UPDATE_DEFAULT`.
@@ -182,23 +182,61 @@ fn slot_194(
             munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
             munition_report(world, own, other, other_sub, contact.point, out);
         }
-        ObjectKind::DynamicAsteroid => hits.collisions.push((other, contact.point)),
+        ObjectKind::DynamicAsteroid => hits.collision(CollisionHit {
+            target: other,
+            target_sub: other_sub,
+            other: own,
+            point: contact.point,
+            normal,
+        }),
         _ => {
-            hits.collisions.push((other, contact.point));
+            hits.collision(CollisionHit {
+                target: other,
+                target_sub: other_sub,
+                other: own,
+                point: contact.point,
+                normal,
+            });
             collision_report(world, (own, own_sub), (other, other_sub), out);
         }
     }
 }
 
 /// What the collision pass hands the client's objects' effects: the
-/// munitions' hits ([`crate::hit_effects`]) and the collisions' `Slot1a0`
-/// (the object hit and the contact point), each in the pass's order.
+/// munitions' hits (`Slot1a4`) and the collisions' (`Slot1a0`)
+/// ([`crate::hit_effects`]), each in the pass's order, and both in their
+/// calls' order (`order`), which their `rand()` draws follow.
 #[derive(Clone, Debug, Default)]
 pub struct FrameHits {
     /// The munitions' hits (`Slot1a4`).
     pub munitions: Vec<MunitionHit>,
-    /// The collisions (`Slot1a0`): the object told and the contact point.
-    pub collisions: Vec<(ObjHandle, Vector)>,
+    /// The collisions (`Slot1a0`).
+    pub collisions: Vec<CollisionHit>,
+    /// The calls in the pass's order.
+    pub order: Vec<FrameHit>,
+}
+
+/// One of [`FrameHits`]' calls: an index into its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameHit {
+    /// `munitions[i]`.
+    Munition(usize),
+    /// `collisions[i]`.
+    Collision(usize),
+}
+
+impl FrameHits {
+    /// A munition's hit, in order.
+    pub fn munition(&mut self, hit: MunitionHit) {
+        self.order.push(FrameHit::Munition(self.munitions.len()));
+        self.munitions.push(hit);
+    }
+
+    /// A collision, in order.
+    pub fn collision(&mut self, hit: CollisionHit) {
+        self.order.push(FrameHit::Collision(self.collisions.len()));
+        self.collisions.push(hit);
+    }
 }
 
 /// The other's `Slot1a4(record, its sub-object, munition)`: the hit
@@ -219,7 +257,7 @@ fn munition_hit(
         KindData::Guided(g) => (g.munition, g.projectile.owner_id),
         _ => return,
     };
-    hits.munitions.push(MunitionHit {
+    hits.munition(MunitionHit {
         target,
         target_sub,
         munition: arch,

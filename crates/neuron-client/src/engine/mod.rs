@@ -311,6 +311,12 @@ pub struct RoomObjectDraw {
     pub render: i32,
     pub fog: bool,
     pub lighting: Option<light::ModelLighting>,
+    /// `RoomControlDrawShadow(room, instance, height, 0)` before the
+    /// object's draw: its fading blob shadow (`DrawFadingShadows`) at this
+    /// height; `None` for none (an object without a shadow, or the
+    /// `SHADOWS` option, the `shadow_glare` slider or the room's shadow
+    /// light off).
+    pub shadow: Option<f32>,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
@@ -1115,6 +1121,16 @@ impl<B: Backend + 'static> Engine<B> {
             .borrow_mut()
             .stack
             .apply_high_detail_textures(value, false);
+    }
+
+    /// A material record performance option (`AtmosphereMaterialConfig`,
+    /// record 1; `HUDAnimConfig`, record 4;
+    /// [`RenderStack::apply_material_record_option`]).
+    pub fn apply_material_record_option(&self, record: u32, value: f32) {
+        self.render
+            .borrow_mut()
+            .stack
+            .apply_material_record_option(record, value);
     }
 
     /// The render device (through the render side).

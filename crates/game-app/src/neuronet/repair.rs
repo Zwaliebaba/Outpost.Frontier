@@ -12,11 +12,10 @@
 //! `ShowTotalCost`, `ShowPlayerCash`) over a [`RepairInput`] its owner sets,
 //! `Draw`'s state (the OK button against the credits, the row layers, the
 //! three frame columns), `SetProperty`'s hover, check box, scroll, move
-//! and row and toggle clicks, and [`player_needs_repair`]. Left for the
-//! NeuroNet's base services (D1140): the cancel handler
-//! (`HudPushCancelHandler`, `OnEvent`), every close (out of the base,
-//! property 0x4e, the cancel button) and the OK button's repair (`DoRepair`
-//! and its voice line).
+//! and row and toggle clicks, the closes of the cancel stack (`OnEvent`),
+//! the cancel button and property 0x4e, and [`player_needs_repair`]. Left
+//! for the NeuroNet's base services (D1140): the close out of the base and
+//! the OK button's repair (`DoRepair` and its voice line).
 
 use std::collections::BTreeMap;
 
@@ -975,7 +974,8 @@ impl NnRepair {
                     self.refresh_rows(ui);
                     self.show_total_cost(ui);
                 }
-                // The OK and cancel buttons: D1140.
+                // The OK button's repair (`DoRepair`): D1140. (The cancel
+                // button: `property`.)
             }
             _ => {}
         }
@@ -1069,9 +1069,21 @@ impl Widget for NnRepair {
         base::broadcast(ui, id, self, msg)
     }
     /// `NN_Repair::SetProperty`: every message answers 0 and none reaches
-    /// `WinControl`'s.
-    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    /// `NN_Repair::SetProperty`: every message answers 0 and none reaches
+    /// `WinControl`'s. Property 0x4e (closed from outside) and the cancel
+    /// button take the window apart: its flags' two low bits cleared, off
+    /// its parent, then `DeleteSelf`; the cancel button closes the
+    /// navigation bar's service tab first (`NavBarCloseService(false)`).
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
+            Property::Other(0x4e, _, _) => {
+                ui.lend(id, self, |ui| take_apart(ui, id, false));
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.cancel_button.is_some() && Some(from) == self.cancel_button => {
+                ui.lend(id, self, |ui| take_apart(ui, id, true));
+            }
             Property::FromChild { msg, from, value } => self.child_property(ui, msg, from, value),
             Property::ScrollChanged(from, value) if Some(from) == self.scroll => {
                 self.scroll_offset = value;
@@ -1124,13 +1136,23 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
     }
+    take_apart(ui, id, true);
+    true
+}
+
+/// The closes of `OnEvent`, the cancel button and property 0x4e: the
+/// window's flags' two low bits cleared, the window off its parent
+/// (`Win3DReparent(this, nullptr)`), the navigation bar's service tab
+/// closed when `nav_bar` (`NavBarCloseService(false)`), then `DeleteSelf`.
+fn take_apart(ui: &mut Ui, id: NodeId, nav_bar: bool) {
     if let Some(node) = ui.node_mut(id) {
         node.flags &= 0xfc;
     }
     ui.reparent(id, None);
-    crate::base::nav_services::close_open_service(ui, false);
+    if nav_bar {
+        crate::base::nav_services::close_open_service(ui, false);
+    }
     delete_self(ui, id);
-    true
 }
 
 /// `DeleteSelf`: every child's tree deleted (the next sibling read first),
