@@ -509,6 +509,43 @@ pub fn create_loot_request(
     j.end_object();
 }
 
+/// `FPayloadServerSetDirective` (0x94 bytes) as the record carries it: the
+/// padding after `+0x08` and after the tail zero (D100).
+#[must_use]
+pub fn set_directive(d: &game_sim::protocol::to_client::Directive) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x94);
+    out.extend_from_slice(&d.field_00.to_le_bytes());
+    out.extend_from_slice(&d.field_04.to_le_bytes());
+    out.push(d.field_08);
+    out.extend_from_slice(&[0; 3]);
+    out.extend_from_slice(&d.field_0c.to_le_bytes());
+    out.extend_from_slice(&d.field_10.to_le_bytes());
+    out.extend_from_slice(&d.field_14.to_le_bytes());
+    out.extend_from_slice(&d.field_18.to_le_bytes());
+    out.extend_from_slice(&d.field_1c.to_le_bytes());
+    out.extend_from_slice(&d.field_20.to_le_bytes());
+    out.extend_from_slice(&d.field_24.to_le_bytes());
+    out.extend_from_slice(&d.field_28.to_le_bytes());
+    out.extend_from_slice(&d.field_2c.to_le_bytes());
+    for v in d.field_30 {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&d.field_3c.to_le_bytes());
+    out.extend_from_slice(&d.field_40.to_le_bytes());
+    for v in d.field_44 {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&d.field_50.to_le_bytes());
+    for word in d.blocks.iter().flatten() {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.extend_from_slice(&d.field_84.to_le_bytes());
+    out.extend_from_slice(&d.field_88.to_le_bytes());
+    out.extend_from_slice(&d.tail);
+    out.extend_from_slice(&[0; 3]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,5 +783,38 @@ mod tests {
         let b = explode_asteroid_mine(&mine);
         assert_eq!(b.len(), 0x10);
         assert_eq!(&b[0x0c..], &(-1.0f32).to_le_bytes());
+    }
+
+    /// The proxy's `Info` is the record's 0x94 bytes as the wire carries
+    /// them (`FLPACKET_SERVER_SETDIRECTIVE`'s body).
+    #[test]
+    fn the_directive_record_is_the_payload() {
+        use game_sim::protocol::to_client::Directive;
+        let d = Directive {
+            field_00: 4,
+            field_0c: 2.5,
+            field_18: 3,
+            field_44: [1.0, -2.0, 3.0],
+            blocks: [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]],
+            field_84: 500.0,
+            tail: [1, 2, 3, 4, 5],
+            ..Directive::default()
+        };
+        let bytes = set_directive(&d);
+        assert_eq!(bytes.len(), 0x94);
+        assert_eq!(bytes[0..4], 4u32.to_le_bytes());
+        assert_eq!(bytes[0x0c..0x10], 2.5f32.to_le_bytes());
+        assert_eq!(bytes[0x18..0x1c], 3i32.to_le_bytes());
+        assert_eq!(
+            bytes[0x40..0x44],
+            3i32.to_le_bytes(),
+            "the goto kind default"
+        );
+        assert_eq!(bytes[0x48..0x4c], (-2.0f32).to_le_bytes());
+        assert_eq!(bytes[0x54..0x58], 1u32.to_le_bytes());
+        assert_eq!(bytes[0x80..0x84], 12u32.to_le_bytes());
+        assert_eq!(bytes[0x84..0x88], 500.0f32.to_le_bytes());
+        assert_eq!(bytes[0x8c..0x91], [1, 2, 3, 4, 5]);
+        assert_eq!(bytes[0x91..], [0, 0, 0]);
     }
 }
