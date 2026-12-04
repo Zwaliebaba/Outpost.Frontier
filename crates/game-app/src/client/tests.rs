@@ -234,9 +234,11 @@ fn start_up_enters_the_intro_and_logs_in() {
 }
 
 /// The single-player login asks the server for the applied
-/// `DIFFICULTY_SCALE` (`LoginToServer`'s `GetPerfOptionSlot(6)`): `optlist.ini`
-/// seeds it to 0.02 (its default 2 times 0.01), which the server's damage
-/// to the player's ship then scales by.
+/// `DIFFICULTY_SCALE` (`LoginToServer`'s `GetPerfOptionSlot(6)`): a new
+/// install's seed sets it to `optlist.ini`'s row default 2 times 0.5 (the
+/// difficulty row's own path, not the others' 0.01), 1 ("Normal"); the
+/// options screen's rows give 0, 0.5, 1 and 1.5. The server scales its
+/// damage to the player's ship by it.
 #[test]
 fn the_login_asks_for_the_applied_difficulty_scale() {
     let calls = Calls::default();
@@ -249,7 +251,7 @@ fn the_login_asks_for_the_applied_difficulty_scale() {
         |perf| {
             let index =
                 crate::perf_options::PerfOptions::find(b"DIFFICULTY_SCALE").expect("the option");
-            perf.options[index].value = 0.02;
+            perf.options[index].value = 0.5;
             perf.apply_changed();
         },
         |_, _| {},
@@ -257,7 +259,7 @@ fn the_login_asks_for_the_applied_difficulty_scale() {
     let calls = calls.borrow();
     assert_eq!(
         calls[3],
-        "ReqDifficultyScale(ReqDifficultyScale { value: 0.02 })"
+        "ReqDifficultyScale(ReqDifficultyScale { value: 0.5 })"
     );
 }
 
