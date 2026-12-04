@@ -111,6 +111,11 @@ pub trait Interface {
     fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
         self.with_ui_and_sound(&mut |ui, sound| f(ui, sound, None));
     }
+    /// The perf options' sound applies on the client's sounds (D524):
+    /// the `audio_*` masters (`SetClientAudio*Volume`), the sound level of
+    /// detail (`SetClientSoundLod`) and the values the sound code reads.
+    /// Nothing without an engine.
+    fn apply_perf_sound(&mut self, _sound: &crate::perf_options::PerfSound) {}
     /// `GetGameOption(index)`: the reference's default without an engine.
     fn game_option(&self, index: u32) -> i32 {
         neuron_client::engine::options::GameOptions::default().get(index)
@@ -253,6 +258,28 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn with_ui_sound_and_instances(&mut self, f: &mut UiSoundInstances<'_>) {
         self.with_ui_sound_and_instances(|ui, sound, env, mut instances| {
             f(ui, &mut SoundLayer { sound, env }, Some(&mut instances));
+        });
+    }
+    fn apply_perf_sound(&mut self, perf: &crate::perf_options::PerfSound) {
+        let options = self.sound_options_mut();
+        if let Some(v) = perf.max_distance_scale {
+            options.max_distance_scale = v;
+        }
+        if let Some(v) = perf.use_3d_sounds {
+            options.use_3d_sounds = v;
+        }
+        if let Some(v) = perf.max_submitted_sounds {
+            options.max_submitted_sounds = v;
+        }
+        self.with_client_sound(|sound, mut env| {
+            for (which, volume) in (0u32..).zip(perf.volumes) {
+                if let Some(v) = volume {
+                    sound.set_category_volume(which, v);
+                }
+            }
+            if let Some(lod) = perf.lod {
+                sound.set_lod(&mut env, lod);
+            }
         });
     }
     fn game_option(&self, index: u32) -> i32 {
@@ -476,6 +503,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub knowledge_map: Option<crate::neuronet::knowledge_map::KnowledgeMap>,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
+    /// The perf options' sound values last handed to the interface
+    /// ([`Interface::apply_perf_sound`]).
+    pub perf_sound: Option<crate::perf_options::PerfSound>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
     /// the first space entry with a server's data.
     ship_cameras: Option<crate::space_camera_third::ShipCameraTable>,
@@ -634,6 +664,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
                 knowledge_map: None,
                 nn_arrival_text: None,
+                perf_sound: None,
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
@@ -2829,6 +2860,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .as_ref()
                 .and_then(|l| l.receiver.login.selected.as_ref())
                 .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
+        }
+        // The perf options' sound applies, once their applied values
+        // changed (D524).
+        let perf_sound = self.core.preferences.perf.sound();
+        if self.core.perf_sound != Some(perf_sound) {
+            self.interface.apply_perf_sound(&perf_sound);
+            self.core.perf_sound = Some(perf_sound);
         }
         // `BindClientBackgroundMusic` as the preferences' music slider asks
         // it.
