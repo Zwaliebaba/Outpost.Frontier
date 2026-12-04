@@ -151,28 +151,62 @@ impl HitEffects {
             ObjectKind::Solar if o.simple.type_bits & 0xf != 0 => return,
             _ => {}
         }
-        let equipped = o.equipped.is_some();
-        if equipped && is_shield_equip_id(hit.target_sub) {
-            // `CliShieldEquipFxMunitionHit`: not ported yet (D1427).
-            return;
-        }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
             return;
         };
+        // `FClientEquippedObj::Slot1a4`: a hit on a shield sub-object
+        // whose item is a shield goes to its wrapper
+        // (`CliShieldEquipFxMunitionHit`); any other takes the hull's path.
+        if is_shield_equip_id(hit.target_sub)
+            && let Some(dominant) = o
+                .equipped
+                .as_deref()
+                .and_then(|eq| eq.equipment.by_id(hit.target_sub))
+                .filter(|e| e.type_bits == game_sim::equip::types::SHIELD)
+                .map(|e| match &e.kind {
+                    game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
+                    _ => None,
+                })
+        {
+            self.shield_hit(key, hit, dominant, cx);
+            return;
+        }
         // `CliObjPickDistanceRecord` over the hull damage.
         let hull_damage = munition_hull_damage(cx.world, hit.munition);
         let records = surface_records(cx.world, hit.target);
         let surface = pick_record(&records, hull_damage, cx.db, cx.rng);
         self.spawn_surface_hit(key, hit, surface, cx);
-        // `CliMunitionPickLiveEffect`.
-        let ids = cx
-            .cli
-            .projectile(hit.munition)
-            .and_then(|c| c.hit_effects.clone())
-            .unwrap_or_default();
-        let lives = live(cx.db, &ids);
-        let splash = (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone());
-        spawn_splash_hit(key, hit, splash.as_ref(), cx);
+        munition_splash(key, hit, cx);
+    }
+
+    /// `FCliShieldEquipFx::OnMunitionHit`: nothing without a dominant
+    /// generator's companion; else its `shield_hit_effects` record for the
+    /// munition's `hull_damage * HULL_DAMAGE_FACTOR + energy_damage`
+    /// (`PickShieldHitEffect`, one `rand()` for a record with live effects)
+    /// as a surface hit, then the munition's live splash pick, as the
+    /// hull's path makes them.
+    fn shield_hit(
+        &mut self,
+        key: GameobjKey,
+        hit: &MunitionHit,
+        generator: Option<u32>,
+        cx: &mut HitCx<'_>,
+    ) {
+        let records = generator.and_then(|g| match cx.cli.equipment(g) {
+            Some(crate::cli_arch::EqCompanion::ShieldGenerator { hit_effects, .. }) => {
+                Some(hit_effects.clone())
+            }
+            _ => None,
+        });
+        let Some(records) = records else {
+            return;
+        };
+        let (hull, energy) = munition_damages(cx.world, hit.munition);
+        let factor = cx.world.data().constants.shield.hull_damage_factor;
+        let damage = r(e(hull) * e(factor) + e(energy));
+        let surface = pick_record(&records, damage, cx.db, cx.rng);
+        self.spawn_surface_hit(key, hit, surface, cx);
+        munition_splash(key, hit, cx);
     }
 
     /// `SpawnSurfaceHitEffect(owner, effect, point, normal)`: the visual
@@ -398,6 +432,35 @@ fn munition_hull_damage(world: &World, munition: u32) -> f32 {
     {
         Some(game_sim::data::archetype::equipment::EquipmentKind::Munition(m)) => m.hull_damage,
         _ => 0.0,
+    }
+}
+
+/// `CliMunitionPickLiveEffect` on the munition's companion (one `rand()`
+/// for a companion with live hit effects), then `SpawnSplashHitEffect`.
+fn munition_splash(key: GameobjKey, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+    let ids = cx
+        .cli
+        .projectile(hit.munition)
+        .and_then(|c| c.hit_effects.clone())
+        .unwrap_or_default();
+    let lives = live(cx.db, &ids);
+    let splash = (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone());
+    spawn_splash_hit(key, hit, splash.as_ref(), cx);
+}
+
+/// A munition archetype's `hull_damage` and `energy_damage`, 0 for none.
+fn munition_damages(world: &World, munition: u32) -> (f32, f32) {
+    match world
+        .data()
+        .archetypes
+        .equipment
+        .get(&munition)
+        .map(|e| &e.kind)
+    {
+        Some(game_sim::data::archetype::equipment::EquipmentKind::Munition(m)) => {
+            (m.hull_damage, m.energy_damage)
+        }
+        _ => (0.0, 0.0),
     }
 }
 
