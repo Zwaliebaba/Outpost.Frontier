@@ -936,9 +936,11 @@ pub trait NavBarCalls {
     fn main_button_on_modal_open(&mut self, ui: &mut Ui) {
         crate::neuronet::main_button::on_modal_open(ui);
     }
-    /// `HudPostCommand(command, 0)`, which the HUD's dispatch runs.
+    /// `HudPostCommand(command, 0)`: posted through the interface
+    /// ([`Ui::post_command`]), which the client dispatches through the
+    /// HUD's registry when the base's step returns.
     fn hud_post_command(&mut self, ui: &mut Ui, command: u32) {
-        ui.services.post_command(command);
+        ui.post_command(command);
     }
     /// `RoomControlGetField1338`: the room's camera moves.
     fn camera_moving(&self) -> bool {
@@ -992,6 +994,14 @@ pub trait NavBarCalls {
     /// `RequestGameflowMissionBriefing`, and the bar and its room controls
     /// destroyed. Nothing without a launch.
     fn launch(&mut self) {}
+}
+
+/// The default calls, for tests outside the module.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// Every call as the trait's default.
+    pub struct DefaultCalls;
+    impl super::NavBarCalls for DefaultCalls {}
 }
 
 /// What the bar's clicks read of the current room: its hotspots, which

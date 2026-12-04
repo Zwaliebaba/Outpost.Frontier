@@ -754,6 +754,38 @@ fn the_intro_base_registers_the_script_manager_for_the_cancel() {
     });
 }
 
+/// The navigation bar's `HudPostCommand(0x6b)` (the desk tab with the
+/// dealer and the inventory shown) is posted through the interface
+/// (`Ui::post_command`) and reaches the HUD's registry when the base's
+/// step returns: the base host's requests are served through
+/// `RequestParts::serve`, which dispatches a posted command.
+#[test]
+fn the_base_bars_posted_command_reaches_the_huds_registry() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |_states, cx| {
+            let ui = cx.interface.ui().expect("the interface");
+            let node = ui.alloc(None);
+            cx.core.events.borrow_mut().register(node, 0x6b);
+            cx.core.events.borrow_mut().record.down = false;
+            let mut calls = crate::base::nav_bar::tests_support::DefaultCalls;
+            crate::base::nav_bar::NavBarCalls::hud_post_command(&mut calls, ui, 0x6b);
+            assert_eq!(ui.pending_requests(), 1, "queued until the step returns");
+            cx.core.serve_step_requests(ui);
+            assert_eq!(ui.pending_requests(), 0);
+            assert!(
+                cx.core.events.borrow().record.down,
+                "HudPostCommand's record: the command was dispatched"
+            );
+        },
+    );
+}
+
 /// `MissionBriefing::Update`'s first frame: no route to brief without a
 /// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
 /// text names its mission is briefed (not ported, D1431).
