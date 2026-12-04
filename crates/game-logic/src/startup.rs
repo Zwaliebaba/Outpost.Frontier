@@ -289,6 +289,9 @@ fn start_world(
 ) -> World {
     // DataConfig::startup.
     let mut data = GameData::new();
+    // Single player's prices as the C++ client's 24-bit load makes them,
+    // which its in-process server shares (D1150).
+    data.x87_single_precision = single_player;
     if let Some(config) = DataConfig::read(&Host::new(install_dir), INI_FILE.as_bytes()) {
         data.load(&Host::new(data_dir), &config, None);
     }

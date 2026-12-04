@@ -100,6 +100,11 @@ pub trait DrawHost {
     fn interface_enabled(&self) -> bool {
         true
     }
+    /// `ScreenQuadFlush` of one material list in place, with one render
+    /// state saved, forced to `value` around the flush and put back after
+    /// (`HUD_Core::DrawBars` forces the depth function to `ALWAYS`). A host
+    /// with no quad device leaves the list queued.
+    fn flush_quads_with_state(&mut self, _key: u32, _state: u32, _value: u32) {}
     /// `Win3DBeginDraw`, the immediate batch reset and the button montage
     /// before the roots draw.
     fn begin_draw(&mut self, _camera: &Camera) {}
