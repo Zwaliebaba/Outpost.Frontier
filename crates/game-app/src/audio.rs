@@ -83,6 +83,9 @@ pub trait SoundCalls {
     }
     /// The source's `Stop` and `Release`.
     fn release_source(&mut self, _key: SourceKey) {}
+    /// `SetClientSoundSourceType(source, category)`: the source's mix
+    /// category.
+    fn set_source_category(&mut self, _key: SourceKey, _category: i32) {}
     /// The calls a scene script's sounds make, when the client has sounds.
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         None
@@ -671,6 +674,11 @@ impl SoundCalls for SoundLayer<'_, '_> {
             self.sound.release(&mut self.env, key);
         }
     }
+    fn set_source_category(&mut self, key: SourceKey, category: i32) {
+        if let Some(source) = self.sound.source_mut(key) {
+            source.category = category;
+        }
+    }
     fn set_audio_fade_target_rate(&mut self, target: f32, rate: f32) {
         self.sound.fade.set_target_rate(target, rate);
     }
@@ -798,6 +806,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn release_source(&mut self, key: SourceKey) {
         self.inner.release_source(key);
+    }
+    fn set_source_category(&mut self, key: SourceKey, category: i32) {
+        self.inner.set_source_category(key, category);
     }
     fn script_sounds(&mut self) -> Option<&mut dyn ScriptSoundCalls> {
         self.inner.script_sounds()
