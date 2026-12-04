@@ -25,20 +25,20 @@
 //!
 //! | option | C++ apply | port |
 //! |---|---|---|
-//! | `mouse_speed` | the mouse's speed | applied at start-up |
+//! | `mouse_speed` | the mouse's speed | applied at start-up and on change |
 //! | `gamma_ramp` | `G_RenderGamma`, `RenderMgrApplyGamma` | applied at start-up and on change |
 //! | `DitherControl` | `G_bRenderDither`, read for a 16-bit back buffer only | not applicable: the port's back buffer is 32-bit (dithering off, D455) |
 //! | `MipFilterControlCallback` | `G_RenderMipFilter = 1` whatever the value | equivalent: the frame sets stage 0's mip filter to 1 |
 //! | `TurnSensitivity` | the player's ship's manager (`set_turn_sensitivity`), when there is one | applied on change, to the player's ship's manager |
-//! | `generic_effect_perf` | `G_GenericEffectPerf = 1 - value` | applied at entry (the effects' walk) |
-//! | `Nebula`, `Asteroids` | the fields' detail | applied at entry |
-//! | `SunEffect` | the suns' effect quality | applied at entry |
-//! | `space_dust_detail` | `G_SpaceDustDetail` | applied at entry |
-//! | `star_sphere` | the star sphere's detail | applied at entry |
-//! | `AtmosphereMaterialConfig`, `HUDAnimConfig` | material global records 1 and 4 | applied at start-up |
-//! | `level_of_detail` | the archetypes' LOD ranges | applied at entry |
+//! | `generic_effect_perf` | `G_GenericEffectPerf = 1 - value` | applied at entry and on change (the effects' walk) |
+//! | `Nebula`, `Asteroids` | the fields' detail | applied at entry and on change (the fields' next build) |
+//! | `SunEffect` | the suns' effect quality | applied at entry and on change |
+//! | `space_dust_detail` | `G_SpaceDustDetail` | applied at entry and on change |
+//! | `star_sphere` | the star sphere's detail | applied at entry and on change |
+//! | `AtmosphereMaterialConfig`, `HUDAnimConfig` | material global records 1 and 4 | applied at start-up and on change |
+//! | `level_of_detail` | the archetypes' LOD ranges | applied at entry and on change |
 //! | `use_environment_maps` | `G_Slots[0]`, the environment maps of the ships' and rooms' objects | not applied: the environment-map draw is not ported |
-//! | `high_detail_textures` | material records 0 and 2, texture slot 4, pipeline state 4 | applied at start-up |
+//! | `high_detail_textures` | material records 0 and 2, texture slot 4, pipeline state 4 | applied at start-up and on change |
 //! | `sound_max_dist_scale`, `sound_level_of_detail`, `USE_3D_SOUNDS`, `audio_*`, `max_submitted_sounds` | the sound code | applied through [`PerfOptions::sound`] |
 //! | `rtc_performance` | `RtcSlider::set_slider` | applied |
 //! | `general_graphics`, `advanced_graphics`, `default_graphics` | the preferences' graphics rows | read by `nn_preferences` |
@@ -50,9 +50,10 @@
 //!
 //! Open: the single-player login asks the server for a difficulty of 1.0,
 //! where the C++ asks for the applied `DIFFICULTY_SCALE` (`G_Slots[6]`,
-//! 0 under `+G`), and the renderer's options (`high_detail_textures`,
-//! `AtmosphereMaterialConfig`, `HUDAnimConfig`) are applied at start-up
-//! only, where the C++ applies a change at once (D1439).
+//! 0 under `+G`). "On change" is the options screen's `SetPerfOptionValue`:
+//! the client queues each option whose applied value moved, which the main
+//! loop applies on the engine and the window and the space state's next
+//! update on its scene (`ClientServiceState::perf_applies`).
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
 //! `optlist.ini`'s defaults and the machine's graphics score,
 //! [`machine_graphics_level`]) runs when the file is not current
