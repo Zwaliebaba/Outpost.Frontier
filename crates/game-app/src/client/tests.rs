@@ -965,6 +965,61 @@ fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
     );
 }
 
+/// `NnSystemShutdown`'s maps and story star: the reveals queued before it
+/// are marked through the KnowledgeMap first (`KnowledgeMapReveal`), then
+/// the map and the InfocardMap are freed and `StoryStarReset` empties the
+/// queue and forgets the last objective.
+#[test]
+fn the_neuronet_shutdown_applies_the_reveals_then_frees_the_maps_and_resets_the_story_star() {
+    use crate::neuronet::knowledge_map::KnowledgeMap;
+    use game_sim::data::reputation::Reputation;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        assert!(cx.core.link.is_some());
+        cx.core.knowledge_map = Some(KnowledgeMap::load(
+            b"[KnowledgeMapTable]\nmap = 5037, fc03, 1\n",
+            &Reputation::default(),
+        ));
+        let fc03 = neuron_core::id::create_id(b"fc03");
+        cx.core.services.borrow_mut().reveals.extend([5037, 9]);
+        let objective = game_sim::protocol::fmtstr::FmtStr::new(0x51);
+        cx.core.story_star.pending.push_back(objective.clone());
+        cx.core.story_star.last_objective = objective;
+        cx.core.story_star.has_last_objective = true;
+        nn_system_shutdown(cx);
+        let link = cx.core.link.as_ref().unwrap();
+        assert_eq!(link.receiver.player.visited.get(&fc03), Some(&1));
+        assert!(cx.core.services.borrow().reveals.is_empty());
+        assert!(cx.core.knowledge_map.is_none());
+        assert!(cx.core.panel_sources.infocard_map.is_none());
+        assert!(cx.core.story_star.pending.is_empty());
+        assert!(!cx.core.story_star.has_last_objective);
+        // Without a map, a reveal marks nothing.
+        cx.core.services.borrow_mut().reveals.push(5037);
+        cx.core
+            .link
+            .as_mut()
+            .unwrap()
+            .receiver
+            .player
+            .visited
+            .clear();
+        cx.core.apply_knowledge_reveals();
+        assert!(
+            cx.core
+                .link
+                .as_ref()
+                .unwrap()
+                .receiver
+                .player
+                .visited
+                .is_empty()
+        );
+        assert!(cx.core.services.borrow().reveals.is_empty());
+    });
+}
+
 /// `StoryStarOnMissionMessage`'s open of the log with a NeuroNet screen
 /// up: `G_bNnScreenUp` goes down around `HudPostCommand(0x67)` for the
 /// client, the bar's gates and the services alike, so the bar takes the
