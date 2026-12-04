@@ -187,6 +187,10 @@ impl LightGrid {
 pub struct SceneLights {
     /// The game lights' list (`G_GameLightHead`), in enable order.
     pub lights: Vec<EngineLight>,
+    /// The effects' enabled game lights this frame
+    /// ([`crate::game_light::GameLights::enabled_lights`]), after the
+    /// system's in the list: lights from the system's count on.
+    pub game: Vec<EngineLight>,
     grid: LightGrid,
 }
 
@@ -237,7 +241,7 @@ impl SceneLights {
     /// and range.
     pub fn rebuild_grid(&mut self) {
         self.grid.reset(REBUILT_EXTENT / 2);
-        for (index, light) in self.lights.iter().enumerate() {
+        for (index, light) in self.lights.iter().chain(&self.game).enumerate() {
             if !light.enabled() {
                 continue;
             }
@@ -292,7 +296,7 @@ impl SceneLights {
             if kept.len() >= MAX_OBJECT_LIGHTS {
                 break;
             }
-            let light = &self.lights[pay.light];
+            let light = self.light(pay.light);
             if !flag && light.flags & 1 != 0 {
                 continue;
             }
@@ -303,7 +307,7 @@ impl SceneLights {
                 kept.push(pay.light);
             }
         }
-        kept.retain(|&i| self.lights[i].affects_point(pos, radius));
+        kept.retain(|&i| self.light(i).affects_point(pos, radius));
         kept
     }
 
@@ -367,7 +371,7 @@ impl SceneLights {
         let mut ambient = ambient_fractions(ambient_bytes(work));
         let mut lights = Vec::new();
         for index in self.nearby(pos, radius, flag) {
-            let near = self.lights[index].apply_nearby(pos, &mut ambient, now);
+            let near = self.light_mut(index).apply_nearby(pos, &mut ambient, now);
             if near.lit {
                 lights.push((LIGHT_KEY_BASE + index as u64, near.data));
             }
@@ -379,9 +383,26 @@ impl SceneLights {
         }
     }
 
+    /// A light of the list by its index: the system's, then the game
+    /// lights.
+    fn light(&self, index: usize) -> &EngineLight {
+        match index.checked_sub(self.lights.len()) {
+            Some(game) => &self.game[game],
+            None => &self.lights[index],
+        }
+    }
+
+    fn light_mut(&mut self, index: usize) -> &mut EngineLight {
+        match index.checked_sub(self.lights.len()) {
+            Some(game) => &mut self.game[game],
+            None => &mut self.lights[index],
+        }
+    }
+
     /// `GameLightLeaveSystem` / `LightGridReset`: the lights gone.
     pub fn clear(&mut self) {
         self.lights.clear();
+        self.game.clear();
         self.grid = LightGrid::default();
     }
 }
@@ -414,6 +435,24 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         lighting: true,
         ambient: 0,
     };
+
+    #[test]
+    fn the_game_lights_follow_the_systems_in_the_grid() {
+        let mut lights = lights();
+        let mut effects = crate::game_light::GameLights::default();
+        effects.create_point([5010.0, 0.0, 5000.0], [255, 128, 0], 60.0);
+        lights.game = effects.enabled_lights();
+        lights.rebuild_grid();
+        // The effect's light is the third of the list, after the sun's.
+        assert_eq!(lights.nearby([5000.0, 0.0, 5000.0], 100.0, true), [0, 2]);
+        let lit = lights.object_lighting([5000.0, 0.0, 5000.0], 100.0, true, [30, 50, 80], ON, 0.0);
+        assert_eq!(lit.lights.len(), 2);
+        assert_eq!(lit.lights[1].0, LIGHT_KEY_BASE + 2);
+        // Gone from the list, gone from the grid.
+        lights.game.clear();
+        lights.rebuild_grid();
+        assert_eq!(lights.nearby([5000.0, 0.0, 5000.0], 100.0, true), [0]);
+    }
 
     #[test]
     fn the_system_lights_light_what_they_reach() {
