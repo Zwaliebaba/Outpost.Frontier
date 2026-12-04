@@ -727,6 +727,7 @@ fn run_roster(dir: &Path, catalogs: &TextCatalogs) -> Roster {
                 time: Vec::new(),
                 data,
                 is_restart: stem == "restart",
+                is_auto_save: false,
                 details: game_app::intro::char_select_single::RowDetails {
                     money,
                     rank,

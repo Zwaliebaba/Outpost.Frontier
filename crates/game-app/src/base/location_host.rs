@@ -142,6 +142,9 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// `GetPlayerEquipDescList`: the player's equipment, which the
+    /// player's ship on its pad shows.
+    pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
     /// `NnRepair::PlayerNeedsRepair`: the player's hull, a collision group
     /// or an item of equipment is damaged.
     pub player_needs_repair: bool,
@@ -291,6 +294,7 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            player_equipment: Vec::new(),
             player_needs_repair: false,
             player_connection: 0,
             engine: None,
@@ -826,6 +830,56 @@ impl ClientLocationHost<'_> {
     /// The scripts' characters' pose writes made on their bodies, in
     /// order, and the characters deleted with their sequences destroyed.
     fn apply_deform_commands(&mut self) {
+        // `RoomControlAddProp`: the props the scripts gave to their rooms,
+        // added after the room's own; one for a room out of the map (being
+        // entered) waits for it.
+        let changes = std::mem::take(&mut *self.sequences.room_props.borrow_mut());
+        let mut waiting = super::script_sequence::RoomChanges::default();
+        for (room, prop) in changes.props {
+            match self.runtimes.get_mut(&room) {
+                Some(runtime) => runtime.props.push(prop),
+                None => waiting.props.push((room, prop)),
+            }
+        }
+        // The compounds' writes to their room objects: the prop or ship of
+        // that instance (one held by its script is the script's own).
+        for write in changes.writes {
+            let Some(runtime) = self.runtimes.get_mut(&write.room) else {
+                if waiting.props.iter().any(|(r, _)| *r == write.room) {
+                    waiting.writes.push(write);
+                }
+                continue;
+            };
+            let object = runtime
+                .props
+                .iter_mut()
+                .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
+                .find(|p| p.instance() == Some(write.instance));
+            if let Some(p) = object {
+                match write.flags {
+                    Some(f) => {
+                        p.light_group = f.light_group;
+                        p.layer = f.layer;
+                        p.render = f.render;
+                        p.visible = f.visible;
+                        p.lit = f.lit;
+                        p.fog = f.fog;
+                        p.running_lights = f.running_lights;
+                    }
+                    None => {
+                        p.light_group = 3;
+                        p.layer = 0;
+                        p.render = 0;
+                        p.running_lights = false;
+                    }
+                }
+            }
+        }
+        {
+            let mut shared = self.sequences.room_props.borrow_mut();
+            shared.props.extend(waiting.props);
+            shared.writes.extend(waiting.writes);
+        }
         if let Some(on) = self.effects.cursor_draw.take()
             && let Some(ui) = self.ui.as_deref_mut()
         {
@@ -1086,6 +1140,7 @@ impl LocationHost for ClientLocationHost<'_> {
             game,
             market,
             player_ship_archetype: self.player_ship_archetype,
+            player_equipment: &self.player_equipment,
             surface: self.surface,
         };
         let runtime = room_runtime::create(
