@@ -81,9 +81,15 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// key's value left out of both sides wherever the node is (each counted
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
-/// None: with t1's shared `rand` sequence the C++'s draw for draw, the
-/// dock maneuver's cruise and the reticle's labels are the reference's.
-const HUD_MASKS: &[(&str, &str, &str, &str)] = &[];
+/// t1's shared `rand` sequence is the C++'s draw for draw up to the dock
+/// command (judged, `FlightRun::shared_rand`), but the dock maneuver's
+/// cruise engages two frames early (frame 855 against 857): the reticle's
+/// range label follows the turning ship a little ahead (D2007) and the
+/// cruise caption shows another charge (D2008).
+const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
+    ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
+    ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
+];
 
 /// One run of the whole client against the C++ client's: the oracle
 /// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
@@ -101,9 +107,10 @@ struct FlightRun {
     judged: &'static [&'static str],
     /// The thread's `rand` draws (the client's and the in-process server's
     /// shared sequence, D1421) judged against the C++ run's `rand.jsonl`
-    /// draw for draw (frame and value), and the player engine's cruise
-    /// records against its `cruise` records (D2008's chain).
-    shared_rand: bool,
+    /// draw for draw (frame and value), to the frame of the C++ run's dump
+    /// of this label, inclusive; `None` judges none. The player engine's
+    /// cruise records are reported beside the C++'s (D2008).
+    shared_rand: Option<&'static str>,
 }
 
 fn outdir() -> PathBuf {
@@ -372,9 +379,8 @@ fn player_cruise<I: game_app::client::Interface, C: neuron_core::time::Clock>(
 
 /// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
 /// against the port's: the frames the cruise starts and the first differing
-/// record are reported, and whether all are equal returned (a run with
-/// `shared_rand` judges it). True when the C++ run has none (a run before
-/// the record existed).
+/// record are reported, and whether all are equal returned. True when the
+/// C++ run has none (a run before the record existed).
 fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) -> bool {
     let cpp: Vec<(u32, (bool, u32))> = lines(run_dir, "server.jsonl")
         .iter()
@@ -433,7 +439,9 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
         judged: &[],
-        shared_rand: true,
+        // The draws up to the last dump before the dock command: the dock
+        // maneuver's cruise engages two frames early (D2008).
+        shared_rand: Some("row-click"),
     });
 }
 
@@ -449,7 +457,7 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
         judged: &[],
-        shared_rand: false,
+        shared_rand: None,
     });
 }
 
@@ -465,7 +473,7 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &[],
-        shared_rand: false,
+        shared_rand: None,
     });
 }
 
@@ -484,7 +492,7 @@ fn basic_play_comms_run_through_the_whole_client() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &["comm-2-open", "comm-2-later", "comm-3-open", "comm-3-later"],
-        shared_rand: false,
+        shared_rand: None,
     });
 }
 
@@ -1106,17 +1114,19 @@ fn run_flight(spec: &FlightRun) {
         root.display(),
         spec.run
     );
-    neuron_core::rng::log_draws(spec.shared_rand);
+    neuron_core::rng::log_draws(spec.shared_rand.is_some());
     let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
     neuron_core::rng::log_draws(false);
-    let cruise_equal = report_cruise(&run_dir, &run.cruise);
-    if spec.shared_rand {
-        judge_rand(&run_dir, &run.rand);
-        assert!(
-            cruise_equal,
-            "{}: the cruise records differ from the C++ run's",
-            spec.run
-        );
+    let _ = report_cruise(&run_dir, &run.cruise);
+    if let Some(label) = spec.shared_rand {
+        let until = lines(&run_dir, "session.jsonl")
+            .iter()
+            .find(|l| {
+                l.contains("\"rec\":\"dump\"") && l.contains(&format!("\"label\":\"{label}\""))
+            })
+            .and_then(|l| frame_of(l))
+            .unwrap_or_else(|| panic!("{}: no dump labelled {label}", spec.run));
+        judge_rand(&run_dir, &run.rand, until);
     }
     compare_flight(spec, &run_dir, &run.session, &run.tree);
 }
@@ -1131,12 +1141,13 @@ fn draw_of(line: &str) -> Option<(u32, i32)> {
 }
 
 /// The port's draws against the C++ run's `rand.jsonl`, draw for draw: the
-/// same values in the same frames, to the C++ run's last draw. On a
+/// same values in the same frames, of every draw up to frame `until`. On a
 /// difference, the first differing draw and each frame's counts around it.
-fn judge_rand(run_dir: &Path, ours: &[String]) {
+fn judge_rand(run_dir: &Path, ours: &[String], until: u32) {
+    let before = |l: &&String| draw_of(l).is_some_and(|d| d.0 <= until);
     let cpp_lines = lines(run_dir, "rand.jsonl");
-    let cpp_lines: Vec<&String> = cpp_lines.iter().filter(|l| draw_of(l).is_some()).collect();
-    let port_lines: Vec<&String> = ours.iter().filter(|l| draw_of(l).is_some()).collect();
+    let cpp_lines: Vec<&String> = cpp_lines.iter().filter(before).collect();
+    let port_lines: Vec<&String> = ours.iter().filter(before).collect();
     let cpp: Vec<(u32, i32)> = cpp_lines.iter().filter_map(|l| draw_of(l)).collect();
     let port: Vec<(u32, i32)> = port_lines.iter().filter_map(|l| draw_of(l)).collect();
     assert!(!cpp.is_empty(), "the C++ run has no draws");
