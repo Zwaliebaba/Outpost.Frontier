@@ -687,3 +687,21 @@ fn the_draw_colours_the_rows_by_their_launchers_state() {
     ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
     assert_eq!(colour(&ui, "WeaponText1"), Some(idle));
 }
+
+/// `HudStatusIsTurretView` and `HudStatusIsRearView`, which mouse flight
+/// reads (`FlightFrame`, D1112): the registered panel's two views; none
+/// without a panel.
+#[test]
+fn the_views_are_read_from_the_registered_panel() {
+    assert_eq!(
+        crate::hud::status_views(&Ui::new(Surface::new(1024, 768))),
+        (false, false)
+    );
+    let (mut ui, id) = panel();
+    assert_eq!(crate::hud::status_views(&ui), (false, false));
+    ui.widget_mut::<HudStatus>(id).unwrap().state.turret_view = true;
+    assert_eq!(crate::hud::status_views(&ui), (true, false));
+    let s = &mut ui.widget_mut::<HudStatus>(id).unwrap().state;
+    (s.turret_view, s.rear_view) = (false, true);
+    assert_eq!(crate::hud::status_views(&ui), (false, true));
+}

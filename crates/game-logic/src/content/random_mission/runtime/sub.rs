@@ -86,8 +86,10 @@ impl Default for SpawnRecord {
     }
 }
 
-/// `SUBOBJ_ID_NONE`.
-pub const SUBOBJ_ID_NONE: u16 = 0xffff;
+/// `SUBOBJ_ID_NONE`: the content DLL reads Common's export
+/// (`?SUBOBJ_ID_NONE@@3GB`, 0; `common_misc.cpp:431`), not a constant of
+/// its own (`RandomMissionMachine.cpp:875, 1984`).
+pub use game_sim::equip::SUBOBJ_ID_NONE;
 
 /// A sub-machine: its owner (the runtime machine's handler id) and its
 /// records in list order.
