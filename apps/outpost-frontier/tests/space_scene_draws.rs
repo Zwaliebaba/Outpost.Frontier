@@ -288,6 +288,7 @@ fn a_new_game_draws_the_station_and_ships() {
         let input = FrameInput {
             ui_updated: true,
             sounds_ticked: std::mem::take(&mut cx.core.sounds_ticked),
+            materials_ticked_by_states: true,
             ..FrameInput::idle(FRAME_SECONDS)
         };
         let before = cx.interface.device().backend.draws.len();

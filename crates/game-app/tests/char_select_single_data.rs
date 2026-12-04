@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use game_app::client::ClientRequest;
 use game_app::intro::char_select_single::{
     CMD_DELETE, MSG_CLICK, PageCharacterSelectSingle, PageLogin, Roster, RosterRow,
     enter_load_game_page, make_page,
@@ -304,13 +305,26 @@ impl PageLogin for Login {
     }
 }
 
+/// The client's side of "yes" (decision O70): the page's one request,
+/// `FinishDelete` for itself, served with `login`.
 fn finish(ui: &mut Ui, page: NodeId, login: &mut Login) {
-    ui.with_widget(page, (), |w, ui| {
-        w.as_any_mut()
-            .downcast_mut::<PageCharacterSelectSingle>()
-            .unwrap()
-            .finish_delete(ui, login);
+    let mut served = Vec::new();
+    ui.drain_requests(&mut |ui, request| {
+        let request = *request
+            .downcast::<ClientRequest>()
+            .expect("the client's request");
+        served.push(request);
+        let ClientRequest::FinishDelete { page } = request else {
+            panic!("the page's request is FinishDelete: {request:?}");
+        };
+        ui.with_widget(page, (), |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<PageCharacterSelectSingle>()
+                .unwrap()
+                .finish_delete(ui, login);
+        });
     });
+    assert_eq!(served, [ClientRequest::FinishDelete { page }]);
 }
 
 /// The first press opens the confirm box over the page with the save's
@@ -336,6 +350,7 @@ fn delete_game_asks_first_and_no_makes_everything_live_again() {
     let p = the_page(&ui, page);
     assert!(!p.delete_pending);
     assert!(p.delete_victim.is_none());
+    assert_eq!(ui.pending_requests(), 0, "no asks nothing of the client");
     assert!(live(&ui, page));
     assert_eq!(rows(&ui, p.char_sel_desc), (2, 0));
 }

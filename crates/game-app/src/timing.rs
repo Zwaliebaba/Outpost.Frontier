@@ -34,6 +34,25 @@ pub enum SoundPause {
     ResumePaused,
 }
 
+/// The local server tick's pause as the windows' requests reach it
+/// (decision O70): the client's clock lent to `RequestParts` without its
+/// clock type.
+pub trait ServerTickPause {
+    /// `SetClientServerTickPause`.
+    fn set_server_tick_pause(&mut self, pause: bool, single_player: bool) -> Option<SoundPause>;
+    /// `ShouldSkipLocalServerTick`.
+    fn skip_local_server_tick(&self, single_player: bool) -> bool;
+}
+
+impl<C: Clock> ServerTickPause for ClientTiming<C> {
+    fn set_server_tick_pause(&mut self, pause: bool, single_player: bool) -> Option<SoundPause> {
+        ClientTiming::set_server_tick_pause(self, pause, single_player)
+    }
+    fn skip_local_server_tick(&self, single_player: bool) -> bool {
+        ClientTiming::skip_local_server_tick(self, single_player)
+    }
+}
+
 /// The client's frame clock.
 pub struct ClientTiming<C: Clock> {
     timing: Timing<C>,

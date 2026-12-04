@@ -41,6 +41,13 @@ pub const JUMP_HOLE: u32 = 0x800;
 pub const JUMP_EXCLUSION: u32 = 7;
 /// The frame time the jump clock takes at most.
 pub const MAX_STEP: f32 = 0.1;
+/// `G_JumpTunnelFadeOutTime`: the fade to white starts this long before
+/// the tunnel-out time ends, and lasts as long.
+pub const TUNNEL_FADE_OUT_TIME: f32 = 1.5;
+/// `G_JumpTunnelFadeInTime`: the fade back in from white.
+pub const TUNNEL_FADE_IN_TIME: f32 = 1.5;
+/// The tunnel fades' colour, white.
+pub const TUNNEL_FADE_COLOUR: [f32; 3] = [1.0, 1.0, 1.0];
 
 /// One `[JumpGateEffect]` (`FJumpEffectDesc`): its timings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -201,8 +208,19 @@ impl ShipJump {
     /// [`MAX_STEP`]) and the state moves on once its time is below the
     /// clock. The new state comes back when it changed; 0 is the end.
     pub fn advance(&mut self, dt: f32) -> Option<u8> {
+        self.tick(dt);
+        self.transition()
+    }
+
+    /// The clock's step: `dt`, at most [`MAX_STEP`].
+    pub fn tick(&mut self, dt: f32) {
         let step = if dt > MAX_STEP { MAX_STEP } else { dt };
         self.clock = (f64::from(self.clock) + f64::from(step)) as f32;
+    }
+
+    /// The state's move once its time is below the clock; the new state
+    /// comes back when it changed.
+    pub fn transition(&mut self) -> Option<u8> {
         let next = match self.state {
             1 if self.jump_out_time < self.clock => 2,
             2 if self.jump_out_tunnel_time < self.clock => 3,
@@ -239,23 +257,63 @@ pub enum JumpStep {
     /// Leaving state 5 on the player's ship: its control exclusion is
     /// cleared.
     Ended { ship: ObjHandle },
+    /// State 1 on the player's ship: the player camera
+    /// (`RequestSpaceCameraMode("player")`).
+    PlayerCamera,
+    /// In the tunnel, [`TUNNEL_FADE_OUT_TIME`] before it ends: the screen
+    /// fades out to white (`FadeOutColoured`).
+    FadeOut,
+    /// Out of the tunnel (state 3): the screen fades back in from white,
+    /// starting opaque (`FadeInColoured`).
+    FadeIn,
+    /// State 5 on the player's ship: the arrival caption
+    /// (`NnArrivalTextShow`).
+    ArrivalCaption,
 }
 
 /// The jumps under way, by ship id, and the descriptors.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Jumps {
     /// The `[JumpGateEffect]` descriptors.
     pub descs: Vec<JumpEffectDesc>,
     /// The jumps, by ship id.
     pub ships: BTreeMap<u32, ShipJump>,
+    /// `G_bJumpTunnelFadeOutPending`: the tunnel's fade to white has not
+    /// started (set again when the tunnel ends).
+    pub fade_out_pending: bool,
+    /// Steps a jump's start asked for, handed out by the next update.
+    pub queued: Vec<JumpStep>,
+}
+
+impl Default for Jumps {
+    fn default() -> Self {
+        Jumps {
+            descs: Vec::new(),
+            ships: BTreeMap::new(),
+            fade_out_pending: true,
+            queued: Vec::new(),
+        }
+    }
 }
 
 impl Jumps {
     /// `BeginJumpOut`: a new jump through the gate (any previous one
     /// dropped), in state 1.
-    pub fn begin_out(&mut self, ship: u32, jump_effect: u32, gate_type: u32, dest_system: u32) {
+    /// The player's ship (`player`) takes the player camera
+    /// ([`JumpStep::PlayerCamera`], queued for the next update).
+    pub fn begin_out(
+        &mut self,
+        ship: u32,
+        player: bool,
+        jump_effect: u32,
+        gate_type: u32,
+        dest_system: u32,
+    ) {
         let jump = ShipJump::departing(&self.descs, jump_effect, gate_type, dest_system);
         self.ships.insert(ship, jump);
+        if player {
+            self.queued.push(JumpStep::PlayerCamera);
+        }
     }
 
     /// `BeginJumpIn`: the jump in is ordered. The player's ship's own jump
@@ -286,13 +344,33 @@ impl Jumps {
         player: u32,
         handle: &dyn Fn(u32) -> Option<ObjHandle>,
     ) -> Vec<JumpStep> {
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.queued);
         let mut done = Vec::new();
         for (&id, jump) in &mut self.ships {
-            let Some(state) = jump.advance(dt) else {
+            jump.tick(dt);
+            // In the tunnel, once, when no more than the fade time of the
+            // tunnel-out time remains.
+            if self.fade_out_pending
+                && jump.state == 2
+                && f64::from(jump.jump_out_tunnel_time) - f64::from(jump.clock)
+                    <= f64::from(TUNNEL_FADE_OUT_TIME)
+            {
+                self.fade_out_pending = false;
+                out.push(JumpStep::FadeOut);
+            }
+            let Some(state) = jump.transition() else {
                 continue;
             };
             match state {
+                // Any other ship leaves the client in the tunnel
+                // (`Slot15c(true)`); its jump goes with it.
+                2 if id != player => done.push(id),
+                3 => {
+                    self.fade_out_pending = true;
+                    out.push(JumpStep::PendingSystem(jump.dest_system));
+                    out.push(JumpStep::FadeIn);
+                }
+                5 if id == player => out.push(JumpStep::ArrivalCaption),
                 0 => {
                     done.push(id);
                     if id == player
@@ -301,7 +379,6 @@ impl Jumps {
                         out.push(JumpStep::Ended { ship });
                     }
                 }
-                3 => out.push(JumpStep::PendingSystem(jump.dest_system)),
                 4 => {
                     if let (Some((position, orientation)), Some(ship)) = (jump.exit, handle(id)) {
                         out.push(if id == player {
@@ -401,13 +478,22 @@ mod tests {
             ..Jumps::default()
         };
         let ship = ObjHandle::from_key(5);
-        jumps.begin_out(7, 0, 0x40, 99);
+        jumps.begin_out(7, true, 0, 0x40, 99);
         let handle = |id: u32| (id == 7).then_some(ship);
         let mut steps = Vec::new();
         for _ in 0..30 {
             steps.extend(jumps.update(0.05, 7, &handle));
         }
-        assert_eq!(steps, [JumpStep::PendingSystem(99)]);
+        assert_eq!(
+            steps,
+            [
+                JumpStep::PlayerCamera,
+                JumpStep::FadeOut,
+                JumpStep::PendingSystem(99),
+                JumpStep::FadeIn
+            ]
+        );
+        assert!(jumps.fade_out_pending, "the latch is set again");
         assert_eq!(
             jumps.ships[&7].state, 3,
             "state 3 waits for the jump-in order"
@@ -427,6 +513,7 @@ mod tests {
                     orientation: exit.1,
                     speed: 0.1
                 },
+                JumpStep::ArrivalCaption,
                 JumpStep::Ended { ship }
             ]
         );
