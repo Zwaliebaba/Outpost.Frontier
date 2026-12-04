@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use neuron_client::engine::light::ModelLighting;
 use neuron_core::graph::GraphLibrary;
-use neuron_core::math::{Transform, Vector};
+use neuron_core::math::{Transform, Vector, transform_xform};
 
 use crate::objects::{
     ClientObjectKind, ClientObjects, GameobjKey, ObjectView, SPATIAL_UPDATE_RADIUS,
@@ -298,6 +298,10 @@ pub struct SceneFrame<'a> {
     /// (states 2 and 3), so the scene is not drawn but the player's ship
     /// (with the tunnel and the effects, drawn elsewhere).
     pub jump_tunnel: bool,
+    /// The active camera's view transform and frustum, for the LOD pick's
+    /// `ClassifySphere` (`GameobjPickLod`); `None` without an active
+    /// camera.
+    pub frustum: Option<(Transform, &'a neuron_client::ui::camera::Camera)>,
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -353,6 +357,10 @@ pub struct SceneNote {
 pub struct SpaceScene {
     /// The oracle mode notes each object's decision ([`SceneNote`]).
     pub record: bool,
+    /// The debris pieces whose LOD pick cleared their +0xbc flag this
+    /// frame ([`SceneFrame::frustum`]), which the caller hands to the
+    /// pieces.
+    pub debris_out_of_view: Vec<GameobjKey>,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
@@ -408,6 +416,7 @@ impl Default for SpaceScene {
     fn default() -> Self {
         Self {
             record: false,
+            debris_out_of_view: Vec::new(),
             notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
@@ -641,6 +650,7 @@ impl SpaceScene {
         let options = frame.options;
         let mut seen = Vec::new();
         self.notes.clear();
+        self.debris_out_of_view.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
             // The projectiles (manager kinds 4 to 6: missiles, mines and
@@ -784,6 +794,31 @@ impl SpaceScene {
                         let d = distance_sq(camera, pose.position);
                         d < f64::from(frame.draw_range) * f64::from(frame.draw_range)
                     }));
+            // `FClientDebrisGameobj::Slot17c`: an enqueued piece whose LOD
+            // pick classifies its sphere outside the view (low word below
+            // 3) or past its `LodPick` (high word 2) clears its +0xbc flag,
+            // after which a vanishing piece ends once it has lived its
+            // minimum lifetime (D1412, D1438).
+            if debris
+                && drawn
+                && !frame.jump_tunnel
+                && field_keeps(frame, &pose, true)
+                && let Some((view, camera)) = &frame.frustum
+            {
+                let centre = transform_xform(view, pose.position);
+                let low = camera.classify_sphere([centre.x, centre.y, centre.z], radius);
+                let far = low >= 3 && entry.lod_pick > 0.0 && {
+                    let d = narrow_f32(
+                        f64::from(centre.y) * f64::from(centre.y)
+                            + f64::from(centre.z) * f64::from(centre.z)
+                            + f64::from(centre.x) * f64::from(centre.x),
+                    );
+                    f64::from(d) > f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
+                };
+                if low < 3 || far {
+                    self.debris_out_of_view.push(key);
+                }
+            }
             // `GameobjPickLod`: beyond the companion's `LodPick` the high
             // word is 2 and the object is not enqueued.
             let drawn = drawn
@@ -1244,6 +1279,7 @@ mod tests {
             fields: None,
             pieces: &[],
             jump_tunnel: false,
+            frustum: None,
         }
     }
 
@@ -1708,6 +1744,52 @@ mod tests {
             assert_eq!(models.cloaks.last(), Some(&(model, None, false)));
             assert_eq!(models.cloaks.len(), 3);
         }
+    }
+
+    /// D1412/D1438: `FClientDebrisGameobj::Slot17c`. A debris piece the
+    /// camera's frustum leaves out (or one past its `LodPick`) is noted
+    /// for its flag to clear; one in view is not; without a frustum no
+    /// pick runs.
+    #[test]
+    fn debris_out_of_view_is_noted_for_its_end() {
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        let ahead = ObjectPose {
+            position: Vector {
+                x: 0.0,
+                y: 0.0,
+                z: -100.0,
+            },
+            ..pose(0.0, 5.0, 0)
+        };
+        let aside = pose(500.0, 5.0, 0);
+        let view = View(vec![(1, ahead, b"piece.cmp"), (2, aside, b"piece.cmp")]);
+        let mut objects = ClientObjects::default();
+        let near = objects.register(object(1, ClientObjectKind::Object), &view);
+        let far = objects.register(object(2, ClientObjectKind::Object), &view);
+        let mut camera = Camera::new(Surface::new(1024, 768));
+        let transform = camera.view_transform();
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.frustum = Some((transform, &camera));
+        scene.update(&mut models, &f);
+        assert_eq!(scene.debris_out_of_view, [far]);
+        assert!(!scene.debris_out_of_view.contains(&near));
+        // DEBRIS off: not enqueued, no pick.
+        let mut f = frame(
+            &objects,
+            &view,
+            SceneOptions {
+                debris: false,
+                ..ALL
+            },
+        );
+        f.frustum = Some((transform, &camera));
+        scene.update(&mut models, &f);
+        assert!(scene.debris_out_of_view.is_empty());
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(scene.debris_out_of_view.is_empty(), "no frustum");
     }
 
     /// D1427: in a field the suns' billboards take the controller's
