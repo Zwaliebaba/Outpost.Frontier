@@ -397,6 +397,9 @@ pub struct ClientObjects {
     pub rand: neuron_core::rng::CrtRand,
     /// Each registered object's `GetCachedAttitude` state.
     pub attitude_cache: AttitudeCache,
+    /// The running lights each object's light wrappers made
+    /// ([`ClientObjects::activate_lights`]).
+    pub light_seeds: BTreeMap<GameobjKey, Vec<crate::equip_light::LightSeed>>,
 }
 
 /// `FClientGameobj`'s `AttitudeCountdown` and `CachedAttitude` for each
@@ -457,29 +460,59 @@ impl ClientObjects {
         field
     }
 
-    /// The draws of `FCliLightEquipFx::Activate`'s `CliEquipLightInit` for
-    /// each light of a newly created ship or solar that is active, in the
-    /// equipment's traverse order: the blink period's jitter, then its
-    /// phase (`client_equip_fx.cpp`). The light wrapper's blink itself is
-    /// not ported yet; the draws keep the shared sequence in step (D1421).
-    /// The number of lights is returned.
+    /// `EquippedObjCreateEquipFx`'s light wrappers for a newly created ship
+    /// or solar, registered as `key`: each active light, in the equipment's
+    /// traverse order, activates (`FCliLightEquipFx::Activate`). One whose
+    /// hardpoint was found (`GetHardPointInfo`) is attached at the
+    /// hardpoint's frame on the instance it was found on, and
+    /// `CliEquipLightInit` draws the blink period's jitter, then its phase
+    /// (`client_equip_fx.cpp`); its seed is kept for the space effects
+    /// ([`crate::equip_light`]). The number of lights is returned.
     #[track_caller]
-    pub fn activate_lights(&mut self, world: &game_sim::object::World, object: ObjHandle) -> usize {
-        let lights = world
+    pub fn activate_lights(
+        &mut self,
+        world: &game_sim::object::World,
+        object: ObjHandle,
+        key: GameobjKey,
+    ) -> usize {
+        let lights: Vec<(u16, u32, Option<u32>, neuron_core::math::Transform)> = world
             .get(object)
             .and_then(|o| o.equipped.as_deref())
-            .map_or(0, |eq| {
+            .map(|eq| {
                 eq.equipment
                     .traverse(game_sim::equip::types::LIGHT, false)
                     .into_iter()
-                    .filter(|&slot| eq.equipment.get(slot).is_some_and(|e| e.is_active()))
-                    .count()
-            });
-        for _ in 0..lights {
-            let _period = self.rand.rand();
-            let _phase = self.rand.rand();
+                    .filter_map(|slot| eq.equipment.get(slot))
+                    .filter(|e| e.is_active())
+                    .filter_map(|e| {
+                        let mount = e.mount.as_ref().filter(|m| m.connected)?;
+                        Some((
+                            e.id,
+                            e.arch_id,
+                            mount.instance.map(|i| i.index()),
+                            neuron_core::math::Transform::new(mount.orientation, mount.position),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let count = lights.len();
+        for (equip, arch, instance, local) in lights {
+            let period_rand = self.rand.rand();
+            let phase_rand = self.rand.rand();
+            self.light_seeds
+                .entry(key)
+                .or_default()
+                .push(crate::equip_light::LightSeed {
+                    equip,
+                    arch,
+                    instance,
+                    local,
+                    period_rand,
+                    phase_rand,
+                });
         }
-        lights
+        count
     }
 
     /// `ClientObjDb_RegisterGameobj`: the object linked at the end of its
@@ -519,6 +552,7 @@ impl ClientObjects {
         let (bucket, at) = self.locate(key)?;
         let (_, object) = self.buckets[bucket].remove(at);
         self.attitude_cache.forget(key);
+        self.light_seeds.remove(&key);
         if object.kind == ClientObjectKind::Solar {
             if let Some(at) = self.large_solars.iter().position(|&k| k == key) {
                 self.large_solars.remove(at);

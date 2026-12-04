@@ -201,6 +201,12 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
         self.engine.effect_shape_handle(name, frame)
     }
 
+    /// The effect shape's texture frame 0 (`GetTextureFrame`): its handle
+    /// and UV rect.
+    pub fn effect_shape_frame(&mut self, name: &[u8]) -> Option<(u32, [f32; 4])> {
+        self.engine.effect_shape_frame(name)
+    }
+
     /// The Win3D immediate layer in the scene, the frame's camera applied
     /// first (`Win3DApplyCamera`): an immediate-strip entry for the
     /// owners that draw their geometry vertex by vertex in the scene (the

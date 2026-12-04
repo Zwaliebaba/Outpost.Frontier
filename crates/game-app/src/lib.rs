@@ -26,6 +26,7 @@ pub mod effect_spawn;
 pub mod engine_instance;
 pub mod environment;
 pub mod equip_fx;
+pub mod equip_light;
 pub mod explosion;
 pub mod flash_light;
 pub mod frame;

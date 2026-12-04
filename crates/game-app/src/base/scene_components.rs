@@ -774,6 +774,16 @@ pub enum SoundCommand {
     },
     /// `SnapClientAudioFade`: the background ambience's attenuation.
     SnapFade(f32),
+    /// `RefreshSound` of a background sound: the room's background music
+    /// or ambience source (`BindClientBackgroundMusic`,
+    /// `BindClientBackgroundAmbient`) takes the attenuation (no script
+    /// fade), the pan (already times 100) and the position.
+    RefreshBackground {
+        music: bool,
+        attenuation: f32,
+        pan: f32,
+        position: [f32; 3],
+    },
 }
 
 /// The script sounds' queue, shared by their controls and the host.
@@ -915,10 +925,22 @@ impl ScriptSound {
     /// fade unless background or without `+0x84`), pan times 100 and
     /// position.
     pub fn refresh(&self) {
+        let pan = f32::from_bits(self.props[1]);
+        if self.background() {
+            self.sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::RefreshBackground {
+                    music: self.music,
+                    attenuation: f32::from_bits(self.props[0]),
+                    pan: (f64::from(pan) * 100.0) as f32,
+                    position: self.local.pos,
+                });
+            return;
+        }
         if !self.playing {
             return;
         }
-        let pan = f32::from_bits(self.props[1]);
         self.sounds
             .borrow_mut()
             .commands
@@ -1517,6 +1539,14 @@ impl Controls {
         }
     }
 
+    /// The object is a reference (`SceneScript_*Reference`).
+    fn is_reference(&self) -> bool {
+        matches!(
+            self.component.borrow().kind,
+            ComponentKind::Reference { .. }
+        )
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut Component, &mut CameraPool) -> R) -> Option<R> {
         let target = self.target()?;
         let mut c = target.borrow_mut();
@@ -1880,6 +1910,11 @@ impl EntityControls for Controls {
             .wrapping_sub(event.desc.common.start_ms)
             .wrapping_add(time_ms);
         let looping = event.desc.common.flags & 8 != 0;
+        // A sound reference never starts or stops its target
+        // (`FSceneScriptSoundReference::StartSound`, `StopSound`).
+        if self.is_reference() {
+            return 0;
+        }
         self.with(|c, _| {
             if let ComponentKind::Sound(s) = &mut c.kind {
                 s.start_sound(false, offset, looping, event.id);
@@ -1889,6 +1924,9 @@ impl EntityControls for Controls {
     }
 
     fn stop_sound(&mut self, _event: EventRef<'_>) {
+        if self.is_reference() {
+            return;
+        }
         self.with(|c, _| {
             if let ComponentKind::Sound(s) = &mut c.kind {
                 s.stop_sound();
@@ -2225,6 +2263,46 @@ mod tests {
         assert_eq!(k.event, [-1; MOTION_SLOTS]);
     }
 
+    /// `SceneScript_SoundReference`: its audio props reach the target sound
+    /// (`SetAudioProps` forwarded), as do its own controls.
+    #[test]
+    fn a_sound_reference_forwards_its_audio_to_the_target() {
+        let sounds = SharedSounds::default();
+        let sound = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Bark".to_vec()),
+            entity_type: entity::SOUND,
+            reference: false,
+            kind: ComponentKind::Sound(Box::new(ScriptSound::new(b"dog_bark", false, sounds))),
+        }));
+        let reference = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Bark".to_vec()),
+            entity_type: entity::SOUND,
+            reference: true,
+            kind: ComponentKind::Reference {
+                target: Some(sound.clone()),
+            },
+        }));
+        let mut controls = Controls {
+            component: reference.clone(),
+            pool: Rc::default(),
+            spawned: None,
+        };
+        assert!(controls.is_reference());
+        let props = neuron_core::scene_script::entity::AudioProps {
+            attenuation: -6.0,
+            ..Default::default()
+        };
+        controls.set_audio_props(&props, 1);
+        let ComponentKind::Sound(s) = &sound.borrow().kind else {
+            unreachable!()
+        };
+        assert_eq!(f32::from_bits(s.props[0]), -6.0);
+        assert!(!reference.borrow().matches(entity::SOUND, b"bark"));
+        assert!(sound.borrow().matches(entity::SOUND, b"bark"));
+    }
+
     #[test]
     fn a_streamed_sound_restarts_its_prestarted_source_and_leaves_the_list() {
         let sounds = SharedSounds::default();
@@ -2354,6 +2432,19 @@ mod tests {
         assert!(ambient.ambient && ambient.sound_id.is_none());
         sounds.borrow_mut().commands.clear();
         ambient.set_audio_props(&words, 0x1);
-        assert_eq!(sounds.borrow().commands, [SoundCommand::SnapFade(-6.0)]);
+        // The fade snapped, then `RefreshSound` on the bound background
+        // source: no script fade, the pan times 100.
+        assert_eq!(
+            sounds.borrow().commands,
+            [
+                SoundCommand::SnapFade(-6.0),
+                SoundCommand::RefreshBackground {
+                    music: false,
+                    attenuation: -6.0,
+                    pan: 0.0,
+                    position: [0.0; 3],
+                }
+            ]
+        );
     }
 }

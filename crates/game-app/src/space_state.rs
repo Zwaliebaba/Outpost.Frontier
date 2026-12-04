@@ -305,9 +305,9 @@ where
     let ship = object.handle;
     match handle {
         Some((_, world)) => {
-            link.receiver.objects.register(object, world);
+            let key = link.receiver.objects.register(object, world);
             if let Some(h) = ship {
-                let _ = link.receiver.objects.activate_lights(world, h);
+                let _ = link.receiver.objects.activate_lights(world, h, key);
             }
         }
         None => {
@@ -569,6 +569,17 @@ pub fn update_scene<T>(
         .star_billboards
         .clone_from(&app.scene.star_billboards);
     app.effects.star_factors = app.scene.star_factors;
+    // The objects whose effect lists the frame swept (`GameobjPickLod`):
+    // their running lights tick and draw.
+    app.effects.swept = link
+        .receiver
+        .objects
+        .light_seeds
+        .keys()
+        .copied()
+        .filter(|&k| app.scene.object_drawn(k))
+        .collect();
+    app.effects.light_db = Some(app.weapon_data.lights.clone());
     update_suns(app, link, world, player, first_person, camera, dt);
     // The end of `DrawScene`: the colour the next frame clears with.
     app.clear_color = app.clear_next;
