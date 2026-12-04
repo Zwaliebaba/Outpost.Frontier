@@ -63,6 +63,9 @@ pub struct ArchGoodView {
     pub bad_buy_price: f32,
     pub good_sell_price: f32,
     pub bad_sell_price: f32,
+    /// `has_visual_attachment`: the good's attachment model, which the
+    /// ship view loads on the item's hardpoint.
+    pub visual_attachment: bool,
 }
 
 /// A good's free ammo (`GoodInfo::FreeAmmoArchId`, `FreeAmmoCount`).
@@ -95,6 +98,9 @@ pub struct StockedGood {
     /// `ClientMarketGetPrice(Arch2Good(arch)) == 0.0`.
     pub arch_price_zero: bool,
     pub free_ammo: Option<FreeAmmo>,
+    /// What the ship view's `FindHardpointForGood(Arch2Good(arch))` reads
+    /// of the good's archetype.
+    pub mount: super::ship_hardpoints::GoodMount,
 }
 
 /// The market of the base the player is docked at, with what the dealer
@@ -251,6 +257,7 @@ pub fn item_view(data: &GameData, arch_id: u32, market: Option<&ClientMarket>) -
         bad_buy_price: g.bad_buy_price,
         good_sell_price: g.good_sell_price,
         bad_sell_price: g.bad_sell_price,
+        visual_attachment: g.has_visual_attachment(),
     });
     let good_id = data.goods.arch_to_good(arch_id);
     let arch_price_zero = market.is_some_and(|m| f64::from(market::price(m, good_id)) == 0.0);
@@ -280,6 +287,12 @@ pub fn item_view(data: &GameData, arch_id: u32, market: Option<&ClientMarket>) -
         filter_mode,
         arch_price_zero,
         free_ammo: None,
+        mount: super::ship_hardpoints::GoodMount::of(
+            data.goods
+                .find_by_id(good_id)
+                .and_then(|g| all.get(&g.arch_id)),
+            all,
+        ),
     }
 }
 
@@ -308,6 +321,7 @@ impl MarketView {
                 bad_buy_price: g.bad_buy_price,
                 good_sell_price: g.good_sell_price,
                 bad_sell_price: g.bad_sell_price,
+                visual_attachment: g.has_visual_attachment(),
             });
             let arch_good_id = data.goods.arch_to_good(arch_id);
             let arch_price_zero = f64::from(market::price(&market, arch_good_id)) == 0.0;
@@ -349,6 +363,7 @@ impl MarketView {
                 filter_mode,
                 arch_price_zero,
                 free_ammo,
+                mount: super::ship_hardpoints::GoodMount::of(equipment, all),
             });
         }
         MarketView { market, stocked }

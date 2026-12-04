@@ -232,6 +232,27 @@ pub fn legal_hardpoints(ship: &Ship, strings: &StringCache) -> LegalHardpoints {
         .collect()
 }
 
+/// The player's ship as the ship view loads it (`LoadShip`): the
+/// archetype, its legal hardpoints and its model's hardpoint names in the
+/// summary's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShipModel {
+    /// `GetPlayerShipArchetypeId`, 0 for none.
+    pub ship_arch_id: u32,
+    /// [`legal_hardpoints`] of the archetype.
+    pub legal: LegalHardpoints,
+    /// The model's `HardpointSummary` names.
+    pub names: Vec<Vec<u8>>,
+}
+
+impl ShipModel {
+    /// The view of the ship with no item attached.
+    #[must_use]
+    pub fn view(&self) -> ShipHardpoints {
+        ShipHardpoints::new(self.legal.clone(), &self.names)
+    }
+}
+
 impl ShipHardpoints {
     /// The view of a ship with the legal hardpoints `legal` (none for no
     /// ship) whose model has the hardpoints `names`, in the summary's
