@@ -909,12 +909,16 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// `LoginToServer` in single player; the connection shut down when it
-    /// fails (its error boxes are not shown, D1109).
+    /// fails (its error boxes are not shown, D1109). The difficulty it asks
+    /// of the server (`ReqDifficultyScale`) is the applied
+    /// `DIFFICULTY_SCALE` (`GetPerfOptionSlot(6)`, 0 before it was ever
+    /// applied); the C++'s `+G`, which asks 0, has no port.
     fn login_to_server(&mut self) -> bool {
+        let difficulty = self.preferences.perf.difficulty_slot();
         let Some(link) = self.link.as_mut() else {
             return false;
         };
-        let settings = LoginSettings::single_player(1.0);
+        let settings = LoginSettings::single_player(difficulty);
         if login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now) {
             return true;
         }
@@ -2074,6 +2078,26 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
                 self.space_perf_due = true;
                 self.services.borrow_mut().perf_applies.extend(moved);
             }
+            // `ApplyTurnSensitivity` when `TurnSensitivity`'s applied value
+            // moved: the player's ship's behaviour manager, when there is
+            // a ship with one (`set_turn_sensitivity`).
+            if let Some(index) = crate::perf_options::PerfOptions::find(b"TurnSensitivity") {
+                let (old, new) = (
+                    self.preferences.perf.options[index].applied,
+                    state.ctx.perf.options[index].applied,
+                );
+                let ship = self.link.as_ref().and_then(|l| {
+                    l.receiver
+                        .objects
+                        .find(l.receiver.player.character_id, 1)
+                        .and_then(|(_, o)| o.handle)
+                });
+                if old.to_bits() != new.to_bits()
+                    && let (Some(ship), Some(session)) = (ship, self.session.as_deref_mut())
+                {
+                    session.world().set_turn_sensitivity(ship, new);
+                }
+            }
             self.preferences.perf = state.ctx.perf.clone();
             self.services.borrow_mut().perf = Some(state.ctx.perf.clone());
         }
@@ -3112,10 +3136,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
 }
 
 /// The space scene's options as their last applies left them:
-/// `ApplyLevelOfDetail`, `ApplySpaceDustDetail`, `StarSphereApplyDetail`
-/// and `ApplySunEffect` (an option never applied, below 0, leaves its
+/// `ApplyLevelOfDetail`, `ApplySpaceDustDetail`, `StarSphereApplyDetail`,
+/// `ApplyGenericEffectPerf` and `ApplySunEffect` (an option never applied, below 0, leaves its
 /// value). Run at the space entry and after the options screen moved one
-/// (D1439's fix).
+/// (`SetPerfOptionValue`'s applies).
 fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options::PerfOptions) {
     if let Some(value) = perf.applied(b"level_of_detail")
         && value >= 0.0
@@ -3131,6 +3155,14 @@ fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options:
         && value >= 0.0
     {
         app.scene.apply_detail(value);
+    }
+    // `ApplyGenericEffectPerf`: `G_GenericEffectPerf = 1 - value`, which
+    // the effects' type and priority tests read (1 until the option is
+    // applied).
+    if let Some(value) = perf.applied(b"generic_effect_perf")
+        && value.to_bits() != (-1.0f32).to_bits()
+    {
+        app.effects.walk.generic_effect_perf = crate::perf_options::generic_effect_perf(value);
     }
     // `ApplySunEffect`: the quality the suns' effects draw at.
     if let Some(value) = perf.applied(b"SunEffect")

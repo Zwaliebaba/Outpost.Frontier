@@ -786,7 +786,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // quit): the window goes as on a close request, and the next pump
         // sees WM_QUIT.
         // The engine's and the window's applies of the options the
-        // preferences' `SetPerfOptionValue` moved (D1439's fix).
+        // preferences' `SetPerfOptionValue` moved.
         let applies = std::mem::take(&mut cx.core.services.borrow_mut().perf_applies);
         for (index, value) in applies {
             apply_engine_option(&mut cx.interface, window.as_mut(), index, value);

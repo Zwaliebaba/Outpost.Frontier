@@ -525,8 +525,8 @@ impl NavBar {
         if ids == 0x196b && kind == 8 {
             ui.property(control, Property::ToolTip(0x1968));
         }
-        // `Field2ec = Ids`: the latch word of the room button's click
-        // (`SelectRoomButton`), which the port's clicks do not use yet.
+        // `Field2ec = Ids` is not written: the reference reads it only for
+        // `SelectRoomButton`'s latch bit, kept in `select_latched`.
         if !room_switch {
             ui.property(control, Property::Other(0x36, 1, 0));
         }
