@@ -39,6 +39,7 @@ mod descs;
 mod fields;
 mod guided;
 mod jump;
+mod land_action;
 mod lane_action;
 mod launch;
 mod launch_action;
@@ -113,6 +114,8 @@ pub enum ControllerRef {
     Lane,
     /// The client's `Action_JumpOut` (the move into the gate).
     JumpOut,
+    /// The client's `Action_Land` (the run into a dock).
+    Land,
 }
 
 /// The behaviour manager's tick (`IBehaviorManager::UpdateBehaviorTick`),

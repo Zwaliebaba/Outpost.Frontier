@@ -157,6 +157,23 @@ fn the_mission_runs_equal_the_cpp_clients() {
                 ),
             }
         }
+        // `session.jsonl`'s `fade` records up to the last dump: the fade
+        // to black as each frame began, when it changed (`OracleFade`).
+        let fades = |dir: &Path| -> Vec<String> {
+            upto(dir, "session.jsonl", end)
+                .into_iter()
+                .filter(|l| game_app::oracle::port_runs::is_fade_record(l))
+                .collect()
+        };
+        let (c, p) = (fades(&cpp), fades(&port));
+        judged += c.len();
+        match first_difference(&c, &p) {
+            Some(d) => failures.push(format!("{mission} fades: {d}")),
+            None => println!(
+                "{mission} fades: {} records equal up to frame {end}",
+                c.len()
+            ),
+        }
     }
     assert!(judged > 0, "no mission record was judged");
     assert!(

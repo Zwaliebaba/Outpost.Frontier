@@ -19,9 +19,13 @@
 //! interface and ends with the mouse's frame update
 //! ([`neuron_client::engine::Engine::frame_with_mouse`]).
 //!
+//! A left press no handler takes goes to the NeuroNet bar
+//! (`NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)`), served by the client
+//! as [`crate::client::ClientRequest::UnclaimedPress`]: in space mouse
+//! flight's raw message, docked the bar's own click.
+//!
 //! Not here (D1270): walk mode's key and mouse hooks (`BaseWalkHandleKey`,
-//! `BaseWalkConsumeMouseEvent`, P6.3) and the NeuroNet bar's use of an
-//! unclaimed left press (`NnMainButtonOnUnclaimedMouse`).
+//! `BaseWalkConsumeMouseEvent`, P6.3).
 
 use std::cell::RefCell;
 
@@ -278,7 +282,11 @@ impl<'a> GameRouter<'a> {
                 down,
                 double_click,
             } if index <= WHEEL_BUTTON => {
-                self.route_mouse_button(index, down, double_click, modifiers)
+                let taken = self.route_mouse_button(index, down, double_click, modifiers);
+                if !taken && index == 0 && down {
+                    self.unclaimed_press();
+                }
+                taken
             }
             MouseEvent::Button { .. } => false,
         };
@@ -288,6 +296,21 @@ impl<'a> GameRouter<'a> {
         if neuron_client::input::mouse::trace_enabled() {
             trace_routed(event, self.cursor, taken);
         }
+    }
+
+    /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN, 0, 0)`: the client's
+    /// request, served at once; nothing without the client's server.
+    fn unclaimed_press(&mut self) {
+        let Some(serve) = self.serve.as_deref_mut() else {
+            return;
+        };
+        self.target.with_ui_and_fx(&mut |ui, fx| {
+            serve(
+                ui,
+                Some(&mut *fx),
+                Box::new(crate::client::ClientRequest::UnclaimedPress),
+            );
+        });
     }
 
     /// `KeyMapRouteMouseEvent`: the button's record (key `-1 - index`, down,
@@ -709,5 +732,76 @@ mod tests {
             4,
             &repeat
         ));
+    }
+
+    /// `MouseDispatchEvents`: a left press no handler takes goes to the
+    /// NeuroNet bar (`NnMainButtonOnUnclaimedMouse`), as the client's
+    /// request; a taken press, a release and another button do not.
+    #[test]
+    fn an_unclaimed_left_press_asks_the_client() {
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        let map = KeyMap::new();
+        let mut held = Vec::new();
+        let mut target = Target::new();
+        let mut ime = NoIme;
+        let route = KeyRoute {
+            events: &events,
+            keymap: &map,
+            held: &mut held,
+        };
+        let served = RefCell::new(Vec::new());
+        let mut serve = |_: &mut Ui,
+                         _: Option<&mut dyn crate::fx_host::FxHost>,
+                         request: Box<dyn std::any::Any>| {
+            if let Ok(r) = request.downcast::<crate::client::ClientRequest>() {
+                served.borrow_mut().push(*r);
+            }
+        };
+        let mut router =
+            GameRouter::new(&mut target, &mut ime, route, (12, 34), 0).serving(&mut serve);
+        for (index, down) in [(0, true), (0, false), (1, true), (2, true)] {
+            router.mouse_event(MouseEvent::Button {
+                index,
+                down,
+                double_click: false,
+            });
+        }
+        assert_eq!(
+            served.into_inner(),
+            [crate::client::ClientRequest::UnclaimedPress]
+        );
+        // A window that takes the press keeps it from the bar.
+        let served = RefCell::new(Vec::new());
+        let mut serve = |_: &mut Ui,
+                         _: Option<&mut dyn crate::fx_host::FxHost>,
+                         request: Box<dyn std::any::Any>| {
+            if let Ok(r) = request.downcast::<crate::client::ClientRequest>() {
+                served.borrow_mut().push(*r);
+            }
+        };
+        let mut target = Target::new();
+        target
+            .ui
+            .create(
+                Box::new(Asker),
+                None,
+                None,
+                &mut neuron_client::ui::tree::Payload::None,
+            )
+            .expect("made");
+        let mut held = Vec::new();
+        let route = KeyRoute {
+            events: &events,
+            keymap: &map,
+            held: &mut held,
+        };
+        let mut router =
+            GameRouter::new(&mut target, &mut ime, route, (12, 34), 0).serving(&mut serve);
+        router.mouse_event(MouseEvent::Button {
+            index: 0,
+            down: true,
+            double_click: false,
+        });
+        assert!(served.into_inner().is_empty());
     }
 }

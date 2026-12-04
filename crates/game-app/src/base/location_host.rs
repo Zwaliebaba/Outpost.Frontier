@@ -45,6 +45,7 @@ use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, MotionCommand, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
+    runtime_player_ship,
 };
 use crate::audio::SoundCalls;
 use crate::cinema::Cinema;
@@ -60,6 +61,7 @@ use crate::oracle::room::{
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
 use neuron_client::audio::client::SourceKey;
+use neuron_core::scene::InstanceId;
 
 /// The inventory window `NotifyInventoryLocationLeft` tells.
 const INVENTORY: &[u8] = b"NN_Inventory";
@@ -544,6 +546,11 @@ impl RoomSource for EnteringRoom<'_> {
             0
         }
     }
+    fn player_ship(&self, room: u32) -> Option<Option<InstanceId>> {
+        (room == self.room)
+            .then(|| runtime_player_ship(self.runtime))
+            .flatten()
+    }
     fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
         (room == self.room)
             .then(|| find_room_prop(self.runtime, name))
@@ -577,6 +584,14 @@ impl RoomSource for HostRooms<'_> {
     }
     fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
         find_room_prop(self.runtimes.get(&room)?, name)
+    }
+    /// The room's player ship, else any runtime's of the base
+    /// (`GfObjectShip`, the one player ship the pads made).
+    fn player_ship(&self, room: u32) -> Option<Option<InstanceId>> {
+        self.runtimes
+            .get(&room)
+            .and_then(runtime_player_ship)
+            .or_else(|| self.runtimes.values().find_map(runtime_player_ship))
     }
     fn room_character(
         &self,

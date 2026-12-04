@@ -289,6 +289,10 @@ pub struct SceneFrame<'a> {
     /// The debris pieces split off objects: the piece, the object it left
     /// and its part's name CRC ([`crate::debris::DebrisObject::split`]).
     pub pieces: &'a [(GameobjKey, game_sim::object::ObjHandle, u32)],
+    /// `SpaceObjDrawPass`'s jump arm: the player's jump is in the tunnel
+    /// (states 2 and 3), so the scene is not drawn but the player's ship
+    /// (with the tunnel and the effects, drawn elsewhere).
+    pub jump_tunnel: bool,
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -541,8 +545,11 @@ impl SpaceScene {
     fn update_star_sphere(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
         // Not from fully inside a nebula's core (`G_FieldEnclosure == 2`).
         let enclosed = frame.fields.is_some_and(|f| f.fields.enclosure == 2);
-        let drawn =
-            frame.camera.is_some() && frame.options.background && frame.options.stars && !enclosed;
+        let drawn = frame.camera.is_some()
+            && frame.options.background
+            && frame.options.stars
+            && !enclosed
+            && !frame.jump_tunnel;
         if drawn && self.desired_quality != self.current_quality {
             let want: [bool; 3] = match self.desired_quality {
                 1 => [true, false, false],
@@ -778,6 +785,13 @@ impl SpaceScene {
             // equipped object picks no LOD and is not drawn.
             let cloak = frame.view.cloak_percent(object);
             let drawn = drawn && !cloak.is_some_and(|c| c >= 1.0);
+            // `SpaceObjDrawPass`'s jump arm draws the player's ship alone
+            // (its `Slot188`), and no star.
+            let drawn = if frame.jump_tunnel {
+                frame.player == Some(key) && frame.camera.is_some()
+            } else {
+                drawn
+            };
             if self.record {
                 self.notes.push(note(drawn, entry.lod_pick, true));
             }
@@ -806,9 +820,10 @@ impl SpaceScene {
                     });
                 }
                 // In a field `DrawScene`'s list draws every star (D1427).
-                let enclosed = frame
-                    .fields
-                    .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some());
+                let enclosed = !frame.jump_tunnel
+                    && frame
+                        .fields
+                        .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some());
                 if (drawn && options.sun) || enclosed {
                     let glow_shape = self.star_shape(models, &star.glow.shape);
                     let center_shape = match &star.center {
@@ -1214,6 +1229,7 @@ mod tests {
             draw_range: 20_000.0,
             fields: None,
             pieces: &[],
+            jump_tunnel: false,
         }
     }
 
@@ -1382,6 +1398,37 @@ mod tests {
             models.starspheres.is_empty(),
             "no star sphere from the core"
         );
+    }
+
+    /// D1425: `SpaceObjDrawPass`'s jump arm. With the player's jump in the
+    /// tunnel only the player's ship is drawn: no other ship, no star
+    /// sphere. Out of the tunnel the scene comes back.
+    #[test]
+    fn the_jump_tunnel_draws_the_players_ship_alone() {
+        let view = View(vec![
+            (1, pose(100.0, 20.0, 0), b"ships/other.cmp"),
+            (2, pose(200.0, 20.0, 0), b"ships/player.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let other = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let player = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        scene.set_background(Some(&Background {
+            nebulae: b"nebulae.cmp".to_vec(),
+            ..Background::default()
+        }));
+        let mut models = Models::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.player = Some(player);
+        f.jump_tunnel = true;
+        scene.update(&mut models, &f);
+        assert!(scene.object_drawn(player), "the player's ship");
+        assert!(!scene.object_drawn(other), "no other ship");
+        assert!(models.starspheres.is_empty(), "no star sphere");
+        f.jump_tunnel = false;
+        scene.update(&mut models, &f);
+        assert!(scene.object_drawn(other));
+        assert!(!models.starspheres.is_empty());
     }
 
     #[test]

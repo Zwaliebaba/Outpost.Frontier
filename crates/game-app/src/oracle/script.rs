@@ -253,6 +253,11 @@ pub struct OracleScript {
     /// The `scenedump` heads and their records the dumps wrote, for
     /// `layout.jsonl`.
     scene_dumps: Vec<String>,
+    /// The fade as the client left it before the frame
+    /// ([`Self::set_fade`]): level, target and colour.
+    fade: Option<[f32; 5]>,
+    /// The fade's last `fade` record (`OracleFade`'s statics).
+    last_fade: Option<[u32; 5]>,
 }
 
 impl OracleScript {
@@ -305,6 +310,8 @@ impl OracleScript {
             scene: Vec::new(),
             scene_frame: 0,
             scene_dumps: Vec::new(),
+            fade: None,
+            last_fade: None,
         };
         let mut j = s.head("start");
         j.uint("version", 1)
@@ -385,6 +392,30 @@ impl OracleScript {
             "room" => Some(&mut self.last_room),
             _ => None,
         }
+    }
+
+    /// The fade to black as the client left it before the coming frame:
+    /// its level, target and colour.
+    pub fn set_fade(&mut self, level: f32, target: f32, colour: [f32; 3]) {
+        self.fade = Some([level, target, colour[0], colour[1], colour[2]]);
+    }
+
+    /// `OracleFade`: as a frame begins, the fade's `fade` record when it
+    /// changed (the first always), in `session.jsonl`.
+    fn note_fade(&mut self) {
+        let Some(now) = self.fade else {
+            return;
+        };
+        let bits = now.map(f32::to_bits);
+        if self.last_fade == Some(bits) {
+            return;
+        }
+        self.last_fade = Some(bits);
+        let mut j = self.head("fade");
+        j.float("level", now[0])
+            .float("target", now[1])
+            .float_array("colour", &now[2..]);
+        self.session.push(j.finish());
     }
 
     /// `OracleNoteScreen(kind, id)`: the screen change logged; its dump due
@@ -661,6 +692,7 @@ impl OracleScript {
     /// script.
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
+        self.note_fade();
         if let Some((due, label)) = self.auto_dump.clone()
             && self.frame >= due
         {
@@ -743,6 +775,31 @@ mod tests {
                 ..CmdGates::default()
             })
         }
+    }
+
+    /// `OracleFade`: the first frame's fade, then only a changed one,
+    /// each before the frame's script.
+    #[test]
+    fn the_fade_is_recorded_when_it_changes() {
+        let mut s = OracleScript::start("wait 3\n", "s", "o");
+        let mut h = Host::default();
+        s.set_fade(1.0, 0.0, [0.0; 3]);
+        s.frame_tick(&mut h);
+        s.frame_tick(&mut h);
+        s.set_fade(0.5, 0.0, [0.0; 3]);
+        s.frame_tick(&mut h);
+        let fades: Vec<&String> = s
+            .session()
+            .iter()
+            .filter(|l| l.contains(r#""rec":"fade""#))
+            .collect();
+        assert_eq!(
+            fades,
+            [
+                r#"{"frame":1,"rec":"fade","level":"3f800000","target":"00000000","colour":["00000000","00000000","00000000"]}"#,
+                r#"{"frame":3,"rec":"fade","level":"3f000000","target":"00000000","colour":["00000000","00000000","00000000"]}"#,
+            ]
+        );
     }
 
     #[test]

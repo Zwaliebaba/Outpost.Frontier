@@ -147,6 +147,7 @@ fn the_items_effects_follow_the_equipment() {
             fx,
             dt: 1.0 / 30.0,
             player_id: 0,
+            voices: &mut Vec::new(),
         };
         equip.sync(&mut cx);
         equip.update(&mut cx);
@@ -320,6 +321,7 @@ fn the_thrusters_exhaust_follows_its_activation() {
                 fx,
                 dt: 1.0 / 30.0,
                 player_id: 0,
+                voices: &mut Vec::new(),
             };
             equip.sync(&mut cx);
             equip.update(&mut cx);
@@ -425,6 +427,7 @@ fn the_cloaks_effects_follow_its_activation() {
                 fx,
                 dt: 1.0 / 30.0,
                 player_id: 0,
+                voices: &mut Vec::new(),
             };
             equip.sync(&mut cx);
             equip.update(&mut cx);
@@ -466,4 +469,91 @@ fn the_cloaks_effects_follow_its_activation() {
     run(&world, &mut effects, &mut fx);
     assert_eq!(count(&effects), before + 2, "cloakin_fx started");
     assert_eq!(listed(&effects), before_listed + 1, "not on the list");
+}
+
+/// `FCliEngineEquipFx::notify(EquipDestroying)` as the frame sees it: the
+/// player's engine, destroyed (the single-player server marks it as its
+/// entry is written), loses every nozzle's flame and cruise effect, and
+/// the live player hears `engine_destroyed` once; a second frame does
+/// nothing more.
+#[test]
+fn a_destroyed_engine_puts_out_its_exhausts_and_voices_it() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(&mut world, b"ge_fighter", b"msn_playerloadout", 0.0);
+    let id = world.get(fighter).expect("ship").simple.id;
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"ge_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let mut voices = Vec::new();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let mut run = |world: &World,
+                   effects: &mut SpaceEffects,
+                   fx: &mut Hosts<Particles, RecordingSounds>,
+                   voices: &mut Vec<(u32, bool)>| {
+        let mut cx = EquipFxCx {
+            world,
+            objects: &objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options,
+            fx,
+            dt: 1.0 / 30.0,
+            player_id: id,
+            voices,
+        };
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+        equip.wrappers.iter().find_map(|(&(_, item), w)| match w {
+            EquipFxWrapper::Engine { nozzles, .. } => Some((item, nozzles.len())),
+            _ => None,
+        })
+    };
+    let (engine, slots) = run(&world, &mut effects, &mut fx, &mut voices).expect("the engine");
+    assert!(slots > 0, "its nozzles have their effects");
+    let live = effects.particles.iter().count();
+    assert!(live > 0);
+    world
+        .get_mut(fighter)
+        .and_then(|o| o.equipped.as_deref_mut())
+        .and_then(|eq| eq.equipment.by_id_mut(engine))
+        .expect("the engine item")
+        .destroy();
+    let (_, slots) = run(&world, &mut effects, &mut fx, &mut voices).expect("the wrapper stays");
+    assert_eq!(slots, 0, "every nozzle's effects went");
+    assert_eq!(voices, [(create_id(b"engine_destroyed"), false)]);
+    run(&world, &mut effects, &mut fx, &mut voices);
+    assert_eq!(voices.len(), 1, "once");
 }

@@ -134,6 +134,9 @@ pub struct ShipData {
     /// The client's jump-out action (`Action_JumpOut`), from the jump's
     /// start until it is done or the ship enters the tunnel.
     pub jump_out: Option<JumpOut>,
+    /// The client's landing action (`Action_Land`), from `RequestLand`
+    /// with a dock until the ship is done.
+    pub land: Option<Land>,
     /// The trade-lane action in the ship's `ActionDB` (`LaneAction`), from
     /// `CShip::go_tradelane` until the ship's update after its end.
     pub lane: Option<Box<Lane>>,
@@ -304,6 +307,26 @@ pub struct JumpOut {
     pub end_position: Vector,
     /// +0x60 past the duration.
     pub done: bool,
+}
+
+/// The client's `Action_Land` (`client_land_action.cpp`, 0x50 bytes): the
+/// ship's run into a dock. Its clock runs with the client's updates; while
+/// it is below 3 s and the dock has a docking camera, each physics step
+/// moves the ship along the dock's way in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Land {
+    /// +0x20 the time the action has run (the client's updates).
+    pub elapsed: f32,
+    /// +0x24 the ship's speed at the start.
+    pub speed: f32,
+    /// +0x2c the dock's launch orientation turned half way round its Y
+    /// axis (columns 0 and 2 negated): facing into the dock.
+    pub orientation: Matrix,
+    /// +0x28 the dock's base (`DockingPointBaseId`).
+    pub base_id: u32,
+    /// The dock's archetype has no `docking_camera`: the landing ends at
+    /// once, without a run.
+    pub no_docking_camera: bool,
 }
 
 /// `JumpInAction` (0x68 bytes, `Common/common_launchaction.cpp:490`): a
