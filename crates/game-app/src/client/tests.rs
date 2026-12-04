@@ -1285,3 +1285,43 @@ fn the_pause_menus_options_row_opens_the_in_game_preferences_window() {
         assert!(!cx.core.clock.server_tick_paused());
     });
 }
+
+/// The options screen's edits reach the applies (D1439's fix): each option
+/// whose applied value moved is queued, with its new value, for the main
+/// loop's engine and window applies, and the space state's options are due;
+/// an edit that moves no applied value queues nothing.
+#[test]
+fn the_options_screens_moved_options_are_queued_for_their_applies() {
+    use crate::intro::menu::MenuHost;
+    use crate::perf_options::PerfOptions;
+
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let textures = PerfOptions::find(b"high_detail_textures").expect("the option");
+        let gamma = PerfOptions::find(b"gamma_ramp").expect("the option");
+        let mut state = crate::nn_preferences::PreferencesState::default();
+        state.ctx.perf = cx.core.preferences.perf.clone();
+        assert!(state.ctx.perf.set_value(textures, 0.25));
+        assert!(state.ctx.perf.set_value(gamma, 0.5));
+        state.changes.client = true;
+        cx.core.preferences_changed(&mut state);
+        let mut expected = vec![(textures, 0.25), (gamma, 0.5)];
+        expected.sort_by_key(|&(i, _)| i);
+        assert_eq!(
+            std::mem::take(&mut cx.core.services.borrow_mut().perf_applies),
+            expected
+        );
+        assert!(cx.core.space_perf_due);
+        assert_eq!(
+            cx.core.preferences.perf.applied(b"high_detail_textures"),
+            Some(0.25)
+        );
+
+        cx.core.space_perf_due = false;
+        state.changes.client = true;
+        cx.core.preferences_changed(&mut state);
+        assert!(cx.core.services.borrow().perf_applies.is_empty());
+        assert!(!cx.core.space_perf_due);
+    });
+}
