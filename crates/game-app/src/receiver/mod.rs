@@ -876,9 +876,13 @@ impl ClientReceiver {
         let display = if name2.mad_lib_id == 0 {
             info.display_name.clone()
         } else {
+            let catalogs = self.catalogs.as_deref();
+            let names = |tag, id| names.name_ids(tag, id);
+            let store = std::cell::RefCell::new(&mut *vibes);
             crate::neuronet::news::fmt_sprintf_in(
-                self.catalogs.as_deref(),
-                &|tag, id| names.name_ids(tag, id),
+                catalogs,
+                &names,
+                &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
                 &name2,
                 0x18,
             )
