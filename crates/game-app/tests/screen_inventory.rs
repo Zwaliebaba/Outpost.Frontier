@@ -45,7 +45,9 @@ enum Status {
     /// or the dump label it reads).
     Compared(&'static str, &'static str),
     /// Not compared yet; the work package (or the open question) that
-    /// brings its comparison.
+    /// brings its comparison. No screen is planned since G5.1's last five
+    /// (P5.11) were compared; a new screen may be.
+    #[allow(dead_code)]
     Planned(&'static str),
     /// A control of another screen, judged with that screen's tree.
     PartOf(&'static str),
