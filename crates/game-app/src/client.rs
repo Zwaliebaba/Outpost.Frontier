@@ -813,10 +813,10 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
-    /// The Load Game page's calls into the client, after the interface
-    /// update its `Update` and `Slot23` ran in: the started loading screen
-    /// (`G_LoadingScreenStarted`) and the rest of Delete Game's "yes", from
-    /// `G_LoginMgr.DestroyCharacter` on (D1103).
+    /// The Load Game page's call into the client after the interface
+    /// update its `Update` ran in: the started loading screen
+    /// (`G_LoadingScreenStarted`). (Delete Game's is a request,
+    /// [`ClientRequest::FinishDelete`].)
     fn serve_load_game_page(&mut self, ui: &mut Ui) {
         let Some(page) = self.load_game_page else {
             return;
@@ -827,29 +827,6 @@ impl<C: Clock> ClientCore<'_, C> {
         if std::mem::take(&mut p.loading_screen_started) {
             self.loading_screen.started = true;
         }
-        if p.delete_victim.is_none() {
-            return;
-        }
-        let Some(link) = self.link.as_mut() else {
-            // `G_Server == nullptr`: both calls answer 0.
-            let mut login = NoServer;
-            ui.with_widget(page, (), |w, ui| {
-                if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
-                    p.finish_delete(ui, &mut login);
-                }
-            });
-            return;
-        };
-        let mut login = PageLoginMgr {
-            link,
-            session: self.session.as_deref_mut(),
-            now: &mut *self.now,
-        };
-        ui.with_widget(page, (), |w, ui| {
-            if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
-                p.finish_delete(ui, &mut login);
-            }
-        });
     }
 
     /// The parts of the client the windows' requests reach, borrowed apart
@@ -869,7 +846,12 @@ impl<C: Clock> ClientCore<'_, C> {
 /// input router's dispatch, the oracle's line, a top-level window's
 /// update). The rows the channel serves add their requests here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClientRequest {}
+pub enum ClientRequest {
+    /// The rest of Delete Game's "yes" on the Load Game page `page`
+    /// (`PageCharacterSelectSingle::Slot23`, from `G_LoginMgr.
+    /// DestroyCharacter` on; D1103).
+    FinishDelete { page: NodeId },
+}
 
 /// The client's fields the requests act on, each its own `&mut`, so the
 /// caller can lend them beside the ones it keeps (the input router's key
@@ -883,11 +865,34 @@ pub struct RequestParts<'p> {
 impl RequestParts<'_> {
     /// One request served with the interface back (a request of another
     /// type is not the client's and is dropped).
-    pub fn serve(&mut self, _ui: &mut Ui, request: Box<dyn std::any::Any>) {
+    pub fn serve(&mut self, ui: &mut Ui, request: Box<dyn std::any::Any>) {
         let Ok(request) = request.downcast::<ClientRequest>() else {
             return;
         };
-        match *request {}
+        match *request {
+            ClientRequest::FinishDelete { page } => {
+                let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
+                    ui.with_widget(page, (), |w, ui| {
+                        if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>()
+                        {
+                            p.finish_delete(ui, login);
+                        }
+                    });
+                };
+                match self.link.as_mut() {
+                    // `G_Server == nullptr`: both calls answer 0.
+                    None => finish(ui, &mut NoServer),
+                    Some(link) => finish(
+                        ui,
+                        &mut PageLoginMgr {
+                            link,
+                            session: self.session.as_deref_mut(),
+                            now: &mut *self.now,
+                        },
+                    ),
+                }
+            }
+        }
     }
 }
 
@@ -2890,6 +2895,31 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
+        // The jump's tunnel fades and the arrival caption.
+        for step in std::mem::take(&mut app.jump_presentation) {
+            match step {
+                crate::jump::JumpStep::FadeOut => core.cinema.fade.fade_out_coloured(
+                    crate::jump::TUNNEL_FADE_COLOUR,
+                    crate::jump::TUNNEL_FADE_OUT_TIME,
+                ),
+                crate::jump::JumpStep::FadeIn => core.cinema.fade.fade_in_coloured(
+                    crate::jump::TUNNEL_FADE_COLOUR,
+                    crate::jump::TUNNEL_FADE_IN_TIME,
+                    true,
+                ),
+                crate::jump::JumpStep::ArrivalCaption => {
+                    let system = app.system;
+                    let strid = player_system_strid(core.session.as_deref_mut(), system);
+                    if let Some(ui) = interface.ui()
+                        && let Some(id) =
+                            crate::neuronet::arrival_text::ensure(ui, &mut core.nn_arrival_text)
+                    {
+                        crate::neuronet::arrival_text::show_system_arrival(ui, id, strid, false);
+                    }
+                }
+                _ => {}
+            }
+        }
         for effect in std::mem::take(&mut app.script_effects) {
             if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
                 let opaque = core.cinema.fade.opaque();

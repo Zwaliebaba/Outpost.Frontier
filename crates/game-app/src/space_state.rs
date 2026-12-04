@@ -124,8 +124,9 @@ where
 
 /// The jump part of each ship's update (`FClientShipGameobj::update`,
 /// [`crate::jump`]): the steps the jumps' state changes ask for, on the
-/// shared world.
-pub fn update_jumps<T>(link: &mut ClientLink<T>, world: &mut World, dt: f32) {
+/// shared world. The player camera is taken here; the fades and the
+/// arrival caption go to the client's frame ([`SpaceApp::jump_presentation`]).
+pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World, dt: f32) {
     let player = link.receiver.player.character_id;
     let objects = &link.receiver.objects;
     let steps = link.receiver.jumps.update(dt, player, &|id| {
@@ -148,15 +149,30 @@ pub fn update_jumps<T>(link: &mut ClientLink<T>, world: &mut World, dt: f32) {
                 orientation,
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+            crate::jump::JumpStep::PlayerCamera => {
+                let ship = link
+                    .receiver
+                    .objects
+                    .find(player, 1)
+                    .and_then(|(_, o)| o.handle);
+                app.cameras.switch_mode(b"player");
+                app.apply_camera_installs(world);
+                app.attach_camera(world, ship);
+            }
+            step @ (crate::jump::JumpStep::FadeOut
+            | crate::jump::JumpStep::FadeIn
+            | crate::jump::JumpStep::ArrivalCaption) => app.jump_presentation.push(step),
         }
     }
 }
 
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
-/// with its body's parameters ([`crate::jump::switch_system`]), the star
-/// system is entered (`StarSysEnter`; `StarSysLeave` of the old one is not
-/// ported, D1425), and the local server hears `SystemSwitchOutComplete`
+/// with its body's parameters ([`crate::jump::switch_system`]), the old
+/// system's client records go but the ship's (`StarSysLeave`'s
+/// `ClientObjDb_ClearExcept`; its other parts are D1425's), the star
+/// system is entered (`StarSysEnter`), and the local server hears
+/// `SystemSwitchOutComplete`
 /// with the ship's id. The new system comes back.
 pub fn process_pending_system_switch<T>(
     link: &mut ClientLink<T>,
@@ -178,6 +194,14 @@ where
         .and_then(|(_, o)| o.handle);
     let objects = &mut link.receiver.objects;
     let mut enter = |w: &mut World| {
+        // `StarSysLeave(player)`'s `ClientObjDb_ClearExcept`: the old
+        // system's records go, the player's ship stays.
+        let keep: Vec<_> = objects
+            .find(ship_id, 1)
+            .map(|(k, _)| k)
+            .into_iter()
+            .collect();
+        objects.clear_except(&keep);
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
     match ship {
@@ -743,6 +767,9 @@ pub struct SpaceApp {
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
     pub script_effects: crate::space_camera_script::ScriptEffects,
+    /// The jump's fades and arrival caption for the client's frame
+    /// ([`update_jumps`]).
+    pub jump_presentation: Vec<crate::jump::JumpStep>,
     /// `HudCameraUpdate`'s cursor and letterbox latch this frame, for the
     /// client to apply after the update (D2019).
     pub hud_latch: Option<crate::hud_camera::CinematicLatch>,
@@ -821,6 +848,7 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             script_latch: false,
             script_effects: Vec::new(),
+            jump_presentation: Vec::new(),
             hud_latch: None,
         }
     }
@@ -1056,7 +1084,7 @@ where
         // The explosions' and the debris' updates (the client objects'
         // `ActionDB` and `FClientDebrisGameobj::update`).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
-        update_jumps(link, world, dt);
+        update_jumps(app, link, world, dt);
         // `TradeLaneDetachTick(dt)` after the collision pass.
         let receiver = &mut link.receiver;
         let view = crate::tradelane::LaneView {

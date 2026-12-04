@@ -27,12 +27,13 @@
 //!
 //! Delete Game with a row selected opens the confirm box over the page
 //! (`NnConfirmOpenFormatted`); its "yes" empties the lists and leaves the
-//! record's id in [`PageCharacterSelectSingle::delete_victim`]; the client
-//! then runs the rest of `Slot23`'s branch, from `G_LoginMgr.
+//! record's id in [`PageCharacterSelectSingle::delete_victim`] and asks
+//! the client ([`crate::client::ClientRequest::FinishDelete`], decision
+//! O70), which runs the rest of `Slot23`'s branch, from `G_LoginMgr.
 //! DestroyCharacter` on, through [`PageCharacterSelectSingle::finish_delete`]
-//! with its login manager ([`PageLogin`]) once the interface update is over
-//! (D1103). A failed delete opens the error box (`NnErrorRunModal`'s head,
-//! whose loop is D1220's).
+//! with its login manager ([`PageLogin`]) as soon as the call that
+//! delivered the answer returns (D1103). A failed delete opens the error
+//! box (`NnErrorRunModal`'s head, whose loop is D1220's).
 //!
 //! The load's loading screen is the page's own: its `Update` starts it
 //! ([`crate::loading_screen::start_from_interface`]) and the client takes
@@ -207,7 +208,8 @@ pub struct PageCharacterSelectSingle {
     /// `G_LoadingScreenStarted` from it after the interface update.
     pub loading_screen_started: bool,
     /// The confirm box said yes to the delete of this record (`VictimId`);
-    /// the client runs [`Self::finish_delete`] with it.
+    /// the client runs [`Self::finish_delete`] with it when it serves the
+    /// page's request ([`crate::client::ClientRequest::FinishDelete`]).
     pub delete_victim: Option<Vec<u8>>,
     /// The roster `Create` reads (`G_LoginMgr`'s, see the module).
     pub roster: Roster,
@@ -529,7 +531,9 @@ impl PageCharacterSelectSingle {
                             // again, the record's id kept, the rows
                             // dropped, both lists emptied, the bar's range
                             // 0..0; `DestroyCharacter` and the rest are
-                            // `finish_delete`'s (D1103).
+                            // `finish_delete`'s, which the client runs
+                            // when this call returns (decision O70,
+                            // D1103).
                             self.reactivate(ui);
                             let selected = list(ui, self.char_sel_desc, |l| l.list.selected_index)
                                 .unwrap_or(-1);
@@ -546,6 +550,7 @@ impl PageCharacterSelectSingle {
                             }
                             scroll(ui, self.char_scroll, |s| s.set_range(0.0, 0.0));
                             self.delete_victim = Some(victim.character_id);
+                            ui.request(crate::client::ClientRequest::FinishDelete { page: id });
                             return true;
                         }
                         self.delete_pending = true;
