@@ -57,9 +57,10 @@ port-mb1   mission_banner.txt     mb1  banner-gone  space,banner-open,banner-114
 # opening's cityscape scene, whose end asks the server for a pop-up; its close sets the next
 # objective, whose banner opens with the mission-log icon's flight out of the button.
 port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179,closed-3,closed-6,closed-9,closed-12,closed-15,closed-18,closed-21,closed-24,closed-27,closed-30,closed-120  fade
-# port-o1 is Gate G5.1's offer box (P5.11): Juni clicked in the bar, then her offer scene in the
-# Equipment room.
-port-o1    mission_offer.txt      o1   offer-1500  offer-150,offer-300,offer-450,offer-600,offer-750,offer-900,offer-1050,offer-1200,offer-1350,offer-1500  fade
+# port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
+# 2026-12-04): Juni clicked in the bar, her offer scene in the Equipment room accepted, Cityscape's
+# pop-up closed, the launch and 6000 frames of space, with the IClient calls.
+port-o1    mission_offer.txt      o1   space-end  base,bar-entry,juni-300,juni-600,juni-900,juni-1200,juni-done,offer-150,offer-300,offer-450,offer-600,offer-750,offer-900,offer,accepted-300,accepted-600,accepted-900,accepted-1200,accepted-1500,accepted,popup-closed,launched,space-300,space-600,space-900,space-1200,space-1500,space-1800,space-2100,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last

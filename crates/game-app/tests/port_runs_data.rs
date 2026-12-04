@@ -458,10 +458,7 @@ const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
             "offer-600",
             "offer-750",
             "offer-900",
-            "offer-1050",
-            "offer-1200",
-            "offer-1350",
-            "offer-1500",
+            "offer",
         ],
     ),
 ];

@@ -186,7 +186,9 @@ jobs:
         #   mb1    mission_banner.txt from a fresh space save: the last objective shown again,
         #          its banner and the mission-log icon's flight in (P5.11, Gate G5.1)
         #   o1     mission_offer.txt after j1, from the folder j1 leaves: Juni clicked in the bar,
-        #          then her mission offer's box in the Equipment room (P5.11, Gate G5.1)
+        #          her mission offer's box in the Equipment room accepted (P5.11, Gate G5.1),
+        #          Cityscape's pop-up closed, the launch and 6000 frames of M01A in space
+        #          (the owner's launch stall, 2026-12-04)
         #   mp1    mission_popup.txt from Mission_01a's start save: the server's pop-up after the
         #          opening's cityscape scene, the NeuroNet mission message, and its close's next
         #          objective with the mission-log icon's flight out (P5.11, Gate G5.1)
@@ -203,7 +205,8 @@ jobs:
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
         # Every run starts from a PerfOptions.ini that skips the machine warnings.
-        timeout-minutes: 45
+        # 60 minutes: the step took 38 of 45 in run 47413516385, before o1 ran on to M01A's launch.
+        timeout-minutes: 60
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -347,8 +350,8 @@ jobs:
           # j1: the bar's lady clicked (bar_juni.txt, D1723, owner 2026-12-02), after v1 from
           # the user folder v1 leaves (port-j1 starts from j1's user-start).
           $result += RunOracle 'j1' 'bar_juni.txt' 'none'
-          # o1: Juni's mission offer in the Equipment room (mission_offer.txt, P5.11, Gate G5.1),
-          # from the user folder j1 leaves.
+          # o1: Juni's mission offer accepted and M01A's first launch (mission_offer.txt, P5.11,
+          # Gate G5.1, the owner's launch stall), from the user folder j1 leaves.
           $result += RunOracle 'o1' 'mission_offer.txt' 'none'
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
@@ -889,7 +892,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 600 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 2400 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

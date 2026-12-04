@@ -1,10 +1,15 @@
-# Oracle script (P5.11, Gate G5.1): a story mission's offer box (NN_OfferDialog). From the base save
-# bar_juni.txt starts from (Mission_01a in progress), Juni is clicked in the bar as there: m01a.ini's
-# chs_juni_bar (Cnd_CharSelect juni, Bar, he01_01_Base) adds the offer scene
-# M001a_s005a_Li01_01_offer.ini, a CharacterEncounter in he01_01_Base's Equipment room whose offer
-# entry (kind 1) opens the offer box (FGfScriptSequence::ShowOfferDialog,
-# "ScriptSequence_OfferDialog"). Then the Equipment room (the navigation bar's equipment dealer,
-# ButtonControl4 as in base_screens.txt), its trees every 150 frames; neither answer is given.
+# Oracle script (P5.11, Gate G5.1; the owner's M01A launch, 2026-12-04): Juni's mission offer
+# (NN_OfferDialog) and Mission_01a's first launch. From the base save bar_juni.txt starts from
+# (Mission_01a in progress), as there: the bar, then Juni clicked (m01a.ini's chs_juni_bar adds the
+# offer scene M001a_s005a_Li01_01_offer.ini to he01_01_Base's Equipment room); the Equipment room
+# (the navigation bar's equipment dealer, ButtonControl4), where the offer scene's offer entry
+# (kind 1) opens the offer box (FGfScriptSequence::ShowOfferDialog, "ScriptSequence_OfferDialog");
+# its accept (mrp_accept: the ship and loadout, spe_initialize_end) and the accept scene, which
+# relocates the player to Cityscape; Cityscape's pop-up (lce_setfirstobj) closed (pux_toprtUI); the
+# launch (RoomControl2, as the port's launch test); then the space state's first minutes, a tree
+# every 300 frames to 6000 frames after it, for M01A's comm chain (com_prepcockpit's MovePlayer).
+# Client-oracle run 47413516385 (#564) showed no offer box within 1500 frames of a ButtonControl4
+# clicked 390 frames after Juni, so every step is dumped and the frames are estimates.
 # Run after bar_juni.txt, from the same user folder (run v1's).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -24,8 +29,15 @@ clickat ButtonControl2
 wait 300
 dump bar-entry
 clickchar 7
-wait 390
-dump juni-scene
+wait 300
+tree juni-300
+wait 300
+tree juni-600
+wait 300
+tree juni-900
+wait 300
+tree juni-1200
+dump juni-done
 clickat ButtonControl4
 wait 150
 tree offer-150
@@ -39,13 +51,66 @@ wait 150
 tree offer-750
 wait 150
 tree offer-900
-wait 150
-tree offer-1050
-wait 150
-tree offer-1200
-wait 150
-tree offer-1350
-wait 150
-dump offer-1500
+dump offer
+clickat OfferDialogAcceptButton
+wait 300
+tree accepted-300
+wait 300
+tree accepted-600
+wait 300
+tree accepted-900
+wait 300
+tree accepted-1200
+wait 300
+tree accepted-1500
+dump accepted
+clickat MissionCloseButton
+wait 60
+dump popup-closed
+clickat RoomControl2
+waitscreen client 2 1800
+wait 30
+dump launched
+wait 300
+tree space-300
+wait 300
+tree space-600
+wait 300
+tree space-900
+wait 300
+tree space-1200
+wait 300
+tree space-1500
+wait 300
+tree space-1800
+wait 300
+tree space-2100
+wait 300
+tree space-2400
+wait 300
+tree space-2700
+wait 300
+tree space-3000
+wait 300
+tree space-3300
+wait 300
+tree space-3600
+wait 300
+tree space-3900
+wait 300
+tree space-4200
+wait 300
+tree space-4500
+wait 300
+tree space-4800
+wait 300
+tree space-5100
+wait 300
+tree space-5400
+wait 300
+tree space-5700
+wait 300
+tree space-6000
+dump space-end
 
 quit
