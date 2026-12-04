@@ -1233,6 +1233,9 @@ pub enum ClientRequest {
     /// The pause menu's options row: the in-game preferences window, which
     /// the client opens with its context at the next interface update.
     OpenPreferences,
+    /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
+    /// and `IServer::RequestRankLevel` with a zeroed block.
+    RequestRankRefresh,
     /// The mission vendor's accept: `IServer::MissionResponse(target,
     /// system, true, session)` for the selected offer.
     MissionVendorAccept { target_id: u32, system_id: u32 },
@@ -1470,6 +1473,12 @@ impl RequestParts<'_> {
             return;
         };
         match *request {
+            ClientRequest::RequestRankRefresh => {
+                if let Some(link) = self.link.as_mut() {
+                    let request = link.receiver.player.request_rank_refresh();
+                    link.send(ToServer::Common(request.into()));
+                }
+            }
             ClientRequest::RequestPlayerStats => {
                 if let Some(link) = self.link.as_mut() {
                     link.send(crate::neuronet::player_info::stats_request());
