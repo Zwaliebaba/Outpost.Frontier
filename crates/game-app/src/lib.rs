@@ -266,6 +266,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     {
         engine.apply_high_detail_textures(perf.options[index].applied);
     }
+    if let Some(applied) = &applied
+        && let Some(index) = perf_options::PerfOptions::find(b"gamma_ramp")
+        && applied.contains(&index)
+        && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
+    {
+        engine.apply_gamma(gamma);
+    }
     // `LoadClientDataValue`'s `sounds` and `voices` keys
     // (`LoadClientSoundArchIni`, `LoadClientVoicesIni`) and
     // `audio\SoundCFG.ini`: the client's sound archetypes and voice profiles.
@@ -365,6 +372,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
         if let Some(index) = changed(b"high_detail_textures") {
             engine.apply_high_detail_textures(perf.options[index].applied);
+        }
+        if let Some(index) = changed(b"gamma_ramp")
+            && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
+        {
+            engine.apply_gamma(gamma);
         }
     }
     // SavePerfOptions with the mode the device took.
@@ -712,6 +724,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
         // quit): the window goes as on a close request, and the next pump
         // sees WM_QUIT.
+        // `ApplyGammaRampOption` from the preferences' `SetPerfOptionValue`.
+        if let Some(gamma) = cx.core.services.borrow_mut().gamma.take() {
+            cx.interface.apply_gamma(gamma);
+        }
         if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
             && let Some(w) = window.take()
         {

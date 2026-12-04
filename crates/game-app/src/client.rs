@@ -1494,6 +1494,18 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let changes = std::mem::take(&mut state.changes);
         if changes.client {
             self.keymap.commands.clone_from(&state.ctx.keymap.commands);
+            // `ApplyGammaRampOption` when `gamma_ramp`'s applied value moved.
+            if let Some(index) = crate::perf_options::PerfOptions::find(b"gamma_ramp") {
+                let (old, new) = (
+                    self.preferences.perf.options[index].applied,
+                    state.ctx.perf.options[index].applied,
+                );
+                if old.to_bits() != new.to_bits()
+                    && let Some(gamma) = crate::perf_options::gamma_of_option(new)
+                {
+                    self.services.borrow_mut().gamma = Some(gamma);
+                }
+            }
             self.preferences.perf = state.ctx.perf.clone();
             self.services.borrow_mut().perf = Some(state.ctx.perf.clone());
         }
