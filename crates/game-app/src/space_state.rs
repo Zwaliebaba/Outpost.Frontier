@@ -207,9 +207,10 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
 
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
-/// with its body's parameters ([`crate::jump::switch_system`]), the old
-/// system's client records go but the ship's (`StarSysLeave`'s
-/// `ClientObjDb_ClearExcept`; its other parts are D1425's), the star
+/// with its body's parameters ([`crate::jump::switch_system`]), the trade
+/// lanes' nodes go (`TradeLaneShutdown`) and the old system's client
+/// records but the ship's (`StarSysLeave`'s `ClientObjDb_ClearExcept`; its
+/// other parts are D1425's), the star
 /// system is entered (`StarSysEnter`), and the local server hears
 /// `SystemSwitchOutComplete`
 /// with the ship's id. The new system comes back.
@@ -232,14 +233,18 @@ where
         .find(ship_id, 1)
         .and_then(|(_, o)| o.handle);
     let objects = &mut link.receiver.objects;
+    let lanes = &mut link.receiver.lanes;
     let mut enter = |w: &mut World| {
-        // `StarSysLeave(player)`'s `ClientObjDb_ClearExcept`: the old
-        // system's records go, the player's ship stays.
-        let keep: Vec<_> = objects
-            .find(ship_id, 1)
-            .map(|(k, _)| k)
-            .into_iter()
-            .collect();
+        let player = objects.find(ship_id, 1).map(|(k, _)| k);
+        // `StarSysLeave(player)`'s `TradeLaneShutdown`, then its
+        // `ClientObjDb_ClearExcept`: the old system's records go, the
+        // player's ship stays.
+        lanes.shutdown(&crate::tradelane::LaneView {
+            world: &*w,
+            objects: &*objects,
+            player,
+        });
+        let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
