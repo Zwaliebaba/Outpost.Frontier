@@ -1718,6 +1718,7 @@ pub fn sweep_weapons<T, S>(
             fx: &mut *weapons.fx,
             dt,
             player_id: link.receiver.player.character_id,
+            voices: &mut link.receiver.player.nn_voice_requests,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
