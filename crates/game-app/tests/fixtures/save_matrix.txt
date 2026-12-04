@@ -25,7 +25,7 @@
 #   verdict2 direction 2, the same
 # point   cpp   port        verdict  verdict2
 base      l1    port-l1     judged   judged
-space     e1    port-e1     judged   D1441
+space     e1    port-e1     judged   judged
 m01a      m01a  port-m01a   judged   judged
 m01b      m01b  port-m01b   judged   judged
 m02       m02   port-m02    judged   judged

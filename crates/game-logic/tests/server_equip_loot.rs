@@ -226,7 +226,7 @@ fn a_silent_loot_fate_asks_nobody_and_a_separation_drops_nothing() {
     assert!(eq.equipment.by_id(other).is_none());
 }
 
-/// D1441: `EqObj::damage_hull` scales the damage to a player's current
+/// `EqObj::damage_hull` scales the damage to a player's current
 /// ship by the player's difficulty (`EqObj_PlayerOfShip`, the slot's
 /// `difficulty_scale` that `ReqDifficultyScale` sets): at 0 a hit takes no
 /// hull (no entry in the list), at 0.5 half of it; a ship that is not the
