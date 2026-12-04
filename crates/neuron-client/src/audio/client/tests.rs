@@ -501,9 +501,11 @@ fn play_or_rewind_starts_once_then_rewinds() {
     let mut sound = ClientSound::new();
     sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
     let click = sound.sound(b"click").unwrap();
-    sound.play_or_rewind(&mut env(&mut mixer, &mut device, 1000), click, None, false);
+    let handle = sound
+        .play_or_rewind(&mut env(&mut mixer, &mut device, 1000), click, None, true)
+        .expect("the new source's handle");
     assert_eq!(sound.count_playing(click), 1);
-    let handle = sound.playing().next().expect("the source");
+    assert_eq!(sound.playing().next(), Some(handle));
     // The tick latches the start (`start_tick` becomes the clock's).
     sound.tick(
         &mut env(&mut mixer, &mut device, 1000),
@@ -512,7 +514,8 @@ fn play_or_rewind_starts_once_then_rewinds() {
         &NoAttachments,
     );
     assert_eq!(sound.source(handle).unwrap().start_tick, 1000);
-    sound.play_or_rewind(&mut env(&mut mixer, &mut device, 1050), click, None, false);
+    let rewound = sound.play_or_rewind(&mut env(&mut mixer, &mut device, 1050), click, None, true);
+    assert_eq!(rewound, None, "a rewind writes no handle");
     assert_eq!(sound.count_playing(click), 1, "no second source");
     assert_eq!(
         sound.source(handle).unwrap().start_tick,

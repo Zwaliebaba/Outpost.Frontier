@@ -889,7 +889,7 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
                 "{:#?}",
                 &run.audio.lines[before..]
             );
-            assert!(cx.core.sound_pauses.is_empty());
+            assert!(cx.core.services.borrow().sound_requests.is_empty());
             // The windows read the resume at once (D1230's fix).
             assert!(!cx.interface.services.skip_local_server_tick());
             assert!(!cx.core.cursor_drawn);
@@ -919,7 +919,7 @@ fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
         let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
         for (pause, single) in [(true, true), (true, true), (false, true), (false, true)] {
             if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, single) {
-                cx.core.sound_pauses.push(sounds);
+                cx.core.services.borrow_mut().push_pause(sounds);
             }
             apply_sound_pauses(cx);
         }
@@ -931,7 +931,7 @@ fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
         let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
         for pause in [true, false] {
             if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, false) {
-                cx.core.sound_pauses.push(sounds);
+                cx.core.services.borrow_mut().push_pause(sounds);
             }
             apply_sound_pauses(cx);
         }
