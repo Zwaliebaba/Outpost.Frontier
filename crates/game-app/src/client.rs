@@ -1677,7 +1677,7 @@ impl RequestParts<'_> {
         }
         let caption = self
             .nn_arrival_text
-            .is_some_and(|c| arrival_text::caption_visible(ui, c));
+            .is_some_and(|c| arrival_text::is_caption_visible(ui, c));
         let story = &mut *self.story_star;
         if caption || mission_objective::find(ui).is_some() {
             story.idle_time = 0.0;
@@ -2276,6 +2276,36 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
     }
 
+    /// `f` on the story star with the client's host; the mission-log
+    /// blocks it asked to send are sent after. `None` without a link.
+    fn with_story_host<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::story_star_model::StoryStar, &mut ClientStoryHost<'_>) -> R,
+    ) -> Option<R> {
+        self.core.link.as_ref()?;
+        let single = !self.core.multiplayer;
+        let (interface, core) = (&mut self.interface, &mut self.core);
+        let mut host = ClientStoryHost {
+            ui: interface.ui(),
+            world: core.session.as_deref_mut().map(|s| s.world()),
+            single,
+            sends: Vec::new(),
+        };
+        let out = f(&mut core.story_star, &mut host);
+        let sends = std::mem::take(&mut host.sends);
+        drop(host);
+        if let Some(link) = core.link.as_mut() {
+            for data in sends {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetMissionLog(
+                        game_sim::protocol::common::SetMissionLog { data },
+                    ),
+                ));
+            }
+        }
+        Some(out)
+    }
+
     /// The story star's calls the receiver queued, in order:
     /// `StoryStarLoadHistory` for a mission-log block,
     /// `StoryStarOnMissionMessage` for a mission message (its mission log
@@ -2291,29 +2321,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     self.core.story_star.load_history(&data);
                 }
                 crate::receiver::StoryEvent::Message(text, kind) => {
-                    let single = !self.core.multiplayer;
-                    let (interface, core) = (&mut self.interface, &mut self.core);
-                    let mut host = ClientStoryHost {
-                        ui: interface.ui(),
-                        world: core.session.as_deref_mut().map(|s| s.world()),
-                        single,
-                        sends: Vec::new(),
-                    };
-                    let open = core.story_star.on_mission_message(&text, kind, &mut host);
-                    let sends = std::mem::take(&mut host.sends);
-                    drop(host);
-                    if let Some(link) = core.link.as_mut() {
-                        for data in sends {
-                            link.send(ToServer::Common(
-                                game_sim::protocol::CommonMessage::SetMissionLog(
-                                    game_sim::protocol::common::SetMissionLog { data },
-                                ),
-                            ));
-                        }
-                    }
-                    if open == crate::story_star_model::MissionLogOpen::Open {
+                    let open = self
+                        .with_story_host(|star, host| star.on_mission_message(&text, kind, host));
+                    if open == Some(crate::story_star_model::MissionLogOpen::Open) {
                         self.open_mission_log();
                     }
+                }
+                // `BestPathObjectivesChanged`'s requests.
+                crate::receiver::StoryEvent::Reset => {
+                    let _ = self.with_story_host(|star, host| star.reset(host));
+                }
+                crate::receiver::StoryEvent::AddHistory(marker) => {
+                    let _ =
+                        self.with_story_host(|star, host| star.add_history(Some(&marker), host));
+                }
+                crate::receiver::StoryEvent::PushPending(marker) => {
+                    let _ = self.with_story_host(|star, host| star.push_pending(&marker, host));
                 }
             }
         }
