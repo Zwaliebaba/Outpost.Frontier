@@ -573,6 +573,9 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
             Some(&mut engine),
             &mut reports,
         );
+        // `RoomControlDrawShadow` asks the room's shadow light
+        // (`LtShadowSource`).
+        assert_eq!(runtime.shadow_light, room_data.shadow_light.on);
         let player = runtime
             .ships
             .iter()
@@ -608,9 +611,10 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
                 );
             }
             println!(
-                "the cityscape: the player's ship shows {} of {} items",
+                "the cityscape: the player's ship shows {} of {} items; shadow light {}",
                 models.len(),
-                items.len()
+                items.len(),
+                runtime.shadow_light
             );
         }
         runtime.destroy(&mut engine);

@@ -300,6 +300,9 @@ pub struct RoomRuntime {
     /// The room's ambient colour (`RoomData` `+0xd8`), which
     /// `CollectRoomLights` reads.
     pub room_ambient: [f32; 3],
+    /// The room's shadow light is on (`RoomData` `+0xe4`,
+    /// `bShadowLight`), which `RoomControlDrawShadow` asks.
+    pub shadow_light: bool,
     /// `+0x500`.
     pub camera: ViewCamera,
     /// `+0x1338` to `+0x13a4`: the camera's move.
@@ -1110,6 +1113,7 @@ pub fn create(
         frame_ambient: [0.0; 3],
         single_light: None,
         room_ambient: room.ambient_color,
+        shadow_light: room.shadow_light.on,
         camera,
         placements,
         characters: [None; CHARACTER_SLOTS],
