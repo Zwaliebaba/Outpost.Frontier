@@ -77,6 +77,7 @@ pub mod story_star_model;
 pub mod sun_effect;
 pub mod table_layouts;
 pub mod timing;
+pub mod tradelane;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
