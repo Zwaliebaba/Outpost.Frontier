@@ -308,6 +308,9 @@ impl VoiceBackend for Recorder {
         r.plays += 1;
         true
     }
+    fn stop(&mut self, voice: VoiceId) {
+        self.at(voice).playing = false;
+    }
 }
 
 /// The pan and volume a harness buffer holds before the mixer sets them.

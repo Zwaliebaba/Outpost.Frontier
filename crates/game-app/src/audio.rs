@@ -28,6 +28,12 @@ pub trait SoundCalls {
     /// `StopAllClientSoundsExceptArch` with the `[Sound]` of `keep` (0:
     /// none, `StopAllClientSounds`).
     fn stop_all_except(&mut self, keep: u32);
+    /// `PauseAllClientSounds`: every playing source paused (the local
+    /// server tick's first pause in single player).
+    fn pause_all(&mut self) {}
+    /// `ResumePausedClientSounds`: every paused source resumed (the tick's
+    /// last resume in single player).
+    fn resume_paused(&mut self) {}
     /// `SnapClientAudioFade`.
     fn snap_audio_fade(&mut self, value: f32);
     /// `SetClientAudioFade`.
@@ -575,6 +581,12 @@ impl SoundCalls for SoundLayer<'_, '_> {
         let keep = (keep != 0).then_some(ArchRef::Sound(keep));
         self.sound.stop_all_except(&mut self.env, keep);
     }
+    fn pause_all(&mut self) {
+        self.sound.pause_all(&mut self.env);
+    }
+    fn resume_paused(&mut self) {
+        self.sound.resume_paused(&mut self.env);
+    }
     fn snap_audio_fade(&mut self, value: f32) {
         self.sound.fade.snap(value);
     }
@@ -730,6 +742,16 @@ impl SoundCalls for Logged<'_> {
         self.inner.stop_all_except(keep);
         let m = "StopAllClientSoundsExceptArch";
         self.log.call(self.frame, m, &[keep], &[], None);
+    }
+    fn pause_all(&mut self) {
+        self.inner.pause_all();
+        let m = "PauseAllClientSounds";
+        self.log.call(self.frame, m, &[], &[], None);
+    }
+    fn resume_paused(&mut self) {
+        self.inner.resume_paused();
+        let m = "ResumePausedClientSounds";
+        self.log.call(self.frame, m, &[], &[], None);
     }
     fn snap_audio_fade(&mut self, value: f32) {
         self.inner.snap_audio_fade(value);

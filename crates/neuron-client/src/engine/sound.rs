@@ -81,6 +81,7 @@ impl VoiceBackend for SilentDevice {
     fn play(&mut self, _: VoiceId, _: bool) -> bool {
         true
     }
+    fn stop(&mut self, _: VoiceId) {}
     fn set_emitter(&mut self, _: VoiceId, _: &Listener, _: &Emitter) {}
 }
 
@@ -115,6 +116,7 @@ impl VoiceBackend for AbsentDevice {
     fn play(&mut self, _: VoiceId, _: bool) -> bool {
         false
     }
+    fn stop(&mut self, _: VoiceId) {}
     fn set_emitter(&mut self, _: VoiceId, _: &Listener, _: &Emitter) {}
 }
 

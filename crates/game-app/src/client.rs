@@ -404,6 +404,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_NnMissionMessageGood`); `None` without a scan notice.
     pub scan_notice: Option<u32>,
     pub scan_notice_good: u32,
+    /// The sounds' pause or resume a change of the local server tick's
+    /// pause asked for (`SetClientServerTickPause`'s
+    /// `PauseAllClientSounds` and `ResumePausedClientSounds`), applied as
+    /// the call that made it returns (D2023).
+    pub sound_pauses: Vec<crate::timing::SoundPause>,
     /// The state's update asked for no frame this time: the intro menu
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
@@ -578,6 +583,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 fmt_names_server: None,
                 scan_notice: None,
                 scan_notice_good: 0,
+                sound_pauses: Vec::new(),
                 skip_frame_draw: false,
                 sounds_ticked: false,
                 hud_ini: None,
@@ -933,6 +939,7 @@ impl<C: Clock> ClientCore<'_, C> {
             clock: &mut self.clock,
             multiplayer: self.multiplayer,
             scan_notice: &mut self.scan_notice,
+            sound_pauses: &mut self.sound_pauses,
             scan_notice_good: self.scan_notice_good,
             story_star: &mut self.story_star,
             nn_main_button: self.nn_main_button,
@@ -1014,6 +1021,9 @@ pub struct RequestParts<'p> {
     /// The open scan notice's scanner (`G_NnMissionMessageScanner`) and
     /// good.
     pub scan_notice: &'p mut Option<u32>,
+    /// The sounds' pause or resume the requests ask for
+    /// ([`ClientCore::sound_pauses`]).
+    pub sound_pauses: &'p mut Vec<crate::timing::SoundPause>,
     pub scan_notice_good: u32,
     /// The story star's lists.
     pub story_star: &'p mut crate::story_star_model::StoryStar,
@@ -1206,8 +1216,11 @@ impl RequestParts<'_> {
         if paused {
             ui.cursor_drawn = saved;
             *self.cursor_drawn = saved;
-            // The sounds' resume it asks for is D2023's.
-            let _ = self.clock.set_server_tick_pause(false, !self.multiplayer);
+            // `ResumePausedClientSounds` when the last pause goes, applied
+            // as the call that served this returns.
+            if let Some(sounds) = self.clock.set_server_tick_pause(false, !self.multiplayer) {
+                self.sound_pauses.push(sounds);
+            }
             self.services.borrow_mut().skip_local_server_tick =
                 self.clock.skip_local_server_tick(!self.multiplayer);
         }
@@ -1892,12 +1905,16 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             self.core.nn_screen_up = true;
             self.core.cursor_drawn = true;
             if paused {
-                // The sounds' pause it asks for is D2023's.
-                let _ = self
+                // `PauseAllClientSounds` when it is the first pause.
+                if let Some(sounds) = self
                     .core
                     .clock
-                    .set_server_tick_pause(true, !self.core.multiplayer);
+                    .set_server_tick_pause(true, !self.core.multiplayer)
+                {
+                    self.core.sound_pauses.push(sounds);
+                }
                 self.core.sync_server_tick_pause();
+                apply_sound_pauses(self);
             }
         }
     }
@@ -2119,6 +2136,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             clock: &mut core.clock,
             multiplayer: core.multiplayer,
             scan_notice: &mut core.scan_notice,
+            sound_pauses: &mut core.sound_pauses,
             scan_notice_good: core.scan_notice_good,
             story_star: &mut core.story_star,
             nn_main_button: core.nn_main_button,
@@ -2153,6 +2171,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
             self.core.quit_requested = true;
         }
+        // The sounds' pause or resume the script's lines' requests asked
+        // for.
+        apply_sound_pauses(self);
         // A `USER_CANCEL` the script manager took.
         self.core.apply_script_events();
         // The HUD's commands the script's lines gave, where the
@@ -2285,6 +2306,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         };
         let mut parts = self.core.request_parts();
         ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
+        apply_sound_pauses(self);
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
         self.core.serve_load_game_page(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
         // The HUD's commands the interface's keys and clicks gave.
@@ -3555,6 +3580,32 @@ impl crate::keymap::KeyMapFiles for LoadedKeyMap {
 /// `StopAllClientSounds` on the client's sounds, logged in the oracle mode
 /// (`audio.jsonl`).
 fn stop_all_client_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    with_client_sounds(cx, &mut |s| s.stop_all_except(0));
+}
+
+/// The sounds' pauses and resumes the client's requests asked for
+/// ([`ClientCore::sound_pauses`]), in their order, on the client's
+/// sounds, logged in the oracle mode.
+pub(crate) fn apply_sound_pauses<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    if cx.core.sound_pauses.is_empty() {
+        return;
+    }
+    let pauses = std::mem::take(&mut cx.core.sound_pauses);
+    with_client_sounds(cx, &mut |s| {
+        for pause in &pauses {
+            match pause {
+                crate::timing::SoundPause::PauseAll => s.pause_all(),
+                crate::timing::SoundPause::ResumePaused => s.resume_paused(),
+            }
+        }
+    });
+}
+
+/// `f` on the client's sounds, logged in the oracle mode (`audio.jsonl`).
+fn with_client_sounds<I: Interface, C: Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+    f: &mut dyn FnMut(&mut dyn SoundCalls),
+) {
     let frame = cx.core.frame;
     let oracle = &mut cx.core.oracle;
     cx.interface.with_sound(&mut |s| {
@@ -3570,7 +3621,7 @@ fn stop_all_client_sounds<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, 
             }
             None => s,
         };
-        s.stop_all_except(0);
+        f(s);
     });
 }
 
