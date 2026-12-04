@@ -1210,6 +1210,35 @@ pub struct Compound {
     /// to another entity's hardpoint (`SetEntityPropDetached`), so the
     /// prop's own draw and its teardown leave the instance alone.
     pub detached: bool,
+    /// Its room object (`+0x6c`: a referenced room prop, the Gf ship or a
+    /// prop given to the room), by room and instance, and the queue its
+    /// writes go to.
+    pub room_object: Option<(u32, InstanceId, super::script_sequence::SharedRoomProps)>,
+}
+
+/// The flags a compound sets on its room object: `SpawnCompound`'s light
+/// group, layer and render type, then `SetFlags`' visibility, light, fog
+/// and running lights (`+0x14`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomObjectFlags {
+    pub light_group: u8,
+    pub layer: u8,
+    pub render: i32,
+    pub visible: bool,
+    pub lit: bool,
+    pub fog: bool,
+    pub running_lights: bool,
+}
+
+/// A write to a room's object (a room prop or the Gf ship) found by its
+/// engine instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomObjectWrite {
+    pub room: u32,
+    pub instance: InstanceId,
+    /// `Some`: the spawn's flags; `None`: `Stop`'s reset (light group 3,
+    /// layer 0, render 0, running lights off).
+    pub flags: Option<RoomObjectFlags>,
 }
 
 impl std::fmt::Debug for Compound {
@@ -1268,7 +1297,29 @@ impl Compound {
             hardpoints,
             scene,
             detached: false,
+            room_object: None,
         }
+    }
+
+    /// The compound's room object, when it has a room and an instance:
+    /// the spawn's flags written to it now (`SpawnCompound`, `SetFlags`).
+    pub fn bind_room_object(
+        &mut self,
+        room: Option<u32>,
+        changes: &super::script_sequence::SharedRoomProps,
+        flags: Option<RoomObjectFlags>,
+    ) {
+        let (Some(room), Some(instance)) = (room, self.instance) else {
+            return;
+        };
+        if flags.is_some() {
+            changes.borrow_mut().writes.push(RoomObjectWrite {
+                room,
+                instance,
+                flags,
+            });
+        }
+        self.room_object = Some((room, instance, changes.clone()));
     }
 
     /// The instance's world pose (`GetInstancePosition`,
@@ -1343,7 +1394,9 @@ impl Compound {
         self.playing[slot] = false;
     }
 
-    /// `Stop`: the hardpoints dropped, every playing slot stopped.
+    /// `Stop`: the hardpoints dropped, every playing slot stopped, and the
+    /// room object back to light group 3, layer 0, render 0 and no
+    /// running lights.
     pub fn stop(&mut self) {
         self.hardpoints.entries.clear();
         for slot in 0..MOTION_SLOTS {
@@ -1354,6 +1407,13 @@ impl Compound {
         self.playback = [None; MOTION_SLOTS];
         self.event = [-1; MOTION_SLOTS];
         self.playing = [false; MOTION_SLOTS];
+        if let Some((room, instance, changes)) = &self.room_object {
+            changes.borrow_mut().writes.push(RoomObjectWrite {
+                room: *room,
+                instance: *instance,
+                flags: None,
+            });
+        }
     }
 }
 
@@ -2263,6 +2323,45 @@ mod tests {
                 y: 0.0,
                 z: 0.0
             }
+        );
+    }
+
+    /// A compound bound to its room object writes the spawn's flags at
+    /// once and `Stop`'s reset when it stops; one without an instance or a
+    /// room writes nothing.
+    #[test]
+    fn a_compound_writes_its_room_objects_flags_and_resets_them_at_stop() {
+        let changes = super::super::script_sequence::SharedRoomProps::default();
+        let instance = InstanceId::from_index(5);
+        let flags = RoomObjectFlags {
+            light_group: 2,
+            layer: 4,
+            render: 1,
+            visible: true,
+            lit: false,
+            fog: true,
+            running_lights: true,
+        };
+        let mut c = Compound::new(Some(instance), None, 6, false, Frame::IDENTITY, None);
+        c.bind_room_object(Some(9), &changes, Some(flags));
+        c.stop();
+        let mut none = Compound::new(None, None, 6, false, Frame::IDENTITY, None);
+        none.bind_room_object(Some(9), &changes, Some(flags));
+        none.stop();
+        assert_eq!(
+            changes.borrow().writes,
+            [
+                RoomObjectWrite {
+                    room: 9,
+                    instance,
+                    flags: Some(flags)
+                },
+                RoomObjectWrite {
+                    room: 9,
+                    instance,
+                    flags: None
+                }
+            ]
         );
     }
 
