@@ -1,0 +1,44 @@
+# Oracle script (P5.11, Gate G5.1): the story star's objective banner and the mission-log icon's
+# flights. Load the space save hud_target.txt loads (the client-oracle job's SpaceSave: he01,
+# newplayer.fl's ship), wait until the first objective banner has gone, then show the last
+# objective again (USER_DISPLAY_LAST_OBJECTIVE, NN_MainButton::OnEvent 0x6e:
+# StoryStarRequeueLastObjective). The banner opens after more than half a second idle, so the icon
+# flies out of the mission-log button (MissionLogMoveFromNNWindow, 0.2 s); when the banner goes
+# with nothing pending it flies back in (MissionLogMoveToNNWindow, 0.3 s). The banner lasts about
+# four seconds (fade-in 0.5 s, hold 2.5 s, fade-out 1 s): the trees from 114 frames after it
+# opened, three frames apart, catch the flight in.
+# No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_banner.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump space
+
+command USER_DISPLAY_LAST_OBJECTIVE
+wait 2
+dump banner-open
+wait 112
+tree banner-114
+wait 3
+tree banner-117
+wait 3
+tree banner-120
+wait 3
+tree banner-123
+wait 3
+tree banner-126
+wait 3
+tree banner-129
+wait 60
+dump banner-gone
+
+quit

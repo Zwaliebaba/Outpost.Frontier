@@ -408,3 +408,77 @@ fn the_port_runs_equal_the_cpp_clients() {
         "port runs differing from the C++ client's: {differing:?}"
     );
 }
+
+/// Gate G5.1's P5.11 screens (`screen_inventory.rs`): each screen, the
+/// port run that judges it and the compared dumps of that run at least one
+/// of which holds it in the C++ client's tree (a node of that class or
+/// name, at any depth). The icon's flight into the button lasts 0.3 s, so
+/// its dumps are three frames apart around the banner's end.
+const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
+    ("MissionObjectiveWindow", "port-t1", &["client-2"]),
+    ("MissionLogMoveFromNNWindow", "port-mb1", &["banner-open"]),
+    (
+        "MissionLogMoveToNNWindow",
+        "port-mb1",
+        &[
+            "banner-114",
+            "banner-117",
+            "banner-120",
+            "banner-123",
+            "banner-126",
+            "banner-129",
+        ],
+    ),
+];
+
+/// [`JUDGED_SCREENS`]: each run is listed and compares the named dumps;
+/// with the job's output, one of those dumps of the C++ run holds the
+/// screen, so the port run's tree comparison judges it.
+#[test]
+fn the_p511_screens_are_judged_by_a_compared_dump() {
+    let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
+    for (screen, name, dumps) in JUDGED_SCREENS {
+        let run = runs
+            .iter()
+            .find(|r| r.name == *name)
+            .unwrap_or_else(|| panic!("{screen}: port_runs.txt has no run {name}"));
+        for dump in *dumps {
+            assert!(
+                run.trees.iter().any(|t| t == dump),
+                "{screen}: {name} does not compare the dump {dump}"
+            );
+        }
+    }
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; no tree was read");
+        return;
+    };
+    for (screen, name, dumps) in JUDGED_SCREENS {
+        let run = runs.iter().find(|r| r.name == *name).expect("listed");
+        let cpp = root.join(&run.cpp);
+        let session = lines(&cpp, "session.jsonl");
+        let tree = lines(&cpp, "tree.jsonl");
+        let class = format!("\"class\":\"{screen}\"");
+        let named = format!("\"name\":\"{screen}\"");
+        let holding: Vec<&str> = dumps
+            .iter()
+            .copied()
+            .filter(|dump| {
+                labelled_dump(&session, dump).is_some_and(|(_, n)| {
+                    dump_lines(&tree, n, n)
+                        .iter()
+                        .any(|l| l.contains(&class) || l.contains(&named))
+                })
+            })
+            .collect();
+        println!(
+            "{screen}: {} of {name}'s dumps {dumps:?} hold it: {holding:?}",
+            run.cpp
+        );
+        assert!(
+            !holding.is_empty(),
+            "{screen}: no dump of {} among {dumps:?} holds it",
+            run.cpp
+        );
+    }
+}

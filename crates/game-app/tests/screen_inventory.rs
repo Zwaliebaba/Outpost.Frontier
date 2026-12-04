@@ -176,17 +176,17 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "MissionObjectiveWindow",
-        Planned("P5.11 (stream D)"),
+        Compared("port_runs_data.rs", "MissionObjectiveWindow"),
     ),
     (
         Factory,
         "MissionLogMoveToNNWindow",
-        Planned("P5.11 (stream D)"),
+        Compared("port_runs_data.rs", "MissionLogMoveToNNWindow"),
     ),
     (
         Factory,
         "MissionLogMoveFromNNWindow",
-        Planned("P5.11 (stream D)"),
+        Compared("port_runs_data.rs", "MissionLogMoveFromNNWindow"),
     ),
     (
         Factory,
