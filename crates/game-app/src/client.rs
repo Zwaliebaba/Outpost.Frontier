@@ -2866,7 +2866,8 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// The weapons' data: `OutpostFrontier.ini`'s `[Data] effects` and
-    /// `[Data] equipment` files over the session's data root, read the
+    /// `[Data] equipment` files and `fx\lightanim.ini` over the session's
+    /// data root, read the
     /// first time a session has them (the effect names interned in a copy
     /// of the world's string cache, the sound names taken as known); empty
     /// without.
@@ -2897,6 +2898,17 @@ impl<C: Clock> ClientCore<'_, C> {
                     lights: std::rc::Rc::new(crate::equip_light::LightArchDb::from_config(
                         source, &config,
                     )),
+                    light_anims: std::rc::Rc::new(
+                        source
+                            .read(crate::game_light::LIGHT_ANIM_PATH)
+                            .map(|bytes| {
+                                crate::game_light::LightAnimDb::load(
+                                    crate::game_light::LIGHT_ANIM_PATH,
+                                    bytes,
+                                )
+                            })
+                            .unwrap_or_default(),
+                    ),
                 }
             }));
         }
@@ -3113,6 +3125,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        app.effects.light_anims = Some(app.weapon_data.light_anims.clone());
         // `G_SpaceColor` as the last space state left it.
         app.space_color = cx.core.space_color;
         app.clear_color = cx.core.space_color;
