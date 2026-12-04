@@ -120,6 +120,15 @@ pub struct RenderOut {
     pub voices: u32,
 }
 
+/// `HudStatusIsTurretView` and `HudStatusIsRearView`: the status panel's
+/// two views (`+0x5b9`, `+0x5ba`); both false without the panel.
+#[must_use]
+pub fn status_views(ui: &Ui) -> (bool, bool) {
+    ui.registered()
+        .find_map(|id| ui.widget::<status::HudStatus>(id))
+        .map_or((false, false), |s| (s.state.turret_view, s.state.rear_view))
+}
+
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
 /// draw (`HudCameraDraw`) runs when the camera watches an object and the
 /// interface and HUD options are on: every element's `Render` in the
@@ -134,14 +143,7 @@ pub fn render(
     mut steer: steer::SteerFrame,
     waypoint_frame: Option<WaypointFrame<'_>>,
 ) -> RenderOut {
-    // `HudStatusIsTurretView`, `HudStatusIsRearView`.
-    if let Some(s) = ui
-        .registered()
-        .find_map(|id| ui.widget::<status::HudStatus>(id))
-    {
-        steer.turret_view = s.state.turret_view;
-        steer.rear_view = s.state.rear_view;
-    }
+    (steer.turret_view, steer.rear_view) = status_views(ui);
     let target_panel = hud
         .items
         .iter()
@@ -683,12 +685,21 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         let visited = player.visited.unwrap_or(&empty);
         let target = match (player.world.as_deref_mut(), ship) {
             (Some(world), Some(h)) => {
+                // `SyncPlayerTarget`'s `CShip::VerifyTarget` first.
+                world.verify_target(h);
                 let system = world.get(h).and_then(|o| o.simple.system).unwrap_or(0);
                 let mut names = hud.solar_names.borrow_mut();
                 Some(target_view::read(world, h, system, &mut names, visited))
             }
             _ => None,
         };
+        // `SyncPlayerTarget`: a target without a client object is lost.
+        let target = target.map(|t| {
+            t.map(|mut view| {
+                view.lost = player.objects.is_some_and(|o| o.find(view.id, 0).is_none());
+                view
+            })
+        });
         target::set_player_target(ui, window, target);
         // The session flags, the formation (single player's test of the
         // player's ship) and the connection for the trade button.

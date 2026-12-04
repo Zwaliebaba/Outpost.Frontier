@@ -564,6 +564,18 @@ pub fn update_scene<T>(
         app.scene
             .set_stars(file.as_ref(), &path, star_arch.as_deref());
     }
+    // `GameLightTickAll(dt)` with `LIGHTING` on, before the grid's
+    // rebuild: the effects' lights follow their instances and animate.
+    if lighting.lighting {
+        let host = crate::space_effects::ObjectEffects {
+            objects: &link.receiver.objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        app.effects.game_lights.tick_all(dt, &host);
+    }
+    app.scene.lights.game = app.effects.game_lights.enabled_lights();
     let objects = &link.receiver.objects;
     let pieces: Vec<_> = app
         .destruction
@@ -895,9 +907,10 @@ pub struct SpaceApp {
     /// The jump's fades and arrival caption for the client's frame
     /// ([`update_jumps`]).
     pub jump_presentation: Vec<crate::jump::JumpStep>,
-    /// `HudCameraUpdate`'s cursor and letterbox latch this frame, for the
-    /// client to apply after the update (D2019).
-    pub hud_latch: Option<crate::hud_camera::CinematicLatch>,
+    /// `HudCameraUpdate`'s cursor and letterbox latch this frame, with the
+    /// number of camera switches' cursor changes made before it
+    /// (`cameras.cursor_changes`), for the client to apply in that order.
+    pub hud_latch: Option<(usize, crate::hud_camera::CinematicLatch)>,
 }
 
 impl SpaceApp {
@@ -1285,11 +1298,13 @@ where
         if hud {
             // The head: the cursor and letterbox latch under control
             // exclusion 4.
+            let switches = app.cameras.cursor_changes.len();
             app.hud_latch = crate::hud_camera::cinematic_latch(
                 world,
                 app.cameras.active_camera().and_then(|c| c.watched),
                 skip_local_server_tick,
-            );
+            )
+            .map(|latch| (switches, latch));
             let fire = crate::hud_camera::update_fire(
                 &mut app.hud_camera.borrow_mut(),
                 &mut crate::player_behavior::PlayerShip {

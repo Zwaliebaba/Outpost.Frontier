@@ -128,6 +128,8 @@ pub struct WeaponData {
     pub fuses: std::rc::Rc<crate::client_fuse::ClientFuseDb>,
     /// The light archetypes' companions (`[Light]` in `[Data] equipment`).
     pub lights: std::rc::Rc<crate::equip_light::LightArchDb>,
+    /// The light animations (`fx\lightanim.ini`, `LightAnimationLoad`).
+    pub light_anims: std::rc::Rc<crate::game_light::LightAnimDb>,
 }
 
 /// What a fire reads and changes.
@@ -802,6 +804,12 @@ impl WeaponsFx {
         if info.destroyed {
             return;
         }
+        // From the cockpit, the player's own launcher flashes a light, not
+        // its particle.
+        if cx.first_person && cx.player == Some(h) {
+            self.muzzle_light(cx, h, id, info.arch);
+            return;
+        }
         let flash = cx.cli.launcher(info.arch).map_or(0, |c| c.flash_particle);
         let Some(watch) = watch_of(cx.objects, cx.world, h) else {
             return;
@@ -830,6 +838,46 @@ impl WeaponsFx {
             &host,
             cx.fx,
         );
+    }
+
+    /// `CliLauncherPlayMuzzleFx` from the cockpit for the player's own
+    /// launcher: with the gun's `light_anim` defined, a white point light
+    /// at barrel 0's muzzle (`GetBarrelPosWS(0)`) with the `flash_radius`,
+    /// drifting with the ship's velocity and running the animation, which
+    /// ends it; the creation's reference dropped. An unknown animation is
+    /// reported.
+    #[allow(clippy::unused_self)]
+    fn muzzle_light(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, id: SubObjId, arch: u32) {
+        let Some(companion) = cx.cli.launcher(arch) else {
+            return;
+        };
+        if companion.light_anim.is_empty() {
+            return;
+        }
+        let Some(anims) = cx.effects.light_anims.clone() else {
+            return;
+        };
+        let Some(index) = anims.find(&companion.light_anim) else {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::WARNING,
+                &format!(
+                    "Client\\Space\\CliLauncher.cpp(320) : *** WARNING: light animation ({}) is not defined",
+                    String::from_utf8_lossy(&companion.light_anim)
+                ),
+            );
+            return;
+        };
+        let barrel = cx
+            .world
+            .launcher_barrel_pos(h, id, 0)
+            .unwrap_or(Vector::ZERO);
+        let lights = &mut cx.effects.game_lights;
+        let light = lights.create_point(barrel.to_words(), [0xff; 3], companion.flash_radius);
+        lights.set_velocity(light, cx.world.velocity(h).to_words());
+        if !lights.attach_anim(light, &anims.anims[index], 1.0, 1.0, 0.0) {
+            lights.disable(light);
+        }
+        lights.release(light);
     }
 
     /// `CliLauncherFireProjectiles`: per barrel of `ComputeLaunchInfo` a
