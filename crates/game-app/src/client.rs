@@ -2885,6 +2885,9 @@ impl<C: Clock> ClientCore<'_, C> {
                         source,
                         &session.world_ref().data().fuse_files,
                     )),
+                    lights: std::rc::Rc::new(crate::equip_light::LightArchDb::from_config(
+                        source, &config,
+                    )),
                 }
             }));
         }
