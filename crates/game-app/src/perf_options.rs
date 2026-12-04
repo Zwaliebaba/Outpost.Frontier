@@ -568,6 +568,32 @@ mod tests {
         assert_eq!(PerfOptions::find_by_ids(0), Some(3));
     }
 
+    /// A current `PerfOptions.ini` applies its `DIFFICULTY_SCALE` at load
+    /// (`LoadPerfOptions`' `ApplyChangedPerfOptions`), so the login asks
+    /// the server for the saved value (`GetPerfOptionSlot(6)`); the
+    /// first-run seed runs only without a current file.
+    #[test]
+    fn a_saved_difficulty_scale_is_applied_at_load() {
+        let mut saved = PerfOptions::default();
+        let at = PerfOptions::find(b"DIFFICULTY_SCALE").unwrap();
+        for o in &mut saved.options {
+            o.value = 0.0;
+        }
+        saved.options[at].value = 1.0;
+        saved.apply_changed();
+        let display = PerfDisplay {
+            width: 1024,
+            height: 768,
+            color_bpp: 32,
+            depth_bpp: 24,
+        };
+        let mut back = PerfOptions::default();
+        assert_eq!(back.difficulty_slot(), 0.0);
+        let applied = back.load(Some(saved.save(&display)), None).unwrap();
+        assert!(applied.contains(&at));
+        assert_eq!(back.difficulty_slot(), 1.0);
+    }
+
     #[test]
     fn a_file_without_the_options_is_not_current_but_keeps_its_mode() {
         let options = PerfOptions::default();

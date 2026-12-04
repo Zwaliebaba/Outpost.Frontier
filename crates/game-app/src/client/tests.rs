@@ -120,6 +120,19 @@ fn run_with(
     starter: StartLocalServer<'_>,
     test: impl for<'a> FnOnce(&mut ClientStates<Cx<'a>>, &mut Cx<'a>),
 ) {
+    run_with_prefs(ui, script, calls, starter, |_| {}, test);
+}
+
+/// [`run_with`], `prefs` first changing the client's preferences (as the
+/// start-up's load of `PerfOptions.ini` would) before state 6.
+fn run_with_prefs(
+    ui: Ui,
+    script: &str,
+    calls: &Calls,
+    starter: StartLocalServer<'_>,
+    prefs: impl FnOnce(&mut crate::perf_options::PerfOptions),
+    test: impl for<'a> FnOnce(&mut ClientStates<Cx<'a>>, &mut Cx<'a>),
+) {
     let _ = calls;
     let mut t = 0.0;
     let mut cx = ClientContext::new(
@@ -133,6 +146,7 @@ fn run_with(
             t
         }),
     );
+    prefs(&mut cx.core.preferences.perf);
     let mut states = client_states();
     states.enter(&mut cx, 6);
     test(&mut states, &mut cx);
@@ -210,9 +224,41 @@ fn start_up_enters_the_intro_and_logs_in() {
     );
     let calls = calls.borrow();
     assert_eq!(calls[..3], ["start", "connect", "login"]);
-    // The difficulty follows the login, then the list is asked for.
-    assert!(calls[3].starts_with("ReqDifficultyScale"));
+    // The difficulty follows the login, then the list is asked for:
+    // `GetPerfOptionSlot(6)`, 0 while `DIFFICULTY_SCALE` was never applied.
+    assert_eq!(
+        calls[3],
+        "ReqDifficultyScale(ReqDifficultyScale { value: 0.0 })"
+    );
     assert_eq!(calls[4], "character info");
+}
+
+/// The single-player login asks the server for the applied
+/// `DIFFICULTY_SCALE` (`LoginToServer`'s `GetPerfOptionSlot(6)`): `optlist.ini`
+/// seeds it to 0.02 (its default 2 times 0.01), which the server's damage
+/// to the player's ship then scales by.
+#[test]
+fn the_login_asks_for_the_applied_difficulty_scale() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with_prefs(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |perf| {
+            let index =
+                crate::perf_options::PerfOptions::find(b"DIFFICULTY_SCALE").expect("the option");
+            perf.options[index].value = 0.02;
+            perf.apply_changed();
+        },
+        |_, _| {},
+    );
+    let calls = calls.borrow();
+    assert_eq!(
+        calls[3],
+        "ReqDifficultyScale(ReqDifficultyScale { value: 0.02 })"
+    );
 }
 
 #[test]
