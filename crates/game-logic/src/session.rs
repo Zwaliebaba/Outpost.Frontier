@@ -880,6 +880,9 @@ pub fn gf_obj_select(cx: &mut Cx<'_>, object: u32, session: u32) {
 /// the object `arg1`, else of `arg0` (0 when neither is in one), then
 /// `CommComplete` with `{arg1, system, arg0, arg2, result}`.
 pub fn comm_complete(cx: &mut Cx<'_>, arg0: u32, arg1: u32, arg2: u32, result: u32) {
+    neuron_core::diag::play_trace::line(|| {
+        format!("server CommComplete {arg0:#x} -> {arg1:#x}, line {arg2:#x}, result {result}")
+    });
     let system_of = |cx: &Cx<'_>, id: u32| {
         cx.world
             .find(id)

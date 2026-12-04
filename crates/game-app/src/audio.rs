@@ -87,6 +87,11 @@ pub trait SoundCalls {
     fn source_finished(&self, _key: SourceKey) -> bool {
         true
     }
+    /// The source's length in milliseconds (`SourceDurationMs`), 0 without
+    /// one: for the play-test trace.
+    fn source_duration_ms(&self, _key: SourceKey) -> u32 {
+        0
+    }
     /// The source's `SetAttenuation` (dB).
     fn set_source_attenuation(&mut self, _key: SourceKey, _db: f32) {}
     /// The source's `SetPan`.
@@ -746,6 +751,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn source_finished(&self, key: SourceKey) -> bool {
         self.sound.source(key).is_none_or(|s| s.is_finished())
     }
+    fn source_duration_ms(&self, key: SourceKey) -> u32 {
+        self.sound.source(key).map_or(0, |s| s.duration_ms())
+    }
     fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
         if let Some(s) = self.sound.source_mut(key) {
             s.set_attenuation(db);
@@ -901,6 +909,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn source_finished(&self, key: SourceKey) -> bool {
         self.inner.source_finished(key)
+    }
+    fn source_duration_ms(&self, key: SourceKey) -> u32 {
+        self.inner.source_duration_ms(key)
     }
     fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
         self.inner.set_source_attenuation(key, db);

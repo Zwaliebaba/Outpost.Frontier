@@ -33,6 +33,7 @@
 
 pub mod callbacks;
 pub mod channels;
+pub mod play_trace;
 pub mod subscriber;
 pub mod tick_profile;
 
