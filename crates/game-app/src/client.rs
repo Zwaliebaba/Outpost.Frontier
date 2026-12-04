@@ -25,8 +25,8 @@
 //! - [`SpaceEnvironment`] (client state 2, `SpaceApp`):
 //!   [`crate::space_state::enter_space`], then stream B's
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
-//!   [`crate::space_state::update`]; its flight frame's HUD, letterbox and
-//!   panel flags stay false for now (D1112).
+//!   [`crate::space_state::update`]; its flight frame reads the HUD
+//!   status panel's views, the letterbox and the bar's open panel.
 //! - [`Gameflow`] (client state 3, `GF`, a base, stream C's P5.9): its
 //!   first frame enters the player's base through the location controller
 //!   (`crate::base::gameflow`), each later frame steps it, and `Destroy`
@@ -2989,10 +2989,10 @@ fn beam_texture<I: Interface, C: Clock>(
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
-/// option), and the client's letterbox (`IsLetterboxVisible`, which the
-/// script camera raises). The HUD's turret and rear views (P5.7) and the
-/// NeuroNet main button's panel (P5.10) stay false until those packages
-/// (D1112).
+/// option), the client's letterbox (`IsLetterboxVisible`, which the
+/// script camera raises), the HUD status panel's turret and rear views
+/// (`HudStatusIsTurretView`, `HudStatusIsRearView`) and the NeuroNet main
+/// button's open panel (`NnMainButtonHasActivePanel`).
 fn flight_frame<C: Clock>(
     ui: Option<&mut Ui>,
     core: &ClientCore<'_, C>,
@@ -3012,6 +3012,9 @@ fn flight_frame<C: Clock>(
         frame.cursor = ui.cursor;
         let s = ui.camera.surface;
         frame.surface = (s.width, s.height);
+        (frame.turret_view, frame.rear_view) = crate::hud::status_views(ui);
+        frame.main_button_panel =
+            crate::neuronet::main_button::has_active_panel(ui, core.nn_main_button);
     }
     frame
 }

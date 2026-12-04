@@ -120,6 +120,15 @@ pub struct RenderOut {
     pub voices: u32,
 }
 
+/// `HudStatusIsTurretView` and `HudStatusIsRearView`: the status panel's
+/// two views (`+0x5b9`, `+0x5ba`); both false without the panel.
+#[must_use]
+pub fn status_views(ui: &Ui) -> (bool, bool) {
+    ui.registered()
+        .find_map(|id| ui.widget::<status::HudStatus>(id))
+        .map_or((false, false), |s| (s.state.turret_view, s.state.rear_view))
+}
+
 /// `HudElementListRender(Camera, DeltaSeconds)`, which the HUD camera's
 /// draw (`HudCameraDraw`) runs when the camera watches an object and the
 /// interface and HUD options are on: every element's `Render` in the
@@ -134,14 +143,7 @@ pub fn render(
     mut steer: steer::SteerFrame,
     waypoint_frame: Option<WaypointFrame<'_>>,
 ) -> RenderOut {
-    // `HudStatusIsTurretView`, `HudStatusIsRearView`.
-    if let Some(s) = ui
-        .registered()
-        .find_map(|id| ui.widget::<status::HudStatus>(id))
-    {
-        steer.turret_view = s.state.turret_view;
-        steer.rear_view = s.state.rear_view;
-    }
+    (steer.turret_view, steer.rear_view) = status_views(ui);
     let target_panel = hud
         .items
         .iter()
