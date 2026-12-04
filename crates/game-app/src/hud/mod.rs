@@ -118,6 +118,9 @@ pub struct WaypointFrame<'a> {
 pub struct RenderOut {
     pub packets: Vec<game_sim::protocol::ToServer>,
     pub voices: u32,
+    /// The targetable objects' alert voice lines (`NnVoiceEnqueue(line,
+    /// 0)`), queued before the waypoint's.
+    pub voice_lines: Vec<u32>,
 }
 
 /// `HudStatusIsTurretView` and `HudStatusIsRearView`: the status panel's
@@ -174,7 +177,10 @@ pub fn render(
         targeting,
         steer,
     };
-    let mut out = RenderOut::default();
+    let mut out = RenderOut {
+        voice_lines: targetable.map_or_else(Vec::new, |w| targetable_objects::take_voices(ui, w)),
+        ..RenderOut::default()
+    };
     let mut waypoint_frame = waypoint_frame;
     for item in &mut hud.items {
         item.render(ui, &cx);

@@ -3829,7 +3829,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 for message in out.packets {
                     link.send(message);
                 }
-                // The waypoint's `NnVoiceEnqueue("objective_reached", 0)`.
+                // The alerts' voice lines, then the waypoint's
+                // `NnVoiceEnqueue("objective_reached", 0)`.
+                for line in out.voice_lines {
+                    core.nn_voice_requests.push((line, false));
+                }
                 for _ in 0..out.voices {
                     core.nn_voice_requests
                         .push((neuron_core::id::create_id(b"objective_reached"), false));

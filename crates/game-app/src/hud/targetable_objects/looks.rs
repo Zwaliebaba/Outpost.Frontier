@@ -51,6 +51,8 @@ pub struct ObjectLook {
     pub attitude: f32,
     /// Its target (`get_target`) is the player's object.
     pub targets_player: bool,
+    /// A munition of hp type 0xa (`hp_torpedo`; the missile alert's voice).
+    pub torpedo: bool,
     /// Its centre of mass in the listener camera's frame
     /// (`InverseTransform`).
     pub local: Vector,
@@ -186,6 +188,18 @@ impl LookReader<'_> {
             _ => world.inspect(h).and_then(|i| i.ship).and_then(|s| s.target),
         };
         let targets_player = target.is_some_and(|t| Some(t) == player);
+        let torpedo = world
+            .data()
+            .archetypes
+            .equipment
+            .get(&o.archetype)
+            .is_some_and(|a| {
+                matches!(
+                    &a.kind,
+                    game_sim::data::archetype::equipment::EquipmentKind::Munition(m)
+                        if m.hp_type == 0xa
+                )
+            });
         let attitude = player.and_then(|p| world.attitude(h, p));
         let hostile = crate::hud::contact_list::source::attitude_class(world, h, player) == -1;
         let reputation = in_ships.then(|| hud_reputation_colour(world, player, Some(h)));
@@ -221,6 +235,7 @@ impl LookReader<'_> {
             reputation,
             attitude: attitude.unwrap_or(0.0),
             targets_player,
+            torpedo,
             local,
             bars,
             lead,
