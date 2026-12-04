@@ -3124,6 +3124,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         stop_all_client_sounds(cx);
         nn_system_shutdown(cx);
     }
+    /// `ShutdownSpaceState` (slot 9, `space_state.cpp:1323`), from the
+    /// client's at-exit teardown whether space is current or not:
+    /// `StarSysLeaveWithoutPlayer`, then `Destroy` (slot 13, run again when
+    /// the teardown already destroyed the current state), whose
+    /// `StopAllClientSounds` and `NnSystemShutdown` are its observable
+    /// calls; `CObject::ReleaseAll` and the draw queues' release free
+    /// nothing the port keeps.
+    fn shutdown(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        self.destroy(cx);
+    }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// The fires the frame's dispatch asked for, before the local server's
     /// tick, where the reference's `CliShipFireWeapons` runs inside the
