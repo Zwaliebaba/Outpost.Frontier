@@ -25,6 +25,7 @@
 use game_sim::data::DataSource;
 use game_sim::object::World;
 
+use crate::environment::entry::EntryFields;
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
@@ -115,6 +116,16 @@ pub struct ZoneFile {
     pub zone: Vec<u8>,
 }
 
+/// An `[Asteroids]` or `[Nebula]` section of a system file, by its index in
+/// its own list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldSection {
+    /// `StarSystemFile::asteroids[i]`.
+    Asteroids(usize),
+    /// `StarSystemFile::nebulae[i]`.
+    Nebula(usize),
+}
+
 /// The system file as `StarSysLoadIni` reads it.
 #[derive(Clone, Debug, Default)]
 pub struct StarSystemFile {
@@ -152,6 +163,10 @@ pub struct StarSystemFile {
     /// several `file` keys makes a nebula for each and keeps the last
     /// (the earlier ones are dropped, as the C++ drops them).
     pub nebulae: Vec<ZoneFile>,
+    /// The `[Asteroids]` and made `[Nebula]` sections in the file's order,
+    /// as indexes into [`Self::asteroids`] and [`Self::nebulae`]: the order
+    /// their loads draw from the shared `rand`.
+    pub fields: Vec<FieldSection>,
     /// The warnings the C++ writes while reading, without the source-file
     /// prefix.
     pub reports: Vec<String>,
@@ -227,11 +242,14 @@ impl StarSystemFile {
                     }
                 }
             } else if reader.is_header(b"Asteroids") {
+                file.fields
+                    .push(FieldSection::Asteroids(file.asteroids.len()));
                 file.asteroids.push(zone_file(&mut reader, None));
             } else if reader.is_header(b"Nebula") {
                 let mut made = false;
                 let nebula = zone_file(&mut reader, Some(&mut made));
                 if made {
+                    file.fields.push(FieldSection::Nebula(file.nebulae.len()));
                     file.nebulae.push(nebula);
                 }
             }
@@ -315,25 +333,34 @@ pub fn system_file_path(world: &World, system: u32) -> Option<Vec<u8>> {
 
 /// `StarSysEnter(system)`'s part over the world and the object database:
 /// the system's physics started (`PhySys::Startup`, so creates are taken),
-/// then `StarSysLoadIni`: the spatial set freed, every `[Object]` solar
+/// then `StarSysLoadIni`: the spatial set freed, the client's asteroid
+/// fields and the nebulae's clouds made in the file's order (their rocks
+/// and puffs draw from the objects' shared `rand`; every system file has
+/// its `[Asteroids]` and `[Nebula]` before its first `[Object]`, so they
+/// draw before the solars' lights), every `[Object]` solar
 /// made in file order (`SpawnWorldSolarFromObjectSection`; in single
-/// player these are the solars the server's `load_solars` wraps) and
-/// registered, and the spatial set rebuilt. The file as read is returned;
+/// player these are the solars the server's `load_solars` wraps),
+/// registered with its active lights' wrappers made (their blink draws),
+/// and the spatial set rebuilt. The file as read is returned;
 /// `None` when it cannot be opened ("unknown system"), after which the
 /// set is rebuilt as the C++ does.
 pub fn enter_system(
     world: &mut World,
     objects: &mut ClientObjects,
+    fields: &mut EntryFields,
     system: u32,
 ) -> Option<StarSystemFile> {
     world.load_system(system);
     objects.physics_active = true;
     objects.free_spatial();
+    fields.clear();
     let file = system_file_path(world, system).and_then(|path| {
         let source = world.data_source()?;
         StarSystemFile::load(source, &path)
     });
-    if file.is_some() {
+    if let Some(file) = &file {
+        // `CliAsteroidCreateAndLoad` and `FNebulaEffect::Load`'s clouds.
+        fields.load_system(world, system, file, &mut objects.rand);
         for h in world.load_system_solars(system) {
             let Some(o) = world.get(h) else { continue };
             let object = ClientObject {
@@ -344,6 +371,10 @@ pub fn enter_system(
                 remote_physics: false,
             };
             objects.register(object, world);
+            // `EquippedObjCreateEquipFx`: each active light's wrapper
+            // (`FCliLightEquipFx::Activate`, `CliEquipLightInit`'s two
+            // draws).
+            let _ = objects.activate_lights(world, h);
         }
     }
     objects.rebuild_spatial(world);
@@ -441,6 +472,18 @@ impl SystemMusicState {
         self.override_track = track;
         self.override_fade = fade;
         self.override_no_fade = !no_fade_flag;
+    }
+
+    /// `IClientImpl::SendServerSetMusic`: `StarSysSetMusicOverride(space,
+    /// danger, battle, override, fade, flag)`, the packet's float fade and
+    /// byte flag taken in that order.
+    pub fn set_server_music(&mut self, m: &game_sim::protocol::to_client::SetMusic) {
+        let tracks = SystemMusic {
+            space: m.field_20,
+            danger: m.field_24,
+            battle: m.field_28,
+        };
+        self.set_override(tracks, m.field_2c, m.field_34, m.field_30 != 0);
     }
 
     /// `StarSysClearMusicOverride`.
@@ -641,6 +684,10 @@ file = n2\nzone = z3\n";
             (f.nebulae[0].file.as_slice(), f.nebulae[0].zone.as_slice()),
             (b"n2".as_slice(), b"z3".as_slice())
         );
+        assert_eq!(
+            f.fields,
+            [FieldSection::Asteroids(0), FieldSection::Nebula(0)]
+        );
         assert_eq!(f.reports.len(), 3);
 
         // An [Object] position reads that section's values.
@@ -692,6 +739,30 @@ file = n2\nzone = z3\n";
         f.background_finished = true;
         m.update(&f, || false);
         assert_eq!(m.override_track, 0);
+    }
+
+    /// bp1's first `SendServerSetMusic` (frame 118): override 2661086280,
+    /// flag clear, fade 3. The C++ client's next update plays it as
+    /// `SetClientBackgroundMusic(2661086280, 1, 3.0)` (bp1's audio.jsonl,
+    /// frame 119).
+    #[test]
+    fn the_servers_music_override_plays_with_its_fade() {
+        let mut m = SystemMusicState::enter(SystemMusic {
+            space: 1,
+            danger: 2,
+            battle: 3,
+        });
+        m.set_server_music(&game_sim::protocol::to_client::SetMusic {
+            field_20: 0,
+            field_24: 0,
+            field_28: 0,
+            field_2c: 2_661_086_280,
+            field_30: 0,
+            field_34: 3.0,
+        });
+        let c = m.update(&frame(0.1), || false).expect("the override");
+        assert_eq!((c.track, c.no_fade, c.fade), (2_661_086_280, true, 3.0));
+        assert_eq!(m.state, 3);
     }
 
     #[test]

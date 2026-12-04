@@ -7,10 +7,14 @@
 //! O53 (6), `game_app::oracle::compare`): the screen changes, the dumps,
 //! the waits and the script lines' results, `command USER_CANCEL`'s note
 //! included, and every node of the nine dumps. Left out as the comparison
-//! of the port's real run leaves them out: the intro base's `room` (D1107) and `rtti`; and what this test's
-//! interface cannot give: the screenshots' names (no renderer), the text
-//! windows' heights (no fonts) and two
-//! mesh-dependent fields of the group-request window (no mesh loader).
+//! of the port's real run leaves it out: `rtti`; and what this test's
+//! interface and server cannot give: the screenshots' names (no renderer),
+//! the text windows' heights (no fonts), two mesh-dependent fields of the
+//! group-request window (no mesh loader), and the intro base's room (its
+//! `room` screen line and the dump heads' `room`: the recording server has
+//! no game data, so `IntroFocus::Init` enters no base;
+//! `apps/outpost-frontier/tests/hud_flight.rs` runs the entry on the
+//! in-process server).
 
 use std::cell::RefCell;
 use std::fs;
@@ -225,7 +229,10 @@ fn preferences() -> PreferencesContext {
 /// loader): the group-request window's half extents and the position of
 /// its close button, which sits on its mesh's hardpoint.
 fn without_fonts_and_meshes(line: &str) -> String {
-    if line.contains("\"name\":\"NN_GroupControl\"") {
+    if line.contains("\"rec\":\"dump\"") {
+        // No game data, no intro base.
+        compare::mask(line, "room")
+    } else if line.contains("\"name\":\"NN_GroupControl\"") {
         compare::mask(line, "half")
     } else if line.contains("\"name\":\"BtnClose\"") {
         compare::mask(line, "pos")
@@ -344,7 +351,12 @@ fn menu_walk_runs_through_the_context() {
     };
     let text = fs::read_to_string(dir.join("session.jsonl")).expect("session.jsonl");
     let cpp: Vec<String> = text.lines().map(String::from).collect();
-    let cpp = compare::session_records(&cpp).lines;
+    // No game data, no intro base: its room's screen line left out.
+    let cpp: Vec<String> = compare::session_records(&cpp)
+        .lines
+        .into_iter()
+        .filter(|l| !l.contains("\"kind\":\"room\""))
+        .collect();
     assert_eq!(ours, cpp, "{}", first_differences(&ours, &cpp, 6));
     println!("session.jsonl: the {} records are equal", ours.len());
 

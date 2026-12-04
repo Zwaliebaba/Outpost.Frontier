@@ -15,7 +15,7 @@
 //! questions and their answers (`NN_Confirm`, `G_LoginMgr.DestroyCharacter`,
 //! `USER_EXIT_GAME`), the failed-saves error (`NN_Error`), the roster's
 //! request (`G_LoginMgr.RequestCharacterInfo`, the dates through the
-//! locale, D1110), the server tick and the cursor flag
+//! locale, D1110 and D1301), the server tick and the cursor flag
 //! (`NnModalPauseGame`, `NnModalResumeGame`), the hover row in `Update`,
 //! and `Draw`'s overlay flush and save gate.
 

@@ -14,6 +14,10 @@ fn r(v: f64) -> f32 {
     v as f32
 }
 
+/// The `FLASHLIGHTS` game option (`kGameOptFlashlights`): above 0, the
+/// rooms' flashlights blink (with the `[EFFECTS]` group on).
+pub const OPT_FLASHLIGHTS: u32 = 0x29;
+
 /// `FFlashLight`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlashLight {

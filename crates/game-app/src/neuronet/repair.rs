@@ -275,6 +275,16 @@ pub fn player_needs_repair(input: &RepairInput) -> bool {
 /// value.
 #[must_use]
 pub fn format_grouped_number(ui: &Ui, value: i32, prefix_ids: i32) -> Vec<u16> {
+    format_grouped_number_in(ui.catalogs.as_deref(), value, prefix_ids)
+}
+
+/// [`format_grouped_number`] over the string tables `catalogs`.
+#[must_use]
+pub fn format_grouped_number_in(
+    catalogs: Option<&neuron_core::catalog::TextCatalogs>,
+    value: i32,
+    prefix_ids: i32,
+) -> Vec<u16> {
     let ids = if prefix_ids < 0 {
         Some(0x2140)
     } else if prefix_ids != 0 {
@@ -283,7 +293,7 @@ pub fn format_grouped_number(ui: &Ui, value: i32, prefix_ids: i32) -> Vec<u16> {
         None
     };
     let mut out = Vec::new();
-    if let (Some(ids), Some(c)) = (ids, ui.catalogs.as_deref()) {
+    if let (Some(ids), Some(c)) = (ids, catalogs) {
         let mut buffer = [0u16; 0xff];
         let n = c.string_with_card_fallback_into(ids, &mut buffer);
         out.extend_from_slice(&buffer[..n]);
@@ -1007,10 +1017,13 @@ impl Widget for NnRepair {
         ui.base_update(id);
         self.rebuild_if_changed(ui);
     }
-    /// `NN_Repair::Draw` (`HudIsMousePickBlocked` is false in a base).
+    /// `NN_Repair::Draw` (`nn_repair.cpp:730`; `HudIsMousePickBlocked` is
+    /// false in a base): the buttons, the layers and the columns, then
+    /// `WinControl::Draw` (:770): the background mesh `Create` set (:157),
+    /// then the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         self.draw_state(ui, id);
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -1067,8 +1080,9 @@ pub fn set_input(ui: &mut Ui, id: NodeId, input: RepairInput) {
 
 /// `NN_Repair::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s close
 /// (0x10, which the cancel stack sends) hides the window, takes it off its
-/// parent and deletes it with its children (`DeleteSelf`); any other event
-/// is not taken. (`NavBarCloseService(false)` before the delete: D1140.)
+/// parent, closes the navigation bar's service tab (`NavBarCloseService(false)`)
+/// and deletes it with its children (`DeleteSelf`); any other event is not
+/// taken.
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
@@ -1077,6 +1091,7 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
         node.flags &= 0xfc;
     }
     ui.reparent(id, None);
+    crate::base::nav_services::close_open_service(ui, false);
     delete_self(ui, id);
     true
 }

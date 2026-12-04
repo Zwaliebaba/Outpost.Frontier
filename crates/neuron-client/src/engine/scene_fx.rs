@@ -31,7 +31,61 @@ const RS_DITHERENABLE: u32 = 26;
 pub trait SceneEffects<B: Backend + 'static> {
     /// The owner's effects for this frame.
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>);
+
+    /// The owner's backdrop fans for this frame, drawn after the star
+    /// sphere and before the models ([`SceneFan`]): the suns' billboards
+    /// (`FStarSphere::DrawBillboard`). `camera` is the frame's camera.
+    fn backdrop_fans(&mut self, camera: &mut dyn Camera) -> Vec<SceneFan> {
+        let _ = camera;
+        Vec::new()
+    }
 }
+
+/// A textured triangle fan in world space for the backdrop pass
+/// ([`SceneEffects::backdrop_fans`]): drawn as `Win3DBegin(TRIANGLE_FAN)`
+/// with blending on and the given blend factors, through the frame's
+/// camera with its far plane at [`BACKDROP_FAR`], without culling, depth
+/// test or depth writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneFan {
+    /// The texture's handle (`Win3DBindTexture`).
+    pub texture: u32,
+    /// `Win3DSetBlendFunc(src, dest)`.
+    pub blend: (u32, u32),
+    /// The fan's vertices, the centre first.
+    pub vertices: Vec<FanVertex>,
+}
+
+/// A vertex of a [`SceneFan`]: `Win3DColor4f`, `Win3DTexCoord2f` and
+/// `Win3DVertex3f`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FanVertex {
+    /// The world position.
+    pub position: [f32; 3],
+    /// Red, green, blue and alpha.
+    pub color: [f32; 4],
+    /// The texture coordinates.
+    pub uv: [f32; 2],
+}
+
+/// A batch of textured, coloured vertices in screen pixels for
+/// [`SceneDraw::draw_screen_batches`] (the suns' corona, spines and lens
+/// flare, `FStarSphere::Draw` and `DrawFlare`): `Win3DBindTexture`,
+/// `Win3DSetBlendFunc` and `Win3DBegin(primitive)` with its vertices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenBatch {
+    /// The texture's handle.
+    pub texture: u32,
+    /// `Win3DSetBlendFunc(src, dest)`.
+    pub blend: (u32, u32),
+    /// The primitive (`crate::ui::immediate::primitive`).
+    pub primitive: u32,
+    /// The vertices, `z` 0 in the pixel box.
+    pub vertices: Vec<FanVertex>,
+}
+
+/// The far plane of the backdrop pass (`DrawBillboard`'s 250000).
+pub const BACKDROP_FAR: f32 = 250_000.0;
 
 /// What a [`SceneEffects`] draw phase reaches: the engine's particle
 /// system, the frame's camera and its time.
@@ -164,6 +218,50 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
             layer: &mut engine.win3d,
             pipe,
         })
+    }
+
+    /// The screen pass of `FStarSphere::Draw` and `DrawFlare`:
+    /// blending on, no culling or depth test, the projection the
+    /// camera's viewport box (`Win3DSetProjection(l, r, b, t, -1, 0)`),
+    /// each batch drawn, then depth test and culling back on, blending
+    /// off and the camera applied again (`Win3DApplyCamera`). Answers the
+    /// batches drawn.
+    pub fn draw_screen_batches(&mut self, batches: &[ScreenBatch]) -> usize {
+        use crate::ui::immediate::capability;
+        use crate::ui::win3d_immediate::FfPipeline;
+        if batches.is_empty() {
+            return 0;
+        }
+        let viewport = self.camera.viewport();
+        let mut side = self.engine.render.borrow_mut();
+        let shading = &mut side.stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        let layer = &mut self.engine.win3d;
+        layer.enable(&mut pipe, capability::BLEND);
+        layer.disable(&mut pipe, capability::CULL_FACE);
+        layer.disable(&mut pipe, capability::DEPTH_TEST);
+        #[allow(clippy::cast_precision_loss)]
+        let [l, t, r, b] = viewport.map(|v| v as f32);
+        layer.set_projection(&mut pipe, [l, r, b, t, -1.0, 0.0]);
+        for batch in batches {
+            layer.set_blend_func(&mut pipe, batch.blend.0, batch.blend.1);
+            layer.bind_texture(batch.texture);
+            layer.begin(batch.primitive);
+            for v in &batch.vertices {
+                layer.color4f(v.color[0], v.color[1], v.color[2], v.color[3]);
+                layer.tex_coord(v.uv[0], v.uv[1]);
+                layer.vertex(v.position[0], v.position[1], v.position[2]);
+            }
+            layer.end(&mut pipe);
+        }
+        layer.enable(&mut pipe, capability::DEPTH_TEST);
+        layer.enable(&mut pipe, capability::CULL_FACE);
+        layer.disable(&mut pipe, capability::BLEND);
+        super::frame::apply_camera(layer, &mut pipe, &mut *self.camera);
+        batches.len()
     }
 
     /// `GetGameOption(index)`: the engine's game options.

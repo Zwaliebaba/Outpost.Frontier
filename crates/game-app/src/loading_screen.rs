@@ -174,6 +174,22 @@ impl Widget for LoadingProgressBar {
     }
 }
 
+/// `LoadingScreenSetClear(1)` and `LoadingScreenStart` from a window's
+/// update (the Load Game page's): `G_LoadingScreenStarted` set for the bar
+/// (`G_LoadingScreen.ProgressBar`, found by its class), which the windows
+/// updated after the caller read at once; the caller's client sets its own
+/// flag ([`LoadingScreen::started`]) when the interface update is over.
+/// The clear flag and the start's `Update(-1)` (the screen drawn at once,
+/// the bar's phase reset) have no port state (D1105).
+pub fn start_from_interface(ui: &mut Ui) {
+    if let Some(bar) = ui
+        .find_by_class_name(b"LoadingProgressBar")
+        .and_then(|id| ui.widget_mut::<LoadingProgressBar>(id))
+    {
+        bar.started = true;
+    }
+}
+
 /// The loading screen (`LoadingScreen`): the parts the interface sees.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoadingScreen {

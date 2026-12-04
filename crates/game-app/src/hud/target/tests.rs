@@ -571,12 +571,8 @@ fn the_tool_tip_names_the_picked_part() {
     let caption = String::from_utf16_lossy(&hover.caption.unwrap());
     assert!(caption.starts_with("(12) "), "{caption}");
     assert_eq!(hover.ids_alt, 0);
-    // The open panel's update: without the view camera the pick answers
-    // nothing, so no part is under the cursor.
-    let t = ui.widget_mut::<HudTarget>(id).unwrap();
-    assert_eq!(t.pick_sub_target(), None);
-    t.sub_target_pick_enabled = true;
-    assert_eq!(t.pick_sub_target(), None);
+    // Without the view camera (`SetupViewCamera`) the pick answers nothing.
+    assert_eq!(super::view_tests::pick_at(&mut ui, id), None);
 }
 
 #[test]

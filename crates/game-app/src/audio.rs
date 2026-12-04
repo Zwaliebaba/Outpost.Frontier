@@ -52,6 +52,17 @@ pub trait SoundCalls {
     fn play_voice_line(&mut self, _voice: u32, _msg: u32, _attenuation: f32) -> Option<SourceKey> {
         None
     }
+    /// `PlayClientSoundArchIfIdle` of a voice line (the NeuroNet's voice
+    /// queue): nothing while a source plays the line; the play key's flag
+    /// bit 2 when asked; the source's handle, `None` when it did not start.
+    fn play_voice_line_if_idle(
+        &mut self,
+        _voice: u32,
+        _msg: u32,
+        _key_bit2: bool,
+    ) -> Option<SourceKey> {
+        None
+    }
     /// The source's `IsFinished` (a released source is finished).
     fn source_finished(&self, _key: SourceKey) -> bool {
         true
@@ -88,6 +99,9 @@ pub trait SoundCalls {
     /// The oracle mode's `locaudio` record (`OracleOnLocationAudio`);
     /// nothing outside it.
     fn oracle_location_audio(&mut self, _location: u32, _keep_audio: bool) {}
+    /// `SetClientAudioMode`: the mode the sources' category terms and the
+    /// ducking pair (`GetClientDuckingConfig`: 3 is the RTC pair) read.
+    fn set_audio_mode(&mut self, _mode: i32) {}
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -97,6 +111,8 @@ pub trait SoundCalls {
 pub struct Silent {
     /// What `music_fade_time` answers.
     pub music_fade_time: f32,
+    /// The last `SetClientAudioMode`.
+    pub audio_mode: i32,
 }
 
 impl SoundCalls for Silent {
@@ -118,6 +134,9 @@ impl SoundCalls for Silent {
     }
     fn background_music_finished(&mut self) -> bool {
         false
+    }
+    fn set_audio_mode(&mut self, mode: i32) {
+        self.audio_mode = mode;
     }
 }
 
@@ -595,6 +614,29 @@ impl SoundCalls for SoundLayer<'_, '_> {
             None
         }
     }
+    fn play_voice_line_if_idle(
+        &mut self,
+        voice: u32,
+        msg: u32,
+        key_bit2: bool,
+    ) -> Option<SourceKey> {
+        let arch = self.sound.voice_line(voice, msg)?;
+        let key = PlayKey {
+            flags: if key_bit2 { 4 } else { 0 },
+            ..PlayKey::default()
+        };
+        let (started, handle) = self
+            .sound
+            .play_if_idle(&mut self.env, arch, Some(&key), true);
+        if started {
+            handle
+        } else {
+            if let Some(h) = handle {
+                self.sound.release(&mut self.env, h);
+            }
+            None
+        }
+    }
     fn source_finished(&self, key: SourceKey) -> bool {
         self.sound.source(key).is_none_or(|s| s.is_finished())
     }
@@ -625,6 +667,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
     }
     fn ducking(&self) -> (f32, f32) {
         self.sound.config.ducking()
+    }
+    fn set_audio_mode(&mut self, mode: i32) {
+        self.sound.config.audio_mode = mode;
     }
 }
 
@@ -715,6 +760,14 @@ impl SoundCalls for Logged<'_> {
     fn play_voice_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceKey> {
         self.inner.play_voice_line(voice, msg, attenuation)
     }
+    fn play_voice_line_if_idle(
+        &mut self,
+        voice: u32,
+        msg: u32,
+        key_bit2: bool,
+    ) -> Option<SourceKey> {
+        self.inner.play_voice_line_if_idle(voice, msg, key_bit2)
+    }
     fn source_finished(&self, key: SourceKey) -> bool {
         self.inner.source_finished(key)
     }
@@ -740,6 +793,11 @@ impl SoundCalls for Logged<'_> {
     }
     fn oracle_location_audio(&mut self, location: u32, keep_audio: bool) {
         self.log.location(self.frame, location, keep_audio);
+    }
+    /// Not a logged call: the reference's oracle has no hook in
+    /// `SetClientAudioMode`.
+    fn set_audio_mode(&mut self, mode: i32) {
+        self.inner.set_audio_mode(mode);
     }
 }
 
@@ -837,5 +895,48 @@ mod tests {
 
         let mut silent = Silent::default();
         assert_eq!(silent.create_source_3d(), None);
+    }
+
+    /// `SetClientAudioMode(3)` selects the RTC ducking pair
+    /// (`GetClientDuckingConfig`) and writes no `audio.jsonl` record: the
+    /// reference's oracle has no hook in it.
+    #[test]
+    fn the_audio_mode_selects_the_rtc_ducking_and_is_not_logged() {
+        let mut mixer = Mixer::new();
+        let mut device = SilentDevice;
+        let mut sound = ClientSound::new();
+        let mut layer = SoundLayer {
+            sound: &mut sound,
+            env: SoundEnv {
+                mixer: &mut mixer,
+                device: &mut device,
+                files: &NoWavs,
+                options: SoundOptions::default(),
+                now: 0,
+                attachments: &Shifted,
+            },
+        };
+        let space = layer.ducking();
+        let mut log = AudioLog::new();
+        let mut logged = Logged {
+            inner: &mut layer,
+            log: &mut log,
+            frame: 0,
+        };
+        logged.set_audio_mode(3);
+        let rtc = logged.ducking();
+        assert!(log.lines.is_empty());
+        let config = layer.sound.config;
+        assert_eq!(config.audio_mode, 3);
+        assert_eq!(rtc, (config.rtc_down_by, config.rtc_down_time));
+        assert_ne!(rtc, space);
+        // The space state's camera modes take the spaceflight pair again.
+        for mode in [0, 1, 2] {
+            layer.set_audio_mode(mode);
+            let c = layer.sound.config;
+            assert_eq!(layer.ducking(), (c.space_down_by, c.space_down_time));
+        }
+        layer.set_audio_mode(3);
+        assert_eq!(layer.ducking(), rtc);
     }
 }

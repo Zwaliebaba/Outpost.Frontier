@@ -60,6 +60,27 @@ pub enum SpaceCameraMode {
 }
 
 impl SpaceCameraMode {
+    /// The camera is an `FHudCamera` (first person, third person, turret,
+    /// rear view), whose `DrawScene` ends with the HUD's draw
+    /// (`HudCameraDraw`); the others are `FGameCamera`s, whose `DrawScene`
+    /// draws the scene alone.
+    #[must_use]
+    pub fn is_hud_camera(self) -> bool {
+        matches!(
+            self,
+            Self::FirstPerson | Self::ThirdPerson | Self::Turret | Self::Rearview
+        )
+    }
+
+    /// The camera's `GetSoundMode` (`space_camera_game.cpp:1281`, `:1336`),
+    /// the audio mode `UpdateSpaceState` sets each frame: 2 for an
+    /// `FHudCamera`, 1 for every other `FGameCamera` (the script, death,
+    /// static and docking cameras do not override it).
+    #[must_use]
+    pub fn sound_mode(self) -> i32 {
+        if self.is_hud_camera() { 2 } else { 1 }
+    }
+
     /// The modes in controller order.
     pub const ALL: [Self; 8] = [
         Self::FirstPerson,
@@ -260,6 +281,10 @@ pub struct SpaceCameras {
     /// and the incoming camera. The cameras with their own activation and
     /// deactivation (the script camera) run them from these, in order.
     pub installs: Vec<(Option<SpaceCameraMode>, Option<SpaceCameraMode>)>,
+    /// Each switch's cursor change since the client last applied them
+    /// (`MouseSetCursor("Cross", true)` and `SetClientMouseCursorDrawFlag`,
+    /// which the reference makes inside the switch), in order.
+    pub cursor_changes: Vec<CursorChange>,
 }
 
 impl SpaceCameras {
@@ -273,6 +298,7 @@ impl SpaceCameras {
             switched: false,
             last_was_script: false,
             installs: Vec::new(),
+            cursor_changes: Vec::new(),
         }
     }
 
@@ -394,16 +420,18 @@ impl SpaceCameras {
             }
         };
         let piloting = name == b"player" || selected.is_some_and(SpaceCameraMode::is_piloting);
+        let cursor = if piloting {
+            CursorChange::Cross
+        } else {
+            CursorChange::Hidden
+        };
+        self.cursor_changes.push(cursor);
         if let Some(mode) = selected {
             self.install(Some(mode), self.last_was_script);
         }
         Some(CameraSwitch {
             selected,
-            cursor: if piloting {
-                CursorChange::Cross
-            } else {
-                CursorChange::Hidden
-            },
+            cursor,
             close_rear_and_turret: close,
         })
     }
@@ -458,6 +486,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_hud_cameras_draw_the_hud() {
+        let drawn: Vec<_> = SpaceCameraMode::ALL
+            .into_iter()
+            .filter(|m| m.is_hud_camera())
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                SpaceCameraMode::FirstPerson,
+                SpaceCameraMode::ThirdPerson,
+                SpaceCameraMode::Turret,
+                SpaceCameraMode::Rearview,
+            ]
+        );
+    }
+
+    #[test]
     fn the_mode_names_select_as_the_switch_does() {
         let mut cams = SpaceCameras::new(Surface::default());
         let s = cams.switch_mode(b"player").unwrap();
@@ -480,6 +525,43 @@ mod tests {
         cams.player_preference = 2;
         let s = cams.switch_mode(b"player").unwrap();
         assert_eq!((s.selected, s.cursor), (None, CursorChange::Cross));
+    }
+
+    /// `UpdateSpaceState`'s `SetClientAudioMode(camera->GetSoundMode())`
+    /// (`space_state.cpp:1099`): the HUD cameras answer 2, the other game
+    /// cameras 1, whichever camera a switch made active.
+    #[test]
+    fn the_active_cameras_sound_mode_is_2_for_a_hud_camera_and_1_otherwise() {
+        let mut cams = SpaceCameras::new(Surface::default());
+        let mode = |cams: &SpaceCameras| cams.active().map(SpaceCameraMode::sound_mode);
+        cams.switch_mode(b"player").unwrap();
+        assert_eq!(mode(&cams), Some(2), "third person");
+        cams.switch_mode(b"first_person").unwrap();
+        assert_eq!(mode(&cams), Some(2), "first person");
+        cams.switch_mode(b"script").unwrap();
+        assert_eq!(mode(&cams), Some(1), "script");
+        cams.switch_mode(b"static").unwrap();
+        assert_eq!(mode(&cams), Some(1), "static");
+        for m in SpaceCameraMode::ALL {
+            assert_eq!(m.sound_mode(), if m.is_hud_camera() { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn each_switch_keeps_its_cursor_change_for_the_client_and_an_unknown_name_none() {
+        let mut cams = SpaceCameras::new(Surface::default());
+        cams.switch_mode(b"player").unwrap();
+        cams.switch_mode(b"script").unwrap();
+        assert!(cams.switch_mode(b"orbit").is_none());
+        cams.switch_mode(b"static").unwrap();
+        assert_eq!(
+            cams.cursor_changes,
+            [
+                CursorChange::Cross,
+                CursorChange::Hidden,
+                CursorChange::Hidden
+            ]
+        );
     }
 
     #[test]

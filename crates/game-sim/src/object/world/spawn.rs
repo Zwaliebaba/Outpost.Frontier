@@ -430,8 +430,10 @@ impl World {
             obj.physical.body = Some(body);
             obj.physical.mass_center = mass_center;
             // Without an instance tree (no assets) there is no part map to
-            // filter by: every ledge stays.
-            if has_parts {
+            // filter by: every ledge stays. A sphere (`BuildIVP_Sphere`'s
+            // `IVP_Ball`) has no `PhySurfaceManager`, so no filter either:
+            // its one ledge always collides.
+            if has_parts && sphere.is_none() {
                 obj.physical.ledge_parts = ledge_parts;
             }
         }
@@ -984,6 +986,7 @@ impl World {
                     index,
                     position: data.position(),
                     orientation: data.orientation(),
+                    instance: Some(instance),
                 });
             }
         }

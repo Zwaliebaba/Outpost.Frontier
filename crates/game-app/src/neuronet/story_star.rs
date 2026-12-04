@@ -378,7 +378,7 @@ impl Widget for NeuroNetStoryStar {
     /// `NeuroNetStoryStar::Create`: the frame mesh and its half extents,
     /// the controls, the opening page (the log in single player with no
     /// best path and no forced log), no offset, hidden; then `Win3D`'s.
-    /// (`NavBarCloseService(1)` first: D1160.)
+    /// `NavBarCloseService(1)` first: the navigation bar's open service tab.
     fn create(
         &mut self,
         ui: &mut Ui,
@@ -386,6 +386,7 @@ impl Widget for NeuroNetStoryStar {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
+        crate::base::nav_services::close_open_service(ui, true);
         let _ = base::set_mesh(ui, id, &mut self.control, FRAME_MESH, b"");
         let _ = self.control.half_extents_from_mesh();
         ui.lend(id, self, |ui| {
@@ -430,9 +431,11 @@ impl Widget for NeuroNetStoryStar {
             self.rebuild_history_text(ui);
         }
     }
-    /// `NeuroNetStoryStar::Draw`: `WinControl`'s, then a pending scroll.
+    /// `NeuroNetStoryStar::Draw` (`nn_story_star.cpp:1297`):
+    /// `WinControl::Draw` (the frame mesh `Create` set, :846, then the
+    /// children), then a pending scroll.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        base::draw(ui, id, &self.control, host);
         if self.pending_scroll_y >= 0 {
             let y = self.pending_scroll_y;
             let _ = Self::with_history(ui, self.history_text, |r, ui| {

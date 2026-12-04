@@ -9,10 +9,10 @@
 //!
 //! - `session.jsonl`: the screen changes, the dumps, the waits and the
 //!   script lines' results (`game_app::oracle::compare::exe_session_records`,
-//!   with its D1107 mask; the screenshots' names compared) up to and
-//!   including the `until` dump.
+//!   the screenshots' names compared) up to and including the `until` dump.
 //! - `tree.jsonl`: each listed dump's head and nodes, with the masks of the
-//!   port's menu run (`compare::PORT_RUN`) and D290's tolerance; the port's
+//!   port's menu run (`compare::PORT_RUN`) and its bounded tolerances
+//!   (`compare::PORT_RUN_TOLERANCES`, none at present); the port's
 //!   dump is renumbered to the C++ one's, since a screen the port changes
 //!   differently moves the numbers.
 //! - the line's `streams` (`iclient.jsonl`, `audio.jsonl`): every record
@@ -327,6 +327,19 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
     equal
 }
 
+/// Whether the job ran the port run `name`: `OUTPOST_PORT_RUNS` names the
+/// runs a branch's job runs (the client-oracle workflow), and unset or empty
+/// means every run of `port_runs.txt`.
+fn selected(name: &str) -> bool {
+    let only = std::env::var("OUTPOST_PORT_RUNS").unwrap_or_default();
+    let ran =
+        only.split_whitespace().next().is_none() || only.split_whitespace().any(|n| n == name);
+    if !ran {
+        println!("{name}: not run on this branch (OUTPOST_PORT_RUNS); not compared");
+    }
+    ran
+}
+
 #[test]
 fn the_port_runs_equal_the_cpp_clients() {
     let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
@@ -338,6 +351,7 @@ fn the_port_runs_equal_the_cpp_clients() {
     };
     let differing: Vec<&str> = runs
         .iter()
+        .filter(|run| selected(&run.name))
         .filter(|run| !compare_run(&root, run, &masks))
         .map(|run| run.name.as_str())
         .collect();

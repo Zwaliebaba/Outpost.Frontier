@@ -1,0 +1,25 @@
+# Oracle script (P0.5, P5.9 D1710): the navigation bar's room buttons, from the save of the
+# first base. Run after single_player.txt, from the user folder it left, as load_game.txt is.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\navbar_rooms.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+# Cityscape's third room button, the commodity trader's room (IDS_HOTSPOT_COMMODITYTRADER_ROOM,
+# an ExitDoor to Trader): NavBar::SetProperty(0x26), OnButtonClicked's room switch, the door's
+# fade out, its queued location change, the new room's bar.
+clickat ButtonControl3
+wait 30
+dump commodity-fading
+wait 60
+dump commodity-room
+wait 60
+dump commodity-room-later
+quit

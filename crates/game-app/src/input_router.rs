@@ -112,6 +112,9 @@ pub struct GameRouter<'a> {
     wheel: i32,
     /// Events and messages the handlers took.
     pub taken: usize,
+    /// The client's server of the windows' requests (decision O70), run
+    /// after each handler of a dispatch; none leaves them queued.
+    serve: Option<&'a mut neuron_client::ui::tree::Serve<'a>>,
 }
 
 /// `BindingMatchesState`: the command's state bits for the record's key
@@ -153,16 +156,28 @@ impl<'a> GameRouter<'a> {
             cursor,
             wheel,
             taken: 0,
+            serve: None,
         }
+    }
+
+    /// The router with the client's server of the windows' requests: what
+    /// a handler asked of the client is served as soon as the handler
+    /// returns (decision O70), as the reference's handler made the call
+    /// inside it.
+    #[must_use]
+    pub fn serving(mut self, serve: &'a mut neuron_client::ui::tree::Serve<'a>) -> Self {
+        self.serve = Some(serve);
+        self
     }
 
     /// `HudDispatchCommand(msg, mode)` on the interface.
     fn dispatch(&mut self, msg: u32, mode: i32) -> bool {
         let events = self.route.events;
+        let serve = self.serve.as_deref_mut();
         let taken = self
             .target
             .ui()
-            .is_some_and(|ui| hud_events::dispatch(ui, events, msg, mode));
+            .is_some_and(|ui| hud_events::dispatch_serving(ui, events, msg, mode, serve));
         self.target.input_done();
         taken
     }
@@ -442,6 +457,84 @@ mod tests {
         map
     }
 
+    /// A window that every ray hits and that asks the client for its
+    /// button's index on each mouse event.
+    struct Asker;
+
+    impl neuron_client::ui::tree::Widget for Asker {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn hit_test(
+            &mut self,
+            _: &mut Ui,
+            _: neuron_client::ui::tree::NodeId,
+            _: neuron_core::math::Vector,
+        ) -> bool {
+            true
+        }
+        fn mouse_event(
+            &mut self,
+            ui: &mut Ui,
+            _: neuron_client::ui::tree::NodeId,
+            event: neuron_client::ui::message::MouseButton,
+        ) -> bool {
+            ui.request(event.field1());
+            true
+        }
+    }
+
+    /// Decision O70: what a window asks of the client in a dispatch is
+    /// served as its handler returns, before the router's next event.
+    #[test]
+    fn a_windows_request_is_served_when_its_handler_returns() {
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        let map = KeyMap::new();
+        let mut held = Vec::new();
+        let mut target = Target::new();
+        target
+            .ui
+            .create(
+                Box::new(Asker),
+                None,
+                None,
+                &mut neuron_client::ui::tree::Payload::None,
+            )
+            .expect("made");
+        let mut ime = NoIme;
+        let route = KeyRoute {
+            events: &events,
+            keymap: &map,
+            held: &mut held,
+        };
+        let served = RefCell::new(Vec::new());
+        let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+            let pending = ui.pending_requests();
+            served
+                .borrow_mut()
+                .push((*request.downcast::<i32>().expect("the test's"), pending));
+        };
+        let mut router =
+            GameRouter::new(&mut target, &mut ime, route, (12, 34), 0).serving(&mut serve);
+        for down in [true, false] {
+            router.mouse_event(MouseEvent::Button {
+                index: 0,
+                down,
+                double_click: false,
+            });
+        }
+        let served = served.into_inner();
+        assert!(!served.is_empty(), "the window was asked");
+        assert!(
+            served.iter().all(|&(_, pending)| pending == 0),
+            "{served:?}"
+        );
+        assert_eq!(target.ui.pending_requests(), 0);
+    }
+
     #[test]
     fn mouse_events_post_the_win3d_events_with_their_records() {
         let events = RefCell::new(HudEvents::with_static_handlers());
@@ -542,7 +635,10 @@ mod tests {
         let focus = Ui::new(Surface::new(8, 8)).alloc(None);
         events.push_input_focus(focus);
         assert_eq!(events.handlers(1, 1), Vec::<Handler>::new());
-        assert_eq!(events.handlers(5, 0), [Handler::Win3DInput]);
+        assert_eq!(
+            events.handlers(5, 0),
+            [Handler::GameflowHotspot, Handler::Win3DInput]
+        );
     }
 
     #[test]

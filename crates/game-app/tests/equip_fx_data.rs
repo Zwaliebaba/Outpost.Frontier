@@ -145,6 +145,8 @@ fn the_items_effects_follow_the_equipment() {
             cli: &cli,
             options,
             fx,
+            dt: 1.0 / 30.0,
+            player_id: 0,
         };
         equip.sync(&mut cx);
         equip.update(&mut cx);
@@ -184,6 +186,27 @@ fn the_items_effects_follow_the_equipment() {
         })
         .count();
     assert!(attached >= 1);
+    // The engine's exhausts (`FCliEngineEquipFx`): one slot per nozzle,
+    // each with its flame started on the nozzle's part.
+    let exhausts: Vec<_> = equip
+        .wrappers
+        .iter()
+        .filter_map(|((h, _), w)| match w {
+            EquipFxWrapper::Engine { nozzles, .. } if *h == fighter => Some(nozzles.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!exhausts.is_empty(), "the fighter's engine has its nozzles");
+    assert!(
+        exhausts.iter().all(|n| n.flame.is_some()),
+        "each nozzle's flame started: {exhausts:?}"
+    );
+    let exhaust_effects: usize = exhausts
+        .iter()
+        .map(|n| usize::from(n.flame.is_some()) + usize::from(n.cruise.is_some()))
+        .sum();
+    let attached = attached + exhaust_effects;
     assert_eq!(
         effects.object_lists.get(&host).map(|l| l.nodes.len()),
         Some(attached),
@@ -295,6 +318,8 @@ fn the_thrusters_exhaust_follows_its_activation() {
                 cli: &cli,
                 options,
                 fx,
+                dt: 1.0 / 30.0,
+                player_id: 0,
             };
             equip.sync(&mut cx);
             equip.update(&mut cx);

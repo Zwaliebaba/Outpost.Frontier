@@ -68,6 +68,15 @@ pub struct SpaceNebula {
     /// Each `[Clouds]`' reach (half its `max_distance` plus its
     /// `puff_radius`).
     pub cloud_reaches: Vec<f32>,
+    /// `+0x2a0`: the `[Fog]` colour.
+    pub fog_color: [f32; 3],
+    /// `[BackgroundLightning]` (`+0x250` to `+0x268`); its `timer` is
+    /// `+0x258`, which [`SpaceNebula::fill_fog_rgb`] runs.
+    pub background_lightning: crate::environment::nebula::BackgroundLightning,
+    /// `+0x26c`: the background lightning flashes this frame.
+    pub flashing: bool,
+    /// `+0x1c`: the frame time of the last update.
+    pub dt: f32,
 }
 
 impl SpaceNebula {
@@ -91,7 +100,53 @@ impl SpaceNebula {
             reach: 0.0,
             reloaded: true,
             cloud_reaches: Vec::new(),
+            fog_color: [0.0; 3],
+            background_lightning: crate::environment::nebula::BackgroundLightning::default(),
+            flashing: false,
+            dt: 0.0,
         }
+    }
+
+    /// `FillFogRgb` (`FNebulaEffect` slot 13): the fog colour, flashed by
+    /// the background lightning. Without a positive `duration` the colour
+    /// as it is. Otherwise the frame time is added to the timer; a timer
+    /// that was above 0 flashes, and past the duration is re-armed below 0
+    /// (`(rand / 32768 * 0.7 - 1.5) * gap`); one that just passed 0
+    /// flashes too. A flash adds the lightning's colour times
+    /// `rand * intensity * (rand / 32768) / 32768` to the fog's, each
+    /// channel kept below 1.
+    pub fn fill_fog_rgb(&mut self, rand: &mut neuron_core::rng::CrtRand) -> [f32; 3] {
+        let b = &mut self.background_lightning;
+        let period = b.duration;
+        if period <= 0.0 {
+            return self.fog_color;
+        }
+        let prev = b.timer;
+        self.flashing = false;
+        let acc = e(self.dt) + e(prev);
+        b.timer = r(acc);
+        if prev > 0.0 {
+            self.flashing = true;
+            if acc > e(period) {
+                let rr = f64::from(rand.rand());
+                b.timer = r((rr * e(3.051_757_8e-5) * e(0.7) - 1.5) * e(b.gap));
+            }
+        } else if acc > 0.0 {
+            self.flashing = true;
+        }
+        if !self.flashing {
+            return self.fog_color;
+        }
+        let u0 = r(f64::from(rand.rand()) * e(3.051_757_8e-5));
+        let rand2 = f64::from(rand.rand());
+        let scale = rand2 * e(b.intensity) * e(u0) * e(3.051_757_8e-5);
+        let green = r(scale * e(b.color[1]));
+        let blue = r(scale * e(b.color[2]));
+        let red = r(scale * e(b.color[0]) + e(self.fog_color[0]));
+        let green = r(e(green) + e(self.fog_color[1]));
+        let blue = r(e(blue) + e(self.fog_color[2]));
+        let keep = |v: f32| if v < 1.0 { v } else { 1.0 };
+        [keep(red), keep(green), keep(blue)]
     }
 
     /// `ZoneExteriorFactor(pos)`: 0 outside the zone's bounding sphere or
@@ -165,6 +220,8 @@ pub fn system_nebulae(
         let mut made = SpaceNebula::new(zone.clone(), nebula.fog.distance, nebula.fog.near);
         made.exclusions = exclusions;
         made.shells = shells;
+        made.fog_color = nebula.fog.color;
+        made.background_lightning = nebula.background_lightning.clone();
         made.cloud_reaches = nebula
             .clouds
             .iter()
@@ -240,6 +297,7 @@ impl SpaceNebula {
     /// Not here: the bolts, the clouds, the ambient light and its switch,
     /// which come with the nebula's drawing.
     pub fn update_fog(&mut self, camera: [f32; 3], cut: bool, dt: f32) {
+        self.dt = dt;
         if self.reloaded {
             self.reach = 0.0;
             for &reach in &self.cloud_reaches {
@@ -500,6 +558,51 @@ mod tests {
         let mut n = SpaceNebula::new(zone, 100.0, 0.0);
         n.fog_far = 50.0;
         n
+    }
+
+    /// `FillFogRgb`: the fog colour until the timer passes 0, then
+    /// flashes (each channel the fog's or more, below 1) until it passes
+    /// the duration, which re-arms it below 0 from `rand`; without a
+    /// positive duration the colour as it is, the timer untouched.
+    #[test]
+    fn the_background_lightning_flashes_the_fog() {
+        let mut n = sphere([0.0; 3], 100.0);
+        n.fog_color = [0.1, 0.2, 0.3];
+        n.background_lightning.gap = 1.0;
+        n.background_lightning.timer = -0.25;
+        n.background_lightning.duration = 0.5;
+        n.dt = 0.1;
+        let mut rand = neuron_core::rng::CrtRand::with_seed(7);
+        let mut colours = Vec::new();
+        let mut flashes = Vec::new();
+        let mut timers = Vec::new();
+        for _ in 0..9 {
+            colours.push(n.fill_fog_rgb(&mut rand));
+            flashes.push(n.flashing);
+            timers.push(n.background_lightning.timer);
+        }
+        // -0.15, -0.05: still dark; 0.05 to 0.55: lit; then re-armed.
+        assert_eq!(&flashes[..2], [false, false]);
+        assert_eq!(&colours[..2], [n.fog_color; 2]);
+        assert!(flashes[2..8].iter().all(|&f| f), "{flashes:?}");
+        for c in &colours[2..8] {
+            for (v, fog) in c.iter().zip(n.fog_color) {
+                assert!(*v >= fog && *v < 1.0, "{c:?}");
+            }
+        }
+        // The eighth step (0.45 + 0.1 past 0.5) re-arms at
+        // (rand / 32768 * 0.7 - 1.5) * gap, then the timer runs on.
+        assert!(
+            (-1.5..=-0.8).contains(&timers[7]),
+            "re-armed below 0: {timers:?}"
+        );
+        assert!(!flashes[8]);
+        assert_eq!(colours[8], n.fog_color);
+
+        n.background_lightning.duration = 0.0;
+        let timer = n.background_lightning.timer;
+        assert_eq!(n.fill_fog_rgb(&mut rand), n.fog_color);
+        assert_eq!(n.background_lightning.timer.to_bits(), timer.to_bits());
     }
 
     const ON: FieldOptions = FieldOptions {

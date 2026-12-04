@@ -93,54 +93,29 @@ pub struct LookScene {
     /// One look per scan entry, `None` for a gone object.
     pub scans: Vec<Option<ObjectLook>>,
     /// The HUD waypoint's object position (`GetHudWaypoint`), while one is
-    /// active: none yet (stream D's waypoint sets none, D1117).
+    /// live and targeted ([`crate::hud::waypoint::live_position`]).
     pub hud_waypoint: Option<Vector>,
 }
 
-/// `HudSampleShieldHitPoints(object)`: the summed spare capacity above
-/// each shield's offline floor, the functioning shields' hit points above
-/// it, and whether any shield is active; nothing for `Or07_02`.
+/// `HudSampleShieldHitPoints(object)` with its active flag: the summed
+/// spare capacity above each shield's offline floor and the functioning
+/// shields' hit points above it ([`crate::hud::shield::sample`]), and
+/// whether any shield is active; nothing for `Or07_02`.
 #[must_use]
 pub fn sample_shields(o: &Object) -> (f32, f32, bool) {
-    let (mut max, mut cur, mut active) = (0.0_f32, 0.0_f32, false);
     if o.simple.id == neuron_core::id::create_id(SHIELDLESS_SHIP) {
-        return (max, cur, active);
+        return (0.0, 0.0, false);
     }
     let Some(eq) = o.as_equipped() else {
-        return (max, cur, active);
+        return (0.0, 0.0, false);
     };
-    for slot in eq.equipment.traverse(types::SHIELD, false) {
-        let Some(item) = eq.equipment.get(slot) else {
-            continue;
-        };
-        let EquipKind::Shield(shield) = &item.kind else {
-            continue;
-        };
-        let cap = item.max_hit_points();
-        let floor_int =
-            neuron_core::num::trunc_to_i32(f64::from(shield.offline_threshold) * f64::from(cap));
-        #[allow(clippy::cast_precision_loss)]
-        let floor = floor_int as f32;
-        let mut spare = f64::from(cap) - f64::from(floor);
-        if spare < 0.0 {
-            spare = 0.0;
-        }
-        max = r(spare + f64::from(max));
-        if item.is_active() {
-            active = true;
-        }
-        let functioning = item.is_active()
-            && !item.is_disabled(eq.weapons_offline)
-            && !item.is_destroyed()
-            && shield.online;
-        if functioning {
-            let mut left = f64::from(item.hit_points()) - f64::from(floor);
-            if left < 0.0 {
-                left = 0.0;
-            }
-            cur = r(left + f64::from(cur));
-        }
-    }
+    let (max, cur) = crate::hud::shield::sample(o.simple.id, eq);
+    let active = eq
+        .equipment
+        .traverse(types::SHIELD, false)
+        .into_iter()
+        .filter_map(|slot| eq.equipment.get(slot))
+        .any(|item| matches!(item.kind, EquipKind::Shield(_)) && item.is_active());
     (max, cur, active)
 }
 

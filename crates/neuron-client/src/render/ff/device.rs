@@ -289,6 +289,11 @@ pub struct Device<B: Backend> {
     pub ex: crate::render::pass::ExModel,
     /// The draws handed to the backend so far.
     pub draw_count: u64,
+    /// Whether draws and clears reach the backend (true but while the
+    /// oracle mode leaves out a frame no screenshot reads, D1295): when
+    /// false the model runs as ever (its states, resources and records)
+    /// and the backend gets every resource change but no draw or clear.
+    pub rasterize: bool,
     pub backend: B,
 }
 
@@ -320,6 +325,7 @@ impl<B: Backend> Device<B> {
             gamma: Gamma::default(),
             ex: crate::render::pass::ExModel::new(width, height),
             draw_count: 0,
+            rasterize: true,
             backend,
         }
     }
@@ -411,7 +417,9 @@ impl<B: Backend> Device<B> {
             stencil: self.state.pipeline(PipelineProperty::ClearStencil),
         };
         self.sync_resources();
-        self.backend.clear(clear, self.viewport);
+        if self.rasterize {
+            self.backend.clear(clear, self.viewport);
+        }
     }
 
     /// `SwapBuffers`.
@@ -546,7 +554,9 @@ impl<B: Backend> Device<B> {
             viewport: self.viewport,
         };
         self.sync_resources();
-        self.backend.draw(packet);
+        if self.rasterize {
+            self.backend.draw(packet);
+        }
     }
 
     fn primitive(prim: u32) -> Result<Primitive, DrawError> {
@@ -825,6 +835,32 @@ mod tests {
             Err(DrawError::Fail)
         );
         assert_eq!(d.backend.draws.len(), 1);
+    }
+
+    #[test]
+    fn a_frame_not_rasterized_keeps_its_model_and_resources() {
+        // D1295: without rasterizing the draws are counted and the buffers
+        // reach the backend, but no draw or clear does.
+        let mut d = device();
+        d.rasterize = false;
+        let (listing, lock) = d.buffers.lock_vertex_memory(XYZ_DIFFUSE, 4).unwrap();
+        d.buffers
+            .write_vb(listing.buffer, lock.offset, &[1; 64])
+            .unwrap();
+        d.buffers.unlock_vb(listing.buffer).unwrap();
+        d.clear(ClearFlags::TARGET, None);
+        d.draw_indexed_vb(4, Some(listing.buffer), 0, 4, &[0, 1, 2])
+            .unwrap();
+        assert_eq!(d.draw_count, 1);
+        assert!(d.backend.draws.is_empty());
+        assert!(d.backend.clears.is_empty());
+        assert!(!d.backend.resources.is_empty());
+        d.rasterize = true;
+        d.clear(ClearFlags::TARGET, None);
+        d.draw_indexed_vb(4, Some(listing.buffer), 0, 4, &[0, 1, 2])
+            .unwrap();
+        assert_eq!(d.draw_count, 2);
+        assert_eq!((d.backend.draws.len(), d.backend.clears.len()), (1, 1));
     }
 
     #[test]
