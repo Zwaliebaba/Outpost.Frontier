@@ -527,6 +527,12 @@ pub fn update_scene<T>(
             .set_stars(file.as_ref(), &path, star_arch.as_deref());
     }
     let objects = &link.receiver.objects;
+    let pieces: Vec<_> = app
+        .destruction
+        .debris
+        .iter()
+        .filter_map(|d| d.split.map(|(owner, part)| (d.key, owner, part)))
+        .collect();
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -540,6 +546,7 @@ pub fn update_scene<T>(
         now,
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
+        pieces: &pieces,
     };
     let player = frame.player;
     let first_person = frame.first_person;

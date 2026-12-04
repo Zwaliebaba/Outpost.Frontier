@@ -1402,6 +1402,56 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `PhySys_SplitInstance`'s engine half for a client model
+    /// (`DetachInstance`): the part of `model`'s instance tree named by the
+    /// CRC `part` (the first in the tree's depth-first order, not the root)
+    /// leaves its parent's joint and becomes a model of its own, with its
+    /// subtree. The new model holds its own references to the archetype and
+    /// the material files, so it outlives the model it left. `None` when
+    /// the model is gone or has no such part.
+    pub fn detach_model_part(&mut self, model: ModelId, part: u32) -> Option<ModelId> {
+        let (root, archetype, materials) = {
+            let m = self.models.get(model.0)?.as_ref()?;
+            (m.root, m.archetype, m.materials.clone())
+        };
+        let found = {
+            let scene = self.scene.borrow();
+            let mut stack = vec![root];
+            let mut found = None;
+            while let Some(i) = stack.pop() {
+                if i != root && scene.instance_name(Some(i)).1 == part {
+                    found = Some(i);
+                    break;
+                }
+                let mut children = Vec::new();
+                let mut cursor = None;
+                while let Some(c) = scene.related_instance(Some(i), 1, cursor) {
+                    children.push(c);
+                    cursor = Some(c);
+                }
+                stack.extend(children.into_iter().rev());
+            }
+            found
+        }?;
+        {
+            let mut scene = self.scene.borrow_mut();
+            scene.destroy_joint(Some(found));
+            scene.add_ref_handle(archetype);
+        }
+        for &entry in &materials {
+            self.add_material_entry_ref(entry);
+        }
+        self.models.push(Some(Model {
+            root: found,
+            archetype,
+            hidden: false,
+            lighting: None,
+            pass: None,
+            materials,
+        }));
+        Some(ModelId(self.models.len() - 1))
+    }
+
     /// The scene instance at a model's root.
     #[must_use]
     pub fn model_root(&self, model: ModelId) -> Option<InstanceId> {
