@@ -143,6 +143,9 @@ pub struct ShipJump {
     pub exit: Option<(Vector, Matrix)>,
     /// `Field_0x15c`: the server ordered the jump in.
     pub jump_in_ordered: bool,
+    /// `Tunnel` (+0x24): the player's jump's gate tunnel, by its index in
+    /// [`Jumps::tunnels`].
+    pub tunnel: Option<usize>,
 }
 
 impl ShipJump {
@@ -160,6 +163,7 @@ impl ShipJump {
             dest_system: 0,
             exit: Some(exit),
             jump_in_ordered: true,
+            tunnel: None,
         }
     }
 
@@ -190,6 +194,7 @@ impl ShipJump {
             dest_system,
             exit: None,
             jump_in_ordered: false,
+            tunnel: None,
         };
         if let Some(d) = desc {
             jump.jump_out_time = if gate_type & JUMP_HOLE != 0 {
@@ -286,6 +291,8 @@ pub struct Jumps {
     pub fade_out_pending: bool,
     /// Steps a jump's start asked for, handed out by the next update.
     pub queued: Vec<JumpStep>,
+    /// The gate tunnels (`G_GateTunnels`, loaded at the space entry).
+    pub tunnels: Vec<crate::environment::gate_tunnel::GateTunnel>,
 }
 
 impl Default for Jumps {
@@ -295,6 +302,7 @@ impl Default for Jumps {
             ships: BTreeMap::new(),
             fade_out_pending: true,
             queued: Vec::new(),
+            tunnels: Vec::new(),
         }
     }
 }
@@ -304,19 +312,43 @@ impl Jumps {
     /// dropped), in state 1.
     /// The player's ship (`player`) takes the player camera
     /// ([`JumpStep::PlayerCamera`], queued for the next update).
+    ///
+    /// The player's jump hangs the descriptor's `jump_tunnel` in the gate's
+    /// jump-out frame (`frame`, `FJumpShipEffect`'s `+0xa8`) and starts it
+    /// (`StartJumpOut`: the tunnel's state 1, which draws from `rand`).
+    #[track_caller]
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_out(
         &mut self,
+        rand: &mut neuron_core::rng::CrtRand,
         ship: u32,
         player: bool,
         jump_effect: u32,
         gate_type: u32,
         dest_system: u32,
+        frame: Option<(Vector, Matrix)>,
     ) {
-        let jump = ShipJump::departing(&self.descs, jump_effect, gate_type, dest_system);
-        self.ships.insert(ship, jump);
+        let mut jump = ShipJump::departing(&self.descs, jump_effect, gate_type, dest_system);
         if player {
+            let wanted = if jump_effect == 0 {
+                create_id(b"jump_effect_default")
+            } else {
+                jump_effect
+            };
+            let tunnel_id = self
+                .descs
+                .iter()
+                .find(|d| d.nickname == wanted)
+                .map_or(0, |d| d.jump_tunnel);
+            jump.tunnel = self.tunnels.iter().position(|t| t.id == tunnel_id);
+            if let Some(t) = jump.tunnel.and_then(|i| self.tunnels.get_mut(i)) {
+                let (position, rotation) = frame.unwrap_or((Vector::ZERO, Matrix::IDENTITY));
+                t.run.frame = neuron_core::math::Transform::new(rotation, position);
+                t.set_state(rand, 1);
+            }
             self.queued.push(JumpStep::PlayerCamera);
         }
+        self.ships.insert(ship, jump);
     }
 
     /// `BeginJumpIn`: the jump in is ordered. The player's ship's own jump
@@ -341,14 +373,22 @@ impl Jumps {
     /// Each jump's update; `handle` finds a ship's world object and
     /// `player` is the player's ship id. The steps the state changes ask
     /// for come back in ship order; a finished jump is dropped.
+    ///
+    /// The player's tunnel follows the states (2 entering it, 3 at the jump
+    /// in, 0 at the end) and, in states 2 and 3, updates with the clamped
+    /// step from `rand` and carries the ship along its path
+    /// ([`JumpStep::Beam`]); its draw's light switch follows the update.
+    #[track_caller]
     pub fn update(
         &mut self,
+        rand: &mut neuron_core::rng::CrtRand,
         dt: f32,
         player: u32,
         handle: &dyn Fn(u32) -> Option<ObjHandle>,
     ) -> Vec<JumpStep> {
         let mut out = std::mem::take(&mut self.queued);
         let mut done = Vec::new();
+        let tunnels = &mut self.tunnels;
         for (&id, jump) in &mut self.ships {
             jump.tick(dt);
             // In the tunnel, once, when no more than the fade time of the
@@ -361,7 +401,34 @@ impl Jumps {
                 self.fade_out_pending = false;
                 out.push(JumpStep::FadeOut);
             }
-            let Some(state) = jump.transition() else {
+            let changed = jump.transition();
+            let tunnel_state = match changed {
+                Some(2) => Some(2),
+                Some(4) if id == player => Some(3),
+                Some(5) => Some(0),
+                _ => None,
+            };
+            if let (Some(s), Some(t)) = (tunnel_state, jump.tunnel.and_then(|i| tunnels.get_mut(i)))
+            {
+                t.set_state(rand, s);
+            }
+            // `FJumpShipEffect::Update` with the clamped step: the tunnel in
+            // states 2 and 3.
+            if (jump.state == 2 || jump.state == 3)
+                && let Some(t) = jump.tunnel.and_then(|i| tunnels.get_mut(i))
+            {
+                let step = if dt > MAX_STEP { MAX_STEP } else { dt };
+                t.update(rand, step);
+                if let (Some((position, orientation)), Some(ship)) = (t.run.ship_pose, handle(id)) {
+                    out.push(JumpStep::Beam {
+                        ship,
+                        position,
+                        orientation,
+                    });
+                }
+                t.draw_begin();
+            }
+            let Some(state) = changed else {
                 continue;
             };
             match state {
@@ -488,11 +555,12 @@ mod tests {
             ..Jumps::default()
         };
         let ship = ObjHandle::from_key(5);
-        jumps.begin_out(7, true, 0, 0x40, 99);
+        let mut rand = neuron_core::rng::CrtRand::default();
+        jumps.begin_out(&mut rand, 7, true, 0, 0x40, 99, None);
         let handle = |id: u32| (id == 7).then_some(ship);
         let mut steps = Vec::new();
         for _ in 0..30 {
-            steps.extend(jumps.update(0.05, 7, &handle));
+            steps.extend(jumps.update(&mut rand, 0.05, 7, &handle));
         }
         assert_eq!(
             steps,
@@ -513,7 +581,7 @@ mod tests {
         assert!(jumps.begin_in(7, true, exit));
         let mut steps = Vec::new();
         for _ in 0..60 {
-            steps.extend(jumps.update(0.05, 7, &handle));
+            steps.extend(jumps.update(&mut rand, 0.05, 7, &handle));
         }
         assert_eq!(
             steps,
@@ -553,5 +621,54 @@ mod tests {
         assert_eq!(j.advance(1.0), None);
         assert_eq!(j.clock, 0.1);
         assert_eq!(j.advance(1.0), Some(2));
+    }
+
+    #[test]
+    fn the_player_rides_the_tunnel_of_its_jump_effect() {
+        let mut rand = neuron_core::rng::CrtRand::default();
+        let tunnel = crate::environment::gate_tunnel::tests::one_tunnel(&mut rand);
+        let descs = [JumpEffectDesc {
+            nickname: create_id(b"jump_effect_default"),
+            jump_out_time: 0.1,
+            jump_out_tunnel_time: 0.3,
+            jump_in_tunnel_time: 0.1,
+            jump_in_time: 0.1,
+            kill_time_before_done: 0.0,
+            jump_tunnel: create_id(b"jump"),
+        }];
+        let mut jumps = Jumps {
+            descs: descs.to_vec(),
+            tunnels: vec![tunnel],
+            ..Jumps::default()
+        };
+        let ship = ObjHandle::from_key(5);
+        let gate = (Vector::new(10.0, 0.0, 0.0), Matrix::IDENTITY);
+        jumps.begin_out(&mut rand, 7, true, 0, 0x40, 99, Some(gate));
+        assert_eq!(jumps.ships[&7].tunnel, Some(0));
+        assert_eq!(jumps.tunnels[0].run.state, 1);
+        assert_eq!(jumps.tunnels[0].run.frame.translation, gate.0);
+        let handle = |id: u32| (id == 7).then_some(ship);
+        let mut beams = 0;
+        for _ in 0..12 {
+            for step in jumps.update(&mut rand, 0.05, 7, &handle) {
+                if let JumpStep::Beam { ship: s, .. } = step {
+                    assert_eq!(s, ship);
+                    beams += 1;
+                }
+            }
+        }
+        assert_eq!(jumps.ships[&7].state, 3, "waiting for the order");
+        assert_eq!(jumps.tunnels[0].run.state, 2);
+        assert!(beams > 0, "the tunnel carries the ship");
+        assert!(
+            jumps.tunnels[0]
+                .run
+                .light
+                .as_ref()
+                .is_some_and(|l| l.enabled)
+        );
+        // Another ship's jump hangs no tunnel.
+        jumps.begin_out(&mut rand, 8, false, 0, 0x40, 99, Some(gate));
+        assert_eq!(jumps.ships[&8].tunnel, None);
     }
 }

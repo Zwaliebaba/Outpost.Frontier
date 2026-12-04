@@ -2807,6 +2807,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
+        if let Some(link) = cx.core.link.as_mut() {
+            link.receiver.jumps.tunnels.clear();
+        }
         // The asteroid fields go with the system (`StarSysLeave`).
         cx.core.entry_fields.clear();
         sync_hud_camera(
