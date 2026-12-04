@@ -388,6 +388,13 @@ pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> St
         j.item_float(v);
     }
     j.end_array();
+    j.begin_array("orient");
+    for row in note.orient {
+        for v in row {
+            j.item_float(v);
+        }
+    }
+    j.end_array();
     j.float("dist", note.dist)
         .bool("queued", note.queued)
         .float("render", -1.0)
