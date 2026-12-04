@@ -436,6 +436,24 @@ impl SpaceCameras {
         })
     }
 
+    /// `SpaceApp::Resize(width, height)` on a new render surface: every
+    /// camera takes the surface it activates over, and the active one gets
+    /// `{0, 0, w - 1, h - 1}` (`GameCameraApplyViewport`, after which the
+    /// letterbox's owner forgets its camera). Whether there was an active
+    /// camera.
+    pub fn resize(&mut self, surface: neuron_client::ui::widescreen::Surface) -> bool {
+        for camera in &mut self.cameras {
+            camera.camera.surface = surface;
+        }
+        let Some(camera) = self.active_camera_mut() else {
+            return false;
+        };
+        camera
+            .camera
+            .set_viewport([0, 0, surface.width - 1, surface.height - 1]);
+        true
+    }
+
     /// `InstallSpaceCamera`'s bookkeeping: nothing for the active camera
     /// unless `force`; otherwise the incoming camera is activated with the
     /// view rect `{0, 0, width - 1, height - 1}` of its surface (the game
@@ -484,6 +502,22 @@ pub fn is_hard_cut(old: Option<&[f32; 9]>, new: &[f32; 9]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `SpaceApp::Resize` on a new surface: every camera takes it, the
+    /// active one with the whole of it as its viewport and the aspect it
+    /// gives; nothing active, nothing applied.
+    #[test]
+    fn a_new_surface_reaches_every_camera_and_the_active_ones_viewport() {
+        let mut cams = SpaceCameras::new(Surface::new(1024, 768));
+        assert!(!cams.resize(Surface::new(800, 600)));
+        let _ = cams.switch_mode(b"player");
+        let wide = Surface::new(1280, 720);
+        assert!(cams.resize(wide));
+        let active = cams.active_camera().expect("the player camera");
+        assert_eq!(active.camera.viewport, [0, 0, 1279, 719]);
+        assert!((f64::from(active.camera.aspect) - 1280.0 / 720.0).abs() < 1e-6);
+        assert!(cams.cameras.iter().all(|c| c.camera.surface == wide));
+    }
 
     #[test]
     fn only_the_hud_cameras_draw_the_hud() {

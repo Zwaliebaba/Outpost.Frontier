@@ -378,6 +378,63 @@ impl Widget for HudDamageIndicator {
     }
 }
 
+/// A hit on the player's ship that flashes the arrows, as the client's
+/// objects report it in the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DamageFlash {
+    /// A collision's contact point (`FClientShipGameobj::Slot1a0`,
+    /// `FlashFromPosition`).
+    FromPosition(Vector),
+    /// A munition's hit: the contact point and the munition's velocity
+    /// (`FClientShipGameobj::Slot1a4`, `FlashAlongRay`).
+    AlongRay {
+        /// The contact point.
+        origin: Vector,
+        /// The munition's velocity.
+        direction: Vector,
+    },
+    /// A blast reaching the ship (`Action_Explode::Create`,
+    /// `FlashTowardsPoint`).
+    Towards(Vector),
+}
+
+impl HudDamageIndicator {
+    /// One hit's flash, with the player's ship's transform and physical
+    /// sphere (`get_physical_radius`).
+    pub fn flash(&mut self, hit: DamageFlash, ship: &Transform, radius: f32, center: Vector) {
+        match hit {
+            DamageFlash::FromPosition(at) => self.flash_from_position(ship, at),
+            DamageFlash::AlongRay { origin, direction } => {
+                self.flash_along_ray(ship, radius, center, origin, direction);
+            }
+            DamageFlash::Towards(at) => self.flash_towards(ship, radius, center, at),
+        }
+    }
+}
+
+/// The hits' flashes on the HUD's damage indicator, when it lives
+/// (`GetHudDamageIndicator`), in order.
+pub fn apply_flashes(
+    ui: &mut Ui,
+    hits: &[DamageFlash],
+    ship: &Transform,
+    radius: f32,
+    center: Vector,
+) {
+    if hits.is_empty() {
+        return;
+    }
+    let ids: Vec<NodeId> = ui.registered().collect();
+    for id in ids {
+        if let Some(indicator) = ui.widget_mut::<HudDamageIndicator>(id) {
+            for &hit in hits {
+                indicator.flash(hit, ship, radius, center);
+            }
+            return;
+        }
+    }
+}
+
 /// The element (`HUD_DamageIndicator`'s `HUDItem` face).
 #[derive(Debug)]
 pub struct HudDamageIndicatorItem {
@@ -492,6 +549,47 @@ mod tests {
         assert_eq!((node.name(), node.flags), (NAME, 0x0b));
         ui.update_all(0.0);
         assert_eq!(ui.node(id).unwrap().flags, 0x08);
+    }
+
+    #[test]
+    fn the_frames_hits_flash_the_live_indicator() {
+        let (mut ui, id) = make(true);
+        let flashes = |ui: &Ui| {
+            let w = ui.widget::<HudDamageIndicator>(id).unwrap();
+            [
+                w.part_180.flash,
+                w.part_0.flash,
+                w.part_minus_90.flash,
+                w.part_90.flash,
+            ]
+        };
+        apply_flashes(&mut ui, &[], &Transform::IDENTITY, 5.0, Vector::ZERO);
+        assert_eq!(flashes(&ui), [0.0; 4]);
+        let hits = [
+            DamageFlash::FromPosition(Vector::new(10.0, 10.0, 0.0)),
+            DamageFlash::AlongRay {
+                origin: Vector::new(0.0, 0.0, 5.0),
+                direction: Vector::new(0.0, 0.0, -100.0),
+            },
+            DamageFlash::Towards(Vector::new(0.1, 0.0, 100.0)),
+        ];
+        apply_flashes(&mut ui, &hits, &Transform::IDENTITY, 5.0, Vector::ZERO);
+        let lit = flashes(&ui);
+        assert!(lit.iter().any(|&f| f > 0.0), "{lit:?}");
+        // The same hits on a bare indicator give the same arrows.
+        let mut bare = HudDamageIndicator::new();
+        for hit in hits {
+            bare.flash(hit, &Transform::IDENTITY, 5.0, Vector::ZERO);
+        }
+        assert_eq!(
+            lit,
+            [
+                bare.part_180.flash,
+                bare.part_0.flash,
+                bare.part_minus_90.flash,
+                bare.part_90.flash
+            ]
+        );
     }
 
     #[test]
