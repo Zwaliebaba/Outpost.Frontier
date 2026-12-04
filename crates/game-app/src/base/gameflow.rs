@@ -386,6 +386,9 @@ pub(crate) fn tick_room_scene(
         run_callback(done, controller, server, host);
     }
     host.update_rooms(server.db(), &*controller);
+    // `FRoomRuntime::Update`'s start script selects its character inside
+    // the update (`RoomControlRunStartScript`).
+    send_obj_selects(server, host);
     host.update_flashlights(dt as f32);
     update_room_buttons(dt as f32, controller, host);
     // Then the props, which register after their runtime.
@@ -618,8 +621,9 @@ mod tests {
     /// The shared tick's order, which the gameflow's base frame and the
     /// intro menu's frame both make: the scripts with the whole
     /// milliseconds, the stopped sequences' server calls, the location
-    /// change, the rooms, the letterbox and fade, the scene, the
-    /// selections; the spaceflight location answers the briefing.
+    /// change, the rooms and their start scripts' selections, the
+    /// letterbox and fade, the scene, the later selections; the
+    /// spaceflight location answers the briefing.
     #[test]
     fn the_room_scene_tick_keeps_the_order_and_its_server_calls() {
         let mut server = Server::default();
@@ -640,15 +644,17 @@ mod tests {
                 "mission responses",
                 "location change",
                 "rooms",
+                "obj selects",
                 "cinema 5 0.1",
                 "room scene 5",
                 "obj selects",
             ]
         );
-        assert_eq!(server.sent.len(), 3);
+        assert_eq!(server.sent.len(), 4);
         assert!(server.sent[0].starts_with("RtcDone"), "{:?}", server.sent);
         assert!(server.sent[1].starts_with("MissionResponse"));
         assert!(server.sent[2].starts_with("GfSelectObject"));
+        assert!(server.sent[3].starts_with("GfSelectObject"));
         assert!(!tick_room_scene(
             &mut rest,
             &mut controller,
@@ -698,7 +704,7 @@ mod tests {
         );
         assert_eq!(held, 8);
         assert_eq!(host.events[0], "scripts 0");
-        assert_eq!(host.events[5], "cinema 0 0");
+        assert_eq!(host.events[6], "cinema 0 0");
         host.events.clear();
         let _ = base_frame(
             &mut state,

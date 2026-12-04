@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use game_sim::data::base::{BaseDataList, MarketGood};
 use game_sim::data::goods::GoodList;
 use game_sim::protocol::to_server::{
-    ClientMessage, EnterBase, EnterLocation, ExitBase, ExitLocation, RequestBaseInfo,
-    RequestLocationInfo,
+    ClientMessage, EnterBase, EnterLocation, ExitBase, ExitLocation, GfSelectObject,
+    RequestBaseInfo, RequestLocationInfo,
 };
 
 use game_sim::protocol::base_props::CharacterProperties;
@@ -654,6 +654,11 @@ impl LocationController {
         self.drain_characters(server, host);
         let data = self.rooms.get(&room).and_then(|e| e.data.as_ref());
         host.room_entered(room, data, server.db());
+        // `RoomControlRunStartScript`'s `IServer::GFObjSelect(key, session)`
+        // inside the entry, for the start script the entry ran.
+        for key in host.take_obj_selects() {
+            server.send(ClientMessage::GfSelectObject(GfSelectObject { value: key }));
+        }
     }
 
     /// The receiver's `UpsertClientLocationRoomCharacter` forwards to the
@@ -983,6 +988,10 @@ mod tests {
         playing_rtc: Vec<u32>,
         /// The RTC ids of the sequences stopped, until taken.
         rtc_done: Vec<u32>,
+        /// The character a room's entry runs the start script of.
+        start_character: Option<u32>,
+        /// The characters selected, until taken.
+        selects: Vec<u32>,
     }
 
     impl LocationHost for Host {
@@ -1020,6 +1029,10 @@ mod tests {
         }
         fn room_entered(&mut self, room: u32, _data: Option<&RoomData>, _db: &LocationDb) {
             self.events.push(format!("entered {room}"));
+            self.selects.extend(self.start_character);
+        }
+        fn take_obj_selects(&mut self) -> Vec<u32> {
+            std::mem::take(&mut self.selects)
         }
         fn nav_bar_destroy(&mut self) {
             self.events.push("navbar destroy".to_owned());
@@ -1088,6 +1101,8 @@ mod tests {
             sound: Silent::default(),
             playing_rtc: Vec::new(),
             rtc_done: Vec::new(),
+            start_character: None,
+            selects: Vec::new(),
         };
         (c, server, host)
     }
@@ -1186,6 +1201,26 @@ mod tests {
             ]
         );
         assert_eq!((c.current_base, c.current_room), (0, 0));
+    }
+
+    /// `RoomControlRunStartScript` selects the start script's character on
+    /// the server inside the room's entry, after its info request.
+    #[test]
+    fn the_start_scripts_character_is_selected_inside_the_rooms_entry() {
+        let (mut c, mut server, mut host) = setup(true);
+        host.start_character = Some(7);
+        c.enter_base(10, &mut server, &mut host);
+        assert_eq!(
+            server.sent,
+            [
+                "EnterBase",
+                "RequestBaseInfo",
+                "EnterLocation",
+                "RequestLocationInfo",
+                "GfSelectObject"
+            ]
+        );
+        assert!(host.selects.is_empty());
     }
 
     #[test]
