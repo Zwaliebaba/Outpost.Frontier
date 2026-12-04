@@ -1997,6 +1997,13 @@ impl LocationHost for ClientLocationHost<'_> {
                 }
             }
         }
+        // `Update`'s tail, character by character: over a 3D window the
+        // arrow and no hover; a hovered character with a name shows it.
+        if options_on && let Some(ui) = self.ui.as_deref_mut() {
+            for character in &characters {
+                super::character_object::update_hover(character, ui);
+            }
+        }
         self.apply_camera_writes();
         self.apply_sound_commands();
         self.apply_deform_commands();
