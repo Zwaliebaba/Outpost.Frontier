@@ -1075,8 +1075,24 @@ impl<C: Clock> ClientCore<'_, C> {
 /// [`RequestParts::serve`] when the call that ran the window returns (the
 /// input router's dispatch, the oracle's line, a top-level window's
 /// update). The rows the channel serves add their requests here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientRequest {
+    /// `NN_LoadSave`'s save (`IServer::SaveGame(id, name, connection)`,
+    /// an empty id for a new save), then its `RefreshSaveList`.
+    LoadSaveSave {
+        character_id: Vec<u8>,
+        description: Vec<u16>,
+    },
+    /// `NN_LoadSave`'s delete (`G_LoginMgr.DestroyCharacter(id)`), then
+    /// its `RefreshSaveList`.
+    LoadSaveDelete(Vec<u8>),
+    /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
+    /// `FadeIn(true)`, which the client's frame takes after the interface's
+    /// update.
+    QueueLoadGame {
+        character_id: Vec<u8>,
+        auto_save: bool,
+    },
     /// The mission message's answer (`IServer::PopUpDialog(connection,
     /// answer)`, `NeuroNetMissionMessage::SetProperty` and `Update`).
     PopUpAnswer(u32),
@@ -1197,6 +1213,26 @@ impl RequestParts<'_> {
     /// `OpenNnLoadSave(mode)`: the window in `mode` with the character list
     /// as the login manager answers it now (nothing without a server: an
     /// empty list with status 0).
+    /// The load and save window's list after a save or a delete:
+    /// `RequestCharacterInfo` and the rows ([`roster_rows`]) handed to the
+    /// window ([`crate::neuronet::load_save::refresh`]) with the failure
+    /// count.
+    fn refresh_load_save(&mut self, ui: &mut Ui) {
+        let status = match self.link.as_mut() {
+            Some(link) => {
+                login::request_character_info(link, self.session.as_deref_mut(), &mut *self.now)
+            }
+            None => 0,
+        };
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        let rows = roster_rows(self.link.as_ref(), data, ui);
+        crate::neuronet::load_save::refresh(
+            ui,
+            Roster { status, rows },
+            save_failures(self.link.as_ref()),
+        );
+    }
+
     fn open_load_save(&mut self, ui: &mut Ui, mode: i32) {
         let status = match self.link.as_mut() {
             Some(link) => {
@@ -1209,6 +1245,7 @@ impl RequestParts<'_> {
         let input = crate::neuronet::load_save::LoadSaveInput {
             mode,
             roster: Roster { status, rows },
+            save_failures: save_failures(self.link.as_ref()),
         };
         let _ = crate::neuronet::load_save::open(ui, input);
     }
@@ -1432,6 +1469,49 @@ impl RequestParts<'_> {
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
             ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
+            ClientRequest::LoadSaveSave {
+                character_id,
+                description,
+            } => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::SaveGame(
+                        game_sim::protocol::to_server::SaveGame {
+                            character_id,
+                            description,
+                        },
+                    )));
+                } else {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        "Client\\NeuroNet\\NN_LoadSave.cpp(870) : *** ERROR: No server, cannot save\n",
+                    );
+                }
+                self.refresh_load_save(ui);
+            }
+            ClientRequest::LoadSaveDelete(id) => {
+                let answer = match self.link.as_mut() {
+                    Some(link) => login::destroy_character(
+                        link,
+                        self.session.as_deref_mut(),
+                        &id,
+                        &mut *self.now,
+                    ),
+                    None => 0,
+                };
+                if answer != 1 {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::ERROR,
+                        "Client\\NeuroNet\\NN_LoadSave.cpp(939) : *** ERROR: Failed to delete character\n",
+                    );
+                }
+                self.refresh_load_save(ui);
+            }
+            ClientRequest::QueueLoadGame {
+                character_id,
+                auto_save,
+            } => {
+                self.services.borrow_mut().queued_load = Some((character_id, auto_save));
+            }
             ClientRequest::OpenPreferences => {
                 self.services.borrow_mut().open_preferences = true;
             }
@@ -1588,6 +1668,13 @@ impl RequestParts<'_> {
             story.has_last_objective = true;
         }
     }
+}
+
+/// `G_LoginMgr.SaveFailureCount`: the character list's count of the saves
+/// that failed while away, 0 without a list.
+fn save_failures(link: Option<&ClientLink<LocalClientEnd>>) -> u32 {
+    link.and_then(|l| l.receiver.login.characters.as_ref())
+        .map_or(0, |c| c.save_failure_count)
 }
 
 /// The Load Game page's rows: one per record of the character list, the
@@ -2559,6 +2646,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
     fn take_pending_state(&mut self) -> Option<i32> {
         self.core.pending_state.take().map(u32::cast_signed)
+    }
+    fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
+        let queued = self.core.services.borrow_mut().queued_load.take()?;
+        // `LoadSave`'s `FadeIn(true)` after the queue and the close.
+        self.core.cinema.fade.fade_in(true);
+        Some(queued)
     }
     fn skip_local_server_tick(&self) -> bool {
         self.core

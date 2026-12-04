@@ -79,6 +79,10 @@ pub struct ClientServiceState {
     /// window (`WinFactoryCreate("NN_Preferences", ..., 0, 0)`), which the
     /// client opens with its context at the next interface update.
     pub open_preferences: bool,
+    /// `QueueLoadGameCharacter(id, auto_save)` from the load and save
+    /// window, which the client's frame takes after the interface update
+    /// (with its `FadeIn(true)`).
+    pub queued_load: Option<(Vec<u8>, bool)>,
 }
 
 /// A reputation instance's name as `MiscUtilAppendRepInstanceName` writes
