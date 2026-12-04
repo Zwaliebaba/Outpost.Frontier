@@ -377,6 +377,95 @@ fn player_cruise<I: game_app::client::Interface, C: neuron_core::time::Clock>(
     }
 }
 
+/// The player's behaviour manager as `OracleBehavior` writes it: the
+/// current behaviour, `BehaviorTimerA` and `BehaviorTimerB` as bits, and
+/// `BehaviorDirty`.
+type ManagerState = (i32, u32, u32, bool);
+
+/// The player ship's behaviour manager, when it has one.
+fn player_behavior<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) -> Option<ManagerState> {
+    let link = cx.core.link.as_ref()?;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = cx.core.session.as_deref_mut()?.world();
+    let m = &world.behavior_manager(ship)?.state;
+    Some((
+        m.behavior,
+        m.timer_a.to_bits(),
+        m.timer_b.to_bits(),
+        m.dirty,
+    ))
+}
+
+/// The behaviour records of the C++ run's `server.jsonl` (`OracleBehavior`)
+/// beside the port's (D2008's tick phase): the first differing record, then
+/// both lists from 20 records before it, 60 at most, reported and not
+/// judged. Nothing when the C++ run has none.
+fn report_behavior(run_dir: &Path, ours: &[(u32, ManagerState)]) {
+    let cpp: Vec<(u32, ManagerState)> = lines(run_dir, "server.jsonl")
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"behavior\""))
+        .filter_map(|l| {
+            let after = |key: &str| l.find(key).map(|at| &l[at + key.len()..]);
+            let int = |key: &str| {
+                let v = after(key)?;
+                v[..v.find(|c: char| c != '-' && !c.is_ascii_digit())?]
+                    .parse::<i64>()
+                    .ok()
+            };
+            let bits = |key: &str| {
+                let v = after(key)?;
+                u32::from_str_radix(&v[..v.find('"')?], 16).ok()
+            };
+            let frame = u32::try_from(int("\"frame\":")?).ok()?;
+            let index = i32::try_from(int("\"index\":")?).ok()?;
+            let dirty = after("\"dirty\":")?.starts_with("true");
+            Some((
+                frame,
+                (
+                    index,
+                    bits("\"timer_a\":\"")?,
+                    bits("\"timer_b\":\"")?,
+                    dirty,
+                ),
+            ))
+        })
+        .collect();
+    if cpp.is_empty() {
+        println!("behavior: the C++ run has no behavior records");
+        return;
+    }
+    println!(
+        "behavior: {} C++ records, {} port records",
+        cpp.len(),
+        ours.len()
+    );
+    let Some(first) = cpp.iter().zip(ours).position(|(c, p)| c != p) else {
+        println!(
+            "behavior: the first {} records are equal",
+            cpp.len().min(ours.len())
+        );
+        return;
+    };
+    println!("behavior: record {first} is the first to differ");
+    let show = |name: &str, list: &[(u32, ManagerState)]| {
+        for (f, (index, a, b, dirty)) in list.iter().skip(first.saturating_sub(20)).take(60) {
+            println!(
+                "behavior {name}: frame {f} index {index} timer_a {} timer_b {} dirty {dirty}",
+                f32::from_bits(*a),
+                f32::from_bits(*b)
+            );
+        }
+    };
+    show("C++", &cpp);
+    show("port", ours);
+}
+
 /// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
 /// against the port's: the frames the cruise starts and the first differing
 /// record are reported, and whether all are equal returned. True when the
@@ -1118,6 +1207,7 @@ fn run_flight(spec: &FlightRun) {
     let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
     neuron_core::rng::log_draws(false);
     let _ = report_cruise(&run_dir, &run.cruise);
+    report_behavior(&run_dir, &run.behavior);
     if let Some(label) = spec.shared_rand {
         let until = lines(&run_dir, "session.jsonl")
             .iter()
@@ -1341,6 +1431,9 @@ struct ClientRun {
     /// The player engine's cruise states, each with the frame it begins
     /// (the C++ oracle's `cruise` record, `OracleCruise`).
     cruise: Vec<(u32, (bool, u32))>,
+    /// The player's behaviour manager states, each with the frame it
+    /// begins (the C++ oracle's `behavior` record, `OracleBehavior`).
+    behavior: Vec<(u32, ManagerState)>,
     /// The frames after which the Gf script manager's face was registered
     /// for `USER_CANCEL`.
     script_events: Vec<u32>,
@@ -1491,6 +1584,7 @@ fn run_client_script(
         MAX_FRAMES
     };
     let mut cruise = Vec::new();
+    let mut behavior = Vec::new();
     let mut script_events = Vec::new();
     let mut seen = Vec::new();
     while !cx.core.quit_posted && cx.core.frame < max_frames {
@@ -1500,6 +1594,12 @@ fn run_client_script(
             && cruise.last().map(|(_, s)| *s) != Some(state)
         {
             cruise.push((cx.core.frame + 1, state));
+        }
+        // The player's behaviour manager as the frame begins (`OracleBehavior`).
+        if let Some(state) = player_behavior(&mut cx)
+            && behavior.last().map(|(_, s)| *s) != Some(state)
+        {
+            behavior.push((cx.core.frame + 1, state));
         }
         let fade_before = cx.core.cinema.fade.level;
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
@@ -1575,6 +1675,7 @@ fn run_client_script(
         base: cx.core.location.current_base,
         no_server_notify: cx.core.location.no_server_notify,
         cruise,
+        behavior,
         script_events,
         layout: run.layout.clone(),
         frames: seen,
