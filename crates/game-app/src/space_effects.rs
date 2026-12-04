@@ -11,7 +11,7 @@
 //! near and far planes, the jump tunnel's two typed calls) is P5.4's and
 //! not ported (D1405).
 
-use neuron_client::engine::{SceneDraw, SceneEffects};
+use neuron_client::engine::{SceneDraw, SceneEffects, SceneFan};
 use neuron_client::render::effects::batch::EffectVertexBatch;
 use neuron_client::render::effects::beam::BeamEffect;
 use neuron_client::render::effects::particle::ParticleEffect;
@@ -73,6 +73,50 @@ pub struct SpaceEffects {
     /// Each client object's effect list (`FClientGameobj` +0x28), by the
     /// object's watch: the effects spawned on it that it owns.
     pub object_lists: std::collections::BTreeMap<u32, crate::effect_spawn::EffectList>,
+    /// The suns to draw as billboards this frame
+    /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn in the
+    /// engine's backdrop pass.
+    pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
+    /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
+    /// by their solar's id, with the state they keep between frames.
+    pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
+    /// The suns this frame (the star list's order), for their draw.
+    pub sun_frame: Vec<SunFrame>,
+    /// The sun effects' frame-wide inputs.
+    pub sun_inputs: SunInputs,
+}
+
+/// One sun of the frame: where its solar is and what its draw reads
+/// besides its kept state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunFrame {
+    /// The solar's id.
+    pub id: u32,
+    /// The solar's position.
+    pub position: [f32; 3],
+    /// The star's radius.
+    pub radius: f32,
+    /// `StarZoneOcclusionFactor` this frame.
+    pub zone_target: f32,
+    /// The corona's shape.
+    pub corona_shape: Option<neuron_client::engine::StarShape>,
+    /// The spines' shape.
+    pub spines_shape: Option<neuron_client::engine::StarShape>,
+    /// The lens flare's shape.
+    pub flare_shape: Option<neuron_client::engine::StarShape>,
+}
+
+/// The sun effects' frame-wide inputs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SunInputs {
+    /// `G_SunEffectQuality`.
+    pub quality: f32,
+    /// The physics system the rays are cast in.
+    pub system: u32,
+    /// From the cockpit, the player's ship, which the rays pass through.
+    pub cockpit_player: Option<u32>,
+    /// `G_FieldEnclosure` is 2: the camera is fully inside a field.
+    pub enclosed: bool,
 }
 
 impl SpaceEffects {
@@ -302,6 +346,10 @@ impl Default for SpaceEffects {
             field_frame: None,
             sound_frames: SoundFrames::default(),
             object_lists: std::collections::BTreeMap::new(),
+            star_billboards: Vec::new(),
+            suns: std::collections::BTreeMap::new(),
+            sun_frame: Vec::new(),
+            sun_inputs: SunInputs::default(),
         }
     }
 }
@@ -471,10 +519,36 @@ impl SpaceEffects {
     }
 }
 
+impl SpaceEffects {
+    /// The suns' billboards for the frame's camera (`DrawSimple`:
+    /// `DrawBillboard(cam, 1, 1)`).
+    #[must_use]
+    pub fn star_fans(
+        &self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<SceneFan> {
+        if self.star_billboards.is_empty() {
+            return Vec::new();
+        }
+        let position = camera.position();
+        let orientation = camera.orientation();
+        self.star_billboards
+            .iter()
+            .flat_map(|b| b.fans(position, orientation, 1.0, 1.0))
+            .collect()
+    }
+}
+
 impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     /// Without the client's objects every effect stands free.
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         self.draw_frame(scene, &FreeStanding);
+    }
+    fn backdrop_fans(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<SceneFan> {
+        self.star_fans(camera)
     }
 }
 
@@ -490,6 +564,12 @@ pub struct SpaceScene<'a> {
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
+    fn backdrop_fans(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<SceneFan> {
+        self.effects.star_fans(camera)
+    }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         let frame = self.effects.field_frame.take();
         let fields = frame.as_ref().map(|frame| FrameFields {
@@ -504,6 +584,66 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         };
         self.effects.draw_frame(scene, &host);
         self.effects.field_frame = frame;
+        self.effects.draw_suns(scene, self.view);
+    }
+}
+
+impl SpaceEffects {
+    /// `GameCamera::ScaleEnvironmentEffects`' first half
+    /// (`SpaceEnvFxBeginCockpitPass`): with the options 0x25, 0x24 and
+    /// 0x28 on, every sun's `Draw`, or fully inside a field its zone
+    /// occlusion set to 1; each `Draw` returns at once without a positive
+    /// sun-effect quality; then (`SpaceEnvFxEndCockpitPass`) every sun's
+    /// `DrawFlare`. The batches go through the engine's screen pass.
+    pub fn draw_suns<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        view: &dyn ObjectView,
+    ) {
+        use crate::sun_effect::{OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS, SunWorld};
+        if scene.game_option(OPT_EFFECTS_GROUP) == 0
+            || scene.game_option(OPT_SUN) == 0
+            || scene.game_option(OPT_SUN_EFFECTS) == 0
+        {
+            return;
+        }
+        let inputs = self.sun_inputs;
+        let mut batches = Vec::new();
+        for sun in &self.sun_frame {
+            let Some(effect) = self.suns.get_mut(&sun.id) else {
+                continue;
+            };
+            if inputs.enclosed {
+                effect.zone_occlusion = 1.0;
+                continue;
+            }
+            if inputs.quality <= 0.0 {
+                continue;
+            }
+            let mut rays = |from: Vector, to: Vector| view.sun_ray_hits(inputs.system, from, to);
+            let mut world = SunWorld {
+                position: sun.position,
+                radius: sun.radius,
+                zone_target: sun.zone_target,
+                rays: &mut rays,
+                excluded: [Some(sun.id), inputs.cockpit_player],
+                corona_shape: sun.corona_shape,
+                spines_shape: sun.spines_shape,
+            };
+            batches.extend(effect.draw(scene.camera(), &mut world));
+        }
+        scene.draw_screen_batches(&batches);
+        // `SpaceEnvFxEndCockpitPass`: every sun's `DrawFlare(cam, 1)`.
+        let viewport = scene.camera().viewport();
+        let flares: Vec<_> = self
+            .sun_frame
+            .iter()
+            .filter_map(|sun| {
+                let effect = self.suns.get(&sun.id)?;
+                effect.draw_flare(inputs.quality, viewport, 1.0, sun.flare_shape)
+            })
+            .collect();
+        scene.draw_screen_batches(&flares);
     }
 }
 
@@ -517,6 +657,15 @@ pub enum Frame<'a> {
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
+    fn backdrop_fans(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<SceneFan> {
+        match self {
+            Frame::Free(effects) => effects.star_fans(camera),
+            Frame::Objects(space) => space.effects.star_fans(camera),
+        }
+    }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         match self {
             Frame::Free(effects) => effects.draw_frame(scene, &FreeStanding),
@@ -575,6 +724,89 @@ impl SpaceEffects {
         if flush && let Some(texture) = self.beam_texture {
             scene.flush_beams(&self.batch, &cam.view.to_words(), texture);
         }
+    }
+}
+
+/// The space dust's effects ([`crate::environment::dust::DustEffects`])
+/// in the space state's particle effects: `ParticleEffectCreate` and
+/// `Start` on the archetype the name gives (an unknown name is reported
+/// and the effect stays unstarted), the placement on the dust frame with
+/// the intensity, the mark and the link (`PlaceDustEffect`), and the kill
+/// and release.
+pub struct DustFx<'a> {
+    /// The space state's effects.
+    pub effects: &'a mut SpaceEffects,
+    /// The effect archetypes.
+    pub db: &'a crate::effect_arch::EffectArchDb,
+    /// The engine's particle system.
+    pub fx: &'a mut dyn crate::fx_host::FxHost,
+    /// The `PARTICLES` option.
+    pub particles: bool,
+}
+
+impl crate::environment::dust::DustEffects for DustFx<'_> {
+    type Effect = neuron_client::render::effects::set::EffectId;
+
+    fn create(&mut self, name: &[u8]) -> Self::Effect {
+        use neuron_client::render::effects::particle::{ParticleEffect, start_particle};
+        let id = self.effects.particles.insert(ParticleEffect::new(0));
+        let arch = self
+            .db
+            .find(neuron_core::id::create_id(name))
+            .map(|a| crate::effect_spawn::particle_arch(self.db, a));
+        if arch.is_none() {
+            self.fx.report(format!(
+                "*** ERROR: no archetype found for effect named \"{}\" in space dust",
+                String::from_utf8_lossy(name)
+            ));
+            return id;
+        }
+        let SpaceEffects {
+            particles,
+            types,
+            walk,
+            beam_texture,
+            ..
+        } = &mut *self.effects;
+        let frame = walk_frame(
+            types,
+            *walk,
+            beam_texture.is_some(),
+            self.particles,
+            &FreeStanding,
+        );
+        let _ = start_particle(particles, id, arch.as_ref(), &frame, &mut *self.fx, |p| p);
+        id
+    }
+
+    fn place(&mut self, effect: &mut Self::Effect, frame: &Transform, intensity: f32) {
+        use neuron_client::render::effects::set::SpaceEffect;
+        let id = *effect;
+        if let Some(p) = self.effects.particles.get_mut(id) {
+            p.base.local = *frame;
+            p.set_intensity(intensity, &mut *self.fx);
+            p.base.flags |= 1;
+        }
+        self.effects.particles.link(id);
+    }
+
+    fn release(&mut self, effect: Self::Effect) {
+        let SpaceEffects {
+            particles,
+            types,
+            walk,
+            beam_texture,
+            ..
+        } = &mut *self.effects;
+        let frame = walk_frame(
+            types,
+            *walk,
+            beam_texture.is_some(),
+            self.particles,
+            &FreeStanding,
+        );
+        particles.kill(effect, &frame, &mut *self.fx);
+        particles.release(effect, &mut *self.fx);
     }
 }
 

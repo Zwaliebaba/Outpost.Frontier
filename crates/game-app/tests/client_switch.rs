@@ -195,7 +195,14 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     assert!(world.jump_out_state(ship).is_some(), "the jump-out action");
     let frames = (jump.jump_out_time * 30.0) as u32 + 10;
     for _ in 0..frames {
-        let _ = game_app::space_frame::simulate(&mut world, &r.objects, system, 1, 1.0 / 30.0);
+        let _ = game_app::space_frame::simulate(
+            &mut world,
+            &r.objects,
+            system,
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        );
     }
     let at = world.get(ship).expect("ship").engine.position;
     let dist = |a: Vector, b: Vector| {

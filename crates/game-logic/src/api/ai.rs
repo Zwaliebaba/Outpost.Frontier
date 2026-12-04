@@ -298,12 +298,22 @@ pub fn validate(op: &BaseOp) -> bool {
 
 /// `GetBehaviorManager(Obj)` and a call on it: `None` for an object that
 /// cannot have a manager.
+///
+/// The players hear at once of the target, cruise, thruster and equipment
+/// changes the call made through the AI's wrappers (a pilot bound by a
+/// new personality switches its droppers on): the C++ wrappers notify
+/// inside the call, before the server's next packet
+/// ([`crate::equip_fire::ai_changed`]).
 fn with_manager<T>(
     cx: &mut Cx<'_>,
     h: ObjHandle,
     f: impl FnOnce(&mut BehaviorManager<World>, &mut World) -> T,
 ) -> Option<T> {
-    cx.world.with_behavior_manager(h, f)
+    let out = cx.world.with_behavior_manager(h, f);
+    for (ship, change) in cx.world.take_changed_requests() {
+        crate::equip_fire::ai_changed(cx, ship, change);
+    }
+    out
 }
 
 /// The live object of `id` and a call on its manager; `None` when either

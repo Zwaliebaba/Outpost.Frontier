@@ -108,6 +108,12 @@ pub trait InstanceEngine {
     fn place_instance(&mut self, instance: Option<InstanceId>, transform: &Transform);
     /// `DestroyInstance`.
     fn destroy_instance(&mut self, instance: InstanceId);
+    /// `ResolveMaterialEntry(path, true, -1)`: a reference to the material
+    /// library `path` carries, loaded the first time; `None` for a file
+    /// without one (no engine).
+    fn resolve_material_entry(&mut self, _path: &[u8]) -> Option<MaterialEntry> {
+        None
+    }
     /// `ReleaseMaterialEntrySlot` on a non-null entry.
     fn release_material_entry(&mut self, entry: MaterialEntry);
     /// `HardpointSummary::analyze_instance`: every hardpoint of the tree
@@ -184,11 +190,87 @@ pub trait InstanceEngine {
     fn character_root(&self, _body: DeformableId) -> Option<InstanceId> {
         None
     }
+    /// `IDeformable::GetBoundSphere`: the body's radius and centre, `None`
+    /// for none.
+    fn character_bounds(&mut self, _body: DeformableId) -> Option<(f32, [f32; 3])> {
+        None
+    }
     /// `IDeformable::Destroy`.
     fn destroy_character(&mut self, _body: DeformableId) {}
+    /// An `.anm` file's animations loaded (`OpenScript`): the script and
+    /// its animations' names; `None` when the file does not load.
+    fn load_character_animations(
+        &mut self,
+        _path: &[u8],
+    ) -> Option<(neuron_client::engine::AnimationsId, Vec<Vec<u8>>)> {
+        None
+    }
+    /// `IDeformable::Play` (slot 7): the animation `name` of `animations`
+    /// played on the body; the playback handle, `None` when it did not
+    /// start.
+    fn play_character_motion(
+        &mut self,
+        _body: DeformableId,
+        _animations: neuron_client::engine::AnimationsId,
+        _name: &[u8],
+        _play: &neuron_client::engine::DeformablePlay,
+    ) -> Option<u32> {
+        None
+    }
+    /// `IDeformable::DestroyHandle` (slot 10): the body's playback stopped.
+    fn stop_character_motion(&mut self, _body: DeformableId, _handle: u32) {}
+    /// The room the frames that follow draw
+    /// ([`neuron_client::engine::Engine::set_room_scene`]).
+    fn set_room_scene(&mut self, _scene: neuron_client::engine::RoomScene) {}
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
+    fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
+        EngineInstances::set_room_scene(self, scene);
+    }
+    fn create_character(
+        &mut self,
+        meshes: &[Option<Vec<u8>>; 4],
+        low_lod: bool,
+    ) -> Option<CharacterBody> {
+        self.create_character_deformable(meshes, low_lod).ok()
+    }
+    fn set_character_pose(
+        &mut self,
+        body: DeformableId,
+        pos: Option<&[f32; 3]>,
+        orient: Option<&[f32; 9]>,
+        height: Option<f32>,
+    ) {
+        self.set_deformable_pose(body, pos, orient, height);
+    }
+    fn character_root(&self, body: DeformableId) -> Option<InstanceId> {
+        self.deformable_root(body)
+    }
+    fn character_bounds(&mut self, body: DeformableId) -> Option<(f32, [f32; 3])> {
+        self.deformable_bounds(body)
+    }
+    fn destroy_character(&mut self, body: DeformableId) {
+        self.destroy_deformable(body);
+    }
+    fn load_character_animations(
+        &mut self,
+        path: &[u8],
+    ) -> Option<(neuron_client::engine::AnimationsId, Vec<Vec<u8>>)> {
+        self.load_animations(path).ok()
+    }
+    fn play_character_motion(
+        &mut self,
+        body: DeformableId,
+        animations: neuron_client::engine::AnimationsId,
+        name: &[u8],
+        play: &neuron_client::engine::DeformablePlay,
+    ) -> Option<u32> {
+        self.play_deformable(body, animations, name, play).ok()
+    }
+    fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
+        self.destroy_deformable_motion(body, handle);
+    }
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(EngineInstances::scene_handle(self))
     }
@@ -208,6 +290,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn destroy_instance(&mut self, instance: InstanceId) {
         EngineInstances::destroy_instance(self, instance);
+    }
+    fn resolve_material_entry(&mut self, path: &[u8]) -> Option<MaterialEntry> {
+        EngineInstances::resolve_material_entry(self, path, true)
     }
     fn release_material_entry(&mut self, entry: MaterialEntry) {
         EngineInstances::release_material_entry(self, entry);
@@ -267,8 +352,32 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     fn character_root(&self, body: DeformableId) -> Option<InstanceId> {
         self.deformable_root(body)
     }
+    fn character_bounds(&mut self, body: DeformableId) -> Option<(f32, [f32; 3])> {
+        self.deformable_bounds(body)
+    }
     fn destroy_character(&mut self, body: DeformableId) {
         self.destroy_deformable(body);
+    }
+    fn load_character_animations(
+        &mut self,
+        path: &[u8],
+    ) -> Option<(neuron_client::engine::AnimationsId, Vec<Vec<u8>>)> {
+        self.load_animations(path).ok()
+    }
+    fn play_character_motion(
+        &mut self,
+        body: DeformableId,
+        animations: neuron_client::engine::AnimationsId,
+        name: &[u8],
+        play: &neuron_client::engine::DeformablePlay,
+    ) -> Option<u32> {
+        self.play_deformable(body, animations, name, play).ok()
+    }
+    fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
+        self.destroy_deformable_motion(body, handle);
+    }
+    fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
+        Engine::set_room_scene(self, scene);
     }
     fn load_instance(
         &mut self,
@@ -286,6 +395,9 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn destroy_instance(&mut self, instance: InstanceId) {
         self.instances().destroy_instance(instance);
+    }
+    fn resolve_material_entry(&mut self, path: &[u8]) -> Option<MaterialEntry> {
+        self.instances().resolve_material_entry(path, true)
     }
     fn release_material_entry(&mut self, entry: MaterialEntry) {
         self.instances().release_material_entry(entry);

@@ -109,6 +109,10 @@
 #include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
 #include "win3d.h"
 #include "wincontrol_base.h"
+#include "gameflow.h"              // OracleClickHotspotAt (the clickchar command)
+#include "gf_character_object.h"   // FCharacterObject (the clickchar command)
+#include "gf_hotspot.h"            // FHotspot::ScreenRect (the clickchar command)
+#include "room_control.h"          // GetRoomObjectList, GetRoomRuntimeRoomId (clickchar)
 
 #include "NeuronRuntime.h"
 #include "common_csys.h"           // Csys
@@ -626,6 +630,89 @@ namespace
         return true;
     }
 
+    // clickchar <key> (P5.9): the current room's first character object with the record key,
+    // the software cursor on its hotspot's centre (Rect::get_center), and a left button-down there
+    // through the gameflow's hotspot tracking. The note is whether a hotspot took the click.
+    bool DoClickChar(std::string const& Rest, std::string* Note)
+    {
+        unsigned Key = 0;
+        if (!ParseUnsigned(Rest, &Key))
+        {
+            *Note = "usage: clickchar <key>";
+            return false;
+        }
+        unsigned const Room = GetClientLocationCurrentRoom();
+        FCharacterObject* Found = nullptr;
+        std::list<FRoomObject*>& Objects = GetRoomObjectList();
+        for (std::list<FRoomObject*>::iterator It = Objects.begin(); It != Objects.end(); ++It)
+        {
+            FCharacterObject* const Character = dynamic_cast<FCharacterObject*>(*It);
+            if (Character == nullptr || Character->Props.Key != Key || Character->Owner == nullptr)
+                continue;
+            if (GetRoomRuntimeRoomId(Character->Owner) != Room)
+                continue;
+            Found = Character;
+            break;
+        }
+        if (Found == nullptr || Found->Hotspot == nullptr)
+        {
+            *Note = "not found";
+            return false;
+        }
+        int X = 0;
+        int Y = 0;
+        Found->Hotspot->ScreenRect.get_center(&X, &Y);
+        SetClientSoftwareCursor(X, Y);
+        int const Point[2] = {X, Y};
+        bool const bHit = OracleClickHotspotAt(Point);
+        *Note = bHit ? "hit=1" : "hit=0";
+        return true;
+    }
+
+    // charpos (P5.9): each character of the current room, as its last update left it -- its record
+    // key, its engine instance's position and its hotspot's rectangle -- as a charpos layout
+    // record; the note counts them.
+    bool DoCharPos(std::string* Note)
+    {
+        unsigned const Room = GetClientLocationCurrentRoom();
+        unsigned Count = 0;
+        std::list<FRoomObject*>& Objects = GetRoomObjectList();
+        for (std::list<FRoomObject*>::iterator It = Objects.begin(); It != Objects.end(); ++It)
+        {
+            FCharacterObject* const Character = dynamic_cast<FCharacterObject*>(*It);
+            if (Character == nullptr || Character->Owner == nullptr)
+                continue;
+            if (GetRoomRuntimeRoomId(Character->Owner) != Room)
+                continue;
+            ++Count;
+            FOracleJson J;
+            J.Uint("frame", G.Frame);
+            J.Str("rec", "charpos");
+            J.Uint("room", Room);
+            J.Uint("key", Character->Props.Key);
+            // (-1 is the character's no-instance value.)
+            void* const Instance = Character->GetEngineInstance();
+            bool const bInstance = Instance != reinterpret_cast<void*>(static_cast<intptr_t>(-1));
+            J.Bool("instance", bInstance);
+            if (bInstance)
+                J.FloatArray("pos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+            if (Character->Hotspot != nullptr)
+            {
+                Rect const& R = Character->Hotspot->ScreenRect;
+                J.Int("left", R.Left);
+                J.Int("top", R.Top);
+                J.Int("width", R.Width);
+                J.Int("height", R.Height);
+                J.Bool("offscreen", Character->Hotspot->bOffscreen != 0);
+            }
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
+        char Text[32];
+        sprintf(Text, "chars=%u", Count);
+        *Note = Text;
+        return true;
+    }
+
     bool DoRow(std::string const& Rest, std::string* Note)
     {
         std::string IndexText;
@@ -879,6 +966,10 @@ namespace
             return DoClick(Rest, Note);
         if (Command == "clickat")
             return DoClickAt(Rest, Note);
+        if (Command == "clickchar")
+            return DoClickChar(Rest, Note);
+        if (Command == "charpos")
+            return DoCharPos(Note);
         if (Command == "row")
             return DoRow(Rest, Note);
         if (Command == "state")
@@ -1405,6 +1496,36 @@ namespace
         J.Double("t", Seconds);
         OracleWriteRecord(kOracleServer, J.Finish());
     }
+
+    // The player engine's cruise state as a frame begins, when it changed (P5.7, D2008):
+    // whether the cruise is on (CEEngine +0x54) and the charge time so far (+0x50), the
+    // fields HUD_CruiseProgress reads. Nothing without the player's ship or its engine.
+    void OracleCruise()
+    {
+        static int LastActive = -1;
+        static float LastElapsed = 0.0f;
+        IObjRW* const Player = static_cast<IObjRW*>(GetPlayerObjRW());
+        if (Player == nullptr)
+            return;
+        CObject* const Object = const_cast<CObject*>(Player->cobject());
+        if (Object == nullptr || (static_cast<unsigned>(Object->ObjectClass) & 0x503u) != 0x503u)
+            return;
+        CEEngine* const Engine =
+            CEEngine::cast(static_cast<CEqObj*>(Object)->EquipManager.FindFirst(0x20000));
+        if (Engine == nullptr)
+            return;
+        int const Active = Engine->bCruiseActive != 0 ? 1 : 0;
+        float const Elapsed = Engine->CruiseChargeTimeElapsed;
+        if (Active == LastActive && memcmp(&Elapsed, &LastElapsed, sizeof(Elapsed)) == 0)
+            return;
+        LastActive = Active;
+        LastElapsed = Elapsed;
+        FOracleJson J;
+        Head(J, "cruise");
+        J.Bool("active", Active != 0);
+        J.Float("elapsed", Elapsed);
+        OracleWriteRecord(kOracleServer, J.Finish());
+    }
 }
 
 void OracleFrameTick()
@@ -1413,6 +1534,7 @@ void OracleFrameTick()
         return;
     G.Frame += 1;
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
+    OracleCruise();      // the player's cruise as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
     if (G.AutoDumpFrame != 0 && G.Frame >= G.AutoDumpFrame)
     {
@@ -1441,6 +1563,17 @@ void OracleNoteScreen(char const* Kind, unsigned Id)
     sprintf(Label, "%s-%u", Kind, Id);
     G.AutoLabel = Label;
     G.AutoDumpFrame = G.Frame + kOracleSettleFrames;
+}
+
+void OracleOnIntroConfig(char const* Path, bool bOpened)
+{
+    if (!G.bActive)
+        return;
+    FOracleJson J;
+    Head(J, "introcfg");
+    J.Str("path", RunRelativePath(Path));
+    J.Bool("opened", bOpened);
+    Session(J);
 }
 
 void OracleOnKeyMapLoaded(char const* Phase, int Result)

@@ -19,8 +19,10 @@
 //! fire; the space state fires it (`CliShipFireWeapons`) before the
 //! steering ([`update_steering`]), as the update does.
 //!
-//! Not here yet: the update's cursor and letterbox latch under control
-//! exclusion 4 and its hazard warning.
+//! The update's head, the cursor and letterbox latch under control
+//! exclusion 4 ([`cinematic_latch`]), is recorded by the space update and
+//! applied by the client after it (D2019). Not here yet: the hazard
+//! warning.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,6 +33,55 @@ use neuron_core::math::Vector;
 
 use crate::player_behavior::{FlightFrame, PlayerFlight, PlayerShip};
 use crate::space_camera::SpaceCameraMode;
+
+/// `HudCameraUpdate`'s head with a ship watched: under control exclusion 4
+/// (cinematic) the software cursor is not drawn and the bars come in;
+/// otherwise the cursor is drawn and the bars go out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CinematicLatch {
+    /// `SetClientMouseCursorDrawFlag(0)` and, bars not showing,
+    /// `SetLetterboxTarget(1, 3)`.
+    Excluded,
+    /// `SetClientMouseCursorDrawFlag(1)` and, bars showing,
+    /// `SetLetterboxTarget(0, 3)`.
+    Clear,
+}
+
+/// The letterbox's speed the latch sets (per second).
+pub const LATCH_LETTERBOX_SPEED: f32 = 3.0;
+
+/// `HudCameraUpdate`'s latch: none unless the camera watches a ship (class
+/// mask 0x503); an excluded ship's latch is skipped while the local
+/// server's tick is held (`IsClientServerTickPaused`).
+#[must_use]
+pub fn cinematic_latch(
+    world: &game_sim::object::World,
+    watched: Option<game_sim::object::ObjHandle>,
+    server_paused: bool,
+) -> Option<CinematicLatch> {
+    let o = world.get(watched?)?;
+    if !o.is(game_sim::object::class::SHIP) {
+        return None;
+    }
+    let excluded = o
+        .as_equipped()
+        .is_some_and(|e| e.control_exclusion & 4 != 0);
+    if excluded {
+        (!server_paused).then_some(CinematicLatch::Excluded)
+    } else {
+        Some(CinematicLatch::Clear)
+    }
+}
+
+/// The latch applied: the cursor's draw flag to set, and the letterbox's
+/// new target when the bars must move.
+#[must_use]
+pub fn apply_latch(latch: CinematicLatch, letterbox_visible: bool) -> (bool, Option<f32>) {
+    match latch {
+        CinematicLatch::Excluded => (false, (!letterbox_visible).then_some(1.0)),
+        CinematicLatch::Clear => (true, letterbox_visible.then_some(0.0)),
+    }
+}
 
 /// The accelerator group the HUD camera registers (`IDR_COCKPIT`).
 pub const COCKPIT_GROUP: &[u8] = b"IDR_COCKPIT";
@@ -104,9 +155,12 @@ pub enum HudFire {
 /// The state as the dispatcher and the controller share it.
 pub type SharedHudCamera = Rc<RefCell<HudCameraEvents>>;
 
-/// `MouseIsArrowCursor`: the port's client tracks no named cursor (D2010).
-fn mouse_is_arrow_cursor() -> bool {
-    false
+/// `MouseIsArrowCursor`: the cursor in use is the one called "Arrow"
+/// (case-insensitive), as the engine last applied the cursor requests.
+fn mouse_is_arrow_cursor(ui: &Ui) -> bool {
+    ui.current_cursor
+        .as_deref()
+        .is_some_and(|n| n.eq_ignore_ascii_case(b"Arrow"))
 }
 
 /// `HudCameraOnEvent(msg)`: nothing while the mouse pick is blocked. The
@@ -129,7 +183,7 @@ pub fn on_event(ui: &mut Ui, cam: &mut HudCameraEvents, msg: u32, record: &HudRe
         0x2e => cam.steer[4] = half(1.0),
         0x2f => cam.steer[5] = half(-1.0),
         EVENT_FIRE => {
-            if !mouse_is_arrow_cursor() {
+            if !mouse_is_arrow_cursor(ui) {
                 cam.fire_held = record.down;
                 cam.fire_changed = true;
             }

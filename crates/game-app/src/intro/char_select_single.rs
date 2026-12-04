@@ -25,10 +25,19 @@
 //! `strid_name`, "IDS?" when that text is missing). `ReloadFactions` is the
 //! caller's too, before it asks for the roster.
 //!
-//! Not ported yet: Delete Game's confirmation (`NnConfirmOpenFormatted`, a
-//! modal NeuroNet dialog) and with it the delete (`DestroyCharacter`,
-//! `NnErrorRunModal`); the first press is answered as a declined dialog
-//! (D1103).
+//! Delete Game with a row selected opens the confirm box over the page
+//! (`NnConfirmOpenFormatted`); its "yes" empties the lists and leaves the
+//! record's id in [`PageCharacterSelectSingle::delete_victim`] and asks
+//! the client ([`crate::client::ClientRequest::FinishDelete`], decision
+//! O70), which runs the rest of `Slot23`'s branch, from `G_LoginMgr.
+//! DestroyCharacter` on, through [`PageCharacterSelectSingle::finish_delete`]
+//! with its login manager ([`PageLogin`]) as soon as the call that
+//! delivered the answer returns (D1103). A failed delete opens the error
+//! box (`NnErrorRunModal`'s head, whose loop is D1220's).
+//!
+//! The load's loading screen is the page's own: its `Update` starts it
+//! ([`crate::loading_screen::start_from_interface`]) and the client takes
+//! the started flag after the interface update (D1105).
 
 use std::rc::Rc;
 
@@ -117,6 +126,8 @@ pub struct RosterRow {
     pub data: i32,
     /// `+0x200`: the restart save, left out of the lists.
     pub is_restart: bool,
+    /// The record's `CHARACTER_ID`, which the delete sends.
+    pub character_id: Vec<u8>,
     pub details: RowDetails,
 }
 
@@ -127,6 +138,18 @@ pub struct Roster {
     pub status: i32,
     /// `Characters`, in order.
     pub rows: Vec<RosterRow>,
+}
+
+/// What the page's delete asks of `G_LoginMgr` (`CLoginMgr`).
+pub trait PageLogin {
+    /// `DestroyCharacter(id)`: the wait's answer, 0 without a server.
+    fn destroy_character(&mut self, id: &[u8]) -> i32;
+    /// `ReloadFactions`.
+    fn reload_factions(&mut self);
+    /// `RequestCharacterInfo`: the wait's answer, 0 without a server.
+    fn request_character_info(&mut self) -> i32;
+    /// `Characters` as `RefillLists` reads them, one row per record.
+    fn characters(&mut self, ui: &Ui) -> Vec<RosterRow>;
 }
 
 /// `PageCharacterSelectSingle`.
@@ -180,9 +203,14 @@ pub struct PageCharacterSelectSingle {
     pub load_requested: bool,
     /// `+0x369`: the menu's poll sets it.
     pub intro_base_left: bool,
-    /// `LoadingScreenSetClear(1)` and `LoadingScreenStart` asked for by the
-    /// load; the menu's poll hands them on.
-    pub loading_screen_requested: bool,
+    /// The load's `Update` started the loading screen
+    /// ([`crate::loading_screen::start_from_interface`]); the client sets
+    /// `G_LoadingScreenStarted` from it after the interface update.
+    pub loading_screen_started: bool,
+    /// The confirm box said yes to the delete of this record (`VictimId`);
+    /// the client runs [`Self::finish_delete`] with it when it serves the
+    /// page's request ([`crate::client::ClientRequest::FinishDelete`]).
+    pub delete_victim: Option<Vec<u8>>,
     /// The roster `Create` reads (`G_LoginMgr`'s, see the module).
     pub roster: Roster,
 }
@@ -486,7 +514,7 @@ impl PageCharacterSelectSingle {
     /// `Slot23`: the buttons' clicks (0x3004), the confirm box's answer
     /// (0x3006), and through [`Widget::child_message`] the lists' picks
     /// (0xf001, 0xf002) and the bar's moves (0xf005).
-    pub fn slot23(&mut self, ui: &mut Ui, msg: u32, a: u32, b: u32) -> bool {
+    pub fn slot23(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
         match msg {
             MSG_CLICK => {
                 ui.services.play_or_rewind_ui_sound_slot(0);
@@ -499,10 +527,30 @@ impl PageCharacterSelectSingle {
                     }
                     CMD_DELETE => {
                         if self.delete_pending {
-                            // The confirm box said yes: the delete
-                            // (`DestroyCharacter`) comes with the dialog
-                            // (D1103); the box is never opened yet.
+                            // The confirm box said yes: everything live
+                            // again, the record's id kept, the rows
+                            // dropped, both lists emptied, the bar's range
+                            // 0..0; `DestroyCharacter` and the rest are
+                            // `finish_delete`'s, which the client runs
+                            // when this call returns (decision O70,
+                            // D1103).
                             self.reactivate(ui);
+                            let selected = list(ui, self.char_sel_desc, |l| l.list.selected_index)
+                                .unwrap_or(-1);
+                            if selected == -1 {
+                                return true;
+                            }
+                            // A selected row always has its record.
+                            let Some(victim) = self.entry_of(ui, selected) else {
+                                return true;
+                            };
+                            self.entries.clear();
+                            for l in [self.char_sel_desc, self.char_sel_time] {
+                                list(ui, l, |l| l.list.item_count = 0);
+                            }
+                            scroll(ui, self.char_scroll, |s| s.set_range(0.0, 0.0));
+                            self.delete_victim = Some(victim.character_id);
+                            ui.request(crate::client::ClientRequest::FinishDelete { page: id });
                             return true;
                         }
                         self.delete_pending = true;
@@ -524,9 +572,13 @@ impl PageCharacterSelectSingle {
                         if selected == -1 {
                             return true;
                         }
-                        // `NnConfirmOpenFormatted` (a modal NeuroNet
-                        // dialog, not ported yet): answered "no" (D1103).
-                        self.slot23(ui, MSG_CLICK, CMD_DECLINED, 0);
+                        let name = self.entry_of(ui, selected).map(|e| e.name);
+                        crate::neuronet::confirm::open_formatted(
+                            ui,
+                            Some(id),
+                            name.as_deref().unwrap_or_default(),
+                            None,
+                        );
                         true
                     }
                     CMD_DECLINED => {
@@ -554,10 +606,10 @@ impl PageCharacterSelectSingle {
             MSG_CONFIRM_ANSWER => {
                 match a {
                     0 => {
-                        self.slot23(ui, MSG_CLICK, CMD_DECLINED, 0);
+                        self.slot23(ui, id, MSG_CLICK, CMD_DECLINED, 0);
                     }
                     1 => {
-                        self.slot23(ui, MSG_CLICK, CMD_DELETE, 0);
+                        self.slot23(ui, id, MSG_CLICK, CMD_DELETE, 0);
                     }
                     _ => {}
                 }
@@ -577,6 +629,55 @@ impl PageCharacterSelectSingle {
             }
             _ => false,
         }
+    }
+
+    /// The rest of `Slot23`'s "yes" (`page_character_select_single.cpp:
+    /// 569-605`) for the record [`Self::delete_victim`] holds, in its order:
+    /// `G_LoginMgr.DestroyCharacter`; on 1 no selection, the bar's range
+    /// one lower, the details emptied and the lists refilled; on anything
+    /// but 2 the error box 0x73b (`NnErrorRunModal`, whose loop is D1220's),
+    /// the slide at -2, `ReloadFactions` and `RequestCharacterInfo`, whose 1
+    /// refills the lists and whose other answers but 2 open the box 0x73c;
+    /// then the result 5 and the lists refilled. Nothing without a victim.
+    pub fn finish_delete(&mut self, ui: &mut Ui, login: &mut dyn PageLogin) {
+        let Some(victim) = self.delete_victim.take() else {
+            return;
+        };
+        let destroyed = login.destroy_character(&victim);
+        // `RefillLists` reads the list the answer brought.
+        self.roster.rows = login.characters(ui);
+        if destroyed == 1 {
+            for l in [self.char_sel_desc, self.char_sel_time] {
+                list(ui, l, |l| {
+                    if l.list.item_count > -1 {
+                        l.list.selected_index = -1;
+                    }
+                });
+            }
+            scroll(ui, self.char_scroll, |s| {
+                let (min, max) = (s.range_min, s.range_max);
+                s.set_range(min, (f64::from(max) - 1.0) as f32);
+            });
+            self.show_details(ui, None);
+            self.refill_lists(ui);
+            return;
+        }
+        if destroyed != 2 {
+            crate::neuronet::error::open(ui, 0x73b, None);
+            self.slide_t = -2.0;
+            login.reload_factions();
+            let relisted = login.request_character_info();
+            self.roster.rows = login.characters(ui);
+            if relisted == 1 {
+                self.refill_lists(ui);
+                return;
+            }
+            if relisted != 2 {
+                crate::neuronet::error::open(ui, 0x73c, None);
+            }
+        }
+        self.result = 5;
+        self.refill_lists(ui);
     }
 
     /// `OnEvent` (the `Event::Handler` face): `USER_CANCEL` outside a leave
@@ -831,7 +932,8 @@ impl Widget for PageCharacterSelectSingle {
         if self.character_chosen {
             return;
         }
-        self.loading_screen_requested = true;
+        crate::loading_screen::start_from_interface(ui);
+        self.loading_screen_started = true;
         let selected = list(ui, self.char_sel_desc, |l| l.list.selected_index).unwrap_or(-1);
         let Some(chosen) = self.entry_of(ui, selected) else {
             return;
@@ -845,12 +947,12 @@ impl Widget for PageCharacterSelectSingle {
         self.master.draw(ui, id, host);
     }
 
-    fn broadcast(&mut self, ui: &mut Ui, _id: NodeId, msg: u32, a: u32, b: u32) -> bool {
-        self.slot23(ui, msg, a, b)
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
+        self.slot23(ui, id, msg, a, b)
     }
 
     /// The lists' picks and the bar's moves, as their slot 23 messages.
-    fn child_message(&mut self, ui: &mut Ui, _id: NodeId, message: &ChildMessage) -> bool {
+    fn child_message(&mut self, ui: &mut Ui, id: NodeId, message: &ChildMessage) -> bool {
         match message {
             ChildMessage::ListPick {
                 double_click,
@@ -858,9 +960,9 @@ impl Widget for PageCharacterSelectSingle {
                 ..
             } => {
                 let msg = if *double_click { 0xf002 } else { 0xf001 };
-                self.slot23(ui, msg, 0, index.cast_unsigned())
+                self.slot23(ui, id, msg, 0, index.cast_unsigned())
             }
-            ChildMessage::ScrollChanged { .. } => self.slot23(ui, 0xf005, 0, 0),
+            ChildMessage::ScrollChanged { .. } => self.slot23(ui, id, 0xf005, 0, 0),
             _ => false,
         }
     }

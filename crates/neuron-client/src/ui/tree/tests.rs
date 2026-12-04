@@ -610,3 +610,155 @@ fn cursor_requests_keep_the_last_default_and_the_selection_after_it() {
     ui.set_mouse_cursor(b"Cross", true);
     assert_eq!(ui.cursor_requests, [(b"Cross".to_vec(), true)]);
 }
+
+/// A mesh that keeps its transform.
+struct KeptMesh(Transform);
+
+impl ControlMesh for KeptMesh {
+    fn transform(&self) -> Transform {
+        self.0
+    }
+    fn set_position(&mut self, position: Vector) {
+        self.0.translation = position;
+    }
+    fn set_orientation(&mut self, orientation: Matrix) {
+        self.0.rotation = orientation;
+    }
+    fn set_transform(&mut self, transform: Transform) {
+        self.0 = transform;
+    }
+    fn hardpoint(&self, _name: &[u8]) -> Option<Transform> {
+        None
+    }
+}
+
+/// A host that logs each submitted mesh's position and pass.
+struct MeshLog {
+    quads: QuadBatcher,
+    log: Vec<(Vector, MeshPass)>,
+}
+
+impl DrawHost for MeshLog {
+    fn quads(&mut self) -> &mut QuadBatcher {
+        &mut self.quads
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn submit_mesh(&mut self, mesh: &dyn ControlMesh, pass: MeshPass) {
+        self.log.push((mesh.position(), pass));
+    }
+}
+
+#[test]
+fn queued_meshes_are_drawn_once_at_the_next_pass_with_their_matrices() {
+    let mut ui = Ui::new(Surface::new(800, 600));
+    let mesh: SharedMesh = Rc::new(RefCell::new(Box::new(KeptMesh(Transform::IDENTITY))));
+    let pass = MeshPass::Holder {
+        tint: [1, 2, 3, 4],
+        flags: 0,
+    };
+    for x in [1.0, 2.0] {
+        ui.queued_meshes.push(QueuedMesh {
+            mesh: Rc::clone(&mesh),
+            transform: Transform {
+                translation: Vector::new(x, 0.0, -1.0),
+                ..Transform::IDENTITY
+            },
+            pass,
+        });
+    }
+    let mut host = MeshLog {
+        quads: QuadBatcher::default(),
+        log: Vec::new(),
+    };
+    ui.draw_all(&mut host);
+    assert_eq!(
+        host.log,
+        [
+            (Vector::new(1.0, 0.0, -1.0), pass),
+            (Vector::new(2.0, 0.0, -1.0), pass)
+        ]
+    );
+    assert!(ui.queued_meshes.is_empty());
+    host.log.clear();
+    ui.draw_all(&mut host);
+    assert!(host.log.is_empty(), "drawn once");
+}
+
+/// A window whose update logs itself and pushes its tag as a request.
+struct Asker {
+    tag: &'static str,
+    log: Log,
+}
+
+impl Widget for Asker {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        self.log.borrow_mut().push(format!("{}:update", self.tag));
+        ui.request(self.tag);
+        ui.base_update(id);
+    }
+}
+
+/// Decision O70: each top-level window's requests are served before the
+/// next window updates (its children's with it), and a plain update leaves
+/// them queued.
+#[test]
+fn the_requests_are_served_at_each_top_level_windows_boundary() {
+    let mut ui = ui();
+    let log = Log::default();
+    let asker = |tag, log: &Log| {
+        Box::new(Asker {
+            tag,
+            log: Rc::clone(log),
+        })
+    };
+    let a = make(&mut ui, asker("a", &log), None);
+    make(&mut ui, asker("a1", &log), Some(a));
+    make(&mut ui, asker("b", &log), None);
+    let served = Rc::clone(&log);
+    ui.update_all_serving(0.0, &mut |_, request| {
+        let tag = request.downcast::<&str>().expect("the test's type");
+        served.borrow_mut().push(format!("serve {tag}"));
+    });
+    assert_eq!(
+        taken(&log),
+        [
+            "a:update",
+            "a1:update",
+            "serve a",
+            "serve a1",
+            "b:update",
+            "serve b"
+        ]
+    );
+    assert_eq!(ui.pending_requests(), 0);
+    ui.update_all(0.0);
+    assert_eq!(ui.pending_requests(), 3);
+}
+
+/// Decision O70 (4): a request pushed while one is served is served before
+/// the ones queued after it.
+#[test]
+fn a_request_made_while_serving_is_served_first() {
+    let mut ui = ui();
+    ui.request(1_u32);
+    ui.request(2_u32);
+    let mut order = Vec::new();
+    ui.drain_requests(&mut |ui, request| {
+        let n = *request.downcast::<u32>().expect("the test's type");
+        order.push(n);
+        if n < 10 {
+            ui.request(n * 10);
+            ui.request(n * 10 + 1);
+        }
+    });
+    assert_eq!(order, [1, 10, 11, 2, 20, 21]);
+    assert_eq!(ui.pending_requests(), 0);
+}

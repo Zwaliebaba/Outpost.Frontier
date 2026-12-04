@@ -5,8 +5,10 @@
 //! The C++ keeps these in process globals over a static `Timing::Delta`;
 //! here they are one [`ClientTiming`] over `neuron-core::time`. The
 //! millisecond stamp comes from the clock's tick count, where the C++ read
-//! `timeGetTime` (winmm timers are not used, D271). The oracle's fixed
-//! 30 fps pacing is instrumentation and is not ported.
+//! `timeGetTime` (winmm timers are not used, D271). In the oracle mode the
+//! frame lasts at least 1/30 s and the times advance by exactly 1/30 s
+//! (the C++'s oracle instrumentation in `TickFrameTimer`,
+//! [`ClientTiming::set_oracle_frame`]).
 
 use neuron_core::time::{Clock, Delta, Timing};
 
@@ -49,6 +51,8 @@ pub struct ClientTiming<C: Clock> {
     server_tick_pause_depth: i32,
     accumulated: f64,
     fps_cap: f32,
+    /// The oracle's frame (`OracleFrameSeconds`), when the mode is on.
+    oracle_frame: Option<f64>,
 }
 
 impl<C: Clock> ClientTiming<C> {
@@ -74,6 +78,7 @@ impl<C: Clock> ClientTiming<C> {
             server_tick_pause_depth: 0,
             accumulated: 0.0,
             fps_cap: DEFAULT_FPS_CAP,
+            oracle_frame: None,
         }
     }
 
@@ -88,7 +93,9 @@ impl<C: Clock> ClientTiming<C> {
     /// stalled when the last server message (`last_message_ms`, on the
     /// same millisecond clock) is more than a second old.
     pub fn tick(&mut self, single_player: bool, last_message_ms: u32, mut sleep: impl FnMut()) {
-        let min_frame = 1.0 / f64::from(self.fps_cap);
+        let min_frame = self
+            .oracle_frame
+            .unwrap_or_else(|| 1.0 / f64::from(self.fps_cap));
         let dt = loop {
             self.delta.stop(&mut self.timing);
             let dt = self.delta.calc_dt(&self.timing);
@@ -98,6 +105,7 @@ impl<C: Clock> ClientTiming<C> {
             sleep();
         };
         self.delta.swap();
+        let dt = self.oracle_frame.unwrap_or(dt);
         self.dt_raw = dt;
         let max_frame = 1.0 / f64::from(MAX_FPS);
         self.dt_capped = if dt < max_frame { dt } else { max_frame };
@@ -249,6 +257,13 @@ impl<C: Clock> ClientTiming<C> {
         self.fps_cap = fps;
     }
 
+    /// The oracle mode (`OracleModeActive` in `TickFrameTimer`): each frame
+    /// waits until at least `seconds` have passed (in place of the cap's
+    /// frame), then the times advance by exactly `seconds`.
+    pub fn set_oracle_frame(&mut self, seconds: Option<f64>) {
+        self.oracle_frame = seconds;
+    }
+
     /// `Timing::UpdateGlobalTime(dt)` (`TickClientFrame`'s first step).
     pub fn update_global_time(&mut self, dt: f64) {
         self.timing.update_global_time(dt);
@@ -288,6 +303,36 @@ mod tests {
         let c = ManualClock::new(Some(1_000_000));
         c.set_counter(Some(0));
         Shared(Rc::new(c))
+    }
+
+    #[test]
+    fn the_oracle_frame_waits_out_the_rest_and_steps_exactly() {
+        let c = clock();
+        let mut t = ClientTiming::new(c.clone());
+        t.set_oracle_frame(Some(1.0 / 30.0));
+        // The first frame starts the timer and waits out a whole 1/30 s.
+        let mut sleeps = 0;
+        t.update(true, 0, || {
+            sleeps += 1;
+            c.0.advance(1000, 1);
+        });
+        assert_eq!(sleeps, 34);
+        assert_eq!(t.frame_time_raw(), 1.0 / 30.0);
+        assert_eq!(t.frame_time_capped(), 1.0 / 30.0);
+        assert_eq!(t.accumulated(), 1.0 / 30.0);
+        // 10 ms of work: the frame waits the rest of 1/30 s, no more.
+        c.0.advance(10_000, 10);
+        let mut sleeps = 0;
+        t.update(true, 0, || {
+            sleeps += 1;
+            c.0.advance(1000, 1);
+        });
+        assert_eq!(sleeps, 24, "33.3 ms less the 10 ms of work, 1 ms a step");
+        // A 90 ms frame does not wait and still steps 1/30 s.
+        c.0.advance(90_000, 90);
+        t.update(true, 0, || panic!("no wait"));
+        assert_eq!(t.frame_time_capped(), 1.0 / 30.0);
+        assert_eq!(t.accumulated(), 3.0 / 30.0);
     }
 
     #[test]

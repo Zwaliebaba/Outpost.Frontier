@@ -937,6 +937,13 @@ pub fn create_guided_packet(world: &World, info: &GuidedCreateInfo) -> CreateGui
         obj_id: info.obj_id,
         position: xyz(info.position),
         orientation: quantise_orientation(wxyz(info.orientation)),
+        // rpclocal's single-player payload keeps the floats; the network
+        // wire has only the bytes.
+        orientation_sp: if single_player(world) {
+            wxyz(info.orientation)
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        },
     }
 }
 

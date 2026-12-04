@@ -338,6 +338,13 @@ mod tests {
         let m = pan_matrix(2, 6, 0x3F, 0);
         assert_eq!(&m[..4], &[1.0, 0.0, 0.0, 1.0]);
         assert!(m[4..].iter().all(|g| *g == 0.0));
+        // Mono (the voice lines, 2D) to 5.1 and to 7.1 at the centre: the
+        // front pair at full gain, nothing elsewhere (the owner's surround
+        // device, 2026-12-03).
+        assert_eq!(pan_matrix(1, 6, 0x3F, 0), [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        let m = pan_matrix(1, 8, 0x63F, 0);
+        assert_eq!(&m[..2], &[1.0, 1.0]);
+        assert!(m[2..].iter().all(|g| *g == 0.0));
         // A mono device takes the mean.
         assert_eq!(pan_matrix(1, 1, SPEAKER_MONO, 10000), [0.5]);
         assert_eq!(pan_matrix(2, 1, SPEAKER_MONO, 0), [0.5, 0.5]);

@@ -1,0 +1,37 @@
+# Gate G5.4's screenshot set (decision O62): the fixed scenes whose screenshots the port's
+# client takes beside the C++ client's, compared by record 0004's Tier C metric (t = 8,
+# p = 0.5 %, m = 1.5; decision O53 (4)) for the owner's review. tests/screenshot_set.rs reads
+# this list; client-oracle.yml's compare job runs it and adds its report to the run's summary.
+#
+# In CI both clients run with the oracle job's PerfOptions.ini: the version and the
+# machine-warning skip only, so on the GPU-less runner every detail option is 0 (no star
+# sphere, no sun effects, the lowest texture detail, a quarter of the asteroid billboards).
+# The same scenes run once at default detail on the owner's machine (design/g54-runbook.md,
+# design/scripts/g54-screenshot-set.ps1, whose run names are these).
+#
+# One scene per line, fields separated by spaces:
+#   scene    the scene's name in the report
+#   port     the port run (port_runs.txt) whose screenshot is judged
+#   cpp      the C++ run it is judged against
+#   label    the dump label of the screenshot in both runs (shot_NNNN_<label>.bmp; the
+#            numbers may differ)
+#   verdict  judged: the scene fails the test outside the metric; a divergence row ID: the
+#            scene is compared and reported, not judged, while that temporary row is open;
+#            pending: the scene has no shot yet (port, cpp and label are -)
+#
+# Every scene is reported for now (run 47171408104's numbers, 2026-12-03): each row names its
+# scene's causes and their owners, and a scene goes back to judged once it passes.
+# scene       port       cpp   label       verdict
+main-menu     port-bp1   bp1   main-menu   D2033
+base-room     port-l1    l1    loaded      D2034
+space         port-e1    e1    space       D2035
+combat        port-bp1   bp1   fight-hits  D2036
+# The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
+# follows the convoy toward the station.
+approach-1    port-bp1   bp1   approach-319   D1435
+approach-2    port-bp1   bp1   approach-835   D1435
+approach-3    port-bp1   bp1   approach-1035  D1435
+approach-4    port-bp1   bp1   approach-1235  D1435
+nebula        port-neb1  neb1  space       D2037
+# The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
+jump-tunnel   -          -     -           pending
