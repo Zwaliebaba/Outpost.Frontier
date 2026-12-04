@@ -1134,25 +1134,79 @@ fn draw_of(line: &str) -> Option<(u32, i32)> {
 /// same values in the same frames, to the C++ run's last draw. On a
 /// difference, the first differing draw and each frame's counts around it.
 fn judge_rand(run_dir: &Path, ours: &[String]) {
-    let cpp: Vec<(u32, i32)> = lines(run_dir, "rand.jsonl")
-        .iter()
-        .filter_map(|l| draw_of(l))
-        .collect();
-    let port: Vec<(u32, i32)> = ours.iter().filter_map(|l| draw_of(l)).collect();
+    let cpp_lines = lines(run_dir, "rand.jsonl");
+    let cpp_lines: Vec<&String> = cpp_lines.iter().filter(|l| draw_of(l).is_some()).collect();
+    let port_lines: Vec<&String> = ours.iter().filter(|l| draw_of(l).is_some()).collect();
+    let cpp: Vec<(u32, i32)> = cpp_lines.iter().filter_map(|l| draw_of(l)).collect();
+    let port: Vec<(u32, i32)> = port_lines.iter().filter_map(|l| draw_of(l)).collect();
     assert!(!cpp.is_empty(), "the C++ run has no draws");
     let count = |list: &[(u32, i32)], frame: u32| list.iter().filter(|d| d.0 == frame).count();
     if let Some(i) = (0..cpp.len()).find(|&i| port.get(i) != Some(&cpp[i])) {
         let frame = cpp[i].0;
+        // Where each side drew: the C++ record's function (`fn`, else its
+        // caller's module and address), the port's call site (`at`).
+        let caller = |line: &str| -> String {
+            for key in ["\"fn\":\"", "\"at\":\"", "\"caller\":\"", "\"mod\":\""] {
+                if let Some(at) = line.find(key) {
+                    let rest = &line[at + key.len()..];
+                    let end = rest.find('"').unwrap_or(rest.len());
+                    return rest[..end].to_string();
+                }
+            }
+            "?".to_string()
+        };
+        // The callers of the draws from `from` on, in frames `frames`,
+        // counted in their order of first appearance.
+        let tally = |list: &[&String], from: usize, frames: std::ops::RangeInclusive<u32>| {
+            let mut out: Vec<(String, usize)> = Vec::new();
+            for line in &list[from.min(list.len())..] {
+                let Some((f, _)) = draw_of(line) else {
+                    continue;
+                };
+                if !frames.contains(&f) {
+                    continue;
+                }
+                let c = format!("f{f} {}", caller(line));
+                match out.iter_mut().find(|(name, _)| *name == c) {
+                    Some((_, n)) => *n += 1,
+                    None => out.push((c, 1)),
+                }
+            }
+            out.iter()
+                .map(|(name, n)| format!("  {n:>5} {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let around = |list: &[&String]| {
+            list[i.saturating_sub(6).min(list.len())..(i + 6).min(list.len())]
+                .iter()
+                .map(|l| format!("  {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let frames: String = (frame.saturating_sub(2)..=frame + 4)
+            .map(|f| format!(" f{f}: {}/{}", count(&cpp, f), count(&port, f)))
+            .collect();
         panic!(
             "the shared rand sequence differs at draw {} (1-based): C++ {:?}, port {:?}; \
-             frame {frame} draws {} (C++) and {} (port); {} and {} draws in all",
+             frame {frame} draws {} (C++) and {} (port); {} and {} draws in all\n\
+             draws per frame (C++/port):{frames}\n\
+             C++ around it:\n{}\nport around it:\n{}\n\
+             C++ callers from there, frames {frame} to {}:\n{}\n\
+             port callers from there, frames {frame} to {}:\n{}",
             i + 1,
             cpp[i],
             port.get(i),
             count(&cpp, frame),
             count(&port, frame),
             cpp.len(),
-            port.len()
+            port.len(),
+            around(&cpp_lines),
+            around(&port_lines),
+            frame + 4,
+            tally(&cpp_lines, i, frame..=frame + 4),
+            frame + 4,
+            tally(&port_lines, i, frame..=frame + 4),
         );
     }
     println!(
