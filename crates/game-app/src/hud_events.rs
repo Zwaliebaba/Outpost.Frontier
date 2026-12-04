@@ -653,6 +653,9 @@ impl UiServices for EventServices {
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.inner.knowledge_map_reveal(ids);
     }
+    fn background_music_bound(&mut self) -> bool {
+        self.inner.background_music_bound()
+    }
     fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
         self.inner.fmt_name_ids(tag, id)
     }

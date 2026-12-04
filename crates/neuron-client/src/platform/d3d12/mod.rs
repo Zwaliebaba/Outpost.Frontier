@@ -48,6 +48,24 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::core::Interface;
 
+/// The video memory of the hardware adapter a device takes
+/// ([`AdapterChoice::Hardware`], the first): its dedicated memory in bytes
+/// (`DXGI_ADAPTER_DESC1::DedicatedVideoMemory`), the answer the client
+/// gives for the reference's `QueryDeviceAbility(3)`; `None` without an
+/// adapter.
+#[must_use]
+pub fn adapter_video_memory() -> Option<u64> {
+    // SAFETY: plain DXGI factory creation with no flags.
+    let factory: IDXGIFactory4 =
+        unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.ok()?;
+    // SAFETY: EnumAdapters1 with index 0 returns an owned interface or an
+    // error when there is no adapter.
+    let adapter = unsafe { factory.EnumAdapters1(0) }.ok()?;
+    // SAFETY: a plain query of a live adapter.
+    let desc = unsafe { adapter.GetDesc1() }.ok()?;
+    u64::try_from(desc.DedicatedVideoMemory).ok()
+}
+
 /// A failed Direct3D 12 or DXGI call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuError {

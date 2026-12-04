@@ -224,6 +224,12 @@ pub trait UiServices {
     fn game_option(&mut self, index: u32) -> i32 {
         crate::engine::options::GameOptions::default().get(index)
     }
+    /// `BindClientBackgroundMusic` finds a background music source (the
+    /// preferences' music slider then plays no preview); none without a
+    /// client.
+    fn background_music_bound(&mut self) -> bool {
+        false
+    }
     /// `KnowledgeMapReveal`.
     fn knowledge_map_reveal(&mut self, ids: u32) {}
     /// The text id a format string's value names (`FmtStrSprintf`,
