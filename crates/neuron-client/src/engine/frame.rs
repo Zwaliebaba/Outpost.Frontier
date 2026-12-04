@@ -124,6 +124,13 @@ pub struct FrameInput<'a> {
     /// place in the state's update): step 3 then moves the manager's clock
     /// and hands the reverb over without ticking the sounds again.
     pub sounds_ticked: bool,
+    /// The caller's states tick the material and texture animations
+    /// themselves ([`Engine::tick_material_animation_playback`],
+    /// `TickMaterialAnimationPlayback` where the reference's states call
+    /// it), so step 3 leaves them; otherwise (a caller without game
+    /// states: the model viewer, the engine's tests) step 3 ticks them
+    /// with the frame's time.
+    pub materials_ticked_by_states: bool,
     /// The fade to draw over the interface (`DrawFade`), or none.
     pub fade: Option<FadeOverlay>,
 }
@@ -202,6 +209,7 @@ impl FrameInput<'_> {
             ui_input: Vec::new(),
             ui_updated: false,
             sounds_ticked: false,
+            materials_ticked_by_states: false,
             fade: None,
         }
     }
@@ -369,6 +377,21 @@ fn room_pass_states<B: Backend>(
 }
 
 impl<B: Backend + 'static> Engine<B> {
+    /// `TickMaterialAnimationPlayback(dt)` (`client_frame_tick.cpp:297`):
+    /// the texture library's playback (`TickAllPlayback(0, dt)`), then
+    /// every material animation instance (`TickAnimationInstances(-1,
+    /// dt)`). The game's states call it where the reference's do (the
+    /// menu's, the space and the base frames); the frame then leaves them
+    /// ([`FrameInput::materials_ticked_by_states`]).
+    pub fn tick_material_animation_playback(&mut self, dt: f32) {
+        let mut side = self.render.borrow_mut();
+        let shading = &mut side.stack.shading;
+        shading.textures.tick_all(0, dt);
+        if let Some(animations) = shading.animations.as_mut() {
+            animations.tick_instances(-1, dt);
+        }
+    }
+
     /// One frame: the input, the UI update, the world tick, the scene,
     /// the UI draw and the present, in the reference's order (see the
     /// module documentation). `camera` is the scene's camera. The engine's
@@ -500,12 +523,10 @@ impl<B: Backend + 'static> Engine<B> {
         // reverb the scripts set.
         self.tick_sounds(dt, !input.sounds_ticked);
         report.sounds = self.sounds_playing();
-        let mut side = self.render.borrow_mut();
-        let shading = &mut side.stack.shading;
-        shading.textures.tick_all(0, dt_f32);
-        if let Some(animations) = shading.animations.as_mut() {
-            animations.tick_instances(-1, dt_f32);
+        if !input.materials_ticked_by_states {
+            self.tick_material_animation_playback(dt_f32);
         }
+        let mut side = self.render.borrow_mut();
 
         // 4. BeginClientRenderFrame: TryBeginFrame's two states.
         let device = &mut side.stack.shading.device;

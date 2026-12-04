@@ -677,6 +677,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             ui_input: Vec::new(),
             ui_updated: true,
             sounds_ticked,
+            // The states tick the material animations where the C++'s do.
+            materials_ticked_by_states: true,
             fade: None,
         };
         // The current state's effects (the space state's
