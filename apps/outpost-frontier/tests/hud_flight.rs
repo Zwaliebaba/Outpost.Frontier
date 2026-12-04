@@ -1962,6 +1962,24 @@ fn fly_probe_with(
             &mut Viewer,
         );
         let f = cx.core.frame;
+        if name == "m01-bar" && (f == 3712 || f == 4912 || f == 5400) {
+            let hotspots = Rc::clone(&cx.core.events.borrow().hotspots);
+            let tracker = hotspots.borrow();
+            let room = tracker.current_room;
+            for h in tracker.hotspots.iter().filter(|h| h.room == room) {
+                println!("hotspot key {} enabled {} root {:?}", h.character_key, h.enabled, h.root);
+            }
+            if let Some(m) = cx.core.link.as_ref().and_then(|l| l.receiver.location.room(room)) {
+                for (k, c) in &m.characters.items {
+                    println!(
+                        "character {k}: {:?} session {} type {}",
+                        c.name_ansi.as_deref().map(String::from_utf8_lossy),
+                        c.session_id,
+                        c.char_type
+                    );
+                }
+            }
+        }
         if name.starts_with("m01") {
             let comm = comm_summary(&mut cx);
             if comm != last_comm {
@@ -2104,6 +2122,11 @@ fn fly_probe_with(
         for line in run.script.session() {
             if line.contains("click") || line.contains("charpos") || line.contains("waitscreen") {
                 println!("session: {line}");
+            }
+        }
+        for line in run.script.tree() {
+            if line.contains("RoomControl") || line.contains("NavBar") {
+                println!("tree: {}", &line[..line.len().min(260)]);
             }
         }
         for line in run.layout.iter().chain(run.script.scene_dumps()) {
@@ -2533,13 +2556,20 @@ wait 3100
 clickat MissionCloseButton
 wait 120
 charpos
-clickchar 7
+clickchar 9
 wait 900
 clickat ButtonControl4
-wait 1500
+wait 1200
+charpos
+clickchar 13
+wait 2400
 clickat OfferDialogAcceptButton
 wait 900
 clickat MissionCloseButton
+wait 300
+wait 900
+dump cityscape
+clickat RoomControl1
 wait 300
 clickat RoomControl2
 waitscreen client 2 1500
@@ -2555,10 +2585,10 @@ quit
         Some(&made),
         &|_| FRAME_SECONDS,
         &|f, _| {
-            if f == 3713 {
+            if f == 3713 && false {
                 vec![ProbeInput::Send(
                     game_sim::protocol::ClientMessage::GfSelectObject(
-                        game_sim::protocol::to_server::GfSelectObject { value: 7 },
+                        game_sim::protocol::to_server::GfSelectObject { value: 9 },
                     ),
                 )]
             } else {
@@ -2567,7 +2597,7 @@ quit
         },
         None,
         RAND_SEED,
-        20000,
+        24000,
     );
     println!("last: {:?}", out.last);
     let _ = fs::remove_dir_all(&dir);
