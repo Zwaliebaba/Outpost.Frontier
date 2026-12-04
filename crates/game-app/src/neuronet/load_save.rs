@@ -1013,9 +1013,12 @@ mod tests {
         ui.drain_requests(&mut |_, request| {
             let request = match request.downcast::<ClientRequest>() {
                 Ok(r) => Asked::Client(*r),
-                Err(other) => {
-                    Asked::Posted(other.downcast::<PostedCommand>().expect("a command").0)
-                }
+                Err(other) => Asked::Posted(
+                    other
+                        .downcast::<PostedCommand>()
+                        .expect("a command")
+                        .command,
+                ),
             };
             asked.push(request);
         });
