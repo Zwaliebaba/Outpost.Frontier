@@ -378,6 +378,14 @@ pub enum ComponentKind {
     Deformable(Box<Deformable>),
     /// `SceneScript_Light`: an engine light in the script light registry.
     Light(Box<ScriptLight>),
+    /// `SceneScript_PlayerEngineSound`: the player ship's engine sounds
+    /// (`GfObjectShip`'s `StartEngineSound`, `StopEngineSound`,
+    /// `SetEngineSoundAttenuation`), queued for the host; its attenuation
+    /// (`+0x6c`).
+    PlayerEngineSound {
+        attenuation: f32,
+        sounds: SharedSounds,
+    },
 }
 
 /// `SceneScript_Light` (`gf_scenescript_light.cpp`): its light wrapper
@@ -817,6 +825,13 @@ pub enum SoundCommand {
     },
     /// `SnapClientAudioFade`: the background ambience's attenuation.
     SnapFade(f32),
+    /// `FObjectShip::StartEngineSound`: each engine's loop and rumble
+    /// sounds on the ship's nozzle hardpoints.
+    EngineStart,
+    /// `FObjectShip::StopEngineSound`: their looping off.
+    EngineStop,
+    /// `FObjectShip::SetEngineSoundAttenuation`.
+    EngineAttenuation(f32),
     /// `RefreshSound` of a background sound: the room's background music
     /// or ambience source (`BindClientBackgroundMusic`,
     /// `BindClientBackgroundAmbient`) takes the attenuation (no script
@@ -1466,6 +1481,7 @@ impl SpawnRecord {
                 }
                 ComponentKind::Reference { .. }
                 | ComponentKind::Sound(_)
+                | ComponentKind::PlayerEngineSound { .. }
                 | ComponentKind::Light(_) => SpawnDetail::None,
             },
             None => SpawnDetail::None,
@@ -1518,6 +1534,9 @@ impl Component {
             ComponentKind::Camera { slot } => pool.free(*slot),
             ComponentKind::Compound(c) => c.stop(),
             ComponentKind::Sound(s) => s.stop_sound(),
+            ComponentKind::PlayerEngineSound { sounds, .. } => {
+                sounds.borrow_mut().commands.push(SoundCommand::EngineStop);
+            }
             ComponentKind::Deformable(d) => d.stop(),
             ComponentKind::Light(l) => l.stop(&mut pool.lights),
             _ => {}
@@ -1958,10 +1977,12 @@ impl EntityControls for Controls {
         if self.is_reference() {
             return 0;
         }
-        self.with(|c, _| {
-            if let ComponentKind::Sound(s) = &mut c.kind {
-                s.start_sound(false, offset, looping, event.id);
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Sound(s) => s.start_sound(false, offset, looping, event.id),
+            ComponentKind::PlayerEngineSound { sounds, .. } => {
+                sounds.borrow_mut().commands.push(SoundCommand::EngineStart);
             }
+            _ => {}
         });
         0
     }
@@ -1970,10 +1991,12 @@ impl EntityControls for Controls {
         if self.is_reference() {
             return;
         }
-        self.with(|c, _| {
-            if let ComponentKind::Sound(s) = &mut c.kind {
-                s.stop_sound();
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Sound(s) => s.stop_sound(),
+            ComponentKind::PlayerEngineSound { sounds, .. } => {
+                sounds.borrow_mut().commands.push(SoundCommand::EngineStop);
             }
+            _ => {}
         });
     }
 
@@ -1983,10 +2006,20 @@ impl EntityControls for Controls {
         mask: i32,
     ) {
         let words = audio_words(props);
-        self.with(|c, _| {
-            if let ComponentKind::Sound(s) = &mut c.kind {
-                s.set_audio_props(&words, mask);
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Sound(s) => s.set_audio_props(&words, mask),
+            // Mask bit 0 only: the attenuation, then the ship's.
+            ComponentKind::PlayerEngineSound {
+                attenuation,
+                sounds,
+            } if mask & 1 != 0 => {
+                *attenuation = props.attenuation;
+                sounds
+                    .borrow_mut()
+                    .commands
+                    .push(SoundCommand::EngineAttenuation(*attenuation));
             }
+            _ => {}
         });
     }
 
@@ -1995,6 +2028,18 @@ impl EntityControls for Controls {
         props: &mut neuron_core::scene_script::entity::AudioProps,
         mask: i32,
     ) {
+        if let Some(a) = self
+            .with(|c, _| match &c.kind {
+                ComponentKind::PlayerEngineSound { attenuation, .. } => Some(*attenuation),
+                _ => None,
+            })
+            .flatten()
+        {
+            if mask & 1 != 0 {
+                props.attenuation = a;
+            }
+            return;
+        }
         self.with(|c, _| {
             if let ComponentKind::Sound(s) = &c.kind {
                 let w = &s.props;
@@ -2263,6 +2308,45 @@ mod tests {
                 y: 0.0,
                 z: 0.0
             }
+        );
+    }
+
+    /// `SceneScript_PlayerEngineSound`: its attenuation (mask bit 0 only)
+    /// goes to the ship's sounds, and its `Stop` stops them.
+    #[test]
+    fn the_player_engine_sound_drives_the_ships_sounds() {
+        let sounds = SharedSounds::default();
+        let engine = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Engine".to_vec()),
+            entity_type: entity::SOUND,
+            reference: false,
+            kind: ComponentKind::PlayerEngineSound {
+                attenuation: 0.0,
+                sounds: sounds.clone(),
+            },
+        }));
+        let mut controls = Controls {
+            component: engine.clone(),
+            pool: Rc::default(),
+            spawned: None,
+        };
+        let props = neuron_core::scene_script::entity::AudioProps {
+            attenuation: -12.0,
+            ..Default::default()
+        };
+        controls.set_audio_props(&props, 2);
+        controls.set_audio_props(&props, 1);
+        let mut out = neuron_core::scene_script::entity::AudioProps::default();
+        controls.get_audio_props(&mut out, 1);
+        assert_eq!(out.attenuation, -12.0);
+        engine.borrow_mut().stop(&mut CameraPool::default());
+        assert_eq!(
+            sounds.borrow().commands,
+            [
+                SoundCommand::EngineAttenuation(-12.0),
+                SoundCommand::EngineStop
+            ]
         );
     }
 

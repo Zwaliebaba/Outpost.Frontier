@@ -3885,6 +3885,37 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // `StartEngineSound`'s engines: each engine of the player's equipment,
+    // its companion's loop and rumble sounds, and the ship's nozzles.
+    let cli = core.weapon_data().cli;
+    let engine_sounds = core.link.as_ref().map_or_else(Default::default, |l| {
+        let engines = l
+            .receiver
+            .player
+            .equipment
+            .iter()
+            .filter(|e| {
+                game.archetypes
+                    .equipment
+                    .get(&e.arch_id)
+                    .is_some_and(|a| a.class() == 0xC)
+            })
+            .filter_map(|e| match cli.equipment(e.arch_id) {
+                Some(crate::cli_arch::EqCompanion::Engine(c)) => {
+                    Some((c.character_loop_sound, c.rumble_sound))
+                }
+                _ => None,
+            })
+            .collect();
+        crate::base::location_host::EngineSounds {
+            engines,
+            nozzles: game
+                .archetypes
+                .ships
+                .get(&player_ship_archetype)
+                .map_or(0, |s| s.num_exhaust_nozzles),
+        }
+    });
     // `CheckLaunchEquipment`'s finds in the player's equipment.
     let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
         crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
@@ -3943,6 +3974,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.skip_latch = core.preferences.perf.skip_transition_latch();
         host.dealer_input = Some(core.panel_inputs.borrow().inventory.clone());
         host.launch_equipment = launch_equipment;
+        host.engine_sounds = engine_sounds.clone();
         host.events = Some(&core.events);
         out = Some(f(&mut core.location, &mut server, &mut host));
         change = host.base_change;

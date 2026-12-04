@@ -200,6 +200,10 @@ pub struct ClientLocationHost<'a> {
     pub launch_equipment: LaunchEquipment,
     /// The NavBar's launch since the last take.
     pub launched: Option<super::location_controller::Launch>,
+    /// The player's engines' sounds (`StartEngineSound`).
+    pub engine_sounds: EngineSounds,
+    /// The Gf ship's engine sounds' sources.
+    pub engine_sources: &'a mut BTreeMap<usize, (Option<SourceKey>, Option<SourceKey>)>,
 }
 
 /// What `CheckLaunchEquipment` finds among the player's equipped items.
@@ -259,6 +263,20 @@ pub struct LocationParts {
     pub motions: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: bool,
+    /// The Gf ship's engine sounds' sources (`+0xa4`, `+0xa8`), by
+    /// hardpoint index: the loop's and the rumble's.
+    pub engine_sources: BTreeMap<usize, (Option<SourceKey>, Option<SourceKey>)>,
+}
+
+/// What `FObjectShip::StartEngineSound` reads of the player: each engine
+/// of the player's equipment (`GetPlayerEquipDescListbaseline`, an
+/// `AClassEngine` archetype), its companion's `character_loop_sound` and
+/// `rumble_sound`, in list order, and the ship archetype's
+/// `num_exhaust_nozzles`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineSounds {
+    pub engines: Vec<(u32, u32)>,
+    pub nozzles: i32,
 }
 
 impl LocationParts {
@@ -306,6 +324,8 @@ impl LocationParts {
             events: None,
             launch_equipment: LaunchEquipment::default(),
             launched: None,
+            engine_sounds: EngineSounds::default(),
+            engine_sources: &mut self.engine_sources,
         }
     }
 }
@@ -875,11 +895,66 @@ impl ClientLocationHost<'_> {
         }
     }
 
+    /// `FObjectShip::StartEngineSound` on the Gf ship (nothing without
+    /// it): for every engine of the player's, each `HpEngine0N` hardpoint
+    /// of the ship (N from 1 to the archetype's nozzles) plays the
+    /// engine's loop and rumble sounds looping and positioned at the
+    /// hardpoint's instance (`{0, loop | spatial, position}`); a later
+    /// engine's sources take the earlier one's places without releasing
+    /// them, as the reference's do.
+    fn start_engine_sound(&mut self) {
+        let Some(ship) = self.runtimes.values().find_map(runtime_player_ship) else {
+            return;
+        };
+        let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
+            return;
+        };
+        let mut summary = game_sim::object::bounds::HardpointSummary::default();
+        scene.with_scene(|s| summary.analyze_instance(s, ship));
+        let Some(s) = self.sound.script_sounds() else {
+            return;
+        };
+        for &(loop_sound, rumble) in &self.engine_sounds.engines {
+            for number in 1..=self.engine_sounds.nozzles {
+                let name = format!("HpEngine0{number}");
+                let Some(index) = summary.find_name(name.as_bytes()) else {
+                    continue;
+                };
+                let at = scene.instance_position(summary.entries[index].instance);
+                let position = [at.x, at.y, at.z];
+                let lp = s.play_at(loop_sound, 3, position);
+                let rb = s.play_at(rumble, 3, position);
+                self.engine_sources.insert(index, (lp, rb));
+            }
+        }
+    }
+
     fn apply_sound_commands(&mut self) {
         let commands = std::mem::take(&mut self.sequences.sounds.borrow_mut().commands);
         for command in commands {
             match command {
                 SoundCommand::SnapFade(v) => self.sound.snap_audio_fade(v),
+                SoundCommand::EngineStart => self.start_engine_sound(),
+                SoundCommand::EngineStop => {
+                    // `StopEngineSound`: each source's looping off.
+                    if let Some(s) = self.sound.script_sounds() {
+                        for &(lp, rumble) in self.engine_sources.values() {
+                            for key in [lp, rumble].into_iter().flatten() {
+                                s.set_source_looping(key, false);
+                            }
+                        }
+                    }
+                }
+                SoundCommand::EngineAttenuation(db) => {
+                    // `SetEngineSoundAttenuation`.
+                    if let Some(s) = self.sound.script_sounds() {
+                        for &(lp, rumble) in self.engine_sources.values() {
+                            for key in [lp, rumble].into_iter().flatten() {
+                                s.set_source_db(key, db);
+                            }
+                        }
+                    }
+                }
                 SoundCommand::Play {
                     token,
                     sound_id,

@@ -1274,9 +1274,12 @@ impl GfScript {
                         b"PlayerShipSound",
                     ) =>
                 {
-                    // `SceneScript_PlayerEngineSound`: the player ship's engine
-                    // sound is not the port's in the base (D1711).
-                    None
+                    // `SceneScript_PlayerEngineSound`: the player ship's
+                    // engine sounds, through the host.
+                    make(ComponentKind::PlayerEngineSound {
+                        attenuation: 0.0,
+                        sounds: sc.sounds.clone(),
+                    })
                 }
                 entity::SOUND => {
                     let full = snap.template_name.unwrap_or_default();
