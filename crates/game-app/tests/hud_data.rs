@@ -1062,6 +1062,7 @@ fn the_contact_list_and_the_target_in_flight() {
                     credits: 0,
                     objects: None,
                     fires: &mut Vec::new(),
+                    voices: &mut Vec::new(),
                 },
             );
             // The client's order: the interface's update, then the space

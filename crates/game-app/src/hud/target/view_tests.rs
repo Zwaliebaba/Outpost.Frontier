@@ -313,6 +313,7 @@ fn apply(ui: &mut Ui, world: &mut World, me: ObjHandle) -> Vec<game_sim::protoco
             credits: 0,
             objects: None,
             fires: &mut Vec::new(),
+            voices: &mut Vec::new(),
         },
     )
 }

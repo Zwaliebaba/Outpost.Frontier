@@ -848,6 +848,7 @@ pub fn apply_panel_commands(
         credits,
         objects,
         fires,
+        voices,
     } = client;
     let mut out = Vec::new();
     // `GetAimPoint` of the targetable objects, where the fire commands aim.
@@ -1071,6 +1072,9 @@ pub fn apply_panel_commands(
         && let Some(ship) = ship
         && let Some(scanned) = crate::neuronet::scanner::scan_target(world, ship)
     {
+        // `NnVoiceEnqueue("scanning_cargo", 0)` once the target is a
+        // ship-like one, before the scan.
+        voices.push((neuron_core::id::create_id(b"scanning_cargo"), false));
         {
             common_client(&mut out, scanned.message);
             if let Some((cargo, archetype)) = scanned.cargo {
@@ -1248,6 +1252,9 @@ pub struct PlayerCommandState<'a> {
     /// The fire commands taken, for the space state to fire
     /// (`CliShipFireWeapons`, D1287).
     pub fires: &'a mut Vec<fire::FireRequest>,
+    /// The NeuroNet voice lines asked for (`NnVoiceEnqueue`; the client's
+    /// [`crate::client::ClientCore::nn_voice_requests`]).
+    pub voices: &'a mut Vec<(u32, bool)>,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

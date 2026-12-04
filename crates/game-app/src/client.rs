@@ -1151,6 +1151,7 @@ impl RequestParts<'_> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut fires,
+                voices: &mut *self.nn_voice_requests,
             },
         );
         for message in messages {
@@ -2260,6 +2261,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 credits: player.credits,
                 objects: Some(&link.receiver.objects),
                 fires: &mut core.hud_fires,
+                voices: &mut core.nn_voice_requests,
             },
         );
         for message in messages {
