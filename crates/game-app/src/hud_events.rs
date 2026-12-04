@@ -381,6 +381,12 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         return crate::neuronet::mission_vendor::on_event(ui, node, msg);
     }
     if ui
+        .widget::<crate::neuronet::ship_trader::NnShipTrader>(node)
+        .is_some()
+    {
+        return crate::neuronet::ship_trader::on_event(ui, node, msg);
+    }
+    if ui
         .widget::<crate::neuronet::scanner::NnScanner>(node)
         .is_some()
     {
