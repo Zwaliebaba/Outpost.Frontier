@@ -292,6 +292,8 @@ pub struct SceneNote {
     pub id: u32,
     pub kind: i32,
     pub pos: [f32; 3],
+    /// `get_orientation`'s rows (the debris' tumble, D1438).
+    pub orient: [[f32; 3]; 3],
     pub dist: f32,
     pub queued: bool,
     pub lod: f32,
@@ -635,6 +637,7 @@ impl SpaceScene {
                 id: object.id,
                 kind: if ship { 1 } else { 2 },
                 pos: [pose.position.x, pose.position.y, pose.position.z],
+                orient: pose.orientation.m,
                 dist: frame
                     .camera
                     .map_or(-1.0, |camera| distance(camera, pose.position)),

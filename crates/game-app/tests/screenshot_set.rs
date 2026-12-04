@@ -421,7 +421,8 @@ fn the_reported_scenes_space_records() {
         let Some((port_run, cpp_run, label)) = &s.runs else {
             continue;
         };
-        if !label.starts_with("approach") && s.name != "combat" {
+        if !label.starts_with("approach") && s.name != "combat" && !s.name.starts_with("explosion")
+        {
             continue;
         }
         let (cpp, port) = (
@@ -471,18 +472,32 @@ fn the_reported_scenes_space_records() {
                     );
                 }
             }
+            // The explosion series (D1438) lists every object kind (the
+            // bolts and the debris among them) with its orientation.
+            let explosion = s.name.starts_with("explosion");
             let ships: Vec<&String> = recs
                 .iter()
-                .filter(|l| l.contains(r#""rec":"spaceobj""#) && field(l, "kind") == "1")
+                .filter(|l| {
+                    l.contains(r#""rec":"spaceobj""#) && (explosion || field(l, "kind") == "1")
+                })
                 .collect();
             let drawn = ships
                 .iter()
                 .filter(|l| field(l, "queued") == "true")
                 .count();
-            println!("  {side} ships: {} looked at, {drawn} drawn", ships.len());
+            println!(
+                "  {side} {}: {} looked at, {drawn} drawn",
+                if explosion { "objects" } else { "ships" },
+                ships.len()
+            );
             for l in ships {
+                let orient = if explosion {
+                    format!(" kind {} orient {}", field(l, "kind"), field(l, "orient"))
+                } else {
+                    String::new()
+                };
                 println!(
-                    "    id {} pos {} dist {} drawn {} lod {} render {}{}",
+                    "    id {} pos {} dist {} drawn {} lod {} render {}{}{orient}",
                     field(l, "id"),
                     field(l, "pos"),
                     field(l, "dist"),

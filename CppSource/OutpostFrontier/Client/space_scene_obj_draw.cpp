@@ -1305,6 +1305,8 @@ namespace
         J.Uint("id", Go->get_id());
         J.Int("kind", Go->ManagerKind);
         J.FloatArray("pos", P, 3);
+        // D1438: the object's orientation, rows (the debris' tumble).
+        J.FloatArray("orient", reinterpret_cast<float const*>(&Go->get_orientation()), 9);
         J.Float("dist", static_cast<float>(std::sqrt(Dx * Dx + Dy * Dy + Dz * Dz)));
         J.Bool("queued", bQueued);
         J.Float("render", Render);
