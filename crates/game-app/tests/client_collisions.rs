@@ -213,3 +213,105 @@ fn a_collision_tells_both_ships_where_it_struck() {
     }
     assert!(hits.munitions.is_empty());
 }
+
+/// D1423: the player's ship shows its own surface hit only with
+/// `SURFACE_HIT_EFFECTS` on and its splash only with `SPLASH_HIT_EFFECTS`
+/// on (off by default); another ship shows both, and the picks draw the
+/// same either way.
+#[test]
+fn the_players_own_hits_follow_the_hit_effect_options() {
+    use game_app::cli_arch::CliArchDb;
+    use game_app::effect_arch::EffectArchDb;
+    use game_app::effect_spawn::SpawnOptions;
+    use game_app::hit_effects::{HitCx, HitEffects};
+    use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+    use game_app::space_effects::SpaceEffects;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config");
+    let source = Host::new(root.join("data"));
+    let mut strings = world.data().strings.clone();
+    let db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let cli = CliArchDb::from_config(&source, &config);
+    let shooter = ship(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let target = ship(&mut world, system, Vector::new(0.0, 0.0, -200.0));
+    let shooter_id = world.get(shooter).expect("shooter").simple.id;
+    let target_id = world.get(target).expect("target").simple.id;
+    let munition = create_id(b"veilborn_torpedo01_rtc_ammo");
+    world
+        .create_bullet(
+            system,
+            &ProjectileSpawn {
+                archetype: munition,
+                owner: shooter_id,
+                position: Vector::new(0.0, 0.0, -30.0),
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(0.0, 0.0, -600.0),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the bullet");
+    let (_, hits) = run_hits(&mut world, system, 30);
+    let [hit] = hits.as_slice() else {
+        panic!("one munition hit: {hits:?}");
+    };
+    // The target's shield takes the hit, and shield hits draw nothing yet
+    // (D1423): the test moves it to the hull.
+    let hit = &MunitionHit {
+        target_sub: 1,
+        ..*hit
+    };
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id: target_id,
+            kind: ClientObjectKind::Ship,
+            archetype: 0,
+            handle: Some(target),
+            remote_physics: false,
+        },
+        &world,
+    );
+    // The effects one hit makes, and the draws it takes, with the target
+    // the player's ship or not and the two options.
+    let effects_of = |player: bool, surface: bool, splash: bool| {
+        let mut effects = SpaceEffects::default();
+        let mut fx = game_app::fx_host::no_fx();
+        let mut rng = neuron_core::rng::CrtRand::default();
+        let mut cx = HitCx {
+            world: &world,
+            objects: &objects,
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            rng: &mut rng,
+            player: player.then_some(target),
+            surface_hits: surface,
+            splash_hits: splash,
+        };
+        HitEffects::default().slot_1a4(hit, &mut cx);
+        (effects.live(), rng.rand())
+    };
+    // Another ship's hit: the surface effect and the splash, whatever
+    // the options.
+    let (all, next) = effects_of(false, false, false);
+    assert_eq!(all, 2, "another ship shows its hit");
+    // The player's own hit: the defaults (surface on, splash off) show
+    // the surface effect only; both off nothing; both on everything.
+    let (defaults, next_defaults) = effects_of(true, true, false);
+    let (none, next_none) = effects_of(true, false, false);
+    let (splash, _) = effects_of(true, false, true);
+    let (both, _) = effects_of(true, true, true);
+    assert_eq!((defaults, none, splash, both), (1, 0, 1, 2));
+    // The picks draw the same whatever is shown.
+    assert_eq!((next, next_defaults), (next_none, next_none));
+}
