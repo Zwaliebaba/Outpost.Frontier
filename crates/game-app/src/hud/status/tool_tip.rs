@@ -12,7 +12,7 @@ use neuron_client::ui::services::{HoverKey, ToolTipHover};
 use neuron_client::ui::tree::Ui;
 
 /// `SUBOBJ_ID_NONE`.
-pub const SUBOBJ_ID_NONE: u16 = 0xffff;
+pub const SUBOBJ_ID_NONE: u16 = game_sim::equip::SUBOBJ_ID_NONE;
 
 /// What `PickSubTarget` answers: the last part the cursor's sphere test
 /// hit, the string id of its name (`Result`, 0 when nothing was hit) and

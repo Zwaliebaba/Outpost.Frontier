@@ -325,7 +325,7 @@ fn ship_target(world: &World, me: ObjHandle) -> Option<ObjHandle> {
 }
 
 #[test]
-fn the_update_clears_a_cloaked_or_far_target_and_keeps_a_near_one() {
+fn the_update_clears_a_lost_cloaked_or_far_target_and_keeps_a_near_one() {
     let mut world = crate::player_behavior::formation_tests::world();
     let me = ship_at(&mut world, 1, Vector::ZERO);
     let near = ship_at(&mut world, 2, Vector::new(0.0, 0.0, 9000.0));
@@ -344,9 +344,14 @@ fn the_update_clears_a_cloaked_or_far_target_and_keeps_a_near_one() {
     for _ in 0..30 {
         ui.update_all(FRAME);
     }
-    for (other, kept) in [(near, true), (far, false), (cloaked, false)] {
+    // `SyncPlayerTarget`'s test: a near target without a client object.
+    let ghost = ship_at(&mut world, 5, Vector::new(0.0, 0.0, 700.0));
+    for (other, kept) in [(near, true), (far, false), (cloaked, false), (ghost, false)] {
         target(&mut world, me, other);
-        let view = view_of(&mut world, me);
+        let view = view_of(&mut world, me).map(|mut v| {
+            v.lost = other == ghost;
+            v
+        });
         set_player_target(&mut ui, id, Some(view));
         ui.update_all(FRAME);
         let t = ui.widget::<HudTarget>(id).unwrap();
@@ -392,4 +397,35 @@ fn the_clear_waits_for_the_target_it_was_made_for() {
     assert!(apply(&mut ui, &mut world, me).is_empty());
     assert_eq!(ship_target(&world, me), Some(near));
     assert_eq!(ui.widget::<HudTarget>(id).unwrap().pending_lost_clear, None);
+}
+
+/// `SyncPlayerTarget`'s `CShip::VerifyTarget`: without a target the
+/// sub-target is reset; with one, a sub-target whose instance is not under
+/// the target's root instance (an unknown part, an object that is not
+/// equipped) is reset, the root itself (1) kept while the target has an
+/// instance.
+#[test]
+fn verify_target_resets_a_sub_target_not_on_the_target() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let other = ship_at(&mut world, 2, Vector::new(0.0, 0.0, 500.0));
+    let sub = |world: &World| world.get(me).unwrap().as_ship().unwrap().sub_target;
+    let set_sub = |world: &mut World, s: u16| {
+        world.get_mut(me).unwrap().as_ship_mut().unwrap().sub_target = s;
+    };
+    // No target.
+    set_sub(&mut world, 0x40);
+    world.verify_target(me);
+    assert_eq!(sub(&world), SUBOBJ_ID_NONE);
+    // A target and an equipment id it does not carry.
+    target(&mut world, me, other);
+    set_sub(&mut world, 0x40);
+    world.verify_target(me);
+    assert_eq!(sub(&world), SUBOBJ_ID_NONE);
+    // The root: kept when the target has its instance, else reset.
+    set_sub(&mut world, 1);
+    world.verify_target(me);
+    let rooted = world.get(other).unwrap().engine.instance.is_some();
+    assert_eq!(sub(&world), if rooted { 1 } else { SUBOBJ_ID_NONE });
+    assert!(!world.is_descendant(None, None));
 }

@@ -25,8 +25,8 @@
 //! - [`SpaceEnvironment`] (client state 2, `SpaceApp`):
 //!   [`crate::space_state::enter_space`], then stream B's
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
-//!   [`crate::space_state::update`]; its flight frame's HUD, letterbox and
-//!   panel flags stay false for now (D1112).
+//!   [`crate::space_state::update`]; its flight frame reads the HUD
+//!   status panel's views, the letterbox and the bar's open panel.
 //! - [`Gameflow`] (client state 3, `GF`, a base, stream C's P5.9): its
 //!   first frame enters the player's base through the location controller
 //!   (`crate::base::gameflow`), each later frame steps it, and `Destroy`
@@ -451,6 +451,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The client's copies the panels' inputs are filled from (the
     /// infocard map, the docked base's market view and system object).
     pub panel_sources: crate::neuronet::panel_sources::PanelSources,
+    /// `G_KnowledgeMap`: `NnSystemInit` reads it, `NnSystemShutdown`
+    /// frees it.
+    pub knowledge_map: Option<crate::neuronet::knowledge_map::KnowledgeMap>,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
@@ -605,6 +608,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
+                knowledge_map: None,
                 nn_arrival_text: None,
                 ship_cameras: None,
                 weapon_data: None,
@@ -636,8 +640,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
 impl<C: Clock> ClientCore<'_, C> {
     /// The bar's panel maker over [`Self::panel_inputs`], once
     /// `NnSystemInit` made the bar, and `NnSystemInit`'s
-    /// `InfocardMapCreate` (the infocard map read through the session's
-    /// data).
+    /// `KnowledgeMapCreate` and `InfocardMapCreate` (the two maps read
+    /// through the session's data).
     fn install_panel_maker(&mut self, ui: &mut Ui) {
         crate::neuronet::main_button::set_panel_maker(
             ui,
@@ -646,11 +650,42 @@ impl<C: Clock> ClientCore<'_, C> {
                 &self.panel_inputs,
             ))),
         );
-        let source = self
-            .session
-            .as_deref()
-            .and_then(|s| s.world_ref().data_source());
+        let world = self.session.as_deref().map(|s| s.world_ref());
+        let source = world.and_then(|w| w.data_source());
+        // `KnowledgeMapCreate`: unless it exists; empty without the file.
+        if self.knowledge_map.is_none() {
+            use crate::neuronet::knowledge_map::{KNOWLEDGE_MAP_INI, KnowledgeMap};
+            let text = source.and_then(|s| s.read(KNOWLEDGE_MAP_INI));
+            self.knowledge_map = Some(match (text, world) {
+                (Some(text), Some(world)) => KnowledgeMap::load(&text, &world.data().reputation),
+                _ => KnowledgeMap::default(),
+            });
+        }
         self.panel_sources.load_infocard_map(source);
+    }
+
+    /// The windows' reveals since the last time
+    /// ([`crate::client_services::ClientServiceState::reveals`]), in
+    /// order: each key's lines marked in the player's visit map through
+    /// the KnowledgeMap (`KnowledgeMapReveal`; nothing without one) and
+    /// each change sent to the server (`SetPlayerVisitFlagsbaseline`'s
+    /// notice).
+    pub(crate) fn apply_knowledge_reveals(&mut self) {
+        let reveals = std::mem::take(&mut self.services.borrow_mut().reveals);
+        let (Some(map), Some(link)) = (self.knowledge_map.as_ref(), self.link.as_mut()) else {
+            return;
+        };
+        let mut notices = Vec::new();
+        for key in reveals {
+            map.mark_known(key, &mut link.receiver.player.visited, &mut notices);
+        }
+        for data in notices {
+            link.send(ToServer::Common(
+                game_sim::protocol::CommonMessage::SetVisitedState(
+                    game_sim::protocol::common::SetVisitedState { data },
+                ),
+            ));
+        }
     }
 
     /// Before the bar's frame and the commands that reach it: the gates its
@@ -1231,6 +1266,18 @@ impl RequestParts<'_> {
                 down,
             } => {
                 let ship = self.player_ship();
+                // The view at the click: the space state's listener camera
+                // (its active camera), star system and the player's ship,
+                // as `Render` reads them (D1283).
+                let live = self.space.as_deref().and_then(|app| {
+                    app.cameras
+                        .active_camera()
+                        .map(|c| crate::hud::targetable_objects::PickView {
+                            listener: c.camera,
+                            system: app.system,
+                            ship,
+                        })
+                });
                 let (Some(session), Some(link)) = (self.session.as_deref_mut(), self.link.as_mut())
                 else {
                     return;
@@ -1241,6 +1288,7 @@ impl RequestParts<'_> {
                     window,
                     cursor,
                     down,
+                    live,
                     world,
                     &link.receiver.objects,
                 ) {
@@ -2245,6 +2293,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let core = &mut self.core;
         // The panels' `SetGameSessionFlags` calls, in order: the client's
         // word and each new word sent to the server.
+        core.apply_knowledge_reveals();
         let writes = std::mem::take(&mut core.services.borrow_mut().session_writes);
         if let Some(link) = core.link.as_mut() {
             let packets = crate::session_flags::apply_writes(
@@ -2308,6 +2357,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // The fade as the earlier frames left it (`OracleFade`).
+        let fade = &core.cinema.fade;
+        run.script.set_fade(fade.level, fade.target, fade.colour);
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
         neuron_core::rng::set_draw_frame(core.frame);
@@ -2956,7 +3008,8 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// The weapons' data: `OutpostFrontier.ini`'s `[Data] effects` and
-    /// `[Data] equipment` files over the session's data root, read the
+    /// `[Data] equipment` files and `fx\lightanim.ini` over the session's
+    /// data root, read the
     /// first time a session has them (the effect names interned in a copy
     /// of the world's string cache, the sound names taken as known); empty
     /// without.
@@ -2987,6 +3040,17 @@ impl<C: Clock> ClientCore<'_, C> {
                     lights: std::rc::Rc::new(crate::equip_light::LightArchDb::from_config(
                         source, &config,
                     )),
+                    light_anims: std::rc::Rc::new(
+                        source
+                            .read(crate::game_light::LIGHT_ANIM_PATH)
+                            .map(|bytes| {
+                                crate::game_light::LightAnimDb::load(
+                                    crate::game_light::LIGHT_ANIM_PATH,
+                                    bytes,
+                                )
+                            })
+                            .unwrap_or_default(),
+                    ),
                 }
             }));
         }
@@ -3079,10 +3143,10 @@ fn beam_texture<I: Interface, C: Clock>(
 /// The frame's values the player's mouse flight reads (`FlightFrame`):
 /// the interface's hover, cursor and surface, the mouse buttons, the capped
 /// frame time (zero while paused; the caller adds the inverse-mouse
-/// option), and the client's letterbox (`IsLetterboxVisible`, which the
-/// script camera raises). The HUD's turret and rear views (P5.7) and the
-/// NeuroNet main button's panel (P5.10) stay false until those packages
-/// (D1112).
+/// option), the client's letterbox (`IsLetterboxVisible`, which the
+/// script camera raises), the HUD status panel's turret and rear views
+/// (`HudStatusIsTurretView`, `HudStatusIsRearView`) and the NeuroNet main
+/// button's open panel (`NnMainButtonHasActivePanel`).
 fn flight_frame<C: Clock>(
     ui: Option<&mut Ui>,
     core: &ClientCore<'_, C>,
@@ -3102,6 +3166,9 @@ fn flight_frame<C: Clock>(
         frame.cursor = ui.cursor;
         let s = ui.camera.surface;
         frame.surface = (s.width, s.height);
+        (frame.turret_view, frame.rear_view) = crate::hud::status_views(ui);
+        frame.main_button_panel =
+            crate::neuronet::main_button::has_active_panel(ui, core.nn_main_button);
     }
     frame
 }
@@ -3203,6 +3270,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
+        app.effects.light_anims = Some(app.weapon_data.light_anims.clone());
         // `G_SpaceColor` as the last space state left it.
         app.space_color = cx.core.space_color;
         app.clear_color = cx.core.space_color;
@@ -3876,8 +3944,11 @@ fn with_client_sounds<I: Interface, C: Clock>(
 }
 
 /// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
-/// without an interface) and its mission message.
+/// without an interface), its two maps, the story star and its mission
+/// message.
 fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    // The reveals made before the shutdown, while the map exists.
+    cx.core.apply_knowledge_reveals();
     if let Some(ui) = cx.interface.ui() {
         crate::neuronet::system_shutdown(
             ui,
@@ -3885,8 +3956,21 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
             &mut cx.core.nn_arrival_text,
         );
     }
-    // `InfocardMapDestroy`.
+    // `KnowledgeMapDestroy`, `InfocardMapDestroy`.
+    cx.core.knowledge_map = None;
     cx.core.panel_sources.free_infocard_map();
+    // `StoryStarReset`: the queue (unless kept) and the banner.
+    {
+        let single = !cx.core.multiplayer;
+        let core = &mut cx.core;
+        let mut host = ClientStoryHost {
+            ui: cx.interface.ui(),
+            world: core.session.as_deref_mut().map(|s| s.world()),
+            single,
+            sends: Vec::new(),
+        };
+        core.story_star.reset(&mut host);
+    }
     // `NnMissionMessageDestroy`, last.
     cx.destroy_mission_message();
 }

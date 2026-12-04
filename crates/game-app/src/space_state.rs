@@ -180,6 +180,31 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
     }
 }
 
+/// The landing part of each ship's update (`Action_Land::update` from the
+/// ship's `ActionDB`): each landing's clock runs by the step; once it is
+/// due the player's ship asks for the dock's base (`SetPendingLandBase`)
+/// and the action goes; any other ship's (`Slot15c(true)`: the game object
+/// done, its collisions already off) goes too, the server destroying the
+/// ship (D1290). A ship that is gone takes its landing with it.
+pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
+    let lands = std::mem::take(&mut receiver.lands);
+    for (id, player) in lands {
+        let Some(h) = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle) else {
+            continue;
+        };
+        match world.land_update(h, dt) {
+            None if world.land_state(h).is_some() => receiver.lands.push((id, player)),
+            None => {}
+            Some(base) => {
+                if player {
+                    receiver.player.pending_land_base = base;
+                }
+                world.end_land(h);
+            }
+        }
+    }
+}
+
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
 /// with its body's parameters ([`crate::jump::switch_system`]), the old
@@ -539,6 +564,18 @@ pub fn update_scene<T>(
         app.scene
             .set_stars(file.as_ref(), &path, star_arch.as_deref());
     }
+    // `GameLightTickAll(dt)` with `LIGHTING` on, before the grid's
+    // rebuild: the effects' lights follow their instances and animate.
+    if lighting.lighting {
+        let host = crate::space_effects::ObjectEffects {
+            objects: &link.receiver.objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        app.effects.game_lights.tick_all(dt, &host);
+    }
+    app.scene.lights.game = app.effects.game_lights.enabled_lights();
     let objects = &link.receiver.objects;
     let pieces: Vec<_> = app
         .destruction
@@ -546,6 +583,12 @@ pub fn update_scene<T>(
         .iter()
         .filter_map(|d| d.split.map(|(owner, part)| (d.key, owner, part)))
         .collect();
+    // `SpaceObjDrawPass`'s jump arm: the player's jump in the tunnel, and
+    // its colour.
+    let in_tunnel = link
+        .receiver
+        .jumps
+        .player_in_tunnel(link.receiver.player.character_id);
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -560,6 +603,7 @@ pub fn update_scene<T>(
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
         pieces: &pieces,
+        jump_tunnel: in_tunnel.is_some(),
     };
     let player = frame.player;
     let first_person = frame.first_person;
@@ -581,9 +625,15 @@ pub fn update_scene<T>(
         .collect();
     app.effects.light_db = Some(app.weapon_data.lights.clone());
     update_suns(app, link, world, player, first_person, camera, dt);
-    // The end of `DrawScene`: the colour the next frame clears with.
+    // The end of `DrawScene`: the colour the next frame clears with. The
+    // jump arm runs no `DrawScene`: its `JumpShipEffectColor`, when there is
+    // one, is the clear colour, else the colour stays.
     app.clear_color = app.clear_next;
-    app.clear_next = next_clear_color(app);
+    app.clear_next = match in_tunnel {
+        Some(Some(color)) => color,
+        Some(None) => app.clear_next,
+        None => next_clear_color(app),
+    };
 }
 
 /// The suns' effects for the frame: each star's kept state made from what
@@ -1210,6 +1260,7 @@ where
         // `ActionDB` and `FClientDebrisGameobj::update`).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
+        update_lands(&mut link.receiver, world, dt);
         // `TradeLaneDetachTick(dt)` after the collision pass.
         let receiver = &mut link.receiver;
         let view = crate::tradelane::LaneView {

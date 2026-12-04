@@ -116,6 +116,49 @@ impl Frame {
     }
 }
 
+/// `ShipInverseFrame`: the rigid inverse of `rotation` and `position`
+/// (the transposed rotation, the position rotated by it and negated).
+fn rigid_inverse(rotation: &Matrix, position: Vector) -> neuron_core::math::Transform {
+    let r = transpose_transform(rotation, position);
+    neuron_core::math::Transform::new(
+        rotation.transpose(),
+        Vector {
+            x: -r.x,
+            y: -r.y,
+            z: -r.z,
+        },
+    )
+}
+
+/// `GfShipMountOffset(summary, "HpMount", ship)`: the compound offset of a
+/// script's `PlayerShip` entity, the ship's frame seen from its `HpMount`
+/// hardpoint (the hardpoint's local frame inverted, times its instance's
+/// inverse transform, times the ship's); the identity without the
+/// hardpoint.
+#[must_use]
+pub fn ship_mount_offset(scene: &neuron_core::scene::Engine, ship: Option<InstanceId>) -> Frame {
+    let mut summary = HardpointSummary::default();
+    summary.analyze_instance(scene, ship);
+    let Some(index) = summary.find_name(b"HpMount") else {
+        return Frame::IDENTITY;
+    };
+    let entry = &summary.entries[index];
+    let hp = scene.instance_transform(entry.instance);
+    let root = scene.instance_transform(ship);
+    let relative =
+        neuron_core::math::mul_transform(&rigid_inverse(&hp.rotation, hp.translation), &root);
+    let local = rigid_inverse(&entry.info.orientation(), entry.info.position());
+    let result = neuron_core::math::mul_transform(&local, &relative);
+    Frame {
+        pos: [
+            result.translation.x,
+            result.translation.y,
+            result.translation.z,
+        ],
+        orient: words(&result.rotation),
+    }
+}
+
 fn mat(w: &[f32; 9]) -> Matrix {
     Matrix {
         m: [[w[0], w[1], w[2]], [w[3], w[4], w[5]], [w[6], w[7], w[8]]],
@@ -2193,6 +2236,34 @@ mod tests {
         let o = frame.orient_from_frame(&Frame::IDENTITY.orient);
         assert_eq!(o, frame.orient);
         assert_eq!(frame.orient_to_frame(&o), Frame::IDENTITY.orient);
+    }
+
+    /// `GfShipMountOffset`: the identity without an `HpMount` hardpoint;
+    /// `ShipInverseFrame` undoes its frame.
+    #[test]
+    fn the_ship_mount_offset_and_its_inverse_frame() {
+        let mut scene = neuron_core::scene::Engine::new();
+        scene.add_component(Box::new(neuron_core::scene::Hardpoints::new()));
+        assert_eq!(ship_mount_offset(&scene, None), Frame::IDENTITY);
+        let rotation = Matrix {
+            m: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let position = Vector {
+            x: 3.0,
+            y: -2.0,
+            z: 5.0,
+        };
+        let frame = neuron_core::math::Transform::new(rotation, position);
+        let undone = neuron_core::math::mul_transform(&rigid_inverse(&rotation, position), &frame);
+        assert_eq!(undone.rotation, Matrix::IDENTITY);
+        assert_eq!(
+            undone.translation,
+            Vector {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0
+            }
+        );
     }
 
     #[test]
