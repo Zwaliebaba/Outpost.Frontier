@@ -54,6 +54,23 @@ pub struct MarketGood {
     pub min_rep: f32,
 }
 
+/// A market good's price: `ftol(price * multiplier)`, stored as a float.
+/// The product of two floats is exact in a double; at the x87's 24 bits
+/// (`x87_single_precision`) the `FMUL` rounds it to a float's mantissa
+/// first, so a product within 2^-24 below an integer truncates to that
+/// integer (D1150).
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+pub fn market_price(price: f32, multiplier: f32, x87_single_precision: bool) -> f32 {
+    let exact = f64::from(price) * f64::from(multiplier);
+    let product = if x87_single_precision {
+        f64::from(exact as f32)
+    } else {
+        exact
+    };
+    trunc_to_i32(product) as f32
+}
+
 /// A room as the base list names it (`RoomData::init`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
@@ -255,13 +272,20 @@ impl BaseDataList {
         }
     }
 
-    /// `load_market_data(path)`.
+    /// `load_market_data(path)`. With `x87_single_precision` each price's
+    /// product is rounded to 24 bits before it is truncated, as the C++
+    /// client's load after Direct3D 8's `CreateDevice` rounds it (the
+    /// precision control left at 24 bits), which its single-player
+    /// in-process server shares (the owner's decision of 2026-11-30,
+    /// D1150); else the product is exact, as a dedicated server's load at
+    /// 53 bits keeps it.
     pub fn load_market_data(
         &mut self,
         source: &dyn DataSource,
         path: &[u8],
         universe: &Universe,
         goods: &GoodList,
+        x87_single_precision: bool,
         reports: &mut Reports,
     ) {
         let Some(mut reader) = open_ini(source, path) else {
@@ -351,10 +375,9 @@ impl BaseDataList {
                             || rep != -1.0);
                     if let (true, Some(index), Some(info)) = (keep, current, goods.find_by_id(good))
                     {
-                        let product = f64::from(info.price) * f64::from(price_mult);
                         let entry = MarketGood {
                             good_id: good,
-                            price: trunc_to_i32(product) as f32,
+                            price: market_price(info.price, price_mult, x87_single_precision),
                             min_inventory,
                             max_inventory,
                             transaction: TransactionType(transaction),
@@ -377,5 +400,22 @@ impl BaseDataList {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::market_price;
+
+    /// Boron at `he01_01_base`: 120 times 1.29999995 is 155.99999427, 156
+    /// at the x87's 24 bits and 155 exact (D1150).
+    #[test]
+    fn a_product_just_below_an_integer_rounds_up_only_at_24_bits() {
+        let multiplier = f32::from_bits(0x3fa6_6666);
+        assert_eq!(market_price(120.0, multiplier, true), 156.0);
+        assert_eq!(market_price(120.0, multiplier, false), 155.0);
+        // Elsewhere both agree.
+        assert_eq!(market_price(100.0, 1.5, true), 150.0);
+        assert_eq!(market_price(100.0, 1.5, false), 150.0);
     }
 }

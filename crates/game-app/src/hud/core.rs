@@ -19,9 +19,10 @@ use neuron_client::ui::control::{WinControl, base};
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::pulse::palette;
-use neuron_client::ui::quad_batch::DEFAULT_FRAME;
+use neuron_client::ui::quad_batch::{DEFAULT_FRAME, QuadBatcher};
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
 use neuron_client::ui::widescreen::{Surface, equivalent_surface_width};
+use neuron_client::ui::win3d_immediate::rs;
 use neuron_core::hash::name_crc32;
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
@@ -277,7 +278,12 @@ pub fn bar_records(
     records
 }
 
-/// A bar's chips queued on the `core_bars` list with the default frame.
+/// `D3DCMP_ALWAYS`, the depth function forced around the bars' flush.
+const CMP_ALWAYS: u32 = 8;
+
+/// A bar's chips queued on the `core_bars` list with the default frame,
+/// then that list flushed in place with the depth function forced to
+/// `ALWAYS` (`G_HudCoreListKey` is -1, the current list's key).
 fn draw_bar(host: &mut dyn DrawHost, surface: &Surface, bar: (f32, u32), ratio: f32) {
     let quads = host.quads();
     quads.set_material_key(name_crc32(b"core_bars"));
@@ -285,6 +291,7 @@ fn draw_bar(host: &mut dyn DrawHost, surface: &Surface, bar: (f32, u32), ratio: 
     for record in bar_records(surface, bar.0, bar.1, ratio) {
         quads.append_record(record);
     }
+    host.flush_quads_with_state(QuadBatcher::CURRENT_LIST, rs::ZFUNC, CMP_ALWAYS);
 }
 
 /// `SetNumberText(format)` on a read-out.
@@ -563,6 +570,34 @@ mod tests {
         }
     }
 
+    /// A batcher host that logs each in-place flush: the key, the state
+    /// and value forced, and the records then queued on `core_bars`. The
+    /// lists stay queued, as no device draws them.
+    #[derive(Default)]
+    struct FlushLog {
+        quads: QuadHost,
+        flushes: Vec<(u32, u32, u32, usize)>,
+    }
+
+    impl DrawHost for FlushLog {
+        fn quads(&mut self) -> &mut neuron_client::ui::quad_batch::QuadBatcher {
+            &mut self.quads.quads
+        }
+
+        fn flush_quads_with_state(&mut self, key: u32, state: u32, value: u32) {
+            let queued = self
+                .quads
+                .quads
+                .list(name_crc32(b"core_bars"))
+                .map_or(0, |l| l.live.iter().map(|n| n.records.len()).sum());
+            self.flushes.push((key, state, value, queued));
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
     fn make() -> (Ui, NodeId) {
         let mut ui = Ui::new(Surface::new(1024, 768));
         ui.services = Box::new(Player);
@@ -633,10 +668,11 @@ mod tests {
     #[test]
     fn draw_queues_the_bars_and_sets_the_read_outs_once() {
         let (mut ui, id) = make();
-        let mut host = QuadHost::default();
+        let mut log = FlushLog::default();
+        let host = &mut log;
         let mut draw = |ui: &mut Ui, input: Option<CoreInput>| {
             set_input(ui, id, input);
-            ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
+            ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut *host));
         };
         // Without a ship: the boxes and the mesh only.
         draw(&mut ui, None);
@@ -678,8 +714,20 @@ mod tests {
             .widget::<TextControlWidget>(velocity)
             .and_then(|t| t.text.text.text().map(String::from_utf16_lossy));
         assert_eq!(shown.as_deref(), Some("IDS?"));
-        // Three draws with a ship: the three bars' chips each time.
-        let list = host
+        // Three draws with a ship: each bar's list flushed in place after
+        // its chips, under the depth function `ALWAYS`.
+        let flushes: Vec<_> = (0..3)
+            .flat_map(|draw| {
+                [16, 9, 1].iter().scan(draw * 26, |queued, chips| {
+                    *queued += chips;
+                    Some((QuadBatcher::CURRENT_LIST, rs::ZFUNC, CMP_ALWAYS, *queued))
+                })
+            })
+            .collect();
+        assert_eq!(log.flushes, flushes);
+        // The three bars' chips each time.
+        let list = log
+            .quads
             .quads
             .list(name_crc32(b"core_bars"))
             .expect("the core bars' list");

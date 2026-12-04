@@ -12,10 +12,10 @@
 //!
 //! The port: the construction (`Create`), [`open`] (`NnConfirmOpen`'s
 //! find, make, offset and mouse capture), [`open_formatted`], `SetProperty`'s clicks and
-//! offset, `OnEvent`'s answers and the answer's close (`Answer`). Left for
-//! later (D1190): `Draw`'s overlay batch flush (`Win3DFlushBeforeOverlayDraw`),
-//! the invalid button's report and `SetProperty(0xf003)`, which no ported
-//! window sends.
+//! offset, `OnEvent`'s answers, the answer's close (`Answer`) and `Draw`'s
+//! overlay batch flush (`Win3DFlushBeforeOverlayDraw`), and the invalid
+//! button's report. `SetProperty(0xf003)` (a no, as `OnEvent(0xf)`) is
+//! answered as the reference's; no ported window sends it.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -254,7 +254,10 @@ impl Widget for NnConfirm {
         }
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `Draw`: the overlay batch flushed (`Win3DFlushBeforeOverlayDraw`),
+    /// then `WinControl`'s.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        host.flush_before_overlay();
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
@@ -277,7 +280,10 @@ impl Widget for NnConfirm {
             } else if Some(from) == self.no_box {
                 0
             } else {
-                // "Invalid button in confirmation dialog" (D1190).
+                neuron_core::diag::dump(
+                    neuron_core::diag::DumpFlags::ERROR,
+                    "Client\\nn\\NN_LoadSave.cpp(1455) : *** ERROR: Invalid button in confirmation dialog\n",
+                );
                 return 0;
             };
             self.answer = Some(answer);
