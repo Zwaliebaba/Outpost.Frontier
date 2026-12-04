@@ -73,7 +73,8 @@ use super::upload::{DEFAULT_BUFFER_STATE, UploadRing, buffer};
 use super::{AdapterChoice, Context, Gpu, GpuError, RenderTarget, release_barrier, transition};
 use crate::render::ff::buffers::{BufferEvent, IndexSource, VbHandle};
 use crate::render::ff::device::{
-    Backend, Clear, ClearFlags, DrawPacket, IndexData, ResourceEvent, VertexData, Viewport,
+    Backend, BackendCounters, Clear, ClearFlags, DrawPacket, IndexData, ResourceEvent, VertexData,
+    Viewport,
 };
 use crate::render::ff::gamma::GammaRamp;
 use crate::render::ff::geometry::Primitive;
@@ -248,6 +249,8 @@ pub struct D3d12Backend {
     ex: ex::ExGpu,
     /// Calls that failed, in order.
     pub errors: Vec<GpuError>,
+    /// The work counted for the frame timer ([`Backend::counters`]).
+    counters: BackendCounters,
 }
 
 impl D3d12Backend {
@@ -399,6 +402,7 @@ impl D3d12Backend {
             swap: None,
             ex,
             errors: Vec::new(),
+            counters: BackendCounters::default(),
         })
     }
 
@@ -441,6 +445,7 @@ impl D3d12Backend {
     pub fn flush(&mut self) -> Result<(), GpuError> {
         if self.recording {
             self.recording = false;
+            self.counters.gpu_waits += 1;
             self.gpu.finish()?;
         }
         self.upload.reset();
@@ -811,7 +816,9 @@ impl D3d12Backend {
         level: u32,
         bytes: &[u8],
     ) -> Result<(), GpuError> {
+        self.counters.texture_bytes += bytes.len() as u64;
         if created {
+            self.counters.textures += 1;
             self.release_texture(h);
             let (format, convert) = texture_format(desc);
             let resource = texture_resource(&self.gpu, desc, format)?;
@@ -923,7 +930,9 @@ impl D3d12Backend {
             self.open()?;
         }
         let device = self.gpu.device.clone();
+        let made = self.pipelines.len();
         let pso = self.pipelines.get(&device, &p.key)?.clone();
+        self.counters.pipelines += (self.pipelines.len() - made) as u64;
         self.depth_to_write();
         let list = self.gpu.list.clone();
 
@@ -1234,6 +1243,10 @@ impl Backend for D3d12Backend {
     fn present(&mut self) {
         let result = self.try_present();
         self.fail(result);
+    }
+
+    fn counters(&self) -> BackendCounters {
+        self.counters
     }
 }
 
