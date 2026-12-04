@@ -257,6 +257,9 @@ pub enum JumpStep {
     /// Leaving state 5 on the player's ship: its control exclusion is
     /// cleared.
     Ended { ship: ObjHandle },
+    /// State 2: the ship's `Action_JumpOut` comes off its list
+    /// ([`World::end_jump_out`]).
+    EnterTunnel { ship: ObjHandle },
     /// State 1 on the player's ship: the player camera
     /// (`RequestSpaceCameraMode("player")`).
     PlayerCamera,
@@ -362,9 +365,16 @@ impl Jumps {
                 continue;
             };
             match state {
-                // Any other ship leaves the client in the tunnel
-                // (`Slot15c(true)`); its jump goes with it.
-                2 if id != player => done.push(id),
+                2 => {
+                    if let Some(ship) = handle(id) {
+                        out.push(JumpStep::EnterTunnel { ship });
+                    }
+                    // Any other ship leaves the client in the tunnel
+                    // (`Slot15c(true)`); its jump goes with it.
+                    if id != player {
+                        done.push(id);
+                    }
+                }
                 3 => {
                     self.fade_out_pending = true;
                     out.push(JumpStep::PendingSystem(jump.dest_system));
@@ -488,6 +498,7 @@ mod tests {
             steps,
             [
                 JumpStep::PlayerCamera,
+                JumpStep::EnterTunnel { ship },
                 JumpStep::FadeOut,
                 JumpStep::PendingSystem(99),
                 JumpStep::FadeIn
