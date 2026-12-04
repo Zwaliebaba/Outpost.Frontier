@@ -283,7 +283,7 @@ jobs:
             Remove-Item "$user\UserKeyMap.ini" -ErrorAction SilentlyContinue
             "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
           }
-          function RunOracle($name, $script, $reset) {
+          function RunOracle($name, $script, $reset, $limit = 300) {
             $out = "$env:RUNNER_TEMP\oracle-out\$name"
             $diag = "$env:RUNNER_TEMP\oracle-out\diag-$name"
             New-Item -ItemType Directory -Force (Split-Path $out), $diag | Out-Null
@@ -298,7 +298,7 @@ jobs:
             $p = Start-Process -FilePath "$run\OutpostFrontier.exe" -ArgumentList '+oracle', "`"$scripts\$script`"", "`"$out`"" -WorkingDirectory $run -PassThru
             $code = 'timeout'
             $fronted = $false
-            for ($t = 1; $t -le 300; $t++) {
+            for ($t = 1; $t -le $limit; $t++) {
               if ($p.WaitForExit(1000)) { $code = $p.ExitCode; break }
               # A dialog of the client's: its text into the log, then its Yes button (id 6), as
               # a player answers it. On the runner this is the sound warning (caption IDS 210,
@@ -352,7 +352,9 @@ jobs:
           $result += RunOracle 'j1' 'bar_juni.txt' 'none'
           # o1: Juni's mission offer accepted and M01A's first launch (mission_offer.txt, P5.11,
           # Gate G5.1, the owner's launch stall), from the user folder j1 leaves.
-          $result += RunOracle 'o1' 'mission_offer.txt' 'none'
+          # Ten minutes: o1 plays about 9800 frames, past the five minutes every other run fits in
+          # (run 47428828370 timed it out at 301 s).
+          $result += RunOracle 'o1' 'mission_offer.txt' 'none' 600
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
@@ -808,7 +810,7 @@ jobs:
     needs: client
     if: ${{ !cancelled() && needs.client.outputs.shards != '' }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 75
+    timeout-minutes: 95
     strategy:
       fail-fast: false
       matrix:
@@ -864,7 +866,8 @@ jobs:
         # executable or user folder is reported and the run skipped; the comparison below then
         # fails for want of the port's files.
         if: ${{ always() }}
-        timeout-minutes: 60
+        # 80 minutes (95 for the job): port-o1 alone takes about 40 of them.
+        timeout-minutes: 80
         shell: pwsh
         env:
           SHARD: ${{ matrix.shard }}
@@ -938,7 +941,10 @@ jobs:
             # Twelve minutes a run (conductor, 2026-12-02): with the rooms' lights, backdrops and
             # the scenes' props (the sky domes) drawn, a mission run takes about 333 s on the
             # GPU-less runner and over 480 s on the slowest shard's.
-            if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 12 minutes, killed" } else { $code = $p.ExitCode }
+            # port-o1 (M01A's offer through the launch and 6000 frames of space, about 9800 frames)
+            # gets 45 minutes.
+            $limitMs = if ($name -eq 'port-o1') { 2700000 } else { 720000 }
+            if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
