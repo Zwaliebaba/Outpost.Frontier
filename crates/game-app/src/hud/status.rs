@@ -271,6 +271,12 @@ impl Default for StatusToggles {
     }
 }
 
+/// The turret view's steering commands for the remappable keys (0xb7 to
+/// 0xba, `kTurretCommands`).
+const TURRET_STEER_COMMANDS: [u32; 4] = [0x32, 0x33, 0x34, 0x35];
+/// The ship's steering commands for them (`kShipCommands`).
+const SHIP_STEER_COMMANDS: [u32; 4] = [0x2c, 0x2d, 0x2a, 0x2b];
+
 /// A command of `HUD_Status::OnEvent` to the player's ship.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShipCommand {
@@ -942,6 +948,23 @@ impl HudStatus {
             0xb1..=0xb6 => {
                 let group = i32::try_from(msg - 0xb1).unwrap_or(0);
                 self.state.pending.push(ShipCommand::StoreGroup(group));
+                true
+            }
+            // USER_REMAPPABLE_LEFT, RIGHT, UP and DOWN: nothing in the rear
+            // view; else the turret's steering command (0x32 to 0x35) in the
+            // turret view or the ship's (0x2c, 0x2d, 0x2a, 0x2b), posted with
+            // the key's record kept (`HudPostCommand(command, 1)`).
+            0xb7..=0xba => {
+                if self.state.rear_view {
+                    return true;
+                }
+                let slot = (msg - 0xb7) as usize;
+                let command = if self.state.turret_view {
+                    TURRET_STEER_COMMANDS[slot]
+                } else {
+                    SHIP_STEER_COMMANDS[slot]
+                };
+                ui.post_command_keep_record(command);
                 true
             }
             // USER_LAUNCH_MISSILES, USER_LAUNCH_TORPEDOS,

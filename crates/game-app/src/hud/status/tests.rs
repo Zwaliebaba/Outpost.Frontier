@@ -359,14 +359,37 @@ fn the_loot_and_fire_commands_wait_for_the_client() {
             ShipCommand::FireDroppers(false),
         ]
     );
-    // The store keys are taken (the client stores the group); the turret
-    // and ship steering keys are not yet (D2002).
+    // The store keys are taken (the client stores the group).
     assert!(on_event(&mut ui, 0xb1, gates));
     assert_eq!(
         std::mem::take(&mut ui.widget_mut::<HudStatus>(id).unwrap().state.pending),
         [ShipCommand::StoreGroup(0)]
     );
-    assert!(!on_event(&mut ui, 0xb7, gates));
+    // The steering keys post the ship's command, the turret's in the turret
+    // view, nothing in the rear view; each with the key's record kept.
+    let posted = |ui: &mut Ui| {
+        let mut out = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(p) = r.downcast::<neuron_client::ui::tree::PostedCommand>() {
+                out.push((p.command, p.skip_mods));
+            }
+        });
+        out
+    };
+    let _ = posted(&mut ui);
+    for msg in 0xb7..=0xba {
+        assert!(on_event(&mut ui, msg, gates));
+    }
+    assert_eq!(
+        posted(&mut ui),
+        [(0x2c, true), (0x2d, true), (0x2a, true), (0x2b, true)]
+    );
+    ui.widget_mut::<HudStatus>(id).unwrap().state.turret_view = true;
+    assert!(on_event(&mut ui, 0xb9, gates));
+    assert_eq!(posted(&mut ui), [(0x34, true)]);
+    ui.widget_mut::<HudStatus>(id).unwrap().state.rear_view = true;
+    assert!(on_event(&mut ui, 0xb7, gates));
+    assert!(posted(&mut ui).is_empty());
 }
 
 #[test]

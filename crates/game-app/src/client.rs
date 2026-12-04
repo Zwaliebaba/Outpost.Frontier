@@ -1197,12 +1197,21 @@ impl RequestParts<'_> {
         // its handlers' own requests served as they return.
         let request = match request.downcast::<neuron_client::ui::tree::PostedCommand>() {
             Ok(posted) => {
+                // The effects the caller lent go on to the posted command's
+                // handlers (the HUD's fire commands).
                 let events = self.events;
+                let mut fx = fx;
                 crate::hud_events::post_command(
                     ui,
                     events,
-                    posted.0,
-                    Some(&mut |ui: &mut Ui, request| self.serve(ui, None, request)),
+                    posted.command,
+                    posted.skip_mods,
+                    Some(&mut |ui: &mut Ui, request| {
+                        let fx = fx
+                            .as_mut()
+                            .map(|f| &mut **f as &mut dyn crate::fx_host::FxHost);
+                        self.serve(ui, fx, request);
+                    }),
                 );
                 return;
             }
@@ -2061,6 +2070,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             ui,
             &events,
             0x67,
+            false,
             Some(&mut |ui: &mut Ui, request| parts.serve(ui, None, request)),
         );
         set_screen_up(ui, true);
