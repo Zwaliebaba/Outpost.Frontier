@@ -564,6 +564,18 @@ pub fn update_scene<T>(
         app.scene
             .set_stars(file.as_ref(), &path, star_arch.as_deref());
     }
+    // `GameLightTickAll(dt)` with `LIGHTING` on, before the grid's
+    // rebuild: the effects' lights follow their instances and animate.
+    if lighting.lighting {
+        let host = crate::space_effects::ObjectEffects {
+            objects: &link.receiver.objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        app.effects.game_lights.tick_all(dt, &host);
+    }
+    app.scene.lights.game = app.effects.game_lights.enabled_lights();
     let objects = &link.receiver.objects;
     let pieces: Vec<_> = app
         .destruction
