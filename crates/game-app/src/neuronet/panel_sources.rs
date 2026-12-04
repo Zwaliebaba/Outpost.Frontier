@@ -214,6 +214,7 @@ impl PanelSources {
         inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
 
         inputs.help.docked = docked;
+        inputs.help.base_id = frame.base_id;
         inputs.help.system_name_ids = system_name;
         inputs.help.base_name_ids = base_name;
         let object = self.base.as_ref().and_then(|b| b.object);

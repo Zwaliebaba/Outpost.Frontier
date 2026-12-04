@@ -43,6 +43,7 @@ pub mod input_router;
 pub mod intro;
 pub mod jump;
 pub mod keymap;
+pub mod lane_effects;
 pub mod loading_screen;
 pub mod login;
 pub mod login_history;
@@ -667,6 +668,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     events: &cx.core.events,
                     location: (cx.core.location.current_base, cx.core.location.current_room),
                     nn_voice_requests: &mut cx.core.nn_voice_requests,
+                    rand: &mut cx.core.location_parts.rand,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,
