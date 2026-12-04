@@ -23,7 +23,8 @@
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder; without it the
 //! test prints a notice. `OUTPOST_PORT_RUNS` names the port runs a branch's
 //! job runs (unset or empty: all of them); a point whose port run did not run
-//! is reported as such. A comparison that judges nothing fails.
+//! is reported as such. A comparison that judges nothing fails, unless
+//! every point of that direction is reported under a temporary row.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -245,5 +246,9 @@ fn the_saves_interchange_both_ways() {
     let _ = fs::write(out.join("report.md"), &report);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(judged > 0, "direction 1 judged no point");
-    assert!(judged2 > 0, "direction 2 judged no point");
+    // While every direction-2 point is reported (D1440) nothing is judged.
+    let any_judged2 = parse_points(&fixture())
+        .iter()
+        .any(|p| p.reported2.is_none());
+    assert!(judged2 > 0 || !any_judged2, "direction 2 judged no point");
 }
