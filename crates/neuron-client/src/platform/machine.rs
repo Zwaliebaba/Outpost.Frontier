@@ -12,7 +12,9 @@
 //! counter is (divergence D531).
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
-use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_REGISTRY_SETTINGS, EnumDisplaySettingsW};
+use windows::Win32::Graphics::Gdi::{
+    DEVMODEW, ENUM_DISPLAY_SETTINGS_MODE, ENUM_REGISTRY_SETTINGS, EnumDisplaySettingsW,
+};
 use windows::Win32::System::Com::CoCreateGuid;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_32KEY, RegCloseKey, RegOpenKeyExA,
@@ -138,6 +140,31 @@ pub fn desktop_size() -> Option<(u32, u32)> {
     }
     (mode.dmPelsWidth != 0 && mode.dmPelsHeight != 0)
         .then_some((mode.dmPelsWidth, mode.dmPelsHeight))
+}
+
+/// The primary display's modes as its driver lists them
+/// (`EnumDisplaySettings(NULL, i)` from 0 until it fails): each mode's
+/// width, height and bits per pixel, in the driver's order, one entry per
+/// listed mode (refresh rates repeat a size, as the reference's
+/// `EnumAdapterModes` does).
+#[must_use]
+pub fn display_modes() -> Vec<(u32, u32, u32)> {
+    let mut modes = Vec::new();
+    for index in 0.. {
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: the primary display, a mode index and a sized out
+        // structure.
+        if !unsafe { EnumDisplaySettingsW(None, ENUM_DISPLAY_SETTINGS_MODE(index), &raw mut mode) }
+            .as_bool()
+        {
+            break;
+        }
+        modes.push((mode.dmPelsWidth, mode.dmPelsHeight, mode.dmBitsPerPel));
+    }
+    modes
 }
 
 #[cfg(test)]

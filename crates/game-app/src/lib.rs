@@ -476,9 +476,30 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         .gate_tunnels
         .jump_effect_path
         .clone_from(&config.jump_effect);
-    // What the preferences window reads that the start-up knows; the key
-    // names, the device's modes and abilities are not given yet (D1111).
+    // What the preferences window reads that the start-up knows: the
+    // keyboard layout's key names, the primary display's modes, the
+    // adapter's video memory and the renderer's abilities (a Direct3D 12
+    // device: hardware transform and lighting, a gamma ramp, environment
+    // maps, as the start-up's seed takes them).
     cx.set_perf_options(perf.clone());
+    cx.core.preferences.key_names = keymap::names::KeyNames::from_layout(
+        neuron_client::platform::input::scan_code,
+        neuron_client::platform::input::key_name_text,
+    );
+    cx.core.preferences.device_modes = neuron_client::platform::machine::display_modes()
+        .into_iter()
+        .map(|(width, height, bpp)| nn_preferences::DeviceMode {
+            width: width.cast_signed(),
+            height: height.cast_signed(),
+            bpp: bpp.cast_signed(),
+            unknown_format: !matches!(bpp, 16 | 32),
+        })
+        .collect();
+    cx.core.preferences.video_memory = neuron_client::platform::d3d12::adapter_video_memory()
+        .map_or(0, |bytes| u32::try_from(bytes).unwrap_or(u32::MAX));
+    cx.core.preferences.gamma_ability = 1;
+    cx.core.preferences.transform_ability = 1;
+    cx.core.preferences.environment_map_ability = 1;
     cx.core.user_dir = Some(paths.root().to_path_buf());
     cx.core.perf_display = Some(render_mode::perf_display(&taken));
     cx.core.preferences.display = nn_preferences::DisplayMode {
@@ -581,14 +602,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
     };
     // The end of a frame for the timer: its line, printed when slow.
+    // The loading screen's frames presented up to the last frame's end.
+    let mut loading_frames_seen = 0_u32;
     let end_frame = |timer: &mut Option<oracle::timing::PhaseTimer>,
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
-                     rasterized: bool| {
+                     rasterized: bool,
+                     loading_frames: u32| {
         if let Some(line) = timer
             .as_mut()
-            .and_then(|t| t.end_frame(frame, counters, rasterized))
+            .and_then(|t| t.end_frame(frame, counters, rasterized, loading_frames))
         {
             let _ = writeln!(out, "timing: {line}");
         }
@@ -638,6 +662,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     nn_arrival_text: cx.core.nn_arrival_text,
                     space: states.space_app(),
                     hud_fires: &mut cx.core.hud_fires,
+                    status_toggles: &mut cx.core.status_toggles,
                     services: &cx.core.services,
                     events: &cx.core.events,
                     location: (cx.core.location.current_base, cx.core.location.current_room),
@@ -811,7 +836,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             let counters = cx.interface.device().backend.counters();
-            end_frame(&mut timer, &mut out, cx.core.frame, counters, false);
+            let presented = cx.core.loading_screen.presented;
+            let loading_frames = presented.wrapping_sub(loading_frames_seen);
+            loading_frames_seen = presented;
+            end_frame(
+                &mut timer,
+                &mut out,
+                cx.core.frame,
+                counters,
+                false,
+                loading_frames,
+            );
             continue;
         }
         let mut input = FrameInput {
@@ -926,7 +961,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
         mark(&mut timer, 3);
         let counters = cx.interface.device().backend.counters();
-        end_frame(&mut timer, &mut out, cx.core.frame, counters, rasterize);
+        let presented = cx.core.loading_screen.presented;
+        let loading_frames = presented.wrapping_sub(loading_frames_seen);
+        loading_frames_seen = presented;
+        end_frame(
+            &mut timer,
+            &mut out,
+            cx.core.frame,
+            counters,
+            rasterize,
+            loading_frames,
+        );
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run

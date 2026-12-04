@@ -2010,6 +2010,7 @@ fn fly_probe_with(
                 nn_arrival_text: cx.core.nn_arrival_text,
                 space: states.space_app(),
                 hud_fires: &mut cx.core.hud_fires,
+                status_toggles: &mut cx.core.status_toggles,
                 services: &cx.core.services,
                 events: &cx.core.events,
                 location: (cx.core.location.current_base, cx.core.location.current_room),
