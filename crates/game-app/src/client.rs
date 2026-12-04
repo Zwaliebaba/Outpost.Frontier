@@ -4249,6 +4249,17 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.player.ship_arch);
+    // `GetPlayerEquipDescList`: the player's equipment as the server last
+    // set it, which the player's ship on its pad shows.
+    let player_equipment: Vec<crate::base::equip_visuals::LoadoutItem> =
+        core.link.as_ref().map_or_else(Vec::new, |l| {
+            l.receiver
+                .player
+                .equipment
+                .iter()
+                .map(crate::base::equip_visuals::LoadoutItem::from_record)
+                .collect()
+        });
     let player_connection = core
         .link
         .as_ref()
@@ -4316,6 +4327,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.arrival_text = Some(&mut core.nn_arrival_text);
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
+        host.player_equipment = player_equipment.clone();
         host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
