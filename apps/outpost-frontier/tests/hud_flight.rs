@@ -1829,7 +1829,7 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
 /// window pump routes them. Prints the player's state; it asserts nothing.
 /// One input the probe routes: a key-map command's first binding, down or
 /// up, or the left mouse button at a cursor.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum ProbeInput {
     Key(u32, bool),
     Left {
@@ -1841,6 +1841,8 @@ enum ProbeInput {
     Hold {
         at: (i32, i32),
     },
+    /// A message the client sends the server, through its link.
+    Send(game_sim::protocol::ClientMessage),
 }
 
 /// What a probe saw: the player docked at its end, and the player ship's
@@ -2099,6 +2101,13 @@ fn fly_probe_with(
                     }
                     None
                 }
+                ProbeInput::Send(message) => {
+                    println!("frame {f}: sent {message:?}");
+                    if let Some(link) = cx.core.link.as_mut() {
+                        link.send(game_sim::protocol::ToServer::Client(message));
+                    }
+                    continue;
+                }
                 ProbeInput::Hold { at } => {
                     cx.core.mouse_buttons = 1;
                     if let Some(ui) = cx.interface.ui_mut() {
@@ -2189,6 +2198,16 @@ fn fly_probe_with(
             run.mission.len(),
             run.mission.iter().take(3).collect::<Vec<_>>()
         );
+        for line in run.script.session() {
+            if line.contains("click") || line.contains("charpos") || line.contains("waitscreen") {
+                println!("session: {line}");
+            }
+        }
+        for line in run.layout.iter().chain(run.script.scene_dumps()) {
+            if line.contains("charpos") {
+                println!("layout: {}", &line[..line.len().min(300)]);
+            }
+        }
     }
     let last = player_pose(&mut cx);
     ProbeOut {
@@ -2567,4 +2586,86 @@ fn player_pose(
     let p = world.get(ship)?.engine.position;
     let directive = world.behavior_manager(ship)?.state.directive;
     Some(([p.x, p.y, p.z], directive))
+}
+
+/// The launch save with `Mission_01a` as the opening leaves it at the
+/// first base: `lce_bar` and `chs_juni_bar` active (`bse_initialize_init_he01`
+/// has run), the mission not yet accepted.
+fn m01_bar_user(dir: &Path) -> PathBuf {
+    let made = launch_user(dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut text = fs::read(&save).expect("the launch save");
+    text.extend_from_slice(
+        b"\n[StoryInfo]\nship_bought = false\nMission = Mission_01a\nMissionNum = 1\n\
+          delta_worth = -1.000000\ndebug = 0\n",
+    );
+    for trigger in [&b"lce_bar"[..], b"chs_juni_bar"] {
+        let id = neuron_core::id::create_id(trigger).cast_signed();
+        text.extend_from_slice(format!("\n[TriggerSave]\ntrigger = {id}\n").as_bytes());
+    }
+    fs::write(&save, text).expect("the mission save");
+    made
+}
+
+/// Mission 1's first launch by the real path (stream D's o1 steps), from
+/// [`m01_bar_user`]'s save: the bar, Juni, the equipment room's offer
+/// accepted, the Cityscape's pop-up closed, the launch, then space.
+#[test]
+#[ignore = "a probe of the owner's report; several minutes, run by hand"]
+fn mission_1s_first_launch_by_the_bar() {
+    let dir = std::env::temp_dir().join(format!("outpost-m01-bar-{}", std::process::id()));
+    let made = m01_bar_user(&dir);
+    let script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+clickat ButtonControl2
+wait 3100
+clickat MissionCloseButton
+wait 120
+charpos
+clickchar 7
+wait 900
+clickat ButtonControl4
+wait 1500
+clickat OfferDialogAcceptButton
+wait 900
+clickat MissionCloseButton
+wait 300
+clickat RoomControl2
+waitscreen client 2 1500
+wait 6000
+quit
+";
+    // Juni's selection as her click sends it (`GFObjSelect` with her key),
+    // the frame after the script's `clickchar`, whose hotspot does not
+    // take the click in this harness.
+    let out = fly_probe_with(
+        "m01-bar",
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|f, _| {
+            if f == 3713 {
+                vec![ProbeInput::Send(
+                    game_sim::protocol::ClientMessage::GfSelectObject(
+                        game_sim::protocol::to_server::GfSelectObject { value: 7 },
+                    ),
+                )]
+            } else {
+                Vec::new()
+            }
+        },
+        None,
+        RAND_SEED,
+        20000,
+    );
+    println!("last: {:?}", out.last);
+    let _ = fs::remove_dir_all(&dir);
 }
