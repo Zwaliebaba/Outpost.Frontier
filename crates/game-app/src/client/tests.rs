@@ -754,6 +754,38 @@ fn the_intro_base_registers_the_script_manager_for_the_cancel() {
     });
 }
 
+/// The navigation bar's `HudPostCommand(0x6b)` (the desk tab with the
+/// dealer and the inventory shown) is posted through the interface
+/// (`Ui::post_command`) and reaches the HUD's registry when the base's
+/// step returns: the base host's requests are served through
+/// `RequestParts::serve`, which dispatches a posted command.
+#[test]
+fn the_base_bars_posted_command_reaches_the_huds_registry() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |_states, cx| {
+            let ui = cx.interface.ui().expect("the interface");
+            let node = ui.alloc(None);
+            cx.core.events.borrow_mut().register(node, 0x6b);
+            cx.core.events.borrow_mut().record.down = false;
+            let mut calls = crate::base::nav_bar::tests_support::DefaultCalls;
+            crate::base::nav_bar::NavBarCalls::hud_post_command(&mut calls, ui, 0x6b);
+            assert_eq!(ui.pending_requests(), 1, "queued until the step returns");
+            cx.core.serve_step_requests(ui);
+            assert_eq!(ui.pending_requests(), 0);
+            assert!(
+                cx.core.events.borrow().record.down,
+                "HudPostCommand's record: the command was dispatched"
+            );
+        },
+    );
+}
+
 /// `MissionBriefing::Update`'s first frame: no route to brief without a
 /// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
 /// text names its mission is briefed (not ported, D1431).
@@ -965,6 +997,61 @@ fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
     );
 }
 
+/// `NnSystemShutdown`'s maps and story star: the reveals queued before it
+/// are marked through the KnowledgeMap first (`KnowledgeMapReveal`), then
+/// the map and the InfocardMap are freed and `StoryStarReset` empties the
+/// queue and forgets the last objective.
+#[test]
+fn the_neuronet_shutdown_applies_the_reveals_then_frees_the_maps_and_resets_the_story_star() {
+    use crate::neuronet::knowledge_map::KnowledgeMap;
+    use game_sim::data::reputation::Reputation;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        assert!(cx.core.link.is_some());
+        cx.core.knowledge_map = Some(KnowledgeMap::load(
+            b"[KnowledgeMapTable]\nmap = 5037, fc03, 1\n",
+            &Reputation::default(),
+        ));
+        let fc03 = neuron_core::id::create_id(b"fc03");
+        cx.core.services.borrow_mut().reveals.extend([5037, 9]);
+        let objective = game_sim::protocol::fmtstr::FmtStr::new(0x51);
+        cx.core.story_star.pending.push_back(objective.clone());
+        cx.core.story_star.last_objective = objective;
+        cx.core.story_star.has_last_objective = true;
+        nn_system_shutdown(cx);
+        let link = cx.core.link.as_ref().unwrap();
+        assert_eq!(link.receiver.player.visited.get(&fc03), Some(&1));
+        assert!(cx.core.services.borrow().reveals.is_empty());
+        assert!(cx.core.knowledge_map.is_none());
+        assert!(cx.core.panel_sources.infocard_map.is_none());
+        assert!(cx.core.story_star.pending.is_empty());
+        assert!(!cx.core.story_star.has_last_objective);
+        // Without a map, a reveal marks nothing.
+        cx.core.services.borrow_mut().reveals.push(5037);
+        cx.core
+            .link
+            .as_mut()
+            .unwrap()
+            .receiver
+            .player
+            .visited
+            .clear();
+        cx.core.apply_knowledge_reveals();
+        assert!(
+            cx.core
+                .link
+                .as_ref()
+                .unwrap()
+                .receiver
+                .player
+                .visited
+                .is_empty()
+        );
+        assert!(cx.core.services.borrow().reveals.is_empty());
+    });
+}
+
 /// `StoryStarOnMissionMessage`'s open of the log with a NeuroNet screen
 /// up: `G_bNnScreenUp` goes down around `HudPostCommand(0x67)` for the
 /// client, the bar's gates and the services alike, so the bar takes the
@@ -1076,5 +1163,43 @@ fn an_unclaimed_press_docked_shows_the_click_hint() {
         parts.serve(ui, None, Box::new(ClientRequest::UnclaimedPress));
         assert!(app.flight.button_trigger);
         assert!(cx.core.nn_voice_requests.is_empty());
+    });
+}
+
+/// The Load Game page's rows (`roster_rows`): a record's ship and system
+/// names come from the game data `ShowDetails` reads; a record without a
+/// ship archetype, or whose ship or system the data does not know, has
+/// none (the page's fallbacks).
+#[test]
+fn the_roster_names_only_what_the_data_knows() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let record =
+            |ship_archetype: u32, system_id: u32| game_sim::protocol::to_client::CharacterRecord {
+                character_id: b"save1".to_vec(),
+                description: "Save".encode_utf16().collect(),
+                ship_archetype,
+                system_id,
+                money: 5,
+                rank: 2,
+                ..Default::default()
+            };
+        cx.core.link.as_mut().unwrap().receiver.login.characters = Some(CharacterInfo {
+            records: vec![record(0, 0), record(0x1234, 0x5678)],
+            save_failure_count: 0,
+        });
+        let data = GameData::default();
+        let ui = cx.interface.ui().unwrap();
+        let rows = roster_rows(cx.core.link.as_ref(), Some(&data), ui);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!((row.details.money, row.details.rank), (5, 2));
+            assert_eq!(row.details.ship_name, None);
+            assert_eq!(row.details.location_name, None);
+        }
+        // Without the game data, none either.
+        let rows = roster_rows(cx.core.link.as_ref(), None, ui);
+        assert!(rows.iter().all(|r| r.details.ship_name.is_none()));
     });
 }
