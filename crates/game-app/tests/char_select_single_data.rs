@@ -314,7 +314,9 @@ fn finish(ui: &mut Ui, page: NodeId, login: &mut Login) {
             .downcast::<ClientRequest>()
             .expect("the client's request");
         served.push(request);
-        let ClientRequest::FinishDelete { page } = request;
+        let ClientRequest::FinishDelete { page } = request else {
+            panic!("the page's request is FinishDelete: {request:?}");
+        };
         ui.with_widget(page, (), |w, ui| {
             w.as_any_mut()
                 .downcast_mut::<PageCharacterSelectSingle>()

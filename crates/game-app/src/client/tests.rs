@@ -771,3 +771,104 @@ fn the_briefing_is_skipped_without_a_route_to_brief() {
         );
     }
 }
+
+/// A NeuroNet window's calls on the client served in the interface's
+/// update (decision O70; D2023): a scan notice whose scanner is gone closes
+/// in its own update and is deleted before the update returns.
+#[test]
+fn a_scan_notice_closing_in_its_update_is_deleted_in_the_same_update() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            mission_message::register(&mut cx.interface.factory);
+            let window =
+                mission_message::NeuroNetMissionMessage::scan_notice(FmtStr::new(0x51e), None);
+            let id = mission_message::open(&mut cx.interface, window).expect("the notice");
+            cx.core.scan_notice = Some(5);
+            frames(states, cx, 1);
+            assert!(!cx.interface.contains(id), "deleted in the update");
+            assert_eq!(mission_message::find(&cx.interface), None);
+            assert_eq!(cx.core.scan_notice, None);
+            assert_eq!(cx.interface.pending_requests(), 0);
+        },
+    );
+}
+
+/// A pop-up in space that paused the game, closed by its Ok button: the
+/// click's requests (the flag down, the answer, the delete) are served at
+/// the next drain, which lowers `G_bNnScreenUp`, deletes the window and
+/// resumes the server's tick with the cursor flag it saved.
+#[test]
+fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            mission_message::register(&mut cx.interface.factory);
+            cx.interface.cursor_drawn = false;
+            cx.core.cursor_drawn = false;
+            let window = mission_message::NeuroNetMissionMessage::pop_up(
+                FmtStr::default(),
+                FmtStr::default(),
+                0x8,
+                false,
+            );
+            let id = mission_message::open(&mut cx.interface, window).expect("the pop-up");
+            cx.core.nn_screen_up = true;
+            let _ = cx.core.clock.set_server_tick_pause(true, true);
+            let ok = cx
+                .interface
+                .widget::<mission_message::NeuroNetMissionMessage>(id)
+                .and_then(|w| w.ok_button)
+                .expect("Ok");
+            assert!(mission_message::click(&mut cx.interface, id, ok));
+            assert_eq!(cx.interface.pending_requests(), 4);
+            frames(states, cx, 1);
+            assert!(!cx.interface.contains(id));
+            assert!(!cx.core.nn_screen_up);
+            assert!(!cx.core.clock.server_tick_paused());
+            assert!(!cx.core.cursor_drawn);
+            assert_eq!(cx.interface.pending_requests(), 0);
+        },
+    );
+}
+
+/// The objective banner's end served (D2029): its objective popped unless
+/// cut short, the banner deleted, and no flight in while one is pending.
+#[test]
+fn the_banners_end_pops_its_objective_and_deletes_it_when_served() {
+    use crate::neuronet::mission_objective;
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        mission_objective::register(&mut cx.interface.factory);
+        let id = mission_objective::open(&mut cx.interface, false, 0.0, &[]).expect("the banner");
+        cx.core.story_star.pending.push_back(FmtStr::new(1));
+        cx.core.story_star.pending.push_back(FmtStr::new(2));
+        let mut parts = cx.core.request_parts();
+        for pop in [false, true] {
+            parts.serve(
+                &mut cx.interface,
+                Box::new(ClientRequest::EndObjectiveBanner { window: id, pop }),
+            );
+        }
+        // The cut-short end keeps its objective; the full one pops it.
+        assert_eq!(cx.core.story_star.pending.len(), 1);
+        assert!(!cx.interface.contains(id));
+        assert!(
+            cx.interface
+                .find_by_name(mission_objective::MOVE_TO_CLASS)
+                .is_none(),
+            "an objective is still pending: no flight in"
+        );
+    });
+}

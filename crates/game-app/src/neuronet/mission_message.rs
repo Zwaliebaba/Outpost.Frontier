@@ -15,18 +15,22 @@
 //! panel opens (a pop-up answering "later") and the scan notice's count,
 //! `Draw`'s cursor gate over `WinControl::Draw` (the frame mesh, then the
 //! children) and `SetProperty`'s answers. The reference's window calls the
-//! server and `G_bNnScreenUp`, the cursor flag and the server tick's pause from its
-//! own methods; the port's window keeps what it would have done
-//! ([`Outcome`]) for its owner, the client, which takes it after the
-//! interface's update ([`take_outcome`]), sends the answers, applies the
-//! flags and deletes the closed window then. A closed window is not drawn
-//! in between. Left for later (D2023): the bar mover's
-//! `Finish` in `ResetPanel`; the navigation bar's `NavBarCloseService(true)`
-//! and `NavBarHasServiceWindow`; the paused sounds of the tick's pause.
+//! server, `G_bNnScreenUp` and its own delete (with the cursor flag and the
+//! server tick's resume) from its own methods; the port's window makes the
+//! same calls, in the same order, as the client's requests (decision O70:
+//! [`ClientRequest::PopUpAnswer`], [`ClientRequest::NnScreenDown`],
+//! [`ClientRequest::DropScannedCargo`],
+//! [`ClientRequest::DeleteMissionMessage`]), which the client serves when
+//! the window's update or the click's dispatch returns. `Create` closes the
+//! navigation bar's open service (`NavBarCloseService(true)`) and `Update`
+//! yields to an open base-service window (`NavBarHasServiceWindow`). Left
+//! for later (D2023): the paused sounds of the tick's pause.
 //! (`NnMainButtonOnModalOpen` after the builder's `ResetPanel` finds no
 //! open panel.)
 
 use game_sim::protocol::fmtstr::FmtStr;
+
+use crate::client::ClientRequest;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
 use neuron_client::ui::children::{
     ButtonInit, TextInit, WireButtonInit, create_button_control, create_rich_text_win,
@@ -79,22 +83,6 @@ fn v(x: f32, y: f32, z: f32) -> Vector {
     Vector::new(x, y, z)
 }
 
-/// What the window would have done to the client and the server since
-/// the last take.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Outcome {
-    /// `IServer::PopUpDialog(connection, answer)`, in order.
-    pub answers: Vec<u32>,
-    /// `G_bNnScreenUp = false`.
-    pub screen_down: bool,
-    /// `Win3DDeleteTree(this)`: the owner deletes the window.
-    pub closed: bool,
-    /// Drop Cargo: the scanned good's first non-mission item, when it is
-    /// not mounted, jettisoned whole (`IObjAffect::slot_38` on the player,
-    /// `IServer::JettisonCargo`); the owner finds the item.
-    pub drop_cargo: bool,
-}
-
 /// The window (`NeuroNetMissionMessage`'s `WinControl` face and its
 /// state).
 #[derive(Default)]
@@ -144,7 +132,10 @@ pub struct NeuroNetMissionMessage {
     /// before each update.
     pub scanner_ok: bool,
     /// What the owner has not taken yet.
-    pub outcome: Outcome,
+    /// `Win3DDeleteTree(this)` asked of the client, which deletes the
+    /// window when the call that ran it returns; nothing more is taken or
+    /// drawn in between.
+    pub closed: bool,
 }
 
 #[derive(Default)]
@@ -353,9 +344,10 @@ impl NeuroNetMissionMessage {
         made
     }
 
-    /// `Win3DDeleteTree(this)`, left to the owner.
-    fn close(&mut self) {
-        self.outcome.closed = true;
+    /// `Win3DDeleteTree(this)`: asked of the client (decision O70).
+    fn close(&mut self, ui: &mut Ui, id: NodeId) {
+        self.closed = true;
+        ui.request(ClientRequest::DeleteMissionMessage(id));
     }
 }
 
@@ -382,7 +374,8 @@ impl Widget for NeuroNetMissionMessage {
     /// extents; for the pop-up, in space the game paused (the cursor flag
     /// saved and forced on; the tick's pause is the owner's), the arrow
     /// cursor drawn; layer 1, sub-layer 6; the children; the window offset
-    /// to `{0, 0.076, -1.288}` at its position; then `Win3D`'s.
+    /// to `{0, 0.076, -1.288}` at its position; the navigation bar's
+    /// service closed; then `Win3D`'s.
     fn create(
         &mut self,
         ui: &mut Ui,
@@ -429,6 +422,9 @@ impl Widget for NeuroNetMissionMessage {
         base::set_offset(ui, id, self, v(0.0, bits(0x3d9b_a5e3), bits(0xbfa4_dd2f)));
         let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
         self.set_position(ui, id, position);
+        // The navigation bar's open service tab closes, its windows told
+        // (`NavBarCloseService(true)`).
+        crate::base::nav_services::close_open_service(ui, true);
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
@@ -438,7 +434,8 @@ impl Widget for NeuroNetMissionMessage {
         base::on_delete(ui, id, &mut self.control);
     }
     /// `Update`: the children's; then, unless this window paused the game,
-    /// an open NeuroNet bar panel takes it down, a pop-up answering
+    /// an open NeuroNet bar panel or base-service window
+    /// (`NavBarHasServiceWindow`) takes it down, a pop-up answering
     /// "later" first. The scan notice counts the frame's time to 20
     /// seconds and then closes; a scanner that is gone, not a simple
     /// object or hostile sets the count to 20 first, so any running time
@@ -446,16 +443,19 @@ impl Widget for NeuroNetMissionMessage {
     /// does, and stored as a float.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
-        if self.outcome.closed {
+        if self.closed {
             return;
         }
         if !self.paused_game
-            && super::main_button::has_active_panel(ui, ui.find_by_name(super::main_button::CLASS))
+            && (super::main_button::has_active_panel(
+                ui,
+                ui.find_by_name(super::main_button::CLASS),
+            ) || crate::base::nav_services::has_service_window(ui))
         {
             if self.kind == KIND_POP_UP {
-                self.outcome.answers.push(BUTTON_LATER);
+                ui.request(ClientRequest::PopUpAnswer(BUTTON_LATER));
             }
-            self.close();
+            self.close(ui, id);
             return;
         }
         if self.kind != KIND_SCAN_NOTICE {
@@ -467,7 +467,7 @@ impl Widget for NeuroNetMissionMessage {
         let sum = ui.frame_time + f64::from(self.elapsed);
         self.elapsed = sum as f32;
         if sum > 20.0 {
-            self.close();
+            self.close(ui, id);
         }
     }
     /// `Draw` (`nn_mission_message.cpp:428`): only while the cursor is
@@ -475,7 +475,7 @@ impl Widget for NeuroNetMissionMessage {
     /// frame mesh `Create` set (`CHAR_infowindow.cmp`, the panel behind
     /// the title, the text and the buttons), then the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        if ui.cursor_drawn && !self.outcome.closed {
+        if ui.cursor_drawn && !self.closed {
             base::draw(ui, id, &self.control, host);
         }
     }
@@ -488,38 +488,46 @@ impl Widget for NeuroNetMissionMessage {
     /// goes down and a pop-up answers 8. Each closes the window and
     /// returns 1; anything else returns 0 and nothing reaches
     /// `WinControl`'s.
-    fn property(&mut self, _ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         let Property::FromChild {
             msg: 0x26, from, ..
         } = property
         else {
             return 0;
         };
-        if self.outcome.closed {
+        if self.closed {
             return 0;
         }
         let from = Some(from);
         if from == self.drop_cargo_button || from == self.cancel_button {
-            self.outcome.drop_cargo = from == self.drop_cargo_button;
-            self.close();
+            if from == self.drop_cargo_button {
+                ui.request(ClientRequest::DropScannedCargo);
+            }
+            self.close(ui, id);
             return 1;
         }
         let answer = if from == self.yes_button {
-            Some(BUTTON_YES)
+            BUTTON_YES
         } else if from == self.no_button {
-            Some(BUTTON_NO)
+            BUTTON_NO
         } else if from == self.later_button {
-            Some(BUTTON_LATER)
+            BUTTON_LATER
         } else if from == self.close_button || from == self.ok_button {
-            (self.kind == KIND_POP_UP).then_some(BUTTON_OK)
+            // The flag first, then a pop-up answers "close" with the flag
+            // down again.
+            ui.request(ClientRequest::NnScreenDown);
+            if self.kind == KIND_POP_UP {
+                ui.request(ClientRequest::PopUpAnswer(BUTTON_OK));
+                ui.request(ClientRequest::NnScreenDown);
+            }
+            self.close(ui, id);
+            return 1;
         } else {
             return 0;
         };
-        if let Some(answer) = answer {
-            self.outcome.answers.push(answer);
-        }
-        self.outcome.screen_down = true;
-        self.close();
+        ui.request(ClientRequest::PopUpAnswer(answer));
+        ui.request(ClientRequest::NnScreenDown);
+        self.close(ui, id);
         1
     }
 }
@@ -544,18 +552,6 @@ pub fn open(ui: &mut Ui, window: NeuroNetMissionMessage) -> Option<NodeId> {
         n.set_name(Some(CLASS));
     }
     Some(id)
-}
-
-/// What the window did since the last take, and whether it paused the
-/// game with which saved cursor flag.
-pub fn take_outcome(ui: &mut Ui, id: NodeId) -> Option<(Outcome, bool, bool)> {
-    ui.widget_mut::<NeuroNetMissionMessage>(id).map(|w| {
-        (
-            std::mem::take(&mut w.outcome),
-            w.paused_game,
-            w.saved_cursor_draw_flag,
-        )
-    })
 }
 
 /// A click on one of the window's buttons, as the button sends it

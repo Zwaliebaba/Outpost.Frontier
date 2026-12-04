@@ -580,6 +580,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     link: &mut cx.core.link,
                     session: &mut cx.core.session,
                     now: &mut *cx.core.now,
+                    nn_screen_up: &mut cx.core.nn_screen_up,
+                    cursor_drawn: &mut cx.core.cursor_drawn,
+                    clock: &mut cx.core.clock,
+                    multiplayer: cx.core.multiplayer,
+                    scan_notice: &mut cx.core.scan_notice,
+                    scan_notice_good: cx.core.scan_notice_good,
+                    story_star: &mut cx.core.story_star,
+                    nn_main_button: cx.core.nn_main_button,
+                    nn_arrival_text: cx.core.nn_arrival_text,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  request: Box<dyn std::any::Any>| {
