@@ -7,18 +7,20 @@
 //! and resume, the address book, disconnect, options and quit in
 //! multiplayer.
 //!
-//! The port so far: the construction (`Create`), [`open`] (`NnPauseOpen`'s
-//! make, offset and mouse capture), `Update`'s pending close, `OnEvent`'s
-//! resume on 0xf, 0x11 and 0x14, and the buttons' clicks with
-//! [`do_action`]'s close and what it opens (the load and save window,
-//! [`super::load_save::open`], and the quit's yes/no box,
-//! [`super::confirm::open`], whose yes posts `USER_EXIT_GAME`), and
-//! [`close_now`]. Left for later (D1180): what `Create` does outside the
-//! window (closing the bar's panel, `NavBarCloseService`, the rollover, the
-//! arrow cursor), the server tick's hold and the cursor flag
-//! (`NnModalPauseGame`, `NnModalResumeGame`), the
-//! preferences window, the disconnect's confirmation, the intro mode
-//! requests and the overlay batch flush in `Draw`.
+//! The window: the construction (`Create`, with the bar's panel closed,
+//! `NavBarCloseService`, the rollover hidden, the arrow cursor and
+//! `NnModalPauseGame`: the server's tick held and the cursor forced on),
+//! [`open`] (`NnPauseOpen`'s make, offset and mouse capture), `Update`
+//! (the cursor forced on and the pending close), `Draw`'s overlay flush,
+//! `OnEvent`'s resume on 0xf, 0x11 and 0x14, and the buttons' clicks with
+//! [`NnPause::do_action`]: resume (`ResumeAndDelete`: `NnModalResumeGame`,
+//! the mouse released, the window deleted), the load and save window (the
+//! client's, [`crate::client::ClientRequest::OpenLoadSave`]), the in-game
+//! preferences window ([`crate::client::ClientRequest::OpenPreferences`],
+//! [`crate::nn_preferences::open_in_game`]) and the quit's yes/no box
+//! ([`super::confirm::open`], whose yes posts `USER_EXIT_GAME` and
+//! resumes), and [`close_now`]. The disconnect's confirmation and the
+//! intro mode requests are P6.1's.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -252,14 +254,32 @@ impl NnPause {
 
     /// `DoAction`: the row's action. Resume, the load and save window, the
     /// preferences window and the address book close the window first; the
-    /// quit raises the yes/no box under it ([`super::confirm::open`]) and
-    /// the disconnect's box is D1180's.
+    /// load and save window opens between `SetClientServerTickPause(true)`
+    /// and `(false)` around the close, as the client serves the window's
+    /// requests in order; the quit raises the yes/no box under it
+    /// ([`super::confirm::open`]) and the disconnect's box is P6.1's.
     pub fn do_action(&mut self, ui: &mut Ui, id: NodeId, action: i32) -> Option<PauseAction> {
+        use crate::client::ClientRequest;
         let taken = match action {
             0 | 1 => PauseAction::Resume,
-            2 => PauseAction::LoadSave(2),
-            3 => PauseAction::LoadSave(1),
-            4 => PauseAction::Preferences,
+            2 | 3 => {
+                let mode = if action == 2 { 2 } else { 1 };
+                ui.request(ClientRequest::ModalTick(true));
+                self.resume_and_delete(ui, id);
+                ui.request(ClientRequest::OpenLoadSave(mode));
+                ui.request(ClientRequest::ModalTick(false));
+                return Some(PauseAction::LoadSave(mode));
+            }
+            // The in-game preferences window: the tick held and resumed
+            // around the close, the window made by the client with its
+            // context in between.
+            4 => {
+                ui.request(ClientRequest::ModalTick(true));
+                self.resume_and_delete(ui, id);
+                ui.request(ClientRequest::OpenPreferences);
+                ui.request(ClientRequest::ModalTick(false));
+                return Some(PauseAction::Preferences);
+            }
             5 => {
                 // `GetIdsStringWWithRawFallback(0x75b)`, `NnConfirmOpen(this,
                 // text, 0)`: the window stays.
@@ -275,10 +295,13 @@ impl NnPause {
         Some(taken)
     }
 
-    /// `ResumeAndDelete`'s window part: the mouse released, every child
-    /// deleted, `Destroy` and the window's deletion. (The server tick and
-    /// the cursor flag are D1180's.)
+    /// `ResumeAndDelete`: `NnModalResumeGame` (the server's tick resumed by
+    /// the client as the call returns, the cursor flag put back), the mouse
+    /// released, then every child deleted, `Destroy` and the window's
+    /// deletion (its caller's, or the next `Update`'s).
     fn resume_and_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.request(crate::client::ClientRequest::ModalTick(false));
+        ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
             self.control.captured = false;
             ui.remove_capture(id);
@@ -312,10 +335,12 @@ impl Widget for NnPause {
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);
     }
-    /// `NN_Pause::Create`: the plane, the frame, the title and a row per
-    /// action, the captions and tool tips, the draw layer 100 and sub-layer
-    /// 6, the input focus, the events 0x11, 0xf and 0x14; then `Win3D`'s.
-    /// (What it does outside the window is D1180's.)
+    /// `NN_Pause::Create`: the bar's panel closed (`NnMainButtonOnModalOpen`,
+    /// without `NN_Exit`'s test), the navigation bar's service closed, the
+    /// rollover hidden and the arrow cursor; the plane, the frame, the title
+    /// and a row per action, the captions and tool tips, the draw layer 100
+    /// and sub-layer 6, `NnModalPauseGame`, the input focus, the events
+    /// 0x11, 0xf and 0x14; then `Win3D`'s.
     fn create(
         &mut self,
         ui: &mut Ui,
@@ -323,10 +348,12 @@ impl Widget for NnPause {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
-        // `NavBarCloseService(true)`: the navigation bar's open service tab
-        // (the bar panel's close and the rollover's hide before and after
-        // it are D1180's).
+        super::main_button::on_modal_open(ui);
+        // `NavBarCloseService(true)`: the navigation bar's open service tab.
         crate::base::nav_services::close_open_service(ui, true);
+        // `NnRolloverHideGlobal`, `MouseSetCursor("arrow", 0)`.
+        hide_rollover(ui);
+        ui.set_mouse_cursor(b"arrow", false);
         let actions = row_actions(self.input);
         let single_player = self.input.single_player;
         let mut made = Made::default();
@@ -341,8 +368,11 @@ impl Widget for NnPause {
             n.draw_layer = 0x64;
             n.draw_sub_layer = 6;
         }
-        // `NnModalPauseGame`: the cursor forced on (D1180 for the tick).
-        self.cursor_draw_flag = true;
+        // `NnModalPauseGame`: the server's tick held (the client's, as this
+        // returns), the cursor flag kept and forced on.
+        ui.request(crate::client::ClientRequest::ModalTick(true));
+        self.cursor_draw_flag = ui.cursor_drawn;
+        ui.cursor_drawn = true;
         // `HudPushInputFocus`: mode 1's events (the keys' `USER_CANCEL`)
         // reach the menu alone, not the yes/no box it raises.
         ui.services.push_input_focus(id);
@@ -363,23 +393,38 @@ impl Widget for NnPause {
         }
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `Update`: `WinControl`'s, then a pending close deletes the window.
+    /// `Update`: `WinControl`'s, the software cursor forced on, then a
+    /// pending close deletes the window.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
+        if !ui.cursor_drawn {
+            ui.cursor_drawn = true;
+        }
+        if self.close_pending {
+            ui.lend(id, self, |ui| {
+                ui.reparent(id, None);
+                ui.delete_tree(id);
+            });
+        }
     }
+    /// `Draw`: the overlay batch flushed (`Win3DFlushBeforeOverlayDraw`),
+    /// then `WinControl`'s.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        host.flush_before_overlay();
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
     /// `Slot23`: 0x3006 (the confirmation's answer) goes on to
-    /// `SetProperty`: a yes posts `USER_EXIT_GAME` (0xc5), releases the
-    /// mouse and closes the window at its next `Update` (the tick's resume
-    /// is D1180's); a no does nothing. Always false.
+    /// `SetProperty`: a yes posts `USER_EXIT_GAME` (0xc5), resumes the game
+    /// (`NnModalResumeGame`), releases the mouse and closes the window at
+    /// its next `Update`; a no does nothing. Always false.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
         if msg == super::confirm::MSG_ANSWER && a == 1 {
             ui.post_command(0xc5);
+            ui.request(crate::client::ClientRequest::ModalTick(false));
+            ui.cursor_drawn = self.cursor_draw_flag;
             if self.control.captured {
                 self.control.captured = false;
                 ui.remove_capture(id);
@@ -405,6 +450,19 @@ impl Widget for NnPause {
             _ => 0,
         }
     }
+}
+
+/// `NnRolloverHideGlobal`: the rollover hidden, when there is one.
+fn hide_rollover(ui: &mut Ui) {
+    let Some(r) = ui.rollover else { return };
+    ui.with_widget(r, (), |w, ui| {
+        if let Some(roll) = w
+            .as_any_mut()
+            .downcast_mut::<neuron_client::ui::controls::tooltip::Rollover>()
+        {
+            roll.hide(ui, r);
+        }
+    });
 }
 
 /// `WINFACTORY<NN_Pause>`.
@@ -513,6 +571,96 @@ pub fn click_row(ui: &mut Ui, id: NodeId, row: usize) -> Option<PauseAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ClientRequest::{ModalTick, OpenLoadSave};
+    use neuron_client::ui::widescreen::Surface;
+
+    /// The window's requests of the client, in order; anything else (a
+    /// posted command) is dropped.
+    fn asked(ui: &mut Ui) -> Vec<crate::client::ClientRequest> {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            if let Ok(r) = request.downcast::<crate::client::ClientRequest>() {
+                asked.push(*r);
+            }
+        });
+        asked
+    }
+
+    fn docked() -> PauseInput {
+        PauseInput {
+            single_player: true,
+            docked: true,
+            can_skip_scripts: true,
+        }
+    }
+
+    /// `NnModalPauseGame` at the open (the tick held, the cursor forced on
+    /// and its flag kept); the save row (2): the tick held and resumed
+    /// around `ResumeAndDelete`, the load and save window in mode 2 asked
+    /// between them, the window gone and the cursor flag put back.
+    #[test]
+    fn the_menu_pauses_and_the_save_row_opens_the_load_and_save_window() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        register(&mut ui.factory);
+        ui.cursor_drawn = false;
+        let id = open(&mut ui, docked()).expect("the menu");
+        assert!(ui.cursor_drawn);
+        assert_eq!(asked(&mut ui), [ModalTick(true)]);
+        assert_eq!(click_row(&mut ui, id, 1), Some(PauseAction::LoadSave(2)));
+        assert!(find(&ui).is_none());
+        assert_eq!(
+            asked(&mut ui),
+            [
+                ModalTick(true),
+                ModalTick(false),
+                OpenLoadSave(2),
+                ModalTick(false)
+            ]
+        );
+        assert!(!ui.cursor_drawn);
+        // Resume (row 0): the tick resumed with the window's close.
+        ui.cursor_drawn = true;
+        let id = open(&mut ui, docked()).expect("the menu again");
+        let _ = asked(&mut ui);
+        assert_eq!(click_row(&mut ui, id, 0), Some(PauseAction::Resume));
+        assert_eq!(asked(&mut ui), [ModalTick(false)]);
+        assert!(find(&ui).is_none());
+        // Options (row 3): the in-game preferences window asked between the
+        // tick's hold and resume.
+        let id = open(&mut ui, docked()).expect("the menu once more");
+        let _ = asked(&mut ui);
+        assert_eq!(click_row(&mut ui, id, 3), Some(PauseAction::Preferences));
+        assert_eq!(
+            asked(&mut ui),
+            [
+                ModalTick(true),
+                ModalTick(false),
+                crate::client::ClientRequest::OpenPreferences,
+                ModalTick(false)
+            ]
+        );
+    }
+
+    /// The quit's "yes" (`SetProperty(0x3006, 1)`): `USER_EXIT_GAME`, the
+    /// game resumed and the window deleted at its next `Update`, which also
+    /// keeps the cursor drawn while the menu is up.
+    #[test]
+    fn the_quits_yes_resumes_and_the_next_update_deletes_the_menu() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let id = open(&mut ui, docked()).expect("the menu");
+        let _ = asked(&mut ui);
+        ui.cursor_drawn = false;
+        ui.update_all(0.01);
+        assert!(ui.cursor_drawn, "Update forces the cursor on");
+        let _ = ui.with_widget(id, false, |w, ui| {
+            w.broadcast(ui, id, super::super::confirm::MSG_ANSWER, 1, 0)
+        });
+        assert_eq!(asked(&mut ui), [ModalTick(false)]);
+        assert!(find(&ui).is_some());
+        ui.update_all(0.01);
+        assert!(find(&ui).is_none());
+    }
 
     #[test]
     fn the_rows_follow_the_mode() {

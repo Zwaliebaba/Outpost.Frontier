@@ -579,6 +579,7 @@ pub fn update_scene<T>(
             fields: None,
         };
         app.effects.game_lights.tick_all(dt, &host);
+        app.effects.place_equip_game_lights(world);
     }
     app.scene.lights.game = app.effects.game_lights.enabled_lights();
     let objects = &link.receiver.objects;
@@ -620,6 +621,7 @@ pub fn update_scene<T>(
     app.effects.star_factors = app.scene.star_factors;
     // The objects whose effect lists the frame swept (`GameobjPickLod`):
     // their running lights tick and draw.
+    app.effects.player = player;
     app.effects.swept = link
         .receiver
         .objects
@@ -858,6 +860,9 @@ pub struct SpaceApp {
     pub weapons: crate::weapons_fx::WeaponsFx,
     /// The objects' voices for the munitions' hits (P5.6).
     pub hit_effects: crate::hit_effects::HitEffects,
+    /// The `[AUDIO]` game option this frame, which the engines' sounds
+    /// read.
+    pub audio_option: i32,
     /// The player's ship's hits since the HUD last took them, for its
     /// damage arrows (D1117).
     pub damage_flashes: Vec<crate::hud::damage_indicator::DamageFlash>,
@@ -987,6 +992,7 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
+            audio_option: 0,
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
@@ -1897,6 +1903,7 @@ pub fn sweep_weapons<T, S>(
             dt,
             player_id: link.receiver.player.character_id,
             voices: &mut link.receiver.player.nn_voice_requests,
+            audio: app.audio_option,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);

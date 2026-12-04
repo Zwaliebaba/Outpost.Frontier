@@ -196,6 +196,12 @@ pub trait SoundSources {
     /// `SetStartOffset` (vtable +0x64): a playing source rewound to
     /// `offset` milliseconds.
     fn set_start_offset(&mut self, source: SourceKey, offset: i32);
+    /// `SetClientSoundSourceCone(inner, outer)` and
+    /// `SetClientSoundSourceConeOutsideVolume(outside)`. Nothing by
+    /// default.
+    fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
+        let _ = (source, inner, outer, outside);
+    }
 }
 
 /// The client's sound archetypes the game asks about and plays without a
@@ -343,6 +349,12 @@ impl SoundSources for SoundLayer<'_, '_> {
     fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
         if let Some(s) = self.sound.source_mut(source) {
             s.set_pitch(pitch);
+        }
+    }
+    fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_cone(inner, outer);
+            s.set_cone_outside_volume(outside);
         }
     }
     fn set_start_offset(&mut self, source: SourceKey, offset: i32) {

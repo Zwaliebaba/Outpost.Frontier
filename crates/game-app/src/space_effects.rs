@@ -94,6 +94,9 @@ pub struct SpaceEffects {
     pub light_db: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
     /// The objects whose effect lists the frame swept (drawn this frame).
     pub swept: Vec<crate::objects::GameobjKey>,
+    /// The player's ship (`GetPlayerObjRW`), whose lights are real light
+    /// sources.
+    pub player: Option<crate::objects::GameobjKey>,
     /// The effects' game lights (`G_GameLightHead` without the system's
     /// lights, which the scene keeps).
     pub game_lights: crate::game_light::GameLights,
@@ -369,6 +372,7 @@ impl Default for SpaceEffects {
             equip_lights: Vec::new(),
             light_db: None,
             swept: Vec::new(),
+            player: None,
             game_lights: crate::game_light::GameLights::default(),
             light_anims: None,
         }
@@ -555,12 +559,18 @@ impl SpaceEffects {
         view: &dyn ObjectView,
     ) {
         use crate::equip_light::EquipLight;
-        self.equip_lights.retain(|l| {
-            objects
-                .light_seeds
-                .get(&l.owner)
-                .is_some_and(|seeds| seeds.iter().any(|s| s.equip == l.equip))
-        });
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.equip_lights)
+            .into_iter()
+            .partition(|l| {
+                objects
+                    .light_seeds
+                    .get(&l.owner)
+                    .is_some_and(|seeds| seeds.iter().any(|s| s.equip == l.equip))
+            });
+        self.equip_lights = kept;
+        for mut light in gone {
+            light.drop_game_light(&mut self.game_lights);
+        }
         if let Some(db) = self.light_db.clone() {
             for (&key, seeds) in &objects.light_seeds {
                 for seed in seeds {
@@ -570,7 +580,9 @@ impl SpaceEffects {
                         .any(|l| l.owner == key && l.equip == seed.equip)
                     {
                         let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
-                        self.equip_lights.push(EquipLight::new(key, *seed, arch));
+                        let mut light = EquipLight::new(key, *seed, arch);
+                        light.make_game_light(self.player == Some(key), &mut self.game_lights);
+                        self.equip_lights.push(light);
                     }
                 }
             }
@@ -605,6 +617,27 @@ impl SpaceEffects {
         }
         if !batches.is_empty() {
             scene.draw_screen_batches(&batches);
+        }
+    }
+}
+
+impl SpaceEffects {
+    /// `FCliEquipGameLight::Tick` after the list's tick: each running
+    /// light's real light placed at the light's world frame (its
+    /// instance's transform times the hardpoint's).
+    pub fn place_equip_game_lights(&mut self, view: &dyn ObjectView) {
+        for light in &self.equip_lights {
+            let Some(id) = light.game_light else {
+                continue;
+            };
+            let parent = light
+                .instance
+                .and_then(|i| {
+                    view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
+                })
+                .unwrap_or(Transform::IDENTITY);
+            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            self.game_lights.set_world(id, &world);
         }
     }
 }
