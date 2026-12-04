@@ -192,6 +192,16 @@ impl EngineLight {
         self.d3d.diffuse = [color[0], color[1], color[2], 1.0];
     }
 
+    /// `EngineLightSetConeAngle(degrees)`: the falloff 1, the outer angle
+    /// the full angle in radians (`kPi / 180` folded to a `float`), the
+    /// inner half of it.
+    pub fn set_cone_angle(&mut self, degrees: f32) {
+        let per_degree = std::f32::consts::PI / 180.0;
+        self.d3d.falloff = 1.0;
+        self.d3d.phi = narrow(f64::from(degrees) * f64::from(per_degree));
+        self.d3d.theta = narrow(f64::from(self.d3d.phi) * 0.5);
+    }
+
     /// `EngineLightSetRadius(r)`: the range `r`, the attenuation
     /// `(1, 0, 16 / r²)`.
     pub fn set_radius(&mut self, radius: f32) {
