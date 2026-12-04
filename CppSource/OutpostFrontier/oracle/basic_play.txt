@@ -55,18 +55,84 @@ dump comm-3-later
 # in order, so these are shots 9 to 11 and the later ones move up by three; every check finds
 # a dump by its label. The base still docks at about frame 2206, about 690 frames into the
 # wait below.
+# The owner's play-test of the station's explosion (2026-12-04, D1438): the bolts stop and
+# start on their way to the station, the explosion looks different, the debris does not tumble
+# and three triangles fly in at the end. The explosion series splits the fight's waits into a
+# dump every 30 frames from 1265 to 1980, every 10 around the blast (1430 to 1500), each with
+# its shot, scene records and particle effects (fxobj); a dump takes no frame, so every other
+# dump keeps its frame, and the last (1980) comes long before the base docks.
 wait 200
 dump approach-835
 wait 200
 dump approach-1035
 wait 200
 dump approach-1235
-wait 115
+wait 30
+dump explosion-1265
+wait 30
+dump explosion-1295
+wait 30
+dump explosion-1325
+wait 25
 dump fight-hits
-wait 105
+wait 30
+dump explosion-1380
+wait 30
+dump explosion-1410
+wait 20
+dump explosion-1430
+wait 10
+dump explosion-1440
+wait 10
+dump explosion-1450
+wait 5
 dump fight-explosion
-wait 60
+wait 5
+dump explosion-1460
+wait 10
+dump explosion-1470
+wait 10
+dump explosion-1480
+wait 10
+dump explosion-1490
+wait 10
+dump explosion-1500
+wait 15
 dump fight-debris
+wait 15
+dump explosion-1530
+wait 15
+dump explosion-1545
+wait 15
+dump explosion-1560
+wait 30
+dump explosion-1590
+wait 30
+dump explosion-1620
+wait 30
+dump explosion-1650
+wait 30
+dump explosion-1680
+wait 30
+dump explosion-1710
+wait 30
+dump explosion-1740
+wait 30
+dump explosion-1770
+wait 30
+dump explosion-1800
+wait 30
+dump explosion-1830
+wait 30
+dump explosion-1860
+wait 30
+dump explosion-1890
+wait 30
+dump explosion-1920
+wait 30
+dump explosion-1950
+wait 30
+dump explosion-1980
 
 # The opening: its script camera holds the player's ship (the latch and the letterbox) for
 # about 2259 frames (75 s, stream B's figure) and its first comm plays under it; a flight

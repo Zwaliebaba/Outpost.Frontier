@@ -33,6 +33,42 @@ approach-1    port-bp1   bp1   approach-319   D1435
 approach-2    port-bp1   bp1   approach-835   D1435
 approach-3    port-bp1   bp1   approach-1035  D1437
 approach-4    port-bp1   bp1   approach-1235  D1435
+# The station explosion in the opening (the owner's play-test of 2026-12-04, D1438): the
+# bolts' approach, the blast and the debris, a shot every 30 frames (every 10 around the
+# blast at 1452), the fight's three dumps among them.
+explosion-1265 port-bp1   bp1   explosion-1265  D1438
+explosion-1295 port-bp1   bp1   explosion-1295  D1438
+explosion-1325 port-bp1   bp1   explosion-1325  D1438
+explosion-1350 port-bp1   bp1   fight-hits      D1438
+explosion-1380 port-bp1   bp1   explosion-1380  D1438
+explosion-1410 port-bp1   bp1   explosion-1410  D1438
+explosion-1430 port-bp1   bp1   explosion-1430  D1438
+explosion-1440 port-bp1   bp1   explosion-1440  D1438
+explosion-1450 port-bp1   bp1   explosion-1450  D1438
+explosion-1455 port-bp1   bp1   fight-explosion D1438
+explosion-1460 port-bp1   bp1   explosion-1460  D1438
+explosion-1470 port-bp1   bp1   explosion-1470  D1438
+explosion-1480 port-bp1   bp1   explosion-1480  D1438
+explosion-1490 port-bp1   bp1   explosion-1490  D1438
+explosion-1500 port-bp1   bp1   explosion-1500  D1438
+explosion-1515 port-bp1   bp1   fight-debris    D1438
+explosion-1530 port-bp1   bp1   explosion-1530  D1438
+explosion-1545 port-bp1   bp1   explosion-1545  D1438
+explosion-1560 port-bp1   bp1   explosion-1560  D1438
+explosion-1590 port-bp1   bp1   explosion-1590  D1438
+explosion-1620 port-bp1   bp1   explosion-1620  D1438
+explosion-1650 port-bp1   bp1   explosion-1650  D1438
+explosion-1680 port-bp1   bp1   explosion-1680  D1438
+explosion-1710 port-bp1   bp1   explosion-1710  D1438
+explosion-1740 port-bp1   bp1   explosion-1740  D1438
+explosion-1770 port-bp1   bp1   explosion-1770  D1438
+explosion-1800 port-bp1   bp1   explosion-1800  D1438
+explosion-1830 port-bp1   bp1   explosion-1830  D1438
+explosion-1860 port-bp1   bp1   explosion-1860  D1438
+explosion-1890 port-bp1   bp1   explosion-1890  D1438
+explosion-1920 port-bp1   bp1   explosion-1920  D1438
+explosion-1950 port-bp1   bp1   explosion-1950  D1438
+explosion-1980 port-bp1   bp1   explosion-1980  D1438
 nebula        port-neb1  neb1  space       D2037
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending
