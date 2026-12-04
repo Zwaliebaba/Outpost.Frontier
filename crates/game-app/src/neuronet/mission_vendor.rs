@@ -14,12 +14,12 @@
 //! row click and closes, `OnEvent`'s close and the cancel stack's push and
 //! removal, over a [`MissionVendorInput`] its owner gives (the base's
 //! offers from the location controller's mirror, the player's ship and
-//! the server's reason for an empty board). Left for later (D1211): the
-//! accept button's request and its answer (`OnAcceptResult`, the close it
-//! asks of `Update`), the video's texture swap, the result callback and
-//! the navigation bar's close (`NavBarCloseService`).
+//! the server's reason for an empty board), the accept button's
+//! `IServer::MissionResponse` (a client request) and its answer
+//! ([`on_accept_result`], with the close it asks of `Update`). Left for
+//! later (D1211): the video's texture swap.
 
-use game_sim::protocol::base_props::MissionVendorProperties;
+use game_sim::protocol::base_props::{MissionVendorAcceptance, MissionVendorProperties};
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::ui::children::{create_rich_text_win, create_ui_scroll};
 use neuron_client::ui::control::{WinControl, base};
@@ -333,6 +333,9 @@ pub struct NnMissionVendor {
     pub scroll_offset: i32,
     /// `+0x378`: the selected offer, -1 none.
     pub selected: i32,
+    /// `+0x344`: `OnAcceptResult` saw the server accept; the next
+    /// `Update` closes the window.
+    pub close_requested: bool,
     /// `+0x37c`: the full text without a selection.
     pub status_text: FmtStr,
     /// `+0x394`: the copy of the bucket.
@@ -735,10 +738,15 @@ impl Widget for NnMissionVendor {
         base::on_delete(ui, id, &mut self.control);
         ui.services.remove_cancel_handler(id, 0);
     }
-    /// `NN_MissionVendor::Update`: `Win3D::Update`. (The close
-    /// `OnAcceptResult` asks for: D1211.)
+    /// `NN_MissionVendor::Update`: `Win3D::Update`, then the close
+    /// `OnAcceptResult` asked for (`NavBarCloseService(false)` and
+    /// `DeleteSelf`). (The frame time it reads is dropped.)
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
+        if std::mem::take(&mut self.close_requested) {
+            crate::base::nav_services::close_open_service(ui, false);
+            ui.lend(id, self, |ui| delete_self(ui, id));
+        }
     }
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         self.draw_state(ui, id);
@@ -772,12 +780,23 @@ impl Widget for NnMissionVendor {
                 msg: 0x26, from, ..
             } => {
                 if Some(from) == self.close_button {
-                    // The result callback: D1211.
+                    // The result callback is never set (`ResultCallback`
+                    // stays null), so none is called.
                     crate::base::nav_services::close_open_service(ui, false);
                     ui.lend(id, self, |ui| delete_self(ui, id));
                 } else if Some(from) == self.accept_button {
-                    // The accept (the callback and `IServer::MissionResponse`
-                    // with the selected offer): D1211.
+                    // The selected offer accepted:
+                    // `IServer::MissionResponse(target, system, true,
+                    // session)`. The window stays open until
+                    // `OnAcceptResult`.
+                    if self.selected >= 0
+                        && let Some(offer) = self.selected_offer()
+                    {
+                        ui.request(crate::client::ClientRequest::MissionVendorAccept {
+                            target_id: offer.target_id,
+                            system_id: offer.system_id,
+                        });
+                    }
                 } else {
                     self.clicked = self.row_of(from).map_or(-1, |r| r as i32);
                     self.selected = self.scroll_offset + self.clicked;
@@ -816,10 +835,38 @@ pub fn open(ui: &mut Ui, input: MissionVendorInput) -> Option<NodeId> {
     Some(id)
 }
 
+/// `NN_MissionVendor::OnAcceptResult`: the server's answer to the accept,
+/// for the open window (`Win3DFindByClassName`), if any. Accepted, the
+/// window closes at its next `Update`; refused, the selection is cleared
+/// and the reason becomes the status text, then the rows and the pane are
+/// shown again.
+pub fn on_accept_result(ui: &mut Ui, result: &MissionVendorAcceptance) {
+    let Some(id) = ui.find_by_class_name(CLASS) else {
+        return;
+    };
+    ui.with_widget(id, (), |w, ui| {
+        let Some(window) = w.as_any_mut().downcast_mut::<NnMissionVendor>() else {
+            return;
+        };
+        if result.accepted {
+            window.close_requested = true;
+            return;
+        }
+        window.selected = -1;
+        window.status_text = result.reason.clone();
+        window.refresh_rows(ui);
+        window.show_selected(ui);
+        if window.selected != -1 {
+            window.reveal_selected(ui);
+        }
+    });
+}
+
 /// `NN_MissionVendor::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s
 /// close (0x10, which the cancel stack sends) deletes the window with its
 /// children after the navigation bar's close (`NavBarCloseService(false)`);
-/// any other event is not taken. (The result callback before them: D1211.)
+/// any other event is not taken. (The result callback before them is never
+/// set.)
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
@@ -832,6 +879,91 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ClientRequest;
+    use neuron_client::ui::widescreen::Surface;
+
+    fn offer(key: i32, target_id: u32, system_id: u32) -> MissionVendorProperties {
+        MissionVendorProperties {
+            key,
+            target_id,
+            system_id,
+            ..MissionVendorProperties::default()
+        }
+    }
+
+    fn accepts(ui: &mut Ui) -> Vec<ClientRequest> {
+        let mut out = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            if let Ok(r) = request.downcast::<ClientRequest>() {
+                out.push(*r);
+            }
+        });
+        out
+    }
+
+    /// The accept asks the server about the selected offer and leaves the
+    /// window open; a refusal clears the selection and shows the reason;
+    /// an acceptance closes the window at its next update.
+    #[test]
+    fn the_accept_asks_the_server_and_its_answer_closes_or_refuses() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let input = MissionVendorInput {
+            offers: vec![offer(1, 0x11, 0x21), offer(2, 0x12, 0x22)],
+            ship_arch_id: 7,
+            no_missions_reason: 0,
+        };
+        let id = open(&mut ui, input).expect("the window");
+        fn window(ui: &Ui, id: NodeId) -> &NnMissionVendor {
+            ui.widget::<NnMissionVendor>(id).expect("open")
+        }
+        let accept = window(&ui, id).accept_button.expect("the accept button");
+        assert_eq!(window(&ui, id).selected, 0);
+        let click = || Property::FromChild {
+            msg: 0x26,
+            from: accept,
+            value: 0,
+        };
+        ui.property(id, click());
+        assert_eq!(
+            accepts(&mut ui),
+            [ClientRequest::MissionVendorAccept {
+                target_id: 0x11,
+                system_id: 0x21,
+            }]
+        );
+        assert!(ui.contains(id), "open until the answer");
+
+        // Refused: no selection, the reason as the status text; a second
+        // accept asks nothing.
+        let reason = FmtStr::new(0x1234);
+        on_accept_result(
+            &mut ui,
+            &MissionVendorAcceptance {
+                key: 1,
+                target_id: 0x11,
+                accepted: false,
+                reason: reason.clone(),
+            },
+        );
+        assert_eq!(window(&ui, id).selected, -1);
+        assert_eq!(window(&ui, id).status_text, reason);
+        ui.property(id, click());
+        assert!(accepts(&mut ui).is_empty());
+
+        // Accepted: the next update closes it.
+        on_accept_result(
+            &mut ui,
+            &MissionVendorAcceptance {
+                accepted: true,
+                ..MissionVendorAcceptance::default()
+            },
+        );
+        assert!(window(&ui, id).close_requested);
+        ui.update_all(0.0);
+        assert!(!ui.contains(id), "closed");
+        // With no window open an answer does nothing.
+        on_accept_result(&mut ui, &MissionVendorAcceptance::default());
+    }
 
     #[test]
     fn the_empty_boards_line_names_the_missing_ship_first() {
