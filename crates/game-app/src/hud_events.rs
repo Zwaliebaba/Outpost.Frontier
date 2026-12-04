@@ -615,6 +615,12 @@ impl UiServices for EventServices {
     fn play_sound_arch(&mut self, name: &[u8]) {
         self.inner.play_sound_arch(name);
     }
+    fn start_sound_arch(&mut self, name: &[u8]) {
+        self.inner.start_sound_arch(name);
+    }
+    fn stop_sound_arch(&mut self, name: &[u8]) {
+        self.inner.stop_sound_arch(name);
+    }
     fn posted_command(&mut self, command: u32) {
         self.inner.posted_command(command);
     }

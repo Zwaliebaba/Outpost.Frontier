@@ -99,6 +99,11 @@ pub enum UiSoundCall {
     /// `LookupClientSoundArch(CreateID(name))` and
     /// `PlayClientSoundArchIfIdle` (a button's or a wire's own sound).
     Arch(Vec<u8>),
+    /// `LookupClientSoundArch(CreateID(name))` and a plain
+    /// `PlayClientSoundArch` (the news vendor's open sound).
+    ArchStart(Vec<u8>),
+    /// `LookupClientSoundArch(CreateID(name))` and `StopClientSoundArch`.
+    ArchStop(Vec<u8>),
 }
 
 /// A call on the client's sounds a window or a request made, queued in
@@ -208,6 +213,16 @@ impl UiSoundTable {
             UiSoundCall::Arch(ref name) => {
                 if let Some(arch) = sound.sound_by_id(create_id(name)) {
                     let _ = sound.play_if_idle(env, arch, None, false);
+                }
+            }
+            UiSoundCall::ArchStart(ref name) => {
+                if let Some(arch) = sound.sound_by_id(create_id(name)) {
+                    let _ = sound.play(env, arch, None, false);
+                }
+            }
+            UiSoundCall::ArchStop(ref name) => {
+                if let Some(arch) = sound.sound_by_id(create_id(name)) {
+                    sound.stop_arch(env, arch);
                 }
             }
         }

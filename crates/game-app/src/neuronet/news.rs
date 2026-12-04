@@ -14,10 +14,9 @@
 //! `SetProperty`'s hover, scroll, move, row click and closes, `OnEvent`'s
 //! close and the cancel stack's push and removal, over a [`NewsInput`] its
 //! owner gives (the base's news from the location controller's mirror,
-//! the base's commodities from its client market). Left for later
-//! (D1210): the video screen's texture swap, the result callback and the
-//! navigation bar's close (`NavBarCloseService`) and the open sound's
-//! stop.
+//! the base's commodities from its client market), and the open sound,
+//! started by `Create` and stopped by the destructor. Left for later
+//! (D1210): the video screen's texture swap.
 
 use std::cmp::Ordering;
 
@@ -753,6 +752,9 @@ pub struct NnNews {
     pub story_text: Option<NodeId>,
     pub story_icon: Option<NodeId>,
     pub background: Option<NodeId>,
+    /// `+0x66c` (`bOpenSoundPlaying`): `Create` started the open sound,
+    /// which the destructor stops.
+    pub open_sound_playing: bool,
 }
 
 impl NnNews {
@@ -1180,16 +1182,25 @@ impl Widget for NnNews {
         self.show_selected(ui);
         self.reveal_selected(ui);
         ui.services.push_cancel_handler(id, 0);
-        // The open sound (`PlayClientSoundArch`; its stop: D1210).
-        ui.services.play_sound_arch(OPEN_SOUND);
+        // The open sound stopped if it is still going, then (re)started
+        // with a plain `PlayClientSoundArch`.
+        if self.open_sound_playing {
+            ui.services.stop_sound_arch(OPEN_SOUND);
+        }
+        ui.services.start_sound_arch(OPEN_SOUND);
+        self.open_sound_playing = true;
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
-    /// The destructors: `WinControl`'s, then `Event::Handler`'s (off the
-    /// cancel stack).
+    /// The destructors: `NN_News`'s (the open sound stopped if it was
+    /// started), `WinControl`'s, then `Event::Handler`'s (off the cancel
+    /// stack).
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.open_sound_playing {
+            ui.services.stop_sound_arch(OPEN_SOUND);
+        }
         base::on_delete(ui, id, &mut self.control);
         ui.services.remove_cancel_handler(id, 0);
     }
@@ -1342,6 +1353,48 @@ mod fmt_tests {
             flags: 0,
             value,
         }
+    }
+
+    /// The sound calls the window makes.
+    #[derive(Default)]
+    struct Sounds(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl UiServices for Sounds {
+        fn start_sound_arch(&mut self, name: &[u8]) {
+            self.0
+                .borrow_mut()
+                .push(format!("start {}", String::from_utf8_lossy(name)));
+        }
+        fn stop_sound_arch(&mut self, name: &[u8]) {
+            self.0
+                .borrow_mut()
+                .push(format!("stop {}", String::from_utf8_lossy(name)));
+        }
+        fn play_sound_arch(&mut self, name: &[u8]) {
+            self.0
+                .borrow_mut()
+                .push(format!("play if idle {}", String::from_utf8_lossy(name)));
+        }
+    }
+
+    /// `Create` starts the open sound with a plain play; the destructor
+    /// stops it.
+    #[test]
+    fn the_open_sound_starts_with_the_window_and_stops_with_it() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let sounds = Sounds::default();
+        let log = sounds.0.clone();
+        ui.services = Box::new(sounds);
+        let id = open(&mut ui, NewsInput::default()).expect("the window");
+        assert!(
+            ui.widget::<NnNews>(id)
+                .is_some_and(|w| w.open_sound_playing)
+        );
+        assert_eq!(*log.borrow(), ["start news_vendor_open"]);
+        ui.delete_tree(id);
+        assert_eq!(
+            *log.borrow(),
+            ["start news_vendor_open", "stop news_vendor_open"]
+        );
     }
 
     #[test]
