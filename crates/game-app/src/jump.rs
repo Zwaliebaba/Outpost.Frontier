@@ -1,0 +1,546 @@
+//! A ship's jump through a jump gate or hole on the client
+//! (`jump_effect.cpp`'s `FJumpShipEffect` timings, `FClientShipGameobj`'s
+//! jump states, `space_state.cpp`'s `ProcessPendingSystemSwitch`; work
+//! package P5.6, D1425).
+//!
+//! - **The descriptors** (`JumpEffectIniLoad`): the `[JumpGateEffect]`
+//!   sections of `[Data] jump_effect` by nickname, with their timings. As
+//!   in the C++ one record lives for the whole file: a section that leaves
+//!   a timing out keeps the previous section's.
+//! - **The jump** (`BeginJumpOut`, `BeginJumpIn`, `SetJumpState`, the jump
+//!   part of `FClientShipGameobj::update`): a clock that runs by the frame
+//!   time capped at 0.1 s and restarts with each state. State 1 (jump out)
+//!   lasts the gate's `jump_out_time` (0 for a jump hole), state 2 (the
+//!   tunnel out) its `jump_out_tunnel_time`, state 3 (the switch; the gate's
+//!   destination becomes the pending jump system) its
+//!   `jump_in_tunnel_time` and the server's jump-in order, state 4 (the jump
+//!   in: the player's ship jumps in at the exit pose, any other is beamed
+//!   there) its `jump_in_time`, state 5 one second; then the jump ends.
+//! - **The system switch** (`ProcessPendingSystemSwitch`): the player's
+//!   ship leaves its system and enters the pending one with its body's
+//!   parameters, the star system is entered, and the local server hears
+//!   `SystemSwitchOutComplete`.
+//!
+//! The effects (the gate's glow rings, the tunnel, the fades, the camera,
+//! the arrival caption), another ship's hand-over and removal, the
+//! targets' drop and the player's behaviour event are not here yet
+//! (D1425).
+
+use std::collections::BTreeMap;
+
+use game_sim::data::{DataSource, open_ini};
+use game_sim::object::{ObjHandle, World};
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+
+/// The type bits of a jump gate or a jump hole (`0x40`, `0x800`).
+pub const JUMP_TYPE_BITS: u32 = 0x40 | 0x800;
+/// A jump hole's bit: no jump-out time.
+pub const JUMP_HOLE: u32 = 0x800;
+/// `SetJumpState`'s control exclusion for the jumping player.
+pub const JUMP_EXCLUSION: u32 = 7;
+/// The frame time the jump clock takes at most.
+pub const MAX_STEP: f32 = 0.1;
+/// `G_JumpTunnelFadeOutTime`: the fade to white starts this long before
+/// the tunnel-out time ends, and lasts as long.
+pub const TUNNEL_FADE_OUT_TIME: f32 = 1.5;
+/// `G_JumpTunnelFadeInTime`: the fade back in from white.
+pub const TUNNEL_FADE_IN_TIME: f32 = 1.5;
+/// The tunnel fades' colour, white.
+pub const TUNNEL_FADE_COLOUR: [f32; 3] = [1.0, 1.0, 1.0];
+
+/// One `[JumpGateEffect]` (`FJumpEffectDesc`): its timings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JumpEffectDesc {
+    /// `nickname`'s id.
+    pub nickname: u32,
+    /// `jump_out_time`.
+    pub jump_out_time: f32,
+    /// `jump_out_tunnel_time`.
+    pub jump_out_tunnel_time: f32,
+    /// `jump_in_tunnel_time`.
+    pub jump_in_tunnel_time: f32,
+    /// `jump_in_time`.
+    pub jump_in_time: f32,
+    /// `kill_time_before_done`.
+    pub kill_time_before_done: f32,
+    /// `jump_tunnel`'s id (the gate tunnel), 0 for none.
+    pub jump_tunnel: u32,
+}
+
+impl Default for JumpEffectDesc {
+    fn default() -> Self {
+        JumpEffectDesc {
+            nickname: 0,
+            jump_out_time: 0.0,
+            jump_out_tunnel_time: 0.0,
+            jump_in_tunnel_time: 0.0,
+            jump_in_time: 0.0,
+            kill_time_before_done: 0.0,
+            jump_tunnel: 0,
+        }
+    }
+}
+
+/// `JumpEffectIniLoad`: the `[JumpGateEffect]` sections in order (none
+/// when the file does not open). One record carries over from section to
+/// section; only its ids are cleared at each section.
+#[must_use]
+pub fn load_jump_effects(source: &dyn DataSource, path: &[u8]) -> Vec<JumpEffectDesc> {
+    let Some(mut reader) = open_ini(source, path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut record = JumpEffectDesc::default();
+    while reader.read_header() {
+        if !reader.is_header(b"JumpGateEffect") {
+            continue;
+        }
+        record.nickname = 0;
+        record.jump_tunnel = 0;
+        while reader.read_value() {
+            let f = |reader: &mut neuron_core::ini::IniReader| reader.value_float(0) as f32;
+            if reader.is_value(b"nickname") {
+                record.nickname = create_id(&reader.value_string());
+            } else if reader.is_value(b"jump_out_time") {
+                record.jump_out_time = f(&mut reader);
+            } else if reader.is_value(b"jump_out_tunnel_time") {
+                record.jump_out_tunnel_time = f(&mut reader);
+            } else if reader.is_value(b"jump_in_tunnel_time") {
+                record.jump_in_tunnel_time = f(&mut reader);
+            } else if reader.is_value(b"jump_in_time") {
+                record.jump_in_time = f(&mut reader);
+            } else if reader.is_value(b"kill_time_before_done") {
+                record.kill_time_before_done = f(&mut reader);
+            } else if reader.is_value(b"jump_tunnel") {
+                record.jump_tunnel = create_id(&reader.value_string());
+            }
+        }
+        out.push(record);
+    }
+    out
+}
+
+/// One ship's jump (`FJumpShipEffect`'s timings and the ship's jump
+/// state, `+0x158`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShipJump {
+    /// The jump state, 1 to 5.
+    pub state: u8,
+    /// `Field_0x70`, the state's clock.
+    pub clock: f32,
+    /// `JumpOutTime`.
+    pub jump_out_time: f32,
+    /// `JumpOutTunnelTime`.
+    pub jump_out_tunnel_time: f32,
+    /// `JumpInTunnelTime`.
+    pub jump_in_tunnel_time: f32,
+    /// `JumpInTime`.
+    pub jump_in_time: f32,
+    /// `Field_0xa4`: the gate's destination system.
+    pub dest_system: u32,
+    /// The exit pose (`JumpInPosition`, `JumpInOrientation`).
+    pub exit: Option<(Vector, Matrix)>,
+    /// `Field_0x15c`: the server ordered the jump in.
+    pub jump_in_ordered: bool,
+}
+
+impl ShipJump {
+    /// `FJumpShipEffect(ship)`: an arriving ship's effect, with the
+    /// constructor's defaults (no gate).
+    #[must_use]
+    pub fn arriving(exit: (Vector, Matrix)) -> ShipJump {
+        ShipJump {
+            state: 4,
+            clock: 0.0,
+            jump_out_time: 0.0,
+            jump_out_tunnel_time: 5.0,
+            jump_in_tunnel_time: 5.0,
+            jump_in_time: 0.5,
+            dest_system: 0,
+            exit: Some(exit),
+            jump_in_ordered: true,
+        }
+    }
+
+    /// `FJumpShipEffect(ship, gate)` and state 1: the gate's descriptor's
+    /// timings (its `jump_effect`, else `jump_effect_default`; without one
+    /// the constructor's), no jump-out time through a jump hole, and the
+    /// gate's destination.
+    #[must_use]
+    pub fn departing(
+        descs: &[JumpEffectDesc],
+        jump_effect: u32,
+        gate_type: u32,
+        dest_system: u32,
+    ) -> ShipJump {
+        let wanted = if jump_effect == 0 {
+            create_id(b"jump_effect_default")
+        } else {
+            jump_effect
+        };
+        let desc = descs.iter().find(|d| d.nickname == wanted);
+        let mut jump = ShipJump {
+            state: 1,
+            clock: 0.0,
+            jump_out_time: 0.0,
+            jump_out_tunnel_time: 5.0,
+            jump_in_tunnel_time: 5.0,
+            jump_in_time: 0.0,
+            dest_system,
+            exit: None,
+            jump_in_ordered: false,
+        };
+        if let Some(d) = desc {
+            jump.jump_out_time = if gate_type & JUMP_HOLE != 0 {
+                0.0
+            } else {
+                d.jump_out_time
+            };
+            jump.jump_out_tunnel_time = d.jump_out_tunnel_time;
+            jump.jump_in_tunnel_time = d.jump_in_tunnel_time;
+            jump.jump_in_time = d.jump_in_time;
+        }
+        jump
+    }
+
+    /// The jump part of the ship's update: the clock runs by `dt` (at most
+    /// [`MAX_STEP`]) and the state moves on once its time is below the
+    /// clock. The new state comes back when it changed; 0 is the end.
+    pub fn advance(&mut self, dt: f32) -> Option<u8> {
+        self.tick(dt);
+        self.transition()
+    }
+
+    /// The clock's step: `dt`, at most [`MAX_STEP`].
+    pub fn tick(&mut self, dt: f32) {
+        let step = if dt > MAX_STEP { MAX_STEP } else { dt };
+        self.clock = (f64::from(self.clock) + f64::from(step)) as f32;
+    }
+
+    /// The state's move once its time is below the clock; the new state
+    /// comes back when it changed.
+    pub fn transition(&mut self) -> Option<u8> {
+        let next = match self.state {
+            1 if self.jump_out_time < self.clock => 2,
+            2 if self.jump_out_tunnel_time < self.clock => 3,
+            3 if self.jump_in_tunnel_time < self.clock && self.jump_in_ordered => 4,
+            4 if self.jump_in_time < self.clock => 5,
+            5 if self.clock > 1.0 => 0,
+            _ => return None,
+        };
+        self.state = next;
+        self.clock = 0.0;
+        Some(next)
+    }
+}
+
+/// What a state change asks of the client.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JumpStep {
+    /// State 3: the gate's destination is the pending jump system.
+    PendingSystem(u32),
+    /// State 4 on the player's ship: `CShip::jump_in` at the exit pose for
+    /// the jump-in time.
+    JumpIn {
+        ship: ObjHandle,
+        position: Vector,
+        orientation: Matrix,
+        speed: f32,
+    },
+    /// State 4 on any other ship: beamed to the exit pose.
+    Beam {
+        ship: ObjHandle,
+        position: Vector,
+        orientation: Matrix,
+    },
+    /// Leaving state 5 on the player's ship: its control exclusion is
+    /// cleared.
+    Ended { ship: ObjHandle },
+    /// State 1 on the player's ship: the player camera
+    /// (`RequestSpaceCameraMode("player")`).
+    PlayerCamera,
+    /// In the tunnel, [`TUNNEL_FADE_OUT_TIME`] before it ends: the screen
+    /// fades out to white (`FadeOutColoured`).
+    FadeOut,
+    /// Out of the tunnel (state 3): the screen fades back in from white,
+    /// starting opaque (`FadeInColoured`).
+    FadeIn,
+    /// State 5 on the player's ship: the arrival caption
+    /// (`NnArrivalTextShow`).
+    ArrivalCaption,
+}
+
+/// The jumps under way, by ship id, and the descriptors.
+#[derive(Clone, Debug)]
+pub struct Jumps {
+    /// The `[JumpGateEffect]` descriptors.
+    pub descs: Vec<JumpEffectDesc>,
+    /// The jumps, by ship id.
+    pub ships: BTreeMap<u32, ShipJump>,
+    /// `G_bJumpTunnelFadeOutPending`: the tunnel's fade to white has not
+    /// started (set again when the tunnel ends).
+    pub fade_out_pending: bool,
+    /// Steps a jump's start asked for, handed out by the next update.
+    pub queued: Vec<JumpStep>,
+}
+
+impl Default for Jumps {
+    fn default() -> Self {
+        Jumps {
+            descs: Vec::new(),
+            ships: BTreeMap::new(),
+            fade_out_pending: true,
+            queued: Vec::new(),
+        }
+    }
+}
+
+impl Jumps {
+    /// `BeginJumpOut`: a new jump through the gate (any previous one
+    /// dropped), in state 1.
+    /// The player's ship (`player`) takes the player camera
+    /// ([`JumpStep::PlayerCamera`], queued for the next update).
+    pub fn begin_out(
+        &mut self,
+        ship: u32,
+        player: bool,
+        jump_effect: u32,
+        gate_type: u32,
+        dest_system: u32,
+    ) {
+        let jump = ShipJump::departing(&self.descs, jump_effect, gate_type, dest_system);
+        self.ships.insert(ship, jump);
+        if player {
+            self.queued.push(JumpStep::PlayerCamera);
+        }
+    }
+
+    /// `BeginJumpIn`: the jump in is ordered. The player's ship's own jump
+    /// takes the exit pose; any other ship gets a new arriving jump in
+    /// state 4 (beamed at once, [`JumpStep::Beam`]). The player without a
+    /// jump does nothing (the C++ writes through its null effect).
+    pub fn begin_in(&mut self, ship: u32, player: bool, exit: (Vector, Matrix)) -> bool {
+        if player {
+            return match self.ships.get_mut(&ship) {
+                Some(jump) => {
+                    jump.exit = Some(exit);
+                    jump.jump_in_ordered = true;
+                    true
+                }
+                None => false,
+            };
+        }
+        self.ships.insert(ship, ShipJump::arriving(exit));
+        true
+    }
+
+    /// Each jump's update; `handle` finds a ship's world object and
+    /// `player` is the player's ship id. The steps the state changes ask
+    /// for come back in ship order; a finished jump is dropped.
+    pub fn update(
+        &mut self,
+        dt: f32,
+        player: u32,
+        handle: &dyn Fn(u32) -> Option<ObjHandle>,
+    ) -> Vec<JumpStep> {
+        let mut out = std::mem::take(&mut self.queued);
+        let mut done = Vec::new();
+        for (&id, jump) in &mut self.ships {
+            jump.tick(dt);
+            // In the tunnel, once, when no more than the fade time of the
+            // tunnel-out time remains.
+            if self.fade_out_pending
+                && jump.state == 2
+                && f64::from(jump.jump_out_tunnel_time) - f64::from(jump.clock)
+                    <= f64::from(TUNNEL_FADE_OUT_TIME)
+            {
+                self.fade_out_pending = false;
+                out.push(JumpStep::FadeOut);
+            }
+            let Some(state) = jump.transition() else {
+                continue;
+            };
+            match state {
+                // Any other ship leaves the client in the tunnel
+                // (`Slot15c(true)`); its jump goes with it.
+                2 if id != player => done.push(id),
+                3 => {
+                    self.fade_out_pending = true;
+                    out.push(JumpStep::PendingSystem(jump.dest_system));
+                    out.push(JumpStep::FadeIn);
+                }
+                5 if id == player => out.push(JumpStep::ArrivalCaption),
+                0 => {
+                    done.push(id);
+                    if id == player
+                        && let Some(ship) = handle(id)
+                    {
+                        out.push(JumpStep::Ended { ship });
+                    }
+                }
+                4 => {
+                    if let (Some((position, orientation)), Some(ship)) = (jump.exit, handle(id)) {
+                        out.push(if id == player {
+                            JumpStep::JumpIn {
+                                ship,
+                                position,
+                                orientation,
+                                speed: jump.jump_in_time,
+                            }
+                        } else {
+                            JumpStep::Beam {
+                                ship,
+                                position,
+                                orientation,
+                            }
+                        });
+                    }
+                    jump.jump_in_ordered = false;
+                }
+                _ => {}
+            }
+        }
+        for id in done {
+            self.ships.remove(&id);
+        }
+        out
+    }
+}
+
+/// `ProcessPendingSystemSwitch`'s move: the player's ship leaves its
+/// system with its body's parameters (`unmake_physical`), `enter` enters
+/// the new system (`StarSysEnter`, which loads its physics), and the ship
+/// is made physical there at its pose (`remake_physical`). False when the
+/// ship is gone or already in transit; `enter` runs either way.
+pub fn switch_system(
+    world: &mut World,
+    ship: ObjHandle,
+    system: u32,
+    enter: impl FnOnce(&mut World),
+) -> bool {
+    let pose = world
+        .get(ship)
+        .map(|o| (o.engine.position, o.engine.orientation));
+    let left = pose.is_some() && world.leave_system(ship).is_some();
+    enter(world);
+    match pose {
+        Some((position, orientation)) if left => {
+            world.enter_system(ship, system, position, orientation)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct One(&'static [u8]);
+    impl DataSource for One {
+        fn read(&self, _: &[u8]) -> Option<Vec<u8>> {
+            Some(self.0.to_vec())
+        }
+    }
+
+    #[test]
+    fn a_section_keeps_the_timings_the_last_one_set() {
+        let src = One(
+            b"[JumpShipEffect]\njump_out_time = 9\n[JumpGateEffect]\nnickname = a\n\
+            jump_out_time = 2\njump_in_time = 1\njump_tunnel = t\n[JumpGateEffect]\nnickname = b\n\
+            jump_in_time = 3\n",
+        );
+        let d = load_jump_effects(&src, b"j.ini");
+        assert_eq!(d.len(), 2);
+        assert_eq!((d[0].jump_out_time, d[0].jump_in_time), (2.0, 1.0));
+        assert_eq!(d[0].jump_tunnel, create_id(b"t"));
+        assert_eq!(
+            (d[1].jump_out_time, d[1].jump_in_time),
+            (2.0, 3.0),
+            "2 carried over"
+        );
+        assert_eq!(d[1].jump_tunnel, 0, "the ids are cleared");
+    }
+
+    #[test]
+    fn a_jump_runs_its_states_and_waits_for_the_order() {
+        let descs = [JumpEffectDesc {
+            nickname: create_id(b"jump_effect_default"),
+            jump_out_time: 0.2,
+            jump_out_tunnel_time: 0.3,
+            jump_in_tunnel_time: 0.1,
+            jump_in_time: 0.1,
+            kill_time_before_done: 0.0,
+            jump_tunnel: 0,
+        }];
+        let mut jumps = Jumps {
+            descs: descs.to_vec(),
+            ..Jumps::default()
+        };
+        let ship = ObjHandle::from_key(5);
+        jumps.begin_out(7, true, 0, 0x40, 99);
+        let handle = |id: u32| (id == 7).then_some(ship);
+        let mut steps = Vec::new();
+        for _ in 0..30 {
+            steps.extend(jumps.update(0.05, 7, &handle));
+        }
+        assert_eq!(
+            steps,
+            [
+                JumpStep::PlayerCamera,
+                JumpStep::FadeOut,
+                JumpStep::PendingSystem(99),
+                JumpStep::FadeIn
+            ]
+        );
+        assert!(jumps.fade_out_pending, "the latch is set again");
+        assert_eq!(
+            jumps.ships[&7].state, 3,
+            "state 3 waits for the jump-in order"
+        );
+        let exit = (Vector::new(1.0, 2.0, 3.0), Matrix::IDENTITY);
+        assert!(jumps.begin_in(7, true, exit));
+        let mut steps = Vec::new();
+        for _ in 0..60 {
+            steps.extend(jumps.update(0.05, 7, &handle));
+        }
+        assert_eq!(
+            steps,
+            [
+                JumpStep::JumpIn {
+                    ship,
+                    position: exit.0,
+                    orientation: exit.1,
+                    speed: 0.1
+                },
+                JumpStep::ArrivalCaption,
+                JumpStep::Ended { ship }
+            ]
+        );
+        assert!(jumps.ships.is_empty(), "the jump ended");
+    }
+
+    #[test]
+    fn a_jump_hole_has_no_jump_out_time() {
+        let descs = [JumpEffectDesc {
+            nickname: create_id(b"jump_effect_default"),
+            jump_out_time: 2.0,
+            ..JumpEffectDesc::default()
+        }];
+        let j = ShipJump::departing(&descs, 0, JUMP_HOLE, 1);
+        assert_eq!(j.jump_out_time, 0.0);
+        let g = ShipJump::departing(&descs, 0, 0x40, 1);
+        assert_eq!(g.jump_out_time, 2.0);
+        let none = ShipJump::departing(&[], 0, 0x40, 1);
+        assert_eq!((none.jump_out_tunnel_time, none.jump_in_time), (5.0, 0.0));
+    }
+
+    #[test]
+    fn the_clock_takes_at_most_a_tenth_of_a_second() {
+        let mut j = ShipJump::departing(&[], 0, 0x40, 1);
+        j.jump_out_time = 0.15;
+        assert_eq!(j.advance(1.0), None);
+        assert_eq!(j.clock, 0.1);
+        assert_eq!(j.advance(1.0), Some(2));
+    }
+}

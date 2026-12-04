@@ -154,6 +154,12 @@ pub trait Interface {
     fn tick_sound_mixer(&mut self, _dt: f32) -> bool {
         false
     }
+    /// `TickMaterialAnimationPlayback(dt)` at the state's place in its
+    /// update (the intro menu's, the space and the base frames): the
+    /// texture and material animations; the engine's frame leaves them
+    /// ([`neuron_client::engine::FrameInput::materials_ticked_by_states`]).
+    /// Nothing without an engine.
+    fn tick_material_animations(&mut self, _dt: f32) {}
     /// The intro menu's logo (`IntroFocus +0x210`, `Image::Load`): the
     /// picture `name` under the data root's directory `dir` (the intro
     /// configuration's `TgaPath`); whether one is loaded. None without an
@@ -250,6 +256,9 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn tick_sound_mixer(&mut self, dt: f32) -> bool {
         self.tick_client_sound_mixer(dt);
         true
+    }
+    fn tick_material_animations(&mut self, dt: f32) {
+        self.tick_material_animation_playback(dt);
     }
     fn load_logo(&mut self, dir: &[u8], name: &[u8]) -> bool {
         self.load_screen_image(dir, name)
@@ -813,10 +822,10 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
-    /// The Load Game page's calls into the client, after the interface
-    /// update its `Update` and `Slot23` ran in: the started loading screen
-    /// (`G_LoadingScreenStarted`) and the rest of Delete Game's "yes", from
-    /// `G_LoginMgr.DestroyCharacter` on (D1103).
+    /// The Load Game page's call into the client after the interface
+    /// update its `Update` ran in: the started loading screen
+    /// (`G_LoadingScreenStarted`). (Delete Game's is a request,
+    /// [`ClientRequest::FinishDelete`].)
     fn serve_load_game_page(&mut self, ui: &mut Ui) {
         let Some(page) = self.load_game_page else {
             return;
@@ -827,29 +836,6 @@ impl<C: Clock> ClientCore<'_, C> {
         if std::mem::take(&mut p.loading_screen_started) {
             self.loading_screen.started = true;
         }
-        if p.delete_victim.is_none() {
-            return;
-        }
-        let Some(link) = self.link.as_mut() else {
-            // `G_Server == nullptr`: both calls answer 0.
-            let mut login = NoServer;
-            ui.with_widget(page, (), |w, ui| {
-                if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
-                    p.finish_delete(ui, &mut login);
-                }
-            });
-            return;
-        };
-        let mut login = PageLoginMgr {
-            link,
-            session: self.session.as_deref_mut(),
-            now: &mut *self.now,
-        };
-        ui.with_widget(page, (), |w, ui| {
-            if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>() {
-                p.finish_delete(ui, &mut login);
-            }
-        });
     }
 
     /// The parts of the client the windows' requests reach, borrowed apart
@@ -906,6 +892,10 @@ pub enum ClientRequest {
         cursor: (i32, i32),
         down: bool,
     },
+    /// The rest of Delete Game's "yes" on the Load Game page `page`
+    /// (`PageCharacterSelectSingle::Slot23`, from `G_LoginMgr.
+    /// DestroyCharacter` on; D1103).
+    FinishDelete { page: NodeId },
 }
 
 /// The client's fields the requests act on, each its own `&mut`, so the
@@ -985,6 +975,28 @@ impl RequestParts<'_> {
                 );
             }
             ClientRequest::StoryStarTick => self.story_star_tick(ui),
+            ClientRequest::FinishDelete { page } => {
+                let finish = |ui: &mut Ui, login: &mut dyn PageLogin| {
+                    ui.with_widget(page, (), |w, ui| {
+                        if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelectSingle>()
+                        {
+                            p.finish_delete(ui, login);
+                        }
+                    });
+                };
+                match self.link.as_mut() {
+                    // `G_Server == nullptr`: both calls answer 0.
+                    None => finish(ui, &mut NoServer),
+                    Some(link) => finish(
+                        ui,
+                        &mut PageLoginMgr {
+                            link,
+                            session: self.session.as_deref_mut(),
+                            now: &mut *self.now,
+                        },
+                    ),
+                }
+            }
         }
     }
 
@@ -2315,6 +2327,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         }
         cx.interface.draw_logo();
         if cx.core.intro_config.draw_scripts {
+            let uncapped = dt;
             let dt = intro_scene_dt(dt);
             let remainder = &mut self.script_ms_remainder;
             // A stopped sequence's server calls go out as the C++
@@ -2325,6 +2338,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             let _ = with_location_host(cx, |controller, server, host| {
                 crate::base::gameflow::tick_room_scene(remainder, controller, dt, server, host)
             });
+            // `TickMaterialAnimationPlayback` with the uncapped time
+            // (`menu_enter_state.cpp:909`).
+            cx.interface.tick_material_animations(uncapped);
             self.room_camera = cx.core.room_camera();
         } else {
             self.room_camera = None;
@@ -2642,6 +2658,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app.as_mut().map(|app| &mut app.effects)
     }
 
+    /// The space camera's clear colour (`GameCameraClear`).
+    fn scene_clear_color(&mut self) -> Option<[u8; 3]> {
+        self.app.as_ref().map(|app| app.clear_color)
+    }
+
     /// The active space camera, which the frame's scene draws through.
     fn scene_camera(&mut self) -> Option<crate::client_state::SceneCamera> {
         self.app
@@ -2924,8 +2945,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 skip,
                 dt,
                 space_state::WeaponsFrame { options, fx },
+                &mut core.entry_fields,
             );
         });
+        // `TickMaterialAnimationPlayback(dt)` at the end of the world step
+        // (`space_state.cpp:1089`), which runs with an active camera unless
+        // the local server's tick is skipped.
+        if had_camera && !skip {
+            interface.tick_material_animations(dt);
+        }
         // The sound block (`space_state.cpp:1096-1101`): the active
         // camera's sound mode (`SetClientAudioMode(GetSoundMode())`); the
         // mixer's tick with the camera is the engine's frame's (D521).
@@ -2934,6 +2962,31 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
+        // The jump's tunnel fades and the arrival caption.
+        for step in std::mem::take(&mut app.jump_presentation) {
+            match step {
+                crate::jump::JumpStep::FadeOut => core.cinema.fade.fade_out_coloured(
+                    crate::jump::TUNNEL_FADE_COLOUR,
+                    crate::jump::TUNNEL_FADE_OUT_TIME,
+                ),
+                crate::jump::JumpStep::FadeIn => core.cinema.fade.fade_in_coloured(
+                    crate::jump::TUNNEL_FADE_COLOUR,
+                    crate::jump::TUNNEL_FADE_IN_TIME,
+                    true,
+                ),
+                crate::jump::JumpStep::ArrivalCaption => {
+                    let system = app.system;
+                    let strid = player_system_strid(core.session.as_deref_mut(), system);
+                    if let Some(ui) = interface.ui()
+                        && let Some(id) =
+                            crate::neuronet::arrival_text::ensure(ui, &mut core.nn_arrival_text)
+                    {
+                        crate::neuronet::arrival_text::show_system_arrival(ui, id, strid, false);
+                    }
+                }
+                _ => {}
+            }
+        }
         for effect in std::mem::take(&mut app.script_effects) {
             if let crate::space_camera_script::ScriptEffect::Letterbox { target, speed } = effect {
                 let opaque = core.cinema.fade.opaque();
@@ -3563,6 +3616,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     )
                 })
                 .unwrap_or(0);
+            // `TickMaterialAnimationPlayback` after `TickGameflow`, with its
+            // time, unless the local server's tick is skipped
+            // (`gameflow.cpp:345`).
+            if !skip {
+                let dt = if frame > self.state.hold_until_frame {
+                    frame_dt
+                } else {
+                    0.0
+                };
+                cx.interface.tick_material_animations(dt as f32);
+            }
             self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             cx.core.loading_screen.reset(cx.interface.ui());
