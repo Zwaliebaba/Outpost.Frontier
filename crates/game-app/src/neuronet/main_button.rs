@@ -1106,6 +1106,29 @@ pub fn on_modal_open(ui: &mut Ui) {
     });
 }
 
+/// The bar's state once its open of the panel `panel_id` under `button`
+/// has finished, for an open that the bar's animation did not run
+/// (the dealer's, [`super::inventory::panel_opened`], D1135): the panel's
+/// origin (`NnMainButtonSetPanelOrigin`), the open button and panel, the
+/// bar on the cancel stack and the root icons' highlights, so the bar's
+/// `ClosePanel` (its close button, `USER_CANCEL`) closes the panel.
+pub fn panel_marked_open(ui: &mut Ui, button: NodeId, panel_id: i32, origin: Vector) {
+    let Some(bar) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(b) = w.as_any_mut().downcast_mut::<NnMainButton>() {
+            b.open_target[panel_slot(panel_id)] = origin;
+            if b.open_button.is_none() {
+                b.open_button = Some(button);
+                b.open_panel_id = panel_id;
+                ui.services.push_cancel_handler(bar, 0);
+                b.update_root_highlights(ui);
+            }
+        }
+    });
+}
+
 /// `NN_MainButton::FreeScaledBackground` on the bar (`G_NnMainButton`, found
 /// by its name): its "ScaledBackground" deleted.
 pub fn free_scaled_background(ui: &mut Ui) {
