@@ -977,6 +977,15 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// The windows' requests a step of the client's own queued (the base's
+    /// step: the navigation bar's `HudPostCommand`), served through
+    /// [`RequestParts::serve`] as the step returns: a posted command goes
+    /// through the HUD's registry (decision O70).
+    pub(crate) fn serve_step_requests(&mut self, ui: &mut Ui) {
+        let mut parts = self.request_parts();
+        ui.drain_requests(&mut |ui, request| parts.serve(ui, None, request));
+    }
+
     /// The parts of the client the windows' requests reach, borrowed apart
     /// from the rest (decision O70 (3)).
     pub(crate) fn request_parts(&mut self) -> RequestParts<'_> {
@@ -3561,33 +3570,40 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
         }
         // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
-        // makes them: the piloting modes' cross cursor drawn, the cinematic
-        // modes' cursor not drawn.
-        for change in std::mem::take(&mut app.cameras.cursor_changes) {
-            let drawn = change == crate::space_camera::CursorChange::Cross;
-            core.cursor_drawn = drawn;
-            if let Some(ui) = interface.ui() {
-                if drawn {
-                    ui.set_mouse_cursor(b"Cross", true);
+        // makes them (the piloting modes' cross cursor drawn, the cinematic
+        // modes' cursor not drawn), and `HudCameraUpdate`'s cursor and
+        // letterbox latch, in the order the update made them. Nothing the
+        // update ran after them reads the cursor flag or the bars'
+        // visibility, which moves only with the bars' update below.
+        let changes = std::mem::take(&mut app.cameras.cursor_changes);
+        for step in crate::hud_camera::cursor_steps(&changes, app.hud_latch.take()) {
+            match step {
+                crate::hud_camera::CursorStep::Switch(change) => {
+                    let drawn = change == crate::space_camera::CursorChange::Cross;
+                    core.cursor_drawn = drawn;
+                    if let Some(ui) = interface.ui() {
+                        if drawn {
+                            ui.set_mouse_cursor(b"Cross", true);
+                        }
+                        ui.cursor_drawn = drawn;
+                    }
                 }
-                ui.cursor_drawn = drawn;
-            }
-        }
-        // `HudCameraUpdate`'s cursor and letterbox latch (D2019).
-        if let Some(latch) = app.hud_latch.take() {
-            let (drawn, target) =
-                crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
-            core.cursor_drawn = drawn;
-            if let Some(ui) = interface.ui() {
-                ui.cursor_drawn = drawn;
-            }
-            if let Some(target) = target {
-                let opaque = core.cinema.fade.opaque();
-                core.cinema.letterbox.set_target(
-                    target,
-                    crate::hud_camera::LATCH_LETTERBOX_SPEED,
-                    opaque,
-                );
+                crate::hud_camera::CursorStep::Latch(latch) => {
+                    let (drawn, target) =
+                        crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
+                    core.cursor_drawn = drawn;
+                    if let Some(ui) = interface.ui() {
+                        ui.cursor_drawn = drawn;
+                    }
+                    if let Some(target) = target {
+                        let opaque = core.cinema.fade.opaque();
+                        core.cinema.letterbox.set_target(
+                            target,
+                            crate::hud_camera::LATCH_LETTERBOX_SPEED,
+                            opaque,
+                        );
+                    }
+                }
             }
         }
         if let Some(mode) = app.cameras.active() {
@@ -4146,6 +4162,11 @@ fn with_location_host<I: Interface, C: Clock, R>(
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
+    // The windows' requests the base's step queued (the navigation bar's
+    // `HudPostCommand`, decision O70), served as the step returns.
+    if let Some(ui) = interface.ui() {
+        core.serve_step_requests(ui);
+    }
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
