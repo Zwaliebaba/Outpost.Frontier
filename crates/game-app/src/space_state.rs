@@ -872,6 +872,11 @@ pub struct SpaceApp {
     pub scene: crate::space_scene::SpaceScene,
     /// +0x760 the script camera.
     pub script: crate::space_camera_script::ScriptCamera,
+    /// +0xa9c the docking camera's own fields.
+    pub docking: crate::space_camera_docking::DockingCamera,
+    /// `GetFadeDuration`: the fade's duration as the client last had it,
+    /// which the docking camera's sequence reads.
+    pub fade_duration: f32,
     /// +0xba8 raised by a script request (`SetupSpaceScriptCamera`),
     /// dropped when the finished camera returns to `player`.
     pub script_latch: bool,
@@ -969,6 +974,8 @@ impl SpaceApp {
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
             scene: crate::space_scene::SpaceScene::default(),
             script: crate::space_camera_script::ScriptCamera::new(),
+            docking: crate::space_camera_docking::DockingCamera::default(),
+            fade_duration: 1.0,
             script_latch: false,
             script_effects: Vec::new(),
             jump_presentation: Vec::new(),
@@ -978,7 +985,12 @@ impl SpaceApp {
 
     /// The active camera's update (slot 0x6c): the chase camera's own, or
     /// the base's.
-    fn update_camera(&mut self, world: &mut World, dt: f32) {
+    fn update_camera(
+        &mut self,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
+        dt: f32,
+    ) {
         let Some(mode) = self.cameras.active() else {
             return;
         };
@@ -1006,9 +1018,47 @@ impl SpaceApp {
         } else if mode == SpaceCameraMode::Script {
             let cam = self.cameras.camera_mut(mode);
             self.script.update(cam, world, dt);
+        } else if mode == SpaceCameraMode::Docking {
+            let at = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
+            let cam = self.cameras.camera_mut(mode);
+            self.docking
+                .update(cam, at, dt, self.fade_duration, &mut self.script_effects);
         } else {
             self.cameras.camera_mut(mode).update(dt);
         }
+    }
+
+    /// `RequestLand`'s docking camera for the player's ship at a dock:
+    /// unless the docking camera is the active one
+    /// (`IsDockingCameraCurrent`), with the dock's `HPDockCamA` frame it
+    /// takes that frame and becomes the active camera
+    /// (`SetDockingCameraTransform`, `SwitchSpaceCameraMode("docking")`; the
+    /// rear and turret views' close is the HUD's, D1290); then, always, its
+    /// fade sequence over `seconds` (`BeginDockingCameraSequence`, an error
+    /// when it is not the active camera).
+    pub fn request_docking_camera(
+        &mut self,
+        world: &World,
+        frame: Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>,
+        seconds: f32,
+    ) {
+        if self.cameras.active() != Some(SpaceCameraMode::Docking)
+            && let Some((position, orientation)) = frame
+        {
+            self.cameras
+                .camera_mut(SpaceCameraMode::Docking)
+                .camera
+                .set_world(orientation, position);
+            let _ = self.cameras.switch_mode(b"docking");
+            self.apply_camera_installs(world);
+        }
+        if self.cameras.active() != Some(SpaceCameraMode::Docking) {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                "Client\\space\\space.cpp(2221) : *** ERROR: static docking camera must be the active camera before setting the fade out timer",
+            );
+        }
+        self.docking.begin_sequence(seconds);
     }
 
     /// `SetupSpaceScriptCamera(object, transform, name)`: the script
@@ -1033,6 +1083,12 @@ impl SpaceApp {
         for (from, to) in installs {
             if from == Some(SpaceCameraMode::Script) {
                 self.script.deactivate(&mut self.script_effects);
+            }
+            if from == Some(SpaceCameraMode::Docking) {
+                self.docking.deactivate(&mut self.script_effects);
+            }
+            if to == Some(SpaceCameraMode::Docking) {
+                self.docking.activate(&mut self.script_effects);
             }
             if to == Some(SpaceCameraMode::Script) {
                 let cam = self.cameras.camera_mut(SpaceCameraMode::Script);
@@ -1236,6 +1292,10 @@ where
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
         update_lands(&mut link.receiver, world, dt);
+        // `RequestLand`'s docking camera, over the landing's 3 s run.
+        if let Some(frame) = link.receiver.docking_camera.take() {
+            app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
+        }
         // `TradeLaneDetachTick(dt)` after the collision pass.
         let receiver = &mut link.receiver;
         let view = crate::tradelane::LaneView {
@@ -1260,7 +1320,7 @@ where
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
         // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
-        app.update_camera(world, dt);
+        app.update_camera(world, ship, dt);
         let hud = app
             .cameras
             .active()
@@ -1502,7 +1562,9 @@ where
                     ));
                 }
             }
-            letterbox @ ScriptEffect::Letterbox { .. } => kept.push(letterbox),
+            kept_effect @ (ScriptEffect::Letterbox { .. } | ScriptEffect::FadeOut) => {
+                kept.push(kept_effect);
+            }
         }
     }
     app.script_effects = kept;
