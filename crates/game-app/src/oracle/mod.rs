@@ -138,11 +138,17 @@ impl OracleRun {
     ///
     /// When a file cannot be written.
     pub fn write(&self, iclient: &[String]) -> std::io::Result<()> {
+        let layout: Vec<String> = self
+            .layout
+            .iter()
+            .chain(self.script.scene_dumps())
+            .cloned()
+            .collect();
         let streams: [&[String]; 8] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
-            &self.layout,
+            &layout,
             iclient,
             &self.audio.lines,
             &self.effects,
