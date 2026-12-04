@@ -1124,6 +1124,19 @@ impl<B: Backend + 'static> Engine<B> {
         self.ui.as_mut()
     }
 
+    /// `f` with the UI manager taken out of the engine for the call and the
+    /// engine itself beside it: a game step that acts on the interface and
+    /// on the engine's other parts (the effects host, which borrows the
+    /// whole engine) at once, as the HUD's fire commands do inside the
+    /// dispatch. The manager is put back when `f` returns; nothing the
+    /// engine does in `f` can reach it. `None` without a manager.
+    pub fn with_ui_taken<R>(&mut self, f: impl FnOnce(&mut Ui, &mut Self) -> R) -> Option<R> {
+        let mut ui = self.ui.take()?;
+        let r = f(&mut ui, self);
+        self.ui = Some(ui);
+        Some(r)
+    }
+
     /// `f` on the UI manager beside `PrintScreen` on the render device
     /// ([`Device::screenshot`]): the oracle mode's dump walks the interface
     /// and takes its screenshot in the same step. Between frames the
@@ -1138,6 +1151,18 @@ impl<B: Backend + 'static> Engine<B> {
         let render = Rc::clone(&self.render);
         let mut shot = |name: &str| render.borrow_mut().stack.shading.device.screenshot(name);
         f(self.ui.as_mut(), &mut shot)
+    }
+
+    /// `PrintScreen` on the render device, apart from the engine's other
+    /// parts (it holds the device's shared handle): the oracle mode takes
+    /// screenshots while the rest of the engine is lent elsewhere
+    /// ([`Engine::with_ui_taken`]).
+    pub fn screenshotter(
+        &self,
+    ) -> impl FnMut(&str) -> Result<Vec<u8>, crate::render::ff::screenshot::ScreenshotError> + use<B>
+    {
+        let render = Rc::clone(&self.render);
+        move |name: &str| render.borrow_mut().stack.shading.device.screenshot(name)
     }
 
     /// The UI manager.

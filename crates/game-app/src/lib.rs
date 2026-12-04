@@ -591,11 +591,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     story_star: &mut cx.core.story_star,
                     nn_main_button: cx.core.nn_main_button,
                     nn_arrival_text: cx.core.nn_arrival_text,
+                    space: states.space_app(),
+                    hud_fires: &mut cx.core.hud_fires,
                     services: &cx.core.services,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
+                                 fx: Option<&mut dyn fx_host::FxHost>,
                                  request: Box<dyn std::any::Any>| {
-                    parts.serve(ui, request);
+                    parts.serve(ui, fx, request);
                 };
                 let mut router = input_router::GameRouter::new(
                     &mut cx.interface,
@@ -767,6 +770,19 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         cx.interface.device().rasterize = rasterize;
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         cx.interface.device().rasterize = true;
+        // `OracleOnEffectWalk`: the walk's particle effects join the
+        // scene's records the next dump writes (D2036).
+        if let Some(effects) = states.scene_effects() {
+            let notes = effects.particles.notes.take();
+            if let Some(run) = cx.core.oracle.as_mut() {
+                let at = run.script.frame();
+                for note in notes.iter().flatten() {
+                    run.script
+                        .scene_record(oracle::environment::effect_walk_line(at, note));
+                }
+                effects.particles.notes = Some(Vec::new());
+            }
+        }
         // The audio device's failed calls, the first of each (the console
         // is the only place they show).
         if let Some(device) = cx.interface.audio_device_mut() {

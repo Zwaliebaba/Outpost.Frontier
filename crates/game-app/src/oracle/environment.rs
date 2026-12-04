@@ -395,3 +395,34 @@ pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> St
         .bool("model", note.model);
     j.finish()
 }
+
+/// The `fxobj` record `OracleOnEffectWalk` writes for each particle effect
+/// the effects' walk looks at (the combat scene's explosion, D2036): its
+/// bucket and type, visual effect, local translation and engine index,
+/// the visibility answer, the head's flags and the particle effect's
+/// radius, run time left, flags and LOD blend.
+#[must_use]
+pub fn effect_walk_line(
+    frame: u32,
+    note: &neuron_client::render::effects::set::WalkNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "fxobj")
+        .int("bucket", i32::try_from(note.bucket).unwrap_or(-1))
+        .uint("type", u32::try_from(note.type_id).unwrap_or(u32::MAX))
+        .str_bytes("vis", &note.vis);
+    j.begin_array("pos");
+    for v in note.pos {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.int("instance", note.instance)
+        .bool("visible", note.visible)
+        .uint("flags", u32::from(note.flags))
+        .float("radius", note.radius)
+        .float("run_time", note.run_time)
+        .uint("pflags", u32::from(note.pflags))
+        .float("lod", note.lod);
+    j.finish()
+}
