@@ -895,6 +895,29 @@ mod tests {
         assert_eq!(types[EFFECT_TYPE_BUCKETS - 1].priority, last.priority);
     }
 
+    /// D1438: the walk and the LOD blend read the effect types and LOD rows
+    /// the data loaded (`effect_types.ini`: `EFT_EXPLOSION_LARGE`'s radius
+    /// 500 and run time 20 over the seeds' 100 and 15), not the seeds.
+    #[test]
+    fn the_walk_reads_the_loaded_effect_types() {
+        let surface = neuron_client::ui::widescreen::Surface::default();
+        let mut app = crate::space_state::SpaceApp::new(surface, 1);
+        let large = crate::effect_arch::effect_type_index(b"EFT_EXPLOSION_LARGE");
+        assert_eq!(app.effects.types[large].radius, 100.0, "the seed");
+        let mut db = crate::effect_arch::EffectArchDb::default();
+        db.types[large].radius = 500.0;
+        db.types[large].run_time = 20.0;
+        db.lods[1].max_lod_screen_size = 7.0;
+        app.weapon_data.effects = std::rc::Rc::new(db);
+        let _ = app.cameras.switch_mode(b"player");
+        app.refresh_effect_camera();
+        assert_eq!(app.effects.types[large].radius, 500.0);
+        assert_eq!(app.effects.types[large].run_time, 20.0);
+        let lod = app.effects.lod.as_ref().expect("the player camera");
+        assert_eq!(lod.types[large].radius, 500.0);
+        assert_eq!(lod.lods[1].max_lod_screen_size, 7.0);
+    }
+
     #[test]
     fn the_space_controller_hands_its_camera_to_the_effects() {
         let surface = neuron_client::ui::widescreen::Surface::default();
