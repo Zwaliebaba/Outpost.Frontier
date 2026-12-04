@@ -1713,3 +1713,215 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
         "the port's client differs from the C++ client's in flight"
     );
 }
+
+/// The owner's report of 2026-12-04 ("after the opening cutscene the player
+/// is very far away and you cannot really move around"), a diagnosis: a new
+/// game played past the opening, then the cruise (0x45) and throttle-up
+/// (0x43) keys pressed through the real router and key map, as the game's
+/// window pump routes them. Prints the player's state; it asserts nothing.
+#[test]
+#[ignore = "diagnosis of the owner's report; run by hand"]
+fn the_player_flies_after_the_opening() {
+    use game_app::input_router::{GameRouter, KeyRoute};
+    use neuron_client::input::keyboard::{KeyEvent, KeyEventKind, Modifiers, WM_KEYDOWN, WM_KEYUP};
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-fly-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("a user folder");
+    let script = "waitscreen menu 1 900\nwait 90\nclick text:NEW GAME\nwaitscreen client 2 300\nwait 9000\nquit\n";
+    let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
+        let info = LocalStartupInfo {
+            install_dir: request.install_dir.clone(),
+            user_data: request.user_data.clone(),
+            seed: request.seed,
+        };
+        let (session, client) =
+            start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
+        Some((Box::new(session), client))
+    };
+    let mut t = 0.0;
+    let mut oracle = OracleRun {
+        script: OracleScript::start(script, "fly.txt", "out"),
+        out: "out".into(),
+        keymap: Vec::new(),
+        layout: Vec::new(),
+        audio: game_app::oracle::audio::AudioLog::new(),
+        effects: Vec::new(),
+        rand: Vec::new(),
+    };
+    oracle.script.note_seed(RAND_SEED, 1000.0);
+    let mut cx = ClientContext::new(
+        engine(),
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        Some(oracle),
+        &mut start,
+        LocalServerRequest {
+            install_dir: outdir(),
+            user_data: dir.clone(),
+            seed: RAND_SEED,
+            oracle: true,
+        },
+        Box::new(move || {
+            t += 0.001;
+            t
+        }),
+    );
+    let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+    let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
+    cx.core.hud_ini = ini
+        .as_deref()
+        .and_then(|ini| game_app::hud::hud_ini(ini, &config.data_path));
+    cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
+    let mut states = client_states();
+    states.enter(&mut cx, ClientStateId::Intro.raw());
+    let group = cx.core.keymap.register_group(
+        b"IDR_ALWAYS_PRESENT",
+        &mut KeyMapData(
+            cx.interface
+                .ui_mut()
+                .expect("the interface")
+                .services
+                .as_mut(),
+        ),
+        &mut |_, _, _| {},
+    );
+    assert_eq!(group, GroupResult::Done);
+    let key_of = |cx: &ClientContext<'_, _, _>, command: u32| {
+        cx.core
+            .keymap
+            .commands
+            .iter()
+            .find(|c| c.nickname_id == command)
+            .and_then(|c| c.bindings.first())
+            .map(|b| (b.virtual_key.cast_unsigned(), b.modifiers))
+    };
+    // The player's ship: position, speed, behaviour, directive, cruise.
+    let player = |cx: &mut ClientContext<'_, _, _>| -> Option<String> {
+        let link = cx.core.link.as_ref()?;
+        let ship = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)?;
+        let base = cx.core.location.current_base;
+        let world = cx.core.session.as_deref_mut()?.world();
+        let o = world.get(ship)?;
+        let p = o.engine.position;
+        let v = world.velocity(ship);
+        let speed =
+            (f64::from(v.x).powi(2) + f64::from(v.y).powi(2) + f64::from(v.z).powi(2)).sqrt();
+        let manager = world
+            .behavior_manager(ship)
+            .map(|m| (m.state.behavior, m.state.directive));
+        let cruise = o
+            .as_equipped()
+            .and_then(|e| e.equipment.first(game_sim::equip::types::ENGINE))
+            .and_then(|e| match &e.kind {
+                game_sim::equip::EquipKind::Engine(e) => Some(e.cruise_active),
+                _ => None,
+            });
+        Some(format!(
+            "pos ({:.0}, {:.0}, {:.0}) speed {speed:.1} behaviour/directive {manager:?} cruise {cruise:?} base {base:#x}",
+            p.x, p.y, p.z
+        ))
+    };
+    let mut frame = FrameState::default();
+    // The keys: pressed once the opening has left the player alone.
+    let press_at = 3200;
+    let mut pressed = Vec::new();
+    while !cx.core.quit_posted && cx.core.frame < 9600 {
+        tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
+        let _ = cx.interface.frame(
+            FrameInput {
+                ui_updated: true,
+                sounds_ticked,
+                materials_ticked_by_states: true,
+                ..FrameInput::idle(FRAME_SECONDS)
+            },
+            &mut Viewer,
+        );
+        let f = cx.core.frame;
+        if f % 200 == 0 || (press_at..press_at + 400).contains(&f) && f % 20 == 0 {
+            println!(
+                "frame {f}: {}",
+                player(&mut cx).unwrap_or_else(|| "no player ship".into())
+            );
+        }
+        // Down on one frame, up 300 frames later (the throttle is held).
+        let keys: &[(u32, bool)] = match f {
+            x if x == press_at => &[(0x45, true), (0x43, true)],
+            x if x == press_at + 2 => &[(0x45, false)],
+            x if x == press_at + 300 => &[(0x43, false)],
+            _ => &[],
+        };
+        for &(command, down) in keys {
+            let Some((vk, modifiers)) = key_of(&cx, command) else {
+                println!("frame {f}: command {command:#x} has no binding");
+                continue;
+            };
+            let mut ime = neuron_client::text_input::ime::NoIme;
+            let route = KeyRoute {
+                events: &cx.core.events,
+                keymap: &cx.core.keymap,
+                held: &mut cx.core.held_keys,
+            };
+            let mut now = || 0.0;
+            let mut parts = game_app::client::RequestParts {
+                link: &mut cx.core.link,
+                session: &mut cx.core.session,
+                now: &mut now,
+                nn_screen_up: &mut cx.core.nn_screen_up,
+                cursor_drawn: &mut cx.core.cursor_drawn,
+                clock: &mut cx.core.clock,
+                multiplayer: cx.core.multiplayer,
+                scan_notice: &mut cx.core.scan_notice,
+                sound_pauses: &mut cx.core.sound_pauses,
+                scan_notice_good: cx.core.scan_notice_good,
+                story_star: &mut cx.core.story_star,
+                nn_main_button: cx.core.nn_main_button,
+                nn_arrival_text: cx.core.nn_arrival_text,
+                space: states.space_app(),
+                hud_fires: &mut cx.core.hud_fires,
+                services: &cx.core.services,
+            };
+            let mut serve = |ui: &mut Ui,
+                             fx: Option<&mut dyn game_app::fx_host::FxHost>,
+                             request: Box<dyn std::any::Any>| {
+                parts.serve(ui, fx, request);
+            };
+            let mut router = GameRouter::new(&mut cx.interface, &mut ime, route, (512, 384), 0)
+                .serving(&mut serve);
+            let taken = router.key_event(&KeyEvent {
+                kind: KeyEventKind::Key,
+                key: vk,
+                down,
+                repeat: false,
+                modifiers: Modifiers(modifiers),
+                message: if down { WM_KEYDOWN } else { WM_KEYUP },
+                wparam: vk,
+                lparam: 0,
+            });
+            pressed.push((f, command, down, vk, taken));
+        }
+    }
+    println!("keys routed (frame, command, down, vk, taken): {pressed:?}");
+    println!(
+        "active groups: {:?}",
+        cx.core
+            .keymap
+            .active
+            .iter()
+            .map(|&g| String::from_utf8_lossy(&cx.core.keymap.groups[g].nickname).into_owned())
+            .collect::<Vec<_>>()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
