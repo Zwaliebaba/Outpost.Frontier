@@ -449,6 +449,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The client's copies the panels' inputs are filled from (the
     /// infocard map, the docked base's market view and system object).
     pub panel_sources: crate::neuronet::panel_sources::PanelSources,
+    /// `G_KnowledgeMap`: `NnSystemInit` reads it, `NnSystemShutdown`
+    /// frees it.
+    pub knowledge_map: Option<crate::neuronet::knowledge_map::KnowledgeMap>,
     /// `G_NnArrivalText`.
     pub nn_arrival_text: Option<NodeId>,
     /// The ship companions' camera blocks (`[Data] ships`), read once, at
@@ -602,6 +605,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_main_button: None,
                 panel_inputs: Rc::default(),
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
+                knowledge_map: None,
                 nn_arrival_text: None,
                 ship_cameras: None,
                 weapon_data: None,
@@ -633,8 +637,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
 impl<C: Clock> ClientCore<'_, C> {
     /// The bar's panel maker over [`Self::panel_inputs`], once
     /// `NnSystemInit` made the bar, and `NnSystemInit`'s
-    /// `InfocardMapCreate` (the infocard map read through the session's
-    /// data).
+    /// `KnowledgeMapCreate` and `InfocardMapCreate` (the two maps read
+    /// through the session's data).
     fn install_panel_maker(&mut self, ui: &mut Ui) {
         crate::neuronet::main_button::set_panel_maker(
             ui,
@@ -643,11 +647,42 @@ impl<C: Clock> ClientCore<'_, C> {
                 &self.panel_inputs,
             ))),
         );
-        let source = self
-            .session
-            .as_deref()
-            .and_then(|s| s.world_ref().data_source());
+        let world = self.session.as_deref().map(|s| s.world_ref());
+        let source = world.and_then(|w| w.data_source());
+        // `KnowledgeMapCreate`: unless it exists; empty without the file.
+        if self.knowledge_map.is_none() {
+            use crate::neuronet::knowledge_map::{KNOWLEDGE_MAP_INI, KnowledgeMap};
+            let text = source.and_then(|s| s.read(KNOWLEDGE_MAP_INI));
+            self.knowledge_map = Some(match (text, world) {
+                (Some(text), Some(world)) => KnowledgeMap::load(&text, &world.data().reputation),
+                _ => KnowledgeMap::default(),
+            });
+        }
         self.panel_sources.load_infocard_map(source);
+    }
+
+    /// The windows' reveals since the last time
+    /// ([`crate::client_services::ClientServiceState::reveals`]), in
+    /// order: each key's lines marked in the player's visit map through
+    /// the KnowledgeMap (`KnowledgeMapReveal`; nothing without one) and
+    /// each change sent to the server (`SetPlayerVisitFlagsbaseline`'s
+    /// notice).
+    pub(crate) fn apply_knowledge_reveals(&mut self) {
+        let reveals = std::mem::take(&mut self.services.borrow_mut().reveals);
+        let (Some(map), Some(link)) = (self.knowledge_map.as_ref(), self.link.as_mut()) else {
+            return;
+        };
+        let mut notices = Vec::new();
+        for key in reveals {
+            map.mark_known(key, &mut link.receiver.player.visited, &mut notices);
+        }
+        for data in notices {
+            link.send(ToServer::Common(
+                game_sim::protocol::CommonMessage::SetVisitedState(
+                    game_sim::protocol::common::SetVisitedState { data },
+                ),
+            ));
+        }
     }
 
     /// Before the bar's frame and the commands that reach it: the gates its
@@ -2065,6 +2100,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let core = &mut self.core;
         // The panels' `SetGameSessionFlags` calls, in order: the client's
         // word and each new word sent to the server.
+        core.apply_knowledge_reveals();
         let writes = std::mem::take(&mut core.services.borrow_mut().session_writes);
         if let Some(link) = core.link.as_mut() {
             let packets = crate::session_flags::apply_writes(
@@ -3677,8 +3713,11 @@ fn with_client_sounds<I: Interface, C: Clock>(
 }
 
 /// `NnSystemShutdown` over the client's two NeuroNet windows (nothing
-/// without an interface) and its mission message.
+/// without an interface), its two maps, the story star and its mission
+/// message.
 fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    // The reveals made before the shutdown, while the map exists.
+    cx.core.apply_knowledge_reveals();
     if let Some(ui) = cx.interface.ui() {
         crate::neuronet::system_shutdown(
             ui,
@@ -3686,8 +3725,21 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
             &mut cx.core.nn_arrival_text,
         );
     }
-    // `InfocardMapDestroy`.
+    // `KnowledgeMapDestroy`, `InfocardMapDestroy`.
+    cx.core.knowledge_map = None;
     cx.core.panel_sources.free_infocard_map();
+    // `StoryStarReset`: the queue (unless kept) and the banner.
+    {
+        let single = !cx.core.multiplayer;
+        let core = &mut cx.core;
+        let mut host = ClientStoryHost {
+            ui: cx.interface.ui(),
+            world: core.session.as_deref_mut().map(|s| s.world()),
+            single,
+            sends: Vec::new(),
+        };
+        core.story_star.reset(&mut host);
+    }
     // `NnMissionMessageDestroy`, last.
     cx.destroy_mission_message();
 }
