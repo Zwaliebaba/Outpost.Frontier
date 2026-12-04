@@ -471,6 +471,19 @@ impl Win3dLayer {
         self.apply_depth(pipe, u32::from(self.depth_test));
     }
 
+    /// A new render surface (`RenderMgrCreateBuffers`'
+    /// `Win3DSetViewportRect(0, 0, w, h)`): the surface and the whole of it
+    /// as the viewport.
+    pub fn resize_surface(&mut self, width: u32, height: u32) {
+        self.surface = (width, height);
+        self.viewport = [
+            0,
+            0,
+            i32::try_from(width).unwrap_or(i32::MAX),
+            i32::try_from(height).unwrap_or(i32::MAX),
+        ];
+    }
+
     fn surface_height(&self) -> i32 {
         i32::try_from(self.surface.1).unwrap_or(i32::MAX)
     }

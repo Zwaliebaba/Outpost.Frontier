@@ -53,9 +53,11 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 # Direct3D 12, DXGI, the window, known-folder, registry and DPAPI FFI of
 # neuron-client::platform (P4.1, P4.2); XAudio2, X3DAudio and COM
 # initialisation (P4.10); the DirectWrite font backend (P4.12); the machine
-# queries of a new install's account and the memory figures (P4.1).
+# queries of a new install's account and the memory figures (P4.1); the
+# system locale's date and time of the save records (D1301).
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_DirectWrite",
