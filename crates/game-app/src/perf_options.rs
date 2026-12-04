@@ -36,6 +36,14 @@ pub const VERSION: f64 = 5.0;
 /// The number of options.
 pub const OPTION_COUNT: usize = 36;
 
+/// `ApplyGammaRampOption(value)`: below 0 (or NaN) nothing; else the
+/// display gamma `G_RenderGamma` = `value + 1`, which `RenderMgrApplyGamma`
+/// hands the renderer.
+#[must_use]
+pub fn gamma_of_option(value: f32) -> Option<f32> {
+    (value >= 0.0).then(|| (f64::from(value) + 1.0) as f32)
+}
+
 /// The options' names and the text IDs of their menu names, in the C++'s
 /// registration order (the order of applying and saving).
 pub const OPTIONS: [(&[u8], u32); OPTION_COUNT] = [

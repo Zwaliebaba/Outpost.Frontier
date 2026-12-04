@@ -687,6 +687,19 @@ fn lossy(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
 
+/// `G_RenderGamma`'s seed (`.data` 0x3fa66666, 1.3).
+pub const DEFAULT_GAMMA: f32 = 1.3;
+
+/// `RenderMgrApplyGamma`'s calls on the device.
+fn apply_gamma<B: Backend>(
+    device: &mut crate::render::ff::device::Device<B>,
+    fullscreen: bool,
+    gamma: f32,
+) {
+    device.set_gamma_enabled(fullscreen);
+    device.set_gamma_function(7, gamma, 0.0, 1.0, 0.0);
+}
+
 impl<B: Backend + 'static> Engine<B> {
     /// `NeuronRuntime::Startup` and the engine half of `InitializeEngine`
     /// over `backend`: every subsystem in [`CREATION_ORDER`].
@@ -862,8 +875,8 @@ impl<B: Backend + 'static> Engine<B> {
             // the gamma ramp (RenderMgrApplyGamma) and the full viewport.
             let mut side = render.borrow_mut();
             let device = &mut side.stack.shading.device;
-            device.set_gamma_enabled(mode.fullscreen);
-            device.set_gamma_function(7, 1.3, 0.0, 1.0, 0.0);
+            device.set_gamma_fullscreen(mode.fullscreen);
+            apply_gamma(device, mode.fullscreen, DEFAULT_GAMMA);
             device.set_viewport(0, 0, width, height);
         }
         log(Stage::RenderBuffers);
@@ -1512,6 +1525,15 @@ impl<B: Backend + 'static> Engine<B> {
                 values.remove(id);
             }
         }
+    }
+
+    /// `RenderMgrApplyGamma` with `G_RenderGamma` = `gamma` (the
+    /// `gamma_ramp` option's `ApplyGammaRampOption`): the enable bit from
+    /// the mode's full screen, then `SetGammaFunction(7, gamma, 0, 1, 0)`.
+    pub fn apply_gamma(&mut self, gamma: f32) {
+        let fullscreen = self.mode().fullscreen;
+        let mut side = self.render.borrow_mut();
+        apply_gamma(&mut side.stack.shading.device, fullscreen, gamma);
     }
 
     /// The scene instance at a model's root.

@@ -6,7 +6,9 @@
 //! blit to the swap chain, where Direct3D 8 had the hardware ramp. The
 //! enable bit only became the ramp's `D3DSGR_CALIBRATE` flag in the C++,
 //! which changes nothing without a calibrator, so the ramp applies whether
-//! it is set or not.
+//! it is set or not. A device's ramp shows only in full screen (Direct3D
+//! ignores it for a windowed swap chain), so a windowed device presents
+//! through the identity ramp ([`Gamma::presented`]).
 //!
 //! The C++ refuses these calls outside `CreateBuffers`/`DestroyBuffers`
 //! (or `Startup`/`Shutdown`) and when the device lacks the gamma caps; the
@@ -42,11 +44,24 @@ impl Default for GammaRamp {
 }
 
 /// The gamma state of a device.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gamma {
     pub ramp: GammaRamp,
     /// `SetGammaEnable`'s bit.
     pub enabled: bool,
+    /// The swap chain is full screen, where the hardware ramp shows; a
+    /// windowed one shows the identity.
+    pub fullscreen: bool,
+}
+
+impl Default for Gamma {
+    fn default() -> Self {
+        Gamma {
+            ramp: GammaRamp::default(),
+            enabled: false,
+            fullscreen: true,
+        }
+    }
 }
 
 /// The ramp word `SetGammaFunction` computes for entry `index`: in the
@@ -66,6 +81,17 @@ pub fn function_word(index: u32, gamma: f32, brightness: f32, contrast: f32, bia
 }
 
 impl Gamma {
+    /// The ramp the screen shows: the device's in full screen, the identity
+    /// in a window.
+    #[must_use]
+    pub fn presented(&self) -> GammaRamp {
+        if self.fullscreen {
+            self.ramp.clone()
+        } else {
+            GammaRamp::default()
+        }
+    }
+
     /// `SetGammaFunction(mask, gamma, brightness, contrast, bias)`: the
     /// masked channels get the curve.
     pub fn set_function(

@@ -444,13 +444,20 @@ impl<B: Backend> Device<B> {
     ) {
         self.gamma
             .set_function(mask, gamma, brightness, contrast, bias);
-        self.backend.gamma(&self.gamma.ramp);
+        self.backend.gamma(&self.gamma.presented());
     }
 
     /// `SetGammaRamp(mask, data)`.
     pub fn set_gamma_ramp(&mut self, mask: u32, data: &[u16; 256]) {
         self.gamma.set_ramp(mask, data);
-        self.backend.gamma(&self.gamma.ramp);
+        self.backend.gamma(&self.gamma.presented());
+    }
+
+    /// The swap chain is full screen: the ramp shows; windowed, the
+    /// identity does (the backend is handed the ramp the screen shows).
+    pub fn set_gamma_fullscreen(&mut self, fullscreen: bool) {
+        self.gamma.fullscreen = fullscreen;
+        self.backend.gamma(&self.gamma.presented());
     }
 
     /// `GetGammaRamp(channel)`.
@@ -926,6 +933,28 @@ mod tests {
         assert_eq!(
             d.screenshot("x.jpg"),
             Err(ScreenshotError::Unsupported(".jpg".into()))
+        );
+    }
+
+    /// A device's ramp shows only in full screen: a windowed device hands
+    /// the backend the identity, whatever its ramp, and the ramp again when
+    /// it goes full screen.
+    #[test]
+    fn a_windowed_device_presents_the_identity_ramp() {
+        let mut d = device();
+        d.set_gamma_fullscreen(false);
+        d.set_gamma_function(7, 2.0, 0.0, 1.0, 0.0);
+        let identity = crate::render::ff::gamma::GammaRamp::default();
+        assert_eq!(d.backend.gamma.as_ref(), Some(&identity));
+        assert_ne!(
+            d.gamma_ramp(1).unwrap(),
+            &identity.red,
+            "the device keeps its ramp"
+        );
+        d.set_gamma_fullscreen(true);
+        assert_eq!(
+            d.backend.gamma.as_ref().unwrap().red,
+            *d.gamma_ramp(1).unwrap()
         );
     }
 

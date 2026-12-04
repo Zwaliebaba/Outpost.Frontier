@@ -38,6 +38,10 @@ pub struct ClientServiceState {
     /// the main loop destroys the window after the frame's tick, as it does
     /// for a close request.
     pub destroy_window: bool,
+    /// A display gamma the preferences applied (`ApplyGammaRampOption`'s
+    /// `G_RenderGamma`), for the main loop to hand the renderer
+    /// (`RenderMgrApplyGamma`).
+    pub gamma: Option<f32>,
     /// The panels' `SetGameSessionFlags(mask, set)` calls since the client
     /// last applied them, in order: the client applies each to its word
     /// (`PlayerState::session_flags`) and sends the server the new word
