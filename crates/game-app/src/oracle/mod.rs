@@ -218,6 +218,9 @@ pub struct ClientHost<'a> {
     pub nn_screen_up: bool,
     /// `IsClientLocationInTransition()`, for the `cmdgates` record.
     pub in_transition: bool,
+    /// `IsClientServerTickPaused()` (the pause depth above zero, in any
+    /// mode), for the `cmdgates` record.
+    pub server_tick_paused: bool,
     /// The gates the last `command` left.
     pub gates: Option<script::CmdGates>,
     /// The client's server of the windows' requests (decision O70): what a
@@ -311,23 +314,19 @@ impl ClientHost<'_> {
 }
 
 impl ClientHost<'_> {
-    /// `DoCommand`'s gates after its dispatches. The pause reads
-    /// `ShouldSkipLocalServerTick`, which is `IsClientServerTickPaused` in
-    /// single player (D1230), and the pick blocking is
+    /// `DoCommand`'s gates after its dispatches. The pause is
+    /// `IsClientServerTickPaused` (the depth above zero, in any mode) as
+    /// the client left it before the script, and the pick blocking is
     /// `HudIsMousePickBlocked` over the NeuroNet bar's gates, which the
     /// client sets before the script (blocked without a bar). Without an
     /// interface: no cursor, no pause, blocked, no focus.
     fn cmd_gates(&mut self, id: u32) -> script::CmdGates {
         let focus = self.events.borrow().input_focus().is_some();
         let (cursor, paused, pick_blocked) = match self.ui.as_deref_mut() {
-            Some(ui) => (
-                i32::from(ui.cursor_drawn),
-                ui.services.skip_local_server_tick(),
-                {
-                    let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
-                    crate::neuronet::main_button::mouse_pick_blocked(ui, bar)
-                },
-            ),
+            Some(ui) => (i32::from(ui.cursor_drawn), self.server_tick_paused, {
+                let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+                crate::neuronet::main_button::mouse_pick_blocked(ui, bar)
+            }),
             None => (0, false, true),
         };
         script::CmdGates {
@@ -478,6 +477,7 @@ mod tests {
             fire: &mut fire,
             nn_screen_up: false,
             in_transition: false,
+            server_tick_paused: false,
             gates: None,
             serve: None,
         })

@@ -131,6 +131,9 @@ pub struct ShipData {
     /// The launch action in the ship's `ActionDB` (`LaunchAction`), from
     /// `CShip::launch` until it completes.
     pub launch: Option<Launch>,
+    /// The client's jump-out action (`Action_JumpOut`), from the jump's
+    /// start until it is done or the ship enters the tunnel.
+    pub jump_out: Option<JumpOut>,
     /// The trade-lane action in the ship's `ActionDB` (`LaneAction`), from
     /// `CShip::go_tradelane` until the ship's update after its end.
     pub lane: Option<Box<Lane>>,
@@ -277,6 +280,30 @@ impl Launch {
     pub fn is_physical(&self) -> bool {
         self.flags & 0x20 != 0
     }
+}
+
+/// The client's `Action_JumpOut` (`client_land_action.cpp`): over
+/// `duration` seconds of physics the ship moves from where it was to the
+/// gate's jump-out frame along `t * t` of the way (its rotation slerped,
+/// except through a jump hole), with its collisions off.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JumpOut {
+    /// +0x1c the time the controller has run.
+    pub elapsed: f32,
+    /// +0x20 the length of the move.
+    pub duration: f32,
+    /// +0x18 the gate's type bits.
+    pub gate_type: u32,
+    /// +0x28 the start rotation.
+    pub start_rotation: neuron_core::math::Quaternion,
+    /// +0x44 the end rotation.
+    pub end_rotation: neuron_core::math::Quaternion,
+    /// The start position.
+    pub start_position: Vector,
+    /// The end position.
+    pub end_position: Vector,
+    /// +0x60 past the duration.
+    pub done: bool,
 }
 
 /// `JumpInAction` (0x68 bytes, `Common/common_launchaction.cpp:490`): a

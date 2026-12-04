@@ -244,6 +244,12 @@ pub trait LocationHost {
     /// `FRoomRuntime::Update`'s flashlights: with `[EFFECTS]` on and
     /// `FLASHLIGHTS` above 0, every room's flashlights advanced by `dt`.
     fn update_flashlights(&mut self, _dt: f32) {}
+    /// The room objects' `Update(dt)` for the props (`FObjectProp::Update`,
+    /// every prop of the room runtimes and the scene scripts, none of which
+    /// sets `bNoUpdate`): `MixerWalk(instance, dt)`, which advances the
+    /// room's animations (`RoomControlStartAnimations`' playbacks on the
+    /// main prop), then `UpdateInstance(instance, 2, dt)`.
+    fn update_props(&mut self, _dt: f32) {}
     /// `TickGameflow`'s tail: `UpdateRoomLetterbox` on the current room's
     /// camera, `UpdateFade`, and the software cursor drawn again once the
     /// letterbox and the fade are all clear.

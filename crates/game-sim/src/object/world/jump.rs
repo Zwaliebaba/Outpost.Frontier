@@ -22,7 +22,7 @@ use neuron_core::math::{Matrix, Vector};
 use neuron_core::physics::ControllerContext;
 
 use crate::equip::types;
-use crate::object::ship::JumpIn;
+use crate::object::ship::{JumpIn, JumpOut};
 use crate::object::{Command, EngineObject, KindData, ObjHandle, Object};
 
 use super::{ControllerRef, ServerHooks, TickList, World, WorldEvent};
@@ -89,6 +89,98 @@ impl World {
         self.register_controller(h, ControllerRef::JumpIn);
     }
 
+    /// The client's `Action_JumpOut(ship, duration, gate_type)`: the ship's
+    /// collisions off, full throttle and no axis throttle, its rotation
+    /// and position now as the start and `end` (the jump effect's frame at
+    /// the gate's jump-out hardpoint; none keeps the start) as the end, and
+    /// the action's controller registered. Nothing for an object that is
+    /// not a ship.
+    pub fn jump_out(
+        &mut self,
+        h: ObjHandle,
+        duration: f32,
+        gate_type: u32,
+        end: Option<(Vector, Matrix)>,
+    ) {
+        let Some((position, orientation)) = self
+            .objects
+            .get(h)
+            .filter(|_| self.ship_data(h).is_some())
+            .map(|o| (o.engine.position, o.engine.orientation))
+        else {
+            return;
+        };
+        self.set_collisions(h, false);
+        let _ = self.command(h, crate::object::Command::SetThrottle(1.0));
+        let _ = self.command(h, crate::object::Command::SetAxisThrottle(Vector::ZERO));
+        let (end_position, end_orientation) = end.unwrap_or((position, orientation));
+        let action = JumpOut {
+            elapsed: 0.0,
+            duration,
+            gate_type,
+            start_rotation: neuron_core::math::matrix_to_quaternion(&orientation),
+            end_rotation: neuron_core::math::matrix_to_quaternion(&end_orientation),
+            start_position: position,
+            end_position,
+            done: false,
+        };
+        if let Some(ship) = self.ship_data_mut(h) {
+            ship.jump_out = Some(action);
+        }
+        self.register_controller(h, ControllerRef::JumpOut);
+    }
+
+    /// `FJumpShipEffect(ship, gate)`'s `+0xa8`: the gate solar's
+    /// archetype's `jump_out_hp` hardpoint in world space; `None` (the
+    /// C++'s identity, after its error) when the hardpoint is missing.
+    #[must_use]
+    pub fn jump_out_frame(&self, gate: ObjHandle) -> Option<(Vector, Matrix)> {
+        let o = self.objects.get(gate)?;
+        let arch = self.data.archetypes.solars.get(&o.archetype)?;
+        let name = self.strings.get(arch.jump_out_hp).to_vec();
+        if name.is_empty() {
+            return None;
+        }
+        self.hardpoint_world(gate, &name)
+    }
+
+    /// The ship's jump-out action, while it has one.
+    #[must_use]
+    pub fn jump_out_state(&self, h: ObjHandle) -> Option<&JumpOut> {
+        self.ship_data(h).and_then(|s| s.jump_out.as_ref())
+    }
+
+    /// The action off the ship's list (`ActionDB::remove`, as
+    /// `SetJumpState(2)` takes it off; `~Action_JumpOut` leaves the
+    /// collisions as they are): its controller unregistered.
+    pub fn end_jump_out(&mut self, h: ObjHandle) {
+        if self
+            .ship_data_mut(h)
+            .and_then(|s| s.jump_out.take())
+            .is_none()
+        {
+            return;
+        }
+        self.unregister(h, ControllerRef::JumpOut);
+    }
+
+    /// `Action_JumpOut::update`: while not done the controller is woken;
+    /// a done action is removed.
+    fn update_jump_out(&mut self, h: ObjHandle) {
+        let Some(done) = self.jump_out_state(h).map(|j| j.done) else {
+            return;
+        };
+        if done {
+            self.end_jump_out(h);
+            return;
+        }
+        if let Some((system, body)) = self.body(h)
+            && let Some(world) = self.physics.world_mut(system)
+        {
+            world.wakeup(body);
+        }
+    }
+
     /// `CShip::is_jumping`: the ship has a jump-in action.
     #[must_use]
     pub fn is_jumping(&self, h: ObjHandle) -> bool {
@@ -120,6 +212,7 @@ impl World {
     /// trade lane ([`World::update_lane`]; a ship with more than one
     /// updates them in this order, D720 and D736).
     pub(crate) fn update_actions(&mut self, h: ObjHandle, hooks: &mut dyn ServerHooks) {
+        self.update_jump_out(h);
         self.update_jump_in(h, hooks);
         self.update_launch(h, hooks);
         self.update_lane(h);
@@ -212,6 +305,44 @@ impl World {
 /// to the arrival pose, its throttle zeroed, its engine activation queued
 /// and the arrival reported with the system of the ship's object database
 /// (none without one).
+/// `Action_JumpOut::do_simulation_controller`: the clock runs by the
+/// step; past the duration the action is done and nothing moves. Otherwise
+/// `t = clock / duration` eased to `t * t` (a float, at most 1), the
+/// rotation slerped from the start to the end by it (the start kept through
+/// a jump hole), the position `(end - start) * t + start` per axis, and the
+/// ship beamed there.
+pub(crate) fn jump_out_controller(obj: &mut Object, dt: f32, context: &mut ControllerContext<'_>) {
+    let Object { data, engine, .. } = obj;
+    let KindData::Ship(ship) = data else {
+        return;
+    };
+    let Some(j) = ship.jump_out.as_mut() else {
+        return;
+    };
+    let clock = f64::from(dt) + f64::from(j.elapsed);
+    j.elapsed = clock as f32;
+    if clock > f64::from(j.duration) {
+        j.done = true;
+        return;
+    }
+    let fraction = clock / f64::from(j.duration);
+    let mut eased = (fraction * fraction) as f32;
+    if eased > 1.0 {
+        eased = 1.0;
+    }
+    let rotation = if j.gate_type & 0x800 != 0 {
+        j.start_rotation
+    } else {
+        neuron_core::math::quat_slerp(&j.start_rotation, &j.end_rotation, eased)
+    };
+    let lerp =
+        |a: f32, b: f32| ((f64::from(b) - f64::from(a)) * f64::from(eased) + f64::from(a)) as f32;
+    let (s, e) = (j.start_position, j.end_position);
+    let at = Vector::new(lerp(s.x, e.x), lerp(s.y, e.y), lerp(s.z, e.z));
+    let orientation = neuron_core::math::quaternion_to_matrix(&rotation);
+    beam(context, engine, at, orientation);
+}
+
 pub(crate) fn jump_in_controller(obj: &mut Object, dt: f32, context: &mut ControllerContext<'_>) {
     let system = obj.simple.system;
     let Object { data, engine, .. } = obj;

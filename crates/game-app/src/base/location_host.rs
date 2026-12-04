@@ -1820,6 +1820,27 @@ impl LocationHost for ClientLocationHost<'_> {
             }
         }
     }
+    fn update_props(&mut self, dt: f32) {
+        let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
+            return;
+        };
+        let runtime_props = self
+            .runtimes
+            .values()
+            .flat_map(|r| r.props.iter().map(room_runtime::RuntimeProp::instance));
+        let script_props = self
+            .sequences
+            .sequences()
+            .flat_map(|(_, s)| s.entries.iter())
+            .filter_map(|e| e.script.as_ref())
+            .flat_map(|script| script.props.iter().map(room_runtime::RuntimeProp::instance));
+        let instances: Vec<neuron_core::scene::InstanceId> =
+            runtime_props.chain(script_props).flatten().collect();
+        for instance in instances {
+            scene.mixer_walk(Some(instance), dt);
+            scene.update_instance(Some(instance), 2);
+        }
+    }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
         let requested: Vec<u32> = self
             .runtimes

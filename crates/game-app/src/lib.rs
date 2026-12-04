@@ -77,6 +77,7 @@ pub mod story_star_model;
 pub mod sun_effect;
 pub mod table_layouts;
 pub mod timing;
+pub mod tradelane;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
@@ -591,6 +592,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     nn_arrival_text: cx.core.nn_arrival_text,
                     space: states.space_app(),
                     hud_fires: &mut cx.core.hud_fires,
+                    services: &cx.core.services,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,
