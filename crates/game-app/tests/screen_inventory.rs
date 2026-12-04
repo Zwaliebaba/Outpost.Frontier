@@ -191,7 +191,7 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "NeuroNetMissionMessage",
-        Planned("P5.11 (stream D)"),
+        Compared("port_runs_data.rs", "NeuroNetMissionMessage"),
     ),
     // Ported and checked against the C++ source's construction
     // (`nn_offer_dialog_data.rs`); no oracle run reaches an offer before a

@@ -429,6 +429,24 @@ const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
             "banner-129",
         ],
     ),
+    (
+        "NeuroNetMissionMessage",
+        "port-mp1",
+        &[
+            "popup-1979",
+            "popup-2279",
+            "popup-2579",
+            "popup-2879",
+            "popup-3179",
+            "popup-3479",
+            "popup-3779",
+            "popup-4079",
+            "popup-4379",
+            "popup-4679",
+            "popup-4979",
+            "popup-5279",
+        ],
+    ),
 ];
 
 /// [`JUDGED_SCREENS`]: each run is listed and compares the named dumps;

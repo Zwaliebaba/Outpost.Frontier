@@ -54,7 +54,7 @@ env:
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1' || '' }}
 
 jobs:
   client:
@@ -185,6 +185,8 @@ jobs:
         #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
         #   mb1    mission_banner.txt from a fresh space save: the last objective shown again,
         #          its banner and the mission-log icon's flights out and in (P5.11, Gate G5.1)
+        #   mp1    mission_popup.txt from Mission_01a's start save: the server's pop-up after the
+        #          opening's cityscape scene, the NeuroNet mission message (P5.11, Gate G5.1)
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
         #   f2     hud_fire.txt: a fresh space save, the HUD's USER_FIRE_FORWARD twice, for the
         #          port run port-f2 (the fire before the local server's tick, D1287, O70)
@@ -479,6 +481,10 @@ jobs:
             MissionSave $m[1] $m[2]
             $result += RunOracle $m[0] 'mission_start.txt' 'none'
           }
+          # A server pop-up's NeuroNet mission message (P5.11, Gate G5.1): Mission_01a's start
+          # save again, run past the opening's cityscape scene, whose end asks for the pop-up.
+          MissionSave 'Mission_01a' 1
+          $result += RunOracle 'mp1' 'mission_popup.txt' 'none'
           # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
           # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
           # saves change; the port's run starts from its user-start.
@@ -877,7 +883,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 1100 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

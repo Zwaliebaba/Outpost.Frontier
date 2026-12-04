@@ -1,0 +1,47 @@
+# Oracle script (P5.11, Gate G5.1): the NeuroNet mission message of a server pop-up. Load
+# Mission_01a's start save (the client-oracle job's MissionSave, as m01a loads it): entering
+# he01_01_Base plays the opening's cityscape scene (m01a.ini's bse_play_2xe), and its end
+# (rtcd_cityscape, Cnd_RTCDone) asks the server for a pop-up (Act_Popupdialog 21891, 21925, CLOSE):
+# IClient SendCommonPopUpDialog, NnMissionMessagePopUp, the NeuroNetMissionMessage window.
+# mission_start.txt's last dump (frame 1979) comes before the scene ends, so the trees follow it
+# every 300 frames to frame 5279 and the pop-up's frame is read from them.
+# No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_popup.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+wait 600
+dump started
+wait 1200
+tree popup-1979
+wait 300
+tree popup-2279
+wait 300
+tree popup-2579
+wait 300
+tree popup-2879
+wait 300
+tree popup-3179
+wait 300
+tree popup-3479
+wait 300
+tree popup-3779
+wait 300
+tree popup-4079
+wait 300
+tree popup-4379
+wait 300
+tree popup-4679
+wait 300
+tree popup-4979
+wait 300
+dump popup-5279
+
+quit
