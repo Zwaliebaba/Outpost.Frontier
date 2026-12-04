@@ -651,7 +651,7 @@ impl RichTextEditWin {
             EVENT_KEY => self.on_key_down(ui, id, record),
             EVENT_CHAR => self.on_char(ui, id, record),
             EVENT_CANCEL if record.message != 0 => {
-                ui.services.post_command(EVENT_CANCEL);
+                ui.post_command(EVENT_CANCEL);
                 true
             }
             _ => false,

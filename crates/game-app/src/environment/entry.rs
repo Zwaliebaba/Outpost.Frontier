@@ -49,6 +49,10 @@ pub struct EntryFields {
     /// The nebulae, in the file's order (one whose zone is missing is left
     /// out, as [`super::fields::system_nebulae`] leaves it, D1704).
     pub nebulae: Vec<EntryNebula>,
+    /// The system file's `[Archetype]` entries, for the client's sounds to
+    /// take (`StarSysLoadIni`'s `snd` and `voice` preloads,
+    /// [`crate::system_preloads`]).
+    pub preloads: Vec<crate::star_system::Preload>,
 }
 
 impl Default for EntryFields {
@@ -58,6 +62,7 @@ impl Default for EntryFields {
             nebula_detail: 1.0,
             fields: Vec::new(),
             nebulae: Vec::new(),
+            preloads: Vec::new(),
         }
     }
 }

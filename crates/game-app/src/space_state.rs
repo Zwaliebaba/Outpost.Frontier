@@ -180,6 +180,31 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
     }
 }
 
+/// The landing part of each ship's update (`Action_Land::update` from the
+/// ship's `ActionDB`): each landing's clock runs by the step; once it is
+/// due the player's ship asks for the dock's base (`SetPendingLandBase`)
+/// and the action goes; any other ship's (`Slot15c(true)`: the game object
+/// done, its collisions already off) goes too, the server destroying the
+/// ship (D1290). A ship that is gone takes its landing with it.
+pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
+    let lands = std::mem::take(&mut receiver.lands);
+    for (id, player) in lands {
+        let Some(h) = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle) else {
+            continue;
+        };
+        match world.land_update(h, dt) {
+            None if world.land_state(h).is_some() => receiver.lands.push((id, player)),
+            None => {}
+            Some(base) => {
+                if player {
+                    receiver.player.pending_land_base = base;
+                }
+                world.end_land(h);
+            }
+        }
+    }
+}
+
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
 /// with its body's parameters ([`crate::jump::switch_system`]), the old
@@ -305,9 +330,9 @@ where
     let ship = object.handle;
     match handle {
         Some((_, world)) => {
-            link.receiver.objects.register(object, world);
+            let key = link.receiver.objects.register(object, world);
             if let Some(h) = ship {
-                let _ = link.receiver.objects.activate_lights(world, h);
+                let _ = link.receiver.objects.activate_lights(world, h, key);
             }
         }
         None => {
@@ -546,6 +571,12 @@ pub fn update_scene<T>(
         .iter()
         .filter_map(|d| d.split.map(|(owner, part)| (d.key, owner, part)))
         .collect();
+    // `SpaceObjDrawPass`'s jump arm: the player's jump in the tunnel, and
+    // its colour.
+    let in_tunnel = link
+        .receiver
+        .jumps
+        .player_in_tunnel(link.receiver.player.character_id);
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -560,6 +591,7 @@ pub fn update_scene<T>(
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
         pieces: &pieces,
+        jump_tunnel: in_tunnel.is_some(),
     };
     let player = frame.player;
     let first_person = frame.first_person;
@@ -568,10 +600,28 @@ pub fn update_scene<T>(
     app.effects
         .star_billboards
         .clone_from(&app.scene.star_billboards);
+    app.effects.star_factors = app.scene.star_factors;
+    // The objects whose effect lists the frame swept (`GameobjPickLod`):
+    // their running lights tick and draw.
+    app.effects.swept = link
+        .receiver
+        .objects
+        .light_seeds
+        .keys()
+        .copied()
+        .filter(|&k| app.scene.object_drawn(k))
+        .collect();
+    app.effects.light_db = Some(app.weapon_data.lights.clone());
     update_suns(app, link, world, player, first_person, camera, dt);
-    // The end of `DrawScene`: the colour the next frame clears with.
+    // The end of `DrawScene`: the colour the next frame clears with. The
+    // jump arm runs no `DrawScene`: its `JumpShipEffectColor`, when there is
+    // one, is the clear colour, else the colour stays.
     app.clear_color = app.clear_next;
-    app.clear_next = next_clear_color(app);
+    app.clear_next = match in_tunnel {
+        Some(Some(color)) => color,
+        Some(None) => app.clear_next,
+        None => next_clear_color(app),
+    };
 }
 
 /// The suns' effects for the frame: each star's kept state made from what
@@ -1016,6 +1066,33 @@ impl SpaceApp {
                     );
                 }
             }
+            // `InstallSpaceCamera`: the incoming camera, activated, takes
+            // the fog colour at its position as its clear colour
+            // (`StarSysGetFogColor`), which this frame's clear uses (D1436).
+            if let Some(mode) = to {
+                let p = self.cameras.camera(mode).camera.world_pos;
+                self.clear_next = self.fog_color_at([p.x, p.y, p.z]);
+            }
+        }
+    }
+
+    /// `StarSysGetFogColor(pos)`: inside a nebula fully (its exterior
+    /// factor at least 1, `StarSysFindNebula` without a hint), its
+    /// `FillFogRgb` colour, each channel times 255 as a float, truncated
+    /// (`FloatToByte`, the low byte); elsewhere `G_SpaceColor`.
+    pub fn fog_color_at(&mut self, pos: [f32; 3]) -> [u8; 3] {
+        let options = self.field_options;
+        let Some(nebulae) = self.nebulae.as_mut() else {
+            return self.space_color;
+        };
+        let (found, factor) = crate::environment::fields::find_nebula(nebulae, options, pos, None);
+        match found {
+            Some(i) if factor >= 1.0 => nebulae[i].fill_fog_rgb(&mut self.rand).map(|c| {
+                let scaled = (f64::from(c) * f64::from(255.0f32)) as f32;
+                let [low, ..] = neuron_core::num::trunc_to_i32(f64::from(scaled)).to_le_bytes();
+                low
+            }),
+            _ => self.space_color,
         }
     }
 
@@ -1171,6 +1248,7 @@ where
         // `ActionDB` and `FClientDebrisGameobj::update`).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
+        update_lands(&mut link.receiver, world, dt);
         // `TradeLaneDetachTick(dt)` after the collision pass.
         let receiver = &mut link.receiver;
         let view = crate::tradelane::LaneView {
@@ -1243,6 +1321,7 @@ where
                     first_person: app.cameras.active()
                         == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
                     single_player,
+                    player_state: Some(&mut link.receiver.player),
                 };
                 #[allow(clippy::cast_possible_wrap)]
                 let messages =
@@ -1494,6 +1573,7 @@ where
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
+        player_state: Some(&mut link.receiver.player),
     };
     let (lines, messages) =
         crate::weapons_fx::oracle_fire(&mut app.weapons, &mut cx, ship, distance, frame);
@@ -1558,6 +1638,7 @@ pub fn remote_fire<T>(
             first_person: app.cameras.active()
                 == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
             single_player,
+            player_state: Some(&mut link.receiver.player),
         };
         let _ = app
             .weapons
@@ -1635,6 +1716,7 @@ pub fn hud_fire<T, S>(
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
+        player_state: Some(&mut link.receiver.player),
     };
     let mut messages = Vec::new();
     for fire in fires {
@@ -1690,6 +1772,7 @@ pub fn sweep_weapons<T, S>(
             fx: &mut *weapons.fx,
             dt,
             player_id: link.receiver.player.character_id,
+            voices: &mut link.receiver.player.nn_voice_requests,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
@@ -1781,6 +1864,41 @@ mod tests {
         assert_eq!(next_clear_color(&mut app), [10, 40, 80], "not in the core");
         app.nebulae.as_mut().unwrap()[0].fog_amount = 1.0;
         assert_eq!(next_clear_color(&mut app), [127, 63, 31]);
+    }
+
+    /// D1436: a camera's install takes the fog colour at its position as
+    /// the frame's clear colour (`StarSysGetFogColor`): `G_SpaceColor`
+    /// outside a nebula, the nebula's fog colour inside its core.
+    #[test]
+    fn a_camera_install_clears_with_the_fog_colour_where_it_is() {
+        use game_sim::object::world::WorldConfig;
+        let world = game_sim::object::World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.space_color = [10, 40, 80];
+        app.field_options = crate::environment::fields::FieldOptions {
+            effects: true,
+            nebula: true,
+        };
+        let _ = app.cameras.switch_mode(b"third_person");
+        app.apply_camera_installs(&world);
+        assert_eq!(app.clear_next, [10, 40, 80], "no nebula");
+
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.size = neuron_core::math::Vector {
+            x: 1.0e6,
+            y: 1.0e6,
+            z: 1.0e6,
+        };
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_color = [0.5, 0.25, 0.125];
+        n.background_lightning.duration = 0.0;
+        app.nebulae = Some(vec![n]);
+        let _ = app.cameras.switch_mode(b"first_person");
+        app.apply_camera_installs(&world);
+        assert_eq!(app.clear_next, [127, 63, 31], "inside the core");
     }
 
     /// The player's ship takes the archetype `SendServerSetShipArch` set

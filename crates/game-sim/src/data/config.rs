@@ -194,6 +194,12 @@ pub struct GameData {
     pub state_graphs: StateGraphDb,
     /// `FDUMP` reports of the load.
     pub reports: Reports,
+    /// The load runs at the x87's 24-bit precision, as the C++ client's
+    /// load after Direct3D 8's `CreateDevice` and its single-player
+    /// in-process server's share of it do: the market prices' products are
+    /// rounded to 24 bits (D1150). False for a dedicated server's load and
+    /// the oracle's dumps, which run at 53 bits.
+    pub x87_single_precision: bool,
 }
 
 /// `ProgressCB`: sees each `[Data]` value text; `true` stops the load.
@@ -318,6 +324,7 @@ impl GameData {
                     value,
                     &self.universe,
                     &self.goods,
+                    self.x87_single_precision,
                     &mut self.reports,
                 );
             }

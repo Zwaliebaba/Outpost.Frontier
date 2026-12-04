@@ -88,6 +88,7 @@
 #include "oracle_json.h"
 
 #include "client_state.h"          // G_PendingClientStateId
+#include "fade_to_black.h"          // GetFadeLevel, GetFadeTarget, GetFadeColour (the fade record)
 #include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand
 #include "hud_element_list.h"      // HUDItem
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
@@ -1596,6 +1597,27 @@ namespace
         J.Float("elapsed", Elapsed);
         OracleWriteRecord(kOracleServer, J.Finish());
     }
+
+    // The fade to black as a frame begins, when it changed (the owner's black screen after
+    // the launch, #443): the level, the target and the colour, as the previous frames left
+    // them, into session.jsonl.
+    void OracleFade()
+    {
+        static bool bLogged = false;
+        static float Last[5] = {};
+        float const* const Colour = GetFadeColour();
+        float const Now[5] = {GetFadeLevel(), GetFadeTarget(), Colour[0], Colour[1], Colour[2]};
+        if (bLogged && memcmp(Now, Last, sizeof(Now)) == 0)
+            return;
+        bLogged = true;
+        memcpy(Last, Now, sizeof(Now));
+        FOracleJson J;
+        Head(J, "fade");
+        J.Float("level", Now[0]);
+        J.Float("target", Now[1]);
+        J.FloatArray("colour", Now + 2, 3);
+        Session(J);
+    }
 }
 
 void OracleFrameTick()
@@ -1605,6 +1627,7 @@ void OracleFrameTick()
     G.Frame += 1;
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
     OracleCruise();      // the player's cruise as the previous frames left it
+    OracleFade();        // the fade as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
     if (G.AutoDumpFrame != 0 && G.Frame >= G.AutoDumpFrame)
     {

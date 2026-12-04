@@ -41,6 +41,10 @@ pub enum CameraDone {
     /// `FObjectShip::OnScriptStopped` after `PlayLaunchScript` (script
     /// state 1): `RequestGameflowMissionBriefing`.
     LaunchScriptStopped,
+    /// `FObjectShip::OnScriptStopped` after `PlayLandingScript` (script
+    /// state 2): the state back to 0, which only walk mode reads (not
+    /// built, P6.3).
+    LandingScriptStopped,
 }
 
 /// The move's state on the runtime (`+0x1338` to `+0x13a4`).

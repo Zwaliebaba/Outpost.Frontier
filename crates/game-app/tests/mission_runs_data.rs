@@ -8,9 +8,9 @@
 //! - `iclient.jsonl`: every IClient call up to the run's last dump, line for
 //!   line (the server's messages to the client: the mission's start, its
 //!   objectives, the room's characters and behaviours);
-//! - `audio.jsonl`: every sound record before the script's `quit` (the
-//!   port's quit makes none of the C++ quit's sound calls yet, D1715), the
-//!   intro base's at frame 0 among them.
+//! - `audio.jsonl`: every sound record up to the script's `quit` frame,
+//!   whose leave and teardown stop the sounds, the intro base's at frame 0
+//!   among them.
 //!
 //! A run whose scene scripts start deformable IK (not ported yet, D1713)
 //! ends its sound comparison at the first frame that IK decides
@@ -122,8 +122,9 @@ fn the_mission_runs_equal_the_cpp_clients() {
             failures.push(format!("{mission}: the C++ run has no dump"));
             continue;
         };
-        // The sound records stop before the quit (D1715).
-        let audio_end = quit(&cpp).map_or(end, |q| end.min(q.saturating_sub(1)));
+        // The sound records run to the quit's frame, its leave's and
+        // teardown's sound calls among them.
+        let audio_end = quit(&cpp).map_or(end, |q| end.max(q));
         for file in ["iclient.jsonl", "audio.jsonl"] {
             let ik_cut = NO_IK.iter().find(|(m, _)| *m == mission).map(|&(_, f)| f);
             let last = if file == "audio.jsonl" {
@@ -155,6 +156,23 @@ fn the_mission_runs_equal_the_cpp_clients() {
                     c.len()
                 ),
             }
+        }
+        // `session.jsonl`'s `fade` records up to the last dump: the fade
+        // to black as each frame began, when it changed (`OracleFade`).
+        let fades = |dir: &Path| -> Vec<String> {
+            upto(dir, "session.jsonl", end)
+                .into_iter()
+                .filter(|l| game_app::oracle::port_runs::is_fade_record(l))
+                .collect()
+        };
+        let (c, p) = (fades(&cpp), fades(&port));
+        judged += c.len();
+        match first_difference(&c, &p) {
+            Some(d) => failures.push(format!("{mission} fades: {d}")),
+            None => println!(
+                "{mission} fades: {} records equal up to frame {end}",
+                c.len()
+            ),
         }
     }
     assert!(judged > 0, "no mission record was judged");

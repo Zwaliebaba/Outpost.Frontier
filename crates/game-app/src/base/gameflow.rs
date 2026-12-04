@@ -155,6 +155,11 @@ pub fn leave_gameflow_base(
     // `G_GfScriptManager.Shutdown()` (`gameflow.cpp:777`): every sequence
     // deleted, then `UnregisterEvent(0xf)` (O54 (1)).
     host.shutdown_scripts();
+    // The stopped sequences' calls, made at once as the C++'s
+    // `StopPlayback` makes them: `RTCDone`, the callbacks and the location
+    // change on the controller that has left. The briefing they may ask
+    // for is the leaving state's; its fade is the sequence's own.
+    let _ = stopped_sequences(controller, server, host);
     host.unregister_script_events();
     host.stop_all_sounds();
     host.base_changed(0, 0);
@@ -289,8 +294,10 @@ fn run_callback(
             CameraDone::CharacterBehaviorStopped { role } => {
                 nav.open_role_dealer(ui, role, room, calls);
             }
-            // `tick_room_scene` takes the launch script's stop itself.
-            CameraDone::LaunchScriptStopped => {}
+            // `tick_room_scene` takes the launch script's stop itself; the
+            // landing's sets the ship's script state back, which only walk
+            // mode reads.
+            CameraDone::LaunchScriptStopped | CameraDone::LandingScriptStopped => {}
         },
     );
 }
@@ -303,24 +310,18 @@ fn send_obj_selects(server: &mut dyn LocationServer, host: &mut dyn LocationHost
     }
 }
 
-/// The room scene's tick, which `TickGameflow` and the intro menu's frame
-/// (`menu_enter_state.cpp`, with the intro's base) share: the script
-/// manager's whole milliseconds out of `remainder` and `dt`, the stopped
-/// sequences' server calls and location change, the controller's tick,
-/// the room objects' updates, the letterbox and the fade, the room's scene
-/// published, and the started characters' selections. True when a stopped
-/// sequence asked for the mission briefing (the spaceflight location,
-/// `RequestGameflowMissionBriefing`).
-pub(crate) fn tick_room_scene(
-    remainder: &mut f32,
+/// What the sequences that stopped asked for, in `StopPlayback`'s order:
+/// `IServer::RTCDone(session, id)`, the stop callbacks
+/// (`NavBar::ScriptDone`, `OnBehaviorScriptStopped`), the answered offer
+/// boxes' `IServer::MissionResponse`, then the location change. True when
+/// a stopped sequence asked for the mission briefing (the spaceflight
+/// location or the launch script, `RequestGameflowMissionBriefing`).
+fn stopped_sequences(
     controller: &mut LocationController,
-    dt: f64,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) -> bool {
     let mut mission_briefing = false;
-    let ms = script_milliseconds(remainder, dt);
-    host.update_scripts(ms, &*controller);
     // `IServer::RTCDone(session, id)` of each sequence that stopped.
     for id in host.take_rtc_done() {
         server.send(ClientMessage::RtcDone(RtcDone { value: id }));
@@ -357,6 +358,27 @@ pub(crate) fn tick_room_scene(
             controller.queue_change(location, 0.0, true);
         }
     }
+    mission_briefing
+}
+
+/// The room scene's tick, which `TickGameflow` and the intro menu's frame
+/// (`menu_enter_state.cpp`, with the intro's base) share: the script
+/// manager's whole milliseconds out of `remainder` and `dt`, the stopped
+/// sequences' server calls and location change, the controller's tick,
+/// the room objects' updates, the letterbox and the fade, the room's scene
+/// published, and the started characters' selections. True when a stopped
+/// sequence asked for the mission briefing (the spaceflight location,
+/// `RequestGameflowMissionBriefing`).
+pub(crate) fn tick_room_scene(
+    remainder: &mut f32,
+    controller: &mut LocationController,
+    dt: f64,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) -> bool {
+    let ms = script_milliseconds(remainder, dt);
+    host.update_scripts(ms, &*controller);
+    let mission_briefing = stopped_sequences(controller, server, host);
     controller.tick(dt as f32, server, host);
     // The room objects' updates (`FRoomRuntime::Update`).
     // The callbacks of the moves that ended: `NavBar::ScriptDone`.

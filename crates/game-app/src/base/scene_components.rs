@@ -116,6 +116,49 @@ impl Frame {
     }
 }
 
+/// `ShipInverseFrame`: the rigid inverse of `rotation` and `position`
+/// (the transposed rotation, the position rotated by it and negated).
+fn rigid_inverse(rotation: &Matrix, position: Vector) -> neuron_core::math::Transform {
+    let r = transpose_transform(rotation, position);
+    neuron_core::math::Transform::new(
+        rotation.transpose(),
+        Vector {
+            x: -r.x,
+            y: -r.y,
+            z: -r.z,
+        },
+    )
+}
+
+/// `GfShipMountOffset(summary, "HpMount", ship)`: the compound offset of a
+/// script's `PlayerShip` entity, the ship's frame seen from its `HpMount`
+/// hardpoint (the hardpoint's local frame inverted, times its instance's
+/// inverse transform, times the ship's); the identity without the
+/// hardpoint.
+#[must_use]
+pub fn ship_mount_offset(scene: &neuron_core::scene::Engine, ship: Option<InstanceId>) -> Frame {
+    let mut summary = HardpointSummary::default();
+    summary.analyze_instance(scene, ship);
+    let Some(index) = summary.find_name(b"HpMount") else {
+        return Frame::IDENTITY;
+    };
+    let entry = &summary.entries[index];
+    let hp = scene.instance_transform(entry.instance);
+    let root = scene.instance_transform(ship);
+    let relative =
+        neuron_core::math::mul_transform(&rigid_inverse(&hp.rotation, hp.translation), &root);
+    let local = rigid_inverse(&entry.info.orientation(), entry.info.position());
+    let result = neuron_core::math::mul_transform(&local, &relative);
+    Frame {
+        pos: [
+            result.translation.x,
+            result.translation.y,
+            result.translation.z,
+        ],
+        orient: words(&result.rotation),
+    }
+}
+
 fn mat(w: &[f32; 9]) -> Matrix {
     Matrix {
         m: [[w[0], w[1], w[2]], [w[3], w[4], w[5]], [w[6], w[7], w[8]]],
@@ -774,6 +817,16 @@ pub enum SoundCommand {
     },
     /// `SnapClientAudioFade`: the background ambience's attenuation.
     SnapFade(f32),
+    /// `RefreshSound` of a background sound: the room's background music
+    /// or ambience source (`BindClientBackgroundMusic`,
+    /// `BindClientBackgroundAmbient`) takes the attenuation (no script
+    /// fade), the pan (already times 100) and the position.
+    RefreshBackground {
+        music: bool,
+        attenuation: f32,
+        pan: f32,
+        position: [f32; 3],
+    },
 }
 
 /// The script sounds' queue, shared by their controls and the host.
@@ -915,10 +968,22 @@ impl ScriptSound {
     /// fade unless background or without `+0x84`), pan times 100 and
     /// position.
     pub fn refresh(&self) {
+        let pan = f32::from_bits(self.props[1]);
+        if self.background() {
+            self.sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::RefreshBackground {
+                    music: self.music,
+                    attenuation: f32::from_bits(self.props[0]),
+                    pan: (f64::from(pan) * 100.0) as f32,
+                    position: self.local.pos,
+                });
+            return;
+        }
         if !self.playing {
             return;
         }
-        let pan = f32::from_bits(self.props[1]);
         self.sounds
             .borrow_mut()
             .commands
@@ -1517,6 +1582,14 @@ impl Controls {
         }
     }
 
+    /// The object is a reference (`SceneScript_*Reference`).
+    fn is_reference(&self) -> bool {
+        matches!(
+            self.component.borrow().kind,
+            ComponentKind::Reference { .. }
+        )
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut Component, &mut CameraPool) -> R) -> Option<R> {
         let target = self.target()?;
         let mut c = target.borrow_mut();
@@ -1880,6 +1953,11 @@ impl EntityControls for Controls {
             .wrapping_sub(event.desc.common.start_ms)
             .wrapping_add(time_ms);
         let looping = event.desc.common.flags & 8 != 0;
+        // A sound reference never starts or stops its target
+        // (`FSceneScriptSoundReference::StartSound`, `StopSound`).
+        if self.is_reference() {
+            return 0;
+        }
         self.with(|c, _| {
             if let ComponentKind::Sound(s) = &mut c.kind {
                 s.start_sound(false, offset, looping, event.id);
@@ -1889,6 +1967,9 @@ impl EntityControls for Controls {
     }
 
     fn stop_sound(&mut self, _event: EventRef<'_>) {
+        if self.is_reference() {
+            return;
+        }
         self.with(|c, _| {
             if let ComponentKind::Sound(s) = &mut c.kind {
                 s.stop_sound();
@@ -2157,6 +2238,34 @@ mod tests {
         assert_eq!(frame.orient_to_frame(&o), Frame::IDENTITY.orient);
     }
 
+    /// `GfShipMountOffset`: the identity without an `HpMount` hardpoint;
+    /// `ShipInverseFrame` undoes its frame.
+    #[test]
+    fn the_ship_mount_offset_and_its_inverse_frame() {
+        let mut scene = neuron_core::scene::Engine::new();
+        scene.add_component(Box::new(neuron_core::scene::Hardpoints::new()));
+        assert_eq!(ship_mount_offset(&scene, None), Frame::IDENTITY);
+        let rotation = Matrix {
+            m: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let position = Vector {
+            x: 3.0,
+            y: -2.0,
+            z: 5.0,
+        };
+        let frame = neuron_core::math::Transform::new(rotation, position);
+        let undone = neuron_core::math::mul_transform(&rigid_inverse(&rotation, position), &frame);
+        assert_eq!(undone.rotation, Matrix::IDENTITY);
+        assert_eq!(
+            undone.translation,
+            Vector {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0
+            }
+        );
+    }
+
     #[test]
     fn a_camera_writes_through_the_frame_and_a_reference_forwards() {
         let pool: SharedPool = Rc::default();
@@ -2223,6 +2332,46 @@ mod tests {
         k.stop();
         assert_eq!(k.playing, [false; MOTION_SLOTS]);
         assert_eq!(k.event, [-1; MOTION_SLOTS]);
+    }
+
+    /// `SceneScript_SoundReference`: its audio props reach the target sound
+    /// (`SetAudioProps` forwarded), as do its own controls.
+    #[test]
+    fn a_sound_reference_forwards_its_audio_to_the_target() {
+        let sounds = SharedSounds::default();
+        let sound = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Bark".to_vec()),
+            entity_type: entity::SOUND,
+            reference: false,
+            kind: ComponentKind::Sound(Box::new(ScriptSound::new(b"dog_bark", false, sounds))),
+        }));
+        let reference = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Bark".to_vec()),
+            entity_type: entity::SOUND,
+            reference: true,
+            kind: ComponentKind::Reference {
+                target: Some(sound.clone()),
+            },
+        }));
+        let mut controls = Controls {
+            component: reference.clone(),
+            pool: Rc::default(),
+            spawned: None,
+        };
+        assert!(controls.is_reference());
+        let props = neuron_core::scene_script::entity::AudioProps {
+            attenuation: -6.0,
+            ..Default::default()
+        };
+        controls.set_audio_props(&props, 1);
+        let ComponentKind::Sound(s) = &sound.borrow().kind else {
+            unreachable!()
+        };
+        assert_eq!(f32::from_bits(s.props[0]), -6.0);
+        assert!(!reference.borrow().matches(entity::SOUND, b"bark"));
+        assert!(sound.borrow().matches(entity::SOUND, b"bark"));
     }
 
     #[test]
@@ -2354,6 +2503,19 @@ mod tests {
         assert!(ambient.ambient && ambient.sound_id.is_none());
         sounds.borrow_mut().commands.clear();
         ambient.set_audio_props(&words, 0x1);
-        assert_eq!(sounds.borrow().commands, [SoundCommand::SnapFade(-6.0)]);
+        // The fade snapped, then `RefreshSound` on the bound background
+        // source: no script fade, the pan times 100.
+        assert_eq!(
+            sounds.borrow().commands,
+            [
+                SoundCommand::SnapFade(-6.0),
+                SoundCommand::RefreshBackground {
+                    music: false,
+                    attenuation: -6.0,
+                    pan: 0.0,
+                    position: [0.0; 3],
+                }
+            ]
+        );
     }
 }

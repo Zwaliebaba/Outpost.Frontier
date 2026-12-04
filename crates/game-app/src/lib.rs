@@ -26,6 +26,7 @@ pub mod effect_spawn;
 pub mod engine_instance;
 pub mod environment;
 pub mod equip_fx;
+pub mod equip_light;
 pub mod explosion;
 pub mod flash_light;
 pub mod frame;
@@ -60,6 +61,7 @@ pub mod profile;
 pub mod receiver;
 pub mod render_mode;
 pub mod scene_lights;
+pub mod screen_shot;
 pub mod session;
 pub mod session_flags;
 pub mod space_camera;
@@ -75,6 +77,7 @@ pub mod star_system;
 pub mod startup_config;
 pub mod story_star_model;
 pub mod sun_effect;
+pub mod system_preloads;
 pub mod table_layouts;
 pub mod timing;
 pub mod tradelane;
@@ -549,6 +552,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut frame_state = frame::FrameState::default();
     // The previous frame's engine-made effects in a space frame (D1405).
     let mut warned_unowned = 0;
+    // `G_ScreenShotCounter` and the screenshots' folder.
+    let mut screen_shots = screen_shot::ScreenShots::default();
     // The phase timer (`OUTPOST_ORACLE_TIMING`, a measurement only).
     let mut timer = oracle::timing::PhaseTimer::from_env();
     let mark = |timer: &mut Option<oracle::timing::PhaseTimer>, phase: usize| {
@@ -632,6 +637,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     hud_fires: &mut cx.core.hud_fires,
                     status_toggles: &mut cx.core.status_toggles,
                     services: &cx.core.services,
+                    events: &cx.core.events,
+                    location: (cx.core.location.current_base, cx.core.location.current_room),
+                    nn_voice_requests: &mut cx.core.nn_voice_requests,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,
@@ -658,6 +666,16 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // The sounds' pause or resume the dispatches' requests asked for.
             client::apply_sound_pauses(&mut cx);
             cx.core.apply_script_events();
+            // `TakeClientScreenShot` for each `USER_SCREEN_SHOT` the
+            // dispatches took: the frame last presented.
+            let shots = std::mem::take(&mut cx.core.events.borrow_mut().main.screen_shots);
+            if shots > 0 {
+                let pictures = known_folder::pictures();
+                let mut shoot = cx.interface.screenshotter();
+                for _ in 0..shots {
+                    let _ = screen_shots.take(pictures.as_deref(), &mut shoot);
+                }
+            }
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;

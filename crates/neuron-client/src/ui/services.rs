@@ -164,8 +164,10 @@ pub trait UiServices {
     /// `LookupClientSoundArch` of `CreateID(name)` and
     /// `PlayClientSoundArchIfIdle`.
     fn play_sound_arch(&mut self, name: &[u8]) {}
-    /// `HudPostCommand(command, 0)`.
-    fn post_command(&mut self, command: u32) {}
+    /// A command a window posted (`HudPostCommand(command, 0)`), heard as
+    /// [`crate::ui::tree::Ui::post_command`] queues it for the client;
+    /// windows post through that, never through this hook.
+    fn posted_command(&mut self, command: u32) {}
     /// The button montage tile of a mesh path (`stricmp`), the montage
     /// loaded on first use.
     fn montage_tile(&mut self, path: &[u8]) -> Option<MontageTile> {

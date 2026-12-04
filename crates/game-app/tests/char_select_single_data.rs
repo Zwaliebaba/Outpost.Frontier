@@ -306,7 +306,9 @@ impl PageLogin for Login {
 }
 
 /// The client's side of "yes" (decision O70): the page's one request,
-/// `FinishDelete` for itself, served with `login`.
+/// `FinishDelete` for itself, served with `login`; an error box it raises
+/// or deletes asks for the client's timing pause and the server tick's
+/// hold or their release, which are noted.
 fn finish(ui: &mut Ui, page: NodeId, login: &mut Login) {
     let mut served = Vec::new();
     ui.drain_requests(&mut |ui, request| {
@@ -315,7 +317,14 @@ fn finish(ui: &mut Ui, page: NodeId, login: &mut Login) {
             .expect("the client's request");
         served.push(request);
         let ClientRequest::FinishDelete { page } = request else {
-            panic!("the page's request is FinishDelete: {request:?}");
+            assert!(
+                matches!(
+                    request,
+                    ClientRequest::TimingPause(_) | ClientRequest::ModalTick(_)
+                ),
+                "the page's request is FinishDelete, the box's the pauses: {request:?}"
+            );
+            return;
         };
         ui.with_widget(page, (), |w, ui| {
             w.as_any_mut()
@@ -324,7 +333,13 @@ fn finish(ui: &mut Ui, page: NodeId, login: &mut Login) {
                 .finish_delete(ui, login);
         });
     });
-    assert_eq!(served, [ClientRequest::FinishDelete { page }]);
+    assert_eq!(
+        served
+            .iter()
+            .filter(|r| matches!(r, ClientRequest::FinishDelete { .. }))
+            .collect::<Vec<_>>(),
+        [&ClientRequest::FinishDelete { page }]
+    );
 }
 
 /// The first press opens the confirm box over the page with the save's
