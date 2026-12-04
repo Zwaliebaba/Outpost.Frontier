@@ -46,6 +46,7 @@ use neuron_core::math::{Matrix, Transform, Vector, mul_transform, transpose_tran
 use neuron_core::scene::InstanceId;
 
 use super::character_object::SharedCharacter;
+use super::equip_visuals::{EquipVisuals, LoadoutItem};
 use super::market::{ClientMarket, collect_category};
 use super::room_data::{Frame, RoomCamera, RoomData};
 use crate::engine_instance::{InstanceEngine, LoadedInstance, ScriptSet, instance_matrix};
@@ -264,6 +265,10 @@ pub struct RoomShip {
     pub shadow_height: f32,
     /// The model and the room object's flags, as a prop carries them.
     pub object: RuntimeProp,
+    /// The loadout's models on its hardpoints (`Visuals`): the player's
+    /// equipment while the `ship_loadouts` slider is on, a package's
+    /// addons always.
+    pub equipment: EquipVisuals,
 }
 
 /// A room's runtime, its data side.
@@ -506,6 +511,9 @@ pub struct RuntimeInputs<'a> {
     pub market: Option<&'a ClientMarket>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// `GetPlayerEquipDescList`: the player's equipment, which the
+    /// player's ship on its pad shows.
+    pub player_equipment: &'a [LoadoutItem],
     /// The render surface's width and height (`RoomCameraCreate`'s
     /// viewport).
     pub surface: (u32, u32),
@@ -893,10 +901,11 @@ fn ship_objects(
     let sale = pads.pads.iter().enumerate().filter_map(|(i, p)| {
         let package = game.goods.find_by_id(p.sale)?;
         let hull = game.goods.find_by_id(package.hull_good_id)?;
-        Some((i, false, hull.ship_arch_id))
+        Some((i, false, hull.ship_arch_id, Some(package)))
     });
+    let player = player.map(|(i, player, archetype)| (i, player, archetype, None));
     let mut out = Vec::new();
-    for (pad, player, archetype) in player.into_iter().chain(sale) {
+    for (pad, player, archetype, package) in player.into_iter().chain(sale) {
         let Some(place) = room.ships.get(pad) else {
             continue;
         };
@@ -907,8 +916,26 @@ fn ship_objects(
             engine.as_deref_mut(),
             reports,
         );
+        let mut equipment = EquipVisuals::default();
         if let (Some(engine), Some(instance)) = (engine.as_deref_mut(), object.instance()) {
             place_on_mount(engine, instance, &place.frame);
+            // `Visuals.Populate` and `AttachAll`: the player's list with
+            // the `ship_loadouts` slider (`FObjectShip::RebuildModel`), a
+            // package's first addon list without it
+            // (`FDealerShipObject::Load`).
+            equipment.populate(engine, instance);
+            let items: Vec<LoadoutItem> = match package {
+                Some(package) => package
+                    .addon_low
+                    .iter()
+                    .map(|d| LoadoutItem::from_desc(d, game))
+                    .collect(),
+                None if game.rtc_slider.is_enabled(b"ship_loadouts", reports) => {
+                    inputs.player_equipment.to_vec()
+                }
+                None => Vec::new(),
+            };
+            equipment.attach_all(&items, game, engine, reports);
         }
         object.light_group = 3;
         let y = place.frame.pos[1];
@@ -924,6 +951,7 @@ fn ship_objects(
             archetype,
             shadow_height,
             object,
+            equipment,
         });
     }
     out
@@ -1254,6 +1282,11 @@ impl RoomRuntime {
         for object in self.character_objects.iter_mut().filter_map(Option::take) {
             object.borrow_mut().destroy(engine);
         }
+        // `~FDealerShipObject` and `~FObjectShip`: the loadout's models
+        // (`Visuals.Clear`) before the ship's.
+        for ship in &mut self.ships {
+            ship.equipment.clear(engine);
+        }
         let ships = self.ships.iter_mut().map(|s| &mut s.object);
         for prop in self.props.iter_mut().chain(ships) {
             if let Some(instance) = prop.instance() {
@@ -1462,6 +1495,7 @@ mod tests {
             game: &game,
             market: None,
             player_ship_archetype: 5,
+            player_equipment: &[],
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
@@ -1500,6 +1534,7 @@ mod tests {
         // Without a ship the player's pad is found but stays empty.
         let inputs = RuntimeInputs {
             player_ship_archetype: 0,
+            player_equipment: &[],
             ..inputs
         };
         let r = create(70, 7, &room, &inputs, None, &mut reports);
@@ -1514,6 +1549,7 @@ mod tests {
             game: &game,
             market: None,
             player_ship_archetype: 0,
+            player_equipment: &[],
             surface: (1024, 768),
         };
         let mut reports = Reports::default();

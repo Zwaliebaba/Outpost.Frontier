@@ -105,7 +105,19 @@ pub struct HitCx<'a> {
     pub options: SpawnOptions,
     /// The client's `rand()`.
     pub rng: &'a mut neuron_core::rng::CrtRand,
+    /// The player's ship (`GetPlayerObjRW`), whose own hits follow the
+    /// two options below.
+    pub player: Option<ObjHandle>,
+    /// `SURFACE_HIT_EFFECTS` (option 0x38, on by default).
+    pub surface_hits: bool,
+    /// `SPLASH_HIT_EFFECTS` (option 0x39, off by default).
+    pub splash_hits: bool,
 }
+
+/// `kGameOptSurfaceHitEffects`, "SURFACE_HIT_EFFECTS".
+pub const OPT_SURFACE_HIT_EFFECTS: u32 = 0x38;
+/// `kGameOptSplashHitEffects`, "SPLASH_HIT_EFFECTS".
+pub const OPT_SPLASH_HIT_EFFECTS: u32 = 0x39;
 
 /// `SubObjectID::IsShieldEquipID`: `[0xfff0, 0xffff)`.
 fn is_shield_equip_id(id: SubObjId) -> bool {
@@ -173,6 +185,11 @@ impl HitEffects {
         effect: Option<EffectArch>,
         cx: &mut HitCx<'_>,
     ) {
+        // The player's ship shows none of this while SURFACE_HIT_EFFECTS
+        // is off.
+        if cx.player == Some(hit.target) && !cx.surface_hits {
+            return;
+        }
         let Some(arch) = effect else {
             return;
         };
@@ -275,6 +292,11 @@ fn spawn_splash_hit(
     effect: Option<&EffectArch>,
     cx: &mut HitCx<'_>,
 ) {
+    // The player's ship shows none of this while SPLASH_HIT_EFFECTS is
+    // off (its default).
+    if cx.player == Some(hit.target) && !cx.splash_hits {
+        return;
+    }
     let Some(arch) = effect else {
         return;
     };

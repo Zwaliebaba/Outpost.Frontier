@@ -1123,6 +1123,14 @@ pub enum ClientRequest {
         character_id: Vec<u8>,
         auto_save: bool,
     },
+    /// `NN_PlayerInfo::Draw`'s `IServer::RequestPlayerStats(connection,
+    /// &0, 4)`: the statistics asked of the server, whose answer comes back
+    /// through IClient slot 94.
+    RequestPlayerStats,
+    /// `SetPlayerVisitFlagsbaseline(id, flags, true)` from a window (the
+    /// player information sheet's constructor): the player's visit map
+    /// and, when it changed, the record sent to the server.
+    SetPlayerVisitFlags(u32, u8),
     /// The mission message's answer (`IServer::PopUpDialog(connection,
     /// answer)`, `NeuroNetMissionMessage::SetProperty` and `Update`).
     PopUpAnswer(u32),
@@ -1414,6 +1422,27 @@ impl RequestParts<'_> {
             return;
         };
         match *request {
+            ClientRequest::RequestPlayerStats => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(crate::neuronet::player_info::stats_request());
+                }
+            }
+            ClientRequest::SetPlayerVisitFlags(id, flags) => {
+                if let Some(link) = self.link.as_mut() {
+                    let mut notices = Vec::new();
+                    crate::hud::visits::set_visit_flags(
+                        &mut link.receiver.player.visited,
+                        id,
+                        flags,
+                        &mut notices,
+                    );
+                    for data in notices {
+                        link.send(ToServer::Common(CommonMessage::SetVisitedState(
+                            game_sim::protocol::common::SetVisitedState { data },
+                        )));
+                    }
+                }
+            }
             ClientRequest::PopUpAnswer(answer) => {
                 if let Some(link) = self.link.as_mut() {
                     link.send(ToServer::Common(CommonMessage::PopUpDialog(PopUpDialog {
@@ -2408,6 +2437,15 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// (`NnModalPauseGame`). The player counts as docked while the client
     /// is in a base (`IsPlayerDockedbaseline`).
     fn open_pop_ups(&mut self) {
+        let Some(link) = self.core.link.as_mut() else {
+            return;
+        };
+        let stats = std::mem::take(&mut link.receiver.player.player_stats);
+        if !stats.is_empty()
+            && let Some(ui) = self.interface.ui()
+        {
+            crate::neuronet::player_info::deliver_player_stats(ui, &stats);
+        }
         let Some(link) = self.core.link.as_mut() else {
             return;
         };
@@ -3848,6 +3886,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let had_camera = app.cameras.active().is_some();
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         app.audio_option = interface.game_option(crate::engine_sound::OPT_AUDIO);
+        app.surface_hits = interface.game_option(crate::hit_effects::OPT_SURFACE_HIT_EFFECTS) != 0;
+        app.splash_hits = interface.game_option(crate::hit_effects::OPT_SPLASH_HIT_EFFECTS) != 0;
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
         // The frame, with the engine's particle system for the HUD camera's
@@ -4454,6 +4494,17 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.player.ship_arch);
+    // `GetPlayerEquipDescList`: the player's equipment as the server last
+    // set it, which the player's ship on its pad shows.
+    let player_equipment: Vec<crate::base::equip_visuals::LoadoutItem> =
+        core.link.as_ref().map_or_else(Vec::new, |l| {
+            l.receiver
+                .player
+                .equipment
+                .iter()
+                .map(crate::base::equip_visuals::LoadoutItem::from_record)
+                .collect()
+        });
     let player_connection = core
         .link
         .as_ref()
@@ -4521,6 +4572,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.arrival_text = Some(&mut core.nn_arrival_text);
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
+        host.player_equipment = player_equipment.clone();
         host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
