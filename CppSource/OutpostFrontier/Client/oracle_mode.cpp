@@ -68,7 +68,8 @@
 //
 // Output files (one JSON object per line, floats as 8 hex digits, doubles as 16)
 //
-//   session.jsonl  start, display, seed, screen changes, script lines, dumps, quit
+//   session.jsonl  start, display, seed, screen changes, script lines, dumps (a tree dump's cursor
+//                  and button records after it), quit
 //   tree.jsonl     per dump a "dump" head record, then one record per Win3D node
 //   keymap.jsonl   the parsed KeyMap.ini (phase "base") and after UserKeyMap.ini ("user")
 //   layout.jsonl   PAGE descriptors, [BaseFrame] control INI subtrees, keylist.ini,
@@ -97,6 +98,7 @@
 #include "menu_keymap_config.h"    // FKeyCmd, FKeyMapGroup, the oracle views
 #include "nn_preferences.h"        // NnPreferences, FKeyRow, FPrefOption
 #include "nn_text_control.h"       // NnTextControl
+#include "nn_button_control.h"     // NnButtonControl (the dumps' button records)
 #include "text_win.h"              // TextWin
 #include "ui_page_desc.h"          // FUiPageData, FUiWidgetEntry, payloads
 #include "space_camera.h"          // FSpaceCamera (the clickat command)
@@ -484,6 +486,52 @@ namespace
         return Result == GR_OK ? std::string(Name) : std::string();
     }
 
+    // A tree dump's interface state that its nodes do not carry (D2034): the software cursor,
+    // then each button's state (NnButtonControl +0x330..+0x337, a toggle's state) by its node
+    // index, written to the session after the dump's record.
+    void WriteButtons(unsigned DumpId)
+    {
+        int CursorX = 0;
+        int CursorY = 0;
+        int CursorZ = 0;
+        GetClientSoftwareCursor(&CursorX, &CursorY, &CursorZ);
+        FOracleJson C;
+        Head(C, "cursor");
+        C.Uint("dump", DumpId);
+        C.Int("x", CursorX);
+        C.Int("y", CursorY);
+        Session(C);
+
+        std::vector<FNode> Nodes;
+        FlattenAll(Nodes);
+        for (size_t Index = 0; Index < Nodes.size(); ++Index)
+        {
+            Win3D* const Object = Nodes[Index].Object;
+            NnButtonControl* const Button = dynamic_cast<NnButtonControl*>(Object);
+            if (Button == nullptr)
+                continue;
+            FOracleJson J;
+            Head(J, "button");
+            J.Uint("dump", DumpId);
+            J.Int("i", static_cast<int>(Index));
+            J.StrN("name", Object->Name, sizeof(Object->Name));
+            J.Uint("bits", Button->ButtonBits);
+            J.Uint("bits2", Button->ButtonBits2);
+            J.Bool("spin", Button->bSpin != 0);
+            J.Bool("blink", Button->bBlink != 0);
+            J.Bool("phase", Button->bBlinkPhase != 0);
+            J.Uint("montage", Button->MontageMode);
+            J.Bool("colour", Button->bUseColour != 0);
+            J.Bool("glow", Button->bGlow != 0);
+            NnToggleButtonControl* const Toggle = dynamic_cast<NnToggleButtonControl*>(Button);
+            if (Toggle == nullptr)
+                J.Null("toggle");
+            else
+                J.Int("toggle", Toggle->ToggleState);
+            Session(J);
+        }
+    }
+
     void Dump(std::string const& Label, bool bTree, bool bShot, char const* Cause)
     {
         G.DumpCount += 1;
@@ -507,6 +555,8 @@ namespace
         else
             J.Str("shot", ShotName.c_str());
         Session(J);
+        if (bTree)
+            WriteButtons(DumpId);
     }
 
     // ---- script -------------------------------------------------------------------------
