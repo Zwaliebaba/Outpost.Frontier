@@ -379,7 +379,7 @@ impl Widget for NnPause {
     /// is D1180's); a no does nothing. Always false.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
         if msg == super::confirm::MSG_ANSWER && a == 1 {
-            ui.services.post_command(0xc5);
+            ui.post_command(0xc5);
             if self.control.captured {
                 self.control.captured = false;
                 ui.remove_capture(id);

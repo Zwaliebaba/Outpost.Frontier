@@ -77,7 +77,7 @@ use super::{Arena, DamageList, ObjHandle, Object};
 pub use ai::ManagerHook;
 pub use animate::ActivateResult;
 pub use cargo::{ScanResult, ScannedEquip};
-pub use combat::{Contact, GroupSeparation, damage_sub_obj};
+pub use combat::{Contact, EquipSeparation, GroupSeparation, damage_sub_obj};
 pub use launch_action::{LAUNCH_ACTION_CALLBACK, LAUNCH_COAST_TIME, LAUNCH_DECEL_TIME};
 pub use sensors::{EquipStatus, EquipmentVal, equipment_val};
 pub use solar_partition::SolarPartition;

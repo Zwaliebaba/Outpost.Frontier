@@ -402,6 +402,16 @@ pub trait SequenceHost {
     fn sound_is_streamer(&mut self, _sound_id: u32) -> bool {
         false
     }
+    /// `ResolveVoice`'s `LookupClientVoice(profile)` and `FindMessage(msg)`:
+    /// `Err(None)` without the profile, `Err(Some(name))` without the line
+    /// (the profile's name); `Ok` without the client's sounds.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn voice_check(&mut self, _profile: u32, _msg: u32) -> Result<(), Option<Vec<u8>>> {
+        Ok(())
+    }
     /// `WinFactoryCreate(window, "NN_OfferDialog", 0, 0)` and its `Open(kind,
     /// text, single, ...)`: the box, when the host has an interface.
     fn open_offer_dialog(
@@ -1212,8 +1222,21 @@ impl GfScript {
                     }
                 }
                 entity::SOUND if reference => {
-                    // `SceneScript_SoundReference` (D1711).
-                    make(ComponentKind::Reference { target: None })
+                    // `SceneScript_SoundReference`: the created sound of the
+                    // name in the running scripts, which its controls reach
+                    // (never its start or stop).
+                    let target = find_created(sc.created, entity::SOUND, name.as_deref());
+                    if target.is_none() {
+                        sc.cx.reports.push(
+                            SCRIPT_SOUND_FILE,
+                            0x2f2,
+                            format!(
+                                "*** WARNING: invalid sound reference to name {}",
+                                String::from_utf8_lossy(name.as_deref().unwrap_or_default())
+                            ),
+                        );
+                    }
+                    make(ComponentKind::Reference { target })
                 }
                 entity::SOUND
                     if eq_ignore_case(
@@ -1362,6 +1385,29 @@ impl GfScript {
             let mut draw = || rand.as_deref_mut().map_or(0, CrtRand::rand);
             if let ComponentKind::Sound(snd) = &mut object.borrow_mut().kind {
                 snd.resolve_voice(voice, talker.as_deref(), &mut bgcs, &mut draw);
+                // `ResolveVoice`'s lookups, reported at the spawn: without
+                // the profile or its line the sound keeps no archetype and
+                // plays nothing.
+                if let Some((profile, msg, name)) = snd.voice_line.clone()
+                    && let Err(missing) = sc.cx.host.voice_check(profile, msg)
+                {
+                    let message = match missing {
+                        None => (
+                            0xe8,
+                            format!("*** ERROR: Voice profile {profile} does not exist"),
+                        ),
+                        Some(profile_name) => (
+                            0xe3,
+                            format!(
+                                "*** ERROR: Voice profile {} ({profile:x}) does not support message {}",
+                                String::from_utf8_lossy(&profile_name),
+                                String::from_utf8_lossy(&name)
+                            ),
+                        ),
+                    };
+                    sc.cx.reports.push(SCRIPT_SOUND_FILE, message.0, message.1);
+                    snd.voice_line = None;
+                }
             }
         }
         // `SetSpawnTable`: every object's controls reach the others by

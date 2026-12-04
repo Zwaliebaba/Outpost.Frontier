@@ -609,6 +609,20 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
         self.options.get(options::INTERFACE) != 0
     }
 
+    /// `GetRenderState(state)`, `SetRenderState(state, value)`, the list's
+    /// `ScreenQuadFlush`, then `SetRenderState(state, saved)`.
+    fn flush_quads_with_state(&mut self, key: u32, state: u32, value: u32) {
+        let saved = self.render_state(state);
+        self.set_render_state(state, value);
+        let shading = &mut self.textures.0.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        self.quads.flush(&mut pipe, key);
+        self.set_render_state(state, saved);
+    }
+
     fn game_option(&self, index: u32) -> i32 {
         self.options.get(index)
     }

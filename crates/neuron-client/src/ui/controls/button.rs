@@ -880,7 +880,7 @@ impl ButtonControl {
     /// toggle then flips its state and tells the parent 0x30.
     pub fn activate(&mut self, ui: &mut Ui, id: NodeId) {
         if self.command_id != 0 {
-            ui.services.post_command(self.command_id.cast_unsigned());
+            ui.post_command(self.command_id.cast_unsigned());
         } else {
             tell_parent(ui, id, 0x26, 0);
         }

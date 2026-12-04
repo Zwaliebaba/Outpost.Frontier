@@ -757,7 +757,7 @@ impl Widget for NnCommodityByBase {
         };
         if Some(from) == self.close_button {
             ui.lend(id, self, |ui| delete_self(ui, id));
-            ui.services.post_command(COMMAND_CLOSED);
+            ui.post_command(COMMAND_CLOSED);
             return 1;
         }
         if let Some(column) = (1..)
