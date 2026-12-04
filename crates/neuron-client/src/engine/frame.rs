@@ -697,7 +697,7 @@ impl<B: Backend + 'static> Engine<B> {
                     let request = crate::render::mesh::manager::DrawRequest {
                         flags: 0,
                         matrix: None,
-                        extra: None,
+                        extra: model.extra,
                     };
                     let rank = services.manager.render_instance(
                         &mut *services.stack,

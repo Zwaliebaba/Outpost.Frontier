@@ -60,6 +60,14 @@ pub enum EquipFxWrapper {
         /// `+0x30`: the exhaust's throttle, stepped toward the target.
         fx_throttle: f32,
     },
+    /// `FCliCloakEquipFx` (0x10 bytes): the cloak's effects on its
+    /// `Activating` and `Deactivating` edges (D1417).
+    Cloak {
+        /// The host's watch, whose effect list holds the cloak-out effect.
+        host: u32,
+        /// The item's active flag as last seen.
+        active: bool,
+    },
     /// `FCliInternalFxEquipFx` (0x14 bytes).
     InternalFx {
         /// +0x10 the looping voice, when the sound is known.
@@ -139,6 +147,7 @@ impl EquipFx {
                             EquipKind::InternalFx => Some((e.id, Item::InternalFx)),
                             EquipKind::Thruster(_) => Some((e.id, Item::Thruster)),
                             EquipKind::Engine(_) => Some((e.id, Item::Engine)),
+                            EquipKind::Cloak(_) => Some((e.id, Item::Cloak)),
                             _ => None,
                         })
                         .collect()
@@ -153,6 +162,10 @@ impl EquipFx {
                     Item::InternalFx => internal_fx(cx, h, id),
                     Item::Thruster => thruster(cx, h, id, watch),
                     Item::Engine => engine(cx, h, id, watch),
+                    Item::Cloak => EquipFxWrapper::Cloak {
+                        host: watch,
+                        active: item(cx.world, h, id).is_some_and(|e| e.active),
+                    },
                 };
                 self.wrappers.insert((h, id), wrapper);
             }
@@ -199,6 +212,19 @@ impl EquipFx {
             {
                 p.set_intensity(if now { 1.0 } else { 0.0 }, cx.fx);
             }
+        }
+        for (&(h, id), w) in &mut self.wrappers {
+            let EquipFxWrapper::Cloak { host, active } = w else {
+                continue;
+            };
+            let Some(now) = item(cx.world, h, id).map(|e| e.active) else {
+                continue;
+            };
+            if now == *active {
+                continue;
+            }
+            *active = now;
+            cloak_edge(cx, h, id, *host, now);
         }
         for (&(h, id), w) in &mut self.wrappers {
             if let EquipFxWrapper::Engine {
@@ -255,6 +281,75 @@ enum Item {
     InternalFx,
     Thruster,
     Engine,
+    Cloak,
+}
+
+/// `FCliCloakEquipFx::notify`: on `EquipActivating` (the cloak engages)
+/// its `cloakout_fx` as a one-shot on the host at the device's root
+/// (`GetRootIndex`) with an identity frame; on `EquipDeactivating` its
+/// `cloakin_fx` as a world one-shot at the host's frame with the host's
+/// velocity. (The instance value the deactivation removes is the space
+/// scene's, which stores and clears it with the cloak.)
+fn cloak_edge(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32, active: bool) {
+    let Some(equip) = item(cx.world, h, id) else {
+        return;
+    };
+    let fx_ids = match cx
+        .world
+        .data()
+        .archetypes
+        .equipment
+        .get(&equip.arch_id)
+        .map(|a| &a.kind)
+    {
+        Some(game_sim::data::archetype::equipment::EquipmentKind::CloakingDevice {
+            cloakin_fx,
+            cloakout_fx,
+            ..
+        }) => (*cloakin_fx, *cloakout_fx),
+        _ => return,
+    };
+    if active {
+        let root = equip
+            .attached
+            .as_ref()
+            .and_then(|a| a.attachment.as_ref())
+            .and_then(game_sim::equip::Attachment::root_instance)
+            .and_then(|i| i32::try_from(i.index()).ok())
+            .unwrap_or(-1);
+        if fx_ids.1 != 0 {
+            let _ = spawn_on_host(cx, fx_ids.1, watch, root, Transform::IDENTITY);
+        }
+        return;
+    }
+    let Some(arch) = (fx_ids.0 != 0).then(|| cx.db.find(fx_ids.0)).flatten() else {
+        return;
+    };
+    let Some(o) = cx.world.get(h) else {
+        return;
+    };
+    let (orientation, position) = (o.engine.orientation, o.engine.position);
+    let velocity = cx.world.velocity(h);
+    let host = ObjectEffects {
+        objects: cx.objects,
+        view: cx.world,
+        lod: None,
+        fields: None,
+    };
+    let _ = create_one_shot(
+        cx.effects,
+        cx.db,
+        arch,
+        Placement::World {
+            local: Transform::new(orientation, position),
+            velocity,
+        },
+        None,
+        cx.options,
+        false,
+        &host,
+        cx.fx,
+    );
 }
 
 /// `CliThrusterEquipFxConstruct`: with `hp_particles` and `particles`
@@ -597,6 +692,9 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
                 }
             }
         }
+        // `~FCliCloakEquipFx`'s `RemoveAppearanceInstanceValue` is the
+        // space scene's: the value goes with the cloak or the model.
+        EquipFxWrapper::Cloak { .. } => {}
         EquipFxWrapper::InternalFx { voice } => {
             if let Some(v) = voice {
                 cx.fx.stop(v);

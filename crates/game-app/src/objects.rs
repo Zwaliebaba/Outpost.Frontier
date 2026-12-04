@@ -212,6 +212,12 @@ pub trait ObjectView {
         None
     }
 
+    /// The equipped object's archetype is `veilborn` (`Archetype::EqObj`
+    /// +0x80): its skin fades by itself, without the cloak material.
+    fn veilborn(&self, _object: &ClientObject) -> bool {
+        false
+    }
+
     /// `PhySys::FindRayCollisions(system, from, to, hits, 6)` as the suns'
     /// corona reads the hits (`SunRayIsOccluded`): each object's id, the
     /// hit part a shield part, its position and radius. None by default.
@@ -321,6 +327,21 @@ impl ObjectView for World {
             .equipped
             .as_ref()
             .map(|e| e.cloak_percent)
+    }
+
+    fn veilborn(&self, object: &ClientObject) -> bool {
+        let Some(o) = object.handle.and_then(|h| self.get(h)) else {
+            return false;
+        };
+        let a = &self.data().archetypes;
+        match o.kind {
+            ObjectKind::Ship => a.ships.get(&o.archetype).is_some_and(|s| s.eq_obj.veilborn),
+            ObjectKind::Solar => a
+                .solars
+                .get(&o.archetype)
+                .is_some_and(|s| s.eq_obj.veilborn),
+            _ => false,
+        }
     }
 }
 

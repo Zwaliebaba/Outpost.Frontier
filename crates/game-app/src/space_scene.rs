@@ -68,6 +68,12 @@ pub trait SceneModels {
     fn set_model_visible(&mut self, model: usize, visible: bool);
     /// `ClientMeshHolderRelease`.
     fn destroy_model(&mut self, model: usize);
+    /// `EquippedObjSubmitDraw`'s cloak: `Some(opacity)` stored as the
+    /// model's instance value, with `cloak_material` the cloak override
+    /// material for its draw; `None` removes both.
+    fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
+        let _ = (model, opacity, cloak_material);
+    }
     /// `DetachInstance`: the part of `model` named by the CRC `part` leaves
     /// it as a model of its own (a debris piece); `None` without the part.
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
@@ -150,6 +156,14 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
         neuron_client::engine::Engine::destroy_model(
             self,
             neuron_client::engine::ModelId::from_index(model),
+        );
+    }
+    fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
+        neuron_client::engine::Engine::set_model_cloak(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            opacity,
+            cloak_material,
         );
     }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
@@ -299,6 +313,9 @@ struct ObjectModel {
     lod_pick: f32,
     /// Drawn this frame.
     visible: bool,
+    /// `FClientEquippedObj` +0xe0 with the value: the opacity's bits the
+    /// cloak stored as the root's instance value.
+    cloaked: Option<u32>,
 }
 
 /// What the oracle's `spaceobj` record says of an object the object pass
@@ -316,6 +333,10 @@ pub struct SceneNote {
     pub queued: bool,
     pub lod: f32,
     pub model: bool,
+    /// The instance value the cloak stored on the model's root (the
+    /// opacity's bits) as the object pass finds it, before this frame's
+    /// draw (D1437).
+    pub ival: Option<u32>,
 }
 
 /// The scene's models, kept from frame to frame.
@@ -632,6 +653,7 @@ impl SpaceScene {
                         extent,
                         lod_pick: -1.0,
                         visible: true,
+                        cloaked: None,
                     },
                 );
             }
@@ -678,8 +700,10 @@ impl SpaceScene {
                     extent,
                     lod_pick,
                     visible: true,
+                    cloaked: None,
                 }
             });
+            let ival = entry.cloaked;
             let note = |queued: bool, lod: f32, model: bool| SceneNote {
                 id: object.id,
                 kind: if ship {
@@ -697,6 +721,7 @@ impl SpaceScene {
                 queued,
                 lod,
                 model,
+                ival,
             };
             let Some(model) = entry.model else {
                 if self.record {
@@ -738,6 +763,10 @@ impl SpaceScene {
                             <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
                     }));
             let drawn = drawn && field_keeps(frame, &pose, !solar);
+            // `FClientEquippedObj::Slot17c`: cloaked to 1 or more, an
+            // equipped object picks no LOD and is not drawn.
+            let cloak = frame.view.cloak_percent(object);
+            let drawn = drawn && !cloak.is_some_and(|c| c >= 1.0);
             if self.record {
                 self.notes.push(note(drawn, entry.lod_pick, true));
             }
@@ -806,6 +835,23 @@ impl SpaceScene {
                 });
                 models.set_model_pass(model, pass);
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
+                // `EquippedObjSubmitDraw`: cloaked above 0, `1 - cloak` as the
+                // root's instance value (the Veilborn skin and the cloak
+                // material fade by it) and, unless the archetype is
+                // `veilborn`, the cloak material over the model; back at 0
+                // the value goes (+0xe0).
+                match cloak {
+                    Some(c) if c > 0.0 => {
+                        let opacity = (1.0 - f64::from(c)) as f32;
+                        models.set_model_cloak(model, Some(opacity), !frame.view.veilborn(object));
+                        entry.cloaked = Some(opacity.to_bits());
+                    }
+                    _ if entry.cloaked.is_some() => {
+                        models.set_model_cloak(model, None, false);
+                        entry.cloaked = None;
+                    }
+                    _ => {}
+                }
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
@@ -956,6 +1002,7 @@ mod tests {
         lod_ranges: Vec<(i32, i32, f32, f32)>,
         passes: BTreeMap<usize, (neuron_client::engine::ModelPass, f32)>,
         detached: Vec<(usize, u32)>,
+        cloaks: Vec<(usize, Option<f32>, bool)>,
     }
 
     impl SceneModels for Models {
@@ -985,6 +1032,9 @@ mod tests {
         fn destroy_model(&mut self, model: usize) {
             assert!(self.live.remove(&model).is_some(), "destroyed twice");
             self.destroyed.push(model);
+        }
+        fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
+            self.cloaks.push((model, opacity, cloak_material));
         }
         fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
             if part == 0 || !self.live.contains_key(&model) {
@@ -1080,7 +1130,7 @@ mod tests {
 
     fn frame<'a>(
         objects: &'a ClientObjects,
-        view: &'a View,
+        view: &'a dyn ObjectView,
         options: SceneOptions,
     ) -> SceneFrame<'a> {
         SceneFrame {
@@ -1413,5 +1463,67 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// D1437/D1438: `EquippedObjSubmitDraw`'s cloak. Fading (cloak above
+    /// 0) a ship's model gets `1 - cloak` as its root's instance value: a
+    /// veilborn one without the cloak material, any other with it. The
+    /// object pass notes the value the last draw stored. Cloaked to 1 the
+    /// ship is not drawn (`Slot17c`). Back at 0 the value goes once.
+    #[test]
+    fn a_cloaking_ship_fades_then_hides() {
+        use std::cell::Cell;
+        struct Cloaked {
+            inner: View,
+            cloak: Cell<f32>,
+            veilborn: bool,
+        }
+        impl ObjectView for Cloaked {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn cloak_percent(&self, _: &ClientObject) -> Option<f32> {
+                Some(self.cloak.get())
+            }
+            fn veilborn(&self, _: &ClientObject) -> bool {
+                self.veilborn
+            }
+        }
+        for veilborn in [true, false] {
+            let view = Cloaked {
+                inner: View(vec![(1, pose(100.0, 10.0, 0), b"nomad.cmp")]),
+                cloak: Cell::new(0.7),
+                veilborn,
+            };
+            let mut objects = ClientObjects::default();
+            let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let mut models = Models::default();
+            let mut scene = SpaceScene {
+                record: true,
+                ..SpaceScene::default()
+            };
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            let model = scene.object_model(ship).expect("the model");
+            let opacity = (1.0 - f64::from(0.7f32)) as f32;
+            assert_eq!(models.cloaks, [(model, Some(opacity), !veilborn)]);
+            assert_eq!(scene.notes[0].ival, None, "nothing stored before the draw");
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert_eq!(scene.notes[0].ival, Some(opacity.to_bits()));
+            // Fully cloaked: not drawn, the value kept.
+            view.cloak.set(1.0);
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert!(!scene.object_drawn(ship));
+            assert_eq!(models.cloaks.len(), 2);
+            // Uncloaked: drawn, the value removed once.
+            view.cloak.set(0.0);
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert!(scene.object_drawn(ship));
+            assert_eq!(models.cloaks.last(), Some(&(model, None, false)));
+            assert_eq!(models.cloaks.len(), 3);
+        }
     }
 }

@@ -27,11 +27,11 @@ base-room     port-l1    l1    loaded      D2034
 space         port-e1    e1    space       D2035
 combat        port-bp1   bp1   fight-hits  D2036
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
-# follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up
-# (D1437).
+# follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,
+# decloaking (their fade is the cloak's draw, D1437 removed).
 approach-1    port-bp1   bp1   approach-319   D1435
 approach-2    port-bp1   bp1   approach-835   D1435
-approach-3    port-bp1   bp1   approach-1035  D1437
+approach-3    port-bp1   bp1   approach-1035  D1435
 approach-4    port-bp1   bp1   approach-1235  D1435
 # The station explosion in the opening (the owner's play-test of 2026-12-04, D1438): the
 # bolts' approach, the blast and the debris, a shot every 30 frames (every 10 around the
