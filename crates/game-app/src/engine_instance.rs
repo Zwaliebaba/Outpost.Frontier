@@ -166,6 +166,17 @@ pub trait InstanceEngine {
             )
         })
     }
+    /// `IEngine::CreateJoint(parent, child, payload)`: false without an
+    /// engine, as for a missing instance.
+    fn create_joint(
+        &mut self,
+        parent: Option<InstanceId>,
+        child: Option<InstanceId>,
+        payload: &neuron_core::scene::JointPayload,
+    ) -> bool {
+        self.scene_handle()
+            .is_some_and(|h| h.create_joint(parent, child, payload))
+    }
     /// A character's body ([`Engine::create_character_deformable`]); none
     /// for an engine without deformables.
     fn create_character(

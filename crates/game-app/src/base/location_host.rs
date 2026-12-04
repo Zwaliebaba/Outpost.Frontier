@@ -142,6 +142,9 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// `GetPlayerEquipDescList`: the player's equipment, which the
+    /// player's ship on its pad shows.
+    pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
     /// `NnRepair::PlayerNeedsRepair`: the player's hull, a collision group
     /// or an item of equipment is damaged.
     pub player_needs_repair: bool,
@@ -291,6 +294,7 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            player_equipment: Vec::new(),
             player_needs_repair: false,
             player_connection: 0,
             engine: None,
@@ -1086,6 +1090,7 @@ impl LocationHost for ClientLocationHost<'_> {
             game,
             market,
             player_ship_archetype: self.player_ship_archetype,
+            player_equipment: &self.player_equipment,
             surface: self.surface,
         };
         let runtime = room_runtime::create(
