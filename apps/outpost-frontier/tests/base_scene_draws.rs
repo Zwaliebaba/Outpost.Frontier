@@ -11,10 +11,21 @@
 //!   `ApplyObjectLighting`): props are drawn with room lights linked, and
 //!   scene draws reach the backend with lights enabled. The room's five
 //!   characters are drawn, out of the story scene's view.
+//! - `the_smokers_cigarette_follows_his_hand`: the first base's arrival
+//!   scene (Sinclair's, `s002xe_nrml_sinclair_li_01_cityscape_01.thn`)
+//!   connects its PDA and, about 9.8 s in, its cigarette to the extras'
+//!   hands (`CONNECT_HARDPOINTS`, the owner's report of a missing
+//!   cigarette, 2026-12-03): both props are detached (their own draw skips
+//!   them) and the cigarette's instance is a child in the smoker's tree,
+//!   which the character's draw renders. `basic_play.txt` waits 400 more
+//!   frames for it.
 //! - `the_bar_draws_its_characters` (`OUTPOST_CLIENT_ORACLE_ROOT`):
 //!   `bar_screens.txt` from v1's user folder into the bar, whose
 //!   characters are drawn and, where the room camera sees them, submit
 //!   triangles.
+//! - `the_trader_rooms_conversation_is_heard`: with the sound tables
+//!   `run` loads, a click on Li01's trader-room character plays his
+//!   conversation's voice lines through his voice profile.
 //!
 //! Without the data or the variable they print a notice.
 
@@ -102,8 +113,10 @@ fn catalog(text: &str) -> TextCatalog {
 
 /// The start-up's interface as `run` makes it: the client's catalogs, the
 /// data files, the boot windows' and the NeuroNet windows' factories, and
-/// the boot windows.
-fn engine() -> Engine<RecordingBackend> {
+/// the boot windows; with `sounds`, the sound archetypes and voice
+/// profiles `run` loads (`load_sound_tables`), which the room tests do
+/// without.
+fn engine(sounds: bool) -> Engine<RecordingBackend> {
     let mode = DisplayMode {
         width: 1024,
         height: 768,
@@ -114,6 +127,10 @@ fn engine() -> Engine<RecordingBackend> {
     config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     config.font_backend = Some(Box::new(FakeBackend::default()));
     let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+    if sounds {
+        let tables = engine.load_sound_tables();
+        assert!(tables.voices > 0, "the voice profiles load");
+    }
     setup_ui(engine.ui_mut().expect("the engine's interface"));
     engine
 }
@@ -218,10 +235,23 @@ fn drive(
     last_frame: u32,
     judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
 ) {
+    drive_with(script, |text| text, false, user, last_frame, judge);
+}
+
+/// [`drive`] over the script's text as `edit` leaves it, with the sound
+/// tables loaded when `sounds` is set.
+fn drive_with(
+    script: &str,
+    edit: impl FnOnce(String) -> String,
+    sounds: bool,
+    user: &Path,
+    last_frame: u32,
+    judge: &mut dyn FnMut(&mut Cx<'_>, Drawn<'_>) -> bool,
+) {
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../CppSource/OutpostFrontier/oracle")
         .join(script);
-    let text = fs::read_to_string(&script_path).expect("the oracle script");
+    let text = edit(fs::read_to_string(&script_path).expect("the oracle script"));
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -244,7 +274,7 @@ fn drive(
     };
     oracle.script.note_seed(RAND_SEED, 1000.0);
     let mut cx = ClientContext::new(
-        engine(),
+        engine(sounds),
         ClientTiming::new(ManualClock::new(Some(1000))),
         Some(oracle),
         &mut start,
@@ -296,12 +326,15 @@ fn drive(
                     effects,
                     objects,
                     view,
+                    tunnel: None,
                 })
             }
             _ => game_app::space_effects::Frame::Free(effects),
         });
         let input = FrameInput {
             ui_updated: true,
+            sounds_ticked: std::mem::take(&mut cx.core.sounds_ticked),
+            materials_ticked_by_states: true,
             ..FrameInput::idle(FRAME_SECONDS)
         };
         let before = cx.interface.device().backend.draws.len();
@@ -438,8 +471,10 @@ fn the_first_base_draws_its_room() {
     assert_eq!(backdrops, 9, "the room's backdrops draw as backdrops");
     // The room's 27 props and the scenes' 9 script props (`FObjectProp`s
     // in `G_RoomObjects`): the sky domes, and the story scene's armoured
-    // transport, maglev, two ships and three small props.
-    assert_eq!(rooms, 36, "the scenes' props are room objects");
+    // transport, maglev, two ships, cigarette and PDA. The PDA is already
+    // joined to an extra's hand (detached), so its own draw skips it
+    // (`FObjectProp::DrawOpaque`) and 35 are drawn.
+    assert_eq!(rooms, 35, "the scenes' props are room objects");
     assert!(camera, "the gameflow state's room camera draws the frame");
     assert!(
         letterboxed >= rooms,
@@ -750,4 +785,365 @@ fn the_bar_places_its_characters() {
             );
         }
     }
+}
+
+/// The frame the cigarette is judged in: Sinclair's scene joins it about
+/// 9.8 s after the landing's 2175.
+const CIGARETTE_FRAME: u32 = 2520;
+
+#[test]
+fn the_smokers_cigarette_follows_his_hand() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("cigarette");
+    let mut judged = None;
+    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    drive_with(
+        "basic_play.txt",
+        longer,
+        false,
+        &user,
+        CIGARETTE_FRAME,
+        &mut |cx, _| {
+            if cx.core.frame != CIGARETTE_FRAME {
+                return false;
+            }
+            let sequences = &cx.core.location_parts.sequences;
+            let found = sequences
+                .sequences()
+                .flat_map(|(_, s)| s.entries.iter())
+                .filter_map(|e| e.script.as_ref())
+                .find(|s| {
+                    s.script_file.as_deref().is_some_and(|f| {
+                        String::from_utf8_lossy(f)
+                            .to_ascii_lowercase()
+                            .contains("s002xe_nrml_sinclair")
+                    })
+                })
+                .map(|script| {
+                    let detached = script.detached_instances();
+                    script
+                        .props
+                        .iter()
+                        .filter_map(|p| {
+                            let instance = p.instance()?;
+                            let parent = script
+                                .scene()
+                                .and_then(|s| s.with_scene(|e| e.instance_parent(Some(instance))));
+                            Some((
+                                String::from_utf8_lossy(&p.name).into_owned(),
+                                detached.contains(&instance),
+                                parent.is_some(),
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                });
+            judged = found;
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let props = judged.expect("Sinclair's scene plays in the first base");
+    println!("frame {CIGARETTE_FRAME}: the scene's props (name, detached, joined) {props:?}");
+    assert!(
+        props
+            .iter()
+            .any(|(n, detached, joined)| n == "prop_cigarette_2" && *detached && *joined),
+        "the cigarette is joined to the smoker's hand: {props:?}"
+    );
+    // The PDA's connect came earlier: its prop is detached (the join's
+    // instance is the one holding its hardpoint, as the reference's).
+    assert!(
+        props
+            .iter()
+            .any(|(n, detached, _)| n == "Char_Extra_04_pda_2" && *detached),
+        "the PDA is detached: {props:?}"
+    );
+    assert!(
+        props
+            .iter()
+            .filter(|(n, ..)| n.starts_with("Prop_") || n.starts_with("rtcprop"))
+            .all(|(_, detached, joined)| !detached && !joined),
+        "the vehicles stay free: {props:?}"
+    );
+}
+
+/// The trader room's conversation is heard (the owner's report of no
+/// voices in the storage room, 2026-12-03): `basic_play.txt`, then past
+/// Sinclair's scene the mission pop-up's OK, the navigation bar's third
+/// room button into Li01's trader room and a click on its standing
+/// character (key 9, behaviour 3), with the sound tables `run` loads.
+/// Its GCS conversation plays the character's lines through his voice
+/// profile: each line's profile exists (no `Voice profile … does not
+/// exist`), and a line of his gets a source while it plays. The player's
+/// replies (`rellan_voice`) have no archive in the data and stay silent,
+/// as in the reference.
+#[test]
+fn the_trader_rooms_conversation_is_heard() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("trader-voices");
+    let into_the_trader_room = |text: String| {
+        text.replace(
+            "\nquit",
+            "\nwait 3500\nclickat MMOkButton\nwait 90\nclickat ButtonControl3\nwait 400\nclickchar 9\nwait 900\nquit",
+        )
+    };
+    let mut heard: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut reports = Vec::new();
+    drive_with(
+        "basic_play.txt",
+        into_the_trader_room,
+        true,
+        &user,
+        TRADER_LAST_FRAME,
+        &mut |cx, _| {
+            let parts = &cx.core.location_parts;
+            for (_, sequence) in parts.sequences.sequences() {
+                for script in sequence.entries.iter().filter_map(|e| e.script.as_ref()) {
+                    for object in script.spawned.iter().flatten() {
+                        let object = object.borrow();
+                        let game_app::base::scene_components::ComponentKind::Sound(sound) =
+                            &object.kind
+                        else {
+                            continue;
+                        };
+                        let Some((_, _, name)) = &sound.voice_line else {
+                            continue;
+                        };
+                        let name = String::from_utf8_lossy(name).into_owned();
+                        if !lines.contains(&name) {
+                            lines.push(name.clone());
+                        }
+                        if sound.playing
+                            && parts.script_sources.contains_key(&sound.token)
+                            && !heard.contains(&name)
+                        {
+                            heard.push(name);
+                        }
+                    }
+                }
+            }
+            reports = parts
+                .reports
+                .0
+                .iter()
+                .filter(|r| r.text.contains("Voice profile"))
+                .map(|r| r.text.clone())
+                .collect();
+            false
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    println!("voice lines {lines:?}; heard {heard:?}; reports {reports:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("GCS_ML_")),
+        "the character's conversation plays: {lines:?}"
+    );
+    assert!(
+        reports.is_empty(),
+        "every line's voice profile exists: {reports:?}"
+    );
+    assert!(
+        heard.iter().any(|l| l.starts_with("GCS_ML_")),
+        "a line of the character's is heard: {heard:?} of {lines:?}"
+    );
+    assert!(
+        !heard.iter().any(|l| l.starts_with("GCS_Rellan_")),
+        "the player's replies have no archive: {heard:?}"
+    );
+}
+
+/// The trader test's last frame: the click on the character is at about
+/// 6400 and his conversation lasts about 15 s.
+const TRADER_LAST_FRAME: u32 = 7400;
+
+/// The frames the room animations are sampled in: after the first base's
+/// entry (2175), a second apart.
+const ANIM_FRAMES: [u32; 2] = [2240, 2300];
+
+/// Every instance's world transform in the tree under `root`, depth first.
+fn tree_transforms(
+    scene: &neuron_core::scene::Engine,
+    root: neuron_core::scene::InstanceId,
+) -> Vec<(u32, neuron_core::math::Transform)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        out.push((id.index(), scene.instance_transform(Some(id))));
+        let mut child = scene.instance(id).and_then(|i| i.first_child());
+        while let Some(c) = child {
+            stack.push(c);
+            child = scene.instance(c).and_then(|i| i.next_sibling());
+        }
+    }
+    out
+}
+
+/// The room's animations advance (the G5.4 screenshot's searchlights,
+/// D2034): Li01's cityscape plays its set animation (`[Room_Info]
+/// animation = Sc_loop`) on the main prop, and each frame's room-object
+/// update walks it (`FObjectProp::Update`'s `MixerWalk`). Between two
+/// frames of the first base some instance under the main prop has moved.
+#[test]
+fn the_rooms_animations_advance() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("room-anims");
+    let mut samples: Vec<Vec<(u32, neuron_core::math::Transform)>> = Vec::new();
+    drive("basic_play.txt", &user, ANIM_FRAMES[1], &mut |cx, _| {
+        if !ANIM_FRAMES.contains(&cx.core.frame) {
+            return false;
+        }
+        let parts = &cx.core.location_parts;
+        let main = parts
+            .runtimes
+            .values()
+            .flat_map(|r| r.props.iter())
+            .find(|p| p.main)
+            .and_then(|p| p.instance());
+        if let Some(main) = main {
+            let scene = cx.interface.scene_handle();
+            samples.push(scene.with_scene(|s| tree_transforms(s, main)));
+        }
+        cx.core.frame == ANIM_FRAMES[1]
+    });
+    let _ = fs::remove_dir_all(&user);
+    assert_eq!(
+        samples.len(),
+        2,
+        "the first base's main prop at both frames"
+    );
+    let moved = samples[0]
+        .iter()
+        .zip(&samples[1])
+        .filter(|(a, b)| a.0 == b.0 && a.1 != b.1)
+        .count();
+    println!(
+        "frames {ANIM_FRAMES:?}: {moved} of {} instances under the main prop moved",
+        samples[0].len()
+    );
+    assert!(moved > 0, "the room's animation advanced");
+}
+
+/// The menu frames the intro's room is sampled in, before `basic_play.txt`
+/// clicks New Game.
+const INTRO_FRAMES: [u32; 2] = [30, 80];
+
+/// How many instances under the intro's props move between those frames
+/// with the props' walk (48 without it, 2026-12-04).
+const INTRO_MOVED_WITH_WALK: usize = 50;
+
+/// The intro's room animations advance too: the menu's scene tick
+/// (`menu_enter_state.cpp:891-899`, `IntroFocus::update`) runs the same
+/// room-object update as the base frame (`tick_room_scene`'s
+/// `update_props`, #452): between two menu frames the props' own
+/// animations move instances the ambient script's channels leave alone.
+#[test]
+fn the_intros_room_animations_advance() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("intro-anims");
+    let mut samples: Vec<Vec<(u32, neuron_core::math::Transform)>> = Vec::new();
+    drive("basic_play.txt", &user, INTRO_FRAMES[1], &mut |cx, _| {
+        if !INTRO_FRAMES.contains(&cx.core.frame) {
+            return false;
+        }
+        // The room runtimes' props and the scene scripts' (the intro's
+        // ambient script, D1708), as `update_props` walks them.
+        let parts = &cx.core.location_parts;
+        let roots: Vec<neuron_core::scene::InstanceId> = parts
+            .runtimes
+            .values()
+            .flat_map(|r| r.props.iter())
+            .filter_map(|p| p.instance())
+            .chain(
+                parts
+                    .sequences
+                    .sequences()
+                    .flat_map(|(_, s)| s.entries.iter())
+                    .filter_map(|e| e.script.as_ref())
+                    .flat_map(|script| script.props.iter())
+                    .filter_map(|p| p.instance()),
+            )
+            .collect();
+        let scene = cx.interface.scene_handle();
+        samples.push(scene.with_scene(|s| {
+            roots
+                .iter()
+                .flat_map(|&root| tree_transforms(s, root))
+                .collect()
+        }));
+        cx.core.frame == INTRO_FRAMES[1]
+    });
+    let _ = fs::remove_dir_all(&user);
+    assert_eq!(samples.len(), 2, "the intro's props at both menu frames");
+    assert!(!samples[0].is_empty(), "the intro base has props");
+    let moved = samples[0]
+        .iter()
+        .zip(&samples[1])
+        .filter(|(a, b)| a.0 == b.0 && a.1 != b.1)
+        .count();
+    println!(
+        "menu frames {INTRO_FRAMES:?}: {moved} of {} instances under the intro's props moved",
+        samples[0].len()
+    );
+    // The ambient script's own channels move 48 of them; the props' walk
+    // (`MixerWalk`, their set animations) moves at least two more, which a
+    // menu frame without `update_props` leaves standing.
+    assert!(
+        moved >= INTRO_MOVED_WITH_WALK,
+        "{moved} moved; without the props' walk 48 do"
+    );
+}
+
+/// The main menu's buttons scroll their two animated materials (D2033's
+/// band): `FRONT_button.cmp`'s `HUD_glowpulse` and `HUD_loadinggrad` bind
+/// their animations (`hud_glowpulse`, `hud_loadinggrad`) when they are
+/// verified, which the engine now does after the file's `MaterialAnim`
+/// group is loaded, as `ResolveMaterialEntryFromFs` orders it. Before,
+/// no material of the menu carried a texture transform, and the buttons'
+/// scanline stood still at its first frame.
+#[test]
+fn the_menu_buttons_scroll_their_animated_materials() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("menu-uv");
+    let mut transformed = None;
+    drive(
+        "basic_play.txt",
+        &user,
+        INTRO_FRAMES[1],
+        &mut |cx, drawn| {
+            if cx.core.frame != INTRO_FRAMES[1] {
+                return false;
+            }
+            transformed = Some(
+                drawn
+                    .packets
+                    .iter()
+                    .filter(|p| p.constants.stages[0].transform.is_some())
+                    .count(),
+            );
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let transformed = transformed.expect("the menu frame drawn");
+    // Five buttons, two animated materials each.
+    assert!(
+        transformed >= 10,
+        "{transformed} draws scroll their texture"
+    );
 }

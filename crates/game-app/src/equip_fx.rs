@@ -50,11 +50,43 @@ pub enum EquipFxWrapper {
         /// `Deactivating` edges (D1417).
         active: bool,
     },
+    /// `FCliEngineEquipFx`: one slot per exhaust nozzle with its flame and
+    /// cruise effects (the sounds are not ported, D1433).
+    Engine {
+        /// The host's watch, whose effect list holds the effects.
+        host: u32,
+        /// The nozzles' slots, in the engine's nozzle order.
+        nozzles: Vec<EngineNozzleFx>,
+        /// `+0x30`: the exhaust's throttle, stepped toward the target.
+        fx_throttle: f32,
+    },
+    /// `FCliCloakEquipFx` (0x10 bytes): the cloak's effects on its
+    /// `Activating` and `Deactivating` edges (D1417).
+    Cloak {
+        /// The host's watch, whose effect list holds the cloak-out effect.
+        host: u32,
+        /// The item's active flag as last seen.
+        active: bool,
+    },
     /// `FCliInternalFxEquipFx` (0x14 bytes).
     InternalFx {
         /// +0x10 the looping voice, when the sound is known.
         voice: Option<SourceKey>,
     },
+}
+
+/// An engine nozzle's slot (`FCliEngineNozzleSlot`): its sub-object and
+/// the companions of its flame (`+0x04`, the companion's `flame_effect`)
+/// and its cruise effect (`+0x08`, `trail_effect`, or the player's
+/// `trail_effect_player`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineNozzleFx {
+    /// `+0x00`.
+    pub sub_obj_id: SubObjId,
+    /// The flame's companion, when it started.
+    pub flame: Option<Companion>,
+    /// The cruise effect's companion, when it started.
+    pub cruise: Option<Companion>,
 }
 
 /// What the wrappers read and change.
@@ -73,6 +105,11 @@ pub struct EquipFxCx<'a> {
     pub options: SpawnOptions,
     /// The particle system and the sounds.
     pub fx: &'a mut dyn FxHost,
+    /// The frame's time (the wrappers' `Update(dt)`).
+    pub dt: f32,
+    /// `GetPlayerCharacterId`: the player's engine takes the companion's
+    /// player trail.
+    pub player_id: u32,
 }
 
 /// The equip-FX wrappers of the client's ships and solars, by host and
@@ -109,6 +146,8 @@ impl EquipFx {
                             EquipKind::AttachedFx => Some((e.id, Item::AttachedFx)),
                             EquipKind::InternalFx => Some((e.id, Item::InternalFx)),
                             EquipKind::Thruster(_) => Some((e.id, Item::Thruster)),
+                            EquipKind::Engine(_) => Some((e.id, Item::Engine)),
+                            EquipKind::Cloak(_) => Some((e.id, Item::Cloak)),
                             _ => None,
                         })
                         .collect()
@@ -122,6 +161,11 @@ impl EquipFx {
                     Item::AttachedFx => attached_fx(cx, h, id, watch),
                     Item::InternalFx => internal_fx(cx, h, id),
                     Item::Thruster => thruster(cx, h, id, watch),
+                    Item::Engine => engine(cx, h, id, watch),
+                    Item::Cloak => EquipFxWrapper::Cloak {
+                        host: watch,
+                        active: item(cx.world, h, id).is_some_and(|e| e.active),
+                    },
                 };
                 self.wrappers.insert((h, id), wrapper);
             }
@@ -169,6 +213,29 @@ impl EquipFx {
                 p.set_intensity(if now { 1.0 } else { 0.0 }, cx.fx);
             }
         }
+        for (&(h, id), w) in &mut self.wrappers {
+            let EquipFxWrapper::Cloak { host, active } = w else {
+                continue;
+            };
+            let Some(now) = item(cx.world, h, id).map(|e| e.active) else {
+                continue;
+            };
+            if now == *active {
+                continue;
+            }
+            *active = now;
+            cloak_edge(cx, h, id, *host, now);
+        }
+        for (&(h, id), w) in &mut self.wrappers {
+            if let EquipFxWrapper::Engine {
+                nozzles,
+                fx_throttle,
+                ..
+            } = w
+            {
+                update_engine(cx, h, id, nozzles, fx_throttle);
+            }
+        }
         for (&(h, id), w) in &self.wrappers {
             let EquipFxWrapper::AttachedFx {
                 companion: Some(companion),
@@ -213,6 +280,76 @@ enum Item {
     AttachedFx,
     InternalFx,
     Thruster,
+    Engine,
+    Cloak,
+}
+
+/// `FCliCloakEquipFx::notify`: on `EquipActivating` (the cloak engages)
+/// its `cloakout_fx` as a one-shot on the host at the device's root
+/// (`GetRootIndex`) with an identity frame; on `EquipDeactivating` its
+/// `cloakin_fx` as a world one-shot at the host's frame with the host's
+/// velocity. (The instance value the deactivation removes is the space
+/// scene's, which stores and clears it with the cloak.)
+fn cloak_edge(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32, active: bool) {
+    let Some(equip) = item(cx.world, h, id) else {
+        return;
+    };
+    let fx_ids = match cx
+        .world
+        .data()
+        .archetypes
+        .equipment
+        .get(&equip.arch_id)
+        .map(|a| &a.kind)
+    {
+        Some(game_sim::data::archetype::equipment::EquipmentKind::CloakingDevice {
+            cloakin_fx,
+            cloakout_fx,
+            ..
+        }) => (*cloakin_fx, *cloakout_fx),
+        _ => return,
+    };
+    if active {
+        let root = equip
+            .attached
+            .as_ref()
+            .and_then(|a| a.attachment.as_ref())
+            .and_then(game_sim::equip::Attachment::root_instance)
+            .and_then(|i| i32::try_from(i.index()).ok())
+            .unwrap_or(-1);
+        if fx_ids.1 != 0 {
+            let _ = spawn_on_host(cx, fx_ids.1, watch, root, Transform::IDENTITY);
+        }
+        return;
+    }
+    let Some(arch) = (fx_ids.0 != 0).then(|| cx.db.find(fx_ids.0)).flatten() else {
+        return;
+    };
+    let Some(o) = cx.world.get(h) else {
+        return;
+    };
+    let (orientation, position) = (o.engine.orientation, o.engine.position);
+    let velocity = cx.world.velocity(h);
+    let host = ObjectEffects {
+        objects: cx.objects,
+        view: cx.world,
+        lod: None,
+        fields: None,
+    };
+    let _ = create_one_shot(
+        cx.effects,
+        cx.db,
+        arch,
+        Placement::World {
+            local: Transform::new(orientation, position),
+            velocity,
+        },
+        None,
+        cx.options,
+        false,
+        &host,
+        cx.fx,
+    );
 }
 
 /// `CliThrusterEquipFxConstruct`: with `hp_particles` and `particles`
@@ -260,6 +397,137 @@ fn thruster(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> E
         *companion = spawn_on_host(cx, particles, watch, engine_index, local);
     }
     wrapper
+}
+
+/// `FCliEngineEquipFx`'s construction (`CliEngineAttachExhaustEffects`):
+/// with the engine companion's `flame_effect`, or its cruise effect
+/// (`trail_effect` on another's engine, `trail_effect_player` on the
+/// player's), one slot per nozzle whose sub-object is known
+/// (`GetHardpointOffset_NS`), each effect started on the host's part
+/// where the nozzle's hardpoint is, at the hardpoint's frame.
+fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> EquipFxWrapper {
+    let mut nozzles = Vec::new();
+    let wrapper = |nozzles| EquipFxWrapper::Engine {
+        host: watch,
+        nozzles,
+        fx_throttle: 0.0,
+    };
+    let Some(equip) = item(cx.world, h, id) else {
+        return wrapper(nozzles);
+    };
+    let Some(EqCompanion::Engine(companion)) = cx.cli.equipment(equip.arch_id) else {
+        return wrapper(nozzles);
+    };
+    let flame = companion.flame_effect;
+    let player = cx.world.get(h).is_some_and(|o| o.simple.id == cx.player_id);
+    let cruise = if player {
+        companion.trail_effect_player
+    } else {
+        companion.trail_effect
+    };
+    if flame == 0 && cruise == 0 {
+        return wrapper(nozzles);
+    }
+    let game_sim::equip::EquipKind::Engine(state) = &equip.kind else {
+        return wrapper(nozzles);
+    };
+    let found: Vec<_> = state
+        .nozzles
+        .iter()
+        .filter(|n| n.sub_obj_id != 0)
+        .map(|n| {
+            let local = Transform::new(n.orientation, n.position);
+            let part = n
+                .instance
+                .and_then(|i| i32::try_from(i.index()).ok())
+                .unwrap_or(-1);
+            (n.sub_obj_id, part, local)
+        })
+        .collect();
+    for (sub_obj_id, part, local) in found {
+        let flame = (flame != 0)
+            .then(|| spawn_on_host(cx, flame, watch, part, local))
+            .flatten();
+        let cruise = (cruise != 0)
+            .then(|| spawn_on_host(cx, cruise, watch, part, local))
+            .flatten();
+        nozzles.push(EngineNozzleFx {
+            sub_obj_id,
+            flame,
+            cruise,
+        });
+    }
+    wrapper(nozzles)
+}
+
+/// `FCliEngineEquipFx::Update`'s exhaust: the target throttle (0 with the
+/// engine off, 1 in cruise, else the ship's throttle), the exhaust's
+/// throttle stepped toward it by at most `dt * MAX_DELTA_FX_THROTTLE`, and
+/// every nozzle's flame and cruise effect at the intensity
+/// (`throttle * MAX_ENGINE_FX_THROTTLE`, in cruise blended toward 1 over
+/// the charge time), floored at 0.
+fn update_engine(
+    cx: &mut EquipFxCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+    nozzles: &[EngineNozzleFx],
+    fx_throttle: &mut f32,
+) {
+    let Some(equip) = item(cx.world, h, id) else {
+        return;
+    };
+    let game_sim::equip::EquipKind::Engine(state) = &equip.kind else {
+        return;
+    };
+    let consts = &cx.world.data().constants.engine;
+    let ship_throttle = cx
+        .world
+        .get(h)
+        .and_then(|o| o.as_ship())
+        .map_or(0.0, |s| s.flight.throttle);
+    let target = if !equip.active {
+        0.0
+    } else if state.cruise_active {
+        1.0
+    } else {
+        f64::from(ship_throttle)
+    };
+    let dt = f64::from(cx.dt);
+    let diff = ((target - f64::from(*fx_throttle)) * dt) as f32;
+    let step_x87 = dt * f64::from(consts.max_delta_fx_throttle);
+    let step = step_x87 as f32;
+    let new = if step_x87 > f64::from(diff.abs()) {
+        target as f32
+    } else if diff > 0.0 {
+        (f64::from(step) + f64::from(*fx_throttle)) as f32
+    } else {
+        (f64::from(*fx_throttle) - f64::from(step)) as f32
+    };
+    let max_fx = f64::from(consts.max_engine_fx_throttle);
+    let intensity = if state.cruise_active && state.cruise_charge_elapsed > 0.0 {
+        let charge = state.arch.cruise_charge_time;
+        if charge > 0.0 {
+            (f64::from(new) * max_fx
+                + (f64::from(state.cruise_charge_elapsed) / f64::from(charge)) * (1.0 - max_fx))
+                as f32
+        } else {
+            new
+        }
+    } else {
+        (f64::from(new) * max_fx) as f32
+    };
+    let value = if intensity > 0.0 { intensity } else { 0.0 };
+    for slot in nozzles {
+        for companion in [slot.flame, slot.cruise].into_iter().flatten() {
+            if let Some(p) = companion
+                .particle
+                .and_then(|pid| cx.effects.particles.get_mut(pid))
+            {
+                p.set_intensity(value, cx.fx);
+            }
+        }
+    }
+    *fx_throttle = new;
 }
 
 /// `CliCreateEffectOneShot(FindEffectArch(id), host, part, local,
@@ -407,6 +675,26 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         | EquipFxWrapper::Thruster {
             companion: None, ..
         } => {}
+        EquipFxWrapper::Engine { host, nozzles, .. } => {
+            // `notify(EquipDestroying)`: each nozzle's flame and cruise
+            // effect killed and released.
+            for slot in nozzles {
+                for companion in [slot.flame, slot.cruise].into_iter().flatten() {
+                    end(
+                        EquipFxWrapper::Thruster {
+                            companion: Some(companion),
+                            host,
+                            active: false,
+                        },
+                        host_present,
+                        cx,
+                    );
+                }
+            }
+        }
+        // `~FCliCloakEquipFx`'s `RemoveAppearanceInstanceValue` is the
+        // space scene's: the value goes with the cloak or the model.
+        EquipFxWrapper::Cloak { .. } => {}
         EquipFxWrapper::InternalFx { voice } => {
             if let Some(v) = voice {
                 cx.fx.stop(v);

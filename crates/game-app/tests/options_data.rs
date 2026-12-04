@@ -1014,3 +1014,103 @@ fn the_draw_flushes_before_the_children_and_the_key_dialog() {
     assert_eq!(host.flushes, 2);
     state_mut(&mut ui, win).key_capture = false;
 }
+
+/// `InitializeEngine`'s first run (no current `PerfOptions.ini`,
+/// `SeedGraphicsDefaults`): on the machine score of the port's renderer
+/// (hardware transform and lighting, a CPU above 1000 MHz) every option
+/// with a default in `optlist.ini` takes it, the video rows with a range
+/// take the graphics preset's 100, and the RtcSlider's `rtc_performance`
+/// reaches 1, above `rtcslider.ini`'s `Room_Prop_1` (the bar's glasses,
+/// bottles and ashtrays).
+#[test]
+fn a_new_install_seeds_the_options_from_optlist_and_the_machine_score() {
+    let Some(mut ui) = ui() else {
+        return;
+    };
+    let score = game_app::perf_options::machine_graphics_level(1, 256 << 20, 2000);
+    assert!((score - 1.0).abs() < f32::EPSILON, "{score}");
+    let mut ctx = context(&mut ui);
+    ctx.perf = PerfOptions::default();
+    assert!(ctx.perf.load(None, None).is_none(), "no file: not current");
+    let list = ui
+        .services
+        .data_file(b"interface/optlist.ini")
+        .expect("optlist.ini");
+    let perf = PreferencesState::seed_graphics_defaults(&mut ui, ctx, Some(&list), score);
+    let applied = |name: &[u8]| perf.applied(name).expect("an option");
+    for (name, value) in [
+        (&b"default_graphics"[..], 1.0),
+        (b"general_graphics", 1.0),
+        (b"advanced_graphics", 0.0),
+        (b"rtc_performance", 1.0),
+    ] {
+        assert!(
+            (applied(name) - value).abs() < 1e-6,
+            "{}: {}",
+            String::from_utf8_lossy(name),
+            applied(name)
+        );
+    }
+    // Every option the list gives a default: the interface's and audio's
+    // rows their default, the video rows with a range the preset's 100
+    // (a slider 1, a toggle on), the others their default.
+    let text = String::from_utf8_lossy(&list).to_string();
+    let mut section = String::new();
+    let mut checked = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line.to_ascii_lowercase();
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("option") else {
+            continue;
+        };
+        let fields: Vec<&str> = rest
+            .trim_start_matches([' ', '='])
+            .split(',')
+            .map(str::trim)
+            .collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let id: u32 = fields[0].parse().expect("an id");
+        let default: i32 = fields[2].parse().expect("a default");
+        let slider = fields[3] == "true";
+        let ranged = fields.len() > 5 && fields[5] != "-1";
+        // The difficulty (0x57f) and the preset itself (0x767) are not
+        // set by their rows.
+        if default == -1 || id == 0x57f || id == 0x767 {
+            continue;
+        }
+        let Some(index) = PerfOptions::find_by_ids(id) else {
+            continue;
+        };
+        let expected = if section == "[video]" && ranged {
+            1.0
+        } else if slider {
+            f32::from(i16::try_from(default).expect("small")) * 0.01
+        } else if default > 0 {
+            1.0
+        } else {
+            0.0
+        };
+        let got = perf.options[index].applied;
+        assert!(
+            (got - expected).abs() < 1e-6,
+            "option {id:#x}: {got}, expected {expected}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 15, "{checked} options checked");
+    // The RtcSlider's gate for the bar's room props.
+    let rtc = fs::read_to_string(data_dir().join("SCRIPTS/rtcslider.ini")).expect("rtcslider.ini");
+    let threshold: f32 = rtc
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("set = Room_Prop_1,"))
+        .expect("Room_Prop_1")
+        .trim()
+        .parse()
+        .expect("a threshold");
+    assert!(applied(b"rtc_performance") >= threshold);
+}

@@ -449,10 +449,11 @@ fn the_ship_cameras_are_empty_without_the_worlds_data() {
     });
 }
 
-/// The Load Game page's calls reach the client after the interface update
-/// and before the local server's tick: Delete Game's "yes" sends the
-/// delete and the page takes the list the answer brought (D1103), and the
-/// load's started loading screen becomes `G_LoadingScreenStarted` (D1105).
+/// The Load Game page's calls reach the client in the interface update,
+/// before the local server's tick: Delete Game's request (decision O70) is
+/// served at the page's window boundary, sending the delete, and the page
+/// takes the list the answer brought (D1103); the load's started loading
+/// screen becomes `G_LoadingScreenStarted` after the update (D1105).
 #[test]
 fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interface_update() {
     use crate::intro::char_select_single::{PageCharacterSelectSingle, RosterRow, make_page};
@@ -478,6 +479,10 @@ fn the_load_game_pages_delete_and_loading_screen_reach_the_client_in_the_interfa
                 p.delete_victim = Some(b"Save01.fl".to_vec());
                 p.loading_screen_started = true;
             }
+            cx.interface
+                .ui()
+                .expect("the interface")
+                .request(crate::client::ClientRequest::FinishDelete { page });
             assert!(!cx.core.loading_screen.started);
             calls.borrow_mut().clear();
             frames(states, cx, 1);
@@ -532,6 +537,103 @@ fn the_intro_scene_caps_its_frame_time_at_a_fifth_of_a_second() {
     assert_eq!(intro_scene_dt(0.199_999_99), f64::from(0.199_999_99f32));
     assert_eq!(intro_scene_dt(1.0 / 30.0), f64::from(1.0f32 / 30.0));
     assert!(intro_scene_dt(f32::NAN).is_nan());
+}
+
+/// A plain interface that records the intro's logo and sound calls.
+struct Recording {
+    ui: Ui,
+    calls: Calls,
+}
+
+impl Interface for Recording {
+    fn ui(&mut self) -> Option<&mut Ui> {
+        Some(&mut self.ui)
+    }
+    fn set_client_audio_mode(&mut self, mode: i32) {
+        self.calls.borrow_mut().push(format!("mode {mode}"));
+    }
+    fn tick_sound_mixer(&mut self, dt: f32) -> bool {
+        self.calls.borrow_mut().push(format!("tick {dt}"));
+        true
+    }
+    fn tick_material_animations(&mut self, dt: f32) {
+        self.calls.borrow_mut().push(format!("materials {dt}"));
+    }
+    fn load_logo(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        self.calls.borrow_mut().push(format!(
+            "load {:?} {:?}",
+            String::from_utf8_lossy(dir),
+            String::from_utf8_lossy(name)
+        ));
+        false
+    }
+    fn draw_logo(&mut self) {
+        self.calls.borrow_mut().push("draw".into());
+    }
+    fn release_logo(&mut self) {
+        self.calls.borrow_mut().push("release".into());
+    }
+}
+
+/// `IntroFocus::Init` loads the logo of the intro configuration (CI's:
+/// empty directory and name) before it enters the intro base, which sets
+/// the audio mode to 3 (`client_state.cpp:185`, `:209`); each menu frame
+/// sets the mode and ticks the sound mixer with the uncapped frame time
+/// after the driver and before the entered frame's early return
+/// (`menu_enter_state.cpp:864-865`), and draws the logo and ticks the
+/// material animations only in a frame it draws (`:928`, `:909`);
+/// `Destroy` releases it (`:243`).
+#[test]
+fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
+    let calls = Calls::default();
+    let log = Calls::default();
+    let mut start = starter(&calls);
+    let mut t = 0.0;
+    let mut cx = ClientContext::new(
+        Recording {
+            ui: plain_ui(),
+            calls: Rc::clone(&log),
+        },
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        Some(oracle("waitscreen menu 1 900\nwait 1000\n")),
+        &mut start,
+        request(),
+        Box::new(move || {
+            t += 0.001;
+            t
+        }),
+    );
+    let mut states = client_states();
+    states.enter(&mut cx, 6);
+    assert_eq!(*log.borrow(), [r#"load "" """#, "mode 3"]);
+    log.borrow_mut().clear();
+
+    let mut frame = FrameState::default();
+    let dt = crate::oracle::script::FRAME_SECONDS;
+    let tick = format!("tick {}", dt as f32);
+    // Frame 1 enters the column: no draw.
+    tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+    assert!(cx.core.skip_frame_draw);
+    assert_eq!(*log.borrow(), ["mode 3", tick.as_str()]);
+    assert!(std::mem::take(&mut cx.core.sounds_ticked));
+    log.borrow_mut().clear();
+    // Frame 2 settles and is drawn.
+    cx.core.skip_frame_draw = false;
+    tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+    assert!(!cx.core.skip_frame_draw);
+    // The scene's tick ends with `TickMaterialAnimationPlayback` and the
+    // uncapped time (`menu_enter_state.cpp:909`).
+    let materials = format!("materials {}", dt as f32);
+    assert_eq!(
+        *log.borrow(),
+        ["mode 3", tick.as_str(), "draw", materials.as_str()]
+    );
+    assert!(cx.core.sounds_ticked);
+    log.borrow_mut().clear();
+
+    let mut focus = IntroFocus::default();
+    Environment::destroy(&mut focus, &mut cx);
+    assert_eq!(*log.borrow(), ["release"]);
 }
 
 /// The script's quit (state 1) destroys the current state in the frame;
@@ -645,4 +747,215 @@ fn the_intro_base_registers_the_script_manager_for_the_cancel() {
         IntroFocus::default().leave_intro_base(cx);
         assert!(!registered(cx));
     });
+}
+
+/// `MissionBriefing::Update`'s first frame: no route to brief without a
+/// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
+/// text names its mission is briefed (not ported, D1431).
+#[test]
+fn the_briefing_is_skipped_without_a_route_to_brief() {
+    use crate::best_path::{BestPath, BestPathWaypoint, BestPaths};
+    let mut paths = BestPaths::default();
+    assert!(super::mission_briefing_skipped(&paths), "no best path");
+    let mut path = BestPath::default();
+    paths.paths.insert(1, path.clone());
+    assert!(super::mission_briefing_skipped(&paths), "no waypoint");
+    path.waypoints.push(BestPathWaypoint::default());
+    for (mad_lib, skipped) in [(0, false), (1, true), (2, true), (0x1234, false)] {
+        path.text.mad_lib_id = mad_lib;
+        paths.paths.insert(1, path.clone());
+        assert_eq!(
+            super::mission_briefing_skipped(&paths),
+            skipped,
+            "mad-lib {mad_lib}"
+        );
+    }
+}
+
+/// A NeuroNet window's calls on the client served in the interface's
+/// update (decision O70; D2023): a scan notice whose scanner is gone closes
+/// in its own update and is deleted before the update returns.
+#[test]
+fn a_scan_notice_closing_in_its_update_is_deleted_in_the_same_update() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            mission_message::register(&mut cx.interface.factory);
+            let window =
+                mission_message::NeuroNetMissionMessage::scan_notice(FmtStr::new(0x51e), None);
+            let id = mission_message::open(&mut cx.interface, window).expect("the notice");
+            cx.core.scan_notice = Some(5);
+            frames(states, cx, 1);
+            assert!(!cx.interface.contains(id), "deleted in the update");
+            assert_eq!(mission_message::find(&cx.interface), None);
+            assert_eq!(cx.core.scan_notice, None);
+            assert_eq!(cx.interface.pending_requests(), 0);
+        },
+    );
+}
+
+/// A pop-up in space that paused the game, closed by its Ok button: the
+/// click's requests (the flag down, the answer, the delete) are served at
+/// the next drain, which lowers `G_bNnScreenUp`, deletes the window and
+/// resumes the server's tick with the cursor flag it saved.
+#[test]
+fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            mission_message::register(&mut cx.interface.factory);
+            cx.interface.cursor_drawn = false;
+            cx.core.cursor_drawn = false;
+            let window = mission_message::NeuroNetMissionMessage::pop_up(
+                FmtStr::default(),
+                FmtStr::default(),
+                0x8,
+                false,
+            );
+            let id = mission_message::open(&mut cx.interface, window).expect("the pop-up");
+            cx.core.nn_screen_up = true;
+            let _ = cx.core.clock.set_server_tick_pause(true, true);
+            let ok = cx
+                .interface
+                .widget::<mission_message::NeuroNetMissionMessage>(id)
+                .and_then(|w| w.ok_button)
+                .expect("Ok");
+            assert!(mission_message::click(&mut cx.interface, id, ok));
+            assert_eq!(cx.interface.pending_requests(), 4);
+            let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
+            frames(states, cx, 1);
+            assert!(!cx.interface.contains(id));
+            assert!(!cx.core.nn_screen_up);
+            assert!(!cx.core.clock.server_tick_paused());
+            // The last resume resumes the paused sounds (`audio.jsonl`).
+            let run = cx.core.oracle.as_ref().unwrap();
+            assert!(
+                run.audio.lines[before..]
+                    .iter()
+                    .any(|l| l.contains(r#""m":"ResumePausedClientSounds","a":[],"r":null"#)),
+                "{:#?}",
+                &run.audio.lines[before..]
+            );
+            assert!(cx.core.sound_pauses.is_empty());
+            // The windows read the resume at once (D1230's fix).
+            assert!(!cx.interface.services.skip_local_server_tick());
+            assert!(!cx.core.cursor_drawn);
+            assert_eq!(cx.interface.pending_requests(), 0);
+        },
+    );
+}
+
+/// `SetClientServerTickPause`'s sounds (D2023): in single player the first
+/// pause pauses every sound and the last resume resumes them, each logged
+/// in `audio.jsonl` in its order; a nested pause or resume, and every one
+/// outside single player, touches no sound.
+#[test]
+fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let records = |cx: &mut Cx<'_>, from: usize| -> Vec<String> {
+            cx.core.oracle.as_ref().unwrap().audio.lines[from..]
+                .iter()
+                .map(|l| {
+                    let at = l.find(r#""m":""#).unwrap() + 5;
+                    l[at..at + l[at..].find('"').unwrap()].to_string()
+                })
+                .collect()
+        };
+        let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
+        for (pause, single) in [(true, true), (true, true), (false, true), (false, true)] {
+            if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, single) {
+                cx.core.sound_pauses.push(sounds);
+            }
+            apply_sound_pauses(cx);
+        }
+        assert_eq!(
+            records(cx, before),
+            ["PauseAllClientSounds", "ResumePausedClientSounds"]
+        );
+        // Outside single player: none.
+        let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
+        for pause in [true, false] {
+            if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, false) {
+                cx.core.sound_pauses.push(sounds);
+            }
+            apply_sound_pauses(cx);
+        }
+        assert!(records(cx, before).is_empty());
+    });
+}
+
+/// The objective banner's end served (D2029): its objective popped unless
+/// cut short, the banner deleted, and no flight in while one is pending.
+#[test]
+fn the_banners_end_pops_its_objective_and_deletes_it_when_served() {
+    use crate::neuronet::mission_objective;
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        mission_objective::register(&mut cx.interface.factory);
+        let id = mission_objective::open(&mut cx.interface, false, 0.0, &[]).expect("the banner");
+        cx.core.story_star.pending.push_back(FmtStr::new(1));
+        cx.core.story_star.pending.push_back(FmtStr::new(2));
+        let mut parts = cx.core.request_parts();
+        for pop in [false, true] {
+            parts.serve(
+                &mut cx.interface,
+                None,
+                Box::new(ClientRequest::EndObjectiveBanner { window: id, pop }),
+            );
+        }
+        // The cut-short end keeps its objective; the full one pops it.
+        assert_eq!(cx.core.story_star.pending.len(), 1);
+        assert!(!cx.interface.contains(id));
+        assert!(
+            cx.interface
+                .find_by_name(mission_objective::MOVE_TO_CLASS)
+                .is_none(),
+            "an objective is still pending: no flight in"
+        );
+    });
+}
+
+/// `ShouldSkipLocalServerTick` reaches the windows: the client hands the
+/// server tick's pause to the services before each interface update, so a
+/// window asking in the update reads the client's pause (D1230's `paused`
+/// reads `IsClientServerTickPaused` itself).
+#[test]
+fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            let skip = |cx: &mut Cx<'_>| {
+                cx.interface
+                    .ui()
+                    .expect("the interface")
+                    .services
+                    .skip_local_server_tick()
+            };
+            assert!(!skip(cx));
+            let _ = cx.core.clock.set_server_tick_pause(true, true);
+            frames(states, cx, 1);
+            assert!(skip(cx), "handed over before the update");
+            let _ = cx.core.clock.set_server_tick_pause(false, true);
+            cx.core.sync_server_tick_pause();
+            assert!(!skip(cx));
+        },
+    );
 }

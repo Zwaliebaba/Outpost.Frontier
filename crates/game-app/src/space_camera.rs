@@ -72,6 +72,15 @@ impl SpaceCameraMode {
         )
     }
 
+    /// The camera's `GetSoundMode` (`space_camera_game.cpp:1281`, `:1336`),
+    /// the audio mode `UpdateSpaceState` sets each frame: 2 for an
+    /// `FHudCamera`, 1 for every other `FGameCamera` (the script, death,
+    /// static and docking cameras do not override it).
+    #[must_use]
+    pub fn sound_mode(self) -> i32 {
+        if self.is_hud_camera() { 2 } else { 1 }
+    }
+
     /// The modes in controller order.
     pub const ALL: [Self; 8] = [
         Self::FirstPerson,
@@ -516,6 +525,26 @@ mod tests {
         cams.player_preference = 2;
         let s = cams.switch_mode(b"player").unwrap();
         assert_eq!((s.selected, s.cursor), (None, CursorChange::Cross));
+    }
+
+    /// `UpdateSpaceState`'s `SetClientAudioMode(camera->GetSoundMode())`
+    /// (`space_state.cpp:1099`): the HUD cameras answer 2, the other game
+    /// cameras 1, whichever camera a switch made active.
+    #[test]
+    fn the_active_cameras_sound_mode_is_2_for_a_hud_camera_and_1_otherwise() {
+        let mut cams = SpaceCameras::new(Surface::default());
+        let mode = |cams: &SpaceCameras| cams.active().map(SpaceCameraMode::sound_mode);
+        cams.switch_mode(b"player").unwrap();
+        assert_eq!(mode(&cams), Some(2), "third person");
+        cams.switch_mode(b"first_person").unwrap();
+        assert_eq!(mode(&cams), Some(2), "first person");
+        cams.switch_mode(b"script").unwrap();
+        assert_eq!(mode(&cams), Some(1), "script");
+        cams.switch_mode(b"static").unwrap();
+        assert_eq!(mode(&cams), Some(1), "static");
+        for m in SpaceCameraMode::ALL {
+            assert_eq!(m.sound_mode(), if m.is_hud_camera() { 2 } else { 1 });
+        }
     }
 
     #[test]

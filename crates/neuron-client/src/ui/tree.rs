@@ -280,6 +280,11 @@ pub trait Widget: Any {
     fn text_control(&self) -> Option<&super::controls::text_control::TextControl> {
         None
     }
+    /// The `ButtonControl` part, if any (the dumps' `NnButtonControl`
+    /// cast).
+    fn button_control(&self) -> Option<&super::controls::button::ButtonControl> {
+        None
+    }
 
     /// Slot 4: whether the ray hits the object.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
@@ -692,7 +697,18 @@ pub struct Ui {
     /// The name of the cursor in use (`G_CurrentCursor`'s), as the engine
     /// left it when it last applied the requests; `None` without one.
     pub current_cursor: Option<Vec<u8>>,
+    /// The client requests the windows pushed and the client has not
+    /// served yet, oldest first (decision O70): typed by the game, stored
+    /// opaquely here ([`Ui::request`], [`Ui::drain_requests`]).
+    requests: std::collections::VecDeque<Box<dyn std::any::Any>>,
+    /// A served request took the event of the handler that made it
+    /// ([`Ui::mark_event_taken`]).
+    event_taken: bool,
 }
+
+/// The client's server of the windows' requests (decision O70): called with
+/// the interface back and one request, which it downcasts to its own type.
+pub type Serve<'a> = dyn FnMut(&mut Ui, Box<dyn std::any::Any>) + 'a;
 
 impl Ui {
     /// The manager for a surface: `Win3DStartupManager`'s camera, the
@@ -711,6 +727,8 @@ impl Ui {
             cursor_drawn: true,
             cursor_requests: Vec::new(),
             current_cursor: None,
+            requests: std::collections::VecDeque::new(),
+            event_taken: false,
             modal_capture_count: 0,
             camera: Camera::win3d(surface),
             shift: Shift::default(),
@@ -1038,6 +1056,51 @@ impl Ui {
         }
         self.registry[entry] = None;
         true
+    }
+
+    /// A window's call on the client (decision O70): queued, and served by
+    /// the next [`Ui::drain_requests`], which the caller of the window's
+    /// method runs before it moves on to the next window. The window
+    /// returns at once; it never holds the client.
+    pub fn request<R: std::any::Any>(&mut self, request: R) {
+        self.requests.push_back(Box::new(request));
+    }
+
+    /// A served request answers for its handler: the event the handler
+    /// pushed it from is taken (decision O70 (4), a handler whose answer
+    /// depends on the client's part of its body). The dispatch that drained
+    /// the request reads it with [`Ui::take_event_taken`].
+    pub fn mark_event_taken(&mut self) {
+        self.event_taken = true;
+    }
+
+    /// Whether a request served since the last call took its handler's
+    /// event; cleared.
+    pub fn take_event_taken(&mut self) -> bool {
+        std::mem::take(&mut self.event_taken)
+    }
+
+    /// How many requests wait for the client.
+    #[must_use]
+    pub fn pending_requests(&self) -> usize {
+        self.requests.len()
+    }
+
+    /// Every queued request served through `serve`, depth-first as the
+    /// reference's calls nest: a request pushed while `serve` runs (by the
+    /// window it answered, or by any window that answer reached) is served
+    /// before the requests queued after the one being served; the drain
+    /// returns once the queue is empty.
+    pub fn drain_requests(&mut self, serve: &mut Serve<'_>) {
+        let mut rest = std::mem::take(&mut self.requests);
+        while let Some(request) = rest.pop_front() {
+            serve(self, request);
+            if !self.requests.is_empty() {
+                let mut nested = std::mem::take(&mut self.requests);
+                nested.append(&mut rest);
+                rest = nested;
+            }
+        }
     }
 
     /// `DrainPendingRemove`.
@@ -1699,6 +1762,21 @@ impl Ui {
     /// either the first captured `WinControl` alone (a modal dialog is up)
     /// or every root, then the unregistered entries erased.
     pub fn update_all(&mut self, delta_seconds: f64) {
+        self.update_roots(delta_seconds, None);
+    }
+
+    /// [`Ui::update_all`] with the client's requests served (decision O70):
+    /// after each top-level window's update (the captured control's, when a
+    /// modal dialog is up) the queue is drained through `serve` before the
+    /// next window is updated, so the client acts where the reference's
+    /// window made the call, up to the window boundary; anything still
+    /// queued is served before the update returns. (Plain `update_all`
+    /// leaves the requests queued.)
+    pub fn update_all_serving(&mut self, delta_seconds: f64, serve: &mut Serve<'_>) {
+        self.update_roots(delta_seconds, Some(serve));
+    }
+
+    fn update_roots(&mut self, delta_seconds: f64, mut serve: Option<&mut Serve<'_>>) {
         self.frame_time = delta_seconds;
         self.pulse.advance(delta_seconds);
         self.tick_tooltips(delta_seconds);
@@ -1726,6 +1804,9 @@ impl Ui {
                 let Some(id) = entry else { continue };
                 if self.win_control(id).is_some_and(|c| c.captured) {
                     self.update_node(id);
+                    if let Some(serve) = serve.as_deref_mut() {
+                        self.drain_requests(serve);
+                    }
                     self.drain_pending();
                     return;
                 }
@@ -1738,8 +1819,16 @@ impl Ui {
                 && self.parent(id).is_none()
             {
                 self.update_node(id);
+                if let Some(serve) = serve.as_deref_mut() {
+                    self.drain_requests(serve);
+                }
             }
             self.update_node_count += 1;
+        }
+        // What came from outside a window's update (none from the
+        // reference's windows) is served before the update returns.
+        if let Some(serve) = serve {
+            self.drain_requests(serve);
         }
         self.drain_pending();
     }

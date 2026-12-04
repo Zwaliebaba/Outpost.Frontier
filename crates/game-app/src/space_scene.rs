@@ -32,6 +32,8 @@ pub const OPT_STARS: u32 = 0x1a;
 pub const OPT_OBJECTS: u32 = 0x1b;
 /// `kGameOptShips`, "SHIPS".
 pub const OPT_SHIPS: u32 = 0x1d;
+/// `kGameOptDebris`, "DEBRIS".
+pub const OPT_DEBRIS: u32 = 0x1f;
 /// `kGameOptSolar`, "SOLAR".
 pub const OPT_SOLAR: u32 = 0x20;
 /// `kGameOptPlanets`, "PLANETS".
@@ -66,6 +68,18 @@ pub trait SceneModels {
     fn set_model_visible(&mut self, model: usize, visible: bool);
     /// `ClientMeshHolderRelease`.
     fn destroy_model(&mut self, model: usize);
+    /// `EquippedObjSubmitDraw`'s cloak: `Some(opacity)` stored as the
+    /// model's instance value, with `cloak_material` the cloak override
+    /// material for its draw; `None` removes both.
+    fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
+        let _ = (model, opacity, cloak_material);
+    }
+    /// `DetachInstance`: the part of `model` named by the CRC `part` leaves
+    /// it as a model of its own (a debris piece); `None` without the part.
+    fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
+        let _ = (model, part);
+        None
+    }
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
     /// The model's pass and sort key (`DrawScene`'s buckets).
@@ -144,6 +158,18 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             neuron_client::engine::ModelId::from_index(model),
         );
     }
+    fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
+        neuron_client::engine::Engine::set_model_cloak(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            opacity,
+            cloak_material,
+        );
+    }
+    fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
+        self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
+            .map(neuron_client::engine::ModelId::index)
+    }
     fn set_starspheres(&mut self, models: &[usize]) {
         let ids: Vec<_> = models
             .iter()
@@ -209,6 +235,8 @@ pub struct SceneOptions {
     pub objects: bool,
     /// "SHIPS".
     pub ships: bool,
+    /// "DEBRIS".
+    pub debris: bool,
     /// "SOLAR".
     pub solar: bool,
     /// "PLANETS".
@@ -225,6 +253,7 @@ impl SceneOptions {
             stars: option(OPT_STARS) != 0,
             objects: option(OPT_OBJECTS) != 0,
             ships: option(OPT_SHIPS) != 0,
+            debris: option(OPT_DEBRIS) != 0,
             solar: option(OPT_SOLAR) != 0,
             planets: option(OPT_PLANETS) != 0,
             sun: option(OPT_SUN) != 0,
@@ -257,6 +286,9 @@ pub struct SceneFrame<'a> {
     /// The frame's nebulae and field controller (`SelectFieldControllers`);
     /// `None` without nebulae.
     pub fields: Option<&'a crate::space_effects::FieldFrame>,
+    /// The debris pieces split off objects: the piece, the object it left
+    /// and its part's name CRC ([`crate::debris::DebrisObject::split`]).
+    pub pieces: &'a [(GameobjKey, game_sim::object::ObjHandle, u32)],
 }
 
 /// One star sphere layer (`FStarSphereLayer`).
@@ -281,11 +313,39 @@ struct ObjectModel {
     lod_pick: f32,
     /// Drawn this frame.
     visible: bool,
+    /// `FClientEquippedObj` +0xe0 with the value: the opacity's bits the
+    /// cloak stored as the root's instance value.
+    cloaked: Option<u32>,
+}
+
+/// What the oracle's `spaceobj` record says of an object the object pass
+/// looked at (the escorts' draw, D1435): its id, kind (1 ship, 2 solar),
+/// position, distance from the camera, whether it is drawn, its `LodPick`
+/// (-1 without) and whether it has a model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneNote {
+    pub id: u32,
+    pub kind: i32,
+    pub pos: [f32; 3],
+    /// `get_orientation`'s rows (the debris' tumble, D1438).
+    pub orient: [[f32; 3]; 3],
+    pub dist: f32,
+    pub queued: bool,
+    pub lod: f32,
+    pub model: bool,
+    /// The instance value the cloak stored on the model's root (the
+    /// opacity's bits) as the object pass finds it, before this frame's
+    /// draw (D1437).
+    pub ival: Option<u32>,
 }
 
 /// The scene's models, kept from frame to frame.
 #[derive(Debug)]
 pub struct SpaceScene {
+    /// The oracle mode notes each object's decision ([`SceneNote`]).
+    pub record: bool,
+    /// The last update's notes, with [`SpaceScene::record`] on.
+    pub notes: Vec<SceneNote>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
     layers: [Layer; 3],
     /// `CurrentQuality`.
@@ -332,6 +392,8 @@ pub struct SpaceScene {
 impl Default for SpaceScene {
     fn default() -> Self {
         Self {
+            record: false,
+            notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
@@ -555,15 +617,46 @@ impl SpaceScene {
     fn update_objects(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
         let options = frame.options;
         let mut seen = Vec::new();
+        self.notes.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
-            if !ship && object.kind != ClientObjectKind::Solar {
+            // Debris (manager kind 10, `CreateDebrisGameobjForObject`'s
+            // objects): enqueued as a ship is, behind "DEBRIS" (D1438).
+            let debris = object.kind == ClientObjectKind::Object;
+            let solar = object.kind == ClientObjectKind::Solar;
+            if !ship && !debris && !solar {
                 continue;
             }
             let Some(pose) = frame.view.pose(object) else {
                 continue;
             };
             seen.push(key);
+            // A piece split off an object draws the part it took from the
+            // owner's model (`DetachInstance`), posed from the world as any
+            // object; other debris loads its archetype's model below.
+            if debris
+                && !self.objects.contains_key(&key)
+                && let Some(&(_, owner, part)) = frame.pieces.iter().find(|p| p.0 == key)
+            {
+                let owner_model = frame
+                    .objects
+                    .iter()
+                    .find(|(_, o)| o.handle == Some(owner))
+                    .and_then(|(k, _)| self.objects.get(&k))
+                    .and_then(|e| e.model);
+                let model = owner_model.and_then(|m| models.detach_part(m, part));
+                let extent = model.map_or(0.0, |m| models.model_extent(m).0);
+                self.objects.insert(
+                    key,
+                    ObjectModel {
+                        model,
+                        extent,
+                        lod_pick: -1.0,
+                        visible: true,
+                        cloaked: None,
+                    },
+                );
+            }
             let entry = self.objects.entry(key).or_insert_with(|| {
                 let model = frame
                     .view
@@ -607,9 +700,35 @@ impl SpaceScene {
                     extent,
                     lod_pick,
                     visible: true,
+                    cloaked: None,
                 }
             });
-            let Some(model) = entry.model else { continue };
+            let ival = entry.cloaked;
+            let note = |queued: bool, lod: f32, model: bool| SceneNote {
+                id: object.id,
+                kind: if ship {
+                    1
+                } else if debris {
+                    10
+                } else {
+                    2
+                },
+                pos: [pose.position.x, pose.position.y, pose.position.z],
+                orient: pose.orientation.m,
+                dist: frame
+                    .camera
+                    .map_or(-1.0, |camera| distance(camera, pose.position)),
+                queued,
+                lod,
+                model,
+                ival,
+            };
+            let Some(model) = entry.model else {
+                if self.record {
+                    self.notes.push(note(false, -1.0, false));
+                }
+                continue;
+            };
             let radius = pose.radius;
             let type_bits = pose.type_bits.unwrap_or(0);
             let large = frame.objects.is_large_solar(key);
@@ -617,6 +736,8 @@ impl SpaceScene {
                 options.objects
                     && if ship {
                         options.ships && !(frame.first_person && frame.player == Some(key))
+                    } else if debris {
+                        options.debris
                     } else if large {
                         options.solar && (options.planets || type_bits & 7 == 0)
                     } else {
@@ -627,7 +748,7 @@ impl SpaceScene {
             // `EnqueueObject`: at or past the draw range only a solar is
             // enqueued (in the far bucket).
             let drawn = drawn
-                && (!ship
+                && (solar
                     || frame.camera.is_none_or(|camera| {
                         let d = distance_sq(camera, pose.position);
                         d < f64::from(frame.draw_range) * f64::from(frame.draw_range)
@@ -641,10 +762,17 @@ impl SpaceScene {
                         f64::from(d) * f64::from(d)
                             <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
                     }));
-            let drawn = drawn && field_keeps(frame, &pose, ship);
+            let drawn = drawn && field_keeps(frame, &pose, !solar);
+            // `FClientEquippedObj::Slot17c`: cloaked to 1 or more, an
+            // equipped object picks no LOD and is not drawn.
+            let cloak = frame.view.cloak_percent(object);
+            let drawn = drawn && !cloak.is_some_and(|c| c >= 1.0);
+            if self.record {
+                self.notes.push(note(drawn, entry.lod_pick, true));
+            }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
-            if !ship && let Some(star) = self.stars.get(&object.id).cloned() {
+            if solar && let Some(star) = self.stars.get(&object.id).cloned() {
                 let names = self.sun_effects.get(&object.id).map(|effect| {
                     (
                         effect.glow.shape.clone(),
@@ -698,7 +826,7 @@ impl SpaceScene {
                     if raw >= f64::from(frame.draw_range) * f64::from(frame.draw_range) {
                         (neuron_client::engine::ModelPass::Far, key)
                     } else {
-                        if !ship && type_bits & 7 != 0 {
+                        if solar && type_bits & 7 != 0 {
                             key =
                                 narrow_f32(f64::from(key) - f64::from(radius) * f64::from(radius));
                         }
@@ -707,6 +835,23 @@ impl SpaceScene {
                 });
                 models.set_model_pass(model, pass);
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
+                // `EquippedObjSubmitDraw`: cloaked above 0, `1 - cloak` as the
+                // root's instance value (the Veilborn skin and the cloak
+                // material fade by it) and, unless the archetype is
+                // `veilborn`, the cloak material over the model; back at 0
+                // the value goes (+0xe0).
+                match cloak {
+                    Some(c) if c > 0.0 => {
+                        let opacity = (1.0 - f64::from(c)) as f32;
+                        models.set_model_cloak(model, Some(opacity), !frame.view.veilborn(object));
+                        entry.cloaked = Some(opacity.to_bits());
+                    }
+                    _ if entry.cloaked.is_some() => {
+                        models.set_model_cloak(model, None, false);
+                        entry.cloaked = None;
+                    }
+                    _ => {}
+                }
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
@@ -856,6 +1001,8 @@ mod tests {
         lighting: BTreeMap<usize, Option<ModelLighting>>,
         lod_ranges: Vec<(i32, i32, f32, f32)>,
         passes: BTreeMap<usize, (neuron_client::engine::ModelPass, f32)>,
+        detached: Vec<(usize, u32)>,
+        cloaks: Vec<(usize, Option<f32>, bool)>,
     }
 
     impl SceneModels for Models {
@@ -885,6 +1032,19 @@ mod tests {
         fn destroy_model(&mut self, model: usize) {
             assert!(self.live.remove(&model).is_some(), "destroyed twice");
             self.destroyed.push(model);
+        }
+        fn set_model_cloak(&mut self, model: usize, opacity: Option<f32>, cloak_material: bool) {
+            self.cloaks.push((model, opacity, cloak_material));
+        }
+        fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
+            if part == 0 || !self.live.contains_key(&model) {
+                return None;
+            }
+            self.detached.push((model, part));
+            self.made.push(format!("part {part:#x}").into_bytes());
+            let id = self.made.len() - 1;
+            self.live.insert(id, Transform::IDENTITY);
+            Some(id)
         }
         fn set_starspheres(&mut self, models: &[usize]) {
             self.starspheres = models.to_vec();
@@ -962,6 +1122,7 @@ mod tests {
         stars: true,
         objects: true,
         ships: true,
+        debris: true,
         solar: true,
         planets: true,
         sun: true,
@@ -969,7 +1130,7 @@ mod tests {
 
     fn frame<'a>(
         objects: &'a ClientObjects,
-        view: &'a View,
+        view: &'a dyn ObjectView,
         options: SceneOptions,
     ) -> SceneFrame<'a> {
         SceneFrame {
@@ -986,6 +1147,7 @@ mod tests {
             now: 0.0,
             draw_range: 20_000.0,
             fields: None,
+            pieces: &[],
         }
     }
 
@@ -1242,5 +1404,126 @@ mod tests {
 
         scene.release(&mut models);
         assert!(models.live.is_empty());
+    }
+
+    /// D1438: debris (kind 10) is drawn as a ship is, behind "DEBRIS". A
+    /// piece split off an object draws the part it took from the owner's
+    /// model, posed from the world, and keeps it after the owner's model
+    /// goes; other debris loads its archetype's model.
+    #[test]
+    fn debris_draws_its_part_of_the_owners_model() {
+        use game_sim::object::ObjHandle;
+        let view = View(vec![
+            (1, pose(100.0, 50.0, 0), b"station.cmp"),
+            (2, pose(140.0, 5.0, 0), b""),
+            (3, pose(160.0, 2.0, 0), b"innards.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let owner_handle = ObjHandle::from_key(7);
+        let station = objects.register(
+            ClientObject {
+                handle: Some(owner_handle),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let innards = objects.register(object(3, ClientObjectKind::Object), &view);
+        let pieces = [(piece, owner_handle, 0x42)];
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        let owner_model = scene.object_model(station).expect("the station");
+        assert_eq!(models.detached, [(owner_model, 0x42)]);
+        let piece_model = scene.object_model(piece).expect("the piece");
+        assert_eq!(models.made[piece_model], b"part 0x42");
+        assert!((models.live[&piece_model].translation.x - 140.0).abs() < f32::EPSILON);
+        assert!(scene.object_drawn(piece));
+        assert_eq!(
+            models.made[scene.object_model(innards).expect("the innards")],
+            b"innards.cmp"
+        );
+        // Detached once; the owner's model may go without the piece's.
+        scene.update(&mut models, &f);
+        assert_eq!(models.detached.len(), 1);
+        objects.unregister(station);
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert_eq!(models.destroyed, [owner_model]);
+        assert!(scene.object_drawn(piece));
+        // DEBRIS off: no debris drawn.
+        let off = SceneOptions {
+            debris: false,
+            ..ALL
+        };
+        let mut f = frame(&objects, &view, off);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// D1437/D1438: `EquippedObjSubmitDraw`'s cloak. Fading (cloak above
+    /// 0) a ship's model gets `1 - cloak` as its root's instance value: a
+    /// veilborn one without the cloak material, any other with it. The
+    /// object pass notes the value the last draw stored. Cloaked to 1 the
+    /// ship is not drawn (`Slot17c`). Back at 0 the value goes once.
+    #[test]
+    fn a_cloaking_ship_fades_then_hides() {
+        use std::cell::Cell;
+        struct Cloaked {
+            inner: View,
+            cloak: Cell<f32>,
+            veilborn: bool,
+        }
+        impl ObjectView for Cloaked {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn cloak_percent(&self, _: &ClientObject) -> Option<f32> {
+                Some(self.cloak.get())
+            }
+            fn veilborn(&self, _: &ClientObject) -> bool {
+                self.veilborn
+            }
+        }
+        for veilborn in [true, false] {
+            let view = Cloaked {
+                inner: View(vec![(1, pose(100.0, 10.0, 0), b"nomad.cmp")]),
+                cloak: Cell::new(0.7),
+                veilborn,
+            };
+            let mut objects = ClientObjects::default();
+            let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let mut models = Models::default();
+            let mut scene = SpaceScene {
+                record: true,
+                ..SpaceScene::default()
+            };
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            let model = scene.object_model(ship).expect("the model");
+            let opacity = (1.0 - f64::from(0.7f32)) as f32;
+            assert_eq!(models.cloaks, [(model, Some(opacity), !veilborn)]);
+            assert_eq!(scene.notes[0].ival, None, "nothing stored before the draw");
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert_eq!(scene.notes[0].ival, Some(opacity.to_bits()));
+            // Fully cloaked: not drawn, the value kept.
+            view.cloak.set(1.0);
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert!(!scene.object_drawn(ship));
+            assert_eq!(models.cloaks.len(), 2);
+            // Uncloaked: drawn, the value removed once.
+            view.cloak.set(0.0);
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert!(scene.object_drawn(ship));
+            assert_eq!(models.cloaks.last(), Some(&(model, None, false)));
+            assert_eq!(models.cloaks.len(), 3);
+        }
     }
 }

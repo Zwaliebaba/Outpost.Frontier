@@ -29,6 +29,7 @@ pub mod exit;
 pub mod help;
 pub mod inventory;
 pub mod load_save;
+pub mod mad_lib;
 pub mod main_button;
 pub mod market;
 pub mod mission_message;

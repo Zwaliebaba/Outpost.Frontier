@@ -486,6 +486,30 @@ fn win3d_input_on_event(ui: &mut Ui, msg: u32, record: &HudRecord, state: Win3DI
 /// the cancel stack, pops the newest and sends it 0x10 (`OnEvent`, its
 /// answer ignored), and counts as taken.
 pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -> bool {
+    dispatch_serving(ui, events, msg, mode, None)
+}
+
+/// [`dispatch`] with the client's requests served (decision O70): after
+/// each handler's `OnEvent` (and the cancel stack's window) the windows'
+/// requests are drained through `serve` before the next handler runs, as
+/// the reference's handler made the call inside its own. Without a server
+/// they stay queued.
+pub fn dispatch_serving(
+    ui: &mut Ui,
+    events: &RefCell<HudEvents>,
+    msg: u32,
+    mode: i32,
+    mut serve: Option<&mut neuron_client::ui::tree::Serve<'_>>,
+) -> bool {
+    // A served request may answer for its handler (the targetable
+    // objects' pick): the event is then taken.
+    let mut served = |ui: &mut Ui, taken: bool| {
+        if let Some(serve) = serve.as_deref_mut() {
+            ui.drain_requests(serve);
+            return ui.take_event_taken() || taken;
+        }
+        taken
+    };
     let (handlers, record, win3d) = {
         let events = events.borrow();
         if events.is_empty() {
@@ -493,25 +517,28 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
         }
         (events.handlers(msg, mode), events.record, events.win3d)
     };
-    if handlers.into_iter().rev().any(|handler| match handler {
-        Handler::Node(node) => on_event(ui, node, msg, &record),
-        Handler::HudCamera => {
-            let camera = std::rc::Rc::clone(&events.borrow().camera);
-            let mut camera = camera.borrow_mut();
-            crate::hud_camera::on_event(ui, &mut camera, msg, &record)
-        }
-        Handler::MainCommand => main_command_on_event(ui, events, msg),
-        Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
-        Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
-        Handler::GameflowHotspot => {
-            let hotspots = Rc::clone(&events.borrow().hotspots);
-            let mut tracker = hotspots.borrow_mut();
-            match msg {
-                5 => tracker.on_move(win3d.cursor),
-                6 => tracker.on_button(win3d.cursor, record.down),
-                _ => false,
+    if handlers.into_iter().rev().any(|handler| {
+        let taken = match handler {
+            Handler::Node(node) => on_event(ui, node, msg, &record),
+            Handler::HudCamera => {
+                let camera = std::rc::Rc::clone(&events.borrow().camera);
+                let mut camera = camera.borrow_mut();
+                crate::hud_camera::on_event(ui, &mut camera, msg, &record)
             }
-        }
+            Handler::MainCommand => main_command_on_event(ui, events, msg),
+            Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
+            Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
+            Handler::GameflowHotspot => {
+                let hotspots = Rc::clone(&events.borrow().hotspots);
+                let mut tracker = hotspots.borrow_mut();
+                match msg {
+                    5 => tracker.on_move(win3d.cursor),
+                    6 => tracker.on_button(win3d.cursor, record.down),
+                    _ => false,
+                }
+            }
+        };
+        served(ui, taken)
     }) {
         return true;
     }
@@ -522,7 +549,7 @@ pub fn dispatch(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, mode: i32) -
         return false;
     };
     let _ = on_event(ui, cancelled, EVENT_CANCEL_CLOSE, &record);
-    true
+    served(ui, true)
 }
 
 /// The services the context installs on its interface: the given ones,
@@ -604,6 +631,9 @@ impl UiServices for EventServices {
     }
     fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
         self.inner.fmt_name_ids(tag, id)
+    }
+    fn rep_instance_name(&self, id: i32) -> Option<Vec<u16>> {
+        self.inner.rep_instance_name(id)
     }
     fn set_game_session_flags(&mut self, mask: u32, set: bool) {
         self.inner.set_game_session_flags(mask, set);
@@ -844,6 +874,43 @@ mod tests {
         assert!(events.borrow().cancel_stack().is_empty());
         // Nothing left to close.
         assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+    }
+
+    /// Decision O70 (4): a request served after a handler may take the
+    /// handler's event (the targetable objects' pick), and the dispatch
+    /// stops there; without a server the request stays queued.
+    #[test]
+    fn a_served_request_may_take_its_handlers_event() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = RefCell::new(HudEvents::default());
+        let node = ui.alloc(None);
+        events.borrow_mut().register(node, EVENT_CANCEL);
+        ui.request(7_u32);
+        assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert_eq!(ui.pending_requests(), 1, "plain dispatch: kept");
+        let served = RefCell::new(Vec::new());
+        let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+            served
+                .borrow_mut()
+                .push(*request.downcast::<u32>().expect("the test's"));
+            ui.mark_event_taken();
+        };
+        assert!(dispatch_serving(
+            &mut ui,
+            &events,
+            EVENT_CANCEL,
+            1,
+            Some(&mut serve)
+        ));
+        assert_eq!(*served.borrow(), [7]);
+        // Taken once: the next dispatch serves nothing and takes nothing.
+        assert!(!dispatch_serving(
+            &mut ui,
+            &events,
+            EVENT_CANCEL,
+            1,
+            Some(&mut serve)
+        ));
     }
 
     #[test]

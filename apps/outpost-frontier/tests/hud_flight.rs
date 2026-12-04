@@ -81,10 +81,11 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// key's value left out of both sides wherever the node is (each counted
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
-/// The dock maneuver turns the ship towards the ring and runs ahead of the
-/// reference's: the reticle's labels follow the target on screen a little
-/// ahead (D2007) and the cruise engine starts charging one frame early
-/// (D2008).
+/// t1's shared `rand` sequence is the C++'s draw for draw up to the dock
+/// command (judged, `FlightRun::shared_rand`), but the dock maneuver's
+/// cruise engages two frames early (frame 855 against 857): the reticle's
+/// range label follows the turning ship a little ahead (D2007) and the
+/// cruise caption shows another charge (D2008).
 const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
     ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
     ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
@@ -104,6 +105,12 @@ struct FlightRun {
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// The dumps judged, by label; empty judges every dump in space.
     judged: &'static [&'static str],
+    /// The thread's `rand` draws (the client's and the in-process server's
+    /// shared sequence, D1421) judged against the C++ run's `rand.jsonl`
+    /// draw for draw (frame and value), to the frame of the C++ run's dump
+    /// of this label, inclusive; `None` judges none. The player engine's
+    /// cruise records are reported beside the C++'s (D2008).
+    shared_rand: Option<&'static str>,
 }
 
 fn outdir() -> PathBuf {
@@ -371,10 +378,10 @@ fn player_cruise<I: game_app::client::Interface, C: neuron_core::time::Clock>(
 }
 
 /// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
-/// against the port's, reported, not judged: the frames the cruise starts
-/// and its charge's first steps (D2008's trace). Nothing when the C++ run
-/// has none (a run before the record existed).
-fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
+/// against the port's: the frames the cruise starts and the first differing
+/// record are reported, and whether all are equal returned. True when the
+/// C++ run has none (a run before the record existed).
+fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) -> bool {
     let cpp: Vec<(u32, (bool, u32))> = lines(run_dir, "server.jsonl")
         .iter()
         .filter(|l| l.contains("\"rec\":\"cruise\""))
@@ -394,7 +401,7 @@ fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
             "cruise: the C++ run has no cruise records; the port's cruise starts at frame {:?}",
             start(ours)
         );
-        return;
+        return true;
     }
     println!(
         "cruise: {} C++ records, {} port records; the cruise starts at frame {:?} (C++) and {:?} (port)",
@@ -409,6 +416,7 @@ fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
             break;
         }
     }
+    cpp == ours
 }
 
 /// The first `n` differing lines, for the failure's message.
@@ -431,6 +439,9 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
         judged: &[],
+        // The draws up to the last dump before the dock command: the dock
+        // maneuver's cruise engages two frames early (D2008).
+        shared_rand: Some("row-click"),
     });
 }
 
@@ -446,6 +457,7 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
         judged: &[],
+        shared_rand: None,
     });
 }
 
@@ -461,6 +473,7 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &[],
+        shared_rand: None,
     });
 }
 
@@ -479,6 +492,7 @@ fn basic_play_comms_run_through_the_whole_client() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &["comm-2-open", "comm-2-later", "comm-3-open", "comm-3-later"],
+        shared_rand: None,
     });
 }
 
@@ -607,6 +621,122 @@ fn basic_play_opens_the_status_panel_and_tears_the_hud_down_in_the_base() {
     );
     assert_eq!(mine, theirs, "the first base's roots and their sizes");
     assert!(status_equal, "the opening's status panel is the C++ one's");
+}
+
+/// The launch run's name and frame limit.
+const LAUNCH_RUN: &str = "launch";
+const LAUNCH_MAX_FRAMES: u32 = 1500;
+
+/// The launch run's script: the save loaded from the main menu (as
+/// `load_game.txt` loads it), its base dumped, the launch tab (the
+/// Cityscape's `RoomControl2`, `IDS_HOTSPOT_LAUNCH`) clicked, then space.
+const LAUNCH_SCRIPT: &str = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+clickat RoomControl2
+waitscreen client 2 1500
+wait 200
+dump space
+quit
+";
+
+/// The owner's bug of 2026-12-03, "When I leave for space, the screen
+/// remains black": a launch from a base with a ship, through the launch
+/// script (client state 5, whose sequence fades to black), the mission
+/// briefing (8) and space (2). `InitSpaceState`'s `FadeIn(true)` clears
+/// the launch script's fade; without it the space frames stayed under a
+/// fade of 1, which `DrawFade` draws over the scene and the interface.
+///
+/// The save is the login's `Restart.fl` (the new game's ship and
+/// equipment) docked at `he01_01_Base` without its story mission, whose
+/// base scenes would hold the letterbox; it is made in the run's user
+/// folder, from the server's own file.
+#[test]
+fn a_launch_from_a_base_fades_into_space() {
+    let dir = std::env::temp_dir().join(format!("outpost-launch-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (empty, made) = (dir.join("empty"), dir.join("made"));
+    fs::create_dir_all(&empty).expect("an empty user folder");
+    let _ = run_client_script(
+        "menu.txt",
+        "waitscreen menu 1 900\nquit\n",
+        "menu",
+        &empty,
+        Some(&made),
+    );
+    let accounts = made.join("Accts").join("SinglePlayer");
+    let restart = fs::read(accounts.join("Restart.fl")).expect("the login's Restart.fl");
+    let mut save = Vec::new();
+    for line in restart.split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        match key.trim_ascii() {
+            b"system" => save.extend_from_slice(b"system = he01\nbase = he01_01_Base\n"),
+            b"pos" | b"rotate" | b"Mission" => {}
+            _ => {
+                save.extend_from_slice(line);
+                save.push(b'\n');
+            }
+        }
+    }
+    fs::write(accounts.join("Launch.fl"), save).expect("the save");
+    let run = run_client_script("launch.txt", LAUNCH_SCRIPT, LAUNCH_RUN, &made, None);
+    let _ = fs::remove_dir_all(&dir);
+
+    // The client states the launch went through, in order.
+    let entered = |id: u32| {
+        let record = format!(r#""rec":"screen","kind":"client","id":{id}}}"#);
+        run.session
+            .iter()
+            .find(|l| l.ends_with(&record))
+            .and_then(|l| frame_of(l))
+            .unwrap_or_else(|| panic!("no client state {id}: {:#?}", run.session))
+    };
+    let (script, briefing, space) = (entered(5), entered(8), entered(2));
+    assert!(
+        script < briefing && briefing <= space,
+        "{script} {briefing} {space}"
+    );
+
+    // The player's ship is registered and in the world from the entry on
+    // (its engine's cruise state, which needs both, is read from then).
+    assert!(
+        run.cruise.first().is_some_and(|(f, _)| *f > briefing),
+        "the player's ship in space: {:?}",
+        run.cruise.first()
+    );
+
+    // The launch script fades to black; space fades back in.
+    let at = |frame: u32| {
+        run.frames
+            .iter()
+            .find(|f| f.frame == frame)
+            .unwrap_or_else(|| panic!("frame {frame}"))
+    };
+    assert_eq!(at(space).fade_after, 1.0, "the launch script's fade");
+    let clear = run
+        .frames
+        .iter()
+        .find(|f| f.frame > space && f.fade_after == 0.0)
+        .map(|f| f.frame);
+    assert!(
+        clear.is_some_and(|f| f - space <= 40),
+        "space fades in within a second or so: {clear:?}"
+    );
+    assert!(
+        run.frames
+            .iter()
+            .filter(|f| clear.is_some_and(|c| f.frame >= c))
+            .all(|f| f.fade_after == 0.0 && !f.in_base),
+        "space stays clear"
+    );
 }
 
 /// `Intro1_Base`'s start room (Cityscape, `intro1_cityscape.ini`), which
@@ -771,6 +901,28 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
         assert!(f.room_objects > 0, "{f:?}");
         assert!(f.fade_after <= f.fade_before, "{f:?}");
     }
+    // Every menu frame, entering or not, sets the audio mode and ticks the
+    // sound mixer in its update (`menu_enter_state.cpp:864-865`, A4); with
+    // CI's intro configuration the logo's name is empty, so no frame draws
+    // it (`Image::Draw` without a big image, D1108).
+    for f in &menu {
+        assert!(f.sounds_ticked && f.logo_tiles == 0, "{f:?}");
+        assert_eq!(f.audio_mode, 3, "{f:?}");
+    }
+    // In space the active camera's sound mode replaces it each frame
+    // (`space_state.cpp:1099`): 1 under the opening's script camera.
+    let space: Vec<i32> = run
+        .frames
+        .iter()
+        .filter(|f| f.frame > NEW_GAME_FRAME + 1)
+        .map(|f| f.audio_mode)
+        .collect();
+    println!("audio modes after New Game: {:?}", {
+        let mut m = space.clone();
+        m.dedup();
+        m
+    });
+    assert!(!space.is_empty() && space.iter().all(|&m| m == 1 || m == 2));
 
     // Against the C++ run of the same script (c1, `hud_comm.txt`), when
     // the client-oracle output is there: the menu frames' session records,
@@ -962,9 +1114,215 @@ fn run_flight(spec: &FlightRun) {
         root.display(),
         spec.run
     );
+    neuron_core::rng::log_draws(spec.shared_rand.is_some());
     let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
-    report_cruise(&run_dir, &run.cruise);
+    neuron_core::rng::log_draws(false);
+    let _ = report_cruise(&run_dir, &run.cruise);
+    if let Some(label) = spec.shared_rand {
+        let until = lines(&run_dir, "session.jsonl")
+            .iter()
+            .find(|l| {
+                l.contains("\"rec\":\"dump\"") && l.contains(&format!("\"label\":\"{label}\""))
+            })
+            .and_then(|l| frame_of(l))
+            .unwrap_or_else(|| panic!("{}: no dump labelled {label}", spec.run));
+        judge_rand(&run_dir, &run.rand, until);
+    }
     compare_flight(spec, &run_dir, &run.session, &run.tree);
+}
+
+/// A `rand.jsonl` record's frame and value.
+fn draw_of(line: &str) -> Option<(u32, i32)> {
+    let frame = frame_of(line)?;
+    let at = line.find("\"v\":")? + 4;
+    let rest = &line[at..];
+    let end = rest.find([',', '}'])?;
+    Some((frame, rest[..end].parse().ok()?))
+}
+
+/// The port's draws against the C++ run's `rand.jsonl`, draw for draw: the
+/// same values in the same frames, of every draw up to frame `until`. On a
+/// difference, the first differing draw and each frame's counts around it.
+fn judge_rand(run_dir: &Path, ours: &[String], until: u32) {
+    let before = |l: &&String| draw_of(l).is_some_and(|d| d.0 <= until);
+    let cpp_lines = lines(run_dir, "rand.jsonl");
+    let cpp_lines: Vec<&String> = cpp_lines.iter().filter(before).collect();
+    let port_lines: Vec<&String> = ours.iter().filter(before).collect();
+    let cpp: Vec<(u32, i32)> = cpp_lines.iter().filter_map(|l| draw_of(l)).collect();
+    let port: Vec<(u32, i32)> = port_lines.iter().filter_map(|l| draw_of(l)).collect();
+    assert!(!cpp.is_empty(), "the C++ run has no draws");
+    let count = |list: &[(u32, i32)], frame: u32| list.iter().filter(|d| d.0 == frame).count();
+    if let Some(i) = (0..cpp.len()).find(|&i| port.get(i) != Some(&cpp[i])) {
+        let frame = cpp[i].0;
+        // Where each side drew: the C++ record's function (`fn`, else its
+        // caller's module and address), the port's call site (`at`).
+        let caller = |line: &str| -> String {
+            for key in ["\"fn\":\"", "\"at\":\"", "\"caller\":\"", "\"mod\":\""] {
+                if let Some(at) = line.find(key) {
+                    let rest = &line[at + key.len()..];
+                    let end = rest.find('"').unwrap_or(rest.len());
+                    return rest[..end].to_string();
+                }
+            }
+            "?".to_string()
+        };
+        // The callers of the draws from `from` on, in frames `frames`,
+        // counted in their order of first appearance.
+        let tally = |list: &[&String], from: usize, frames: std::ops::RangeInclusive<u32>| {
+            let mut out: Vec<(String, usize)> = Vec::new();
+            for line in &list[from.min(list.len())..] {
+                let Some((f, _)) = draw_of(line) else {
+                    continue;
+                };
+                if !frames.contains(&f) {
+                    continue;
+                }
+                let c = format!("f{f} {}", caller(line));
+                match out.iter_mut().find(|(name, _)| *name == c) {
+                    Some((_, n)) => *n += 1,
+                    None => out.push((c, 1)),
+                }
+            }
+            out.iter()
+                .map(|(name, n)| format!("  {n:>5} {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // The callers of all of one frame, counted: the C++'s by function,
+        // the port's by file (its call sites' lines left out), so the two
+        // lists can be set side by side.
+        let whole = |list: &[&String], frame: u32| {
+            let mut out: Vec<(String, usize)> = Vec::new();
+            for line in list {
+                if draw_of(line).map(|d| d.0) != Some(frame) {
+                    continue;
+                }
+                let c = caller(line);
+                let c = match c.rsplit_once(':') {
+                    Some((file, l)) if l.chars().all(|ch| ch.is_ascii_digit()) => file.to_string(),
+                    _ => c,
+                };
+                match out.iter_mut().find(|(name, _)| *name == c) {
+                    Some((_, n)) => *n += 1,
+                    None => out.push((c, 1)),
+                }
+            }
+            out.iter()
+                .map(|(name, n)| format!("  {n:>6} {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // The NPC name builder's draws (`FactionProps.cpp`'s picks, Content
+        // RVAs 757973 to 761575; the port's `npc_names.rs`) and the other
+        // server draws beside them (`dispatch.rs`, `rand_enc.rs`), each
+        // with the other side's record at the same place.
+        let rva = |line: &str| -> Option<u64> {
+            let at = line.find("\"rva\":")? + 6;
+            let rest = &line[at..];
+            rest[..rest.find([',', '}'])?].parse().ok()
+        };
+        let is_name = |line: &str| {
+            (line.contains("Content.dll")
+                && rva(line).is_some_and(|r| (757_973..=761_575).contains(&r)))
+                || ["npc_names.rs", "dispatch.rs", "rand_enc.rs"]
+                    .iter()
+                    .any(|f| line.contains(f))
+        };
+        let names: String = (0..cpp_lines.len().max(port_lines.len()))
+            .filter(|&k| {
+                cpp_lines.get(k).is_some_and(|l| is_name(l))
+                    || port_lines.get(k).is_some_and(|l| is_name(l))
+            })
+            .map(|k| {
+                format!(
+                    "  {} | {}\n",
+                    cpp_lines.get(k).map_or("-", |l| l.as_str()),
+                    port_lines.get(k).map_or("-", |l| l.as_str())
+                )
+            })
+            .collect();
+        // Every draw 35 places either side of the first place where one
+        // side draws for the name builder and the other does not.
+        let builder = |line: &str| {
+            (line.contains("Content.dll")
+                && rva(line).is_some_and(|r| (757_973..=761_575).contains(&r)))
+                || line.contains("npc_names.rs")
+        };
+        let split = (0..cpp_lines.len().min(port_lines.len()))
+            .find(|&k| builder(cpp_lines[k]) != builder(port_lines[k]));
+        let window: String = split.map_or_else(
+            || "  (none)\n".to_string(),
+            |k| {
+                (k.saturating_sub(35)..(k + 36).min(cpp_lines.len().max(port_lines.len())))
+                    .map(|j| {
+                        format!(
+                            "  {} | {}\n",
+                            cpp_lines.get(j).map_or("-", |l| l.as_str()),
+                            port_lines.get(j).map_or("-", |l| l.as_str())
+                        )
+                    })
+                    .collect()
+            },
+        );
+        let around = |list: &[&String]| {
+            list[i.saturating_sub(6).min(list.len())..(i + 6).min(list.len())]
+                .iter()
+                .map(|l| format!("  {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let frames: String = (frame.saturating_sub(2)..=frame + 4)
+            .map(|f| format!(" f{f}: {}/{}", count(&cpp, f), count(&port, f)))
+            .collect();
+        panic!(
+            "the shared rand sequence differs at draw {} (1-based): C++ {:?}, port {:?}; \
+             frame {frame} draws {} (C++) and {} (port); {} and {} draws in all\n\
+             draws per frame (C++/port):{frames}\n\
+             C++ around it:\n{}\nport around it:\n{}\n\
+             C++ callers from there, frames {frame} to {}:\n{}\n\
+             port callers from there, frames {frame} to {}:\n{}\n\
+             C++ callers of all of frame {frame}:\n{}\n\
+             port callers of all of frame {frame}:\n{}\n\
+             the names' draws side by side (C++ | port at the same place):\n{}\n\
+             every draw around the first place only one side names, side by side:\n{}",
+            i + 1,
+            cpp[i],
+            port.get(i),
+            count(&cpp, frame),
+            count(&port, frame),
+            cpp.len(),
+            port.len(),
+            around(&cpp_lines),
+            around(&port_lines),
+            frame + 4,
+            tally(&cpp_lines, i, frame..=frame + 4),
+            frame + 4,
+            tally(&port_lines, i, frame..=frame + 4),
+            whole(&cpp_lines, frame),
+            whole(&port_lines, frame),
+            names,
+            window,
+        );
+    }
+    println!(
+        "rand: the port's first {} draws equal the C++ run's, frame and value ({} at \
+         system entry, frame {}); the port drew {} in all",
+        cpp.len(),
+        count(
+            &cpp,
+            cpp.iter()
+                .map(|d| d.0)
+                .filter(|&f| f > 0)
+                .min()
+                .unwrap_or(0)
+        ),
+        cpp.iter()
+            .map(|d| d.0)
+            .filter(|&f| f > 0)
+            .min()
+            .unwrap_or(0),
+        port.len()
+    );
 }
 
 /// What a run of the whole client left: its oracle lines, and the
@@ -1007,6 +1365,13 @@ struct FrameSeen {
     room_camera: bool,
     /// The location controller is in a base after the client's frame.
     in_base: bool,
+    /// The state's update ticked the client's sounds itself
+    /// (`TickClientSoundMixer` in the menu frame).
+    sounds_ticked: bool,
+    /// Tiles of the menu's logo the engine's frame drew.
+    logo_tiles: usize,
+    /// The client's audio mode after the frame (`SetClientAudioMode`).
+    audio_mode: i32,
 }
 
 /// The port's whole client through the oracle script `script` from a copy
@@ -1014,6 +1379,22 @@ struct FrameSeen {
 /// quit, with the player engine's cruise states along the way.
 #[allow(clippy::too_many_lines)]
 fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../CppSource/OutpostFrontier/oracle")
+        .join(script_name);
+    let script = fs::read_to_string(&script_path).expect("the oracle script");
+    run_client_script(script_name, &script, run, user_from, None)
+}
+
+/// [`run_client`] of a script's text; with `keep_user`, the user folder
+/// as the run left it is copied there.
+fn run_client_script(
+    script_name: &str,
+    script: &str,
+    run: &str,
+    user_from: &Path,
+    keep_user: Option<&Path>,
+) -> ClientRun {
     let user = std::env::temp_dir().join(format!(
         "outpost-hud-flight-{run}-{}-{}",
         std::process::id(),
@@ -1021,11 +1402,6 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     ));
     let _ = fs::remove_dir_all(&user);
     copy_dir(user_from, &user);
-
-    let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../CppSource/OutpostFrontier/oracle")
-        .join(script_name);
-    let script = fs::read_to_string(&script_path).expect("the oracle script");
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -1038,7 +1414,7 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
-        script: OracleScript::start(&script, script_name, "out"),
+        script: OracleScript::start(script, script_name, "out"),
         out: "out".into(),
         keymap: Vec::new(),
         layout: Vec::new(),
@@ -1082,6 +1458,15 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
         cx.core.hud_ini.is_some(),
         "OutpostFrontier.ini names the HUD"
     );
+    // `[Data] gate_tunnels` and `jump_effect`, as `run` sets them: the
+    // space entry's `GateTunnelIniLoad` draws the tunnels' curves
+    // (`FGateTunnelCurve::Randomize`, `FGateTunnel::RebuildPath`) from the
+    // shared `rand`.
+    cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
 
     let mut states = client_states();
     states.enter(&mut cx, ClientStateId::Intro.raw());
@@ -1098,7 +1483,9 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
     );
     assert_eq!(group, GroupResult::Done);
     let mut frame = FrameState::default();
-    let max_frames = if run == BASIC_PLAY_RUN {
+    let max_frames = if run == LAUNCH_RUN {
+        LAUNCH_MAX_FRAMES
+    } else if run == BASIC_PLAY_RUN {
         BASIC_PLAY_MAX_FRAMES
     } else {
         MAX_FRAMES
@@ -1134,9 +1521,12 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
         // The engine's frame after the client's: `Win3DDrawAll` inside
         // the render pass, as the client's run draws the interface (its
         // update was the client frame's).
+        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         let report = cx.interface.frame(
             FrameInput {
                 ui_updated: true,
+                sounds_ticked,
+                materials_ticked_by_states: true,
                 ..FrameInput::idle(FRAME_SECONDS)
             },
             &mut Viewer,
@@ -1149,7 +1539,13 @@ fn run_client(script_name: &str, run: &str, user_from: &Path) -> ClientRun {
             room_objects: report.room_objects,
             room_camera,
             in_base: cx.core.location.current_base != 0,
+            sounds_ticked,
+            logo_tiles: report.screen_image_tiles,
+            audio_mode: cx.interface.client_sound().config.audio_mode,
         });
+    }
+    if let Some(keep) = keep_user {
+        copy_dir(&user, keep);
     }
     let _ = fs::remove_dir_all(&user);
     let iclient = cx.core.iclient_lines();

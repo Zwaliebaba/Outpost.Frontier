@@ -255,6 +255,42 @@ pub trait SpaceEffect {
     fn set_intensity(&mut self, _intensity: f32, _fx: &mut dyn ParticleHost) {}
     /// The destructor's calls, before the effect is dropped.
     fn destroy(&mut self, _fx: &mut dyn ParticleHost) {}
+    /// `FParticleEffect`'s fields the oracle's `fxobj` record reads (the
+    /// visual effect's nickname, radius, run time left, flags and LOD
+    /// blend); `None` for other kinds.
+    fn particle_fields(&self) -> Option<ParticleFields<'_>> {
+        None
+    }
+}
+
+/// [`SpaceEffect::particle_fields`]: `FParticleEffect`'s `+0x04` nickname,
+/// `+0x74`, `+0x78`, `+0x7c` and `+0x80`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParticleFields<'a> {
+    pub vis: &'a [u8],
+    pub radius: f32,
+    pub run_time: f32,
+    pub flags: u8,
+    pub lod: f32,
+}
+
+/// What the oracle's `fxobj` record says of a particle effect the walk
+/// looked at (the combat scene's explosion, D2036): its bucket and type,
+/// visual effect, local translation and engine index, the visibility
+/// answer, the head's flags and the particle effect's fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WalkNote {
+    pub bucket: usize,
+    pub type_id: usize,
+    pub vis: Vec<u8>,
+    pub pos: [f32; 3],
+    pub instance: i32,
+    pub visible: bool,
+    pub flags: u8,
+    pub radius: f32,
+    pub run_time: f32,
+    pub pflags: u8,
+    pub lod: f32,
 }
 
 /// The live effects and `G_EffectTypeBuckets`.
@@ -263,6 +299,9 @@ pub struct EffectSet<K> {
     effects: Vec<Option<K>>,
     free: Vec<usize>,
     buckets: Vec<VecDeque<EffectId>>,
+    /// With `Some`, the walk notes each particle effect it looks at
+    /// ([`WalkNote`]); the caller takes them.
+    pub notes: Option<Vec<WalkNote>>,
 }
 
 impl<K> Default for EffectSet<K> {
@@ -271,6 +310,7 @@ impl<K> Default for EffectSet<K> {
             effects: Vec::new(),
             free: Vec::new(),
             buckets: vec![VecDeque::new(); EFFECT_TYPE_BUCKETS],
+            notes: None,
         }
     }
 }
@@ -407,6 +447,7 @@ impl<K: SpaceEffect> EffectSet<K> {
         fx: &mut dyn ParticleHost,
     ) {
         let order: Vec<EffectId> = self.buckets[type_id].iter().copied().collect();
+        let recording = self.notes.is_some();
         for id in order {
             let effect = self.live(id);
             if effect.base().dead() {
@@ -423,6 +464,27 @@ impl<K: SpaceEffect> EffectSet<K> {
                 p.z = (f64::from(step_z) + f64::from(p.z)) as f32;
             }
             let visible = effect.update_visibility(dt, cam, frame);
+            let note = recording
+                .then(|| {
+                    let p = effect.particle_fields()?;
+                    let b = effect.base();
+                    let t = b.local.translation;
+                    Some(WalkNote {
+                        bucket: type_id,
+                        type_id: b.type_id,
+                        vis: p.vis.to_vec(),
+                        pos: [t.x, t.y, t.z],
+                        instance: b.instance,
+                        visible,
+                        flags: b.flags,
+                        radius: p.radius,
+                        run_time: p.run_time,
+                        pflags: p.flags,
+                        lod: p.lod,
+                    })
+                })
+                .flatten();
+            let effect = self.live(id);
             let offscreen = frame.types[effect.base().type_id].visibility_offscreen;
             if !offscreen && !visible {
                 // The link is a no-op: the effect is in the bucket.
@@ -432,7 +494,11 @@ impl<K: SpaceEffect> EffectSet<K> {
             } else if effect.tick_draw(dt, cam, frame, fx) && visible {
                 effect.build_geometry(cam, frame, batch, fx);
             }
-            if !effect.base().dead() && effect.is_alive() {
+            let done = !effect.base().dead() && effect.is_alive();
+            if let (Some(notes), Some(note)) = (self.notes.as_mut(), note) {
+                notes.push(note);
+            }
+            if done {
                 continue;
             }
             self.unlink_and_release(id, fx);

@@ -14,10 +14,12 @@
 //!
 //! The port: the three windows' `Create`, `Update` and the banner's `Draw`
 //! and `ShowFrontObjective`. The banner's pop of the queue and its delete
-//! are kept for its owner, the client ([`take_outcome`]), which holds the
-//! story star's lists (`story_star_model`) and runs `StoryStarTick`.
-//! `NavBarHasServiceWindow` is not known here (D2023's navigation bar).
+//! are the client's request (decision O70,
+//! [`ClientRequest::EndObjectiveBanner`]): the client holds the story
+//! star's lists (`story_star_model`) and runs `StoryStarTick` from the
+//! NeuroNet bar's update ([`ClientRequest::StoryStarTick`]).
 
+use crate::client::ClientRequest;
 use neuron_client::ui::children::{
     ButtonInit, TextInit, create_button_control, create_text_control,
 };
@@ -72,15 +74,6 @@ fn middle_spot() -> Vector {
     v(0.0, bits(0x3e94_7ae1), bits(0xbfa0_0000))
 }
 
-/// What the banner leaves to its owner.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Outcome {
-    /// The objective shown leaves the queue (`G_StoryStarPending.pop_front`).
-    pub pop: bool,
-    /// `Win3DDeleteTree(this)`.
-    pub closed: bool,
-}
-
 /// The banner (`MissionObjectiveWindow`).
 #[derive(Default)]
 pub struct MissionObjectiveWindow {
@@ -103,7 +96,9 @@ pub struct MissionObjectiveWindow {
     pub rank_up: bool,
     /// `G_StoryStarIdleTime` at the banner's making; given by the owner.
     pub idle_time: f32,
-    pub outcome: Outcome,
+    /// Its end asked of the client, which deletes the banner when the
+    /// update that ran it returns; nothing more runs or draws in between.
+    pub closed: bool,
 }
 
 impl MissionObjectiveWindow {
@@ -120,9 +115,14 @@ impl MissionObjectiveWindow {
         }
     }
 
-    fn close(&mut self) {
-        self.outcome.pop = !self.interrupted;
-        self.outcome.closed = true;
+    /// The objective popped unless the banner was cut short, then
+    /// `Win3DDeleteTree(this)`: asked of the client (decision O70).
+    fn close(&mut self, ui: &mut Ui, id: NodeId) {
+        self.closed = true;
+        ui.request(ClientRequest::EndObjectiveBanner {
+            window: id,
+            pop: !self.interrupted,
+        });
     }
 
     /// The HUD not picking (`HudIsMousePickBlocked`) or the local server
@@ -210,8 +210,8 @@ impl Widget for MissionObjectiveWindow {
     /// window cuts a banner in its first half to the fade-out; then the
     /// frame's time (at most 0.05, doubled while fading in), the hold, and
     /// the alpha of the phase on the text.
-    fn update(&mut self, ui: &mut Ui, _id: NodeId) {
-        if self.outcome.closed {
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.closed {
             return;
         }
         let message_up = Self::mission_message_up(ui);
@@ -219,11 +219,12 @@ impl Widget for MissionObjectiveWindow {
             if self.fading_in {
                 return;
             }
-            self.close();
+            self.close(ui, id);
             return;
         }
         let bar = ui.find_by_name(super::main_button::CLASS);
         let other = super::main_button::has_active_panel(ui, bar)
+            || crate::base::nav_services::has_service_window(ui)
             || YIELD_WINDOWS.iter().any(|w| ui.find_by_name(w).is_some());
         if other
             && (self.holding || self.fading_in)
@@ -261,7 +262,7 @@ impl Widget for MissionObjectiveWindow {
             trunc_to_i32(base_alpha * scale) as u8
         } else {
             if self.elapsed > 1.0 {
-                self.close();
+                self.close(ui, id);
                 return;
             }
             BANNER_BASE_ALPHA.wrapping_sub(trunc_to_i32(base_alpha * f64::from(self.elapsed)) as u8)
@@ -275,7 +276,7 @@ impl Widget for MissionObjectiveWindow {
     /// `Draw`: held, drawn only under a mission message; never once
     /// closed (the port's deferred delete).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        if self.outcome.closed || (Self::held(ui) && !Self::mission_message_up(ui)) {
+        if self.closed || (Self::held(ui) && !Self::mission_message_up(ui)) {
             return;
         }
         ui.draw_children(id, host);
@@ -440,12 +441,6 @@ pub fn open(ui: &mut Ui, rank_up: bool, idle_time: f32, front_text: &[u16]) -> O
 #[must_use]
 pub fn find(ui: &Ui) -> Option<NodeId> {
     ui.find_by_name(CLASS)
-}
-
-/// What the banner did since the last take.
-pub fn take_outcome(ui: &mut Ui, id: NodeId) -> Option<Outcome> {
-    ui.widget_mut::<MissionObjectiveWindow>(id)
-        .map(|w| std::mem::take(&mut w.outcome))
 }
 
 /// The banner's destructor's flight: with nothing more pending and no

@@ -200,6 +200,7 @@ impl D3d12Backend {
                 .device
                 .CreateShaderResourceView(&resource, Some(&view), self.srvs.cpu(slot));
         }
+        self.counters.textures += 1;
         self.ex.targets.insert(
             texture,
             ExTargetGpu {
@@ -315,6 +316,7 @@ impl D3d12Backend {
             D3D12_RESOURCE_STATE_COPY_DEST,
         );
         copy_to_texture(&self.gpu, &resource, 0, &alloc.resource, footprint);
+        self.counters.textures += 1;
         self.ex.volumes.insert(
             texture,
             ExVolumeGpu {
@@ -337,6 +339,7 @@ impl D3d12Backend {
             .get(&key.program)
             .ok_or(gpu_error("draw: program not on the GPU"))?;
         let state = pipeline_state(&self.gpu.device, &self.ex.root, key, vs, ps)?;
+        self.counters.pipelines += 1;
         self.ex.pipelines.insert(*key, state.clone());
         Ok(state)
     }

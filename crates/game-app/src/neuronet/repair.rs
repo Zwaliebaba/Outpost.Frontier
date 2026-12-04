@@ -1080,8 +1080,9 @@ pub fn set_input(ui: &mut Ui, id: NodeId, input: RepairInput) {
 
 /// `NN_Repair::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s close
 /// (0x10, which the cancel stack sends) hides the window, takes it off its
-/// parent and deletes it with its children (`DeleteSelf`); any other event
-/// is not taken. (`NavBarCloseService(false)` before the delete: D1140.)
+/// parent, closes the navigation bar's service tab (`NavBarCloseService(false)`)
+/// and deletes it with its children (`DeleteSelf`); any other event is not
+/// taken.
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
@@ -1090,6 +1091,7 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
         node.flags &= 0xfc;
     }
     ui.reparent(id, None);
+    crate::base::nav_services::close_open_service(ui, false);
     delete_self(ui, id);
     true
 }

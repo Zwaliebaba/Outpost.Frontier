@@ -212,6 +212,12 @@ pub trait ObjectView {
         None
     }
 
+    /// The equipped object's archetype is `veilborn` (`Archetype::EqObj`
+    /// +0x80): its skin fades by itself, without the cloak material.
+    fn veilborn(&self, _object: &ClientObject) -> bool {
+        false
+    }
+
     /// `PhySys::FindRayCollisions(system, from, to, hits, 6)` as the suns'
     /// corona reads the hits (`SunRayIsOccluded`): each object's id, the
     /// hit part a shield part, its position and radius. None by default.
@@ -289,6 +295,12 @@ impl ObjectView for World {
             ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
             ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+            // A `[Simple]` object (the innards' debris, `CreateDebrisGameobjFromArch`)
+            // is a plain `CObject` of the simples' archetype (D1438).
+            ObjectKind::Object => a
+                .simples
+                .get(&o.archetype)
+                .or_else(|| a.equipment.get(&o.archetype).map(|e| &e.root)),
             _ => a.equipment.get(&o.archetype).map(|e| &e.root),
         }?;
         Some(self.strings().get(root.da_archetype).to_vec())
@@ -304,6 +316,12 @@ impl ObjectView for World {
             ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
             ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
+            // A `[Simple]` object (the innards' debris, `CreateDebrisGameobjFromArch`)
+            // is a plain `CObject` of the simples' archetype (D1438).
+            ObjectKind::Object => a
+                .simples
+                .get(&o.archetype)
+                .or_else(|| a.equipment.get(&o.archetype).map(|e| &e.root)),
             _ => a.equipment.get(&o.archetype).map(|e| &e.root),
         };
         root.map(|r| {
@@ -321,6 +339,21 @@ impl ObjectView for World {
             .equipped
             .as_ref()
             .map(|e| e.cloak_percent)
+    }
+
+    fn veilborn(&self, object: &ClientObject) -> bool {
+        let Some(o) = object.handle.and_then(|h| self.get(h)) else {
+            return false;
+        };
+        let a = &self.data().archetypes;
+        match o.kind {
+            ObjectKind::Ship => a.ships.get(&o.archetype).is_some_and(|s| s.eq_obj.veilborn),
+            ObjectKind::Solar => a
+                .solars
+                .get(&o.archetype)
+                .is_some_and(|s| s.eq_obj.veilborn),
+            _ => false,
+        }
     }
 }
 

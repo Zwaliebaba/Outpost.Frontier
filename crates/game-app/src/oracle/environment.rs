@@ -340,3 +340,100 @@ pub fn gate_tunnel_line(
     j.end_array();
     j.finish()
 }
+
+/// The `spacecam` record `OracleOnSpaceCamera` writes as the scene's draw
+/// begins (the escorts' draw, D1435): the camera's position, orientation
+/// (its world matrix by rows), half field of view in x, near plane and the
+/// draw range.
+#[must_use]
+pub fn space_camera_line(
+    frame: u32,
+    camera: &neuron_client::ui::camera::Camera,
+    draw_range: f32,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "spacecam");
+    j.begin_array("pos");
+    for v in [camera.world_pos.x, camera.world_pos.y, camera.world_pos.z] {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.begin_array("orient");
+    for row in camera.world.m {
+        for v in row {
+            j.item_float(v);
+        }
+    }
+    j.end_array();
+    j.float("half_fov_x", camera.half_fov_x_deg)
+        .float("near", camera.z_near)
+        .float("range", draw_range);
+    j.finish()
+}
+
+/// The `spaceobj` record of an object the scene's object pass looked at
+/// (`OracleOnEnqueue`): its id and kind, position, distance from the
+/// camera, whether it is drawn, the render distance (-1: the port keeps
+/// none) and its `LodPick`; `model` is the port's own (false: the object
+/// has no model to draw).
+#[must_use]
+pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "spaceobj")
+        .uint("id", note.id)
+        .int("kind", note.kind);
+    j.begin_array("pos");
+    for v in note.pos {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.begin_array("orient");
+    for row in note.orient {
+        for v in row {
+            j.item_float(v);
+        }
+    }
+    j.end_array();
+    j.float("dist", note.dist)
+        .bool("queued", note.queued)
+        .float("render", -1.0)
+        .float("lod", note.lod)
+        .bool("model", note.model);
+    // D1437: the cloak's instance value, as the C++ record's `ival`.
+    if let Some(bits) = note.ival {
+        j.uint("ival", bits);
+    }
+    j.finish()
+}
+
+/// The `fxobj` record `OracleOnEffectWalk` writes for each particle effect
+/// the effects' walk looks at (the combat scene's explosion, D2036): its
+/// bucket and type, visual effect, local translation and engine index,
+/// the visibility answer, the head's flags and the particle effect's
+/// radius, run time left, flags and LOD blend.
+#[must_use]
+pub fn effect_walk_line(
+    frame: u32,
+    note: &neuron_client::render::effects::set::WalkNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "fxobj")
+        .int("bucket", i32::try_from(note.bucket).unwrap_or(-1))
+        .uint("type", u32::try_from(note.type_id).unwrap_or(u32::MAX))
+        .str_bytes("vis", &note.vis);
+    j.begin_array("pos");
+    for v in note.pos {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.int("instance", note.instance)
+        .bool("visible", note.visible)
+        .uint("flags", u32::from(note.flags))
+        .float("radius", note.radius)
+        .float("run_time", note.run_time)
+        .uint("pflags", u32::from(note.pflags))
+        .float("lod", note.lod);
+    j.finish()
+}

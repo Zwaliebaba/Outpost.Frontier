@@ -115,3 +115,131 @@ fn a_switch_out_without_the_ship_only_logs() {
     assert_eq!(r.player.pending_jump_system, 0);
     assert!(r.unported.is_empty() && r.unported_effects.is_empty());
 }
+
+/// `a_jump_through_a_gate_switches_the_ship_to_its_system`: the player's
+/// ship leaves through one of Cinderwell's jump gates. The jump takes the
+/// gate's `jumpeffect.ini` timings, reaches the switch with the gate's
+/// destination, waits there for the server's jump-in order, and the
+/// switch moves the ship into the destination system.
+#[test]
+fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
+    use game_app::jump::{JUMP_TYPE_BITS, JumpStep, load_jump_effects, switch_system};
+    use game_sim::object::KindData;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let gate = world.load_system_solars(system).into_iter().find(|&h| {
+        world.get(h).is_some_and(|o| {
+            o.simple.type_bits & JUMP_TYPE_BITS != 0
+                && matches!(&o.data, KindData::Solar(s) if s.dest_system != 0)
+        })
+    });
+    let Some(gate) = gate else {
+        panic!("Cinderwell has a jump gate");
+    };
+    let (gate_id, dest) = {
+        let o = world.get(gate).expect("gate");
+        let KindData::Solar(s) = &o.data else {
+            unreachable!()
+        };
+        (o.simple.id, s.dest_system)
+    };
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(0.0, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    // The player's own ship (owner 1, the connection the frame passes),
+    // whose actions the single-player client updates.
+    world.get_mut(ship).expect("ship").simple.owner_player = 1;
+    let mut r = ClientReceiver::new(false);
+    r.player.character_id = id;
+    r.objects.physics_active = true;
+    r.jumps.descs = load_jump_effects(&Host::new(outdir().join("data")), b"fx\\jumpeffect.ini");
+    assert!(!r.jumps.descs.is_empty(), "the jump effects load");
+    for (oid, kind, h) in [
+        (id, ClientObjectKind::Ship, ship),
+        (gate_id, ClientObjectKind::Solar, gate),
+    ] {
+        r.objects.register(
+            ClientObject {
+                id: oid,
+                kind,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    let out = SystemSwitchOut {
+        field_00: id,
+        field_04: gate_id,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(out.into()));
+    let jump = r.jumps.ships.get(&id).copied().expect("the jump began");
+    assert_eq!((jump.state, jump.dest_system), (1, dest));
+    println!(
+        "jump out {} s, tunnel {} s",
+        jump.jump_out_time, jump.jump_out_tunnel_time
+    );
+    // `Action_JumpOut`: over the jump-out time the ship moves into the
+    // gate's jump-out frame, then the action is done.
+    let frame = world
+        .jump_out_frame(gate)
+        .expect("the gate's jump-out hardpoint");
+    assert!(world.jump_out_state(ship).is_some(), "the jump-out action");
+    let frames = (jump.jump_out_time * 30.0) as u32 + 10;
+    for _ in 0..frames {
+        let _ = game_app::space_frame::simulate(
+            &mut world,
+            &r.objects,
+            system,
+            1,
+            1.0 / 30.0,
+            &mut Vec::new(),
+        );
+    }
+    let at = world.get(ship).expect("ship").engine.position;
+    let dist = |a: Vector, b: Vector| {
+        let d = |p: f32, q: f32| f64::from(p) - f64::from(q);
+        (d(a.x, b.x).powi(2) + d(a.y, b.y).powi(2) + d(a.z, b.z).powi(2)).sqrt()
+    };
+    let path = dist(Vector::new(0.0, 0.0, 0.0), frame.0);
+    let gap = dist(at, frame.0);
+    println!("{path:.0} m to the gate's frame, {gap:.1} m short at the end");
+    // Past the duration the action ends without a last beam, so the last
+    // eased step stops just short of the frame.
+    assert!(gap < path * 0.001, "the ship ends at the gate's frame");
+    assert!(
+        world.jump_out_state(ship).is_none(),
+        "the done action is removed"
+    );
+    let handle = |q: u32| (q == id).then_some(ship);
+    let mut steps = Vec::new();
+    for _ in 0..30 * 20 {
+        let mut rand = r.objects.rand.clone();
+        steps.extend(r.jumps.update(&mut rand, 1.0 / 30.0, id, &handle));
+        r.objects.rand = rand;
+    }
+    assert_eq!(
+        steps,
+        [
+            JumpStep::PlayerCamera,
+            JumpStep::EnterTunnel { ship },
+            JumpStep::FadeOut,
+            JumpStep::PendingSystem(dest),
+            JumpStep::FadeIn
+        ]
+    );
+    assert_eq!(
+        r.jumps.ships[&id].state, 3,
+        "it waits for the jump-in order"
+    );
+    assert!(switch_system(&mut world, ship, dest, |w| w.load_system(dest)));
+    assert_eq!(world.get(ship).expect("ship").physical.system, dest);
+}

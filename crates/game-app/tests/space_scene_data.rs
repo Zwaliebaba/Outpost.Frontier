@@ -140,6 +140,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         stars: true,
         objects: true,
         ships: true,
+        debris: true,
         solar: true,
         planets: true,
         sun: true,
@@ -158,6 +159,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         now: 0.0,
         draw_range: 20_000.0,
         fields: None,
+        pieces: &[],
     };
     scene.update(&mut engine, &frame);
     assert!(
@@ -266,4 +268,113 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
     scene.release(&mut engine);
     let report = engine.frame(FrameInput::idle(0.016), &mut camera);
     assert_eq!(report.models, 0, "everything released");
+}
+
+/// D1438: a piece split off an object draws the part it took from the
+/// owner's model (`DetachInstance`). The cruiser's model gives up a part:
+/// the part leaves its parent's joint and becomes a model of its own, the
+/// owner's tree no longer holds it, and the piece outlives the owner's
+/// model (its own archetype and material references). A name the model
+/// lacks detaches nothing.
+#[test]
+fn a_models_part_detaches_as_a_model_of_its_own() {
+    let root = outdir();
+    if !root.join("data/SHIPS").exists() {
+        println!("notice: outdir/ has no data; nothing was detached");
+        return;
+    }
+    let mut engine = engine(&root);
+    let model = engine
+        .create_model(br"ships\liberty\li_cruiser\li_cruiser.cmp")
+        .expect("the cruiser's model");
+    let owner_root = engine.model_root(model).expect("its root");
+    let tree = |engine: &mut Engine<RecordingBackend>, root| {
+        engine.instances().with_scene(|scene| {
+            let mut out = Vec::new();
+            let mut stack = vec![root];
+            while let Some(i) = stack.pop() {
+                out.push((i, scene.instance_name(Some(i)).1));
+                let mut cursor = None;
+                while let Some(c) = scene.related_instance(Some(i), 1, cursor) {
+                    stack.push(c);
+                    cursor = Some(c);
+                }
+            }
+            out
+        })
+    };
+    let parts = tree(&mut engine, owner_root);
+    let &(part, crc) = parts
+        .iter()
+        .find(|&&(i, crc)| i != owner_root && crc != 0)
+        .expect("the cruiser has named parts");
+    assert_eq!(
+        engine.detach_model_part(model, 0x1234_5678),
+        None,
+        "no such part"
+    );
+    let piece = engine.detach_model_part(model, crc).expect("the part");
+    assert_eq!(engine.model_root(piece), Some(part));
+    assert!(
+        engine
+            .instances()
+            .with_scene(|s| s.instance_parent(Some(part)))
+            .is_none(),
+        "the part left its joint"
+    );
+    let left = tree(&mut engine, owner_root);
+    assert!(
+        left.iter().all(|&(i, _)| i != part),
+        "the owner lost the part"
+    );
+    assert_eq!(left.len() + tree(&mut engine, part).len(), parts.len());
+    engine.destroy_model(model);
+    let (radius, _) = engine.model_extent(piece);
+    assert!(radius > 0.0, "the piece outlives the owner's model");
+    engine.destroy_model(piece);
+}
+
+/// D1438: the explosion's innards debris (`CreateDebrisGameobjFromArch`) is
+/// a plain object of a `[Simple]` archetype, such as `simple_depot_debris04`.
+/// Its model is the simple's `DA_archetype`, which the client's engine
+/// loads, and a station's split piece (an object of its solar's archetype)
+/// still finds no file of its own (its part is detached from the owner's
+/// model instead).
+#[test]
+fn innards_debris_takes_its_simples_model() {
+    use game_app::objects::ObjectView;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was drawn");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let simple = create_id(b"simple_depot_debris04");
+    let h = world
+        .create_simple_object(system, simple, Vector::new(0.0, 0.0, 0.0))
+        .expect("the debris object");
+    let object = ClientObject {
+        id: 0,
+        kind: ClientObjectKind::Object,
+        archetype: simple,
+        handle: Some(h),
+        remote_physics: false,
+    };
+    let file = world.model_file(&object).expect("the simple's model file");
+    assert!(!file.is_empty());
+    let mut engine = engine(&root);
+    assert!(
+        engine.create_model(&file).is_ok(),
+        "{} loads",
+        String::from_utf8_lossy(&file)
+    );
 }

@@ -17,8 +17,7 @@
 //! the server's reason for an empty board). Left for later (D1211): the
 //! accept button's request and its answer (`OnAcceptResult`, the close it
 //! asks of `Update`), the video's texture swap, the result callback and
-//! the navigation bar's close (`NavBarCloseService`), and the mad-lib
-//! values the offers' texts carry (D1212).
+//! the navigation bar's close (`NavBarCloseService`).
 
 use game_sim::protocol::base_props::MissionVendorProperties;
 use game_sim::protocol::fmtstr::FmtStr;
@@ -773,7 +772,8 @@ impl Widget for NnMissionVendor {
                 msg: 0x26, from, ..
             } => {
                 if Some(from) == self.close_button {
-                    // The callback and `NavBarCloseService(false)`: D1211.
+                    // The result callback: D1211.
+                    crate::base::nav_services::close_open_service(ui, false);
                     ui.lend(id, self, |ui| delete_self(ui, id));
                 } else if Some(from) == self.accept_button {
                     // The accept (the callback and `IServer::MissionResponse`
@@ -818,12 +818,13 @@ pub fn open(ui: &mut Ui, input: MissionVendorInput) -> Option<NodeId> {
 
 /// `NN_MissionVendor::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s
 /// close (0x10, which the cancel stack sends) deletes the window with its
-/// children; any other event is not taken. (The callback and
-/// `NavBarCloseService(false)` before it: D1211.)
+/// children after the navigation bar's close (`NavBarCloseService(false)`);
+/// any other event is not taken. (The result callback before them: D1211.)
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
     }
+    crate::base::nav_services::close_open_service(ui, false);
     delete_self(ui, id);
     true
 }

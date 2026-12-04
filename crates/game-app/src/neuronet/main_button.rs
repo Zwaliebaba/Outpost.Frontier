@@ -522,8 +522,8 @@ impl NnMainButton {
         if Some(button) == self.open_button {
             return;
         }
-        // `NavBarCloseService(true)`: the navigation bar's service tab
-        // (D1135).
+        // `NavBarCloseService(true)`: the navigation bar's open service tab.
+        crate::base::nav_services::close_open_service(ui, true);
         if self.open_button.is_some() {
             self.queued_panel_id = panel_id;
             self.queued_button = Some(button);
@@ -838,10 +838,11 @@ impl Widget for NnMainButton {
         base::on_delete(ui, id, &mut self.control);
     }
     /// `NN_MainButton::Update`: the base update, the slide and the scale
-    /// (with their finish handlers), then the inventory re-open once the
-    /// dealer window has gone, or while it is still there. The multiplayer
-    /// forced mission log, the story star's tick and the voice queue are
-    /// D1135's.
+    /// (with their finish handlers), the story star's tick (the client's,
+    /// asked as `StoryStarTick` is called: decision O70), then the
+    /// inventory re-open once the dealer window has gone, or while it is
+    /// still there. The multiplayer forced mission log and the voice queue
+    /// are D1135's.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let dt = ui.frame_time;
@@ -851,6 +852,7 @@ impl Widget for NnMainButton {
         if self.scaler.update(ui, dt) {
             self.on_scale_finished(ui, id);
         }
+        ui.request(crate::client::ClientRequest::StoryStarTick);
         for after in [true, false] {
             let flag = if after {
                 self.inventory_after_dealer
@@ -1028,8 +1030,8 @@ pub fn has_active_panel(ui: &Ui, window: Option<NodeId>) -> bool {
 
 /// `NN_MainButton::ResetPanel` on the bar (`G_NnMainButton`, found by its
 /// name): the open button hidden and forgotten, the scaled background
-/// deleted. The panel's window stays. (The mover's `Finish`, which jumps
-/// a running slide to its end, is D2023's.)
+/// deleted, then the mover's `Finish`, which jumps a running slide to its
+/// end and runs its finish handler. The panel's window stays.
 pub fn reset_panel(ui: &mut Ui) {
     let Some(bar) = ui.find_by_name(CLASS) else {
         return;
@@ -1046,6 +1048,15 @@ pub fn reset_panel(ui: &mut Ui) {
     if let Some(background) = background {
         ui.delete_tree(background);
     }
+    // `ButtonMover::Finish`: a running slide ends at once, with its
+    // finish handler.
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(b) = w.as_any_mut().downcast_mut::<NnMainButton>()
+            && b.mover.finish(ui)
+        {
+            b.on_move_finished(ui, bar);
+        }
+    });
 }
 
 /// `NN_MainButton::FreeScaledBackground` on the bar (`G_NnMainButton`, found

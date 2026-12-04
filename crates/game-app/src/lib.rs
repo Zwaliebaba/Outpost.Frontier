@@ -38,6 +38,7 @@ pub mod hud_camera;
 pub mod hud_events;
 pub mod input_router;
 pub mod intro;
+pub mod jump;
 pub mod keymap;
 pub mod loading_screen;
 pub mod login;
@@ -76,6 +77,7 @@ pub mod story_star_model;
 pub mod sun_effect;
 pub mod table_layouts;
 pub mod timing;
+pub mod tradelane;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
@@ -135,6 +137,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::engine::{EngineConfig, FrameInput, windows::create_engine};
     use neuron_client::platform::window::{Pump, Window, pump};
     use neuron_client::platform::{dpapi::Dpapi, known_folder, machine, registry};
+    use neuron_client::render::ff::device::Backend as _;
     use neuron_client::user_state::{LEGACY_REGISTRY_KEY, UserPaths};
     use neuron_client::window::{DisplayMode, WindowEvent};
     use neuron_core::time::InstantClock;
@@ -263,6 +266,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     {
         engine.apply_high_detail_textures(perf.options[index].applied);
     }
+    if let Some(applied) = &applied
+        && let Some(index) = perf_options::PerfOptions::find(b"gamma_ramp")
+        && applied.contains(&index)
+        && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
+    {
+        engine.apply_gamma(gamma);
+    }
     // `LoadClientDataValue`'s `sounds` and `voices` keys
     // (`LoadClientSoundArchIni`, `LoadClientVoicesIni`) and
     // `audio\SoundCFG.ini`: the client's sound archetypes and voice profiles.
@@ -275,6 +285,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     )?;
     for notice in &engine.notices[notices..] {
         writeln!(out, "engine: {notice}")?;
+    }
+    match engine.audio_device() {
+        Some(device) => writeln!(
+            out,
+            "audio: device with {} output channels (mask 0x{:x}) at {} Hz, X3DAudio {}, reverb {}",
+            device.output_channels(),
+            device.channel_mask(),
+            device.sample_rate(),
+            device.has_x3daudio(),
+            device.has_reverb()
+        )?,
+        None => writeln!(out, "audio: no device")?,
     }
     // InitializeEngine's interface windows: the briefing's parent, the
     // group-request window, the tool tip and the rollover.
@@ -308,6 +330,54 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // makes it on entering a room).
         base::nav_bar::register(&mut ui.factory);
         boot_interface::create(ui);
+    }
+    // InitializeEngine's first run (no current PerfOptions.ini):
+    // `SeedGraphicsDefaults` and `ApplyChangedPerfOptions`, so the options
+    // take optlist.ini's defaults under the machine's graphics score (the
+    // RtcSlider's rtc_performance among them). The port's renderer answers
+    // the score's and the rows' device questions as a Direct3D 12 device
+    // does: hardware transform and lighting, a gamma ramp (the final blit,
+    // T1) and environment maps; the machine's speed is taken as above
+    // 1000 MHz, unmeasured (D533).
+    if applied.is_none()
+        && let Some(ui) = engine.ui_mut()
+    {
+        let before = perf.clone();
+        let list = ui.services.data_file(b"interface/optlist.ini");
+        let ctx = nn_preferences::PreferencesContext {
+            perf: perf.clone(),
+            transform_ability: 1,
+            gamma_ability: 1,
+            environment_map_ability: 1,
+            ..nn_preferences::PreferencesContext::default()
+        };
+        let score =
+            perf_options::machine_graphics_level(1, 0, perf_options::SEED_MACHINE_SPEED_MHZ);
+        perf = nn_preferences::PreferencesState::seed_graphics_defaults(
+            ui,
+            ctx,
+            list.as_deref(),
+            score,
+        );
+        let _ = perf.apply_changed();
+        let changed = |name: &[u8]| {
+            perf_options::PerfOptions::find(name).filter(|&i| {
+                before.options[i].applied.to_bits() != perf.options[i].applied.to_bits()
+            })
+        };
+        // The options the start-up applies, as the seed changed them.
+        if let Some(index) = changed(b"mouse_speed") {
+            let speed = perf.options[index].applied;
+            window.with_mouse(|m, _| m.apply_speed_option(speed));
+        }
+        if let Some(index) = changed(b"high_detail_textures") {
+            engine.apply_high_detail_textures(perf.options[index].applied);
+        }
+        if let Some(index) = changed(b"gamma_ramp")
+            && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
+        {
+            engine.apply_gamma(gamma);
+        }
     }
     // SavePerfOptions with the mode the device took.
     if let Err(e) = paths
@@ -396,6 +466,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.hud_ini = hud_ini;
     cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
     // What the preferences window reads that the start-up knows; the key
     // names, the device's modes and abilities are not given yet (D1111).
     cx.set_perf_options(perf.clone());
@@ -482,9 +556,33 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             t.mark(phase);
         }
     };
-    let report_timing = |timer: &Option<oracle::timing::PhaseTimer>, out: &mut dyn Write| {
+    // The summary on the console, and in an oracle run the slow frames'
+    // lines in the port-only `frames.jsonl`.
+    let report_timing = |timer: &Option<oracle::timing::PhaseTimer>,
+                         out: &mut dyn Write,
+                         dir: Option<&std::path::Path>| {
         for line in timer.iter().flat_map(oracle::timing::PhaseTimer::summary) {
             let _ = writeln!(out, "{line}");
+        }
+        if let (Some(t), Some(dir)) = (timer, dir) {
+            let mut text = t.slow_lines().join("\n");
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let _ = std::fs::write(dir.join(oracle::timing::FILE), text);
+        }
+    };
+    // The end of a frame for the timer: its line, printed when slow.
+    let end_frame = |timer: &mut Option<oracle::timing::PhaseTimer>,
+                     out: &mut dyn Write,
+                     frame: u32,
+                     counters: neuron_client::render::ff::device::BackendCounters,
+                     rasterized: bool| {
+        if let Some(line) = timer
+            .as_mut()
+            .and_then(|t| t.end_frame(frame, counters, rasterized))
+        {
+            let _ = writeln!(out, "timing: {line}");
         }
     };
     loop {
@@ -514,13 +612,39 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     keymap: &cx.core.keymap,
                     held: &mut cx.core.held_keys,
                 };
+                // The windows' requests, served as each dispatch returns
+                // (decision O70), from the client's other fields.
+                let mut parts = client::RequestParts {
+                    link: &mut cx.core.link,
+                    session: &mut cx.core.session,
+                    now: &mut *cx.core.now,
+                    nn_screen_up: &mut cx.core.nn_screen_up,
+                    cursor_drawn: &mut cx.core.cursor_drawn,
+                    clock: &mut cx.core.clock,
+                    multiplayer: cx.core.multiplayer,
+                    scan_notice: &mut cx.core.scan_notice,
+                    sound_pauses: &mut cx.core.sound_pauses,
+                    scan_notice_good: cx.core.scan_notice_good,
+                    story_star: &mut cx.core.story_star,
+                    nn_main_button: cx.core.nn_main_button,
+                    nn_arrival_text: cx.core.nn_arrival_text,
+                    space: states.space_app(),
+                    hud_fires: &mut cx.core.hud_fires,
+                    services: &cx.core.services,
+                };
+                let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
+                                 fx: Option<&mut dyn fx_host::FxHost>,
+                                 request: Box<dyn std::any::Any>| {
+                    parts.serve(ui, fx, request);
+                };
                 let mut router = input_router::GameRouter::new(
                     &mut cx.interface,
                     &mut ime,
                     route,
                     cursor,
                     wheel,
-                );
+                )
+                .serving(&mut serve);
                 let pumped = w.pump_routed(&mut router);
                 let events = match &pumped {
                     Pump::Events(events) | Pump::Quit(_, events) => events,
@@ -530,11 +654,24 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 }
                 pumped
             };
+            // The sounds' pause or resume the dispatches' requests asked for.
+            client::apply_sound_pauses(&mut cx);
             cx.core.apply_script_events();
             match pumped {
                 Pump::Quit(code, _) => {
                     writeln!(out, "quit ({code})")?;
-                    report_timing(&timer, &mut out);
+                    report_timing(
+                        &timer,
+                        &mut out,
+                        cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+                    );
+                    if let Some(line) = cx
+                        .interface
+                        .audio_device()
+                        .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                    {
+                        writeln!(out, "{line}")?;
+                    }
                     return finish(&mut states, &mut cx, &mut out);
                 }
                 Pump::Events(events) => {
@@ -548,7 +685,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         } else if let Pump::Quit(code, _) = pump() {
             // The window is gone: the queue still has to see WM_QUIT.
             writeln!(out, "quit ({code})")?;
-            report_timing(&timer, &mut out);
+            report_timing(
+                &timer,
+                &mut out,
+                cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+            );
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
 
@@ -559,12 +707,27 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         frame::tick_client_frame(&mut frame_state, &mut states, &mut cx, dt);
         mark(&mut timer, 2);
         if cx.core.quit_posted {
-            report_timing(&timer, &mut out);
+            report_timing(
+                &timer,
+                &mut out,
+                cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+            );
+            if let Some(line) = cx
+                .interface
+                .audio_device()
+                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+            {
+                writeln!(out, "{line}")?;
+            }
             return finish(&mut states, &mut cx, &mut out);
         }
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
         // quit): the window goes as on a close request, and the next pump
         // sees WM_QUIT.
+        // `ApplyGammaRampOption` from the preferences' `SetPerfOptionValue`.
+        if let Some(gamma) = cx.core.services.borrow_mut().gamma.take() {
+            cx.interface.apply_gamma(gamma);
+        }
         if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
             && let Some(w) = window.take()
         {
@@ -573,7 +736,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // The intro menu entered a state this frame: the C++ returns before
         // `BeginClientRenderFrame`, so the frame is neither drawn nor
         // presented and the screen keeps the frame before it.
+        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         if std::mem::take(&mut cx.core.skip_frame_draw) {
+            let counters = cx.interface.device().backend.counters();
+            end_frame(&mut timer, &mut out, cx.core.frame, counters, false);
             continue;
         }
         let mut input = FrameInput {
@@ -582,13 +748,25 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: true,
+            sounds_ticked,
+            // The states tick the material animations where the C++'s do.
+            materials_ticked_by_states: true,
             fade: None,
+            clear: None,
         };
         // The current state's effects (the space state's
         // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
         // states' frames are the plain ones.
         // The space state's active camera, else the still one.
         let mut scene_camera = states.scene_camera();
+        // `GameCameraClear`: the space camera's colour, with the letterbox
+        // showing the bars black.
+        input.clear = states
+            .scene_clear_color()
+            .map(|colour| neuron_client::engine::CameraClear {
+                colour,
+                letterbox: cx.core.cinema.letterbox.visible(),
+            });
         // `DrawFade(camera)` after the interface: the space state's (with the
         // space camera) and the base's (with the room camera), the two
         // states that step the fade, while the server's tick runs.
@@ -603,6 +781,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // With the client's objects the effects follow (the session's
         // world, read only, beside the borrowed engine).
         let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+        let tunnel = cx.core.link.as_ref().and_then(|l| {
+            l.receiver
+                .jumps
+                .player_tunnel(l.receiver.player.character_id)
+        });
         let view = cx
             .core
             .session
@@ -616,6 +799,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         effects,
                         objects,
                         view,
+                        tunnel,
                     })
                 }
                 _ => space_effects::Frame::Free(effects),
@@ -641,7 +825,29 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         cx.interface.device().rasterize = rasterize;
         let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
         cx.interface.device().rasterize = true;
+        // `OracleOnEffectWalk`: the walk's particle effects join the
+        // scene's records the next dump writes (D2036).
+        if let Some(effects) = states.scene_effects() {
+            let notes = effects.particles.notes.take();
+            if let Some(run) = cx.core.oracle.as_mut() {
+                let at = run.script.frame();
+                for note in notes.iter().flatten() {
+                    run.script
+                        .scene_record(oracle::environment::effect_walk_line(at, note));
+                }
+                effects.particles.notes = Some(Vec::new());
+            }
+        }
+        // The audio device's failed calls, the first of each (the console
+        // is the only place they show).
+        if let Some(device) = cx.interface.audio_device_mut() {
+            for line in device.take_failure_reports() {
+                writeln!(out, "{line}")?;
+            }
+        }
         mark(&mut timer, 3);
+        let counters = cx.interface.device().backend.counters();
+        end_frame(&mut timer, &mut out, cx.core.frame, counters, rasterize);
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run

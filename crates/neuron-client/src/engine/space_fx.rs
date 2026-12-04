@@ -13,7 +13,9 @@ use neuron_core::fx_data::NodeClass;
 
 use crate::render::effects::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
 use crate::render::ff::device::Backend;
+use crate::render::ff::state::PipelineProperty;
 use crate::render::particles::EffectError;
+use neuron_core::image::format::PixelFormat;
 
 use crate::render::appearance::Camera;
 
@@ -77,8 +79,10 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// `LoadSolarStarArchIni`: the star sphere's shape database loaded from
     /// `path` (`solar\\StarArch.ini`, `G_StarSphereShapeDB.Load`); false
-    /// when the file does not open. The pipeline state 4 the reference
-    /// sets around the load is not modelled.
+    /// when the file does not open. The load runs with pipeline state 4
+    /// (`TextureAllow32Bit`) on and restores it after, as the reference
+    /// does: the suns' textures keep their 32-bit formats (the glows'
+    /// A8R8G8B8) whatever the `high_detail_textures` option set.
     pub fn load_star_shapes(&mut self, path: &[u8]) -> bool {
         let Some(data) = self.data.as_ref() else {
             return false;
@@ -87,8 +91,16 @@ impl<B: Backend + 'static> Engine<B> {
             return false;
         };
         let mut side = self.render.borrow_mut();
+        let state = &mut side.stack.shading.device.state;
+        let saved = state.pipeline(PipelineProperty::TextureAllow32Bit);
+        state.set_pipeline(PipelineProperty::TextureAllow32Bit, 1);
         let mut lib = StackShapes::new(&mut side.stack, data);
         self.star_shape_db.load(&file.data, &mut lib);
+        side.stack
+            .shading
+            .device
+            .state
+            .set_pipeline(PipelineProperty::TextureAllow32Bit, saved);
         true
     }
 
@@ -123,6 +135,18 @@ impl<B: Backend + 'static> Engine<B> {
             uv: [shape.u0, shape.v0, shape.u1, shape.v1],
             has_alpha,
         })
+    }
+
+    /// The pixel format the pipeline gave a star shape's frame-0 texture
+    /// (what the oracle's `texformat` record reads in `ProbeShapeAlpha`);
+    /// `None` without the shape or its texture.
+    pub fn star_shape_format(&mut self, name: &[u8]) -> Option<PixelFormat> {
+        let shape = *self.star_shape_db.find(name)?;
+        let data = self.data.as_ref()?;
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        let texture = shape.gpu_handle(&mut lib, 0);
+        side.stack.shading.pipeline().texture_format(texture).ok()
     }
 
     /// The particle system for the space effects' calls.

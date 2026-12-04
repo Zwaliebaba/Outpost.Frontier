@@ -1679,3 +1679,38 @@ fn outside_single_player_a_separated_group_goes_in_place() {
     assert!(world.get(station).unwrap().physical.part_map.len() < parts_before);
     assert_eq!(world.objects_in(system).len(), objects_before, "no piece");
 }
+
+/// `CEqObj::create_behavior_interface(Owner, GraphId)` (the local player's
+/// ship of `SpawnPlayerShip`'s slot 92): the first call constructs the
+/// manager, with its draws, and gives it the graph; `GetBehaviorManager`
+/// afterwards finds it and draws nothing, so the server's `SpaceEnter`
+/// adds no draws for a ship the client has already given its manager.
+#[test]
+fn a_behavior_interface_is_built_once_with_its_graph() {
+    use game_sim::ai::state_graph::GraphType;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no manager");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let graph = world.data().state_graphs.find(b"Player", GraphType::Leader);
+    assert!(graph >= 0, "the Player graph");
+
+    neuron_core::rng::log_draws(true);
+    assert!(world.create_behavior_interface(ship, graph));
+    let built = neuron_core::rng::take_draws().len();
+    assert!(world.ensure_behavior_manager(ship));
+    assert!(world.create_behavior_interface(ship, graph));
+    let again = neuron_core::rng::take_draws().len();
+    neuron_core::rng::log_draws(false);
+
+    println!("draws: {built} to build, {again} after");
+    // The constructor's own: the pathfind manager's three, the system
+    // manager's and the behaviour manager's three.
+    assert!(built >= 7, "{built}");
+    assert_eq!(again, 0);
+    let m = world.behavior_manager(ship).expect("a manager");
+    assert_eq!(m.state.state_graph.as_ref().map(|g| g.id), Some(graph));
+}

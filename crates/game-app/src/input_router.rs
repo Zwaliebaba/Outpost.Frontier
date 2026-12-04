@@ -57,6 +57,22 @@ pub trait InputTarget {
     fn ime_char(&mut self, unit: u16, ime: &mut dyn ImeContext) -> bool;
     /// `IMEFocus::OnSetFocus` (`gained`) or `OnKillFocus`.
     fn window_focus(&mut self, gained: bool, ime: &mut dyn ImeContext);
+    /// `f` on the interface and the engine's particle system and sounds
+    /// together, for a dispatch whose served requests act on both (the
+    /// HUD's fire commands, decision O70); false without an interface. The
+    /// default lends no effects.
+    fn with_ui_and_fx(
+        &mut self,
+        f: &mut dyn FnMut(&mut Ui, &mut dyn crate::fx_host::FxHost),
+    ) -> bool {
+        match self.ui() {
+            Some(ui) => {
+                f(ui, &mut crate::fx_host::no_fx());
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// The engine's boxes use the IME context the engine was given (the same
@@ -64,6 +80,20 @@ pub trait InputTarget {
 impl<B: Backend + 'static> InputTarget for Engine<B> {
     fn ui(&mut self) -> Option<&mut Ui> {
         self.ui_mut()
+    }
+
+    /// The interface taken out of the engine for the call
+    /// ([`Engine::with_ui_taken`]), so the effects host, which borrows the
+    /// whole engine, can stand beside it.
+    fn with_ui_and_fx(
+        &mut self,
+        f: &mut dyn FnMut(&mut Ui, &mut dyn crate::fx_host::FxHost),
+    ) -> bool {
+        self.with_ui_taken(|ui, engine| {
+            let mut fx = crate::fx_host::EngineHosts(engine.effects_host());
+            f(ui, &mut fx);
+        })
+        .is_some()
     }
 
     fn input_done(&mut self) {
@@ -112,6 +142,9 @@ pub struct GameRouter<'a> {
     wheel: i32,
     /// Events and messages the handlers took.
     pub taken: usize,
+    /// The client's server of the windows' requests (decision O70), run
+    /// after each handler of a dispatch; none leaves them queued.
+    serve: Option<&'a mut crate::client::ServeFx<'a>>,
 }
 
 /// `BindingMatchesState`: the command's state bits for the record's key
@@ -153,16 +186,39 @@ impl<'a> GameRouter<'a> {
             cursor,
             wheel,
             taken: 0,
+            serve: None,
         }
+    }
+
+    /// The router with the client's server of the windows' requests: what
+    /// a handler asked of the client is served as soon as the handler
+    /// returns (decision O70), as the reference's handler made the call
+    /// inside it.
+    #[must_use]
+    pub fn serving(mut self, serve: &'a mut crate::client::ServeFx<'a>) -> Self {
+        self.serve = Some(serve);
+        self
     }
 
     /// `HudDispatchCommand(msg, mode)` on the interface.
     fn dispatch(&mut self, msg: u32, mode: i32) -> bool {
         let events = self.route.events;
-        let taken = self
-            .target
-            .ui()
-            .is_some_and(|ui| hud_events::dispatch(ui, events, msg, mode));
+        let taken = match self.serve.as_deref_mut() {
+            None => self
+                .target
+                .ui()
+                .is_some_and(|ui| hud_events::dispatch(ui, events, msg, mode)),
+            Some(serve) => {
+                let mut taken = false;
+                self.target.with_ui_and_fx(&mut |ui, fx| {
+                    let mut each = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+                        serve(ui, Some(&mut *fx), request);
+                    };
+                    taken = hud_events::dispatch_serving(ui, events, msg, mode, Some(&mut each));
+                });
+                taken
+            }
+        };
         self.target.input_done();
         taken
     }
@@ -440,6 +496,86 @@ mod tests {
         });
         map.active.push(0);
         map
+    }
+
+    /// A window that every ray hits and that asks the client for its
+    /// button's index on each mouse event.
+    struct Asker;
+
+    impl neuron_client::ui::tree::Widget for Asker {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn hit_test(
+            &mut self,
+            _: &mut Ui,
+            _: neuron_client::ui::tree::NodeId,
+            _: neuron_core::math::Vector,
+        ) -> bool {
+            true
+        }
+        fn mouse_event(
+            &mut self,
+            ui: &mut Ui,
+            _: neuron_client::ui::tree::NodeId,
+            event: neuron_client::ui::message::MouseButton,
+        ) -> bool {
+            ui.request(event.field1());
+            true
+        }
+    }
+
+    /// Decision O70: what a window asks of the client in a dispatch is
+    /// served as its handler returns, before the router's next event.
+    #[test]
+    fn a_windows_request_is_served_when_its_handler_returns() {
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        let map = KeyMap::new();
+        let mut held = Vec::new();
+        let mut target = Target::new();
+        target
+            .ui
+            .create(
+                Box::new(Asker),
+                None,
+                None,
+                &mut neuron_client::ui::tree::Payload::None,
+            )
+            .expect("made");
+        let mut ime = NoIme;
+        let route = KeyRoute {
+            events: &events,
+            keymap: &map,
+            held: &mut held,
+        };
+        let served = RefCell::new(Vec::new());
+        let mut serve = |ui: &mut Ui,
+                         _: Option<&mut dyn crate::fx_host::FxHost>,
+                         request: Box<dyn std::any::Any>| {
+            let pending = ui.pending_requests();
+            served
+                .borrow_mut()
+                .push((*request.downcast::<i32>().expect("the test's"), pending));
+        };
+        let mut router =
+            GameRouter::new(&mut target, &mut ime, route, (12, 34), 0).serving(&mut serve);
+        for down in [true, false] {
+            router.mouse_event(MouseEvent::Button {
+                index: 0,
+                down,
+                double_click: false,
+            });
+        }
+        let served = served.into_inner();
+        assert!(!served.is_empty(), "the window was asked");
+        assert!(
+            served.iter().all(|&(_, pending)| pending == 0),
+            "{served:?}"
+        );
+        assert_eq!(target.ui.pending_requests(), 0);
     }
 
     #[test]

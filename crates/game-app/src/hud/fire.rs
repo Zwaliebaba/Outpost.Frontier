@@ -2,10 +2,12 @@
 //! `FireSeekerGuns` and `FireWeaponGroup`, `HudTarget::OnEvent`'s
 //! `USER_FIRE_FORWARD`): which launchers of the player's ship fire and at
 //! what point. Each becomes a [`FireRequest`], the arguments of the
-//! ship's `IObjAffect` slot 13 (`CliShipFireWeapons`), which the space
-//! state fires through its weapons (`WeaponsFx::fire_weapons`, the
-//! client's launchers, bolts and sounds) at the start of its next update
-//! (D1287).
+//! ship's `IObjAffect` slot 13 (`CliShipFireWeapons`), which the client
+//! fires through the space state's weapons (`WeaponsFx::fire_weapons`, the
+//! client's launchers, bolts and sounds) as the panel's handler returns,
+//! inside the dispatch (`ClientRequest::HudPanelCommands`, decision O70);
+//! a fire left by a panel's update goes through the space state's
+//! `after_interface`, before the local server's tick.
 
 use game_sim::equip::{EquipKind, types};
 use game_sim::object::{ObjHandle, World, class};

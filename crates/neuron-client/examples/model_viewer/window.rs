@@ -186,7 +186,10 @@ pub fn run(
             mouse: None,
             ui_input: Vec::new(),
             ui_updated: false,
+            sounds_ticked: false,
+            materials_ticked_by_states: false,
             fade: None,
+            clear: None,
         });
         if let Some(e) = viewer.engine.device().backend.errors.first() {
             return Err(format!("renderer: {e}"));

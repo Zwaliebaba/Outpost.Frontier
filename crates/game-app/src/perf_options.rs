@@ -19,8 +19,9 @@
 //! texture slot and pipeline state) at startup, the scene's options at
 //! space entry.
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
-//! `optlist.ini`'s defaults and the machine's graphics score) belongs to the
-//! options menu (P5) and is not run (divergence D533).
+//! `optlist.ini`'s defaults and the machine's graphics score,
+//! [`machine_graphics_level`]) runs when the file is not current
+//! (`crate::nn_preferences::PreferencesState::seed_graphics_defaults`).
 
 use neuron_core::ini::IniReader;
 use neuron_core::msvcrt::format_g;
@@ -34,6 +35,14 @@ pub const VERSION: f64 = 5.0;
 
 /// The number of options.
 pub const OPTION_COUNT: usize = 36;
+
+/// `ApplyGammaRampOption(value)`: below 0 (or NaN) nothing; else the
+/// display gamma `G_RenderGamma` = `value + 1`, which `RenderMgrApplyGamma`
+/// hands the renderer.
+#[must_use]
+pub fn gamma_of_option(value: f32) -> Option<f32> {
+    (value >= 0.0).then(|| (f64::from(value) + 1.0) as f32)
+}
 
 /// The options' names and the text IDs of their menu names, in the C++'s
 /// registration order (the order of applying and saving).
@@ -346,9 +355,57 @@ impl PerfOptions {
     }
 }
 
+/// The machine speed the first-run seed scores with (`Timing::GetMachineSpeed`):
+/// above the score's 1000 MHz threshold, unmeasured (`TestClockSpeed`
+/// samples the CPU's time-stamp counter; D533).
+pub const SEED_MACHINE_SPEED_MHZ: i32 = 1001;
+
+/// `ProbeMachineGraphicsLevel`: the machine's graphics score in
+/// `[0.25, 1]`, the lesser of the device's and the CPU's. A device without
+/// hardware transform and lighting (`transform`, `QueryDeviceAbility(4)`,
+/// 0) scores 0.75, or 0.5 under about 17 MiB of video memory
+/// (`video_memory`, `QueryDeviceAbility(3)`); the CPU scores 1 above
+/// 1000 MHz (`machine_speed`, `Timing::GetMachineSpeed`), else 0.75 (0.6
+/// without hardware transform and lighting), 0.6 under 800 MHz and 0.25
+/// under 700.
+#[must_use]
+pub fn machine_graphics_level(transform: u32, video_memory: u32, machine_speed: i32) -> f32 {
+    let mut gfx = 1.0_f32;
+    if transform == 0 {
+        gfx = 0.75;
+        if video_memory & 0xfff0_0000 < 0x0110_0000 {
+            gfx = 0.5;
+        }
+    }
+    let cpu = if machine_speed > 1000 {
+        1.0
+    } else if machine_speed < 700 {
+        0.25
+    } else if machine_speed < 800 || transform == 0 {
+        0.6
+    } else {
+        0.75
+    };
+    if gfx < cpu { gfx } else { cpu }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_machine_score_is_the_lesser_of_the_device_and_the_cpu() {
+        // Hardware transform and lighting: the CPU decides.
+        assert!((machine_graphics_level(1, 0, 2000) - 1.0).abs() < f32::EPSILON);
+        assert!((machine_graphics_level(1, 0, 1000) - 0.75).abs() < f32::EPSILON);
+        assert!((machine_graphics_level(1, 0, 799) - 0.6).abs() < f32::EPSILON);
+        assert!((machine_graphics_level(1, 0, 699) - 0.25).abs() < f32::EPSILON);
+        // Without it: 0.75, or 0.5 under about 17 MiB, against a CPU of 0.6
+        // up to 1000 MHz.
+        assert!((machine_graphics_level(0, 32 << 20, 2000) - 0.75).abs() < f32::EPSILON);
+        assert!((machine_graphics_level(0, 16 << 20, 2000) - 0.5).abs() < f32::EPSILON);
+        assert!((machine_graphics_level(0, 32 << 20, 900) - 0.6).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn the_skip_latch_is_set_by_an_applied_value_below_a_half() {

@@ -491,6 +491,14 @@ pub fn close_open_service(ui: &mut Ui, notify: bool) {
     });
 }
 
+/// `NavBarHasServiceWindow`: with the NavBar, whether a base-service
+/// window (repair, ship dealer, news or mission vendor) is open.
+#[must_use]
+pub fn has_service_window(ui: &Ui) -> bool {
+    ui.find_by_name(b"NavBar").is_some()
+        && SERVICE_WINDOWS.iter().any(|w| ui.find_by_name(w).is_some())
+}
+
 /// `NavBarRefreshRepairTab(force)`: the NavBar's repair tab refreshed.
 pub fn refresh_bar_repair_tab(ui: &mut Ui, force: bool) {
     let Some(bar) = ui.find_by_name(b"NavBar") else {
@@ -723,5 +731,37 @@ mod tests {
         });
         close_open_service(&mut ui, true);
         with_bar(&mut ui, id, |nav, _| assert_eq!(nav.closing, None));
+    }
+
+    #[test]
+    fn the_service_windows_close_the_bar_s_open_tab() {
+        // The news' and the mission vendor's cancel, the repair's cancel:
+        // `NavBarCloseService(false)` before the window goes.
+        for (kind, class, on_event) in [
+            (
+                2,
+                neuronet::news::CLASS,
+                neuronet::news::on_event as fn(&mut Ui, NodeId, u32) -> bool,
+            ),
+            (
+                3,
+                neuronet::mission_vendor::CLASS,
+                neuronet::mission_vendor::on_event,
+            ),
+            (0xc, neuronet::repair::CLASS, neuronet::repair::on_event),
+        ] {
+            let mut ui = ui();
+            let tab = button(&mut ui, b"Service", kind, false);
+            let id = bar(&mut ui, vec![tab]);
+            with_bar(&mut ui, id, |nav, _| nav.buttons[0].open = true);
+            let window = ui
+                .create_by_class(Some(class), class, None, &mut Payload::None)
+                .expect("the window");
+            assert!(on_event(&mut ui, window, 0x10));
+            with_bar(&mut ui, id, |nav, _| {
+                assert_eq!(nav.closing, Some(0), "{kind:#x}")
+            });
+            assert!(ui.find_by_name(class).is_none());
+        }
     }
 }

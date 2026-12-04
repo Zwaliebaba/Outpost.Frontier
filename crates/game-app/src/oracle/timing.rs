@@ -2,16 +2,32 @@
 //! `OUTPOST_ORACLE_TIMING` set, the client's loop marks where each frame's
 //! time goes (the pacing sleep, the message pump, the client's tick, the
 //! engine's draw and present) and prints the totals and means when it
-//! ends. It writes no record and draws nothing from any `rand()`, so the
-//! oracle's files are the same with it on or off.
+//! ends. A frame whose pump, tick and draw take over [`SLOW_FRAME_MS`]
+//! gets a `slow-frame` line (its phases, whether it was rasterized, and
+//! the pipeline states and textures the renderer made in it), printed
+//! when it happens, the slowest again at the end, and in an oracle run
+//! written to the port-only `frames.jsonl`. It draws nothing from any
+//! `rand()`, so the oracle's compared files are the same with it on or off.
 
 use std::time::{Duration, Instant};
+
+use neuron_client::render::ff::device::BackendCounters;
 
 /// The variable that turns the timer on (any value but empty).
 pub const VARIABLE: &str = "OUTPOST_ORACLE_TIMING";
 
 /// The phases of a client frame, in loop order.
 pub const PHASES: [&str; 4] = ["pace", "pump", "tick", "draw"];
+
+/// A frame busier than this (pump, tick and draw; the pacing sleep left
+/// out) gets a `slow-frame` line.
+pub const SLOW_FRAME_MS: f64 = 50.0;
+
+/// The slowest frames the summary repeats.
+const SUMMARY_SLOWEST: usize = 10;
+
+/// The port-only file of an oracle run the slow frames are written to.
+pub const FILE: &str = "frames.jsonl";
 
 /// Where a frame's time goes, phase by phase.
 #[derive(Debug)]
@@ -20,6 +36,12 @@ pub struct PhaseTimer {
     longest: [Duration; PHASES.len()],
     frames: u64,
     since: Instant,
+    /// The open frame's time per phase.
+    current: [Duration; PHASES.len()],
+    /// The renderer's counters at the end of the last frame.
+    counted: BackendCounters,
+    /// The slow frames' lines with their busy time, in frame order.
+    slow: Vec<(Duration, String)>,
 }
 
 impl PhaseTimer {
@@ -31,6 +53,9 @@ impl PhaseTimer {
             longest: [Duration::ZERO; PHASES.len()],
             frames: 0,
             since: Instant::now(),
+            current: [Duration::ZERO; PHASES.len()],
+            counted: BackendCounters::default(),
+            slow: Vec::new(),
         }
     }
 
@@ -53,11 +78,58 @@ impl PhaseTimer {
     fn add(&mut self, phase: usize, spent: Duration) {
         if phase == 0 {
             self.frames += 1;
+            self.current = [Duration::ZERO; PHASES.len()];
         }
         if let Some(total) = self.totals.get_mut(phase) {
             *total += spent;
             self.longest[phase] = self.longest[phase].max(spent);
+            self.current[phase] += spent;
         }
+    }
+
+    /// The end of client frame `frame` (drawn and presented, or not drawn:
+    /// `rasterized` false), with the renderer's counters now: the frame's
+    /// `slow-frame` line when its pump, tick and draw took over
+    /// [`SLOW_FRAME_MS`], kept for the summary and [`Self::slow_lines`].
+    pub fn end_frame(
+        &mut self,
+        frame: u32,
+        counters: BackendCounters,
+        rasterized: bool,
+    ) -> Option<String> {
+        let made = BackendCounters {
+            pipelines: counters.pipelines.saturating_sub(self.counted.pipelines),
+            textures: counters.textures.saturating_sub(self.counted.textures),
+            texture_bytes: counters
+                .texture_bytes
+                .saturating_sub(self.counted.texture_bytes),
+            gpu_waits: counters.gpu_waits.saturating_sub(self.counted.gpu_waits),
+        };
+        self.counted = counters;
+        let busy: Duration = self.current[1..].iter().sum();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        if ms(busy) <= SLOW_FRAME_MS {
+            return None;
+        }
+        let line = format!(
+            "{{\"frame\":{frame},\"rec\":\"slow-frame\",\"ms\":{:.1},\"pump\":{:.1},\"tick\":{:.1},\"draw\":{:.1},\"rasterized\":{rasterized},\"pipelines\":{},\"textures\":{},\"texture_kb\":{},\"gpu_waits\":{}}}",
+            ms(busy),
+            ms(self.current[1]),
+            ms(self.current[2]),
+            ms(self.current[3]),
+            made.pipelines,
+            made.textures,
+            made.texture_bytes / 1024,
+            made.gpu_waits,
+        );
+        self.slow.push((busy, line.clone()));
+        Some(line)
+    }
+
+    /// The slow frames' lines, in frame order (`frames.jsonl`).
+    #[must_use]
+    pub fn slow_lines(&self) -> Vec<String> {
+        self.slow.iter().map(|(_, line)| line.clone()).collect()
     }
 
     /// The summary lines: the frame count and the whole time, then per
@@ -88,6 +160,15 @@ impl PhaseTimer {
                 ms(self.longest[i])
             ));
         }
+        let mut slowest: Vec<&(Duration, String)> = self.slow.iter().collect();
+        slowest.sort_by_key(|s| std::cmp::Reverse(s.0));
+        lines.push(format!(
+            "timing: {} frames over {SLOW_FRAME_MS} ms; the slowest:",
+            self.slow.len()
+        ));
+        for (_, line) in slowest.into_iter().take(SUMMARY_SLOWEST) {
+            lines.push(format!("timing: {line}"));
+        }
         lines
     }
 }
@@ -117,5 +198,35 @@ mod tests {
         assert!(lines[4].contains(" 60.0%"), "{}", lines[4]);
         assert!(lines[4].contains("60.00 ms/frame"), "{}", lines[4]);
         assert!(lines[2].contains("  0.0%"), "{}", lines[2]);
+        assert_eq!(lines[5], "timing: 0 frames over 50 ms; the slowest:");
+    }
+
+    #[test]
+    fn a_busy_frame_gets_a_line_with_what_the_renderer_made() {
+        let mut t = PhaseTimer::new();
+        let counters = |pipelines, textures| BackendCounters {
+            pipelines,
+            textures,
+            texture_bytes: textures * 4096,
+            gpu_waits: 1,
+        };
+        // A quick frame: no line, the counters taken.
+        t.add(0, Duration::from_millis(500));
+        t.add(2, Duration::from_millis(10));
+        assert_eq!(t.end_frame(1, counters(3, 2), true), None);
+        // The pacing sleep does not count; the rest does.
+        t.add(0, Duration::from_millis(30));
+        t.add(1, Duration::from_millis(1));
+        t.add(2, Duration::from_millis(20));
+        t.add(3, Duration::from_millis(40));
+        let line = t.end_frame(2, counters(10, 5), true).expect("a slow frame");
+        assert_eq!(
+            line,
+            "{\"frame\":2,\"rec\":\"slow-frame\",\"ms\":61.0,\"pump\":1.0,\"tick\":20.0,\"draw\":40.0,\"rasterized\":true,\"pipelines\":7,\"textures\":3,\"texture_kb\":12,\"gpu_waits\":0}"
+        );
+        assert_eq!(t.slow_lines(), std::slice::from_ref(&line));
+        let lines = t.summary();
+        assert_eq!(lines[5], "timing: 1 frames over 50 ms; the slowest:");
+        assert_eq!(lines[6], format!("timing: {line}"));
     }
 }

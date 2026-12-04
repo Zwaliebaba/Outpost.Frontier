@@ -138,11 +138,17 @@ impl OracleRun {
     ///
     /// When a file cannot be written.
     pub fn write(&self, iclient: &[String]) -> std::io::Result<()> {
+        let layout: Vec<String> = self
+            .layout
+            .iter()
+            .chain(self.script.scene_dumps())
+            .cloned()
+            .collect();
         let streams: [&[String]; 8] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
-            &self.layout,
+            &layout,
             iclient,
             &self.audio.lines,
             &self.effects,
@@ -174,6 +180,17 @@ pub trait OracleDevice {
     /// False when there is no window to reach (the default).
     fn set_software_cursor(&mut self, _x: i32, _y: i32) -> bool {
         false
+    }
+    /// `GetClientSoftwareCursor`'s x and y on the window's mouse; none when
+    /// there is no window to read (the default).
+    fn software_cursor(&mut self) -> Option<(i32, i32)> {
+        None
+    }
+    /// `f` on the engine's particle system and sounds, for what a script
+    /// line makes the client serve (the HUD's fire); none without an
+    /// engine.
+    fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
+        f(&mut crate::fx_host::no_fx());
     }
 }
 
@@ -212,11 +229,30 @@ pub struct ClientHost<'a> {
     pub nn_screen_up: bool,
     /// `IsClientLocationInTransition()`, for the `cmdgates` record.
     pub in_transition: bool,
+    /// `IsClientServerTickPaused()` (the pause depth above zero, in any
+    /// mode), for the `cmdgates` record.
+    pub server_tick_paused: bool,
     /// The gates the last `command` left.
     pub gates: Option<script::CmdGates>,
+    /// The client's server of the windows' requests (decision O70): what a
+    /// line's click or row made a window ask is served before the next
+    /// line, and a command's after each handler, as the reference's window
+    /// made the call inside the line's.
+    pub serve: Option<&'a mut crate::client::ServeFx<'a>>,
 }
 
 impl ClientHost<'_> {
+    /// The windows' requests served (none without a server or interface),
+    /// then the line's answer.
+    fn served<T>(&mut self, answer: T) -> T {
+        if let (Some(ui), Some(serve)) = (self.ui.as_deref_mut(), self.serve.as_deref_mut()) {
+            self.device.with_fx(&mut |fx| {
+                ui.drain_requests(&mut |ui, request| serve(ui, Some(&mut *fx), request));
+            });
+        }
+        answer
+    }
+
     /// `DoCommand(nickname)`: the command's id from its nickname; the event
     /// record filled from its first active binding, else its first
     /// binding; `HudDispatchCommand(id, 1)` on key down if its state has
@@ -239,6 +275,8 @@ impl ClientHost<'_> {
             .unwrap_or_default();
         let events = self.events;
         let mut ui = self.ui.as_deref_mut();
+        let mut serve = self.serve.as_deref_mut();
+        let device = &mut *self.device;
         let mut dispatch = |message: u32, down: bool| -> i32 {
             events.borrow_mut().record = HudRecord {
                 key: binding.virtual_key.cast_unsigned(),
@@ -250,7 +288,20 @@ impl ClientHost<'_> {
             };
             let taken = ui
                 .as_deref_mut()
-                .is_some_and(|ui| hud_events::dispatch(ui, events, id, 1));
+                .is_some_and(|ui| match serve.as_deref_mut() {
+                    None => hud_events::dispatch(ui, events, id, 1),
+                    Some(serve) => {
+                        let mut taken = false;
+                        device.with_fx(&mut |fx| {
+                            let mut each = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+                                serve(ui, Some(&mut *fx), request);
+                            };
+                            taken =
+                                hud_events::dispatch_serving(ui, events, id, 1, Some(&mut each));
+                        });
+                        taken
+                    }
+                });
             i32::from(taken)
         };
         let down = if mask & key_map::STATE_KEY_DOWN != 0 {
@@ -274,23 +325,19 @@ impl ClientHost<'_> {
 }
 
 impl ClientHost<'_> {
-    /// `DoCommand`'s gates after its dispatches. The pause reads
-    /// `ShouldSkipLocalServerTick`, which is `IsClientServerTickPaused` in
-    /// single player (D1230), and the pick blocking is
+    /// `DoCommand`'s gates after its dispatches. The pause is
+    /// `IsClientServerTickPaused` (the depth above zero, in any mode) as
+    /// the client left it before the script, and the pick blocking is
     /// `HudIsMousePickBlocked` over the NeuroNet bar's gates, which the
     /// client sets before the script (blocked without a bar). Without an
     /// interface: no cursor, no pause, blocked, no focus.
     fn cmd_gates(&mut self, id: u32) -> script::CmdGates {
         let focus = self.events.borrow().input_focus().is_some();
         let (cursor, paused, pick_blocked) = match self.ui.as_deref_mut() {
-            Some(ui) => (
-                i32::from(ui.cursor_drawn),
-                ui.services.skip_local_server_tick(),
-                {
-                    let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
-                    crate::neuronet::main_button::mouse_pick_blocked(ui, bar)
-                },
-            ),
+            Some(ui) => (i32::from(ui.cursor_drawn), self.server_tick_paused, {
+                let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+                crate::neuronet::main_button::mouse_pick_blocked(ui, bar)
+            }),
             None => (0, false, true),
         };
         script::CmdGates {
@@ -319,6 +366,9 @@ impl script::OracleHost for ClientHost<'_> {
             .map(|ui| tree::dump_nodes(ui, dump))
             .unwrap_or_default()
     }
+    fn cursor(&mut self) -> Option<(i32, i32)> {
+        self.device.software_cursor()
+    }
     fn command(&mut self, nickname: &str) -> Result<String, String> {
         self.do_command(nickname)
     }
@@ -335,21 +385,23 @@ impl script::OracleHost for ClientHost<'_> {
         }
     }
     fn click(&mut self, spec: &str) -> Result<String, String> {
-        match self.ui.as_deref_mut() {
+        let answer = match self.ui.as_deref_mut() {
             Some(ui) => tree::click(ui, spec),
             None => Err("not found".into()),
-        }
+        };
+        self.served(answer)
     }
     /// `DoClickAt(spec)`: the cursor reaches both the interface and the
     /// window's software cursor, so the drawn cursor stays where it was put.
     fn click_at(&mut self, spec: &str) -> Result<String, String> {
         let device = &mut *self.device;
-        match self.ui.as_deref_mut() {
+        let answer = match self.ui.as_deref_mut() {
             Some(ui) => tree::click_at(ui, spec, &mut |(x, y)| {
                 device.set_software_cursor(x, y);
             }),
             None => Err("not found".into()),
-        }
+        };
+        self.served(answer)
     }
     /// `DoClickChar(key)`: the software cursor put on the hotspot's
     /// centre, then the button-down; the note gives whether a hotspot took
@@ -372,10 +424,11 @@ impl script::OracleHost for ClientHost<'_> {
         Ok(format!("chars={count}"))
     }
     fn row(&mut self, rest: &str) -> Result<String, String> {
-        match self.ui.as_deref_mut() {
+        let answer = match self.ui.as_deref_mut() {
             Some(ui) => tree::row(ui, rest),
             None => Err("not found".into()),
-        }
+        };
+        self.served(answer)
     }
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
@@ -438,7 +491,9 @@ mod tests {
             fire: &mut fire,
             nn_screen_up: false,
             in_transition: false,
+            server_tick_paused: false,
             gates: None,
+            serve: None,
         })
     }
 

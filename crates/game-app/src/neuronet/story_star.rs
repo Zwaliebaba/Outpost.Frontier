@@ -11,9 +11,8 @@
 //! `SetProperty`'s Mission and Log clicks. Left for later (D1160): the
 //! forced log after the player's death (its pause and its six buttons),
 //! the close button's and the forced log's other clicks, `Create`'s
-//! `NavBarCloseService`, the mad-lib values of a history entry, and the
-//! history's own upkeep (`StoryStarAddHistory`, `StoryStarPruneHistory`,
-//! the pending banner and `StoryStarTick`).
+//! `NavBarCloseService`, and the best path's markers, compared without
+//! `StoryStarResolveIds`. The history's upkeep is `story_star_model`'s.
 
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup, load_ids};
@@ -104,10 +103,10 @@ pub fn load_history(data: &[u8]) -> Vec<FmtStr> {
     history
 }
 
-/// `FormatFmtStrMadLib(text, buffer, capacity, ...)` for an entry: its
-/// mad-lib's text; the values it would substitute are D1160's.
-fn format_entry(ui: &Ui, text: &FmtStr) -> Vec<u16> {
-    ids_text(ui.catalogs.as_deref(), text.mad_lib_id, SCRATCH_CHARS)
+/// `FormatFmtStrMadLib(text, buffer, chars, include_mission)` over the
+/// interface's string tables.
+fn format_entry(ui: &Ui, text: &FmtStr, chars: usize, include_mission: bool) -> Vec<u16> {
+    super::mad_lib::format_fmt_str_mad_lib(ui.catalogs.as_deref(), text, chars, include_mission)
 }
 
 /// The window (`NeuroNetStoryStar`'s `WinControl` face and its state).
@@ -299,18 +298,22 @@ impl NeuroNetStoryStar {
             let mut any_shown = false;
             let mut current_found = false;
             for entry in &self.input.history {
-                let formatted = format_entry(ui, entry);
+                let formatted = format_entry(ui, entry, SCRATCH_CHARS, true);
                 let mut text: &[u16] = &formatted;
                 if self.mission_mode {
                     if formatted.first() == Some(&u16::from(b'*')) {
                         continue;
                     }
-                    let matched = !current_found
-                        && self
-                            .input
+                    // The waypoint's marker and the entry, both without
+                    // their `M` values, in the two halves of the field.
+                    let half = SCRATCH_CHARS / 2;
+                    let matched = !current_found && {
+                        let entry = format_entry(ui, entry, half, false);
+                        self.input
                             .best_path
                             .iter()
-                            .any(|marker| format_entry(ui, marker) == formatted);
+                            .any(|marker| format_entry(ui, marker, half, false) == entry)
+                    };
                     if matched {
                         current_found = true;
                         list.push(RdlNode::Style(HIGHLIGHT_STYLE));
@@ -378,7 +381,7 @@ impl Widget for NeuroNetStoryStar {
     /// `NeuroNetStoryStar::Create`: the frame mesh and its half extents,
     /// the controls, the opening page (the log in single player with no
     /// best path and no forced log), no offset, hidden; then `Win3D`'s.
-    /// (`NavBarCloseService(1)` first: D1160.)
+    /// `NavBarCloseService(1)` first: the navigation bar's open service tab.
     fn create(
         &mut self,
         ui: &mut Ui,
@@ -386,6 +389,7 @@ impl Widget for NeuroNetStoryStar {
         parent: Option<NodeId>,
         _payload: &mut Payload<'_>,
     ) -> bool {
+        crate::base::nav_services::close_open_service(ui, true);
         let _ = base::set_mesh(ui, id, &mut self.control, FRAME_MESH, b"");
         let _ = self.control.half_extents_from_mesh();
         ui.lend(id, self, |ui| {

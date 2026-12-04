@@ -28,6 +28,12 @@ pub trait SoundCalls {
     /// `StopAllClientSoundsExceptArch` with the `[Sound]` of `keep` (0:
     /// none, `StopAllClientSounds`).
     fn stop_all_except(&mut self, keep: u32);
+    /// `PauseAllClientSounds`: every playing source paused (the local
+    /// server tick's first pause in single player).
+    fn pause_all(&mut self) {}
+    /// `ResumePausedClientSounds`: every paused source resumed (the tick's
+    /// last resume in single player).
+    fn resume_paused(&mut self) {}
     /// `SnapClientAudioFade`.
     fn snap_audio_fade(&mut self, value: f32);
     /// `SetClientAudioFade`.
@@ -99,6 +105,9 @@ pub trait SoundCalls {
     /// The oracle mode's `locaudio` record (`OracleOnLocationAudio`);
     /// nothing outside it.
     fn oracle_location_audio(&mut self, _location: u32, _keep_audio: bool) {}
+    /// `SetClientAudioMode`: the mode the sources' category terms and the
+    /// ducking pair (`GetClientDuckingConfig`: 3 is the RTC pair) read.
+    fn set_audio_mode(&mut self, _mode: i32) {}
 }
 
 /// The calls where nothing plays (a client without its sound layer, as in
@@ -108,6 +117,8 @@ pub trait SoundCalls {
 pub struct Silent {
     /// What `music_fade_time` answers.
     pub music_fade_time: f32,
+    /// The last `SetClientAudioMode`.
+    pub audio_mode: i32,
 }
 
 impl SoundCalls for Silent {
@@ -129,6 +140,9 @@ impl SoundCalls for Silent {
     }
     fn background_music_finished(&mut self) -> bool {
         false
+    }
+    fn set_audio_mode(&mut self, mode: i32) {
+        self.audio_mode = mode;
     }
 }
 
@@ -567,6 +581,12 @@ impl SoundCalls for SoundLayer<'_, '_> {
         let keep = (keep != 0).then_some(ArchRef::Sound(keep));
         self.sound.stop_all_except(&mut self.env, keep);
     }
+    fn pause_all(&mut self) {
+        self.sound.pause_all(&mut self.env);
+    }
+    fn resume_paused(&mut self) {
+        self.sound.resume_paused(&mut self.env);
+    }
     fn snap_audio_fade(&mut self, value: f32) {
         self.sound.fade.snap(value);
     }
@@ -660,6 +680,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn ducking(&self) -> (f32, f32) {
         self.sound.config.ducking()
     }
+    fn set_audio_mode(&mut self, mode: i32) {
+        self.sound.config.audio_mode = mode;
+    }
 }
 
 /// The calls of `inner`, each logged as it returns.
@@ -719,6 +742,16 @@ impl SoundCalls for Logged<'_> {
         self.inner.stop_all_except(keep);
         let m = "StopAllClientSoundsExceptArch";
         self.log.call(self.frame, m, &[keep], &[], None);
+    }
+    fn pause_all(&mut self) {
+        self.inner.pause_all();
+        let m = "PauseAllClientSounds";
+        self.log.call(self.frame, m, &[], &[], None);
+    }
+    fn resume_paused(&mut self) {
+        self.inner.resume_paused();
+        let m = "ResumePausedClientSounds";
+        self.log.call(self.frame, m, &[], &[], None);
     }
     fn snap_audio_fade(&mut self, value: f32) {
         self.inner.snap_audio_fade(value);
@@ -782,6 +815,11 @@ impl SoundCalls for Logged<'_> {
     }
     fn oracle_location_audio(&mut self, location: u32, keep_audio: bool) {
         self.log.location(self.frame, location, keep_audio);
+    }
+    /// Not a logged call: the reference's oracle has no hook in
+    /// `SetClientAudioMode`.
+    fn set_audio_mode(&mut self, mode: i32) {
+        self.inner.set_audio_mode(mode);
     }
 }
 
@@ -879,5 +917,48 @@ mod tests {
 
         let mut silent = Silent::default();
         assert_eq!(silent.create_source_3d(), None);
+    }
+
+    /// `SetClientAudioMode(3)` selects the RTC ducking pair
+    /// (`GetClientDuckingConfig`) and writes no `audio.jsonl` record: the
+    /// reference's oracle has no hook in it.
+    #[test]
+    fn the_audio_mode_selects_the_rtc_ducking_and_is_not_logged() {
+        let mut mixer = Mixer::new();
+        let mut device = SilentDevice;
+        let mut sound = ClientSound::new();
+        let mut layer = SoundLayer {
+            sound: &mut sound,
+            env: SoundEnv {
+                mixer: &mut mixer,
+                device: &mut device,
+                files: &NoWavs,
+                options: SoundOptions::default(),
+                now: 0,
+                attachments: &Shifted,
+            },
+        };
+        let space = layer.ducking();
+        let mut log = AudioLog::new();
+        let mut logged = Logged {
+            inner: &mut layer,
+            log: &mut log,
+            frame: 0,
+        };
+        logged.set_audio_mode(3);
+        let rtc = logged.ducking();
+        assert!(log.lines.is_empty());
+        let config = layer.sound.config;
+        assert_eq!(config.audio_mode, 3);
+        assert_eq!(rtc, (config.rtc_down_by, config.rtc_down_time));
+        assert_ne!(rtc, space);
+        // The space state's camera modes take the spaceflight pair again.
+        for mode in [0, 1, 2] {
+            layer.set_audio_mode(mode);
+            let c = layer.sound.config;
+            assert_eq!(layer.ducking(), (c.space_down_by, c.space_down_time));
+        }
+        layer.set_audio_mode(3);
+        assert_eq!(layer.ducking(), rtc);
     }
 }

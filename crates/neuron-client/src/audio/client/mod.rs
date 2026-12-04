@@ -44,7 +44,7 @@ use neuron_core::rng::CrtRand;
 use self::arch::{SoundArchTable, WavFactory, WavRequest};
 use self::config::{AudioFade, SoundConfig, SoundOptions, db_blend, linear_to_option_db};
 use self::source::{ArchRef, ClientSource, NO_SCORE, category, source_flags};
-use self::streamed::ClientStreamer;
+use self::streamed::{Background, ClientStreamer};
 use self::voice::VoiceTable;
 use super::decode::decode_archetype;
 use super::mixer::{Archetype, ArchetypeId, Mixer, SourceTable, VoiceBackend};
@@ -1022,6 +1022,91 @@ impl ClientSound {
         self.duck_timer = -1.0;
     }
 
+    /// `PauseAllClientSounds`: slot 26 (`Pause`) of every playing source,
+    /// from the front.
+    pub fn pause_all(&mut self, env: &mut SoundEnv<'_>) {
+        for key in self.playing.clone() {
+            self.pause(env, key);
+        }
+    }
+
+    /// `ResumePausedClientSounds`: slot 27 (`Resume`) of every playing
+    /// source that answers slot 28 (`IsPaused`), from the front.
+    pub fn resume_paused(&mut self, env: &mut SoundEnv<'_>) {
+        for key in self.playing.clone() {
+            if self.slots.0[key as usize]
+                .as_ref()
+                .is_some_and(ClientSource::is_paused)
+            {
+                self.resume(env, key);
+            }
+        }
+    }
+
+    /// Slot 26 (`Pause`). A source: the manager's clock kept, its
+    /// instance's voice stopped (`StopInstanceBuffer`). A streamed source:
+    /// not the background music, nor without the streamer or a stream;
+    /// otherwise marked and its stream stopped.
+    fn pause(&mut self, env: &mut SoundEnv<'_>, key: u32) {
+        let Some(source) = self.slots.0[key as usize].as_ref() else {
+            return;
+        };
+        if let Some(streamed) = source.streamed {
+            if self.background(Background::Music) == Some(SourceKey(key)) {
+                return;
+            }
+            let Some(stream) = streamed.stream else {
+                return;
+            };
+            let Some(streamer) = env.device.streamer() else {
+                return;
+            };
+            streamer.stop(stream);
+            self.slot(key).paused = 1;
+            return;
+        }
+        let now = env.now;
+        self.slot(key).paused = now;
+        env.mixer.stop_instance(key, &mut *env.device);
+    }
+
+    /// Slot 27 (`Resume`). A source: a latched start tick moved on by the
+    /// time it was paused, its instance's voice played again
+    /// (`PlayInstanceBuffer`), the mark cleared. A streamed source: the
+    /// same gates as the pause, its stream started, the mark cleared.
+    fn resume(&mut self, env: &mut SoundEnv<'_>, key: u32) {
+        let Some(source) = self.slots.0[key as usize].as_ref() else {
+            return;
+        };
+        if let Some(streamed) = source.streamed {
+            if self.background(Background::Music) == Some(SourceKey(key)) {
+                return;
+            }
+            let Some(stream) = streamed.stream else {
+                return;
+            };
+            let Some(streamer) = env.device.streamer() else {
+                return;
+            };
+            streamer.start(stream);
+            self.slot(key).paused = 0;
+            return;
+        }
+        let now = env.now;
+        let source = self.slot(key);
+        if source.flags & source_flags::TICK_LATCHED != 0 {
+            source.start_tick = source
+                .start_tick
+                .cast_unsigned()
+                .wrapping_add(now)
+                .wrapping_sub(source.paused)
+                .cast_signed();
+        }
+        let looping = source.flags & source_flags::LOOP != 0;
+        env.mixer.play_instance(key, looping, &mut *env.device);
+        self.slot(key).paused = 0;
+    }
+
     /// `PushClientSoundDucking`: the first push fades the mix down by the
     /// spaceflight ducking.
     pub fn push_ducking(&mut self) {
@@ -1106,6 +1191,10 @@ impl ClientSound {
         self.refresh_all(env, attachments);
         let listener = self.listener;
         for key in self.playing.clone().into_iter().rev() {
+            // A paused source is passed over (slot 28 before its update).
+            if self.slot(key).is_paused() {
+                continue;
+            }
             let source = self.slot(key);
             source.integrate(dt);
             if source.spatial.is_some_and(|s| s.attach != -1) {
@@ -1162,6 +1251,8 @@ impl ClientSound {
         for key in self.playing.clone() {
             let finished = match self.slots.0[key as usize].as_ref() {
                 None => false,
+                // Slot 28 first: a paused source is not retired.
+                Some(s) if s.is_paused() => false,
                 Some(s) if s.streamed.is_some() => self.streamed_finished(env, key),
                 Some(s) => s.is_finished(),
             };

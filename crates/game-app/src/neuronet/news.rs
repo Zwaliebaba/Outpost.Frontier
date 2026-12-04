@@ -16,8 +16,8 @@
 //! owner gives (the base's news from the location controller's mirror,
 //! the base's commodities from its client market). Left for later
 //! (D1210): the video screen's texture swap, the result callback and the
-//! navigation bar's close (`NavBarCloseService`), the open sound's stop,
-//! and the mad-lib values a news text could carry (D1212).
+//! navigation bar's close (`NavBarCloseService`) and the open sound's
+//! stop.
 
 use std::cmp::Ordering;
 
@@ -139,24 +139,27 @@ pub struct NewsInput {
 /// base's or good's name, `%F` a faction's name (its variant from the
 /// variant table), `%Z` a zone's name (an unknown zone up to 0x3f as its
 /// grid cell), `%N` a marker's text, `%I` and `%L` an installation's and a
-/// loot's text by page, `%!` a nested string. The names come from the
-/// services (`UiServices::fmt_name_ids`); a reputation instance's name
-/// (`%R`) writes nothing (D1212). A string without a mad-lib is empty; the
-/// text stops one short of `chars`.
+/// loot's text by page, `%R` a reputation instance's name, `%!` a nested
+/// string. The names come from the services (`UiServices::fmt_name_ids`,
+/// `UiServices::rep_instance_name`). A string without a mad-lib is empty;
+/// the text stops one short of `chars`.
 pub(crate) fn fmt_sprintf(ui: &Ui, fmt: &FmtStr, chars: usize) -> Vec<u16> {
     fmt_sprintf_in(
         ui.catalogs.as_deref(),
         &|tag, id| ui.services.fmt_name_ids(tag, id),
+        &|id| ui.services.rep_instance_name(id),
         fmt,
         chars,
     )
 }
 
-/// [`fmt_sprintf`] over the string tables `catalogs` (none: empty texts)
-/// and the name escapes' lookup `names` (`fmt_name_ids`).
+/// [`fmt_sprintf`] over the string tables `catalogs` (none: empty texts),
+/// the name escapes' lookup `names` (`fmt_name_ids`) and the reputation
+/// instances' names `reps` (`rep_instance_name`).
 pub(crate) fn fmt_sprintf_in(
     catalogs: Option<&neuron_core::catalog::TextCatalogs>,
     names: &dyn Fn(u16, u32) -> Option<u32>,
+    reps: &dyn Fn(i32) -> Option<Vec<u16>>,
     fmt: &FmtStr,
     chars: usize,
 ) -> Vec<u16> {
@@ -220,8 +223,15 @@ pub(crate) fn fmt_sprintf_in(
             }
             (0x21, Some(FmtValue::Nested { fmt: nested, .. })) => {
                 let room = chars - out.len();
-                let text = fmt_sprintf_in(catalogs, names, nested, room);
+                let text = fmt_sprintf_in(catalogs, names, reps, nested, room);
                 push(&mut out, &text);
+            }
+            // `MiscUtilAppendRepInstanceName`: the name copied whole, past
+            // the buffer's end for a long one (D1303).
+            (0x52, Some(FmtValue::Value { value, .. })) => {
+                if let Some(text) = reps(value.cast_signed()) {
+                    push(&mut out, &text);
+                }
             }
             (_, Some(found)) => {
                 for ids in escape_ids(names, code, variant, found) {
@@ -233,6 +243,35 @@ pub(crate) fn fmt_sprintf_in(
         }
     }
     out
+}
+
+/// `MiscUtilAppendRepInstanceName` over the vibe store itself: the
+/// instance's display name (`Vibe::GetName`), or, when it is empty, its
+/// second name's text (`FmtStrSprintf(&Name2, Rebuilt, 0x18)`), which the
+/// instance then keeps (`Vibe::SetName`). An unknown instance writes
+/// nothing (the reference formats an empty second name and its `SetName`
+/// finds no record).
+pub(crate) fn rep_instance_name_in(
+    vibes: &std::cell::RefCell<&mut game_sim::data::vibe::Vibes>,
+    catalogs: Option<&neuron_core::catalog::TextCatalogs>,
+    names: &dyn Fn(u16, u32) -> Option<u32>,
+    id: i32,
+) -> Option<Vec<u16>> {
+    let (name1, name2, display) = vibes.borrow_mut().name(id)?;
+    if !display.is_empty() {
+        return Some(display);
+    }
+    let rebuilt = fmt_sprintf_in(
+        catalogs,
+        names,
+        &|r| rep_instance_name_in(vibes, catalogs, names, r),
+        &name2,
+        0x18,
+    );
+    vibes
+        .borrow_mut()
+        .set_name(id, &name1, &name2, Some(&rebuilt));
+    Some(rebuilt)
 }
 
 /// The text ids `FmtStrSprintf` appends for a value of the name escapes
@@ -1193,7 +1232,8 @@ impl Widget for NnNews {
                 msg: 0x26, from, ..
             } => {
                 if Some(from) == self.close_button {
-                    // The callback and `NavBarCloseService(false)`: D1210.
+                    // The result callback: D1210.
+                    crate::base::nav_services::close_open_service(ui, false);
                     ui.lend(id, self, |ui| delete_self(ui, id));
                 } else {
                     self.row_clicked(ui, from);
@@ -1210,13 +1250,11 @@ pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || Box::new(NnNews::new(NewsInput::default())));
 }
 
-/// `NewsVendorButton::Activate`: an open news window closed (its tree
-/// deleted; `NavBarCloseService(false)`: D1210), then the window made with
-/// no parent, reading `input`.
+/// `NewsVendorButton::Activate`: an open news window closed through the
+/// navigation bar (`NavBarCloseService(false)`) and its tree deleted, then
+/// the window made with no parent, reading `input`.
 pub fn open(ui: &mut Ui, input: NewsInput) -> Option<NodeId> {
-    if let Some(old) = ui.find_by_name(CLASS) {
-        ui.delete_tree(old);
-    }
+    let _ = crate::base::nav_services::close_window(ui, CLASS);
     let id = ui.create(
         Box::new(NnNews::new(input)),
         Some(CLASS_NAME),
@@ -1241,12 +1279,14 @@ pub fn place(ui: &mut Ui, id: NodeId, target: Vector) {
 
 /// `NN_News::OnEvent` (the `Event::Handler` face): `USER_CANCEL`'s close
 /// (0x10, which the cancel stack sends) deletes the window with its
-/// children (`DeleteSelf`); any other event is not taken. (The callback
-/// and `NavBarCloseService(false)` before it: D1210.)
+/// children (`DeleteSelf`) after the navigation bar's close
+/// (`NavBarCloseService(false)`); any other event is not taken. (The result
+/// callback before them: D1210.)
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
     }
+    crate::base::nav_services::close_open_service(ui, false);
     delete_self(ui, id);
     true
 }
@@ -1341,8 +1381,100 @@ mod fmt_tests {
             data: [1, 0x400, 0, 0, 0],
         };
         assert_eq!(ids(0x4e, -1, marker), [0x400]);
-        // A reputation instance's name is not formatted (D1212).
+        // A reputation instance's name is no text id: `fmt_sprintf_in`
+        // writes it from `rep_instance_name`.
         assert!(ids(0x52, -1, value(0x52, 1)).is_empty());
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// 0x50 "Hail, %R0.", 0x51 "Ace %s0", 0x52 "Juni".
+    fn hail_catalogs() -> neuron_core::catalog::TextCatalogs {
+        let mut catalog = neuron_core::catalog::TextCatalog::new();
+        for (ids, text) in [(0x50_u16, "Hail, %R0."), (0x51, "Ace %s0"), (0x52, "Juni")] {
+            catalog.add_string(ids, wide(text)).unwrap();
+        }
+        let mut catalogs = neuron_core::catalog::TextCatalogs::new();
+        catalogs.register(Some(catalog));
+        catalogs
+    }
+
+    /// Instance 5 named "Kira"; instance 6 with no display name and the
+    /// second name "Ace %s0" of "Juni".
+    fn named_vibes() -> game_sim::data::vibe::Vibes {
+        use game_sim::data::vibe::{VibeDb, VibeMode, Vibes};
+        let mut vibes = Vibes::new(VibeDb::default(), VibeMode::SinglePlayer);
+        vibes.alloc(5);
+        vibes.set_name(
+            5,
+            &FmtStr::new(0x40),
+            &FmtStr::default(),
+            Some(&wide("Kira")),
+        );
+        let mut second = FmtStr::new(0x51);
+        second.append_string(0x52);
+        vibes.alloc(6);
+        vibes.set_name(6, &FmtStr::new(0x40), &second, None);
+        vibes
+    }
+
+    #[test]
+    fn a_reputation_instance_writes_its_name_or_its_second_names_text() {
+        let catalogs = hail_catalogs();
+        let mut vibes = named_vibes();
+        let store = std::cell::RefCell::new(&mut vibes);
+        let names = |_: u16, _: u32| None;
+        let hail = |id: i32| {
+            let mut text = FmtStr::new(0x50);
+            text.append_rep_instance(id);
+            fmt_sprintf_in(
+                Some(&catalogs),
+                &names,
+                &|r| rep_instance_name_in(&store, Some(&catalogs), &names, r),
+                &text,
+                0x100,
+            )
+        };
+        assert_eq!(hail(5), wide("Hail, Kira."));
+        // The empty display name rebuilt from the second name, then kept
+        // (`Vibe::SetName`).
+        assert_eq!(hail(6), wide("Hail, Ace Juni."));
+        assert_eq!(store.borrow_mut().name(6).unwrap().2, wide("Ace Juni"));
+        // An unknown instance writes nothing.
+        assert_eq!(hail(7), wide("Hail, ."));
+    }
+
+    #[test]
+    fn the_services_answer_from_the_clients_table_and_keep_the_rebuilt_names() {
+        use crate::client_services::{ClientServiceState, ClientServices, RepNameTable};
+        let catalogs = hail_catalogs();
+        let mut vibes = named_vibes();
+        let store = std::cell::RefCell::new(&mut vibes);
+        let table = RepNameTable::from_vibes(&store, &|second| {
+            fmt_sprintf_in(Some(&catalogs), &|_, _| None, &|_| None, second, 0x18)
+        });
+        let state = std::rc::Rc::new(std::cell::RefCell::new(ClientServiceState {
+            rep_names: Some(std::rc::Rc::new(table)),
+            ..ClientServiceState::default()
+        }));
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.catalogs = Some(std::rc::Rc::new(catalogs));
+        ui.services = Box::new(ClientServices {
+            inner: Box::new(Names::default()),
+            state: state.clone(),
+        });
+        let mut text = FmtStr::new(0x50);
+        text.append_rep_instance(6);
+        assert_eq!(fmt_sprintf(&ui, &text, 0x100), wide("Hail, Ace Juni."));
+        let mut text = FmtStr::new(0x50);
+        text.append_rep_instance(5);
+        assert_eq!(fmt_sprintf(&ui, &text, 0x100), wide("Hail, Kira."));
+        // Only the rebuilt name is kept for the client to store.
+        assert_eq!(state.borrow().rep_name_writes, [6]);
+        // The store is unchanged until the client applies it.
+        assert!(store.borrow_mut().name(6).unwrap().2.is_empty());
     }
 
     #[test]

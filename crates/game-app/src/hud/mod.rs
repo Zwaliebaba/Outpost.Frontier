@@ -504,7 +504,7 @@ pub fn on_event(
         player_ship: ui.services.player_ship(),
         key_down: record.down,
     };
-    Some(ui.with_widget(node, false, |w, ui| {
+    let taken = ui.with_widget(node, false, |w, ui| {
         let any = w.as_any_mut();
         if let Some(t) = any.downcast_mut::<target::HudTarget>() {
             return t.on_event(ui, msg, gates);
@@ -517,7 +517,14 @@ pub fn on_event(
         }
         any.downcast_mut::<status::HudStatus>()
             .is_some_and(|s| s.on_event(ui, node, msg, gates))
-    }))
+    });
+    // The panels' commands act on the client inside their handler in the
+    // reference: the client serves what the handler left as it returns
+    // (decision O70; D1287, D2002).
+    if is_target || is_status {
+        ui.request(crate::client::ClientRequest::HudPanelCommands);
+    }
+    Some(taken)
 }
 
 /// What the client hands the HUD each frame about the player
@@ -662,6 +669,14 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         };
         cruise_progress::set_input(ui, window, input);
     }
+    // The gauge window's ship (`HUD_Core::Draw`'s reads).
+    if let Some(window) = window(core::SECTION) {
+        let input = match (player.world.as_deref(), ship) {
+            (Some(world), Some(h)) => core::read_input(world, h),
+            _ => None,
+        };
+        core::set_input(ui, window, input);
+    }
     // The target panel's player target (`SyncPlayerTarget`).
     if let Some(window) = window(target::SECTION) {
         let empty = std::collections::BTreeMap::new();
@@ -795,17 +810,14 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
     }
 }
 
-/// The HUD's commands that reach the player's ship, applied right after
-/// the frame's command dispatch (where the reference's handlers act), in
-/// the order the panels took them: the target panel's clear, the status
-/// panel's ship commands (the afterburner, the flight toggles, the weapon
-/// groups and the launcher toggles), the target panel's sub-target and
-/// enemy commands, and the contact list's selected row (`SendSelectTarget`,
-/// the select-target command 0x1c that the ship's `Slot1cc` turns into
-/// `SetTargetWithGuns`). Answers the packets for the server, in order. The
-/// camera's command slots (`HandleCommand70`, `HandleCommand74`), which
-/// take none of these commands, are not asked (D2003).
-pub fn apply_commands(
+/// The target and status panels' commands (`HudTarget::OnEvent`'s clear,
+/// sub-target, enemy, scan, tractor and fire-forward cases,
+/// `HUD_Status::OnEvent`'s ship commands), applied in the order their
+/// handlers left them: the messages for the server, and the fire
+/// commands' launchers into `client.fires`. The client serves them as
+/// each handler returns (`ClientRequest::HudPanelCommands`, decision O70,
+/// D1287, D2002); [`apply_commands`] takes what the panels' updates left.
+pub fn apply_panel_commands(
     ui: &mut Ui,
     world: &mut game_sim::object::World,
     ship: Option<game_sim::object::ObjHandle>,
@@ -987,28 +999,6 @@ pub fn apply_commands(
             );
         }
     }
-    // The maneuver bar's commands and its throttle ramp.
-    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
-        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
-        Some((
-            n,
-            std::mem::take(&mut b.pending),
-            b.throttle_rate,
-            b.bar_state(),
-        ))
-    });
-    if let Some((node, commands, rate, mut state)) = bar {
-        let frame_time = ui.frame_time;
-        let packets = maneuver_input::apply(world, ship, &mut state, &commands, rate, frame_time);
-        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
-            b.set_bar_state(&state);
-        }
-        out.extend(
-            packets
-                .into_iter()
-                .map(|p| ToServer::Client(game_sim::protocol::ClientMessage::SetManeuver(p))),
-        );
-    }
     // The target panel's sub-target commands: the ship's command 0x1c
     // (`SpaceSendCommand`, `CliShipHandleEquipUpdate`): unless the local
     // server's tick is skipped, the view's object with the key as the
@@ -1109,13 +1099,70 @@ pub fn apply_commands(
         }
     }
     // The target panel's `USER_FIRE_FORWARD`: every active launcher along
-    // its barrels, fired by the space state (D1287).
+    // its barrels, fired by the space state before the server's tick (D1287).
     let forward = ui
         .find_by_name(target::NAME)
         .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
         .is_some_and(|t| std::mem::take(&mut t.pending_fire_forward));
     if forward && ship.is_some() {
         fires.push(fire::FireRequest::default());
+    }
+    out
+}
+
+/// The HUD's commands that reach the player's ship, applied right after
+/// the frame's command dispatch (where the reference's handlers act), in
+/// the order the panels took them: the target panel's clear, the status
+/// panel's ship commands (the afterburner, the flight toggles, the weapon
+/// groups and the launcher toggles), the target panel's sub-target and
+/// enemy commands, and the contact list's selected row (`SendSelectTarget`,
+/// the select-target command 0x1c that the ship's `Slot1cc` turns into
+/// `SetTargetWithGuns`). Answers the packets for the server, in order. The
+/// camera's command slots (`HandleCommand70`, `HandleCommand74`), which
+/// take none of these commands, are not asked (D2003).
+pub fn apply_commands(
+    ui: &mut Ui,
+    world: &mut game_sim::object::World,
+    ship: Option<game_sim::object::ObjHandle>,
+    client: PlayerCommandState<'_>,
+) -> Vec<game_sim::protocol::ToServer> {
+    use game_sim::protocol::{CommonMessage, ToServer};
+    fn common(out: &mut Vec<ToServer>, message: CommonMessage) {
+        out.push(ToServer::Common(message));
+    }
+    let targets = |packets: Vec<game_sim::protocol::common::SetTarget>| {
+        packets
+            .into_iter()
+            .map(|p| ToServer::Common(CommonMessage::SetTarget(p)))
+    };
+    // The target and status panels' commands their handlers left (those a
+    // dispatch served are gone: `ClientRequest::HudPanelCommands`).
+    let mut out = apply_panel_commands(ui, world, ship, client);
+    // `ShouldSkipLocalServerTick`: the ship ignores the space commands.
+    let paused = ui.services.skip_local_server_tick();
+    // The maneuver bar's commands and its throttle ramp, queued by its
+    // handler and applied here after the dispatch (D2005), after the
+    // panels' leftovers.
+    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
+        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
+        Some((
+            n,
+            std::mem::take(&mut b.pending),
+            b.throttle_rate,
+            b.bar_state(),
+        ))
+    });
+    if let Some((node, commands, rate, mut state)) = bar {
+        let frame_time = ui.frame_time;
+        let packets = maneuver_input::apply(world, ship, &mut state, &commands, rate, frame_time);
+        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
+            b.set_bar_state(&state);
+        }
+        out.extend(
+            packets
+                .into_iter()
+                .map(|p| ToServer::Client(game_sim::protocol::ClientMessage::SetManeuver(p))),
+        );
     }
     let selection = ui
         .find_by_name(contact_list::NAME)

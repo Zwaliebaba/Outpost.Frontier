@@ -18,7 +18,7 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
 };
 
-use super::{AudioError, Core, SourceVoice};
+use super::{AudioError, Core, Failures, SourceVoice};
 use crate::audio::decode::{DecodeError, StreamSource};
 use crate::audio::mix::volume_to_amplitude;
 use crate::audio::mixer::PcmFormat;
@@ -121,7 +121,8 @@ impl StreamVoice for DeviceStreamVoice {
                 self.channel_mask,
                 pan,
             );
-            self.voice.set_matrix(&matrix);
+            // A stream that cannot take its matrix keeps XAudio2's own.
+            let _ = self.voice.set_matrix(&matrix);
         }
     }
 }
@@ -143,6 +144,8 @@ pub struct Streams {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     core: Arc<Core>,
+    /// The streams that did not start, for the console.
+    failures: Mutex<Failures>,
 }
 
 impl std::fmt::Debug for Streams {
@@ -184,7 +187,13 @@ impl Streams {
             shared,
             worker: Some(worker),
             core: core.clone(),
+            failures: Mutex::new(Failures::default()),
         })
+    }
+
+    /// The failed stream creations, for the console.
+    pub(crate) fn failures(&self) -> MutexGuard<'_, Failures> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `CreateStream` of a WAV file's bytes: looping or not, started at
@@ -194,6 +203,24 @@ impl Streams {
     ///
     /// See [`StreamCreateError`].
     pub fn create(
+        &self,
+        bytes: Arc<[u8]>,
+        looping: bool,
+        start: bool,
+    ) -> Result<StreamId, StreamCreateError> {
+        let result = self.create_stream(bytes, looping, start);
+        if let Err(e) = &result {
+            let (call, error) = match e {
+                StreamCreateError::Voice(a) => (a.call, format!("0x{:08x}", a.code)),
+                other => ("CreateStream", other.to_string()),
+            };
+            self.failures()
+                .note(call, &error, || format!("a stream (looping {looping})"));
+        }
+        result
+    }
+
+    fn create_stream(
         &self,
         bytes: Arc<[u8]>,
         looping: bool,

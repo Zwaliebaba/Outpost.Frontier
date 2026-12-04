@@ -20,8 +20,10 @@
 //! and `SendServerPlaySoundEffect` (124), the story's `SendServerMissionSaveA`
 //! (74, which asks the server for the save, `MissionSaveB`) and
 //! `SendServerSetStoryCue` (90, a stub in the reference), the tractor and
-//! item slots ([`tractor`]: 5, 64, 65), `SendServerRequestReturned` (83),
-//! `SendServerFormationUpdate` (121), and the location controller's
+//! item slots ([`tractor`]: 5, 64, 65), the trade lanes'
+//! `SendCommonGoTradeLane` (6), `SendCommonStopTradeLane` (7) and
+//! `SendServerActivateObject` (56) over [`crate::tradelane`],
+//! `SendServerRequestReturned` (83), `SendServerFormationUpdate` (121), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
 //! [`location::LocationDb`].
 //! A slot whose effect belongs to a
@@ -39,9 +41,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 49 to 51 `SendServerCreateMine`, `CreateGuided`, `CreateCounter`, 52 `SendServerExplodeAsteroidMine`, 53 `SendServerSetGuidedTarget`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera`, 100 `SendServerSetDirective` |
-//! | C | 6 and 7 `SendCommonGoTradeLane` and `StopTradeLane`, 56 `SendServerActivateObject` (P5.8), 25 to 27 `SendServerSetCargo`, `SetAddItem`, `SetRemoveItem`, 77 `SendServerSetCash`, 123 `SendServerCancelMusic` |
-//! | D | 22 `SendServerSetHullStatus`, 23 `SendServerSetCollisionGroups`, 67 `SendServerAdjustAttitude`, 69 `SendServerSendNNMessage`, 71 `SendServerReplaceMissionObjective`, 73 `SendServerSetMissionObjectiveState`, 75 `SendServerMarkObj`, 76 `SendServerCfgInterfaceNotification`, 78 to 80 `SendServerSetNumKills`, `SetMissionSuccesses`, `SetMissionFailures`, 82 `SendServerSetGroupFeelings`, 95 `SendCommonPopUpDialog`, 85, 86 and 109 `SendServerRemoteObjectCargoUpdate`, `ObjectCargoUpdate`, `ScanNotify` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93, 94 and 96 (`SendCommonRequestBestPath`, `RequestPlayerStats`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here.
@@ -49,25 +49,29 @@
 pub mod args;
 mod damage;
 pub mod location;
+pub mod player_equipment;
 pub mod tractor;
 
 use std::collections::BTreeMap;
 
+use game_sim::ai::behavior::{DirectiveOp, DockOp, FollowOp, GotoOp, LaneEvent};
+use game_sim::ai::manager::PlayerInput;
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, PopUpDialog, RequestRankLevel, SetInterfaceState,
-    SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
+    ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, PopUpDialog, RequestRankLevel,
+    SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup, StopTradeLane,
 };
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
 use game_sim::protocol::records::{CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified, CharacterInfo,
-    CharacterRecord, DestroyObject, FormationUpdate, Land, Launch, LoadHint, MarkObj,
-    MiscObjUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective, RequestCreateShipResp,
-    RequestReturned, RequestSpaceScript, SetCollisionGroups, SetGroupFeelings, SetMissionMessage,
-    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetReputation, SystemSwitchIn,
-    SystemSwitchOut,
+    ActivateObject, AdjustAttitude, BurnFuse, CfgInterfaceNotification, CharSelectVerified,
+    CharacterInfo, CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine,
+    DestroyObject, ExplodeAsteroidMine, FormationUpdate, Land, Launch, LoadHint, MarkObj,
+    MiscObjUpdate, ObjectCargoUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective,
+    RequestCreateShipResp, RequestReturned, RequestSpaceScript, SetAddItem, SetCollisionGroups,
+    SetDirective, SetGroupFeelings, SetGuidedTarget, SetMissionMessage, SetMissionObjectiveState,
+    SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation, SystemSwitchIn, SystemSwitchOut,
 };
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
@@ -84,6 +88,18 @@ pub const SLOT_FIRE_WEAPON: i32 = 0;
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
 /// `IClient` slot 2.
 pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 48, `SendServerCreateLoot`.
+pub const SLOT_CREATE_LOOT: i32 = 48;
+/// `IClient` slot 49.
+pub const SLOT_CREATE_MINE: i32 = 49;
+/// `IClient` slot 50.
+pub const SLOT_CREATE_GUIDED: i32 = 50;
+/// `IClient` slot 51.
+pub const SLOT_CREATE_COUNTER: i32 = 51;
+/// `IClient` slot 52.
+pub const SLOT_EXPLODE_ASTEROID_MINE: i32 = 52;
+/// `IClient` slot 53.
+pub const SLOT_SET_GUIDED_TARGET: i32 = 53;
 /// `IClient` slot 55.
 pub const SLOT_DESTROY_OBJECT: i32 = 55;
 /// `IClient` slot 57.
@@ -228,7 +244,8 @@ pub struct PlayerState {
     pub character_id: u32,
     /// `G_PendingJumpSystem`: the system a gate without a jump effect leads
     /// to (`SetPendingJumpSystem`, from `RequestSystemSwitch`); 0 for none.
-    /// The space state's switch to it is not ported yet (D1425).
+    /// The space frame switches to it (`ProcessPendingSystemSwitch`,
+    /// [`crate::space_state::process_pending_system_switch`]).
     pub pending_jump_system: u32,
     /// `G_bPlayerLaunchAcknowledged`: the player's ship launched
     /// (`SendServerLaunch` found it).
@@ -270,10 +287,14 @@ pub struct PlayerState {
     /// selected character's, `ApplyCharacterSelectEquipFields`).
     pub ship_arch: u32,
     /// The player's credits (`GetPlayerCreditsbaseline`): the selected
-    /// character's money (`SendServerSetCash` is not handled yet, D2013).
+    /// character's money, then `SendServerSetCash`'s.
     pub credits: u32,
-    /// The player's equipment (`SendServerSetEquipment`).
+    /// The player's equipment (`G_PlayerEquipDescList`: `SendServerSetEquipment`,
+    /// and the list routines of [`player_equipment`]).
     pub equipment: Vec<EquipRecord>,
+    /// `G_EquipListGeneration`: bumped by each change of `equipment`
+    /// (`GetPlayerEquipRevisionbaseline`).
+    pub equip_generation: u32,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
     /// The player's waypoints (`G_PlayerWaypoints`).
@@ -336,6 +357,8 @@ pub struct ClientReceiver {
     pub player: PlayerState,
     /// The client's game objects.
     pub objects: ClientObjects,
+    /// The client's trade-lane ring runtime (slots 6, 7 and 56).
+    pub lanes: crate::tradelane::TradeLanes,
     /// `SinglePlayer()`.
     pub single_player: bool,
     /// The oracle mode's IClient log, when the mode is on.
@@ -347,6 +370,8 @@ pub struct ClientReceiver {
     pub unported_effects: BTreeMap<&'static str, u32>,
     /// The location controller's mirrors the `GF` slots write.
     pub location: location::LocationDb,
+    /// The jumps under way and the jump effect descriptors (D1425).
+    pub jumps: crate::jump::Jumps,
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
@@ -386,11 +411,13 @@ impl ClientReceiver {
             login: LoginState::default(),
             player: PlayerState::default(),
             objects: ClientObjects::default(),
+            lanes: crate::tradelane::TradeLanes::default(),
             single_player: true,
             log: oracle.then(IClientLog::new),
             unported: BTreeMap::new(),
             unported_effects: BTreeMap::new(),
             location: location::LocationDb::default(),
+            jumps: crate::jump::Jumps::default(),
             deaths: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
@@ -467,6 +494,7 @@ impl ClientReceiver {
                     self.set_mission_objective_state(c, &m);
                 }
                 ServerMessage::LoadHint(m) => self.load_hint(c, &m),
+                ServerMessage::SetDirective(m) => self.set_directive(world, c, &m),
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(world, c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
@@ -475,6 +503,12 @@ impl ClientReceiver {
                 ServerMessage::SetMissionMessage(m) => self.set_mission_message(c, &m),
                 ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
+                ServerMessage::SetCargo(m) => self.set_cargo(c, &m.records),
+                ServerMessage::SetAddItem(m) => self.set_add_item(world.as_deref(), c, &m),
+                ServerMessage::SetRemoveItem(m) => self.set_remove_item(c, &m),
+                ServerMessage::SetCash(m) => self.set_cash(c, m.value),
+                ServerMessage::ActivateObject(m) => self.activate_object(world.as_deref(), c, &m),
+                ServerMessage::CancelMusic(_) => self.cancel_music(c),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SetHullStatus(m) => self.set_hull_status(c, m.value),
                 ServerMessage::AdjustAttitude(m) => self.adjust_attitude(c, &m),
@@ -502,10 +536,17 @@ impl ClientReceiver {
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
                 ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
-                ServerMessage::SystemSwitchOut(m) => {
-                    self.system_switch_out(world.as_deref(), c, &m)
-                }
+                ServerMessage::CreateLoot(m) => self.create_loot(world.as_deref(), c, &m),
+                ServerMessage::CreateMine(m) => self.create_mine(world.as_deref(), c, &m),
+                ServerMessage::CreateGuided(m) => self.create_guided(world.as_deref(), c, &m),
+                ServerMessage::CreateCounter(m) => self.create_counter(world.as_deref(), c, &m),
+                ServerMessage::ExplodeAsteroidMine(m) => self.explode_asteroid_mine(c, &m),
+                ServerMessage::SetGuidedTarget(m) => self.set_guided_target(c, &m),
+                ServerMessage::SystemSwitchOut(m) => self.system_switch_out(world, c, &m),
                 ServerMessage::SystemSwitchIn(m) => self.system_switch_in(world, c, &m),
+                ServerMessage::ObjectCargoUpdate(m) => {
+                    self.object_cargo_update(world.as_deref(), c, &m);
+                }
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
                 | ServerMessage::GfCompleteCharList(_)
@@ -530,6 +571,8 @@ impl ClientReceiver {
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
                 CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
+                CommonMessage::GoTradeLane(m) => self.go_trade_lane(world, c, &m),
+                CommonMessage::StopTradeLane(m) => self.stop_trade_lane(world, c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
@@ -835,9 +878,13 @@ impl ClientReceiver {
         let display = if name2.mad_lib_id == 0 {
             info.display_name.clone()
         } else {
+            let catalogs = self.catalogs.as_deref();
+            let names = |tag, id| names.name_ids(tag, id);
+            let store = std::cell::RefCell::new(&mut *vibes);
             crate::neuronet::news::fmt_sprintf_in(
-                self.catalogs.as_deref(),
-                &|tag, id| names.name_ids(tag, id),
+                catalogs,
+                &names,
+                &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
                 &name2,
                 0x18,
             )
@@ -1167,6 +1214,111 @@ impl ClientReceiver {
         self.player.fade_immediate = Some(1.0);
     }
 
+    /// `IClientImpl::SendServerSetDirective` (slot 100,
+    /// `client_iclient_space.cpp:1771-1874`): with the player's ship, its
+    /// behaviour manager takes the directive of the record's kind: 0 a
+    /// cancel (`{0, 0, -1}`), 1 a delay (`{1, 0, 0x14}`), 2 a dock
+    /// (`{1, 0, 7}`), 3 a follow (`{1, 0, 0x11}`), 4 a goto (`{1, 0, 2}`),
+    /// each op built from its default with the record's fields over it; 5
+    /// idle (`{1, 0, 6}`, no op), then the current behaviour's throttle 0
+    /// and cruise off. Any other kind does nothing. Nothing without a world
+    /// (multiplayer, P5.10) or without the ship's manager, which the C++
+    /// reads without a test (the ship's slot 92 made it).
+    fn set_directive(&mut self, world: Option<&mut World>, client_id: u32, info: &SetDirective) {
+        let bytes = args::set_directive(&info.directive);
+        self.call(100, "SendServerSetDirective", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some(world) = world else {
+            self.unported_effect("SendServerSetDirective");
+            return;
+        };
+        let Some(ship) = self
+            .objects
+            .find(self.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)
+        else {
+            return;
+        };
+        if world.behavior_manager(ship).is_none() {
+            return;
+        }
+        let d = &info.directive;
+        let _ = world.with_behavior_manager(ship, |m, w| match d.field_00 {
+            0 => {
+                m.set_current_directive(w, ship, [0, 0, -1], Some(&DirectiveOp::Cancel));
+            }
+            1 => {
+                m.set_current_directive(
+                    w,
+                    ship,
+                    [1, 0, 0x14],
+                    Some(&DirectiveOp::Delay(d.field_0c)),
+                );
+            }
+            2 => {
+                let op = DockOp {
+                    dock_object: d.field_10,
+                    field_10: u32::from_ne_bytes(d.field_14.to_ne_bytes()),
+                    field_14: d.field_08,
+                    port: d.field_18,
+                    field_1c: d.field_1c,
+                    field_20: d.field_20,
+                    field_24: d.field_24,
+                    ..DockOp::default()
+                };
+                m.set_current_directive(w, ship, [1, 0, 7], Some(&DirectiveOp::Dock(op)));
+            }
+            3 => {
+                let op = FollowOp {
+                    target: d.field_28,
+                    distance: d.field_2c,
+                    offset: neuron_core::math::Vector::new(
+                        d.field_30[0],
+                        d.field_30[1],
+                        d.field_30[2],
+                    ),
+                    range: d.field_3c,
+                };
+                m.set_current_directive(w, ship, [1, 0, 0x11], Some(&DirectiveOp::Follow(op)));
+            }
+            4 => {
+                let mut words_20 = [0; 12];
+                for (slot, word) in words_20.iter_mut().zip(d.blocks.iter().flatten()) {
+                    *slot = *word;
+                }
+                let op = GotoOp {
+                    kind: d.field_40,
+                    destination: neuron_core::math::Vector::new(
+                        d.field_44[0],
+                        d.field_44[1],
+                        d.field_44[2],
+                    ),
+                    field_1c: d.field_50,
+                    words_20,
+                    range: d.field_84,
+                    field_54: d.field_88,
+                    field_58: d.tail[0],
+                    field_59: d.tail[1],
+                    cruise: d.tail[2],
+                    no_cruise: d.tail[3],
+                    field_5c: d.field_1c,
+                    field_60: d.field_20,
+                    field_64: d.field_24,
+                    field_6c: d.tail[4],
+                    ..GotoOp::default()
+                };
+                m.set_current_directive(w, ship, [1, 0, 2], Some(&DirectiveOp::Goto(op)));
+            }
+            5 => {
+                m.set_current_directive(w, ship, [1, 0, 6], None);
+                m.update_current_behavior(w, ship, PlayerInput::Throttle(0.0));
+                m.update_current_behavior_cruise(w, ship, false);
+            }
+            _ => {}
+        });
+    }
+
     /// `GetPlayerObjRW()`'s game object: the player's ship
     /// (`G_PlayerCharacterId` in the ship bucket).
     fn player_ship_key(&self) -> Option<crate::objects::GameobjKey> {
@@ -1289,7 +1441,68 @@ impl ClientReceiver {
             a.uint("ClientId", client_id);
             args::equip_desc_vector(a, "Equipment", &records);
         });
-        self.player.equipment = records;
+        self.player.sync_equipment(records);
+    }
+
+    /// `IClientImpl::SendServerSetCargo` (slot 25): logged; the C++ handler
+    /// returns at once (`client_iclient_space.cpp:151`).
+    fn set_cargo(&mut self, client_id: u32, records: &[EquipRecord]) {
+        self.call(25, "SendServerSetCargo", |a| {
+            a.uint("ClientId", client_id);
+            args::equip_desc_vector(a, "Cargo", records);
+        });
+    }
+
+    /// `IClientImpl::SendServerSetAddItem` (slot 26): the item rpclocal
+    /// builds (`DeliverSetAddItem`: the id's low word, the cargo bay for no
+    /// hardpoint) added to the player's list (`AddPlayerEquipbaseline`),
+    /// folded by the goods' `arch_is_combinable`.
+    fn set_add_item(&mut self, world: Option<&World>, client_id: u32, info: &SetAddItem) {
+        let item = EquipRecord {
+            count: info.count,
+            health: info.health,
+            arch_id: info.arch_id,
+            id: (info.id & 0xffff) as u16,
+            equipped: info.equipped,
+            field_0f: 0,
+            hardpoint: info.hardpoint.clone(),
+        };
+        let add_result = info.field_0c as i32;
+        self.call(26, "SendServerSetAddItem", |a| {
+            a.uint("ClientId", client_id).int("AddResult", add_result);
+            args::equip_desc(a, "Item", &item, info.mission != 0);
+        });
+        let combinable = |arch: u32| world.is_some_and(|w| w.data().goods.arch_is_combinable(arch));
+        self.player.add_equipment(&item, &combinable);
+    }
+
+    /// `IClientImpl::SendServerSetRemoveItem` (slot 27): rpclocal's
+    /// arguments (`DeliverSetRemoveItem`: the result from `+0x08`, the id's
+    /// low word from `+0x00`, the count from `+0x04`), the item taken from
+    /// the player's list (`RemovePlayerEquipbaseline`).
+    fn set_remove_item(&mut self, client_id: u32, info: &SetRemoveItem) {
+        let remove_result = info.field_08 as i32;
+        let id = (info.field_00 & 0xffff) as u16;
+        let count = info.field_04 as i32;
+        self.call(27, "SendServerSetRemoveItem", |a| {
+            a.uint("ClientId", client_id)
+                .int("RemoveResult", remove_result)
+                .uint("ItemId", u32::from(id))
+                .int("Count", count);
+        });
+        self.player.remove_equipment(id, count);
+    }
+
+    /// `IClientImpl::SendServerSetCash` (slot 77): `SetPlayerCreditsbaseline(cash, 0)`,
+    /// which plays the UI sound slot 0x26 when the amount grows (signed).
+    fn set_cash(&mut self, client_id: u32, cash: u32) {
+        self.call(77, "SendServerSetCash", |a| {
+            a.uint("ClientId", client_id).int("Cash", cash as i32);
+        });
+        if (cash as i32) > (self.player.credits as i32) {
+            self.unported_effect("PlayOrRewindUiSoundSlot");
+        }
+        self.player.credits = cash;
     }
 
     /// `IClientImpl::SendServerSetStartRoom` (slot 28).
@@ -1423,6 +1636,177 @@ impl ClientReceiver {
                 .float("Fade", m.field_34);
         });
         self.player.music.push(MusicCommand::Set(m));
+    }
+
+    /// `IClientImpl::SendServerCancelMusic` (slot 123):
+    /// `StarSysClearMusicOverride`, which the space frame hands to the
+    /// music state with the overrides (`MusicCommand::Cancel`).
+    fn cancel_music(&mut self, client_id: u32) {
+        self.call(123, "SendServerCancelMusic", |a| {
+            a.uint("ClientId", client_id);
+        });
+        self.player.music.push(MusicCommand::Cancel);
+    }
+
+    /// `IClientImpl::SendCommonGoTradeLane` (slot 6),
+    /// `TradeLaneIClientGoTradelane` (`tradelane_fx.cpp:1469-1495`): the
+    /// player's behaviour manager hears the ship enter the lane (the type-4
+    /// event: entering, the fast exit, no speed, the ship and both rings),
+    /// the ship uses the lane (`CShip::use_tradelane(true)`) and, with the
+    /// ship and both rings found, the lane's start command
+    /// ([`crate::tradelane::TradeLanes::start_command`]). Without a world
+    /// (multiplayer, P5.10) the effect is counted as unported.
+    fn go_trade_lane(&mut self, world: Option<&mut World>, client_id: u32, info: &GoTradeLane) {
+        let bytes = args::go_trade_lane(info);
+        self.call(6, "SendCommonGoTradeLane", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let Some(world) = world else {
+            self.unported_effect("SendCommonGoTradeLane");
+            return;
+        };
+        let event = LaneEvent {
+            entering: true,
+            exit_requested: false,
+            fast_exit: info.field_0c != 0,
+            speed: 0.0,
+            ship: info.object_id,
+            entrance: info.tradelane_ring1,
+            exit: info.tradelane_ring2,
+        };
+        self.notify_player_behavior(world, &event);
+        let ship = self
+            .objects
+            .find(info.object_id, 1)
+            .map(|(k, o)| (k, o.handle));
+        if let Some((_, Some(h))) = ship {
+            world.use_tradelane(h, true);
+        }
+        let ring1 = self.objects.find(info.tradelane_ring1, 2).map(|(k, _)| k);
+        let ring2 = self.objects.find(info.tradelane_ring2, 2).map(|(k, _)| k);
+        if let (Some((ship, _)), Some(ring1), Some(ring2)) = (ship, ring1, ring2) {
+            let view = crate::tradelane::LaneView {
+                world: &*world,
+                objects: &self.objects,
+                player: self.player_ship_key(),
+            };
+            let _ = self
+                .lanes
+                .start_command(&view, ring1, ring2, ship, info.field_0c != 0);
+        }
+    }
+
+    /// `IClientImpl::SendCommonStopTradeLane` (slot 7),
+    /// `TradeLaneIClientStopTradelane(ship, entrance)`
+    /// (`tradelane_fx.cpp:1497-1519`): the player's behaviour manager hears
+    /// the ship leave the lane (the type-4 event with the ship and the
+    /// entrance ring); then, with the ship found, it stops using the lane
+    /// (`use_tradelane(false)`) and leaves its ring
+    /// ([`crate::tradelane::TradeLanes::ship_stop`]). Without a world the
+    /// effect is counted as unported.
+    fn stop_trade_lane(&mut self, world: Option<&mut World>, client_id: u32, info: &StopTradeLane) {
+        self.call(7, "SendCommonStopTradeLane", |a| {
+            a.uint("ClientId", client_id)
+                .uint("ShipId", info.ship_id)
+                .uint("TradelaneRing1", info.tradelane_ring1)
+                .uint("TradelaneRing2", info.tradelane_ring2);
+        });
+        let Some(world) = world else {
+            self.unported_effect("SendCommonStopTradeLane");
+            return;
+        };
+        let event = LaneEvent {
+            ship: info.ship_id,
+            entrance: info.tradelane_ring1,
+            ..LaneEvent::default()
+        };
+        self.notify_player_behavior(world, &event);
+        let Some((ship, handle)) = self
+            .objects
+            .find(info.ship_id, 1)
+            .map(|(k, o)| (k, o.handle))
+        else {
+            return;
+        };
+        if let Some(h) = handle {
+            world.use_tradelane(h, false);
+        }
+        let view = crate::tradelane::LaneView {
+            world: &*world,
+            objects: &self.objects,
+            player: self.player_ship_key(),
+        };
+        self.lanes.ship_stop(&view, ship);
+    }
+
+    /// `TlNotifyPlayerBehavior`: the type-4 event to the behaviour manager
+    /// of the player's ship, nothing without the ship or a manager.
+    fn notify_player_behavior(&self, world: &mut World, event: &LaneEvent) {
+        let player = self
+            .player_ship_key()
+            .and_then(|k| self.objects.get(k))
+            .and_then(|o| o.handle);
+        if let Some(h) = player {
+            world.lane_event(h, event);
+        }
+    }
+
+    /// `IClientImpl::SendServerActivateObject` (slot 56),
+    /// `TradeLaneSPObjActivate(object, activate, ship)`
+    /// (`tradelane_fx.cpp:1447-1467`): an object not found is reported; a
+    /// solar runs `TradeLaneClientSolarActivate` (a lane ring's side
+    /// command, [`crate::tradelane::TradeLanes::ring_side_command`], then
+    /// outside single player `CSolar::activate`, which the client's own
+    /// objects do not have yet, D1718); a ship is reported as the combat
+    /// mode no longer supported.
+    fn activate_object(&mut self, world: Option<&World>, client_id: u32, info: &ActivateObject) {
+        let bytes = args::activate_object(info);
+        self.call(56, "SendServerActivateObject", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let found = self
+            .objects
+            .find(info.object_id, 0)
+            .map(|(k, o)| (k, o.kind, o.handle));
+        let Some((key, kind, handle)) = found else {
+            diag::dump(
+                DumpFlags::WARNING,
+                &format!(
+                    "{ICLIENT_S_CPP}(1520) : *** WARNING: SPObjActivate failed... probably \
+                     jump-gate in old system closing?\n"
+                ),
+            );
+            return;
+        };
+        match kind {
+            ClientObjectKind::Solar => {
+                let activate = info.activate != 0;
+                let Some(world) = world else {
+                    self.unported_effect("SendServerActivateObject");
+                    return;
+                };
+                if handle.is_some_and(|h| world.is_lane_ring(h)) {
+                    let view = crate::tradelane::LaneView {
+                        world,
+                        objects: &self.objects,
+                        player: self.player_ship_key(),
+                    };
+                    self.lanes
+                        .ring_side_command(&view, key, info.field_08, activate);
+                }
+                if !self.single_player {
+                    self.unported_effect("CSolar::activate");
+                }
+            }
+            ClientObjectKind::Ship => diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "{ICLIENT_S_CPP}(1512) : *** ERROR: Combat mode no longer supported! \
+                     (Ignorable)"
+                ),
+            ),
+            _ => {}
+        }
     }
 
     /// `IClientImpl::SendServerPlaySoundEffect` (slot 124): the sound
@@ -1605,6 +1989,62 @@ impl ClientReceiver {
         }
     }
 
+    /// `IClientImpl::SendServerObjectCargoUpdate` (slot 86): outside single
+    /// player the object's cargo item first (a remote object, P6's); then,
+    /// for the player's ship (`IsPlayerShipId`), the player's own item: a
+    /// new one added, one with a count changed (`ModifyPlayerEquipbaseline`
+    /// in the bay, not mounted), one with none left removed. The record
+    /// carries no hardpoint: the item is the bay's (`BAY`, an empty name
+    /// here), as the server's cargo items are.
+    fn object_cargo_update(
+        &mut self,
+        world: Option<&World>,
+        client_id: u32,
+        m: &ObjectCargoUpdate,
+    ) {
+        let count = i32::from(m.count);
+        self.call(86, "SendServerObjectCargoUpdate", |a| {
+            a.uint("ClientId", client_id)
+                .uint("ObjectId", m.object_id)
+                .begin_object("Item")
+                .uint("Cached", 0)
+                .uint("Id", u32::from(m.equip_id))
+                .uint("ArchId", m.arch_id)
+                .str_bytes("Hardpoint", b"BAY")
+                .uint("bEquipped", 0)
+                .float("Health", m.status)
+                .int("Count", count)
+                .bool("bMission", m.mission != 0)
+                .uint("Owner", 0)
+                .end_object();
+        });
+        if !self.single_player {
+            self.unported_effect("SendServerObjectCargoUpdate");
+        }
+        let ship = self.player.character_id;
+        if m.object_id & 0x3fff_ffff == 0 || m.object_id != ship {
+            return;
+        }
+        let combinable = |arch: u32| world.is_some_and(|w| w.data().goods.arch_is_combinable(arch));
+        if !self.player.equipment.iter().any(|e| e.id == m.equip_id) {
+            let desc = EquipRecord {
+                count,
+                health: m.status,
+                arch_id: m.arch_id,
+                id: m.equip_id,
+                ..EquipRecord::default()
+            };
+            self.player.add_equipment(&desc, &combinable);
+            return;
+        }
+        if count > 0 {
+            self.player
+                .modify_equipment(m.equip_id, b"", count, m.status, 0, &combinable);
+            return;
+        }
+        self.player.remove_equipment(m.equip_id, -1);
+    }
+
     /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
     /// object. Outside single player its remote target first (`Slot1a8`);
     /// then the target goes to the object (`set_target` for the root,
@@ -1712,29 +2152,213 @@ impl ClientReceiver {
         self.queue_damage(object_id, damage);
     }
 
+    /// `CreateDroppedProjectile` and `SendServerCreateGuided`'s body after
+    /// the line: nothing while no system is entered (`PhySys::AnyActive`).
+    /// In single player the object is the shared world's (`find`); a miss
+    /// makes no record. The record is registered with the object, and the
+    /// launcher that let it go fires toward it (`FindRemoteLauncher`,
+    /// `FireDirect`). The archetype's companion, the instance materials,
+    /// `Slot170`'s effects and the launcher's fire are not ported yet;
+    /// outside single player the object is made by P6.1.
+    fn create_projectile(
+        &mut self,
+        world: Option<&World>,
+        method: &'static str,
+        kind: ClientObjectKind,
+        obj_id: u32,
+        archetype: u32,
+    ) {
+        if !self.objects.physics_active {
+            return;
+        }
+        if !self.single_player {
+            self.unported_effect(method);
+            return;
+        }
+        let Some(world) = world else {
+            return;
+        };
+        if let Some(handle) = world.find(obj_id) {
+            let object = ClientObject {
+                id: obj_id,
+                kind,
+                archetype,
+                handle: Some(handle),
+                remote_physics: false,
+            };
+            self.objects.register(object, world);
+        }
+        self.unported_effect(method);
+    }
+
+    /// `IClientImpl::SendServerCreateLoot` (slot 48): nothing while no
+    /// system is entered (`PhySys::AnyActive`). In single player each
+    /// container is the shared world's object of its loot id (`find`); a
+    /// miss is warned of and the next follows; a found one is registered
+    /// with the client's objects as a loot record. Its companion's load,
+    /// the instance materials, `Slot170`'s effects, its watch-list mark
+    /// and a jettison's cargo sound (kind 1) are not ported, nor its draw
+    /// (D1432); outside single player the containers are made by P6.1.
+    fn create_loot(&mut self, world: Option<&World>, client_id: u32, info: &CreateLoot) {
+        let large = |small: u16| world.map_or(0, |w| w.data().archetypes.small_to_large(small));
+        let items: Vec<Vec<u8>> = info
+            .loot
+            .iter()
+            .map(|r| args::loot_desc(r, large(r.contents), large(r.container)))
+            .collect();
+        self.call(SLOT_CREATE_LOOT, "SendServerCreateLoot", |a| {
+            a.uint("ClientId", client_id);
+            args::create_loot_request(a, "Info", info, &items);
+        });
+        if !self.objects.physics_active {
+            return;
+        }
+        if !self.single_player {
+            self.unported_effect("SendServerCreateLoot");
+            return;
+        }
+        let Some(world) = world else {
+            return;
+        };
+        for r in &info.loot {
+            let Some(handle) = world.find(r.loot_id) else {
+                diag::dump(
+                    DumpFlags::WARNING,
+                    &format!("{ICLIENT_S_CPP}(380) : *** WARNING: LootCreate - CObject not found."),
+                );
+                continue;
+            };
+            let object = ClientObject {
+                id: r.loot_id,
+                kind: ClientObjectKind::Loot,
+                archetype: large(r.container),
+                handle: Some(handle),
+                remote_physics: false,
+            };
+            self.objects.register(object, world);
+        }
+        self.unported_effect("SendServerCreateLoot");
+    }
+
+    /// `IClientImpl::SendServerCreateMine` (slot 49): the mine's record
+    /// ([`Self::create_projectile`]).
+    fn create_mine(&mut self, world: Option<&World>, client_id: u32, info: &CreateMine) {
+        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+        let bytes = args::create_mine(info, archetype);
+        self.call(SLOT_CREATE_MINE, "SendServerCreateMine", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateMine",
+            ClientObjectKind::Mine,
+            info.obj_id,
+            archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
+    /// record ([`Self::create_projectile`]).
+    fn create_guided(&mut self, world: Option<&World>, client_id: u32, info: &CreateGuided) {
+        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+        let bytes = args::create_guided(info, archetype);
+        self.call(SLOT_CREATE_GUIDED, "SendServerCreateGuided", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateGuided",
+            ClientObjectKind::Guided,
+            info.obj_id,
+            archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerCreateCounter` (slot 51): the
+    /// countermeasure's record ([`Self::create_projectile`]).
+    fn create_counter(&mut self, world: Option<&World>, client_id: u32, info: &CreateCounter) {
+        let bytes = args::create_counter(info);
+        self.call(SLOT_CREATE_COUNTER, "SendServerCreateCounter", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        self.create_projectile(
+            world,
+            "SendServerCreateCounter",
+            ClientObjectKind::CounterMeasure,
+            info.obj_id,
+            info.archetype,
+        );
+    }
+
+    /// `IClientImpl::SendServerExplodeAsteroidMine` (slot 52): the asteroid
+    /// mine (bucket 8) explodes at its position plus the offset
+    /// (`Slot1b0`); the explosion is not ported yet.
+    fn explode_asteroid_mine(&mut self, client_id: u32, info: &ExplodeAsteroidMine) {
+        let bytes = args::explode_asteroid_mine(info);
+        self.call(
+            SLOT_EXPLODE_ASTEROID_MINE,
+            "SendServerExplodeAsteroidMine",
+            |a| {
+                a.uint("ClientId", client_id).bytes("Info", &bytes);
+            },
+        );
+        if self.objects.find(info.field_00, 8).is_some() {
+            self.unported_effect("SendServerExplodeAsteroidMine");
+        }
+    }
+
+    /// `IClientImpl::SendServerSetGuidedTarget` (slot 53): `RET 0x10`, the
+    /// call only.
+    fn set_guided_target(&mut self, client_id: u32, info: &SetGuidedTarget) {
+        self.call(SLOT_SET_GUIDED_TARGET, "SendServerSetGuidedTarget", |a| {
+            a.uint("ClientId", client_id)
+                .uint("GuidedId", info.field_20)
+                .uint("TargetId", info.field_24)
+                .uint("TargetSubObjId", u32::from(info.field_28));
+        });
+    }
+
     /// `IClientImpl::SendServerSystemSwitchOut` (slot 57): nothing without
     /// the ship (bucket 1). A missing gate (bucket 2) is an error and one
     /// that is no solar a warning; the C++ goes on through the null gate,
     /// the port stops there. A gate of type bit 0x40 or 0x800 (a jump gate
-    /// or hole) starts the ship's jump out (`BeginJumpOut`, the jump
-    /// effect); any other asks for the system switch at once
+    /// or hole) starts the ship's jump out (`BeginJumpOut`: the jump in
+    /// state 1, [`crate::jump`]; the player's ship takes control exclusion
+    /// 7); any other asks for the system switch at once
     /// (`RequestSystemSwitch`: the gate's destination becomes the pending
     /// jump system). The player's behaviour event, another ship's hand-over
-    /// and control exclusion and the jump out are not ported yet (D1425).
-    fn system_switch_out(&mut self, world: Option<&World>, client_id: u32, info: &SystemSwitchOut) {
+    /// and control exclusion, the targets' drop and the effects are not
+    /// ported yet (D1425).
+    fn system_switch_out(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &SystemSwitchOut,
+    ) {
         let bytes = args::system_switch_out(info);
         self.call(SLOT_SYSTEM_SWITCH_OUT, "SendServerSystemSwitchOut", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if self.objects.find(info.field_00, 1).is_none() {
+        let Some((_, ship)) = self.objects.find(info.field_00, 1) else {
             return;
-        }
-        let gate = self
+        };
+        let ship = ship.handle;
+        let gate_handle = self
             .objects
             .find(info.field_04, 2)
-            .and_then(|(_, o)| o.handle)
-            .and_then(|h| world.and_then(|w| w.get(h)));
-        let Some(gate) = gate else {
+            .and_then(|(_, o)| o.handle);
+        let gate = gate_handle.and_then(|h| {
+            world.as_deref().and_then(|w| w.get(h)).map(|g| {
+                let (dest, effect) = match &g.data {
+                    game_sim::object::KindData::Solar(solar) => {
+                        (solar.dest_system, solar.jump_effect)
+                    }
+                    _ => (0, 0),
+                };
+                (g.simple.type_bits, dest, effect)
+            })
+        });
+        let Some((gate_type, dest_system, jump_effect)) = gate else {
             diag::dump(
                 DumpFlags::ERROR,
                 &format!(
@@ -1743,20 +2367,46 @@ impl ClientReceiver {
             );
             return;
         };
-        let jump = gate.simple.type_bits & (0x40 | 0x800) != 0;
-        if jump {
-            self.unported_effect("SendServerSystemSwitchOut(jump out)");
-        } else if let game_sim::object::KindData::Solar(solar) = &gate.data {
-            self.player.pending_jump_system = solar.dest_system;
+        if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
+            let player = info.field_00 == self.player.character_id;
+            let frame =
+                gate_handle.and_then(|g| world.as_deref().and_then(|w| w.jump_out_frame(g)));
+            self.jumps.begin_out(
+                &mut self.objects.rand,
+                info.field_00,
+                player,
+                jump_effect,
+                gate_type,
+                dest_system,
+                frame,
+            );
+            let jump_out_time = self
+                .jumps
+                .ships
+                .get(&info.field_00)
+                .map_or(0.0, |j| j.jump_out_time);
+            if let (Some(world), Some(h)) = (world, ship) {
+                if player {
+                    world.set_control_exclusion(h, crate::jump::JUMP_EXCLUSION);
+                }
+                // `Action_JumpOut(ship, JumpOutTime, gate type)` toward the
+                // gate's jump-out frame (`FJumpShipEffect`'s `+0xa8`).
+                let end = gate_handle.and_then(|g| world.jump_out_frame(g));
+                world.jump_out(h, jump_out_time, gate_type, end);
+            }
+        } else {
+            self.player.pending_jump_system = dest_system;
         }
         self.unported_effect("SendServerSystemSwitchOut");
     }
 
     /// `IClientImpl::SendServerSystemSwitchIn` (slot 58): nothing without
-    /// the object. Jump type bit 0x40 or 0x800 starts its jump in
-    /// (`BeginJumpIn`: the jump effect's exit frame), which is not ported
-    /// yet (D1425); any other arrives through the airlock at the pose
-    /// (`CShip::airlock_in` on the shared world's ship).
+    /// the object. Jump type bit 0x40 or 0x800 orders its jump in
+    /// (`BeginJumpIn`): the player's jump takes the exit pose and moves on
+    /// in the frame ([`crate::jump`]); any other ship arrives in state 4,
+    /// beamed to the pose at once. Without the bits it arrives through the
+    /// airlock at the pose (`CShip::airlock_in` on the shared world's
+    /// ship).
     fn system_switch_in(
         &mut self,
         world: Option<&mut World>,
@@ -1770,15 +2420,22 @@ impl ClientReceiver {
         let Some((_, object)) = self.objects.find(info.field_00, 0) else {
             return;
         };
-        if info.field_04 & (0x40 | 0x800) != 0 {
-            self.unported_effect("SendServerSystemSwitchIn(jump in)");
-            return;
-        }
+        let handle = object.handle;
         let [w, x, y, z] = info.orientation;
         let orientation =
             neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion { w, x, y, z });
         let position = neuron_core::math::Vector::from_words(info.position);
-        if let (Some(world), Some(h)) = (world, object.handle) {
+        if info.field_04 & crate::jump::JUMP_TYPE_BITS != 0 {
+            let player = info.field_00 == self.player.character_id;
+            let _ = self
+                .jumps
+                .begin_in(info.field_00, player, (position, orientation));
+            if !player && let (Some(world), Some(h)) = (world, handle) {
+                world.beam_object(h, position, orientation);
+            }
+            return;
+        }
+        if let (Some(world), Some(h)) = (world, handle) {
             world.airlock_in(h, position, orientation);
         }
     }
@@ -2105,6 +2762,217 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn the_item_and_cash_slots_change_the_players_list() {
+        use game_sim::protocol::to_client::{SetCargo, SetCash};
+        let mut r = ClientReceiver::new(true);
+        r.player.credits = 500;
+        let add = SetAddItem {
+            arch_id: 77,
+            id: 0x1_0003,
+            count: 2,
+            health: 1.0,
+            equipped: 0,
+            mission: 1,
+            field_0c: 0,
+            hardpoint: Vec::new(),
+        };
+        let remove = SetRemoveItem {
+            field_00: 3,
+            field_04: 1,
+            field_08: 1,
+        };
+        for m in [
+            ServerMessage::from(SetCargo::default()),
+            add.into(),
+            remove.into(),
+            SetCash { value: 400 }.into(),
+            SetCash { value: 900 }.into(),
+        ] {
+            r.deliver(None, 1, ToClient::Server(m));
+        }
+        // The id's low word; one of the two taken.
+        assert_eq!(r.player.equipment.len(), 1);
+        assert_eq!(
+            (r.player.equipment[0].id, r.player.equipment[0].count),
+            (3, 1)
+        );
+        assert_eq!(r.player.equip_generation, 2);
+        assert_eq!(r.player.credits, 900);
+        // Only the rise plays the UI sound.
+        assert_eq!(r.unported_effects.get("PlayOrRewindUiSoundSlot"), Some(&1));
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(
+            lines[0],
+            r#"{"frame":0,"seq":1,"slot":25,"m":"SendServerSetCargo","a":{"ClientId":1,"Cargo":[]}}"#
+        );
+        assert!(lines[1].contains(r#""slot":26,"m":"SendServerSetAddItem","a":{"ClientId":1,"AddResult":0,"Item":{"Cached":0,"Id":3,"ArchId":77,"Hardpoint":"BAY""#));
+        assert!(lines[1].contains(r#""bMission":true,"Owner":0}}"#));
+        assert_eq!(
+            lines[2],
+            r#"{"frame":0,"seq":3,"slot":27,"m":"SendServerSetRemoveItem","a":{"ClientId":1,"RemoveResult":1,"ItemId":3,"Count":1}}"#
+        );
+        assert_eq!(
+            lines[4],
+            r#"{"frame":0,"seq":5,"slot":77,"m":"SendServerSetCash","a":{"ClientId":1,"Cash":900}}"#
+        );
+    }
+
+    /// A game object and its world object.
+    type LaneObject = (crate::objects::GameobjKey, game_sim::object::ObjHandle);
+
+    /// A receiver whose player flies ship 11, over a world of three lane
+    /// rings with the ship before the first.
+    fn lane_receiver() -> (ClientReceiver, World, [LaneObject; 3], LaneObject) {
+        use crate::tradelane::tests as lanes;
+        let mut r = ClientReceiver::new(true);
+        r.player.character_id = 11;
+        let mut world = lanes::world();
+        let rings = lanes::rings(&mut world, &mut r.objects);
+        let ship = lanes::ship(&mut world, &mut r.objects, 11, 100.0);
+        (r, world, rings, ship)
+    }
+
+    #[test]
+    fn a_go_trade_lane_uses_the_lane_and_starts_the_ships_run() {
+        let (mut r, mut world, [(a, _), (b, _), _], (ship, h)) = lane_receiver();
+        let ids = crate::tradelane::tests::RINGS;
+        let go = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[1],
+            field_0c: 0,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(go.into()));
+        assert!(world.is_using_tradelane(h));
+        let lane = r.lanes.ship(ship);
+        assert!(lane.riding() && lane.on_ring());
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[11][..]));
+        assert_eq!(r.lanes.ring_ships(b, 1), None);
+        assert!(r.unported_effects.is_empty());
+        // Rings that are not neighbours: the lane is used, no run starts.
+        let (mut r, mut world, _, (ship, h)) = lane_receiver();
+        let skip = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[2],
+            field_0c: 1,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(skip.into()));
+        assert!(world.is_using_tradelane(h));
+        assert!(!r.lanes.ship(ship).on_ring());
+        assert_eq!(r.lanes.live_count(), 0);
+    }
+
+    #[test]
+    fn a_stop_trade_lane_stops_the_lane_use_and_leaves_the_ring() {
+        let (mut r, mut world, [(a, _), ..], (ship, h)) = lane_receiver();
+        let ids = crate::tradelane::tests::RINGS;
+        let go = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[1],
+            field_0c: 0,
+        };
+        let stop = StopTradeLane {
+            ship_id: 11,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: ids[1],
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(go.into()));
+        r.deliver(Some(&mut world), 1, ToClient::Common(stop.into()));
+        assert!(!world.is_using_tradelane(h));
+        assert_eq!(r.lanes.ship(ship), crate::tradelane::ShipLane::default());
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[][..]));
+        // An unknown ship: logged, nothing else.
+        let stop = StopTradeLane {
+            ship_id: 99,
+            tradelane_ring1: ids[0],
+            tradelane_ring2: 0,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Common(stop.into()));
+        assert!(r.unported_effects.is_empty());
+        let lines = log_lines(&r);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[2],
+            r#"{"frame":0,"seq":3,"slot":7,"m":"SendCommonStopTradeLane","a":{"ClientId":1,"ShipId":99,"TradelaneRing1":257,"TradelaneRing2":0}}"#
+        );
+    }
+
+    #[test]
+    fn an_activate_object_on_a_lane_ring_activates_it_for_the_ship() {
+        let (mut r, mut world, [(a, _), ..], (ship, h)) = lane_receiver();
+        let ids = crate::tradelane::tests::RINGS;
+        let on = ActivateObject {
+            object_id: ids[0],
+            activate: 1,
+            field_08: 11,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(on.clone().into()));
+        // In front of the ring: its side 1, the ship on the node, not
+        // riding and not using the lane.
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[11][..]));
+        assert!(r.lanes.ship(ship).on_ring() && !r.lanes.ship(ship).riding());
+        assert!(!world.is_using_tradelane(h));
+        let off = ActivateObject {
+            activate: 0,
+            ..on.clone()
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(off.into()));
+        assert_eq!(r.lanes.ring_ships(a, 1), Some(&[][..]));
+        assert!(!r.lanes.ship(ship).on_ring());
+        // An object not found, and a ship: reported, nothing else.
+        for object_id in [0x777, 11] {
+            let m = ActivateObject {
+                object_id,
+                ..on.clone()
+            };
+            r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        }
+        assert!(!r.lanes.ship(ship).on_ring());
+        assert!(r.unported_effects.is_empty());
+        assert_eq!(
+            log_lines(&r)[0],
+            r#"{"frame":0,"seq":1,"slot":56,"m":"SendServerActivateObject","a":{"ClientId":1,"Info":"01010000010000000b000000"}}"#
+        );
+        // Outside single player the solar's own activation is not ported.
+        r.single_player = false;
+        r.deliver(Some(&mut world), 1, ToClient::Server(on.into()));
+        assert_eq!(r.unported_effects.get("CSolar::activate"), Some(&1));
+    }
+
+    #[test]
+    fn the_lane_and_music_slots_are_logged() {
+        use game_sim::protocol::to_client::CancelMusic;
+        let mut r = ClientReceiver::new(true);
+        r.deliver(None, 1, ToClient::Server(CancelMusic::default().into()));
+        let go = GoTradeLane {
+            object_id: 11,
+            tradelane_ring1: 2,
+            tradelane_ring2: 3,
+            field_0c: 0,
+        };
+        let stop = StopTradeLane {
+            ship_id: 11,
+            tradelane_ring1: 3,
+            tradelane_ring2: 0,
+        };
+        r.deliver(None, 1, ToClient::Common(go.into()));
+        r.deliver(None, 1, ToClient::Common(stop.into()));
+        assert_eq!(r.player.music, [MusicCommand::Cancel]);
+        assert_eq!(r.unported_effects.get("SendCommonGoTradeLane"), Some(&1));
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(
+            lines,
+            [
+                r#"{"frame":0,"seq":1,"slot":123,"m":"SendServerCancelMusic","a":{"ClientId":1}}"#,
+                r#"{"frame":0,"seq":2,"slot":6,"m":"SendCommonGoTradeLane","a":{"ClientId":1,"Info":"0b000000020000000300000000000000"}}"#,
+                r#"{"frame":0,"seq":3,"slot":7,"m":"SendCommonStopTradeLane","a":{"ClientId":1,"ShipId":11,"TradelaneRing1":3,"TradelaneRing2":0}}"#,
+            ]
+        );
+    }
+
     use game_sim::protocol::to_client::{ConnectResponse, LoginResponse};
 
     /// A receiver whose player has the ship `id` registered (no world) and
@@ -2207,6 +3075,7 @@ mod tests {
                     },
                     fx: &mut crate::fx_host::no_fx(),
                 },
+                &mut Default::default(),
             )
         };
         // A land delivered before the update (the frame's TickLocalServer)
@@ -2479,14 +3348,42 @@ mod tests {
     }
 
     #[test]
+    fn a_munition_is_logged_and_waits_for_a_system() {
+        let mut r = ClientReceiver::new(true);
+        let counter = game_sim::protocol::to_client::CreateCounter {
+            obj_id: 0x21,
+            ..Default::default()
+        };
+        r.deliver(None, 1, ToClient::Server(counter.into()));
+        let target = game_sim::protocol::to_client::SetGuidedTarget {
+            field_20: 0x22,
+            field_24: 0x11,
+            field_28: 0xffff,
+        };
+        r.deliver(None, 1, ToClient::Server(target.into()));
+        assert!(r.unported.is_empty(), "{:?}", r.unported);
+        // No system entered: no record, nothing counted.
+        assert!(r.objects.find(0x21, 0).is_none());
+        assert!(r.unported_effects.is_empty());
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(r#""slot":51,"m":"SendServerCreateCounter""#));
+        assert!(lines[0].contains(r#""Info":"21000000"#));
+        assert_eq!(
+            lines[1],
+            r#"{"frame":0,"seq":2,"slot":53,"m":"SendServerSetGuidedTarget","a":{"ClientId":1,"GuidedId":34,"TargetId":17,"TargetSubObjId":65535}}"#
+        );
+    }
+
+    #[test]
     fn an_unhandled_message_is_counted_and_writes_no_line() {
         let mut r = ClientReceiver::new(true);
         for _ in 0..2 {
-            let cash = game_sim::protocol::to_client::SetCash { value: 500 };
-            r.deliver(None, 1, ToClient::Server(cash.into()));
+            let revert = game_sim::protocol::to_client::RevertCamera::default();
+            r.deliver(None, 1, ToClient::Server(revert.into()));
         }
         assert_eq!(
-            r.unported.get("FLPACKET_SERVER_SETCASH"),
+            r.unported.get("FLPACKET_SERVER_REVERT_CAMERA"),
             Some(&2),
             "{:?}",
             r.unported
@@ -2804,6 +3701,43 @@ mod tests {
             ]
         );
         assert_eq!(r.unported_effects.len(), 2);
+    }
+
+    #[test]
+    fn a_cargo_update_of_the_player_ship_adds_changes_or_removes_the_item() {
+        let mut r = ClientReceiver::new(true);
+        r.player.character_id = 0x12;
+        let update = |count: u16, object_id: u32| ObjectCargoUpdate {
+            object_id,
+            arch_id: 0xabc,
+            equip_id: 7,
+            count,
+            status: 1.0,
+            mission: 0,
+        };
+        // Another ship's cargo: logged only.
+        r.deliver(None, 1, ToClient::Server(update(5, 0x13).into()));
+        assert!(r.player.equipment.is_empty());
+        r.deliver(None, 1, ToClient::Server(update(5, 0x12).into()));
+        assert_eq!(
+            r.player
+                .equipment
+                .iter()
+                .map(|e| (e.id, e.arch_id, e.count, e.hardpoint.clone()))
+                .collect::<Vec<_>>(),
+            [(7, 0xabc, 5, Vec::new())]
+        );
+        r.deliver(None, 1, ToClient::Server(update(2, 0x12).into()));
+        assert_eq!(r.player.equipment[0].count, 2);
+        r.deliver(None, 1, ToClient::Server(update(0, 0x12).into()));
+        assert!(r.player.equipment.is_empty());
+        assert_eq!(r.player.equip_generation, 3);
+        assert!(r.unported_effects.is_empty());
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(
+            lines[1],
+            r#"{"frame":0,"seq":2,"slot":86,"m":"SendServerObjectCargoUpdate","a":{"ClientId":1,"ObjectId":18,"Item":{"Cached":0,"Id":7,"ArchId":2748,"Hardpoint":"BAY","bEquipped":0,"Health":"3f800000","Count":5,"bMission":false,"Owner":0}}}"#
+        );
     }
 
     #[test]

@@ -66,6 +66,17 @@ pub trait LocationServer {
     fn wait(&mut self, done: &dyn Fn(&LocationDb) -> bool) -> bool;
 }
 
+/// What the NavBar's launch asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// `RequestGameflowMissionBriefing`: no Gf ship, or one without a
+    /// launching script.
+    Briefing,
+    /// `PlayLaunchScript`'s `RequestGameflowStateFive`: the Gf ship's
+    /// launching script plays, and its stop asks for the briefing.
+    Script,
+}
+
 /// What the controller's steps do outside it.
 pub trait LocationHost {
     /// `RoomData::load` of a room's file.
@@ -131,6 +142,10 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// The NavBar's launch since the last take, if any.
+    fn take_launch(&mut self) -> Option<Launch> {
+        None
+    }
     /// The NavBar's click this frame, if any ([`super::nav_bar::NavBar::take_click`]).
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         None
@@ -226,6 +241,15 @@ pub trait LocationHost {
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data.
     fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
+    /// `FRoomRuntime::Update`'s flashlights: with `[EFFECTS]` on and
+    /// `FLASHLIGHTS` above 0, every room's flashlights advanced by `dt`.
+    fn update_flashlights(&mut self, _dt: f32) {}
+    /// The room objects' `Update(dt)` for the props (`FObjectProp::Update`,
+    /// every prop of the room runtimes and the scene scripts, none of which
+    /// sets `bNoUpdate`): `MixerWalk(instance, dt)`, which advances the
+    /// room's animations (`RoomControlStartAnimations`' playbacks on the
+    /// main prop), then `UpdateInstance(instance, 2, dt)`.
+    fn update_props(&mut self, _dt: f32) {}
     /// `TickGameflow`'s tail: `UpdateRoomLetterbox` on the current room's
     /// camera, `UpdateFade`, and the software cursor drawn again once the
     /// letterbox and the fade are all clear.
