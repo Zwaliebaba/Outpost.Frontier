@@ -88,7 +88,8 @@ pub struct DebrisObject {
     pub explosion: u32,
     /// +0xb8 the countdown.
     pub remaining: f32,
-    /// +0xbc, 1 until the LOD pick clears it (not ported).
+    /// +0xbc, 1 until the LOD pick clears it (`Slot17c`: the space scene
+    /// saw the piece out of view or past its `LodPick`).
     pub lod_near: bool,
     /// A piece split off an object (a separated group or a shatter's
     /// piece): the object it left and the CRC of its part's name, which
