@@ -168,4 +168,29 @@ fn the_slot_calls_play_on_the_client_sounds() {
         &mut env,
     );
     assert_eq!(sound.playing().count(), 4);
+
+    // A plain start by name starts a source each time; the stop by name
+    // ends every source of it.
+    table.apply(
+        &UiSoundCall::ArchStart(b"button_click".to_vec()),
+        &mut sound,
+        &mut env,
+    );
+    table.apply(
+        &UiSoundCall::ArchStart(b"button_click".to_vec()),
+        &mut sound,
+        &mut env,
+    );
+    assert_eq!(sound.count_playing(click), 3);
+    table.apply(
+        &UiSoundCall::ArchStop(b"button_click".to_vec()),
+        &mut sound,
+        &mut env,
+    );
+    assert_eq!(sound.count_playing(click), 0);
+    table.apply(
+        &UiSoundCall::ArchStop(b"nothing".to_vec()),
+        &mut sound,
+        &mut env,
+    );
 }
