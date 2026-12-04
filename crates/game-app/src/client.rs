@@ -3413,6 +3413,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.jumps.tunnels.clear();
         }
+        // `StarSysLeave`'s `TradeLaneShutdown`: the lanes' nodes go (with
+        // the single-player world the rings' game objects are read from).
+        if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            let receiver = &mut link.receiver;
+            let player = receiver
+                .objects
+                .find(receiver.player.character_id, 1)
+                .map(|(k, _)| k);
+            receiver.lanes.shutdown(&crate::tradelane::LaneView {
+                world: &*session.world(),
+                objects: &receiver.objects,
+                player,
+            });
+        }
         // The asteroid fields and the sound and voice preloads go with the
         // system (`StarSysLeave`).
         cx.core.entry_fields.clear();
@@ -3578,6 +3593,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
+        // The last ring's exit in this frame's `TradeLaneDetachTick`:
+        // `NnArrivalTextShowNamed` with the lane's space name.
+        if let Some(name) = link.receiver.lanes.arrival_text.take() {
+            let strid = player_system_strid(core.session.as_deref_mut(), app.system);
+            if let Some(ui) = interface.ui() {
+                crate::neuronet::arrival_text::show_named(
+                    ui,
+                    &mut core.nn_arrival_text,
+                    name,
+                    strid,
+                );
+            }
+        }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {
             match step {
