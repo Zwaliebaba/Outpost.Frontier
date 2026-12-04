@@ -17,7 +17,7 @@ use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::environment::gate_tunnel::GateTunnels;
-use crate::login::wait_for_server_response;
+use crate::login::wait_for_server_response_refreshing;
 use crate::objects::{ClientObject, ClientObjectKind};
 use crate::receiver::ClientLink;
 use crate::session::{Session, tick_modal_server};
@@ -41,12 +41,18 @@ pub enum SpaceEntry {
 /// The server's part of `InitSpaceState` with the player's ship spawned
 /// between its waits. Without an answer to the ship request the entry stops
 /// there; without the launch it ends after the rest, as the C++ does.
+///
+/// `refresh` is `RefreshLoadingProgress` at the time it is given: called
+/// where `InitSpaceState` and `LoadSpaceSceneSlice` call it, and after
+/// each of the waits' server ticks (the server's `Update` refreshes the
+/// loading screen itself, D1305).
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
     tunnels: &mut GateTunnels,
     fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
+    refresh: &mut dyn FnMut(f64),
 ) -> SpaceEntry
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -59,15 +65,18 @@ where
     )));
     link.receiver.player.create_ship_answered = false;
     link.receiver.player.create_ship_result = 0;
-    wait_for_server_response(
+    wait_for_server_response_refreshing(
         link,
         session.as_deref_mut(),
         |r| r.player.create_ship_answered,
         now,
+        refresh,
     );
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
     }
+    // `RefreshLoadingProgress` before `LoadSpaceSceneSlice`.
+    refresh(now());
 
     // GateTunnelIniLoad of `[Data] gate_tunnels`: the tunnels' curves are
     // built from the shared rand before the system is entered (D1421).
@@ -84,6 +93,10 @@ where
         .unwrap_or_default();
     // The jumps run the loaded tunnels (`FJumpShipEffect`'s `Tunnel`).
     link.receiver.jumps.tunnels = std::mem::take(&mut tunnels.tunnels);
+    // `LoadSpaceSceneSlice`'s own `RefreshLoadingProgress`, then the one
+    // before `StarSysEnter`.
+    refresh(now());
+    refresh(now());
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -100,19 +113,24 @@ where
         }
         None => link.receiver.objects.physics_active = true,
     }
+    refresh(now());
 
     spawn_player_ship(link, session.as_deref_mut());
 
-    // IServer slot 11 Update: rpclocal's pump, the client's delivery first.
+    // IServer slot 11 Update: rpclocal's pump, the client's delivery first,
+    // between two `RefreshLoadingProgress`.
+    refresh(now());
     tick_modal_server(session.as_deref_mut(), true, |s| {
         link.deliver_all(Some(s.world()));
     });
+    refresh(now());
 
-    wait_for_server_response(
+    wait_for_server_response_refreshing(
         link,
         session.as_deref_mut(),
         |r| r.player.launch_acknowledged,
         now,
+        refresh,
     );
     if let Some(s) = session {
         apply_launch_placement(link, s.world());

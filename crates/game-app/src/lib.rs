@@ -579,14 +579,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
     };
     // The end of a frame for the timer: its line, printed when slow.
+    // The loading screen's frames presented up to the last frame's end.
+    let mut loading_frames_seen = 0_u32;
     let end_frame = |timer: &mut Option<oracle::timing::PhaseTimer>,
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
-                     rasterized: bool| {
+                     rasterized: bool,
+                     loading_frames: u32| {
         if let Some(line) = timer
             .as_mut()
-            .and_then(|t| t.end_frame(frame, counters, rasterized))
+            .and_then(|t| t.end_frame(frame, counters, rasterized, loading_frames))
         {
             let _ = writeln!(out, "timing: {line}");
         }
@@ -758,7 +761,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         if std::mem::take(&mut cx.core.skip_frame_draw) {
             let counters = cx.interface.device().backend.counters();
-            end_frame(&mut timer, &mut out, cx.core.frame, counters, false);
+            let presented = cx.core.loading_screen.presented;
+            let loading_frames = presented.wrapping_sub(loading_frames_seen);
+            loading_frames_seen = presented;
+            end_frame(
+                &mut timer,
+                &mut out,
+                cx.core.frame,
+                counters,
+                false,
+                loading_frames,
+            );
             continue;
         }
         let mut input = FrameInput {
@@ -866,7 +879,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
         mark(&mut timer, 3);
         let counters = cx.interface.device().backend.counters();
-        end_frame(&mut timer, &mut out, cx.core.frame, counters, rasterize);
+        let presented = cx.core.loading_screen.presented;
+        let loading_frames = presented.wrapping_sub(loading_frames_seen);
+        loading_frames_seen = presented;
+        end_frame(
+            &mut timer,
+            &mut out,
+            cx.core.frame,
+            counters,
+            rasterize,
+            loading_frames,
+        );
         // Every space effect goes through the walk: an engine-made effect
         // in a space frame is neither stepped nor drawn (D1405). Warned
         // whenever the count rises from the frame before; an oracle run
