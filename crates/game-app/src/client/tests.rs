@@ -836,6 +836,8 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
             assert!(!cx.interface.contains(id));
             assert!(!cx.core.nn_screen_up);
             assert!(!cx.core.clock.server_tick_paused());
+            // The windows read the resume at once (D1230's fix).
+            assert!(!cx.interface.services.skip_local_server_tick());
             assert!(!cx.core.cursor_drawn);
             assert_eq!(cx.interface.pending_requests(), 0);
         },
@@ -871,4 +873,36 @@ fn the_banners_end_pops_its_objective_and_deletes_it_when_served() {
             "an objective is still pending: no flight in"
         );
     });
+}
+
+/// `ShouldSkipLocalServerTick` reaches the windows: the client hands the
+/// server tick's pause to the services before each interface update, so a
+/// window asking in the update reads the client's pause (D1230's `paused`
+/// reads `IsClientServerTickPaused` itself).
+#[test]
+fn the_windows_read_the_server_tick_pause_in_the_interface_update() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            let skip = |cx: &mut Cx<'_>| {
+                cx.interface
+                    .ui()
+                    .expect("the interface")
+                    .services
+                    .skip_local_server_tick()
+            };
+            assert!(!skip(cx));
+            let _ = cx.core.clock.set_server_tick_pause(true, true);
+            frames(states, cx, 1);
+            assert!(skip(cx), "handed over before the update");
+            let _ = cx.core.clock.set_server_tick_pause(false, true);
+            cx.core.sync_server_tick_pause();
+            assert!(!skip(cx));
+        },
+    );
 }
