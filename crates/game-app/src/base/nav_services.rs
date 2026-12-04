@@ -435,7 +435,7 @@ impl NavBar {
                     self.close_service(ui, index);
                     return true;
                 }
-                calls.main_button_on_modal_open();
+                calls.main_button_on_modal_open(ui);
                 let equipment = make_location_id(self.base, b"Equipment");
                 if self.virtual_room.is_empty() && equipment != 0 {
                     if room.location == equipment {
@@ -461,10 +461,10 @@ impl NavBar {
 
     /// The service calls the bar's update kept, in order, made through
     /// `calls` (the base frame, after the bar's update).
-    pub(super) fn run_service_calls(&mut self, calls: &mut dyn NavBarCalls) {
+    pub(super) fn run_service_calls(&mut self, ui: &mut Ui, calls: &mut dyn NavBarCalls) {
         for call in std::mem::take(&mut self.service_calls) {
             match call {
-                ServiceCall::ModalOpen => calls.main_button_on_modal_open(),
+                ServiceCall::ModalOpen => calls.main_button_on_modal_open(ui),
                 ServiceCall::NotifyRoom(value) => calls.notify_room_buttons(value),
                 ServiceCall::MarkVisit(flag) => calls.mark_base_visit(flag),
             }
@@ -599,7 +599,7 @@ mod tests {
     }
 
     impl NavBarCalls for Calls {
-        fn main_button_on_modal_open(&mut self) {
+        fn main_button_on_modal_open(&mut self, _ui: &mut Ui) {
             self.log.push("modal".into());
         }
         fn notify_room_buttons(&mut self, value: i32) {
@@ -633,7 +633,7 @@ mod tests {
         let control = with_bar(&mut ui, id, |nav, ui| {
             assert!(nav.buttons[0].disabled, "the open tab is disabled");
             assert!(nav.scaled_background.is_none(), "the grown one is gone");
-            nav.run_service_calls(&mut calls);
+            nav.run_service_calls(ui, &mut calls);
             let mut at = Vector::ZERO;
             ui.property(nav.buttons[0].control, Property::GetOffset(&mut at));
             // The mover's last step, `start + (end - start) * 1`.
