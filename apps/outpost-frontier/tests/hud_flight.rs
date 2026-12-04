@@ -648,21 +648,13 @@ dump space
 quit
 ";
 
-/// The owner's bug of 2026-12-03, "When I leave for space, the screen
-/// remains black": a launch from a base with a ship, through the launch
-/// script (client state 5, whose sequence fades to black), the mission
-/// briefing (8) and space (2). `InitSpaceState`'s `FadeIn(true)` clears
-/// the launch script's fade; without it the space frames stayed under a
-/// fade of 1, which `DrawFade` draws over the scene and the interface.
-///
-/// The save is the login's `Restart.fl` (the new game's ship and
-/// equipment) docked at `he01_01_Base` without its story mission, whose
-/// base scenes would hold the letterbox; it is made in the run's user
-/// folder, from the server's own file.
-#[test]
-fn a_launch_from_a_base_fades_into_space() {
-    let dir = std::env::temp_dir().join(format!("outpost-launch-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+/// A user folder in `dir` whose newest save (`Launch.fl`) is the login's
+/// `Restart.fl` (the new game's ship and equipment) docked at
+/// `he01_01_Base` without its story mission, whose base scenes would hold
+/// the letterbox: made from the server's own file by a run to the main
+/// menu. Returns the folder.
+fn launch_user(dir: &Path) -> PathBuf {
+    let _ = fs::remove_dir_all(dir);
     let (empty, made) = (dir.join("empty"), dir.join("made"));
     fs::create_dir_all(&empty).expect("an empty user folder");
     let _ = run_client_script(
@@ -687,6 +679,24 @@ fn a_launch_from_a_base_fades_into_space() {
         }
     }
     fs::write(accounts.join("Launch.fl"), save).expect("the save");
+    made
+}
+
+/// The owner's bug of 2026-12-03, "When I leave for space, the screen
+/// remains black": a launch from a base with a ship, through the launch
+/// script (client state 5, whose sequence fades to black), the mission
+/// briefing (8) and space (2). `InitSpaceState`'s `FadeIn(true)` clears
+/// the launch script's fade; without it the space frames stayed under a
+/// fade of 1, which `DrawFade` draws over the scene and the interface.
+///
+/// The save is the login's `Restart.fl` (the new game's ship and
+/// equipment) docked at `he01_01_Base` without its story mission, whose
+/// base scenes would hold the letterbox; it is made in the run's user
+/// folder, from the server's own file.
+#[test]
+fn a_launch_from_a_base_fades_into_space() {
+    let dir = std::env::temp_dir().join(format!("outpost-launch-{}", std::process::id()));
+    let made = launch_user(&dir);
     let run = run_client_script("launch.txt", LAUNCH_SCRIPT, LAUNCH_RUN, &made, None);
     let _ = fs::remove_dir_all(&dir);
 
@@ -1719,6 +1729,33 @@ fn compare_flight(spec: &FlightRun, run_dir: &Path, session: &[String], tree: &[
 /// game played past the opening, then the cruise (0x45) and throttle-up
 /// (0x43) keys pressed through the real router and key map, as the game's
 /// window pump routes them. Prints the player's state; it asserts nothing.
+/// One input the probe routes: a key-map command's first binding, down or
+/// up, or the left mouse button at a cursor.
+#[derive(Clone, Copy, Debug)]
+enum ProbeInput {
+    Key(u32, bool),
+    Left {
+        down: bool,
+        at: (i32, i32),
+    },
+    /// The left button still down at a cursor: the pump's state for the
+    /// frame, nothing routed.
+    Hold {
+        at: (i32, i32),
+    },
+}
+
+/// What a probe saw: the player docked at its end, and the player ship's
+/// forward axis (the orientation's third column) at each frame.
+struct ProbeOut {
+    docked: bool,
+    headings: Vec<(u32, [f32; 3])>,
+}
+
+/// The new game's script for [`fly_probe`].
+const NEW_GAME_SCRIPT: &str = "waitscreen menu 1 900\nwait 90\nclick text:NEW GAME\nwaitscreen client 2 300\nwait 9000\nquit\n";
+
+#[allow(clippy::too_many_arguments)]
 fn fly_probe(
     name: &str,
     dt_of: &dyn Fn(u32) -> f64,
@@ -1727,18 +1764,56 @@ fn fly_probe(
     seed: u32,
     max_frame: u32,
 ) -> bool {
+    fly_probe_with(
+        name,
+        NEW_GAME_SCRIPT,
+        None,
+        dt_of,
+        &|f, _| {
+            keys_of(f)
+                .into_iter()
+                .map(|(c, d)| ProbeInput::Key(c, d))
+                .collect()
+        },
+        wall,
+        seed,
+        max_frame,
+    )
+    .docked
+}
+
+/// The probe: `script` from a user folder copied from `user_from` (an
+/// empty one without), each frame's dt and wall time, then the inputs
+/// routed through the real router after the frame; `inputs_of` gets the
+/// frame and the first frame the player flew in space after the start.
+#[allow(clippy::too_many_arguments)]
+fn fly_probe_with(
+    name: &str,
+    script: &str,
+    user_from: Option<&Path>,
+    dt_of: &dyn Fn(u32) -> f64,
+    inputs_of: &dyn Fn(u32, Option<u32>) -> Vec<ProbeInput>,
+    wall: Option<&dyn Fn(u32) -> f64>,
+    seed: u32,
+    max_frame: u32,
+) -> ProbeOut {
     use game_app::input_router::{GameRouter, KeyRoute};
     use neuron_client::input::keyboard::{KeyEvent, KeyEventKind, Modifiers, WM_KEYDOWN, WM_KEYUP};
 
     if !outdir().join("data").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
-        return true;
+        return ProbeOut {
+            docked: true,
+            headings: Vec::new(),
+        };
     }
     println!("probe {name}");
     let dir = std::env::temp_dir().join(format!("outpost-fly-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("a user folder");
-    let script = "waitscreen menu 1 900\nwait 90\nclick text:NEW GAME\nwaitscreen client 2 300\nwait 9000\nquit\n";
+    if let Some(from) = user_from {
+        copy_dir(from, &dir);
+    }
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -1847,6 +1922,8 @@ fn fly_probe(
     let mut frame = FrameState::default();
     let press_at = 3200;
     let mut pressed = Vec::new();
+    let mut headings = Vec::new();
+    let mut flying_from = None;
     while !cx.core.quit_posted && cx.core.frame < max_frame {
         let dt = dt_of(cx.core.frame + 1);
         // On the wall clock the frame takes its real time: the server's
@@ -1866,7 +1943,15 @@ fn fly_probe(
             &mut Viewer,
         );
         let f = cx.core.frame;
-        if f % 200 == 0 || (press_at..press_at + 400).contains(&f) && f % 20 == 0 {
+        let heading = player_heading(&mut cx);
+        if flying_from.is_none() && heading.is_some() && cx.core.location.current_base == 0 {
+            flying_from = Some(f);
+        }
+        if let Some(h) = heading {
+            headings.push((f, h));
+        }
+        if f.is_multiple_of(200) || (press_at..press_at + 400).contains(&f) && f.is_multiple_of(20)
+        {
             println!(
                 "frame {f}: {}",
                 player(&mut cx).unwrap_or_else(|| format!(
@@ -1875,11 +1960,33 @@ fn fly_probe(
                 ))
             );
         }
-        for (command, down) in keys_of(f) {
-            let Some((vk, modifiers)) = key_of(&cx, command) else {
-                println!("frame {f}: command {command:#x} has no binding");
-                continue;
+        for input in inputs_of(f, flying_from) {
+            let key = match input {
+                ProbeInput::Key(command, down) => {
+                    let Some((vk, modifiers)) = key_of(&cx, command) else {
+                        println!("frame {f}: command {command:#x} has no binding");
+                        continue;
+                    };
+                    Some((command, down, vk, modifiers))
+                }
+                ProbeInput::Left { down, at } => {
+                    // The window's state as the pump leaves it: the
+                    // buttons (`GetClientMouseButtons`) and the cursor.
+                    cx.core.mouse_buttons = u32::from(down);
+                    if let Some(ui) = cx.interface.ui_mut() {
+                        ui.cursor = at;
+                    }
+                    None
+                }
+                ProbeInput::Hold { at } => {
+                    cx.core.mouse_buttons = 1;
+                    if let Some(ui) = cx.interface.ui_mut() {
+                        ui.cursor = at;
+                    }
+                    continue;
+                }
             };
+            let cursor = cx.interface.ui_mut().map_or((512, 384), |ui| ui.cursor);
             let mut ime = neuron_client::text_input::ime::NoIme;
             let route = KeyRoute {
                 events: &cx.core.events,
@@ -1904,14 +2011,28 @@ fn fly_probe(
                 space: states.space_app(),
                 hud_fires: &mut cx.core.hud_fires,
                 services: &cx.core.services,
+                events: &cx.core.events,
+                location: (cx.core.location.current_base, cx.core.location.current_room),
+                nn_voice_requests: &mut cx.core.nn_voice_requests,
             };
             let mut serve = |ui: &mut Ui,
                              fx: Option<&mut dyn game_app::fx_host::FxHost>,
                              request: Box<dyn std::any::Any>| {
                 parts.serve(ui, fx, request);
             };
-            let mut router = GameRouter::new(&mut cx.interface, &mut ime, route, (512, 384), 0)
-                .serving(&mut serve);
+            let mut router =
+                GameRouter::new(&mut cx.interface, &mut ime, route, cursor, 0).serving(&mut serve);
+            let Some((command, down, vk, modifiers)) = key else {
+                if let ProbeInput::Left { down, .. } = input {
+                    router.mouse_event(neuron_client::input::mouse::MouseEvent::Button {
+                        index: 0,
+                        down,
+                        double_click: false,
+                    });
+                    pressed.push((f, 0, down, 0, false));
+                }
+                continue;
+            };
             let taken = router.key_event(&KeyEvent {
                 kind: KeyEventKind::Key,
                 key: vk,
@@ -1938,7 +2059,22 @@ fn fly_probe(
     let docked = cx.core.location.current_base != 0;
     println!("probe {name}: docked {docked} at frame {}", cx.core.frame);
     let _ = fs::remove_dir_all(&dir);
-    docked
+    ProbeOut { docked, headings }
+}
+
+/// The player ship's forward axis (the orientation's third column).
+fn player_heading<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) -> Option<[f32; 3]> {
+    let link = cx.core.link.as_ref()?;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = cx.core.session.as_deref_mut()?.world();
+    let m = world.get(ship)?.engine.orientation.m;
+    Some([m[0][2], m[1][2], m[2][2]])
 }
 
 /// The cruise (Shift+W) and throttle-up (W) keys at `at`: cruise down and
@@ -1951,6 +2087,15 @@ fn fly_keys(f: u32, at: u32) -> Vec<(u32, bool)> {
         _ => Vec::new(),
     }
 }
+
+// The ignored probes below diagnose the owner's report of 2026-12-04 ("after
+// the opening cutscene the player is very far away and you cannot really move
+// around"). Each plays a new game's opening and finds the player docked at
+// the first base by frame 2200, as the C++ does, so they rule out a strand
+// from: the frame time (fixed, varying, a 1 s capped frame), the server's
+// wall clock with a 3 s stall, Escape during the opening, and the CRT seed.
+// The cause was mouse flight's unclaimed press (#505), which
+// `the_ship_turns_toward_a_held_left_button_after_the_launch` checks.
 
 /// The oracle's fixed frames, the keys at 3200.
 #[test]
@@ -2057,4 +2202,89 @@ fn the_opening_docks_with_other_seeds() {
             "seed {seed:#x}: the player is not docked at frame 2700"
         );
     }
+}
+
+/// The owner's "you cannot really move around" (2026-12-04) after #505
+/// (`NnMainButtonOnUnclaimedMouse`): launched from a base, the player holds
+/// the left button on empty space right of and above the screen's centre
+/// through the real router, as the window's pump routes the press; mouse
+/// flight steers the ship toward the cursor, so its heading turns.
+#[test]
+fn the_ship_turns_toward_a_held_left_button_after_the_launch() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-steer-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+clickat RoomControl2
+waitscreen client 2 1500
+wait 900
+quit
+";
+    // Held from 150 frames after the player first flies in space, for
+    // 150 frames, at (800, 250) on the 1024 x 768 surface.
+    const AFTER: u32 = 150;
+    const HOLD: u32 = 150;
+    let out = fly_probe_with(
+        "steer",
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|f, flying| {
+            let Some(from) = flying else {
+                return Vec::new();
+            };
+            let at = (800, 250);
+            if f == from + AFTER {
+                vec![ProbeInput::Left { down: true, at }]
+            } else if f > from + AFTER && f < from + AFTER + HOLD {
+                // The button stays down: the pump's state each frame.
+                vec![ProbeInput::Hold { at }]
+            } else if f == from + AFTER + HOLD {
+                vec![ProbeInput::Left { down: false, at }]
+            } else {
+                Vec::new()
+            }
+        },
+        None,
+        RAND_SEED,
+        6000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let first = out
+        .headings
+        .iter()
+        .find(|(_, h)| h.iter().any(|v| *v != 0.0))
+        .map(|(f, _)| *f);
+    let Some(start) = first else {
+        panic!("the player never flew in space");
+    };
+    let at = |frame: u32| {
+        out.headings
+            .iter()
+            .find(|(f, _)| *f == frame)
+            .map(|(_, h)| *h)
+    };
+    let before = at(start + AFTER).expect("the heading as the press starts");
+    let after = at(start + AFTER + HOLD).expect("the heading as the press ends");
+    let dot = f64::from(before[0]) * f64::from(after[0])
+        + f64::from(before[1]) * f64::from(after[1])
+        + f64::from(before[2]) * f64::from(after[2]);
+    let degrees = dot.clamp(-1.0, 1.0).acos().to_degrees();
+    println!("heading {before:?} -> {after:?}: turned {degrees:.2} degrees");
+    assert!(
+        degrees > 1.0,
+        "the ship did not turn toward the held cursor: {degrees:.3} degrees"
+    );
 }
