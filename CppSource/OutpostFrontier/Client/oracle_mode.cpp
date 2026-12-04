@@ -206,6 +206,11 @@ namespace
 
         unsigned DumpCount;
         unsigned ShotCount;
+
+        // The last DrawScene's space records and its frame (OracleSceneBegin), written to
+        // layout.jsonl with the next dump, whose screenshot shows that draw.
+        std::vector<std::string> SceneRecords;
+        unsigned SceneFrame;
     };
 
     FOracleState G;
@@ -493,6 +498,21 @@ namespace
             ShotName = TakeShot(Label);
         if (bTree)
             WriteTree(DumpId, Label, ShotName);
+
+        // The space scene the screenshot shows: the last DrawScene's records, under a head
+        // that names the dump.
+        if (!G.SceneRecords.empty())
+        {
+            FOracleJson SceneJ;
+            Head(SceneJ, "scenedump");
+            SceneJ.Uint("dump", DumpId);
+            SceneJ.Str("label", Label.c_str());
+            SceneJ.Uint("drawn", G.SceneFrame);
+            SceneJ.Uint("records", static_cast<unsigned>(G.SceneRecords.size()));
+            OracleWriteRecord(kOracleLayout, SceneJ.Finish());
+            for (std::string const& Line : G.SceneRecords)
+                OracleWriteRecord(kOracleLayout, Line);
+        }
 
         FOracleJson J;
         Head(J, "dump");
@@ -1821,6 +1841,21 @@ void OracleWriteRecord(EOracleStream Stream, std::string const& Line)
         fflush(File);
     }
     LeaveCriticalSection(&G.Lock);
+}
+
+void OracleSceneBegin()
+{
+    if (!G.bActive)
+        return;
+    G.SceneRecords.clear();
+    G.SceneFrame = G.Frame;
+}
+
+void OracleSceneRecord(std::string const& Line)
+{
+    if (!G.bActive)
+        return;
+    G.SceneRecords.push_back(Line);
 }
 
 unsigned OracleFrameNumber()
