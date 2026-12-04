@@ -361,6 +361,8 @@ pub fn enter_system(
     if let Some(file) = &file {
         // `CliAsteroidCreateAndLoad` and `FNebulaEffect::Load`'s clouds.
         fields.load_system(world, system, file, &mut objects.rand);
+        // The sound and voice preloads, for the client's sounds.
+        fields.preloads.clone_from(&file.preloads);
         for h in world.load_system_solars(system) {
             let Some(o) = world.get(h) else { continue };
             let object = ClientObject {

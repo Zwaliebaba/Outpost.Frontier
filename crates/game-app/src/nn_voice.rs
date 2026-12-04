@@ -5,10 +5,10 @@
 //! letterbox is up; the head leaves the queue once its line finished (or
 //! never started), and the next one plays.
 //!
-//! Not here: the system's voice preload (`StarSysHasVoiceMessage`,
-//! `StarSysPreloadVoiceMessage`) and the source's category 5
-//! (`SetClientSoundSourceType`), which the client's sound layer does not
-//! keep (D2022).
+//! With a player ship the line is put on the system's voice preload list
+//! first (`StarSysHasVoiceMessage`, `StarSysPreloadVoiceMessage`,
+//! [`crate::system_preloads`]), and the started source takes the voice
+//! category 5 (`SetClientSoundSourceType`).
 
 use std::collections::VecDeque;
 
@@ -34,7 +34,20 @@ pub trait NnVoiceHost {
     fn finished(&self, source: SourceKey) -> bool;
     /// The source's `Stop` and `Release`.
     fn release(&mut self, source: SourceKey);
+    /// With the profile (`G_NnVoiceProfile`) and a player ship
+    /// (`GetPlayerObjRW`), the line put on the system's voice preload list
+    /// unless it is there.
+    fn preload(&mut self, profile: u32, msg: u32) {
+        let _ = (profile, msg);
+    }
+    /// `SetClientSoundSourceType(source, category)`.
+    fn set_category(&mut self, source: SourceKey, category: i32) {
+        let _ = (source, category);
+    }
 }
+
+/// `SetClientSoundSourceType`'s voice category.
+pub const VOICE_CATEGORY: i32 = 5;
 
 /// One `FNnVoiceMessage`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +119,12 @@ impl NnVoice {
         if host.letterbox() {
             return;
         }
+        host.preload(profile(), entry.msg);
         if let Some(s) = host.play_if_idle(profile(), entry.msg, entry.key_bit2) {
             entry.source = Some(s);
+        }
+        if let Some(s) = entry.source {
+            host.set_category(s, VOICE_CATEGORY);
         }
     }
 }

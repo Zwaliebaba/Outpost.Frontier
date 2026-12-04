@@ -357,6 +357,8 @@ pub struct ClientCore<'a, C: Clock> {
     pub cinema: crate::cinema::Cinema,
     /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
     pub nn_voice: crate::nn_voice::NnVoice,
+    /// `G_PreloadSounds` and `G_PreloadVoices`: the system's preloads.
+    pub system_preloads: crate::system_preloads::SystemPreloads,
     /// The voice messages asked for in the client's own passes (the HUD
     /// waypoint's "objective_reached"), for the queue's next step.
     pub nn_voice_requests: Vec<(u32, bool)>,
@@ -569,6 +571,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location_parts: crate::base::location_host::LocationParts::default(),
                 cinema: crate::cinema::Cinema::default(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
+                system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
@@ -955,6 +958,7 @@ impl<C: Clock> ClientCore<'_, C> {
             space: None,
             hud_fires: &mut self.hud_fires,
             services: &self.services,
+            events: &self.events,
         }
     }
 }
@@ -1003,6 +1007,8 @@ pub enum ClientRequest {
     /// (`PageCharacterSelectSingle::Slot23`, from `G_LoginMgr.
     /// DestroyCharacter` on; D1103).
     FinishDelete { page: NodeId },
+    /// `StoryStarRequeueLastObjective`, from the NeuroNet bar's event 0x6e.
+    RequeueLastObjective,
     /// `NnModalPauseGame` (true) or `NnModalResumeGame` (false)'s server
     /// tick: `SetClientServerTickPause`, with the sounds' pause or resume
     /// it asks for; the window sets the cursor flag itself (D1190, D1220).
@@ -1055,6 +1061,9 @@ pub struct RequestParts<'p> {
     /// pause is handed over again when a request changes it
     /// ([`ClientServiceState::skip_local_server_tick`]).
     pub services: &'p RefCell<ClientServiceState>,
+    /// The HUD's registry, which the windows' posted commands go through
+    /// (`HudPostCommand`).
+    pub events: &'p RefCell<HudEvents>,
 }
 
 impl RequestParts<'_> {
@@ -1125,6 +1134,21 @@ impl RequestParts<'_> {
         fx: Option<&mut dyn crate::fx_host::FxHost>,
         request: Box<dyn std::any::Any>,
     ) {
+        // A window's `HudPostCommand`: dispatched through the HUD's registry,
+        // its handlers' own requests served as they return.
+        let request = match request.downcast::<neuron_client::ui::tree::PostedCommand>() {
+            Ok(posted) => {
+                let events = self.events;
+                crate::hud_events::post_command(
+                    ui,
+                    events,
+                    posted.0,
+                    Some(&mut |ui: &mut Ui, request| self.serve(ui, None, request)),
+                );
+                return;
+            }
+            Err(request) => request,
+        };
         let Ok(request) = request.downcast::<ClientRequest>() else {
             return;
         };
@@ -1192,6 +1216,10 @@ impl RequestParts<'_> {
                 );
             }
             ClientRequest::StoryStarTick => self.story_star_tick(ui),
+            ClientRequest::RequeueLastObjective => {
+                let banner = crate::neuronet::mission_objective::find(ui).is_some();
+                self.story_star.requeue_last_objective(banner);
+            }
             ClientRequest::ModalTick(pause) => {
                 if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
                     self.sound_pauses.push(sounds);
@@ -1696,11 +1724,15 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             requests.append(&mut link.receiver.player.nn_voice_requests);
         }
         let letterbox = core.cinema.letterbox.visible();
+        let player_ship = core.services.borrow().player_ship;
         let queue = &mut core.nn_voice;
+        let preloads = &mut core.system_preloads;
         self.interface.with_sound(&mut |sound| {
             struct Host<'a> {
                 sound: &'a mut dyn crate::audio::SoundCalls,
                 letterbox: bool,
+                player_ship: bool,
+                preloads: &'a mut crate::system_preloads::SystemPreloads,
             }
             impl crate::nn_voice::NnVoiceHost for Host<'_> {
                 fn letterbox(&self) -> bool {
@@ -1720,8 +1752,32 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 fn release(&mut self, source: neuron_client::audio::client::SourceKey) {
                     self.sound.release_source(source);
                 }
+                fn preload(&mut self, profile: u32, msg: u32) {
+                    if !self.sound.has_voice(profile) || !self.player_ship {
+                        return;
+                    }
+                    if !self.preloads.has_voice_message(profile, msg) {
+                        self.preloads.preload_voice(
+                            profile,
+                            msg,
+                            &mut crate::system_preloads::SoundPreloads(&mut *self.sound),
+                        );
+                    }
+                }
+                fn set_category(
+                    &mut self,
+                    source: neuron_client::audio::client::SourceKey,
+                    category: i32,
+                ) {
+                    self.sound.set_source_category(source, category);
+                }
             }
-            let mut host = Host { sound, letterbox };
+            let mut host = Host {
+                sound,
+                letterbox,
+                player_ship,
+                preloads: &mut *preloads,
+            };
             for &(msg, key_bit2) in &requests {
                 queue.enqueue(&mut host, msg, key_bit2);
             }
@@ -1901,8 +1957,35 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             crate::neuronet::main_button::reset_panel(ui);
         }
         force(ui);
+        // `G_bNnScreenUp = false` around the post: the client's flag, the
+        // bar's copy of it (its gates) and the services'; raised again
+        // after, as the reference's global is.
+        let set_screen_up = |ui: &mut Ui, up: bool| {
+            let gates = crate::neuronet::main_button::gates(ui, bar);
+            crate::neuronet::main_button::set_gates(
+                ui,
+                bar,
+                crate::neuronet::main_button::BarGates {
+                    nn_screen_up: up,
+                    ..gates
+                },
+            );
+        };
+        set_screen_up(ui, false);
+        self.core.services.borrow_mut().nn_screen_up = false;
         self.core.nn_screen_up = false;
-        ui.services.post_command(0x67);
+        // `HudPostCommand(0x67, 0)`, its handlers' requests served as they
+        // return (decision O70).
+        let events = Rc::clone(&self.core.events);
+        let mut parts = self.core.request_parts();
+        crate::hud_events::post_command(
+            ui,
+            &events,
+            0x67,
+            Some(&mut |ui: &mut Ui, request| parts.serve(ui, None, request)),
+        );
+        set_screen_up(ui, true);
+        self.core.services.borrow_mut().nn_screen_up = true;
         self.core.nn_screen_up = true;
     }
 
@@ -2180,6 +2263,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             space,
             hud_fires: &mut core.hud_fires,
             services: &core.services,
+            events: &core.events,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
@@ -3073,6 +3157,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 .filter(|(_, o)| o.kind == crate::objects::ClientObjectKind::Ship)
                 .and_then(|(_, o)| o.handle)
         });
+        // `StarSysLoadIni`'s `snd` and `voice` preloads (the system file
+        // read by the entry).
+        let preloads = std::mem::take(&mut cx.core.entry_fields.preloads);
+        let system_preloads = &mut cx.core.system_preloads;
+        cx.interface.with_sound(&mut |s| {
+            system_preloads.load(&preloads, &mut crate::system_preloads::SoundPreloads(s));
+        });
         self.app = Some(app);
         sync_hud_camera(
             &mut self.hud_camera_active,
@@ -3104,8 +3195,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.jumps.tunnels.clear();
         }
-        // The asteroid fields go with the system (`StarSysLeave`).
+        // The asteroid fields and the sound and voice preloads go with the
+        // system (`StarSysLeave`).
         cx.core.entry_fields.clear();
+        let system_preloads = &mut cx.core.system_preloads;
+        cx.interface.with_sound(&mut |s| {
+            system_preloads.leave(&mut crate::system_preloads::SoundPreloads(s));
+        });
         sync_hud_camera(
             &mut self.hud_camera_active,
             None,

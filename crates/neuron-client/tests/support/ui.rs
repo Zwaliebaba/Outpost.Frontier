@@ -755,7 +755,7 @@ mod controls {
         fn play_ui_rollover_sound(&mut self) {
             ev(&self.log, "\"ev\":\"roll\"");
         }
-        fn post_command(&mut self, command: u32) {
+        fn posted_command(&mut self, command: u32) {
             ev(&self.log, &format!("\"ev\":\"post\",\"c\":\"{command}\""));
         }
         fn elapsed_time(&mut self) -> f64 {
