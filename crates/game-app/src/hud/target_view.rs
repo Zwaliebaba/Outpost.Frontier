@@ -248,6 +248,8 @@ pub fn read(
         cargo_scan_range,
         cloaked,
         far,
+        // The client's objects are the caller's (`hud::update_flight`).
+        lost: false,
         geometry: view_geometry(world, ship, target),
     })
 }

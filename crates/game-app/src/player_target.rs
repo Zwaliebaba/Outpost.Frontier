@@ -13,7 +13,7 @@ use game_sim::protocol::common::SetTarget;
 use neuron_core::math::Vector;
 
 /// `SUBOBJ_ID_NONE`.
-pub const SUBOBJ_ID_NONE: u16 = 0xffff;
+pub const SUBOBJ_ID_NONE: u16 = game_sim::equip::SUBOBJ_ID_NONE;
 
 /// The attitude at or below which a contact is an enemy.
 const HOSTILE: f32 = -0.6;

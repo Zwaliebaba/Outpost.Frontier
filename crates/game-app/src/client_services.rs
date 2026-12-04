@@ -69,6 +69,12 @@ pub struct ClientServiceState {
     /// `BindClientBackgroundMusic` finds a source: the client sets it from
     /// its sounds before each interface update.
     pub background_music_bound: bool,
+    /// The keys the windows revealed (`KnowledgeMapReveal`) since the
+    /// client last applied them, in order: the client marks each in the
+    /// player's visit map through its KnowledgeMap
+    /// ([`crate::neuronet::knowledge_map`]) and tells the server each
+    /// change.
+    pub reveals: Vec<u32>,
 }
 
 /// A reputation instance's name as `MiscUtilAppendRepInstanceName` writes
@@ -301,8 +307,9 @@ impl UiServices for ClientServices {
     fn background_music_bound(&mut self) -> bool {
         self.state.borrow().background_music_bound || self.inner.background_music_bound()
     }
+    /// Queued for the client ([`ClientServiceState::reveals`]).
     fn knowledge_map_reveal(&mut self, ids: u32) {
-        self.inner.knowledge_map_reveal(ids);
+        self.state.borrow_mut().reveals.push(ids);
     }
     /// From the client's name table when it has one; otherwise the given
     /// services'.
