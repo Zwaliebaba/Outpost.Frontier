@@ -1724,13 +1724,15 @@ fn fly_probe(
     dt_of: &dyn Fn(u32) -> f64,
     keys_of: &dyn Fn(u32) -> Vec<(u32, bool)>,
     wall: Option<&dyn Fn(u32) -> f64>,
-) {
+    seed: u32,
+    max_frame: u32,
+) -> bool {
     use game_app::input_router::{GameRouter, KeyRoute};
     use neuron_client::input::keyboard::{KeyEvent, KeyEventKind, Modifiers, WM_KEYDOWN, WM_KEYUP};
 
     if !outdir().join("data").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
-        return;
+        return true;
     }
     println!("probe {name}");
     let dir = std::env::temp_dir().join(format!("outpost-fly-{name}-{}", std::process::id()));
@@ -1762,7 +1764,7 @@ fn fly_probe(
         effects: Vec::new(),
         rand: Vec::new(),
     };
-    oracle.script.note_seed(RAND_SEED, 1000.0);
+    oracle.script.note_seed(seed, 1000.0);
     let mut cx = ClientContext::new(
         engine(),
         ClientTiming::new(ManualClock::new(Some(1000))),
@@ -1771,7 +1773,7 @@ fn fly_probe(
         LocalServerRequest {
             install_dir: outdir(),
             user_data: dir.clone(),
-            seed: RAND_SEED,
+            seed,
             oracle: true,
         },
         Box::new(move || {
@@ -1845,7 +1847,7 @@ fn fly_probe(
     let mut frame = FrameState::default();
     let press_at = 3200;
     let mut pressed = Vec::new();
-    while !cx.core.quit_posted && cx.core.frame < 9600 {
+    while !cx.core.quit_posted && cx.core.frame < max_frame {
         let dt = dt_of(cx.core.frame + 1);
         // On the wall clock the frame takes its real time: the server's
         // frame reads it (`IServerImpl::ElapseTime`'s `read_dt`).
@@ -1933,7 +1935,10 @@ fn fly_probe(
             .map(|&g| String::from_utf8_lossy(&cx.core.keymap.groups[g].nickname).into_owned())
             .collect::<Vec<_>>()
     );
+    let docked = cx.core.location.current_base != 0;
+    println!("probe {name}: docked {docked} at frame {}", cx.core.frame);
     let _ = fs::remove_dir_all(&dir);
+    docked
 }
 
 /// The cruise (Shift+W) and throttle-up (W) keys at `at`: cruise down and
@@ -1951,7 +1956,14 @@ fn fly_keys(f: u32, at: u32) -> Vec<(u32, bool)> {
 #[test]
 #[ignore = "diagnosis of the owner's report; run by hand"]
 fn the_player_flies_after_the_opening() {
-    fly_probe("fixed", &|_| FRAME_SECONDS, &|f| fly_keys(f, 3200), None);
+    fly_probe(
+        "fixed",
+        &|_| FRAME_SECONDS,
+        &|f| fly_keys(f, 3200),
+        None,
+        RAND_SEED,
+        9600,
+    );
 }
 
 /// The owner's hang of a few seconds in the opening's second scene: one
@@ -1965,6 +1977,8 @@ fn the_player_flies_after_a_hitch_in_the_opening() {
         &|f| if f == 500 { 1.0 } else { FRAME_SECONDS },
         &|f| fly_keys(f, 3200),
         None,
+        RAND_SEED,
+        9600,
     );
 }
 
@@ -1978,6 +1992,8 @@ fn the_player_flies_with_a_varying_frame_time() {
         &|f| [1.0 / 60.0, 1.0 / 20.0, 1.0 / 45.0][(f % 3) as usize],
         &|f| fly_keys(f, 3200),
         None,
+        RAND_SEED,
+        9600,
     );
 }
 
@@ -2000,6 +2016,8 @@ fn the_player_flies_after_escape_in_the_opening() {
             keys
         },
         None,
+        RAND_SEED,
+        9600,
     );
 }
 
@@ -2015,5 +2033,28 @@ fn the_player_flies_after_a_wall_clock_hang_in_the_opening() {
         &|f| if f == 500 { 1.0 } else { FRAME_SECONDS },
         &|f| fly_keys(f, 3200),
         Some(&|f| if f == 500 { 3.0 } else { FRAME_SECONDS }),
+        RAND_SEED,
+        9600,
     );
+}
+
+/// The real game seeds the CRT generator from the time: the opening with
+/// five other seeds docks the player by frame 2700 each time.
+#[test]
+#[ignore = "diagnosis of the owner's report; run by hand"]
+fn the_opening_docks_with_other_seeds() {
+    for seed in [1, 0x1234, 0xdead_beef, 0x6000_0001, 0x7fff_ffff] {
+        let docked = fly_probe(
+            &format!("seed-{seed:#x}"),
+            &|_| FRAME_SECONDS,
+            &|_| Vec::new(),
+            None,
+            seed,
+            2700,
+        );
+        assert!(
+            docked,
+            "seed {seed:#x}: the player is not docked at frame 2700"
+        );
+    }
 }
