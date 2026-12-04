@@ -18,6 +18,23 @@ use neuron_core::scene::InstanceId;
 use super::spawn::ProjectileSpawn;
 use super::{DamageState, Hit, HitRule, NoServerHooks, ServerHooks, TickList, World, WorldEvent};
 
+/// An attached item split off its owner by the client's explosion of it
+/// (`CAttachedEquip::Disconnect` with `FATE_DEBRIS`, the owner's
+/// `notify(5)`): what the client's `SpawnPartDebris` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EquipSeparation {
+    /// The owner.
+    pub owner: ObjHandle,
+    /// The item's sub-object id.
+    pub equip: SubObjId,
+    /// The piece (`RetrieveDebrisObject`).
+    pub piece: ObjHandle,
+    /// The archetype's `debris_type`.
+    pub debris_type: u32,
+    /// The archetype's `separation_explosion`.
+    pub separation_explosion: u32,
+}
+
 /// A collision group split off its owner (`CArchGroup::Destroy` with the
 /// separated fate, the owner's `notify(7)`): what the client's
 /// `SpawnPartDebris` reads.
@@ -1326,6 +1343,256 @@ impl World {
             return Vec::new();
         }
         self.destroy_groups(h, list)
+    }
+
+    /// The world's part of the client's explosion of an equipped object
+    /// (`FClientEquippedObj::Slot1b0`, `client_gameobj.cpp:1540`). Every
+    /// item not yet destroyed (the default `CEquipTraverser`), in the
+    /// traversal's order: an attached one other than a shield takes the
+    /// separated fate, and each is destroyed (`CEquip::Destroy`; an
+    /// external one disconnects, [`World::disconnect_attached`]), so each
+    /// connected attached item with that fate comes off as a piece the
+    /// owner's `notify(5)` answers. Then every collision group not yet
+    /// destroyed is killed with the destroyed fate (`CArchGroup::Kill(1)`)
+    /// and the dead groups are destroyed (`DestroyDeadGroups`), which
+    /// separates none. The separations, in order.
+    pub fn client_explode_equipped(&mut self, h: ObjHandle) -> Vec<EquipSeparation> {
+        let mut out = Vec::new();
+        let Some(slots) = self
+            .objects
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .map(|eq| eq.equipment.traverse(types::ALL, false))
+        else {
+            return out;
+        };
+        for slot in slots {
+            let Some(equip) = self
+                .objects
+                .get_mut(h)
+                .and_then(|o| o.equipped.as_deref_mut())
+                .and_then(|eq| eq.equipment.get_mut(slot))
+            else {
+                continue;
+            };
+            let (id, arch_id, shield) = (equip.id, equip.arch_id, equip.type_bits == types::SHIELD);
+            if let Some(a) = &mut equip.attached
+                && !shield
+            {
+                a.fate = Fate::Separated;
+            }
+            // `IsConnected`: mounted, with an attachment on a live root.
+            let connected = equip.mount.as_ref().is_some_and(|m| m.connected)
+                && equip
+                    .attached
+                    .as_ref()
+                    .and_then(|a| a.attachment)
+                    .is_some_and(|a| a.root_instance().is_some());
+            let fate = equip.attached.as_ref().map(|a| a.fate);
+            let attachment = if connected {
+                equip.attached.as_mut().and_then(|a| a.attachment.take())
+            } else {
+                None
+            };
+            equip.destroy();
+            if let (Some(fate), Some(attachment)) = (fate, attachment)
+                && let Some(separation) = self.disconnect_attached(h, id, arch_id, attachment, fate)
+            {
+                out.push(separation);
+            }
+        }
+        if let Some(eq) = self
+            .objects
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+        {
+            for g in &mut eq.arch_groups {
+                if g.state != GroupState::Destroyed {
+                    g.state = GroupState::Killed;
+                    g.fate = Fate::Destroyed;
+                }
+            }
+        }
+        let mut none = Vec::new();
+        for id in self.group_ids(h) {
+            let killed = self
+                .group(h, id)
+                .is_some_and(|g| g.state == GroupState::Killed);
+            if killed {
+                self.destroy_lower_groups(h, id, &mut none);
+                none.extend(self.destroy_group_state(h, id));
+            }
+        }
+        out
+    }
+
+    /// `CAttachedEquip::Disconnect` of a connected item on the client
+    /// (`Common/common_cattachedequip.cpp:160-205`). With the separated
+    /// fate (`FATE_DEBRIS`): `ComputeExplosiveImpulses` of its root scaled
+    /// by the archetype's `parent_impulse` and `child_impulse`, the
+    /// attachment's disconnect into a piece ([`World::attachment_debris`]),
+    /// the child push on the piece and the parent push on the owner at the
+    /// point; the piece is the owner's `notify(5)`. Any other fate goes as
+    /// on a server ([`World::disconnect_destroyed`]).
+    fn disconnect_attached(
+        &mut self,
+        h: ObjHandle,
+        id: SubObjId,
+        arch_id: u32,
+        attachment: crate::equip::Attachment,
+        fate: Fate,
+    ) -> Option<EquipSeparation> {
+        if fate != Fate::Separated {
+            self.disconnect_destroyed(h, attachment, fate);
+            return None;
+        }
+        let arch = self.data.archetypes.equipment.get(&arch_id).cloned()?;
+        let attached = arch.attached().copied().unwrap_or_default();
+        let root = attachment.root_instance()?;
+        let (parent, child, point) = self.explosive_impulses(root);
+        let scale =
+            |v: Vector, k: f32| Vector::new(r(e(v.x) * e(k)), r(e(v.y) * e(k)), r(e(v.z) * e(k)));
+        let (parent, child) = (
+            scale(parent, attached.parent_impulse),
+            scale(child, attached.child_impulse),
+        );
+        let piece = self.attachment_debris(h, attachment, &arch);
+        if let Some(piece) = piece {
+            self.add_impulse_at_point(piece, child, point);
+        }
+        self.add_impulse_at_point(h, parent, point);
+        piece.map(|piece| EquipSeparation {
+            owner: h,
+            equip: id,
+            piece,
+            debris_type: attached.debris_type,
+            separation_explosion: attached.separation_explosion,
+        })
+    }
+
+    /// The attachment's `Disconnect(Equip, true)`
+    /// (`Common/common_cattachment.cpp`). A physical one
+    /// (`CPhysAttachment`): `DetachInstance` of its root, which is the
+    /// equipment object's own, so the object's body leaves the owner's
+    /// core (`PhySys::Detach`: the default damping, the archetype's mass
+    /// and rotation inertia) and the object is the piece. A non-physical
+    /// one (`CNonPhysAttachment`): the owner's first part-map entry of the
+    /// hardpoint goes, the joint goes, and the item's instance becomes a
+    /// new equipment object of the archetype where it was, with a body of
+    /// its model (`BuildIVP_Real`: the archetype's mass, no damping, the
+    /// owner's id in base 24, collisions on, the rotation inertia) that
+    /// takes the owner's velocity; without a body it is released.
+    fn attachment_debris(
+        &mut self,
+        h: ObjHandle,
+        attachment: crate::equip::Attachment,
+        arch: &crate::data::archetype::equipment::Equipment,
+    ) -> Option<ObjHandle> {
+        use crate::object::{EngineObject, Object, PartMapEntry, Physical};
+        let inertia = arch
+            .root
+            .has_rotation_inertia
+            .then(|| Vector::from_words(arch.root.rotation_inertia));
+        match attachment {
+            crate::equip::Attachment::Physical { object, instance } => {
+                self.scene.destroy_joint(instance);
+                let constants = self.physics.constants().clone();
+                let parms = neuron_core::physics::DetachParms {
+                    linear_damping: constants.default_linear_damping,
+                    angular_damping: constants.default_angular_damping,
+                    name: Vec::new(),
+                    mass: arch.root.mass,
+                    inertia,
+                };
+                if let Some((system, body)) = self.body(object)
+                    && let Some(world) = self.physics.world_mut(system)
+                {
+                    let split = world.detach(body, &parms).unwrap_or(body);
+                    if let Some(o) = self.objects.get_mut(object) {
+                        o.physical.body = Some(split);
+                    }
+                }
+                if let Some(o) = self.objects.get_mut(object)
+                    && let KindData::EquipmentObject { owner, .. } = &mut o.data
+                {
+                    *owner = None;
+                }
+                self.objects.get(object).is_some().then_some(object)
+            }
+            crate::equip::Attachment::NonPhysical {
+                instance, hp_crc, ..
+            } => {
+                let instance = instance?;
+                if let Some(o) = self.objects.get_mut(h)
+                    && let Some(i) = o.physical.part_map.iter().position(|p| p.part_id == hp_crc)
+                {
+                    o.physical.part_map.remove(i);
+                }
+                let (orientation, position) = self.instance_frame(Some(instance));
+                self.scene.destroy_joint(Some(instance));
+                self.scene.set_instance_matrix(
+                    Some(instance),
+                    &neuron_core::math::Transform::new(orientation, position),
+                );
+                self.scene.update_instance(Some(instance), 0);
+                let o = self.objects.get(h)?;
+                let (system, owner_id) = (o.physical.system, o.simple.id);
+                let tree = self.instance_tree(Some(instance));
+                let mut physical = Physical {
+                    system,
+                    ..Physical::default()
+                };
+                for i in &tree {
+                    let (_, crc) = self.scene.instance_name(Some(*i));
+                    physical.part_map.push(PartMapEntry {
+                        part_id: crc,
+                        instance: Some(*i),
+                        shield_part: false,
+                    });
+                }
+                let obj = Object {
+                    kind: ObjectKind::EquipmentObject,
+                    archetype: arch.root.nickname,
+                    arch_mass: arch.root.mass,
+                    engine: EngineObject {
+                        instance: Some(instance),
+                        orientation,
+                        position,
+                        ..EngineObject::default()
+                    },
+                    physical,
+                    simple: super::spawn::simple_for(&arch.root),
+                    equipped: None,
+                    data: KindData::EquipmentObject {
+                        owner: None,
+                        equip: 0,
+                    },
+                    dead: false,
+                    transit: None,
+                };
+                let piece = self.insert(system, obj);
+                for i in &tree {
+                    self.instances.insert(*i, piece);
+                }
+                self.refresh_parts(h);
+                let parms = neuron_core::physics::CreateParms {
+                    mass: arch.root.mass,
+                    linear_damping: 0.0,
+                    angular_damping: Vector::ZERO,
+                    name: crate::object::projectile::itoa_radix24(owner_id),
+                    enable_collisions: true,
+                    inertia,
+                };
+                self.build_body(piece, parms, None, false);
+                if self.body(piece).is_none() {
+                    self.destroy(piece, 0);
+                    return None;
+                }
+                let velocity = self.velocity(h);
+                self.add_to_velocity(piece, velocity);
+                Some(piece)
+            }
+        }
     }
 
     /// `CArchGroupManager::DestroyGroups(List)` (`common_carchgroup.cpp:

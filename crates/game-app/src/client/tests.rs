@@ -638,7 +638,8 @@ fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
 
 /// The script's quit (state 1) destroys the current state in the frame;
 /// the exit's teardown (`ClientAtExitTeardown`) then has none to destroy,
-/// shuts the server down and stops every sound (`main.cpp:474`), which
+/// shuts the server down, runs the space state's `Shutdown` (its `Destroy`,
+/// which stops every sound) and stops every sound (`main.cpp:474`), which
 /// `audio.jsonl` logs at the quit's frame.
 #[test]
 fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
@@ -667,12 +668,16 @@ fn the_exit_after_the_quit_stops_every_sound_at_the_quit_frame() {
         assert!(cx.core.link.is_none());
         assert_eq!(states.current(), None);
         let run = cx.core.oracle.as_ref().unwrap();
+        // The space state's `Shutdown` (its `Destroy`, current or not),
+        // then `main.cpp:474`'s.
+        let stop = |seq: usize| {
+            format!(
+                r#"{{"frame":{quit},"rec":"snd","seq":{seq},"m":"StopAllClientSoundsExceptArch","a":[0],"r":null}}"#
+            )
+        };
         assert_eq!(
             run.audio.lines[before..],
-            [format!(
-                r#"{{"frame":{quit},"rec":"snd","seq":{},"m":"StopAllClientSoundsExceptArch","a":[0],"r":null}}"#,
-                before + 1
-            )]
+            [stop(before + 1), stop(before + 2)]
         );
     });
 }

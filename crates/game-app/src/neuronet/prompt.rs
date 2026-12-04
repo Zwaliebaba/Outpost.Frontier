@@ -12,11 +12,11 @@
 //! The port: the construction (`Create`), the entry points' head
 //! ([`raise`], [`centre`]), `SetPromptIds`, `SetPromptRdl`,
 //! `SetButtonRdl`, `OnEvent`'s, `Slot23`'s and `SetProperty`'s answers,
-//! `CopyEditText` and the close (`Close`), and the entry points' answers
-//! ([`yes_no_result`], [`choice_result`]). Left for later (D1200): the
-//! modal loop itself (`PumpWhilePromptUp`), whose caller runs the client's
-//! frames until the prompt is gone, and `Draw`'s overlay batch flush
-//! (`Win3DFlushBeforeOverlayDraw`).
+//! `CopyEditText`, the close (`Close`), the entry points' answers
+//! ([`yes_no_result`], [`choice_result`]) and `Draw`'s overlay batch flush
+//! (`Win3DFlushBeforeOverlayDraw`). The modal loop itself
+//! (`PumpWhilePromptUp`), whose only callers are multiplayer's, is P6.1's
+//! (D1200).
 
 use std::rc::Rc;
 
@@ -328,7 +328,10 @@ impl Widget for NnPrompt {
         }
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `Draw`: the overlay batch flushed (`Win3DFlushBeforeOverlayDraw`),
+    /// then `WinControl`'s.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        host.flush_before_overlay();
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {

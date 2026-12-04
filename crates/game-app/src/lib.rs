@@ -75,6 +75,7 @@ pub mod star_system;
 pub mod startup_config;
 pub mod story_star_model;
 pub mod sun_effect;
+pub mod system_preloads;
 pub mod table_layouts;
 pub mod timing;
 pub mod tradelane;
