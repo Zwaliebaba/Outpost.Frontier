@@ -19,12 +19,13 @@
 #            scene is compared and reported, not judged, while that temporary row is open;
 #            pending: the scene has no shot yet (port, cpp and label are -)
 #
-# Every scene is reported for now (run 47171408104's numbers, 2026-12-03): each row names its
-# scene's causes and their owners, and a scene goes back to judged once it passes.
+# Every scene was reported at first (run 47171408104's numbers, 2026-12-03): each row names its
+# scene's causes and their owners, and a scene goes back to judged once it passes. The base room
+# and space pass since #561 (run 47428828370: 0.333 % and 0.491 %) and are judged.
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   D2033
-base-room     port-l1    l1    loaded      D2034
-space         port-e1    e1    space       D2035
+base-room     port-l1    l1    loaded      judged
+space         port-e1    e1    space       judged
 combat        port-bp1   bp1   fight-hits  D2036
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
 # follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,

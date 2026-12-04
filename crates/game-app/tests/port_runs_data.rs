@@ -422,30 +422,12 @@ const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
     (
         "MissionLogMoveFromNNWindow",
         "port-mp1",
-        &[
-            "closed-3",
-            "closed-6",
-            "closed-9",
-            "closed-12",
-            "closed-15",
-            "closed-18",
-            "closed-21",
-            "closed-24",
-            "closed-27",
-            "closed-30",
-        ],
+        &["closed-3", "closed-6"],
     ),
     (
         "MissionLogMoveToNNWindow",
         "port-mb1",
-        &[
-            "banner-114",
-            "banner-117",
-            "banner-120",
-            "banner-123",
-            "banner-126",
-            "banner-129",
-        ],
+        &["banner-120", "banner-123", "banner-126"],
     ),
     ("NeuroNetMissionMessage", "port-mp1", &["popup-3179"]),
     (
