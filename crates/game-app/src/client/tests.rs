@@ -412,8 +412,14 @@ fn the_space_entry_makes_the_neuronet_bar_before_the_servers_part() {
     crate::neuronet::register(&mut ui.factory);
     run_with(ui, "quit\n", &calls, &mut start, |_, cx| {
         let mut space = SpaceEnvironment::default();
+        assert!(!cx.core.loading_screen.started);
         // No answer to the ship request: the entry fails after the bar.
         assert!(!space.init(cx, 0));
+        // `InitSpaceState`'s `LoadingScreenStart`: started, its frame
+        // drawn (none presented without an engine).
+        assert!(cx.core.loading_screen.started);
+        assert!(cx.core.loading_screen.clear);
+        assert_eq!(cx.core.loading_screen.presented, 0);
         let bar = cx.core.nn_main_button.expect("the NeuroNet bar");
         assert_eq!(cx.interface.node(bar).unwrap().name(), b"NN_MainButton");
         assert!(space.hud.is_none(), "no HUD without a launch");
