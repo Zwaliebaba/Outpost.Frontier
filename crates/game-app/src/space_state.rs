@@ -82,6 +82,8 @@ where
         .filter(|_| !tunnels.jump_effect_path.is_empty())
         .map(|src| crate::jump::load_jump_effects(src, &tunnels.jump_effect_path))
         .unwrap_or_default();
+    // The jumps run the loaded tunnels (`FJumpShipEffect`'s `Tunnel`).
+    link.receiver.jumps.tunnels = std::mem::take(&mut tunnels.tunnels);
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
@@ -128,10 +130,21 @@ where
 /// arrival caption go to the client's frame ([`SpaceApp::jump_presentation`]).
 pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World, dt: f32) {
     let player = link.receiver.player.character_id;
-    let objects = &link.receiver.objects;
-    let steps = link.receiver.jumps.update(dt, player, &|id| {
-        objects.find(id, 1).and_then(|(_, o)| o.handle)
-    });
+    let receiver = &mut link.receiver;
+    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = receiver
+        .jumps
+        .ships
+        .keys()
+        .filter_map(|&id| {
+            let h = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle)?;
+            Some((id, h))
+        })
+        .collect();
+    let steps = receiver
+        .jumps
+        .update(&mut receiver.objects.rand, dt, player, &|id| {
+            handles.get(&id).copied()
+        });
     for step in steps {
         match step {
             crate::jump::JumpStep::PendingSystem(system) => {
@@ -149,6 +162,7 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
                 orientation,
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+            crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
             crate::jump::JumpStep::PlayerCamera => {
                 let ship = link
                     .receiver
@@ -1027,7 +1041,8 @@ impl SpaceApp {
 /// - No installed camera: 6 at once.
 /// - Unless the local server's tick is held (`ShouldSkipLocalServerTick`):
 ///   the next state reset to 0, then the simulation half
-///   ([`crate::space_frame::simulate`]; single player).
+///   ([`crate::space_frame::simulate`]; single player), then the trade
+///   lanes' tick ([`crate::tradelane::TradeLanes::detach_tick`]).
 /// - In the scene bracket: `UpdateMouseFlightDirection` on the player's
 ///   ship with `flight_frame`.
 /// - The pending landing ([`process_pending_land`]): 3.
@@ -1128,6 +1143,17 @@ where
         // `ActionDB` and `FClientDebrisGameobj::update`).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
+        // `TradeLaneDetachTick(dt)` after the collision pass.
+        let receiver = &mut link.receiver;
+        let view = crate::tradelane::LaneView {
+            world: &*world,
+            objects: &receiver.objects,
+            player: receiver
+                .objects
+                .find(receiver.player.character_id, 1)
+                .map(|(k, _)| k),
+        };
+        receiver.lanes.detach_tick(&view, dt);
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             app.system = system;
         }

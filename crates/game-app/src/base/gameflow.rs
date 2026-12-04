@@ -366,6 +366,8 @@ pub(crate) fn tick_room_scene(
     host.update_rooms(server.db(), &*controller);
     host.update_flashlights(dt as f32);
     update_room_buttons(dt as f32, controller, host);
+    // Then the props, which register after their runtime.
+    host.update_props(dt as f32);
     host.update_cinema(controller.current_room, dt as f32);
     host.publish_room_scene(controller.current_room);
     send_obj_selects(server, host);

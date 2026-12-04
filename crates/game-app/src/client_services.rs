@@ -46,6 +46,11 @@ pub struct ClientServiceState {
     /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
     /// state sets it from the client's letterbox after each update.
     pub letterbox: bool,
+    /// `ShouldSkipLocalServerTick` (the server tick's pause depth above
+    /// zero, in single player): the client sets it whenever the depth
+    /// changes ([`crate::timing::ClientTiming::set_server_tick_pause`]'s
+    /// callers) and before each interface update.
+    pub skip_local_server_tick: bool,
     /// The names a format string's values stand for, read from the
     /// session's game data once per server (`UiServices::fmt_name_ids`).
     pub fmt_names: Option<std::rc::Rc<FmtNameTable>>,
@@ -168,8 +173,10 @@ impl UiServices for ClientServices {
     fn set_system_cursor(&mut self, cursor: SystemCursor) {
         self.inner.set_system_cursor(cursor);
     }
+    /// `ShouldSkipLocalServerTick` as the client set it, or the given
+    /// services' answer.
     fn skip_local_server_tick(&mut self) -> bool {
-        self.inner.skip_local_server_tick()
+        self.state.borrow().skip_local_server_tick || self.inner.skip_local_server_tick()
     }
     fn mouse_buttons(&mut self) -> u32 {
         self.inner.mouse_buttons()
@@ -302,6 +309,23 @@ mod tests {
         state.borrow_mut().game_options = Some(options);
         assert_eq!(services.game_option(10), 0, "the HUD turned off");
         assert_eq!(services.game_option(0x200), 0, "past the table");
+    }
+
+    /// The windows' `ShouldSkipLocalServerTick` is the client's: before
+    /// it was handed over, every window read the trait's false.
+    #[test]
+    fn the_windows_read_the_clients_server_tick_pause() {
+        let state = Rc::new(RefCell::new(ClientServiceState::default()));
+        let mut services = crate::hud_events::EventServices {
+            inner: Box::new(ClientServices {
+                inner: Box::new(Given),
+                state: Rc::clone(&state),
+            }),
+            events: Rc::default(),
+        };
+        assert!(!services.skip_local_server_tick());
+        state.borrow_mut().skip_local_server_tick = true;
+        assert!(services.skip_local_server_tick());
     }
 
     #[test]
