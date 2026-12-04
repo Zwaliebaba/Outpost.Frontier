@@ -81,10 +81,11 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// key's value left out of both sides wherever the node is (each counted
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
-/// The dock maneuver turns the ship towards the ring and runs ahead of the
-/// reference's: the reticle's labels follow the target on screen a little
-/// ahead (D2007) and the cruise engine starts charging one frame early
-/// (D2008).
+/// t1's shared `rand` sequence is the C++'s draw for draw up to the dock
+/// command (judged, `FlightRun::shared_rand`), but the dock maneuver's
+/// cruise engages two frames early (frame 855 against 857): the reticle's
+/// range label follows the turning ship a little ahead (D2007) and the
+/// cruise caption shows another charge (D2008).
 const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
     ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
     ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
@@ -104,6 +105,12 @@ struct FlightRun {
     masks: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// The dumps judged, by label; empty judges every dump in space.
     judged: &'static [&'static str],
+    /// The thread's `rand` draws (the client's and the in-process server's
+    /// shared sequence, D1421) judged against the C++ run's `rand.jsonl`
+    /// draw for draw (frame and value), to the frame of the C++ run's dump
+    /// of this label, inclusive; `None` judges none. The player engine's
+    /// cruise records are reported beside the C++'s (D2008).
+    shared_rand: Option<&'static str>,
 }
 
 fn outdir() -> PathBuf {
@@ -371,10 +378,10 @@ fn player_cruise<I: game_app::client::Interface, C: neuron_core::time::Clock>(
 }
 
 /// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
-/// against the port's, reported, not judged: the frames the cruise starts
-/// and its charge's first steps (D2008's trace). Nothing when the C++ run
-/// has none (a run before the record existed).
-fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
+/// against the port's: the frames the cruise starts and the first differing
+/// record are reported, and whether all are equal returned. True when the
+/// C++ run has none (a run before the record existed).
+fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) -> bool {
     let cpp: Vec<(u32, (bool, u32))> = lines(run_dir, "server.jsonl")
         .iter()
         .filter(|l| l.contains("\"rec\":\"cruise\""))
@@ -394,7 +401,7 @@ fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
             "cruise: the C++ run has no cruise records; the port's cruise starts at frame {:?}",
             start(ours)
         );
-        return;
+        return true;
     }
     println!(
         "cruise: {} C++ records, {} port records; the cruise starts at frame {:?} (C++) and {:?} (port)",
@@ -409,6 +416,7 @@ fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) {
             break;
         }
     }
+    cpp == ours
 }
 
 /// The first `n` differing lines, for the failure's message.
@@ -431,6 +439,9 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
         judged: &[],
+        // The draws up to the last dump before the dock command: the dock
+        // maneuver's cruise engages two frames early (D2008).
+        shared_rand: Some("row-click"),
     });
 }
 
@@ -446,6 +457,7 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         windows: SCANNER_WINDOWS,
         masks: SCANNER_MASKS,
         judged: &[],
+        shared_rand: None,
     });
 }
 
@@ -461,6 +473,7 @@ fn hud_comm_runs_through_the_whole_client_in_flight() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &[],
+        shared_rand: None,
     });
 }
 
@@ -479,6 +492,7 @@ fn basic_play_comms_run_through_the_whole_client() {
         windows: COMM_WINDOWS,
         masks: &[],
         judged: &["comm-2-open", "comm-2-later", "comm-3-open", "comm-3-later"],
+        shared_rand: None,
     });
 }
 
@@ -1100,9 +1114,215 @@ fn run_flight(spec: &FlightRun) {
         root.display(),
         spec.run
     );
+    neuron_core::rng::log_draws(spec.shared_rand.is_some());
     let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
-    report_cruise(&run_dir, &run.cruise);
+    neuron_core::rng::log_draws(false);
+    let _ = report_cruise(&run_dir, &run.cruise);
+    if let Some(label) = spec.shared_rand {
+        let until = lines(&run_dir, "session.jsonl")
+            .iter()
+            .find(|l| {
+                l.contains("\"rec\":\"dump\"") && l.contains(&format!("\"label\":\"{label}\""))
+            })
+            .and_then(|l| frame_of(l))
+            .unwrap_or_else(|| panic!("{}: no dump labelled {label}", spec.run));
+        judge_rand(&run_dir, &run.rand, until);
+    }
     compare_flight(spec, &run_dir, &run.session, &run.tree);
+}
+
+/// A `rand.jsonl` record's frame and value.
+fn draw_of(line: &str) -> Option<(u32, i32)> {
+    let frame = frame_of(line)?;
+    let at = line.find("\"v\":")? + 4;
+    let rest = &line[at..];
+    let end = rest.find([',', '}'])?;
+    Some((frame, rest[..end].parse().ok()?))
+}
+
+/// The port's draws against the C++ run's `rand.jsonl`, draw for draw: the
+/// same values in the same frames, of every draw up to frame `until`. On a
+/// difference, the first differing draw and each frame's counts around it.
+fn judge_rand(run_dir: &Path, ours: &[String], until: u32) {
+    let before = |l: &&String| draw_of(l).is_some_and(|d| d.0 <= until);
+    let cpp_lines = lines(run_dir, "rand.jsonl");
+    let cpp_lines: Vec<&String> = cpp_lines.iter().filter(before).collect();
+    let port_lines: Vec<&String> = ours.iter().filter(before).collect();
+    let cpp: Vec<(u32, i32)> = cpp_lines.iter().filter_map(|l| draw_of(l)).collect();
+    let port: Vec<(u32, i32)> = port_lines.iter().filter_map(|l| draw_of(l)).collect();
+    assert!(!cpp.is_empty(), "the C++ run has no draws");
+    let count = |list: &[(u32, i32)], frame: u32| list.iter().filter(|d| d.0 == frame).count();
+    if let Some(i) = (0..cpp.len()).find(|&i| port.get(i) != Some(&cpp[i])) {
+        let frame = cpp[i].0;
+        // Where each side drew: the C++ record's function (`fn`, else its
+        // caller's module and address), the port's call site (`at`).
+        let caller = |line: &str| -> String {
+            for key in ["\"fn\":\"", "\"at\":\"", "\"caller\":\"", "\"mod\":\""] {
+                if let Some(at) = line.find(key) {
+                    let rest = &line[at + key.len()..];
+                    let end = rest.find('"').unwrap_or(rest.len());
+                    return rest[..end].to_string();
+                }
+            }
+            "?".to_string()
+        };
+        // The callers of the draws from `from` on, in frames `frames`,
+        // counted in their order of first appearance.
+        let tally = |list: &[&String], from: usize, frames: std::ops::RangeInclusive<u32>| {
+            let mut out: Vec<(String, usize)> = Vec::new();
+            for line in &list[from.min(list.len())..] {
+                let Some((f, _)) = draw_of(line) else {
+                    continue;
+                };
+                if !frames.contains(&f) {
+                    continue;
+                }
+                let c = format!("f{f} {}", caller(line));
+                match out.iter_mut().find(|(name, _)| *name == c) {
+                    Some((_, n)) => *n += 1,
+                    None => out.push((c, 1)),
+                }
+            }
+            out.iter()
+                .map(|(name, n)| format!("  {n:>5} {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // The callers of all of one frame, counted: the C++'s by function,
+        // the port's by file (its call sites' lines left out), so the two
+        // lists can be set side by side.
+        let whole = |list: &[&String], frame: u32| {
+            let mut out: Vec<(String, usize)> = Vec::new();
+            for line in list {
+                if draw_of(line).map(|d| d.0) != Some(frame) {
+                    continue;
+                }
+                let c = caller(line);
+                let c = match c.rsplit_once(':') {
+                    Some((file, l)) if l.chars().all(|ch| ch.is_ascii_digit()) => file.to_string(),
+                    _ => c,
+                };
+                match out.iter_mut().find(|(name, _)| *name == c) {
+                    Some((_, n)) => *n += 1,
+                    None => out.push((c, 1)),
+                }
+            }
+            out.iter()
+                .map(|(name, n)| format!("  {n:>6} {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // The NPC name builder's draws (`FactionProps.cpp`'s picks, Content
+        // RVAs 757973 to 761575; the port's `npc_names.rs`) and the other
+        // server draws beside them (`dispatch.rs`, `rand_enc.rs`), each
+        // with the other side's record at the same place.
+        let rva = |line: &str| -> Option<u64> {
+            let at = line.find("\"rva\":")? + 6;
+            let rest = &line[at..];
+            rest[..rest.find([',', '}'])?].parse().ok()
+        };
+        let is_name = |line: &str| {
+            (line.contains("Content.dll")
+                && rva(line).is_some_and(|r| (757_973..=761_575).contains(&r)))
+                || ["npc_names.rs", "dispatch.rs", "rand_enc.rs"]
+                    .iter()
+                    .any(|f| line.contains(f))
+        };
+        let names: String = (0..cpp_lines.len().max(port_lines.len()))
+            .filter(|&k| {
+                cpp_lines.get(k).is_some_and(|l| is_name(l))
+                    || port_lines.get(k).is_some_and(|l| is_name(l))
+            })
+            .map(|k| {
+                format!(
+                    "  {} | {}\n",
+                    cpp_lines.get(k).map_or("-", |l| l.as_str()),
+                    port_lines.get(k).map_or("-", |l| l.as_str())
+                )
+            })
+            .collect();
+        // Every draw 35 places either side of the first place where one
+        // side draws for the name builder and the other does not.
+        let builder = |line: &str| {
+            (line.contains("Content.dll")
+                && rva(line).is_some_and(|r| (757_973..=761_575).contains(&r)))
+                || line.contains("npc_names.rs")
+        };
+        let split = (0..cpp_lines.len().min(port_lines.len()))
+            .find(|&k| builder(cpp_lines[k]) != builder(port_lines[k]));
+        let window: String = split.map_or_else(
+            || "  (none)\n".to_string(),
+            |k| {
+                (k.saturating_sub(35)..(k + 36).min(cpp_lines.len().max(port_lines.len())))
+                    .map(|j| {
+                        format!(
+                            "  {} | {}\n",
+                            cpp_lines.get(j).map_or("-", |l| l.as_str()),
+                            port_lines.get(j).map_or("-", |l| l.as_str())
+                        )
+                    })
+                    .collect()
+            },
+        );
+        let around = |list: &[&String]| {
+            list[i.saturating_sub(6).min(list.len())..(i + 6).min(list.len())]
+                .iter()
+                .map(|l| format!("  {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let frames: String = (frame.saturating_sub(2)..=frame + 4)
+            .map(|f| format!(" f{f}: {}/{}", count(&cpp, f), count(&port, f)))
+            .collect();
+        panic!(
+            "the shared rand sequence differs at draw {} (1-based): C++ {:?}, port {:?}; \
+             frame {frame} draws {} (C++) and {} (port); {} and {} draws in all\n\
+             draws per frame (C++/port):{frames}\n\
+             C++ around it:\n{}\nport around it:\n{}\n\
+             C++ callers from there, frames {frame} to {}:\n{}\n\
+             port callers from there, frames {frame} to {}:\n{}\n\
+             C++ callers of all of frame {frame}:\n{}\n\
+             port callers of all of frame {frame}:\n{}\n\
+             the names' draws side by side (C++ | port at the same place):\n{}\n\
+             every draw around the first place only one side names, side by side:\n{}",
+            i + 1,
+            cpp[i],
+            port.get(i),
+            count(&cpp, frame),
+            count(&port, frame),
+            cpp.len(),
+            port.len(),
+            around(&cpp_lines),
+            around(&port_lines),
+            frame + 4,
+            tally(&cpp_lines, i, frame..=frame + 4),
+            frame + 4,
+            tally(&port_lines, i, frame..=frame + 4),
+            whole(&cpp_lines, frame),
+            whole(&port_lines, frame),
+            names,
+            window,
+        );
+    }
+    println!(
+        "rand: the port's first {} draws equal the C++ run's, frame and value ({} at \
+         system entry, frame {}); the port drew {} in all",
+        cpp.len(),
+        count(
+            &cpp,
+            cpp.iter()
+                .map(|d| d.0)
+                .filter(|&f| f > 0)
+                .min()
+                .unwrap_or(0)
+        ),
+        cpp.iter()
+            .map(|d| d.0)
+            .filter(|&f| f > 0)
+            .min()
+            .unwrap_or(0),
+        port.len()
+    );
 }
 
 /// What a run of the whole client left: its oracle lines, and the
@@ -1238,6 +1458,15 @@ fn run_client_script(
         cx.core.hud_ini.is_some(),
         "OutpostFrontier.ini names the HUD"
     );
+    // `[Data] gate_tunnels` and `jump_effect`, as `run` sets them: the
+    // space entry's `GateTunnelIniLoad` draws the tunnels' curves
+    // (`FGateTunnelCurve::Randomize`, `FGateTunnel::RebuildPath`) from the
+    // shared `rand`.
+    cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
+    cx.core
+        .gate_tunnels
+        .jump_effect_path
+        .clone_from(&config.jump_effect);
 
     let mut states = client_states();
     states.enter(&mut cx, ClientStateId::Intro.raw());
