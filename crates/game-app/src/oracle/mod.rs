@@ -181,6 +181,12 @@ pub trait OracleDevice {
     fn set_software_cursor(&mut self, _x: i32, _y: i32) -> bool {
         false
     }
+    /// `f` on the engine's particle system and sounds, for what a script
+    /// line makes the client serve (the HUD's fire); none without an
+    /// engine.
+    fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
+        f(&mut crate::fx_host::no_fx());
+    }
 }
 
 /// The device of a client without an engine or a window: no scene to
@@ -227,7 +233,7 @@ pub struct ClientHost<'a> {
     /// line's click or row made a window ask is served before the next
     /// line, and a command's after each handler, as the reference's window
     /// made the call inside the line's.
-    pub serve: Option<&'a mut neuron_client::ui::tree::Serve<'a>>,
+    pub serve: Option<&'a mut crate::client::ServeFx<'a>>,
 }
 
 impl ClientHost<'_> {
@@ -235,7 +241,9 @@ impl ClientHost<'_> {
     /// then the line's answer.
     fn served<T>(&mut self, answer: T) -> T {
         if let (Some(ui), Some(serve)) = (self.ui.as_deref_mut(), self.serve.as_deref_mut()) {
-            ui.drain_requests(serve);
+            self.device.with_fx(&mut |fx| {
+                ui.drain_requests(&mut |ui, request| serve(ui, Some(&mut *fx), request));
+            });
         }
         answer
     }
@@ -263,6 +271,7 @@ impl ClientHost<'_> {
         let events = self.events;
         let mut ui = self.ui.as_deref_mut();
         let mut serve = self.serve.as_deref_mut();
+        let device = &mut *self.device;
         let mut dispatch = |message: u32, down: bool| -> i32 {
             events.borrow_mut().record = HudRecord {
                 key: binding.virtual_key.cast_unsigned(),
@@ -272,9 +281,22 @@ impl ClientHost<'_> {
                 down,
                 ..HudRecord::default()
             };
-            let taken = ui.as_deref_mut().is_some_and(|ui| {
-                hud_events::dispatch_serving(ui, events, id, 1, serve.as_deref_mut())
-            });
+            let taken = ui
+                .as_deref_mut()
+                .is_some_and(|ui| match serve.as_deref_mut() {
+                    None => hud_events::dispatch(ui, events, id, 1),
+                    Some(serve) => {
+                        let mut taken = false;
+                        device.with_fx(&mut |fx| {
+                            let mut each = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+                                serve(ui, Some(&mut *fx), request);
+                            };
+                            taken =
+                                hud_events::dispatch_serving(ui, events, id, 1, Some(&mut each));
+                        });
+                        taken
+                    }
+                });
             i32::from(taken)
         };
         let down = if mask & key_map::STATE_KEY_DOWN != 0 {

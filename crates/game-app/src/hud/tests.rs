@@ -121,3 +121,32 @@ fn the_shutdown_deletes_every_elements_windows() {
     assert!(events.borrow().handlers(0x55, 0).is_empty());
     assert_eq!(events.borrow().input_focus(), None);
 }
+
+/// D1287, D2002 (decision O70): the target and status panels' handlers
+/// ask the client to apply what they left as they return; another
+/// handler asks nothing.
+#[test]
+fn the_panels_handlers_ask_the_client_for_their_commands() {
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let record = neuron_client::ui::services::HudRecord {
+        down: true,
+        ..Default::default()
+    };
+    let panel = ui.alloc(Some(Box::new(target::HudTarget::default())));
+    let status = ui.alloc(Some(Box::new(status::HudStatus::default())));
+    let other = ui.alloc(None);
+    assert_eq!(on_event(&mut ui, other, 0xbb, &record), None);
+    assert_eq!(ui.pending_requests(), 0);
+    for node in [panel, status] {
+        assert!(on_event(&mut ui, node, 0xbb, &record).is_some());
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            asked.push(
+                *request
+                    .downcast::<crate::client::ClientRequest>()
+                    .expect("the client's"),
+            );
+        });
+        assert_eq!(asked, [crate::client::ClientRequest::HudPanelCommands]);
+    }
+}
