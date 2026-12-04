@@ -1230,6 +1230,29 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
                 )
             })
             .collect();
+        // Every draw 35 places either side of the first place where one
+        // side draws for the name builder and the other does not.
+        let builder = |line: &str| {
+            (line.contains("Content.dll")
+                && rva(line).is_some_and(|r| (757_973..=761_575).contains(&r)))
+                || line.contains("npc_names.rs")
+        };
+        let split = (0..cpp_lines.len().min(port_lines.len()))
+            .find(|&k| builder(cpp_lines[k]) != builder(port_lines[k]));
+        let window: String = split.map_or_else(
+            || "  (none)\n".to_string(),
+            |k| {
+                (k.saturating_sub(35)..(k + 36).min(cpp_lines.len().max(port_lines.len())))
+                    .map(|j| {
+                        format!(
+                            "  {} | {}\n",
+                            cpp_lines.get(j).map_or("-", |l| l.as_str()),
+                            port_lines.get(j).map_or("-", |l| l.as_str())
+                        )
+                    })
+                    .collect()
+            },
+        );
         let around = |list: &[&String]| {
             list[i.saturating_sub(6).min(list.len())..(i + 6).min(list.len())]
                 .iter()
@@ -1249,7 +1272,8 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
              port callers from there, frames {frame} to {}:\n{}\n\
              C++ callers of all of frame {frame}:\n{}\n\
              port callers of all of frame {frame}:\n{}\n\
-             the names' draws side by side (C++ | port at the same place):\n{}",
+             the names' draws side by side (C++ | port at the same place):\n{}\n\
+             every draw around the first place only one side names, side by side:\n{}",
             i + 1,
             cpp[i],
             port.get(i),
@@ -1266,6 +1290,7 @@ fn judge_rand(run_dir: &Path, ours: &[String]) {
             whole(&cpp_lines, frame),
             whole(&port_lines, frame),
             names,
+            window,
         );
     }
     println!(
