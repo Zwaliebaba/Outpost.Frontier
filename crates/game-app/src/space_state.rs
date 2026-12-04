@@ -305,9 +305,9 @@ where
     let ship = object.handle;
     match handle {
         Some((_, world)) => {
-            link.receiver.objects.register(object, world);
+            let key = link.receiver.objects.register(object, world);
             if let Some(h) = ship {
-                let _ = link.receiver.objects.activate_lights(world, h);
+                let _ = link.receiver.objects.activate_lights(world, h, key);
             }
         }
         None => {
@@ -569,6 +569,17 @@ pub fn update_scene<T>(
         .star_billboards
         .clone_from(&app.scene.star_billboards);
     app.effects.star_factors = app.scene.star_factors;
+    // The objects whose effect lists the frame swept (`GameobjPickLod`):
+    // their running lights tick and draw.
+    app.effects.swept = link
+        .receiver
+        .objects
+        .light_seeds
+        .keys()
+        .copied()
+        .filter(|&k| app.scene.object_drawn(k))
+        .collect();
+    app.effects.light_db = Some(app.weapon_data.lights.clone());
     update_suns(app, link, world, player, first_person, camera, dt);
     // The end of `DrawScene`: the colour the next frame clears with.
     app.clear_color = app.clear_next;
@@ -1271,6 +1282,7 @@ where
                     first_person: app.cameras.active()
                         == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
                     single_player,
+                    player_state: Some(&mut link.receiver.player),
                 };
                 #[allow(clippy::cast_possible_wrap)]
                 let messages =
@@ -1522,6 +1534,7 @@ where
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
+        player_state: Some(&mut link.receiver.player),
     };
     let (lines, messages) =
         crate::weapons_fx::oracle_fire(&mut app.weapons, &mut cx, ship, distance, frame);
@@ -1586,6 +1599,7 @@ pub fn remote_fire<T>(
             first_person: app.cameras.active()
                 == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
             single_player,
+            player_state: Some(&mut link.receiver.player),
         };
         let _ = app
             .weapons
@@ -1663,6 +1677,7 @@ pub fn hud_fire<T, S>(
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
         single_player,
+        player_state: Some(&mut link.receiver.player),
     };
     let mut messages = Vec::new();
     for fire in fires {
@@ -1718,6 +1733,7 @@ pub fn sweep_weapons<T, S>(
             fx: &mut *weapons.fx,
             dt,
             player_id: link.receiver.player.character_id,
+            voices: &mut link.receiver.player.nn_voice_requests,
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);

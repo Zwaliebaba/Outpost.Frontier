@@ -445,6 +445,7 @@ fn the_fire_commands_pick_their_launchers() {
         player_id: 1,
         first_person: false,
         single_player: true,
+        player_state: None,
     };
     let sent = weapons.fire_weapons(&mut cx, ship, &[gun1], aim, 1);
     assert_eq!(sent.len(), 1, "{sent:?}");

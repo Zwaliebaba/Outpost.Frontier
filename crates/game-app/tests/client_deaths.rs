@@ -235,3 +235,288 @@ fn a_destroyed_dome_shatters_into_debris() {
         "a piece hits the base: {debris_reports:?}"
     );
 }
+
+/// `FClientEquippedObj::Slot1b0` before the explosion: a fighter the server
+/// destroyed and held for the client dies (type 1): each
+/// connected attached item other than a shield comes off as debris of its
+/// own archetype's model (`CAttachedEquip::Disconnect` with the separated
+/// fate, `notify(5)`), with no separation explosion while the owner is
+/// being destroyed, and then the fighter's explosion shatters it. The
+/// pieces fly off. (The world's part: `game-sim`'s `world_data`.)
+#[test]
+fn a_destroyed_fighter_throws_off_its_equipment() {
+    use game_sim::equip::types;
+    use game_sim::object::ObjectKind;
+    use game_sim::object::world::ShipSpawn;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let debris_db = game_app::debris_arch::DebrisArchDb::from_config(&source, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        Vector::new(3000.0, 0.0, 3000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("he_fighter spawns");
+    let id = world.get(ship).expect("the fighter").simple.id;
+    // The items that will come off: attached, connected, not a shield.
+    let separable: Vec<u32> = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .map(|eq| {
+            eq.equipment
+                .iter()
+                .filter(|e| {
+                    e.type_bits != types::SHIELD
+                        && e.mount.as_ref().is_some_and(|m| m.connected)
+                        && e.attached
+                            .as_ref()
+                            .and_then(|a| a.attachment)
+                            .is_some_and(|a| a.root_instance().is_some())
+                })
+                .map(|e| e.arch_id)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!separable.is_empty(), "the fighter has attached equipment");
+
+    world.hold_for_client(ship);
+    world.destroy(ship, 0);
+    world.reap();
+    let held = world.held_handle(id).expect("the fighter is held");
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(held),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction {
+        debris_db: Some(std::rc::Rc::new(debris_db)),
+        ..Destruction::default()
+    };
+    macro_rules! cx {
+        () => {
+            DestructionCx {
+                world: &mut world,
+                objects: &mut objects,
+                effects: &mut effects,
+                db: &effects_db,
+                fx: &mut fx,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                player: None,
+                rng: &mut rng,
+            }
+        };
+    }
+    destruction.die(
+        Death {
+            id,
+            destroy_type: 1,
+            key,
+            handle: held,
+        },
+        &mut cx!(),
+    );
+
+    let pieces: Vec<_> = destruction
+        .debris
+        .iter()
+        .filter_map(|d| world.get(d.handle).map(|p| (d.handle, p.kind, p.archetype)))
+        .filter(|(_, kind, _)| *kind == ObjectKind::EquipmentObject)
+        .collect();
+    let mut archs: Vec<u32> = pieces.iter().map(|p| p.2).collect();
+    let mut expected = separable.clone();
+    archs.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(archs, expected, "each attached item came off");
+    assert!(
+        pieces.iter().all(|p| world.body(p.0).is_some()),
+        "each piece has a body"
+    );
+    // Its explosion (lifetime 0) shattered it at once.
+    assert!(objects.get(key).is_none(), "then the fighter's explosion");
+
+    let start: Vec<Vector> = pieces
+        .iter()
+        .map(|p| world.get(p.0).expect("a piece").engine.position)
+        .collect();
+    for _ in 0..15 {
+        let _ = simulate(&mut world, &objects, system, 1, 1.0 / 30.0, &mut Vec::new());
+        destruction.update(1.0 / 30.0, &mut cx!());
+        world.reap();
+    }
+    let moved = pieces
+        .iter()
+        .zip(&start)
+        .filter(|(p, at)| {
+            world.get(p.0).is_some_and(|o| {
+                let p = o.engine.position;
+                (p.x - at.x).abs() + (p.y - at.y).abs() + (p.z - at.z).abs() > 0.5
+            })
+        })
+        .count();
+    println!(
+        "{} items off: {:?}; {moved} moved in half a second",
+        pieces.len(),
+        pieces.iter().map(|p| p.2).collect::<Vec<_>>()
+    );
+    assert!(moved > 0, "the pieces fly off");
+}
+
+/// `FClientEquippedObj`'s damage slot on a live fighter in single player
+/// (`destroy_sub_objs(Damage, true)`, D1429): the server writes a gun's
+/// zero-hit-point entry with the separated fate (and marks the gun
+/// destroyed), then the client's pass disconnects it: the gun comes off as
+/// debris of its own model (`notify(5)`), the fighter stays in the
+/// records, and nothing else comes off.
+#[test]
+fn a_gun_shot_off_a_live_fighter_flies_off() {
+    use game_sim::equip::{Fate, types};
+    use game_sim::object::ObjectKind;
+    use game_sim::object::world::ShipSpawn;
+    use game_sim::protocol::records;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let debris_db = game_app::debris_arch::DebrisArchDb::from_config(&source, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        Vector::new(3000.0, 0.0, 3000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("he_fighter spawns");
+    let id = world.get(ship).expect("the fighter").simple.id;
+    let (gun, gun_arch) = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| {
+            eq.equipment
+                .iter()
+                .find(|e| e.type_bits == types::GUN && e.attached.is_some())
+                .map(|e| (e.id, e.arch_id))
+        })
+        .expect("a gun");
+
+    // The server's part (single player): the entry is written and the gun
+    // marked destroyed.
+    let mut list = game_sim::object::damage::DamageList::default();
+    list.add_damage_entry(gun, 0.0, Fate::Separated);
+    world.apply_damage_list(ship, &list);
+    assert!(
+        world
+            .get(ship)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| eq.equipment.by_id(gun))
+            .is_some_and(|e| e.is_destroyed())
+    );
+
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction {
+        debris_db: Some(std::rc::Rc::new(debris_db)),
+        ..Destruction::default()
+    };
+    let wire = records::DamageList {
+        destroyed: 0,
+        cause: 0,
+        inflictor_id: 0,
+        entries: vec![records::DamageEntry {
+            sub_obj_id: gun,
+            fate: 2,
+            hit_points: 0.0,
+        }],
+    };
+    destruction.receive_damage(
+        key,
+        &wire,
+        &mut DestructionCx {
+            world: &mut world,
+            objects: &mut objects,
+            effects: &mut effects,
+            db: &effects_db,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            player: None,
+            rng: &mut rng,
+        },
+    );
+    let pieces: Vec<_> = destruction
+        .debris
+        .iter()
+        .filter_map(|d| world.get(d.handle).map(|p| (d.handle, p.kind, p.archetype)))
+        .collect();
+    assert_eq!(pieces.len(), 1, "the gun alone: {pieces:?}");
+    assert_eq!(pieces[0].1, ObjectKind::EquipmentObject);
+    assert_eq!(pieces[0].2, gun_arch, "of the gun's archetype");
+    assert!(world.body(pieces[0].0).is_some(), "with a body");
+    assert!(objects.get(key).is_some(), "the fighter lives on");
+    let attached = world
+        .get(ship)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| eq.equipment.by_id(gun))
+        .and_then(|e| e.attached.as_ref())
+        .and_then(|a| a.attachment);
+    assert!(attached.is_none(), "the gun left its hardpoint");
+}

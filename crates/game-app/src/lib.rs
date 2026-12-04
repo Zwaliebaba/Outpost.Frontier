@@ -26,6 +26,7 @@ pub mod effect_spawn;
 pub mod engine_instance;
 pub mod environment;
 pub mod equip_fx;
+pub mod equip_light;
 pub mod explosion;
 pub mod flash_light;
 pub mod frame;
@@ -75,6 +76,7 @@ pub mod star_system;
 pub mod startup_config;
 pub mod story_star_model;
 pub mod sun_effect;
+pub mod system_preloads;
 pub mod table_layouts;
 pub mod timing;
 pub mod tradelane;
@@ -631,6 +633,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     space: states.space_app(),
                     hud_fires: &mut cx.core.hud_fires,
                     services: &cx.core.services,
+                    events: &cx.core.events,
+                    location: (cx.core.location.current_base, cx.core.location.current_room),
+                    nn_voice_requests: &mut cx.core.nn_voice_requests,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,

@@ -167,6 +167,7 @@ fn the_shots_equal_the_cpp_clients() {
         )),
         debris: std::rc::Rc::default(),
         fuses: std::rc::Rc::default(),
+        lights: std::rc::Rc::default(),
     };
     let equipment = newplayer_equipment(&mut data);
     let data = Arc::new(data);
@@ -247,6 +248,7 @@ fn the_shots_equal_the_cpp_clients() {
             player_id: 1,
             first_person: false,
             single_player: true,
+            player_state: None,
         };
         let (lines, _) = weapons_fx::oracle_fire(&mut weapons, &mut cx, ship, distance, 0);
         let ours: Vec<Line> = lines.into_iter().map(Line).collect();

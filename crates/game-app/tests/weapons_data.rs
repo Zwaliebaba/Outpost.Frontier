@@ -172,6 +172,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
             player_id: 1,
             first_person: false,
             single_player: true,
+            player_state: None,
         };
         weapons.fire_weapons(&mut cx, ship, &[], Some(aim), 1)
     };
@@ -352,6 +353,7 @@ fn the_launchers_that_fire_together_share_a_fire_sound() {
             player_id: 1,
             first_person: false,
             single_player: true,
+            player_state: None,
         };
         weapons.fire_weapons(&mut cx, ship, &[], Some(aim), 1)
     };
@@ -530,5 +532,89 @@ fn a_gun_with_a_turret_sound_has_a_turret_voice() {
     for v in &voices {
         assert_eq!(fx.sounds.sources[v.0 as usize].0, 0, "released");
         assert!(fx.sounds.calls.contains(&format!("stop {}", v.0)));
+    }
+}
+
+/// D1409: `TryFire` on the player's ship, for a munition that requires
+/// ammo, takes the per-fire rounds out of the player's list
+/// (`FindPlayerNonMissionEquipbaseline`, `RemovePlayerEquipbaseline`): the
+/// he_fighter's missile launcher spends one of its 20 missiles. Another
+/// ship's shot leaves the list alone.
+#[test]
+fn the_players_missile_spends_a_round_of_its_list() {
+    use game_app::receiver::PlayerState;
+    use game_sim::protocol::records::EquipRecord;
+    let Some(mut f) = fixture() else {
+        println!("outdir/ has no data; nothing was fired");
+        return;
+    };
+    let ammo = create_id(b"missile01_mark02_ammo");
+    let launcher = f
+        .world
+        .get(f.ship)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| {
+            eq.equipment
+                .iter()
+                .find(|e| e.arch_id == create_id(b"missile01_mark02"))
+                .map(|e| e.id)
+        })
+        .expect("the missile launcher");
+    let mut player = PlayerState {
+        equipment: vec![EquipRecord {
+            count: 20,
+            health: 1.0,
+            arch_id: ammo,
+            id: 77,
+            ..EquipRecord::default()
+        }],
+        ..PlayerState::default()
+    };
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id: f.world.get(f.ship).expect("ship").simple.id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(f.ship),
+            remote_physics: false,
+        },
+        &f.world,
+    );
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut weapons = WeaponsFx::default();
+    let he01 = create_id(b"he01");
+    let pass = |world: &mut World, objects: &ClientObjects, frames: usize| {
+        for _ in 0..frames {
+            space_frame::simulate(world, objects, he01, 1, 1.0 / 30.0, &mut Vec::new());
+        }
+    };
+    // The launchers' refire clocks start at 0; the missile's delay is long.
+    pass(&mut f.world, &objects.clone(), 150);
+    let at = f.world.get(f.ship).expect("ship").engine.position;
+    let aim = Vector::new(at.x, at.y, at.z - 1000.0);
+    for (player_ship, expected) in [(None, 20), (Some(f.ship), 19)] {
+        let mut cx = FireCx {
+            world: &mut f.world,
+            objects: &mut objects,
+            effects: &mut effects,
+            db: &f.db,
+            cli: &f.cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            player: player_ship,
+            player_id: 1,
+            first_person: false,
+            single_player: true,
+            player_state: Some(&mut player),
+        };
+        assert!(weapons.try_fire(&mut cx, f.ship, launcher, aim), "it fires");
+        assert_eq!(player.equipment[0].count, expected, "{player_ship:?}");
+        // The refire delay passes before the next shot.
+        pass(&mut f.world, &objects.clone(), 150);
     }
 }

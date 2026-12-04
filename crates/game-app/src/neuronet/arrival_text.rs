@@ -7,8 +7,7 @@
 //! ([`show_system_arrival`]), `NnArrivalTextShowSystemNow`
 //! ([`show_system_now`]) and the caption's `Update` (the letterbox wait,
 //! the delay and hold countdowns, the typing, the teardown when a NeuroNet
-//! panel or the mission-objective banner is up). The comm window's
-//! teardown and the other `Show*` entry points are D1135's.
+//! panel, the mission-objective banner or the comm window is up).
 //!
 //! The player's system's `strid_name` (`PlayerSystemStridName`:
 //! `Universe::get_system(GetPlayerStarSystemId())`'s, 0 without a system)
@@ -212,10 +211,19 @@ fn main_button_has_active_panel(ui: &Ui) -> bool {
 }
 
 /// `G_MissionObjectiveWindow != nullptr || HudCommIsWindowOpen()`: the
-/// mission-objective banner by its name (P5.11's window); the comm
-/// window is not tracked yet (D1135), so it counts as closed.
-fn banner_or_comm_up(ui: &Ui) -> bool {
-    ui.find_by_name(b"MissionObjectiveWindow").is_some()
+/// mission-objective banner by its name (P5.11's window), else the comm
+/// receiver's channel A window open while no letterbox shows.
+fn banner_or_comm_up(ui: &mut Ui) -> bool {
+    ui.find_by_name(b"MissionObjectiveWindow").is_some() || comm_window_open(ui)
+}
+
+/// `HudCommIsWindowOpen`: channel A's window open (`bOpen`) and no
+/// letterbox; false without the receiver.
+pub fn comm_window_open(ui: &mut Ui) -> bool {
+    let open = crate::hud::receiver::find(ui)
+        .and_then(|r| ui.widget::<crate::hud::receiver::HudReceiver>(r))
+        .is_some_and(|r| r.slots.a.channel.window_open);
+    open && !ui.services.letterbox_visible()
 }
 
 /// The caption's visible bit.
