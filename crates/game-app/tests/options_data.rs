@@ -1116,11 +1116,12 @@ fn a_new_install_seeds_the_options_from_optlist_and_the_machine_score() {
 }
 
 /// D1435: `tests/fixtures/owner_perf_options.ini`, the `PerfOptions.ini`
-/// the client-oracle job's `bp1o` pair starts both clients from (the
-/// owner's options), against a new install's: the first run's seed under
-/// the port's machine score (1) with the machine warnings skipped, as the
-/// oracle runs skip them. The fixture loads as current; the options where
-/// it differs from the seed are printed.
+/// the client-oracle job's `bp1o` pair starts both clients from: the
+/// owner's file of 2026-12-04 (its 36 options and `[Display]` block as
+/// they are), with `SkipMachineWarnings` set as the oracle runs need it.
+/// It equals a new install's, the first run's seed under the port's
+/// machine score (1): the fixture loads as current, and the options where
+/// it differs from the seed are printed (none).
 #[test]
 fn the_owner_options_file_against_the_score_1_seed() {
     let Some(mut ui) = ui() else {
