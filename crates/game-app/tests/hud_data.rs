@@ -1289,3 +1289,68 @@ fn a_ring_without_shields_is_disrupted() {
     }
     assert!(hud::maneuvers::target_lane_disrupted(&mut world, ship));
 }
+
+/// The maneuver bar's voices (`ActivateManeuver`, the cancel key) over the
+/// new player's ship in he01: a dock the manager takes is voiced by its
+/// name; the cancel key voices "cancelled" once it drops the dock; the
+/// none button voices "cancelled"; a refused dock says nothing, unless the
+/// ring's shields are down: then the lane is disrupted.
+#[test]
+fn the_maneuvers_queue_their_voices() {
+    use hud::maneuver_input::{BarState, ManeuverCommand, apply};
+    use neuron_core::id::create_id;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was built");
+        return;
+    }
+    let (mut world, ship, _) = he01_world_at(Vector::new(-33356.0, 0.0, -25300.0));
+    assert!(world.ensure_behavior_manager(ship));
+    let ring_id = 2_267_843_020;
+    let Some(ring) = world.find(ring_id) else {
+        println!("notice: the ring is not loaded; nothing was compared");
+        return;
+    };
+    let _ = game_app::player_target::set_target(&mut world, ship, Some(ring), 0xffff);
+    let mut bar = BarState {
+        behavior_ids: vec![-1, 7],
+        names: vec![b"none".to_vec(), b"dock".to_vec()],
+        trail_distance: 100.0,
+        ..BarState::default()
+    };
+    let run = |world: &mut World, bar: &mut BarState, command| {
+        let mut voices = Vec::new();
+        let _ = apply(world, Some(ship), bar, &[command], 0.0, 0.0, &mut voices);
+        voices
+    };
+    let voices = run(&mut world, &mut bar, ManeuverCommand::Activate(1));
+    let behavior = world.behavior_manager(ship).unwrap().state.behavior;
+    println!("dock: behaviour {behavior}, voices {voices:?}");
+    assert_eq!(behavior, 7);
+    assert_eq!(voices, [(create_id(b"dock"), false)]);
+    let voices = run(&mut world, &mut bar, ManeuverCommand::Cancel);
+    assert_eq!(world.behavior_manager(ship).unwrap().state.behavior, 0x13);
+    assert_eq!(voices, [(create_id(b"cancelled"), false)]);
+    // Nothing left to cancel: no voice.
+    assert!(run(&mut world, &mut bar, ManeuverCommand::Cancel).is_empty());
+    let voices = run(&mut world, &mut bar, ManeuverCommand::Activate(0));
+    assert_eq!(voices, [(create_id(b"cancelled"), false)]);
+    // A refused dock (the manager's mask) at a ring with its shields up
+    // says nothing; with them down it says the lane is disrupted.
+    let _ = run(&mut world, &mut bar, ManeuverCommand::Activate(0));
+    world
+        .with_behavior_manager(ship, |m, _| m.enable_maneuver(7, false))
+        .unwrap();
+    assert!(run(&mut world, &mut bar, ManeuverCommand::Activate(1)).is_empty());
+    let e = world.get_mut(ring).unwrap().as_equipped_mut().unwrap();
+    for slot in e.equipment.traverse(game_sim::equip::types::SHIELD, false) {
+        if let Some(item) = e.equipment.get_mut(slot) {
+            item.set_hit_points(0.0);
+        }
+    }
+    let voices = run(&mut world, &mut bar, ManeuverCommand::Activate(1));
+    assert_ne!(world.behavior_manager(ship).unwrap().state.behavior, 7);
+    assert_eq!(
+        voices,
+        [(create_id(b"nnvoice_trade_lane_disrupted"), false)]
+    );
+}

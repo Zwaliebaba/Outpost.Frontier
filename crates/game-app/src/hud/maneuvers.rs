@@ -11,7 +11,7 @@
 //! its owner hands it each frame ([`set_flight`], [`ManeuverFlight::read`]).
 //! The commands (`OnEvent`, the buttons' `SetProperty`) queue for the
 //! client, which applies them with the throttle ramp, `RequestManeuver`
-//! and `ActivateManeuver` ([`super::maneuver_input`]); the voices, the
+//! and `ActivateManeuver` ([`super::maneuver_input`]), with its voices; the
 //! formation's `OnResult` and the wheel are D2005's, and the auto-hiding
 //! `Draw` comes with the HUD's draw.
 
@@ -521,6 +521,7 @@ impl HudManeuvers {
     pub fn bar_state(&self) -> super::maneuver_input::BarState {
         super::maneuver_input::BarState {
             behavior_ids: self.maneuvers.iter().map(|m| m.behavior_id).collect(),
+            names: self.maneuvers.iter().map(|m| m.name.clone()).collect(),
             trail_distance: self.trail_distance,
             trail_field14: self.trail_field14,
             field3a4: self.field3a4,
