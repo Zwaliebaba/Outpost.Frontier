@@ -476,6 +476,7 @@ mod tests {
             game: &game,
             market: None,
             player_ship_archetype: 0,
+            player_equipment: &[],
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
@@ -567,6 +568,7 @@ mod tests {
             game: &game,
             market: None,
             player_ship_archetype: 0,
+            player_equipment: &[],
             surface: (1024, 768),
         };
         let mut reports = Reports::default();

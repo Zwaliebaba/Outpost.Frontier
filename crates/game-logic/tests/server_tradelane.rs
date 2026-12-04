@@ -26,7 +26,7 @@ use game_sim::ai::behavior::{DirectiveOp, DockOp, InstantTradeLaneOp, ids};
 use game_sim::ai::state_graph::GraphType;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::ship::{Lane, LaneRing};
-use game_sim::object::world::{Assets, ControllerRef, ShipSpawn, WorldConfig};
+use game_sim::object::world::{Assets, ControllerRef, ServerRequest, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::ToClient;
 use game_sim::protocol::common::CommonMessage;
@@ -68,14 +68,25 @@ fn outdir() -> std::path::PathBuf {
 }
 
 fn setup(what: &str, sink: &Shared) -> Option<(World, Logic)> {
+    setup_with(what, sink, false)
+}
+
+/// [`setup`] with the world's single-player flag.
+fn setup_with(what: &str, sink: &Shared, single_player: bool) -> Option<(World, Logic)> {
     let Some(config) = DataConfig::read(&Host::new(outdir()), b"OutpostFrontier.ini") else {
         println!("outdir/ is missing: no {what}");
         return None;
     };
     let mut data = GameData::new();
     data.load(&Host::new(outdir().join("data")), &config, None);
-    let world = World::new(Arc::new(data), WorldConfig::default())
-        .with_assets(Assets::new(outdir().join("data")));
+    let world = World::new(
+        Arc::new(data),
+        WorldConfig {
+            single_player,
+            ..WorldConfig::default()
+        },
+    )
+    .with_assets(Assets::new(outdir().join("data")));
     let mut logic = Logic::new(Box::new(sink.clone()), 4, true);
     logic.deliver_hook = Some(|_, _, kind, message| {
         let line = match message {
@@ -951,6 +962,76 @@ fn a_lane_request_at_a_station_is_refused() {
     // A ship that is not in a lane: the go_tradelane notices find no lane.
     assert!(!cx.world.is_using_tradelane(npc));
     assert_eq!(cx.world.tradelane_entrance_ring(npc), 0);
+}
+
+/// D1292: an AI request (`Ship::slot_5c` from the behaviour, the world's
+/// server request) keeps its callback on the server, so its answer goes
+/// to the behaviour and no client hears it; in single player the player's
+/// ship requests as its client does, without a callback, and its owner's
+/// client gets the answer (`SendServerRequestReturned`). On a dedicated
+/// server the player's ship keeps the callback as before.
+#[test]
+fn a_players_request_in_single_player_is_answered_through_its_client() {
+    for single_player in [false, true] {
+        let sink = Shared::default();
+        let Some((mut world, mut logic)) = setup_with("a player's request", &sink, single_player)
+        else {
+            return;
+        };
+        // In single player the client has loaded the system's solars into
+        // the shared world before the server's `load`.
+        if single_player {
+            let _ = world.load_system_solars(he01());
+        }
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        let controller = he01_with_players(&mut cx);
+        let r16_id = id(&cx, ring(&cx, 16));
+        let npc = fighter(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+        let player = fighter(&mut cx, controller, Vector::new(4478.0, 0.0, -51069.0));
+        let player_id = id(&cx, player);
+        if let Some(o) = cx.world.get_mut(player) {
+            o.simple.owner_player = 1;
+        }
+        let _ = (heard(), sink.take());
+        let returned = |sent: Vec<(u32, ToClient)>| -> Vec<(u32, u32, u8, u8)> {
+            sent.into_iter()
+                .filter_map(|(c, m)| match m {
+                    ToClient::Server(ServerMessage::RequestReturned(x)) => {
+                        Some((c, x.object_id, x.request_type, x.response))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let lane = |ship| ServerRequest::Request {
+            ship,
+            kind: 2,
+            target: r16_id,
+            second: 0,
+            flag: 0,
+        };
+        dock::server_requests(&mut cx, vec![lane(npc)]);
+        let _ = heard();
+        assert!(
+            returned(sink.take()).is_empty(),
+            "the NPC's answer stays on the server"
+        );
+        dock::server_requests(&mut cx, vec![lane(player)]);
+        let _ = heard();
+        let expected = if single_player {
+            vec![(1, player_id, 2, 4)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            returned(sink.take()),
+            expected,
+            "single player: {single_player}"
+        );
+    }
 }
 
 #[test]

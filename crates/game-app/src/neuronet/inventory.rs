@@ -20,8 +20,9 @@
 //! 0xEF01) and the draw's state. Left for later (D1148): the player's ship
 //! in the inventory (its hardpoint and loadout rows, the 3D view's ship and
 //! the hold), the selection and everything it drives (the info card, the
-//! buy, sell and quantity controls, the error lines), the windows' events,
-//! clicks, drag and drop, the close, the ship dealer's trade mode 2, the
+//! buy, sell and quantity controls, the error lines), the clicks beyond
+//! the close button, the filters, the scroll and the rows' hover (which
+//! are ported), drag and drop, the ship dealer's trade mode 2, the
 //! own inventory window, the jettison panel out of a base, the draw's bar
 //! quads, and the dealer's rank and player-stats requests.
 
@@ -98,6 +99,54 @@ const SCRATCH_CHARS: usize = 0x1000;
 /// The game option of the HUD (`kGameOptHud`).
 const GAME_OPT_HUD: u32 = 10;
 
+/// A dealer's purchase (`NN_Inventory::BuyFromDealer`) for the client to
+/// make: the selected market good, its archetype, the count asked and its
+/// package price (`GetMarketPackagePrice`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DealerBuy {
+    pub good_id: u32,
+    pub arch_id: u32,
+    pub count: i32,
+    pub package_price: i32,
+}
+
+/// `BuyFromDealer`'s market and server calls for `buy` at `base`: with
+/// the good in stock, the count capped by the stock (an unsigned compare)
+/// and the stock lowered; then `ClientMarketRequestBuy`, the good into the
+/// hold (`ReqAddPlayerCargobaseline`: the bay `BAY`, the count, full
+/// health, not mounted) and the package price paid
+/// (`ReqPlayerSpendCashbaseline`, the amount negated). Nothing for a good
+/// not in stock.
+pub fn buy_messages(
+    market: &mut client_market::ClientMarket,
+    base: u32,
+    buy: &DealerBuy,
+) -> Vec<game_sim::protocol::ClientMessage> {
+    use game_sim::protocol::ClientMessage;
+    use game_sim::protocol::to_server::{ReqAddItem, ReqChangeCash};
+    let Some(entry) = market.get_mut(&buy.good_id).filter(|e| e.stock > 0) else {
+        return Vec::new();
+    };
+    let mut count = buy.count;
+    if entry.stock.cast_unsigned() < count.cast_unsigned() {
+        count = entry.stock;
+    }
+    entry.stock -= count;
+    vec![
+        client_market::buy_request(base, buy.good_id, count),
+        ClientMessage::ReqAddItem(ReqAddItem {
+            arch_id: buy.arch_id,
+            count,
+            health: 1.0,
+            mounted: 0,
+            hardpoint: b"BAY\0".to_vec(),
+        }),
+        ClientMessage::ReqChangeCash(ReqChangeCash {
+            value: buy.package_price.wrapping_mul(count).wrapping_neg(),
+        }),
+    ]
+}
+
 /// What the windows read of the client's state (the reference's globals).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InventoryInput {
@@ -122,6 +171,18 @@ pub struct InventoryInput {
     pub single_player: bool,
     /// `MAX_PLAYER_AMMO`.
     pub max_player_ammo: i32,
+    /// `GetPlayerShipHoldSizebaseline()`: the ship archetype's hold size,
+    /// 0 without one.
+    pub hold_size: f32,
+    /// The player's list's `get_cargo_space_occupied()`.
+    pub cargo_used: f32,
+    /// The ship archetype's nanobot and shield battery limits
+    /// (`Archetype::Ship +0x140`, `+0x144`), `None` without one.
+    pub packed_limits: Option<(i32, i32)>,
+    /// Of each archetype the player's list carries, the count of its
+    /// `find_matching_cargo(arch, 0, 1.0f)` item (the list's records carry
+    /// no mission flag: none is a mission item).
+    pub carried: std::collections::BTreeMap<u32, i32>,
 }
 
 impl InventoryInput {
@@ -1740,6 +1801,308 @@ impl NnInventory {
         }
     }
 
+    /// `NN_Inventory::BuyFromDealer(count)` from the dealer's side: nothing
+    /// for a count of 0 or a good not on the list; otherwise the purchase
+    /// asked of the client ([`DealerBuy`], which lowers the stock, asks the
+    /// server and pays) and the partner's `+0x4e5` cleared and `+0x3b8`
+    /// set. A commodity goes into the hold with no voice line.
+    fn buy_from_dealer(&mut self, ui: &mut Ui, id: NodeId, count: i32) {
+        if count == 0 {
+            return;
+        }
+        let good_id = self.selected_market_good(ui);
+        let Some(arch_id) = self.input.market.as_deref().and_then(|m| {
+            m.stocked
+                .iter()
+                .find(|g| g.good_id == good_id)
+                .map(|g| g.arch_id)
+        }) else {
+            return;
+        };
+        let in_stock = self
+            .input
+            .market
+            .as_deref()
+            .and_then(|m| m.market.get(&good_id))
+            .is_some_and(|e| e.stock > 0);
+        if !in_stock {
+            return;
+        }
+        ui.request(crate::client::ClientRequest::DealerBuy(DealerBuy {
+            good_id,
+            arch_id,
+            count,
+            package_price: self.market_package_price(ui, good_id),
+        }));
+        if let Some(partner) = self.inventory {
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(partner), |w, _, _| {
+                    w.result_4e5 = false;
+                    w.field_3b8 = true;
+                });
+            });
+        }
+    }
+
+    /// `NN_Dealer::GetSelectedMarketGood`: with a selection in a commodity
+    /// or equipment dealer at a base with a market, the good of the
+    /// selected row of the list `RefreshMarketList` shows (the category's
+    /// goods in its order, those in stock, in the equipment dealer only
+    /// those of its filter); 0 otherwise.
+    fn selected_market_good(&self, ui: &Ui) -> u32 {
+        if self.selected_index == -1 || !matches!(self.trade_mode, 1 | 3) {
+            return 0;
+        }
+        let Some(market) = self.input.market.clone() else {
+            return 0;
+        };
+        let category = u32::from(self.trade_mode == 3);
+        let mut goods: Vec<StockedGood> = market.collect_category(category).cloned().collect();
+        if self.trade_mode == 3 {
+            self.sort_equipment(ui, &mut goods);
+        } else {
+            self.sort_by_name(ui, &mut goods);
+        }
+        goods
+            .iter()
+            .filter(|g| market.market.get(&g.good_id).is_some_and(|e| e.stock > 0))
+            .filter(|g| self.trade_mode != 3 || g.filter_mode == self.mode)
+            .nth(usize::try_from(self.selected_index).unwrap_or(usize::MAX))
+            .map_or(0, |g| g.good_id)
+    }
+
+    /// What `GetMaxBuyCount` reads for `good`: the input's state and the
+    /// partner inventory's filter.
+    fn buy_limit_input(&self, ui: &Ui, good: u32) -> super::dealer_limits::BuyLimitInput {
+        use super::dealer_limits::{BuyLimitInput, PackedLimit, reason};
+        let input = &self.input;
+        let market = input.market.as_deref();
+        let entry = market
+            .and_then(|m| m.market.get(&good))
+            .filter(|_| good != 0)
+            .map(|e| (e.stock, self.market_package_price(ui, good).cast_unsigned()));
+        let stocked = market.and_then(|m| m.stocked.iter().find(|g| g.good_id == good));
+        let arch_id = stocked.map_or(0, |g| g.arch_id);
+        let volume = stocked
+            .and_then(|g| g.equipment.as_ref())
+            .map(|e| e.volume)
+            .filter(|&v| v != 0.0);
+        let partner_mode = self
+            .inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .map_or(self.mode, |i| i.mode);
+        let nanobot = neuron_core::id::create_id(b"ge_s_repair_01");
+        let battery = neuron_core::id::create_id(b"ge_s_battery_01");
+        let carried = |arch: u32| input.carried.get(&arch).copied().unwrap_or(0);
+        let packed = input.packed_limits.and_then(|(nanobots, batteries)| {
+            if arch_id == nanobot {
+                Some(PackedLimit {
+                    limit: nanobots,
+                    carried: carried(nanobot),
+                    reason: reason::NANOBOT_LIMIT,
+                })
+            } else if arch_id == battery {
+                Some(PackedLimit {
+                    limit: batteries,
+                    carried: carried(battery),
+                    reason: reason::SHIELD_BATTERY_LIMIT,
+                })
+            } else {
+                None
+            }
+        });
+        BuyLimitInput {
+            ship_arch_id: input.ship_arch_id,
+            entry,
+            credits: input.credits.cast_unsigned(),
+            hint_hardpoint: false,
+            volume,
+            hold_size: input.hold_size,
+            cargo_used: input.cargo_used,
+            partner_mode,
+            packed_good: arch_id == nanobot || arch_id == battery,
+            packed,
+            ammo: (input.max_player_ammo, carried(arch_id)),
+        }
+    }
+
+    /// `NN_Dealer::ShowErrorText(ids, arg)`: the error line shown and the
+    /// buy, sell and quantity controls hidden; the line is the ids itself,
+    /// or with an argument its string's `%d` filled.
+    fn show_error_text(&self, ui: &mut Ui, ids: i32, arg: i32) {
+        let c = self.dealer_controls;
+        hide(ui, c.error_help, false);
+        for control in [
+            c.buy_text,
+            c.buy_arrow,
+            c.sell_text,
+            c.sell_arrow,
+            c.buy_sell_trade_button,
+            c.quantity_prompt,
+            c.quantity_slider,
+            c.quantity_text,
+            c.quantity_price,
+            c.quantity_total,
+            c.transfer_price_text,
+            c.quantity_total_text,
+            c.quantity_edit,
+            c.plus_minus,
+        ] {
+            hide(ui, control, true);
+        }
+        if arg == 0 {
+            prop(
+                ui,
+                c.error_help,
+                Property::Other(0x1e, ids.cast_unsigned() as usize, 0),
+            );
+            return;
+        }
+        let format =
+            super::arrival_text::ids_text(ui.catalogs.as_deref(), ids.cast_unsigned(), 0x1000);
+        let text = super::ship_trader::format_number(&format, arg);
+        prop(ui, c.error_help, Property::SetText(Some(&text)));
+    }
+
+    /// `NN_Dealer::SelectDealerRow`: `SelectRow` (the selected item at
+    /// the first row's offset; row -1 back to the list's top), the quantity
+    /// back to 1 on the slider and the edit box, a commodity dealer's
+    /// partner on the cargo filter (`SetMode(4, false)`) and the partner's
+    /// selection cleared. The row's item on the ship model (`ShowItem`)
+    /// and the hardpoint the good would go on are D1148's.
+    fn select_dealer_row(&mut self, ui: &mut Ui, id: NodeId, row: i32) {
+        if row == -1 {
+            self.first_row = 0;
+            prop(ui, self.inventory_scroll, Property::ScrollValue(0));
+        }
+        self.selected_index = self.first_row + row;
+        self.field_988 = 1;
+        let c = self.dealer_controls;
+        prop(ui, c.quantity_slider, Property::ScrollValue(1));
+        prop(
+            ui,
+            c.quantity_edit,
+            Property::SetText(Some(&[u16::from(b'1')])),
+        );
+        if let Some(partner) = self.inventory {
+            let commodity = self.trade_mode == 1;
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(partner), |w, ui, pid| {
+                    if commodity && w.mode != 4 {
+                        w.set_mode(ui, pid, 4, false);
+                    }
+                    w.clear_selection(ui, pid);
+                });
+            });
+        }
+    }
+
+    /// The hover of a row's control (0x2c in, 0x2d out): the hovered item
+    /// (`+0x3a8`, the first row's offset added) set or, leaving the hovered
+    /// row, cleared; the row's button and view other than the sender get
+    /// the same message. A control of no row changes nothing.
+    fn row_hover(&mut self, ui: &mut Ui, msg: i32, from: NodeId) {
+        let Some(row) = self.rows.iter().position(|r| {
+            [r.button, r.view, r.good_deal, r.damage, r.toggle].contains(&Some(from))
+        }) else {
+            return;
+        };
+        let index = self.first_row + i32::try_from(row).unwrap_or(0);
+        if msg == 0x2d {
+            if self.hover_index == index {
+                self.hover_index = -1;
+            }
+        } else {
+            self.hover_index = index;
+        }
+        let Row { button, view, .. } = self.rows[row];
+        for control in [button, view] {
+            if control != Some(from) {
+                prop(ui, control, Property::Other(msg, 0, 0));
+            }
+        }
+    }
+
+    /// A click (0x26, 0x1a): the close button closes the bar's panel
+    /// (`NnMainButtonOnModalOpen`, whose close reaches `Close` through
+    /// 0xEF02) and answers 1; a filter button sets the mode (`SetMode(mode,
+    /// true)`; in the dealer the partner inventory follows its mode).
+    /// Anything else answers 0.
+    fn click(&mut self, ui: &mut Ui, id: NodeId, from: NodeId) -> isize {
+        if self.close_button == Some(from) {
+            ui.lend(id, self, super::main_button::on_modal_open);
+            return 1;
+        }
+        // The dealer's buy button: a commodity dealer's selection bought
+        // (`BuyFromDealer` on the partner, its hint cleared); the quantity
+        // back to 1. Selling, the equipment dealer's and the ship dealer's
+        // trades are D1148's.
+        if self.dealer_mode && self.dealer_controls.buy_sell_trade_button == Some(from) {
+            if self.trade_mode == 1 && self.selected_index != -1 {
+                self.buy_from_dealer(ui, id, self.field_988);
+            }
+            self.field_988 = 1;
+            let c = self.dealer_controls;
+            prop(ui, c.quantity_slider, Property::ScrollValue(1));
+            prop(
+                ui,
+                c.quantity_edit,
+                Property::SetText(Some(&[u16::from(b'1')])),
+            );
+            return 1;
+        }
+        // The dealer's rows: every row is tested (the reference does not
+        // stop at the first match); a click on the row's button also
+        // clears `+0x984`.
+        if self.dealer_mode {
+            for row in 0..ROWS {
+                let r = self.rows[row];
+                if ![r.button, r.view, r.good_deal].contains(&Some(from)) {
+                    continue;
+                }
+                if r.button == Some(from) {
+                    self.field_984 = false;
+                }
+                self.select_dealer_row(ui, id, i32::try_from(row).unwrap_or(0));
+                self.field_4e0 = false;
+                if let Some(partner) = self.inventory {
+                    ui.lend(id, self, |ui| {
+                        let _ = with_window(ui, Some(partner), |w, ui, pid| {
+                            w.clear_selection(ui, pid);
+                        });
+                    });
+                }
+            }
+        }
+        let mode = [
+            (self.filter_cargo_bay, 3),
+            (self.filter_weapons, 0),
+            (self.filter_equipment, 2),
+            (self.filter_commodity, 4),
+            (self.filter_ammo, 1),
+        ]
+        .into_iter()
+        .find(|&(button, _)| button == Some(from))
+        .map(|(_, mode)| mode);
+        if let Some(mode) = mode {
+            self.set_mode(ui, id, mode, true);
+            if self.dealer_mode
+                && let Some(partner) = self.inventory
+            {
+                // The dealer back in its node: the partner's mirror reaches it.
+                let mode = self.mode;
+                ui.lend(id, self, |ui| {
+                    ui.with_widget(partner, (), |w, ui| {
+                        if let Some(inventory) = w.as_any_mut().downcast_mut::<NnInventory>() {
+                            inventory.set_mode(ui, partner, mode, true);
+                        }
+                    });
+                });
+            }
+        }
+        0
+    }
+
     /// `SetMode`: the filter, the first row and the selection, mirrored on
     /// the dealer outside trade mode 1, and the ship view's mode.
     pub(crate) fn set_mode(&mut self, ui: &mut Ui, id: NodeId, mode: i32, propagate: bool) {
@@ -2810,9 +3173,105 @@ impl NnInventory {
             let digits: Vec<u16> = self.field_988.to_string().encode_utf16().collect();
             prop(ui, c.quantity_edit, Property::SetText(Some(&digits)));
         }
-        // With a selection: the price, the quantity and its limits, the
-        // reasons nothing can be bought and the total (D1148). The ship
+        // With a selection: the unit price, the quantity and its limits,
+        // the reasons nothing can be bought and the total. The ship
         // dealer's price lines: trade mode 2 (D1148).
+        let mut max_count = 0;
+        if any {
+            let price = super::repair::format_grouped_number(ui, self.transfer_price, -1);
+            prop(ui, c.transfer_price_text, Property::SetText(Some(&price)));
+            if self.field_988 == 0 {
+                self.field_988 = 1;
+                prop(
+                    ui,
+                    c.quantity_edit,
+                    Property::SetText(Some(&[u16::from(b'1')])),
+                );
+            }
+            if own {
+                max_count = self.transfer_count;
+                let mut why = 0;
+                let mut rank_required = 0.0f32;
+                if self.trade_mode != 2 {
+                    let good = self.selected_market_good(ui);
+                    (max_count, why) =
+                        super::dealer_limits::max_buy_count(&self.buy_limit_input(ui, good));
+                    if (why == 0 || why == 2)
+                        && let Some(market) = self.input.market.clone()
+                    {
+                        rank_required = client_market::min_level(&market.market, good);
+                        let rank = self.input.rank_level;
+                        let feeling_required = client_market::min_rep(&market.market, good);
+                        if self.input.single_player
+                            && (0..0x3e7).contains(&rank)
+                            && f64::from(rank) < f64::from(rank_required)
+                        {
+                            why = 5;
+                            max_count = 0;
+                        } else if f64::from(self.base_feeling) < f64::from(feeling_required) {
+                            why = 6;
+                            max_count = 0;
+                        }
+                        // The partner's weapons and equipment filters'
+                        // hardpoint tests (reasons 7, 8) need the ship
+                        // view's `FindHardpointForGood` (D1148).
+                    }
+                }
+                if max_count != 0 {
+                    prop(ui, c.quantity_slider, Property::ScrollRange(1, max_count));
+                    if self.field_988 > max_count {
+                        self.field_988 = max_count;
+                        prop(ui, c.quantity_slider, Property::ScrollValue(max_count));
+                        let digits: Vec<u16> = max_count.to_string().encode_utf16().collect();
+                        prop(ui, c.quantity_edit, Property::SetText(Some(&digits)));
+                    }
+                } else {
+                    let error = match why {
+                        1 => Some((0x47e, 0)),
+                        2 => Some((0x47f, 0)),
+                        3 => Some((0x480, 0)),
+                        4 => Some((0x490, 0)),
+                        5 => Some((0x61b, trunc_to_i32(f64::from(rank_required)))),
+                        6 => Some((0x61c, 0)),
+                        7 => Some((0x637, 0)),
+                        8 => Some((0x63f, 0)),
+                        9 => Some((0x3a4, 0)),
+                        10 => Some((0x3a5, 0)),
+                        11 => Some((0x3cf, 0)),
+                        _ => None,
+                    };
+                    if let Some((ids, arg)) = error {
+                        self.show_error_text(ui, ids, arg);
+                    }
+                }
+                // The maximum, the edit box's limit and the prompt.
+                let digits: Vec<u16> = max_count.to_string().encode_utf16().collect();
+                prop(ui, c.transfer_quantity, Property::SetText(Some(&digits)));
+                if max_count > 1 {
+                    prop(ui, c.quantity_edit, Property::Other(0x43, 1, 8));
+                    hide(ui, c.quantity_prompt, false);
+                } else {
+                    prop(ui, c.quantity_edit, Property::Other(0x43, 0, 0));
+                    hide(ui, c.quantity_prompt, true);
+                }
+                // The ship dealer's engine line: trade mode 2 (D1148).
+            } else {
+                // The partner's item sold, up to its stack: the partner's
+                // selection needs its ship (D1148).
+                prop(
+                    ui,
+                    c.quantity_slider,
+                    Property::ScrollRange(1, self.transfer_count),
+                );
+            }
+            let total = super::repair::format_grouped_number(
+                ui,
+                self.field_988.wrapping_mul(self.transfer_price),
+                -1,
+            );
+            prop(ui, c.quantity_total_text, Property::SetText(Some(&total)));
+        }
+        let _ = max_count;
         let (traded, pending, refit) = self
             .inventory
             .and_then(|i| ui.widget::<NnInventory>(i))
@@ -3009,10 +3468,71 @@ impl Widget for NnInventory {
         base::broadcast(ui, id, self, msg)
     }
     /// `NN_Inventory::SetProperty` / `NN_Dealer::SetProperty`: no message
-    /// reaches `WinControl`'s; the children's clicks and the filters are
-    /// D1148's.
-    fn property(&mut self, _ui: &mut Ui, _id: NodeId, _property: Property<'_>) -> isize {
-        0
+    /// reaches `WinControl`'s. A row's hover (0x2c, 0x2d; the dealer's goes
+    /// to the inventory's), the list's scroll (0x3e) and the clicks (0x26,
+    /// 0x1a) of the close button and the filter buttons; the selection, the
+    /// trade, the quantity controls, the drag and drop and the ship dealer's
+    /// buttons are D1148's.
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::FromChild {
+                msg: msg @ (0x2c | 0x2d),
+                from,
+                ..
+            } => {
+                self.row_hover(ui, msg, from);
+                0
+            }
+            Property::ScrollChanged(from, value) if self.inventory_scroll == Some(from) => {
+                self.first_row = value;
+                0
+            }
+            // The dealer's quantity edit: no text puts the slider at 1;
+            // otherwise its number (`swscanf("%d")`, 1 when there is none)
+            // clamped to 1 and the transfer's count, written back when the
+            // text differs, and the slider at it.
+            Property::EditText { text, .. } if self.dealer_mode => {
+                let c = self.dealer_controls;
+                let Some(text) = text else {
+                    prop(ui, c.quantity_slider, Property::ScrollValue(1));
+                    return 0;
+                };
+                let value = scan_int(&text).unwrap_or(1);
+                self.field_988 = if value < 1 {
+                    1
+                } else if value > self.transfer_count {
+                    self.transfer_count
+                } else {
+                    value
+                };
+                let digits: Vec<u16> = self.field_988.to_string().encode_utf16().collect();
+                if !wide_eq_ignore_ascii_case(&text, &digits) {
+                    prop(ui, c.quantity_edit, Property::SetText(Some(&digits)));
+                }
+                prop(ui, c.quantity_slider, Property::ScrollValue(self.field_988));
+                0
+            }
+            // The dealer's quantity slider: the quantity (not below 0) and
+            // its edit box.
+            Property::ScrollChanged(from, value)
+                if self.dealer_mode && self.dealer_controls.quantity_slider == Some(from) =>
+            {
+                self.field_988 = value.max(0);
+                let digits: Vec<u16> = self.field_988.to_string().encode_utf16().collect();
+                prop(
+                    ui,
+                    self.dealer_controls.quantity_edit,
+                    Property::SetText(Some(&digits)),
+                );
+                0
+            }
+            Property::FromChild {
+                msg: 0x26 | 0x1a,
+                from,
+                ..
+            } => self.click(ui, id, from),
+            _ => 0,
+        }
     }
 }
 
@@ -3020,6 +3540,68 @@ impl Widget for NnInventory {
 pub fn register(factory: &mut Factory) {
     factory.register(INVENTORY_CLASS, || Box::new(NnInventory::new_inventory()));
     factory.register(DEALER_CLASS, || Box::new(NnInventory::new_dealer()));
+}
+
+/// `swscanf(text, L"%d", &value)`: leading white space, an optional sign
+/// and the digits after it; `None` when no digit follows. A value past the
+/// `int` range saturates (the CRT's conversion is undefined there).
+fn scan_int(text: &[u16]) -> Option<i32> {
+    let mut chars = text
+        .iter()
+        .map(|&u| u32::from(u))
+        .skip_while(|&u| matches!(u, 0x20 | 0x09..=0x0d))
+        .peekable();
+    let negative = match chars.peek() {
+        Some(&0x2d) => {
+            chars.next();
+            true
+        }
+        Some(&0x2b) => {
+            chars.next();
+            false
+        }
+        _ => false,
+    };
+    let mut value: i64 = 0;
+    let mut any = false;
+    for u in chars {
+        let Some(digit) = char::from_u32(u).and_then(|c| c.to_digit(10)) else {
+            break;
+        };
+        any = true;
+        value = (value * 10 + i64::from(digit)).min(i64::from(i32::MAX) + 1);
+    }
+    if !any {
+        return None;
+    }
+    let value = if negative { -value } else { value };
+    Some(i32::try_from(value).unwrap_or(if negative { i32::MIN } else { i32::MAX }))
+}
+
+/// `_wcsicmp(a, b) == 0` for the edit box's digits.
+fn wide_eq_ignore_ascii_case(a: &[u16], b: &[u16]) -> bool {
+    let lower = |u: u16| {
+        if (0x41..=0x5a).contains(&u) {
+            u + 0x20
+        } else {
+            u
+        }
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| lower(x) == lower(y))
+}
+
+/// The client's state for the open inventory and dealer windows, each
+/// frame: their input, with the dealer's base feeling left as its
+/// constructor read it.
+pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
+    for name in [INVENTORY, DEALER] {
+        if let Some(id) = ui.find_by_name(name)
+            && let Some(w) = ui.widget_mut::<NnInventory>(id)
+            && w.input != *input
+        {
+            w.input = input.clone();
+        }
+    }
 }
 
 fn set_input(ui: &mut Ui, id: NodeId, input: &InventoryInput) {
@@ -3118,9 +3700,12 @@ pub fn open_window(ui: &mut Ui, window: NodeId) {
 
 /// The bar's open of the dealer's inventory panel (`NN_MainButton::
 /// OpenPanel`, then `OnScaleFinished`), which the dealer's re-open through
-/// the bar (D1135) leaves to its caller: the button shown, then placed at
-/// the panel's origin, the window opened (slot 23's 0xEF01) and shown.
+/// the bar (D1135) leaves to its caller: the bar's state as its open leaves
+/// it ([`super::main_button::panel_marked_open`], so its close reaches the
+/// windows), the button shown, then placed at the panel's origin, the
+/// window opened (slot 23's 0xEF01) and shown.
 pub fn panel_opened(ui: &mut Ui, panel_button: NodeId, origin: Vector, window: NodeId) {
+    super::main_button::panel_marked_open(ui, panel_button, PANEL_ID, origin);
     flags_or(ui, Some(panel_button), ACTIVE | VISIBLE);
     ui.set_position(panel_button, origin);
     let _ = with_window(ui, Some(window), |w, ui, id| w.open_window(ui, id));
@@ -3154,5 +3739,170 @@ mod tests {
         let i = NnInventory::new_inventory();
         assert!(!i.dealer_mode);
         assert_eq!(i.hover_index, -1);
+    }
+
+    fn click(ui: &mut Ui, window: NodeId, from: Option<NodeId>) -> isize {
+        ui.property(
+            window,
+            Property::FromChild {
+                msg: 0x26,
+                from: from.expect("the control"),
+                value: 0,
+            },
+        )
+    }
+
+    /// The inventory's filter sets both windows' mode (the equipment
+    /// dealer's has none); a row's hover sets
+    /// the hovered item and leaving clears it; the scroll sets the first
+    /// row; the close button closes the bar's panel, whose close takes the
+    /// windows apart.
+    #[test]
+    fn the_filters_hover_scroll_and_close_reach_the_windows() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let inventory =
+            open_dealer(&mut ui, button, 3, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
+        fn get(ui: &Ui, id: NodeId) -> &NnInventory {
+            ui.widget::<NnInventory>(id).expect("a window")
+        }
+
+        let filter = get(&ui, inventory).filter_weapons;
+        assert_eq!(click(&mut ui, inventory, filter), 0);
+        assert_eq!(get(&ui, inventory).mode, 0);
+        assert_eq!(get(&ui, dealer).mode, 0, "the dealer follows");
+        let filter = get(&ui, inventory).filter_equipment;
+        click(&mut ui, inventory, filter);
+        assert_eq!(get(&ui, inventory).mode, 2);
+        assert_eq!(get(&ui, dealer).mode, 2);
+
+        let first = get(&ui, inventory).rows[1].button.expect("a row");
+        for (msg, hovered) in [(0x2c, 1), (0x2d, -1)] {
+            ui.property(
+                inventory,
+                Property::FromChild {
+                    msg,
+                    from: first,
+                    value: 0,
+                },
+            );
+            assert_eq!(get(&ui, inventory).hover_index, hovered);
+        }
+        let scroll = get(&ui, inventory).inventory_scroll.expect("the scroll");
+        ui.property(inventory, Property::ScrollChanged(scroll, 3));
+        assert_eq!(get(&ui, inventory).first_row, 3);
+
+        let close = get(&ui, dealer).close_button;
+        assert_eq!(click(&mut ui, dealer, close), 1);
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        assert!(!ui.contains(inventory), "the inventory closed");
+        assert!(
+            ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0),
+            "the dealer hidden"
+        );
+    }
+
+    /// A commodity dealer's row click selects the row at the first row's
+    /// offset, resets the quantity to 1, puts the partner on the cargo
+    /// filter and clears its selection; the quantity slider sets the
+    /// quantity, never below 0.
+    #[test]
+    fn a_dealer_row_click_selects_it_and_the_slider_sets_the_quantity() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let inventory =
+            open_dealer(&mut ui, button, 1, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
+        fn get(ui: &Ui, id: NodeId) -> &NnInventory {
+            ui.widget::<NnInventory>(id).expect("a window")
+        }
+        if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
+            i.mode = 0;
+            i.selected_index = 3;
+        }
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.first_row = 1;
+            d.field_988 = 7;
+            d.field_984 = true;
+        }
+        let row = get(&ui, dealer).rows[2].button;
+        click(&mut ui, dealer, row);
+        let d = get(&ui, dealer);
+        assert_eq!((d.selected_index, d.field_988, d.field_984), (3, 1, false));
+        let i = get(&ui, inventory);
+        assert_eq!(
+            (i.mode, i.selected_index),
+            (4, -1),
+            "the partner on cargo, unselected"
+        );
+
+        let slider = get(&ui, dealer)
+            .dealer_controls
+            .quantity_slider
+            .expect("the quantity slider");
+        ui.property(dealer, Property::ScrollChanged(slider, 5));
+        assert_eq!(get(&ui, dealer).field_988, 5);
+        ui.property(dealer, Property::ScrollChanged(slider, -2));
+        assert_eq!(get(&ui, dealer).field_988, 0);
+    }
+
+    /// A purchase lowers the stock by the count (capped by the stock) and
+    /// asks the server to sell it, adds it to the bay and pays for it; a
+    /// good out of stock asks nothing.
+    #[test]
+    fn a_purchase_lowers_the_stock_and_asks_the_server() {
+        use game_sim::protocol::ClientMessage;
+        let mut market = client_market::ClientMarket::new();
+        market.insert(
+            9,
+            client_market::ClientMarketGood {
+                info: game_sim::data::base::MarketGood {
+                    good_id: 9,
+                    price: 20.0,
+                    min_inventory: 0,
+                    max_inventory: 0,
+                    transaction: game_sim::data::base::TransactionType::BUY_AND_SELL,
+                    min_level: 0.0,
+                    min_rep: -1.0,
+                },
+                stock: 3,
+                price_scale: 1.0,
+            },
+        );
+        let buy = DealerBuy {
+            good_id: 9,
+            arch_id: 90,
+            count: 5,
+            package_price: 20,
+        };
+        let messages = buy_messages(&mut market, 7, &buy);
+        assert_eq!(market[&9].stock, 0, "capped by the stock");
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0], client_market::buy_request(7, 9, 3));
+        let ClientMessage::ReqAddItem(add) = &messages[1] else {
+            panic!("the hold's item");
+        };
+        assert_eq!((add.arch_id, add.count, add.mounted), (90, 3, 0));
+        assert_eq!(add.hardpoint, b"BAY\0");
+        let ClientMessage::ReqChangeCash(cash) = &messages[2] else {
+            panic!("the payment");
+        };
+        assert_eq!(cash.value, -60);
+        assert!(buy_messages(&mut market, 7, &buy).is_empty(), "none left");
     }
 }

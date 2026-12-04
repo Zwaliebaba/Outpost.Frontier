@@ -2128,9 +2128,21 @@ pub fn send_comm_for_player(cx: &mut Cx<'_>, system: u32, index: usize, comm: &C
 ///   10 000 m of the speaker (the squared distance in double).
 pub fn send_comm(cx: &mut Cx<'_>, system: u32, comm: &Comm, broadcast: bool) {
     let no_sender = comm.sender & 0x3fff_ffff == 0;
+    neuron_core::diag::play_trace::line(|| {
+        format!(
+            "server comm {:#x} -> {:#x} in system {system:#x}, voice {:#x}, lines {:x?}",
+            comm.sender, comm.receiver, comm.voice, comm.text_ids
+        )
+    });
     let mut sender_at = Vector::ZERO;
     if !no_sender {
         let Some(h) = find_in_system(cx.world, system, comm.sender) else {
+            neuron_core::diag::play_trace::line(|| {
+                format!(
+                    "server comm not sent: the speaker {:#x} is not in the system",
+                    comm.sender
+                )
+            });
             return;
         };
         sender_at = cx.world.get(h).map_or(Vector::ZERO, |o| o.engine.position);

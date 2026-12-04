@@ -18,9 +18,10 @@
 //! [`process_collisions`]): every live bullet's ray, then each collision
 //! event to both sides' `Slot194`. What the sides report to the local
 //! server (`SPMunitionCollision`, `SPObjCollision`) is returned for the
-//! frame to send; their effects (the hit and splash effects, the shields'
-//! hits, the HUD's damage arrows, the dynamic asteroids' loot) are not
-//! ported yet (D1423).
+//! frame to send; the munitions' hits and the collisions come back in
+//! [`FrameHits`] for the hit effects and the HUD's damage arrows (D1117);
+//! the shields' hits and the dynamic asteroids' loot are not ported yet
+//! (D1423).
 //!
 //! The render half (`UpdateMouseFlightDirection` after the scene begins,
 //! [`crate::player_behavior::PlayerFlight::update_mouse_flight`], the
@@ -34,7 +35,7 @@ use game_sim::protocol::ClientMessage;
 use game_sim::protocol::to_server::{MunCollision, ObjCollision};
 use neuron_core::math::Vector;
 
-use crate::hit_effects::MunitionHit;
+use crate::hit_effects::{CollisionHit, MunitionHit};
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// `CObject::UPDATE_DEFAULT`.
@@ -109,7 +110,7 @@ pub fn simulate(
     system: u32,
     player: u32,
     dt: f32,
-    hits: &mut Vec<MunitionHit>,
+    hits: &mut FrameHits,
 ) -> Vec<ClientMessage> {
     update_all(world, objects, player, dt);
     world.update_anim(dt);
@@ -128,7 +129,7 @@ pub fn simulate(
 pub fn process_collisions(
     world: &mut World,
     system: u32,
-    hits: &mut Vec<MunitionHit>,
+    hits: &mut FrameHits,
 ) -> Vec<ClientMessage> {
     let mut out = Vec::new();
     for c in world.client_contacts(system) {
@@ -166,7 +167,7 @@ fn slot_194(
     contact: &Contact,
     normal: Vector,
     out: &mut Vec<ClientMessage>,
-    hits: &mut Vec<MunitionHit>,
+    hits: &mut FrameHits,
 ) {
     let Some(kind) = world.get(own).map(|o| o.kind) else {
         return;
@@ -181,8 +182,60 @@ fn slot_194(
             munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
             munition_report(world, own, other, other_sub, contact.point, out);
         }
-        ObjectKind::DynamicAsteroid => {}
-        _ => collision_report(world, (own, own_sub), (other, other_sub), out),
+        ObjectKind::DynamicAsteroid => hits.collision(CollisionHit {
+            target: other,
+            target_sub: other_sub,
+            other: own,
+            point: contact.point,
+            normal,
+        }),
+        _ => {
+            hits.collision(CollisionHit {
+                target: other,
+                target_sub: other_sub,
+                other: own,
+                point: contact.point,
+                normal,
+            });
+            collision_report(world, (own, own_sub), (other, other_sub), out);
+        }
+    }
+}
+
+/// What the collision pass hands the client's objects' effects: the
+/// munitions' hits (`Slot1a4`) and the collisions' (`Slot1a0`)
+/// ([`crate::hit_effects`]), each in the pass's order, and both in their
+/// calls' order (`order`), which their `rand()` draws follow.
+#[derive(Clone, Debug, Default)]
+pub struct FrameHits {
+    /// The munitions' hits (`Slot1a4`).
+    pub munitions: Vec<MunitionHit>,
+    /// The collisions (`Slot1a0`).
+    pub collisions: Vec<CollisionHit>,
+    /// The calls in the pass's order.
+    pub order: Vec<FrameHit>,
+}
+
+/// One of [`FrameHits`]' calls: an index into its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameHit {
+    /// `munitions[i]`.
+    Munition(usize),
+    /// `collisions[i]`.
+    Collision(usize),
+}
+
+impl FrameHits {
+    /// A munition's hit, in order.
+    pub fn munition(&mut self, hit: MunitionHit) {
+        self.order.push(FrameHit::Munition(self.munitions.len()));
+        self.munitions.push(hit);
+    }
+
+    /// A collision, in order.
+    pub fn collision(&mut self, hit: CollisionHit) {
+        self.order.push(FrameHit::Collision(self.collisions.len()));
+        self.collisions.push(hit);
     }
 }
 
@@ -194,7 +247,7 @@ fn munition_hit(
     (target, target_sub): (ObjHandle, SubObjId),
     point: Vector,
     normal: Vector,
-    hits: &mut Vec<MunitionHit>,
+    hits: &mut FrameHits,
 ) {
     let Some(o) = world.get(munition) else {
         return;
@@ -204,7 +257,7 @@ fn munition_hit(
         KindData::Guided(g) => (g.munition, g.projectile.owner_id),
         _ => return,
     };
-    hits.push(MunitionHit {
+    hits.munition(MunitionHit {
         target,
         target_sub,
         munition: arch,

@@ -12,11 +12,13 @@
 //!
 //! The port so far: `Create`, `RefreshRows`, `Update`, `Draw`'s state (the
 //! row layers and the two frame columns), `SetProperty`'s row clicks and
-//! hover, and `SelectRow` without the ship in the view. Left for the
-//! NeuroNet's base services (D1144): the cancel handler and every close
-//! (`OnEvent`, `KeyEvent`, the cancel button, property 0x4e, the buy button
-//! and the double click with the navigation bar's dealer), the rank
-//! refresh request, and the 3D view's ship (D1143).
+//! hover, `SelectRow` without the ship in the view, the single player's
+//! rank refresh request, the cancel handler and the closes through the
+//! navigation bar (`OnEvent`, `KeyEvent`, the cancel button, property
+//! 0x4e). Left for the NeuroNet's base services (D1144): the buy button
+//! and the double click, which close the window and open the ship dealer
+//! (`NavBarOpenDealer`, `NnInventoryOpenShipDealer`: D1148); and the 3D
+//! view's ship (D1143).
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, load_ids};
 use neuron_client::ui::children::{
@@ -28,7 +30,7 @@ use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::wire::join_column;
 use neuron_client::ui::factory::Factory;
-use neuron_client::ui::message::MouseButton;
+use neuron_client::ui::message::{KeyMods, MouseButton};
 use neuron_client::ui::tree::{DrawHost, NodeId, PICKABLE, Payload, Property, Ui, Widget};
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::num::trunc_to_i32;
@@ -1078,7 +1080,8 @@ impl NnShipTrader {
                     self.select_row(ui, -2);
                     return 1;
                 }
-                // The cancel and buy buttons: D1144.
+                // The buy button (`NavBarOpenDealer`): D1144. (The cancel
+                // button: `property`.)
                 0
             }
             0x2c | 0x2d => {
@@ -1114,7 +1117,7 @@ impl NnShipTrader {
 
 /// `swprintf` of the rank line's format with one `%d`; any other `%` is
 /// copied as text, `%%` is a percent sign.
-fn format_number(format: &[u16], value: i32) -> Vec<u16> {
+pub(crate) fn format_number(format: &[u16], value: i32) -> Vec<u16> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut used = false;
@@ -1197,16 +1200,23 @@ impl Widget for NnShipTrader {
         let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
         self.set_position(ui, id, position);
         self.base_feeling = self.input.base_feeling;
-        // The single player's rank refresh request: D1144.
+        // `HudMessageQueueRequestRankRefresh` in single player.
+        if self.input.single_player {
+            ui.request(crate::client::ClientRequest::RequestRankRefresh);
+        }
         self.refresh_rows(ui);
-        // The cancel handler: D1144.
+        // The cancel handler, then `Win3D::Create`.
+        ui.services.push_cancel_handler(id, 0);
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The destructors: `WinControl`'s, then `Event::Handler`'s (off the
+    /// cancel stack).
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
+        ui.services.remove_cancel_handler(id, 0);
     }
     /// `NN_ShipTrader::Update`: the children, then the rows again when the
     /// rank level moved.
@@ -1229,13 +1239,57 @@ impl Widget for NnShipTrader {
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
         base::broadcast(ui, id, self, msg)
     }
-    /// `NN_ShipTrader::SetProperty`: nothing reaches `WinControl`'s.
-    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    /// `NN_ShipTrader::KeyEvent`: Escape going down closes the window
+    /// through the navigation bar ([`close`]); the key is not taken.
+    fn key_event(&mut self, ui: &mut Ui, id: NodeId, key: u32, mods: &mut KeyMods) -> bool {
+        if mods.0 & KeyMods::DOWN != 0 && key == 0x1b {
+            ui.lend(id, self, |ui| close(ui, id));
+        }
+        false
+    }
+    /// `NN_ShipTrader::SetProperty`: nothing reaches `WinControl`'s. The
+    /// cancel button (answering 1) and property 0x4e (answering 0) close
+    /// the window through the navigation bar ([`close`]).
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.cancel_button.is_some() && Some(from) == self.cancel_button => {
+                ui.lend(id, self, |ui| close(ui, id));
+                1
+            }
+            Property::Other(0x4e, _, _) => {
+                ui.lend(id, self, |ui| close(ui, id));
+                0
+            }
             Property::FromChild { msg, from, .. } => self.child_property(ui, msg, from),
             _ => 0,
         }
     }
+}
+
+/// The closes of `OnEvent`, `KeyEvent`, the cancel button and property
+/// 0x4e: `NavBarCloseService(false)`, `NavBarShowDealerTab`, then `Close`
+/// (every child's tree deleted, `Destroy`, the window deleted).
+fn close(ui: &mut Ui, id: NodeId) {
+    crate::base::nav_services::close_open_service(ui, false);
+    crate::base::nav_services::show_dealer_tab(ui);
+    for child in ui.children(id) {
+        ui.delete_tree(child);
+    }
+    ui.destroy(id);
+    ui.delete(id);
+}
+
+/// `NN_ShipTrader::OnEvent` (the `Event::Handler` face): `USER_CANCEL`
+/// (0x10, which the cancel stack sends) closes the window ([`close`]); any
+/// other event is not taken.
+pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+    if msg != 0x10 {
+        return false;
+    }
+    close(ui, id);
+    true
 }
 
 /// `WINFACTORY<NN_ShipTrader>`: the factory's window has no input, so its
@@ -1321,5 +1375,90 @@ mod tests {
         assert_eq!(window.row_prices[..2], [200, 100]);
         assert_eq!(window.row_indices[..2], [1, 0]);
         assert_eq!(window.row_required_levels[..2], [0, 5]);
+    }
+
+    /// The cancel stack's pushes and removals.
+    #[derive(Default)]
+    struct Cancels(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl neuron_client::ui::services::UiServices for Cancels {
+        fn push_cancel_handler(&mut self, _: NodeId, _: u32) {
+            self.0.borrow_mut().push("push".into());
+        }
+        fn remove_cancel_handler(&mut self, _: NodeId, _: u32) {
+            self.0.borrow_mut().push("remove".into());
+        }
+    }
+
+    fn opened(ui: &mut Ui) -> NodeId {
+        open(
+            ui,
+            ShipTraderInput {
+                rows: vec![ShipRow {
+                    good_id: 1,
+                    package: true,
+                    price: 100,
+                    ..ShipRow::default()
+                }],
+                single_player: true,
+                ..ShipTraderInput::default()
+            },
+        )
+        .expect("the window")
+    }
+
+    /// `Create` asks for the rank in single player and pushes the cancel
+    /// handler; the cancel button, Escape, property 0x4e and `USER_CANCEL`
+    /// each close the window, which leaves the cancel stack.
+    #[test]
+    fn the_window_asks_for_the_rank_and_closes_four_ways() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let cancels = Cancels::default();
+        let log = cancels.0.clone();
+        ui.services = Box::new(cancels);
+        let id = opened(&mut ui);
+        let mut requests = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                requests.push(*r);
+            }
+        });
+        assert_eq!(requests, [crate::client::ClientRequest::RequestRankRefresh]);
+        assert_eq!(*log.borrow(), ["push"]);
+
+        let cancel = ui
+            .widget::<NnShipTrader>(id)
+            .and_then(|w| w.cancel_button)
+            .expect("the cancel button");
+        let answer = ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: cancel,
+                value: 0,
+            },
+        );
+        assert_eq!(answer, 1);
+        assert!(!ui.contains(id) && !ui.contains(cancel), "cancelled");
+        assert_eq!(*log.borrow(), ["push", "remove"]);
+
+        let id = opened(&mut ui);
+        let taken = ui.with_widget(id, false, |w, ui| {
+            w.key_event(ui, id, 0x1b, &mut KeyMods(KeyMods::DOWN))
+        });
+        assert!(!taken, "Escape is not taken");
+        assert!(!ui.contains(id), "Escape closes");
+
+        let id = opened(&mut ui);
+        let taken = ui.with_widget(id, false, |w, ui| {
+            w.key_event(ui, id, 0x1b, &mut KeyMods(KeyMods::UP))
+        });
+        assert!(!taken && ui.contains(id), "a release does nothing");
+        assert_eq!(ui.property(id, Property::Other(0x4e, 0, 0)), 0);
+        assert!(!ui.contains(id), "closed from outside");
+
+        let id = opened(&mut ui);
+        assert!(!on_event(&mut ui, id, 0x0f));
+        assert!(on_event(&mut ui, id, 0x10));
+        assert!(!ui.contains(id), "USER_CANCEL closes");
     }
 }

@@ -165,6 +165,66 @@ impl TraceRecord {
     }
 }
 
+impl TraceRecord {
+    /// The record as one line of a `+oracle` run's `mission.jsonl`, with
+    /// the client oracle's `frame` first in place of the tick (the C++'s
+    /// `OracleMissionTraceLive`); none for the session records
+    /// (`message`, `final`, `gone`), which the live trace does not write.
+    #[must_use]
+    pub fn to_live_json(&self, frame: u32) -> Option<String> {
+        Some(match self {
+            Self::Activate { trigger, .. } => {
+                format!(r#"{{"frame":{frame},"rec":"activate","trigger":{trigger}}}"#)
+            }
+            Self::Fire { trigger, event, .. } => {
+                format!(r#"{{"frame":{frame},"rec":"fire","trigger":{trigger},"event":{event}}}"#)
+            }
+            Self::Action { trigger, index, .. } => {
+                format!(r#"{{"frame":{frame},"rec":"action","trigger":{trigger},"index":{index}}}"#)
+            }
+            Self::Timer { trigger, index, .. } => {
+                format!(r#"{{"frame":{frame},"rec":"timer","trigger":{trigger},"index":{index}}}"#)
+            }
+            Self::Rearm { trigger, .. } => {
+                format!(r#"{{"frame":{frame},"rec":"rearm","trigger":{trigger}}}"#)
+            }
+            Self::Deactivate { trigger, .. } => {
+                format!(r#"{{"frame":{frame},"rec":"deactivate","trigger":{trigger}}}"#)
+            }
+            Self::State { from, to, .. } => {
+                format!(r#"{{"frame":{frame},"rec":"state","from":{from},"to":{to}}}"#)
+            }
+            Self::Message { .. } | Self::Final { .. } | Self::Gone { .. } => return None,
+        })
+    }
+}
+
+/// Turns the live trace of a `+oracle` run on (nothing when it is on):
+/// every script mission's records from now on are kept for
+/// [`take_live`].
+pub fn start_live(logic: &mut crate::server::Logic) {
+    logic
+        .content
+        .state
+        .mission_live
+        .get_or_insert_with(Vec::new);
+}
+
+/// The live trace's records since the last call as `mission.jsonl` lines
+/// at the client oracle's `frame`; none while the trace is off.
+pub fn take_live(logic: &mut crate::server::Logic, frame: u32) -> Vec<String> {
+    logic
+        .content
+        .state
+        .mission_live
+        .as_mut()
+        .map(std::mem::take)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r.to_live_json(frame))
+        .collect()
+}
+
 fn list(line: &mut String, ids: &[u32]) {
     for (i, id) in ids.iter().enumerate() {
         if i > 0 {
@@ -236,5 +296,30 @@ mod tests {
             .to_json(),
             r#"{"rec":"state","tick":1,"from":2,"to":0}"#
         );
+    }
+
+    #[test]
+    fn live_records_put_the_frame_first() {
+        assert_eq!(
+            TraceRecord::Fire {
+                tick: 3,
+                trigger: 7,
+                event: u32::MAX
+            }
+            .to_live_json(12)
+            .as_deref(),
+            Some(r#"{"frame":12,"rec":"fire","trigger":7,"event":4294967295}"#)
+        );
+        assert_eq!(
+            TraceRecord::State {
+                tick: 1,
+                from: -1,
+                to: 3
+            }
+            .to_live_json(5)
+            .as_deref(),
+            Some(r#"{"frame":5,"rec":"state","from":-1,"to":3}"#)
+        );
+        assert_eq!(TraceRecord::Gone { tick: 1 }.to_live_json(5), None);
     }
 }

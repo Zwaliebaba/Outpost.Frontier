@@ -24,6 +24,7 @@ pub mod arrival_text;
 pub mod cargo_bar;
 pub mod commodity_by_base;
 pub mod confirm;
+pub mod dealer_limits;
 pub mod error;
 pub mod exit;
 pub mod help;
@@ -107,7 +108,13 @@ impl main_button::PanelMaker for SharedPanelMaker {
         match panel_id {
             0x63 => navmap::make(ui, button, inputs.navmap, inputs.navmap_statics),
             0x66 => inventory::open_own(ui, button, &inputs.inventory),
-            0x67 => story_star::make(ui, button, inputs.story_star),
+            0x67 => {
+                let input = story_star::StoryStarInput {
+                    force_mission_log: main_button::force_mission_log(ui),
+                    ..inputs.story_star
+                };
+                story_star::make(ui, button, input)
+            }
             0x65 => player_info::make(ui, button, inputs.player_info),
             0x6a => help::make(ui, button, inputs.help),
             _ => None,

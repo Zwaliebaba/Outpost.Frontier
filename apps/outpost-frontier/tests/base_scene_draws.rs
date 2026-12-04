@@ -271,6 +271,7 @@ fn drive_with(
         audio: game_app::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
+        mission: Vec::new(),
     };
     oracle.script.note_seed(RAND_SEED, 1000.0);
     let mut cx = ClientContext::new(
@@ -327,6 +328,7 @@ fn drive_with(
                     objects,
                     view,
                     tunnel: None,
+                    in_tunnel: false,
                 })
             }
             _ => game_app::space_effects::Frame::Free(effects),
