@@ -43,6 +43,7 @@ pub mod input_router;
 pub mod intro;
 pub mod jump;
 pub mod keymap;
+pub mod lane_effects;
 pub mod loading_screen;
 pub mod login;
 pub mod login_history;
