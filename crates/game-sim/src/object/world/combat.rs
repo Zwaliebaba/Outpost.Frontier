@@ -1333,7 +1333,7 @@ impl World {
     /// groups go ([`World::destroy_groups`]): the groups the entries give a
     /// fate are killed and destroyed, and each separation is answered for
     /// the client's `notify(7)` (`SpawnPartDebris`). The items' part is
-    /// not run here (D1429).
+    /// [`World::client_destroy_equipment`].
     pub fn client_destroy_groups(
         &mut self,
         h: ObjHandle,
@@ -1343,6 +1343,61 @@ impl World {
             return Vec::new();
         }
         self.destroy_groups(h, list)
+    }
+
+    /// The items' part of the client's damage list in single player
+    /// (`CEqObj::destroy_equipment(Damage, true)`, `common_ceqobj.cpp:
+    /// 1503`, from `FClientEquippedObj`'s damage slot). The server's
+    /// single-player branch already marked each item its entry gives a
+    /// fate destroyed (the client and server share the object, decision
+    /// O64) but left it on its owner; here each such attached item takes
+    /// the entry's fate (with `true`, a separated one stays separated) and
+    /// disconnects ([`World::disconnect_attached`]), in the list's order.
+    /// The separations (`notify(5)`).
+    pub fn client_destroy_equipment(
+        &mut self,
+        h: ObjHandle,
+        list: &DamageList,
+    ) -> Vec<EquipSeparation> {
+        let mut out = Vec::new();
+        for entry in &list.entries {
+            if entry.fate == Fate::None
+                || !neuron_core::id::sub_object::is_equip_id(entry.sub_obj_id)
+            {
+                continue;
+            }
+            let Some(equip) = self
+                .objects
+                .get_mut(h)
+                .and_then(|o| o.equipped.as_deref_mut())
+                .and_then(|eq| eq.equipment.by_id_mut(entry.sub_obj_id))
+            else {
+                continue;
+            };
+            let (id, arch_id) = (equip.id, equip.arch_id);
+            let Some(a) = equip.attached.as_mut() else {
+                if !equip.is_destroyed() {
+                    equip.destroy();
+                }
+                continue;
+            };
+            a.fate = entry.fate;
+            // Still on a live root: not yet disconnected.
+            let attachment = a
+                .attachment
+                .filter(|x| x.root_instance().is_some())
+                .and_then(|_| a.attachment.take());
+            if !equip.is_destroyed() {
+                equip.destroy();
+            }
+            if let Some(attachment) = attachment
+                && let Some(separation) =
+                    self.disconnect_attached(h, id, arch_id, attachment, entry.fate)
+            {
+                out.push(separation);
+            }
+        }
+        out
     }
 
     /// The world's part of the client's explosion of an equipped object
