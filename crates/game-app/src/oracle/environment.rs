@@ -340,3 +340,58 @@ pub fn gate_tunnel_line(
     j.end_array();
     j.finish()
 }
+
+/// The `spacecam` record `OracleOnSpaceCamera` writes as the scene's draw
+/// begins (the escorts' draw, D1435): the camera's position, orientation
+/// (its world matrix by rows), half field of view in x, near plane and the
+/// draw range.
+#[must_use]
+pub fn space_camera_line(
+    frame: u32,
+    camera: &neuron_client::ui::camera::Camera,
+    draw_range: f32,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "spacecam");
+    j.begin_array("pos");
+    for v in [camera.world_pos.x, camera.world_pos.y, camera.world_pos.z] {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.begin_array("orient");
+    for row in camera.world.m {
+        for v in row {
+            j.item_float(v);
+        }
+    }
+    j.end_array();
+    j.float("half_fov_x", camera.half_fov_x_deg)
+        .float("near", camera.z_near)
+        .float("range", draw_range);
+    j.finish()
+}
+
+/// The `spaceobj` record of an object the scene's object pass looked at
+/// (`OracleOnEnqueue`): its id and kind, position, distance from the
+/// camera, whether it is drawn, the render distance (-1: the port keeps
+/// none) and its `LodPick`; `model` is the port's own (false: the object
+/// has no model to draw).
+#[must_use]
+pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "spaceobj")
+        .uint("id", note.id)
+        .int("kind", note.kind);
+    j.begin_array("pos");
+    for v in note.pos {
+        j.item_float(v);
+    }
+    j.end_array();
+    j.float("dist", note.dist)
+        .bool("queued", note.queued)
+        .float("render", -1.0)
+        .float("lod", note.lod)
+        .bool("model", note.model);
+    j.finish()
+}

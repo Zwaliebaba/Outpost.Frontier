@@ -826,6 +826,13 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// `ShouldSkipLocalServerTick` handed to the services the windows ask
+    /// ([`ClientServiceState::skip_local_server_tick`]).
+    pub(crate) fn sync_server_tick_pause(&mut self) {
+        let skip = self.clock.skip_local_server_tick(!self.multiplayer);
+        self.services.borrow_mut().skip_local_server_tick = skip;
+    }
+
     /// The Load Game page's call into the client after the interface
     /// update its `Update` ran in: the started loading screen
     /// (`G_LoadingScreenStarted`). (Delete Game's is a request,
@@ -858,6 +865,7 @@ impl<C: Clock> ClientCore<'_, C> {
             story_star: &mut self.story_star,
             nn_main_button: self.nn_main_button,
             nn_arrival_text: self.nn_arrival_text,
+            services: &self.services,
         }
     }
 }
@@ -916,6 +924,10 @@ pub struct RequestParts<'p> {
     /// `G_NnMainButton` and the arrival caption.
     pub nn_main_button: Option<NodeId>,
     pub nn_arrival_text: Option<NodeId>,
+    /// What the client tells the windows' services: the server tick's
+    /// pause is handed over again when a request changes it
+    /// ([`ClientServiceState::skip_local_server_tick`]).
+    pub services: &'p RefCell<ClientServiceState>,
 }
 
 impl RequestParts<'_> {
@@ -990,6 +1002,8 @@ impl RequestParts<'_> {
             *self.cursor_drawn = saved;
             // The sounds' resume it asks for is D2023's.
             let _ = self.clock.set_server_tick_pause(false, !self.multiplayer);
+            self.services.borrow_mut().skip_local_server_tick =
+                self.clock.skip_local_server_tick(!self.multiplayer);
         }
     }
 
@@ -1672,6 +1686,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     .core
                     .clock
                     .set_server_tick_pause(true, !self.core.multiplayer);
+                self.core.sync_server_tick_pause();
             }
         }
     }
@@ -1882,6 +1897,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             &mut core.oracle_fire,
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
+        let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
         let mut parts = RequestParts {
             link: &mut core.link,
@@ -1896,6 +1912,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             story_star: &mut core.story_star,
             nn_main_button: core.nn_main_button,
             nn_arrival_text: core.nn_arrival_text,
+            services: &core.services,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
@@ -1911,6 +1928,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 fire: &mut *fire,
                 nn_screen_up,
                 in_transition,
+                server_tick_paused,
                 gates: None,
                 serve: Some(&mut serve),
             });
@@ -2021,6 +2039,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             }
             self.core.services.borrow_mut().fmt_names = table;
         }
+        // `ShouldSkipLocalServerTick` as the windows ask it.
+        self.core.sync_server_tick_pause();
         // And the game options as the engine holds them (`GetGameOption`).
         {
             let options = neuron_client::engine::options::GameOptions {
@@ -2791,6 +2811,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
+        if let Some(link) = cx.core.link.as_mut() {
+            link.receiver.jumps.tunnels.clear();
+        }
         // The asteroid fields go with the system (`StarSysLeave`).
         cx.core.entry_fields.clear();
         sync_hud_camera(
@@ -3240,9 +3263,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             #[allow(clippy::cast_possible_truncation)]
             let dt = frame.frame_time as f32;
             let world = session.world();
+            app.scene.record = core.oracle.is_some();
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
+            // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
+            // records, which the next dump writes (D1435).
+            if let Some(run) = core.oracle.as_mut()
+                && let Some(camera) = app.cameras.active_camera()
+            {
+                let frame = run.script.frame();
+                run.script.scene_begin();
+                run.script
+                    .scene_record(crate::oracle::environment::space_camera_line(
+                        frame,
+                        &camera.camera,
+                        app.draw_range,
+                    ));
+                for note in &app.scene.notes {
+                    run.script
+                        .scene_record(crate::oracle::environment::space_object_line(frame, note));
+                }
+            }
         }
         if let Some(change) = app.music_change.take() {
             let frame = core.frame;

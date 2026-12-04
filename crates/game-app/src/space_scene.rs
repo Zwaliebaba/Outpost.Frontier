@@ -283,9 +283,28 @@ struct ObjectModel {
     visible: bool,
 }
 
+/// What the oracle's `spaceobj` record says of an object the object pass
+/// looked at (the escorts' draw, D1435): its id, kind (1 ship, 2 solar),
+/// position, distance from the camera, whether it is drawn, its `LodPick`
+/// (-1 without) and whether it has a model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneNote {
+    pub id: u32,
+    pub kind: i32,
+    pub pos: [f32; 3],
+    pub dist: f32,
+    pub queued: bool,
+    pub lod: f32,
+    pub model: bool,
+}
+
 /// The scene's models, kept from frame to frame.
 #[derive(Debug)]
 pub struct SpaceScene {
+    /// The oracle mode notes each object's decision ([`SceneNote`]).
+    pub record: bool,
+    /// The last update's notes, with [`SpaceScene::record`] on.
+    pub notes: Vec<SceneNote>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
     layers: [Layer; 3],
     /// `CurrentQuality`.
@@ -332,6 +351,8 @@ pub struct SpaceScene {
 impl Default for SpaceScene {
     fn default() -> Self {
         Self {
+            record: false,
+            notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
@@ -555,6 +576,7 @@ impl SpaceScene {
     fn update_objects(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
         let options = frame.options;
         let mut seen = Vec::new();
+        self.notes.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
             if !ship && object.kind != ClientObjectKind::Solar {
@@ -609,7 +631,23 @@ impl SpaceScene {
                     visible: true,
                 }
             });
-            let Some(model) = entry.model else { continue };
+            let note = |queued: bool, lod: f32, model: bool| SceneNote {
+                id: object.id,
+                kind: if ship { 1 } else { 2 },
+                pos: [pose.position.x, pose.position.y, pose.position.z],
+                dist: frame
+                    .camera
+                    .map_or(-1.0, |camera| distance(camera, pose.position)),
+                queued,
+                lod,
+                model,
+            };
+            let Some(model) = entry.model else {
+                if self.record {
+                    self.notes.push(note(false, -1.0, false));
+                }
+                continue;
+            };
             let radius = pose.radius;
             let type_bits = pose.type_bits.unwrap_or(0);
             let large = frame.objects.is_large_solar(key);
@@ -642,6 +680,9 @@ impl SpaceScene {
                             <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
                     }));
             let drawn = drawn && field_keeps(frame, &pose, ship);
+            if self.record {
+                self.notes.push(note(drawn, entry.lod_pick, true));
+            }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
             if !ship && let Some(star) = self.stars.get(&object.id).cloned() {

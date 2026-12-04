@@ -561,6 +561,9 @@ pub struct SpaceScene<'a> {
     pub objects: &'a ClientObjects,
     /// Where their state is read (`Session::world_ref`).
     pub view: &'a dyn ObjectView,
+    /// The player's gate tunnel while the jump carries the ship through it
+    /// ([`crate::jump::Jumps::player_tunnel`]).
+    pub tunnel: Option<&'a crate::environment::gate_tunnel::GateTunnel>,
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
@@ -571,6 +574,24 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         self.effects.star_fans(camera)
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
+        // `SpaceObjDrawPass`'s jump arm: the tunnel before the effects.
+        if let Some(draw) = self.tunnel.and_then(|t| t.geometry()) {
+            let textures: Vec<u32> = self
+                .tunnel
+                .map(|t| {
+                    t.layers
+                        .iter()
+                        .map(|l| {
+                            l.texture
+                                .as_deref()
+                                .and_then(|name| scene.effect_shape_handle(name, 0))
+                                .unwrap_or(0)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            scene.immediate(|im| draw_tunnel(im, &draw, &textures));
+        }
         let frame = self.effects.field_frame.take();
         let fields = frame.as_ref().map(|frame| FrameFields {
             frame,
@@ -672,6 +693,56 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
             Frame::Objects(space) => SceneEffects::<B>::draw_phase(space, scene),
         }
     }
+}
+
+/// `Win3DBlendFactor`: one, source alpha, inverse source alpha.
+const BLEND_ONE: u32 = 2;
+const BLEND_SRC_ALPHA: u32 = 5;
+const BLEND_INV_SRC_ALPHA: u32 = 6;
+/// `D3DTSS_ADDRESSU` and `D3DTSS_ADDRESSV`, and `D3DTADDRESS_WRAP`.
+const TSS_ADDRESSU: u32 = 0xd;
+const TSS_ADDRESSV: u32 = 0xe;
+const TADDRESS_WRAP: u32 = 1;
+
+/// `FGateTunnel::Draw`'s calls on the immediate layer (the camera already
+/// applied): no culling, the depth writes as the tunnel says, blending on,
+/// wrapped texture coordinates; each layer's blend (alpha for layer 0,
+/// premultiplied for layer 1) and each strip its layer's texture (frame 0,
+/// `textures` by layer), its vertices' coordinates, colours and positions;
+/// then culling, depth writes and no blending again.
+pub fn draw_tunnel<B: Backend>(
+    im: &mut neuron_client::engine::SceneImmediate<'_, B>,
+    draw: &crate::environment::gate_tunnel::TunnelDraw,
+    textures: &[u32],
+) {
+    use crate::environment::gate_tunnel::TunnelBlend;
+    use neuron_client::ui::immediate::{capability, primitive};
+    im.disable(capability::CULL_FACE);
+    im.set_depth_write(draw.write_depth);
+    im.enable(capability::BLEND);
+    im.set_stage_state(0, TSS_ADDRESSU, TADDRESS_WRAP);
+    im.set_stage_state(0, TSS_ADDRESSV, TADDRESS_WRAP);
+    let mut layer = None;
+    for strip in &draw.strips {
+        if layer != Some(strip.layer) {
+            layer = Some(strip.layer);
+            match strip.blend {
+                TunnelBlend::Alpha => im.set_blend_func(BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA),
+                TunnelBlend::Premultiplied => im.set_blend_func(BLEND_ONE, BLEND_INV_SRC_ALPHA),
+            }
+        }
+        im.bind_texture(textures.get(strip.layer).copied().unwrap_or(0));
+        im.begin(primitive::TRIANGLE_STRIP);
+        for v in &strip.vertices {
+            im.tex_coord(v.uv[0], v.uv[1]);
+            im.color4f(v.colour[0], v.colour[1], v.colour[2], v.colour[3]);
+            im.vertex(v.position.x, v.position.y, v.position.z);
+        }
+        im.end();
+    }
+    im.enable(capability::CULL_FACE);
+    im.set_depth_write(true);
+    im.disable(capability::BLEND);
 }
 
 impl SpaceEffects {

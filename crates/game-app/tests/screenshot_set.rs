@@ -364,6 +364,113 @@ fn the_set_names_each_scene_once() {
     }
 }
 
+/// The space scene each dump's screenshot shows, from both clients'
+/// `layout.jsonl` (`scenedump` and its `spacecam` and `spaceobj` records,
+/// the escorts' draw, D1435): for each reported scene of a space run, the
+/// camera of each side and every ship either side looked at, with its
+/// distance, whether it was drawn and its LOD distance. A report for the
+/// owner and the streams; nothing is judged, and a run without the
+/// records prints that it has none.
+#[test]
+fn the_reported_scenes_space_records() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("OUTPOST_CLIENT_ORACLE_ROOT is not set: no scene records are reported");
+        return;
+    };
+    // A dump's records: the `scenedump` head with the label, then the
+    // records it counts.
+    let records = |dir: &Path, label: &str| -> Option<Vec<String>> {
+        let text = fs::read_to_string(dir.join("layout.jsonl")).ok()?;
+        let lines: Vec<&str> = text.lines().collect();
+        let head = r#""rec":"scenedump","#;
+        let named = format!(r#""label":"{label}","#);
+        let at = lines
+            .iter()
+            .position(|l| l.contains(head) && l.contains(&named))?;
+        let count: usize = lines[at]
+            .split(r#""records":"#)
+            .nth(1)?
+            .trim_end_matches('}')
+            .parse()
+            .ok()?;
+        Some(
+            lines[at + 1..=at + count]
+                .iter()
+                .map(|l| (*l).to_owned())
+                .collect(),
+        )
+    };
+    let field = |line: &str, name: &str| -> String {
+        let key = format!("\"{name}\":");
+        line.split(&key)
+            .nth(1)
+            .map(|rest| {
+                let end = if rest.starts_with('[') {
+                    rest.find(']').map_or(rest.len(), |i| i + 1)
+                } else {
+                    rest.find([',', '}']).unwrap_or(rest.len())
+                };
+                rest[..end].to_owned()
+            })
+            .unwrap_or_default()
+    };
+    let scenes = parse_scenes(&fixture("screenshot_set.txt"));
+    for s in &scenes {
+        let Some((port_run, cpp_run, label)) = &s.runs else {
+            continue;
+        };
+        if !label.starts_with("approach") {
+            continue;
+        }
+        let (cpp, port) = (
+            records(&root.join(cpp_run), label),
+            records(&root.join(port_run), label),
+        );
+        println!("{} ({port_run} / {cpp_run}, {label}):", s.name);
+        for (side, recs) in [("C++ ", &cpp), ("port", &port)] {
+            let Some(recs) = recs else {
+                println!("  {side}: no scene records");
+                continue;
+            };
+            for l in recs.iter().filter(|l| l.contains(r#""rec":"spacecam""#)) {
+                println!(
+                    "  {side} camera pos {} orient {} fov {} near {} range {}",
+                    field(l, "pos"),
+                    field(l, "orient"),
+                    field(l, "half_fov_x"),
+                    field(l, "near"),
+                    field(l, "range")
+                );
+            }
+            let ships: Vec<&String> = recs
+                .iter()
+                .filter(|l| l.contains(r#""rec":"spaceobj""#) && field(l, "kind") == "1")
+                .collect();
+            let drawn = ships
+                .iter()
+                .filter(|l| field(l, "queued") == "true")
+                .count();
+            println!("  {side} ships: {} looked at, {drawn} drawn", ships.len());
+            for l in ships {
+                println!(
+                    "    id {} pos {} dist {} drawn {} lod {} render {}{}",
+                    field(l, "id"),
+                    field(l, "pos"),
+                    field(l, "dist"),
+                    field(l, "queued"),
+                    field(l, "lod"),
+                    field(l, "render"),
+                    if l.contains(r#""model":false"#) {
+                        " (no model)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+    }
+}
+
 /// The region measure on two synthetic images: a strip of the port's 10
 /// brighter in red and 2 darker in blue over 4 of the region's 6 pixels.
 #[test]

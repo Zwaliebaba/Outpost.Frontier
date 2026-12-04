@@ -114,7 +114,9 @@ pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
-pub use scene_fx::{BACKDROP_FAR, FanVertex, SceneDraw, SceneEffects, SceneFan, ScreenBatch};
+pub use scene_fx::{
+    BACKDROP_FAR, FanVertex, SceneDraw, SceneEffects, SceneFan, SceneImmediate, ScreenBatch,
+};
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
     SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
