@@ -2077,6 +2077,32 @@ fn fly_probe_with(
                 }
             }
         }
+        if name == "m01-bar" && [10300, 10313, 10320, 10400].contains(&f) {
+            let nn_up = cx.core.nn_screen_up;
+            let drawn = cx.core.cursor_drawn;
+            let room = cx.core.location.current_room;
+            if let Some(ui) = cx.interface.ui_mut()
+                && let Some(id) = ui.find_by_name(b"NavBar")
+                && let Some(bar) = ui.widget::<game_app::base::nav_bar::NavBar>(id)
+            {
+                println!(
+                    "frame {f}: room {room:#x} nn_up {nn_up} cursor {drawn} current {:?} layout_delay {} closing {:?}",
+                    bar.current, bar.layout_delay, bar.closing
+                );
+                for b in &bar.buttons {
+                    println!(
+                        "  button {} ids {} kind {} switch {} disabled {} open {} control {:?}",
+                        String::from_utf8_lossy(&b.name),
+                        String::from_utf8_lossy(&b.ids_name),
+                        b.kind,
+                        b.room_switch,
+                        b.disabled,
+                        b.open,
+                        ui.node(b.control).map(|n| String::from_utf8_lossy(n.name()).into_owned())
+                    );
+                }
+            }
+        }
         if name.starts_with("m01") {
             let comm = comm_summary(&mut cx);
             if comm != last_comm {
@@ -2666,8 +2692,6 @@ clickat MissionCloseButton
 wait 300
 wait 900
 dump cityscape
-clickat RoomControl1
-wait 300
 clickat RoomControl2
 waitscreen client 2 1500
 wait 6000
