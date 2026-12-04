@@ -119,11 +119,12 @@ impl NodeMask {
     }
 }
 
-/// The nodes the port's own client shows differently on `menu_walk.txt`
-/// (its preferences window has no key names, device modes or abilities,
-/// D1111): the Options page's key names (dumps 7 to 9), and its gamma row
-/// and the video mode's text (dumps 8 and 9, the video tab). Remove them
-/// with D1111.
+/// The nodes the port's own client may show differently on
+/// `menu_walk.txt` (its preferences window reads the key names, device
+/// modes and abilities of its own machine, where the C++ client's pipeline
+/// may answer otherwise, D1111): the Options page's key names (dumps 7 to
+/// 9), and its gamma row and the video mode's text (dumps 8 and 9, the
+/// video tab). Remove them once a CI comparison shows them equal.
 pub const PORT_RUN: &[NodeMask] = &[
     // D1111: `GetKeyNameTextW`'s names of the controls tab's bindings.
     NodeMask {

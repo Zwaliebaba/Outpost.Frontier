@@ -142,9 +142,6 @@ pub struct PreferencesContext {
     /// `UserKeyMap.ini` in the user folder (`EnsureUserKeyMapPath`), `None`
     /// when it does not open.
     pub user_keymap: Option<Vec<u8>>,
-    /// `BindClientBackgroundMusic` finds a background music source: the
-    /// music slider plays no preview.
-    pub background_music: bool,
 }
 
 /// What the window asks of the client around it, taken by the host

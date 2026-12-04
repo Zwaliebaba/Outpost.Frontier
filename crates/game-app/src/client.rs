@@ -2631,6 +2631,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .and_then(|l| l.receiver.login.selected.as_ref())
                 .is_some_and(|r| r.base_id & 0x3fff_ffff != 0);
         }
+        // `BindClientBackgroundMusic` as the preferences' music slider asks
+        // it.
+        let mut bound = false;
+        self.interface
+            .with_sound(&mut |s| bound = s.background_music_bound());
+        self.core.services.borrow_mut().background_music_bound = bound;
         // The names a format string's values stand for, once per server.
         if self.core.fmt_names_server != Some(self.core.server_count) {
             let table = self.core.session.as_deref_mut().map(|s| {

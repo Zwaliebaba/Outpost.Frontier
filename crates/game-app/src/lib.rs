@@ -476,9 +476,30 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         .gate_tunnels
         .jump_effect_path
         .clone_from(&config.jump_effect);
-    // What the preferences window reads that the start-up knows; the key
-    // names, the device's modes and abilities are not given yet (D1111).
+    // What the preferences window reads that the start-up knows: the
+    // keyboard layout's key names, the primary display's modes, the
+    // adapter's video memory and the renderer's abilities (a Direct3D 12
+    // device: hardware transform and lighting, a gamma ramp, environment
+    // maps, as the start-up's seed takes them).
     cx.set_perf_options(perf.clone());
+    cx.core.preferences.key_names = keymap::names::KeyNames::from_layout(
+        neuron_client::platform::input::scan_code,
+        neuron_client::platform::input::key_name_text,
+    );
+    cx.core.preferences.device_modes = neuron_client::platform::machine::display_modes()
+        .into_iter()
+        .map(|(width, height, bpp)| nn_preferences::DeviceMode {
+            width: width.cast_signed(),
+            height: height.cast_signed(),
+            bpp: bpp.cast_signed(),
+            unknown_format: !matches!(bpp, 16 | 32),
+        })
+        .collect();
+    cx.core.preferences.video_memory = neuron_client::platform::d3d12::adapter_video_memory()
+        .map_or(0, |bytes| u32::try_from(bytes).unwrap_or(u32::MAX));
+    cx.core.preferences.gamma_ability = 1;
+    cx.core.preferences.transform_ability = 1;
+    cx.core.preferences.environment_map_ability = 1;
     cx.core.user_dir = Some(paths.root().to_path_buf());
     cx.core.perf_display = Some(render_mode::perf_display(&taken));
     cx.core.preferences.display = nn_preferences::DisplayMode {

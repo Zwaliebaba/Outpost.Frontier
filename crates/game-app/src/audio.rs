@@ -43,6 +43,10 @@ pub trait SoundCalls {
     /// `BindClientBackgroundMusic` and its source's `IsFinished`: false
     /// without a background music source.
     fn background_music_finished(&mut self) -> bool;
+    /// `BindClientBackgroundMusic` finds a background music source.
+    fn background_music_bound(&mut self) -> bool {
+        false
+    }
     /// `LookupClientVoice(voice)` found a profile (the HUD's comm).
     fn has_voice(&self, _voice: u32) -> bool {
         false
@@ -643,6 +647,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
         self.sound
             .background_finished(&mut self.env, Background::Music)
     }
+    fn background_music_bound(&mut self) -> bool {
+        self.sound.background(Background::Music).is_some()
+    }
     fn has_voice(&self, voice: u32) -> bool {
         self.sound.voices.get(voice).is_some()
     }
@@ -817,6 +824,9 @@ impl SoundCalls for Logged<'_> {
     /// Not a logged call: the C++ hook logs the calls that change the sound.
     fn background_music_finished(&mut self) -> bool {
         self.inner.background_music_finished()
+    }
+    fn background_music_bound(&mut self) -> bool {
+        self.inner.background_music_bound()
     }
     // `PlayClientSoundArch` and the source calls are not logged by the
     // reference's oracle.
