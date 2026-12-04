@@ -451,7 +451,8 @@ and its single-player in-process server shares) on both the client and the
 server, so the port matches C++ single player: it shows and charges 156
 where the reference does. An exception to T11 like D1400's on the server.
 It removes D1150, the one-credit market price of a product within 2^-24 of
-an integer (Boron at `he01_01_base`).
+an integer (Boron at `he01_01_base`). Done 2026-12-04 (stream A): single player's load
+rounds the market products to 24 bits; a dedicated server keeps 53.
 
 **Gate G5 (milestone "campaign").** The single-player campaign is playable
 from a new game to the end on the original data. Saves interchange with the
