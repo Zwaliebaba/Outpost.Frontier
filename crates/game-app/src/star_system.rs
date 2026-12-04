@@ -372,11 +372,11 @@ pub fn enter_system(
                 handle: Some(h),
                 remote_physics: false,
             };
-            objects.register(object, world);
+            let key = objects.register(object, world);
             // `EquippedObjCreateEquipFx`: each active light's wrapper
             // (`FCliLightEquipFx::Activate`, `CliEquipLightInit`'s two
             // draws).
-            let _ = objects.activate_lights(world, h);
+            let _ = objects.activate_lights(world, h, key);
         }
     }
     objects.rebuild_spatial(world);

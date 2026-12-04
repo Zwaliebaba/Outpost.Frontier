@@ -825,8 +825,7 @@ impl HudStatus {
             // USER_AFTERBURN: 0x3c posted while the key is down, 0x3b
             // once it is up.
             0x3a => {
-                ui.services
-                    .post_command(if gates.key_down { 0x3c } else { 0x3b });
+                ui.post_command(if gates.key_down { 0x3c } else { 0x3b });
                 true
             }
             // The afterburner off and on.
