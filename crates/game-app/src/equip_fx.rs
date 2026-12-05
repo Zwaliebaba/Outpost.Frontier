@@ -180,15 +180,19 @@ impl EquipFx {
                 self.wrappers.insert((h, id), wrapper);
             }
         }
+        // A host the client let go of while the world keeps it (a ship
+        // that left its system) ends its wrappers as a gone host does: its
+        // game object and its effect list went first.
+        let registered = |h: ObjHandle| cx.objects.iter().any(|(_, o)| o.handle == Some(h));
         let gone: Vec<_> = self
             .wrappers
             .keys()
-            .filter(|&&(h, id)| item(cx.world, h, id).is_none())
+            .filter(|&&(h, id)| item(cx.world, h, id).is_none() || !registered(h))
             .copied()
             .collect();
         for key in gone {
             if let Some(w) = self.wrappers.remove(&key) {
-                let host_present = cx.world.get(key.0).is_some();
+                let host_present = cx.world.get(key.0).is_some() && registered(key.0);
                 end(w, host_present, cx);
             }
         }
