@@ -31,12 +31,14 @@ use neuron_core::diag::{self, DumpFlags};
 /// The source the controller's reports name.
 pub const LOCATION_CONTROLLER_CPP: &str = "Client\\Gf\\LocationController.cpp";
 
-/// One `TMirrorPropertyBucket`: the records by key and the list's
-/// `bComplete`.
+/// One `TMirrorPropertyBucket`: the records in the list's order and the
+/// list's `bComplete`. `Upsert` removes a record of the same key and
+/// appends the new one at the tail, so the order is the records' arrival
+/// order, the one the reference's traversals walk.
 #[derive(Clone, Debug)]
 pub struct MirrorBucket<T> {
-    /// The records by key.
-    pub items: BTreeMap<u32, T>,
+    /// The records with their keys, head first.
+    items: Vec<(u32, T)>,
     /// The server sent the list's end.
     pub complete: bool,
 }
@@ -44,27 +46,59 @@ pub struct MirrorBucket<T> {
 impl<T> Default for MirrorBucket<T> {
     fn default() -> Self {
         Self {
-            items: BTreeMap::new(),
+            items: Vec::new(),
             complete: false,
         }
     }
 }
 
 impl<T> MirrorBucket<T> {
-    /// `Upsert`: the record under its key, replacing one there.
+    /// `Upsert`: the record of the same key removed, the new one appended
+    /// at the tail.
     pub fn upsert(&mut self, key: u32, item: T) {
-        self.items.insert(key, item);
+        self.erase(key);
+        self.items.push((key, item));
     }
 
-    /// `Erase(Key)`.
+    /// `Erase`: the first record of the key removed.
     pub fn erase(&mut self, key: u32) {
-        self.items.remove(&key);
+        if let Some(i) = self.items.iter().position(|(k, _)| *k == key) {
+            self.items.remove(i);
+        }
     }
 
     /// The records gone and the flag down (a new request).
     pub fn reset(&mut self) {
         self.items.clear();
         self.complete = false;
+    }
+
+    /// The first record of the key.
+    #[must_use]
+    pub fn get(&self, key: u32) -> Option<&T> {
+        self.items.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+
+    /// The records in the list's order.
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.items.iter().map(|(_, v)| v)
+    }
+
+    /// The records' keys in the list's order.
+    pub fn keys(&self) -> impl Iterator<Item = u32> + '_ {
+        self.items.iter().map(|(k, _)| *k)
+    }
+
+    /// The count of records.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// No records.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 }
 
@@ -447,7 +481,7 @@ mod tests {
             ServerMessage::GfCompleteCharList(GfCompleteCharList { value: 70 }),
         );
         let room = r.location.room(70).expect("open");
-        assert!(room.characters.items.contains_key(&3) && room.characters.complete);
+        assert!(room.characters.get(3).is_some() && room.characters.complete);
         assert_eq!(r.location.updated_characters, [(70, 3)]);
         assert!(!r.location.room(70).unwrap().script_behaviors.complete);
 
@@ -472,14 +506,7 @@ mod tests {
                 data: w.into_bytes(),
             }),
         );
-        assert!(
-            r.location
-                .base(7)
-                .unwrap()
-                .mission_offers
-                .items
-                .contains_key(&9)
-        );
+        assert!(r.location.base(7).unwrap().mission_offers.get(9).is_some());
         deliver(
             &mut r,
             ServerMessage::GfDestroyMissionComputer(GfDestroyMissionComputer {
@@ -495,7 +522,7 @@ mod tests {
         );
         let base = r.location.base(7).unwrap();
         assert_eq!(base.start_location, 71);
-        assert!(base.mission_offers.items.is_empty() && base.mission_offers.complete);
+        assert!(base.mission_offers.is_empty() && base.mission_offers.complete);
 
         // An unknown base is reported and skipped.
         deliver(
@@ -532,5 +559,25 @@ mod tests {
                 "SendServerGFMissionVendorWhyEmpty",
             ]
         );
+    }
+
+    /// `TMirrorPropertyBucket::Upsert` replaces a key's record by
+    /// appending the new one at the tail; `Erase` takes the key's record
+    /// out; the traversal is the list's order, not the keys'.
+    #[test]
+    fn the_bucket_keeps_the_list_order() {
+        let mut b = MirrorBucket::default();
+        for (key, v) in [(9, 'a'), (2, 'b'), (5, 'c'), (9, 'd')] {
+            b.upsert(key, v);
+        }
+        assert_eq!(b.keys().collect::<Vec<_>>(), [2, 5, 9]);
+        assert_eq!(b.values().copied().collect::<String>(), "bcd");
+        b.erase(5);
+        b.erase(77);
+        assert_eq!(b.keys().collect::<Vec<_>>(), [2, 9]);
+        assert_eq!(b.get(9), Some(&'d'));
+        assert_eq!(b.len(), 2);
+        b.reset();
+        assert!(b.is_empty() && !b.complete);
     }
 }
