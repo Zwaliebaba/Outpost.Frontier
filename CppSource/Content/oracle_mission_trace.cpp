@@ -303,3 +303,82 @@ extern "C" __declspec(dllexport) int __cdecl OracleDumpMissionTrace(char const* 
     RemoveContentPlayerState(OracleTracePlayerId);
     return Result;
 }
+
+// Oracle instrumentation (Phase 0; Gate G5.1's run o1 and the owner's M01A launch stall,
+// 2026-12-04): the same trace of a live game's missions, for the client's +oracle mode
+// (OutpostFrontier/Client/oracle_mode.cpp, OracleMissionTrace). A new export, not part of the
+// reference DLL's interface: the client finds it by name once Content.dll is loaded, and a game run
+// without +oracle never calls it.
+//
+// OracleMissionTraceLive(Path, Frame) opens Path and sets GOracleMissionTraceHook to a writer of
+// every mission script's records, in the format above with `frame` (the client oracle frame
+// *Frame holds when the engine acts), first as in the client's other streams, in place of `tick`; no message, final or gone records:
+//   {"frame":F,"rec":"activate","trigger":I}
+//   {"frame":F,"rec":"fire","trigger":I,"event":E}
+//   {"frame":F,"rec":"action","trigger":I,"index":N}
+//   {"frame":F,"rec":"timer","trigger":I,"index":N}
+//   {"frame":F,"rec":"rearm","trigger":I}
+//   {"frame":F,"rec":"deactivate","trigger":I}
+//   {"frame":F,"rec":"state","from":P,"to":D}
+// Each record is flushed as it is written (the client's quit does not close the file). Returns 0,
+// or -1 when the file cannot be opened or the hook is already taken.
+namespace
+{
+    FILE* GOracleLiveFile = nullptr;
+    unsigned int const volatile* GOracleLiveFrame = nullptr;
+
+    void __cdecl OracleLiveHook(int Kind, FMissionScript const* Script, unsigned int TriggerId,
+                                unsigned int A, int B, Act const* Action)
+    {
+        FILE* const Out = GOracleLiveFile;
+        if (Out == nullptr)
+            return;
+        unsigned int const Frame = GOracleLiveFrame != nullptr ? *GOracleLiveFrame : 0u;
+        switch (Kind)
+        {
+        case OracleMissionTraceActivate:
+            std::fprintf(Out, "{\"frame\":%u,\"rec\":\"activate\",\"trigger\":%u}\n", Frame, TriggerId);
+            break;
+        case OracleMissionTraceFire:
+            std::fprintf(Out, "{\"frame\":%u,\"rec\":\"fire\",\"trigger\":%u,\"event\":%u}\n", Frame,
+                         TriggerId, A);
+            break;
+        case OracleMissionTraceAction:
+            std::fprintf(Out, "{\"frame\":%u,\"rec\":\"action\",\"trigger\":%u,\"index\":%u}\n", Frame,
+                         TriggerId, A);
+            break;
+        case OracleMissionTraceTimer:
+            std::fprintf(Out, "{\"frame\":%u,\"rec\":\"timer\",\"trigger\":%u,\"index\":%u}\n", Frame,
+                         TriggerId, OracleTraceActionIndex(Script, Action));
+            break;
+        case OracleMissionTraceRearm:
+            std::fprintf(Out, "{\"frame\":%u,\"rec\":\"rearm\",\"trigger\":%u}\n", Frame, TriggerId);
+            break;
+        case OracleMissionTraceDeactivate:
+            std::fprintf(Out, "{\"frame\":%u,\"rec\":\"deactivate\",\"trigger\":%u}\n", Frame,
+                         TriggerId);
+            break;
+        case OracleMissionTraceState:
+            std::fprintf(Out, "{\"frame\":%u,\"rec\":\"state\",\"from\":%d,\"to\":%d}\n", Frame,
+                         static_cast<int>(A), B);
+            break;
+        default:
+            return;
+        }
+        std::fflush(Out);
+    }
+}
+
+extern "C" __declspec(dllexport) int __cdecl OracleMissionTraceLive(char const* Path,
+                                                                    unsigned int const volatile* Frame)
+{
+    if (Path == nullptr || GOracleMissionTraceHook != nullptr || GOracleLiveFile != nullptr)
+        return -1;
+    FILE* const File = std::fopen(Path, "wb");
+    if (File == nullptr)
+        return -1;
+    GOracleLiveFile = File;
+    GOracleLiveFrame = Frame;
+    GOracleMissionTraceHook = &OracleLiveHook;
+    return 0;
+}

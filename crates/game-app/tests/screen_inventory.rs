@@ -176,27 +176,31 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "MissionObjectiveWindow",
-        Planned("P5.11 (stream D)"),
+        Compared("port_runs_data.rs", "MissionObjectiveWindow"),
     ),
     (
         Factory,
         "MissionLogMoveToNNWindow",
+        // mb1 lost the objective banner whose flight it caught, and mp1's
+        // dumps miss the flight (run 47498510004): P5.11's resume list.
         Planned("P5.11 (stream D)"),
     ),
     (
         Factory,
         "MissionLogMoveFromNNWindow",
-        Planned("P5.11 (stream D)"),
+        Compared("port_runs_data.rs", "MissionLogMoveFromNNWindow"),
     ),
     (
         Factory,
         "NeuroNetMissionMessage",
-        Planned("P5.11 (stream D)"),
+        Compared("port_runs_data.rs", "NeuroNetMissionMessage"),
     ),
-    // Ported and checked against the C++ source's construction
-    // (`nn_offer_dialog_data.rs`); no oracle run reaches an offer before a
-    // story mission's start save (M01A) exists.
-    (Factory, "NN_OfferDialog", Planned("P5.11 (stream D)")),
+    // Juni's mission offer in M01A (`mission_offer.txt`, run o1).
+    (
+        Factory,
+        "NN_OfferDialog",
+        Compared("port_runs_data.rs", "NN_OfferDialog"),
+    ),
     // The whole client's scanner run (n1) against the C++ client's.
     (
         Factory,

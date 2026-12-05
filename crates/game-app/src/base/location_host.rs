@@ -829,6 +829,7 @@ impl ClientLocationHost<'_> {
                     enabled: b.hotspot_enabled,
                     character_key: b.props.key,
                     room: b.room,
+                    script: b.props.script.clone().unwrap_or_default(),
                     root: b.hotspot_root,
                 }
             })

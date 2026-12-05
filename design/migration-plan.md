@@ -507,8 +507,8 @@ D2037 open under it), and the owner's default-detail set
 finished; and G5.6's gate report and the owner's campaign play-test are not
 started. Mission 1 stops short of its first flight in the comparison: the C++
 client's launch enters the mission briefing (client state 8), which the port
-skips (D1431). At the stop the register holds 162 rows in D1100 to D2299:
-81 temporary (31 of them moved to Phase 6), 15 removed, and the
+skips (D1431). At the stop the register holds 161 rows in D1100 to D2299:
+80 temporary (31 of them moved to Phase 6), 15 removed, and the
 rest permanent or accepted under their technical or reference-behaviour
 reasons. Each package's resume list is in the [README](README.md)'s progress
 table.

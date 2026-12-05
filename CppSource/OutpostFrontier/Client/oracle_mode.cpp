@@ -202,6 +202,8 @@ namespace
 
         unsigned AutoDumpFrame;
         std::string AutoLabel;
+        // OracleMissionTrace asked Content.dll for the live mission trace.
+        bool bMissionTrace;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -701,15 +703,37 @@ namespace
         return true;
     }
 
+    // Whether Text contains Needle, ignoring ASCII case (an empty Needle never matches; a null
+    // Text never does).
+    bool ContainsNoCase(char const* Text, std::string const& Needle)
+    {
+        if (Text == nullptr || Needle.empty())
+            return false;
+        std::string Lower(Text);
+        std::string Want(Needle);
+        for (size_t Index = 0; Index < Lower.size(); ++Index)
+            Lower[Index] = static_cast<char>(tolower(static_cast<unsigned char>(Lower[Index])));
+        for (size_t Index = 0; Index < Want.size(); ++Index)
+            Want[Index] = static_cast<char>(tolower(static_cast<unsigned char>(Want[Index])));
+        return Lower.find(Want) != std::string::npos;
+    }
+
     // clickchar <key> (P5.9): the current room's first character object with the record key,
     // the software cursor on its hotspot's centre (Rect::get_center), and a left button-down there
     // through the gameflow's hotspot tracking. The note is whether a hotspot took the click.
+    // clickchar script:<text> (P5.11): the same for the room's first character whose idle script
+    // (CharacterProperties::Script) contains the text, ignoring case -- a character the two
+    // clients may key differently (Mission_01a's Juni in the Equipment room).
     bool DoClickChar(std::string const& Rest, std::string* Note)
     {
         unsigned Key = 0;
-        if (!ParseUnsigned(Rest, &Key))
+        std::string ScriptText;
+        bool const bByScript = Rest.compare(0, 7, "script:") == 0;
+        if (bByScript)
+            ScriptText = Trim(Rest.substr(7));
+        if (bByScript ? ScriptText.empty() : !ParseUnsigned(Rest, &Key))
         {
-            *Note = "usage: clickchar <key>";
+            *Note = "usage: clickchar <key> | clickchar script:<text>";
             return false;
         }
         unsigned const Room = GetClientLocationCurrentRoom();
@@ -718,7 +742,10 @@ namespace
         for (std::list<FRoomObject*>::iterator It = Objects.begin(); It != Objects.end(); ++It)
         {
             FCharacterObject* const Character = dynamic_cast<FCharacterObject*>(*It);
-            if (Character == nullptr || Character->Props.Key != Key || Character->Owner == nullptr)
+            if (Character == nullptr || Character->Owner == nullptr)
+                continue;
+            if (bByScript ? !ContainsNoCase(Character->Props.Script, ScriptText)
+                          : Character->Props.Key != Key)
                 continue;
             if (GetRoomRuntimeRoomId(Character->Owner) != Room)
                 continue;
@@ -737,12 +764,19 @@ namespace
         int const Point[2] = {X, Y};
         bool const bHit = OracleClickHotspotAt(Point);
         *Note = bHit ? "hit=1" : "hit=0";
+        if (bByScript)
+        {
+            // the key the text found.
+            char Text[32];
+            sprintf(Text, " key=%u", Found->Props.Key);
+            *Note += Text;
+        }
         return true;
     }
 
     // charpos (P5.9): each character of the current room, as its last update left it -- its record
-    // key, its engine instance's position and its hotspot's rectangle -- as a charpos layout
-    // record; the note counts them.
+    // key, its idle script and placement name (P5.11), its engine instance's position and its
+    // hotspot's rectangle -- as a charpos layout record; the note counts them.
     bool DoCharPos(std::string* Note)
     {
         unsigned const Room = GetClientLocationCurrentRoom();
@@ -761,6 +795,8 @@ namespace
             J.Str("rec", "charpos");
             J.Uint("room", Room);
             J.Uint("key", Character->Props.Key);
+            J.Str("script", Character->Props.Script);
+            J.Str("name", Character->Props.NameAnsi);
             // (-1 is the character's no-instance value.)
             void* const Instance = Character->GetEngineInstance();
             bool const bInstance = Instance != reinterpret_cast<void*>(static_cast<intptr_t>(-1));
@@ -1568,6 +1604,34 @@ namespace
         OracleWriteRecord(kOracleServer, J.Finish());
     }
 
+    // The live mission trace (Gate G5.1's run o1, the owner's M01A launch, 2026-12-04): once
+    // Content.dll is loaded in-process, its export OracleMissionTraceLive, found by name so the
+    // client needs no import of it, writes every mission script's trigger records to
+    // <out>\mission.jsonl with the frame this counter holds. Asked once; a session `mtrace` record
+    // says whether it took.
+    void OracleMissionTrace()
+    {
+        if (G.bMissionTrace)
+            return;
+        HMODULE const Content = GetModuleHandleA("Content.dll");
+        if (Content == nullptr)
+            return;
+        G.bMissionTrace = true;
+        typedef int(__cdecl * FTraceLive)(char const*, unsigned int const volatile*);
+        FTraceLive const TraceLive =
+            reinterpret_cast<FTraceLive>(GetProcAddress(Content, "OracleMissionTraceLive"));
+        int Result = -2;
+        if (TraceLive != nullptr)
+        {
+            std::string const Path = G.OutDir + "\\mission.jsonl";
+            Result = TraceLive(Path.c_str(), &G.Frame);
+        }
+        FOracleJson J;
+        Head(J, "mtrace");
+        J.Int("result", Result);
+        Session(J);
+    }
+
     // The player engine's cruise state as a frame begins, when it changed (P5.7, D2008):
     // whether the cruise is on (CEEngine +0x54) and the charge time so far (+0x50), the
     // fields HUD_CruiseProgress reads. Nothing without the player's ship or its engine.
@@ -1662,6 +1726,7 @@ void OracleFrameTick()
         return;
     G.Frame += 1;
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
+    OracleMissionTrace(); // the live mission trace, once Content.dll is there
     OracleCruise();      // the player's cruise as the previous frames left it
     OracleBehavior();    // the player's behaviour manager as the previous frames left it
     OracleFade();        // the fade as the previous frames left it

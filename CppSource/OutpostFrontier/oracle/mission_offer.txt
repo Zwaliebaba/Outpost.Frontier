@@ -1,0 +1,127 @@
+# Oracle script (P5.11, Gate G5.1; the owner's M01A launch, 2026-12-04): Juni's mission offer
+# (NN_OfferDialog) and Mission_01a's first launch, from either state the user folder bar_juni.txt
+# leaves can be in. Characters are clicked by their idle script (CharacterProperties::Script),
+# which the two clients may key differently. In the bar (ButtonControl2) the scene the room's
+# entry adds (lce_bar: M001a_s003x) plays and its pop-up (rtcd_bar) is closed; then Juni is
+# clicked by her bar fidget (s004xf_nrml_juni, M001a_s004x's [Char]), which fires chs_juni_bar.
+# Where the save already has her selected (mrp_accept active at the load, run 47455558381) she is
+# not in the bar and that click only notes "not found" (run 47466862848 had her still to select).
+# chs_juni_bar's RTC M001a_s005a_Li01_01_offer.ini places her in the Equipment room
+# (ButtonControl4), clicked by her offer encounter's fidget (fidget_stand_female_NULL); her offer
+# scene's offer entry (kind 1) opens the offer box (FGfScriptSequence::ShowOfferDialog,
+# "ScriptSequence_OfferDialog"). While a scene plays the hotspots are locked (LockHotspotInput),
+# so the waits let each scene run out before the next click. Then the accept (mrp_accept: the ship
+# and loadout, spe_initialize_end) and the accept scene, which relocates the player to Cityscape;
+# Cityscape's pop-up (lce_setfirstobj) closed (pux_toprtUI); the launch (RoomControl2: with a ship,
+# NavBar::Rebuild adds the launch tab after Cityscape's hotspots, whose repair tab is
+# RoomControl1; stream C); then the space state's first minutes, a tree every 300 frames to 6000
+# frames after it, for M01A's comm chain (com_prepcockpit's MovePlayer). Every step is dumped, and
+# a click that finds nothing only notes it.
+# Run after bar_juni.txt, from the user folder it leaves.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+clickat ButtonControl2
+wait 300
+dump bar-entry
+wait 2800
+dump bar-scene
+clickat MissionCloseButton
+wait 120
+charpos
+clickchar script:s004xf_nrml_juni
+wait 900
+dump juni
+clickat ButtonControl4
+wait 1200
+dump equipment
+charpos
+clickchar script:fidget_stand_female_NULL
+wait 300
+tree offer-300
+wait 300
+tree offer-600
+wait 300
+tree offer-900
+wait 300
+tree offer-1200
+wait 300
+tree offer-1500
+wait 300
+tree offer-1800
+wait 300
+tree offer-2100
+wait 300
+tree offer-2400
+dump offer
+clickat OfferDialogAcceptButton
+wait 300
+tree accepted-300
+wait 300
+tree accepted-600
+wait 300
+tree accepted-900
+dump accepted
+clickat MissionCloseButton
+wait 300
+dump popup-closed
+wait 900
+dump cityscape
+clickat RoomControl2
+waitscreen client 2 1800
+wait 30
+dump launched
+wait 300
+tree space-300
+wait 300
+tree space-600
+wait 300
+tree space-900
+wait 300
+tree space-1200
+wait 300
+tree space-1500
+wait 300
+tree space-1800
+wait 300
+tree space-2100
+wait 300
+tree space-2400
+wait 300
+tree space-2700
+wait 300
+tree space-3000
+wait 300
+tree space-3300
+wait 300
+tree space-3600
+wait 300
+tree space-3900
+wait 300
+tree space-4200
+wait 300
+tree space-4500
+wait 300
+tree space-4800
+wait 300
+tree space-5100
+wait 300
+tree space-5400
+wait 300
+tree space-5700
+wait 300
+tree space-6000
+dump space-end
+
+quit

@@ -12,7 +12,8 @@
 #   trees   comma-separated dump labels whose window trees are compared (compare::tree_records
 #           with compare::PORT_RUN's masks and tolerances), or - for none
 #   streams optional: comma-separated streams compared record by record up to the frame of the
-#           until dump, inclusive: iclient (iclient.jsonl), audio (audio.jsonl) and fade
+#           until dump, inclusive: iclient (iclient.jsonl), audio (audio.jsonl), mission
+#           (mission.jsonl, the server's trigger engine, judged without its frames) and fade
 #           (session.jsonl's fade records, OracleFade; the story missions' fades are judged by
 #           mission_runs_data.rs), or - for none; a line without the field compares none.
 #           Their masks are port_run_masks.txt's lines with the stream's file in the dump field
@@ -43,7 +44,7 @@
 port-l1    load_game.txt          l1  loaded loaded  fade
 port-nb1   navbar_rooms.txt       nb1 commodity-room-later  base,commodity-fading,commodity-room,commodity-room-later  fade
 port-e1    environment_visit.txt  e1  space  space,space-later  fade
-port-t1    hud_target.txt         t1  maneuver-dock  space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
+port-t1    hud_target.txt         t1  maneuver-dock  client-2,space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
 port-f2    hud_fire.txt           f2  fired-forward  space,fired-forward  iclient,fade
 port-v1    bar_screens.txt        v1  bar-entry  base  fade
 port-j1    bar_juni.txt           j1  juni-scene  base  iclient,fade
@@ -54,6 +55,22 @@ port-bp1o  basic_play.txt         bp1o main-menu  main-menu  iclient,fade
 # port-neb1 is Gate G5.4's nebula (screenshot_set.txt): environment_visit.txt from the save
 # SpaceSave puts inside he01's Badlands nebula, judged as port-e1 is.
 port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
+# port-mb1 is Gate G5.1's story-star windows (P5.11): the objective banner shown again
+# (MissionObjectiveWindow) and the mission-log icon's flight into the NeuroNet's mission-log
+# button as it goes (MissionLogMoveToNNWindow).
+port-mb1   mission_banner.txt     mb1  banner-gone  space,banner-open,banner-114,banner-117,banner-120,banner-123,banner-126,banner-129,banner-gone  fade
+# port-mp1 is Gate G5.1's NeuroNet mission message (P5.11): Mission_01a's start save past the
+# opening's cityscape scene, whose end asks the server for a pop-up; its close sets the next
+# objective, whose banner opens with the mission-log icon's flight out of the button.
+port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179,closed-3,closed-6,closed-9,closed-120  fade
+# port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
+# 2026-12-04): Juni clicked by her idle script in the bar (where the save has her still to
+# select) and in the Equipment room, her offer accepted, Cityscape's pop-up closed, the launch and
+# 6000 frames of space, with the IClient calls. Compared to the `cityscape` dump: at the launch
+# (RoomControl2) the C++ client enters the mission briefing (client state 8, frame 10343 in run
+# 47491247582) and waits there for the player to continue, which the script does not do; the
+# port's briefing is not ported and leaves for space at once (D1431).
+port-o1    mission_offer.txt      o1   cityscape  base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape  iclient,fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last

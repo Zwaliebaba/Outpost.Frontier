@@ -54,7 +54,7 @@ env:
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-o1' || '' }}
 
 jobs:
   client:
@@ -152,7 +152,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v4-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v5-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
 
       - name: Run the oracle scripts
@@ -186,6 +186,15 @@ jobs:
         #          to start in space in he01, a system with asteroid fields and nebulae (P5.8)
         #   h1     hud_panels.txt from the same save: the HUD's panel commands in flight (P5.7)
         #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
+        #   mb1    mission_banner.txt from a fresh space save: the last objective shown again,
+        #          its banner and the mission-log icon's flight in (P5.11, Gate G5.1)
+        #   o1     mission_offer.txt after j1, from the folder j1 leaves: Juni clicked by her idle
+        #          script in the bar (if still to select) and in the Equipment room, her offer accepted (P5.11, G5.1),
+        #          Cityscape's pop-up closed, the launch and 6000 frames of M01A in space
+        #          (the owner's launch stall, 2026-12-04)
+        #   mp1    mission_popup.txt from Mission_01a's start save: the server's pop-up after the
+        #          opening's cityscape scene, the NeuroNet mission message, and its close's next
+        #          objective with the mission-log icon's flight out (P5.11, Gate G5.1)
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
         #   f2     hud_fire.txt: a fresh space save, the HUD's USER_FIRE_FORWARD twice, for the
         #          port run port-f2 (the fire before the local server's tick, D1287, O70)
@@ -201,7 +210,8 @@ jobs:
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
         # Every run starts from a PerfOptions.ini that skips the machine warnings.
-        timeout-minutes: 45
+        # 70 minutes: the step took 38 of 45 in run 47413516385, before o1 ran on through the bar and M01A's launch (about 570 s more).
+        timeout-minutes: 70
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -281,7 +291,7 @@ jobs:
             else { "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini" }
           }
           $script:perfFile = $null
-          function RunOracle($name, $script, $reset) {
+          function RunOracle($name, $script, $reset, $limit = 300) {
             $out = "$env:RUNNER_TEMP\oracle-out\$name"
             $diag = "$env:RUNNER_TEMP\oracle-out\diag-$name"
             New-Item -ItemType Directory -Force (Split-Path $out), $diag | Out-Null
@@ -296,7 +306,7 @@ jobs:
             $p = Start-Process -FilePath "$run\OutpostFrontier.exe" -ArgumentList '+oracle', "`"$(if ([IO.Path]::IsPathRooted($script)) { $script } else { "$scripts\$script" })`"", "`"$out`"" -WorkingDirectory $run -PassThru
             $code = 'timeout'
             $fronted = $false
-            for ($t = 1; $t -le 300; $t++) {
+            for ($t = 1; $t -le $limit; $t++) {
               if ($p.WaitForExit(1000)) { $code = $p.ExitCode; break }
               # A dialog of the client's: its text into the log, then its Yes button (id 6), as
               # a player answers it. On the runner this is the sound warning (caption IDS 210,
@@ -356,6 +366,17 @@ jobs:
           # j1: the bar's lady clicked (bar_juni.txt, D1723, owner 2026-12-02), after v1 from
           # the user folder v1 leaves (port-j1 starts from j1's user-start).
           $result += RunOracle 'j1' 'bar_juni.txt' 'none'
+          # o1: Juni's mission offer accepted and M01A's first launch (mission_offer.txt, P5.11,
+          # Gate G5.1, the owner's launch stall), from the user folder j1 leaves.
+          # Fifteen minutes: o1 plays about 16500 frames, past the five minutes every other run
+          # fits in (run 47428828370 timed it out at 301 s).
+          # o1 accepts the offer and launches, which saves M01A's later state; the runs after it
+          # start from the user folder j1 left, so the folder is put back once o1 is done.
+          Remove-Item "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item $user "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force
+          $result += RunOracle 'o1' 'mission_offer.txt' 'none' 900
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
@@ -397,6 +418,10 @@ jobs:
           $result += RunOracle 'h1' 'hud_panels.txt' 'none'
           # The HUD's contact list and target in flight (P5.7), from the same save.
           $result += RunOracle 't1' 'hud_target.txt' 'none'
+          # The objective banner shown again and the mission-log icon's flights (P5.11, G5.1),
+          # from the same save made afresh.
+          SpaceSave
+          $result += RunOracle 'mb1' 'mission_banner.txt' 'none'
           SpaceSave
           $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
           SpaceSave
@@ -489,6 +514,10 @@ jobs:
             MissionSave $m[1] $m[2]
             $result += RunOracle $m[0] 'mission_start.txt' 'none'
           }
+          # A server pop-up's NeuroNet mission message (P5.11, Gate G5.1): Mission_01a's start
+          # save again, run past the opening's cityscape scene, whose end asks for the pop-up.
+          MissionSave 'Mission_01a' 1
+          $result += RunOracle 'mp1' 'mission_popup.txt' 'none'
           # FreeSave (sn1, D2023): the base's save with no story mission (StoryInfo Mission =
           # No_Mission, the next chapter's worth out of reach, so no mission clamps the
           # population), moved to space in he01 at $Pos with the new player's ship from the run
@@ -845,7 +874,7 @@ jobs:
     needs: client
     if: ${{ !cancelled() && needs.client.outputs.shards != '' }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 75
+    timeout-minutes: 115
     strategy:
       fail-fast: false
       matrix:
@@ -901,7 +930,8 @@ jobs:
         # executable or user folder is reported and the run skipped; the comparison below then
         # fails for want of the port's files.
         if: ${{ always() }}
-        timeout-minutes: 60
+        # 100 minutes (115 for the job): port-o1 alone takes about 60 of them.
+        timeout-minutes: 100
         shell: pwsh
         env:
           SHARD: ${{ matrix.shard }}
@@ -929,7 +959,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 3500 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
@@ -975,7 +1005,10 @@ jobs:
             # Twelve minutes a run (conductor, 2026-12-02): with the rooms' lights, backdrops and
             # the scenes' props (the sky domes) drawn, a mission run takes about 333 s on the
             # GPU-less runner and over 480 s on the slowest shard's.
-            if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after 12 minutes, killed" } else { $code = $p.ExitCode }
+            # port-o1 (M01A's offer through the launch and 6000 frames of space, about 16500
+            # frames) gets 75 minutes.
+            $limitMs = if ($name -eq 'port-o1') { 4500000 } else { 720000 }
+            if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }

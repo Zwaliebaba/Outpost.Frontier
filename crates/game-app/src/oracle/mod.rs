@@ -412,9 +412,25 @@ impl script::OracleHost for ClientHost<'_> {
     /// `DoClickChar(key)`: the software cursor put on the hotspot's
     /// centre, then the button-down; the note gives whether a hotspot took
     /// it.
+    /// `clickchar script:<text>` finds the room's first character whose
+    /// idle script contains the text and adds the key it found to the note.
     fn click_char(&mut self, rest: &str) -> Result<String, String> {
-        let key = script::parse_unsigned(rest.trim()).ok_or("usage: clickchar <key>")?;
+        const USAGE: &str = "usage: clickchar <key> | clickchar script:<text>";
+        let rest = rest.trim();
         let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
+        if let Some(text) = rest.strip_prefix("script:") {
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(USAGE.into());
+            }
+            let ((x, y), hit, key) = hotspots
+                .borrow_mut()
+                .click_character_by_script(text.as_bytes())
+                .ok_or("not found")?;
+            self.device.set_software_cursor(x, y);
+            return Ok(format!("hit={} key={key}", u8::from(hit)));
+        }
+        let key = script::parse_unsigned(rest).ok_or(USAGE)?;
         let ((x, y), hit) = hotspots
             .borrow_mut()
             .click_character(key)
