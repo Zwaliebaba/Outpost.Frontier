@@ -141,6 +141,40 @@ pub enum BuyPlacement {
     MountedCargo,
 }
 
+/// What `NN_Inventory::ToggleEquip` asks of the client: the items moved
+/// (sent whole with the player's list, `ReqPlayerEquipmentbaseline`, or
+/// each through the server, `ReqModifyPlayerEquipbaseline`), the voice
+/// line and the weapon group's change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EquipChange {
+    /// Applied to the player's list, which is then sent
+    /// (`ReqPlayerEquipmentbaseline`, docked only).
+    pub loadout: Vec<ItemChange>,
+    /// Each sent (`ReqModifyItem`) and applied to the player's list.
+    pub modify: Vec<ItemChange>,
+    /// `NnVoiceEnqueue(id, 0)`.
+    pub voice: Option<u32>,
+    pub weapon_group: Option<GroupChange>,
+}
+
+/// An item's new place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemChange {
+    pub id: u16,
+    /// The hardpoint, `None` for the cargo bay.
+    pub hardpoint: Option<Vec<u8>>,
+    pub equipped: bool,
+}
+
+/// A change of `G_WeaponGroups` (then sent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupChange {
+    /// `AddHardpoint(0, name)`.
+    Add(Vec<u8>),
+    /// `RemoveHardpoint(name)`.
+    Remove(Vec<u8>),
+}
+
 /// A good's ammunition package as `BuyFromDealer` reads it at the click.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AmmoPackage {
@@ -1979,6 +2013,135 @@ impl NnInventory {
         }
     }
 
+    /// `NN_Inventory::ToggleEquip(item, state)` of the player's own
+    /// inventory. A weapon or equipment: state 1 moves it into the cargo
+    /// bay when the hold has room (the "insufficient_cargo_space" voice
+    /// otherwise; the detach sound, a weapon's hardpoint out of the weapon
+    /// groups), state 0 onto the first free hardpoint that takes it (the
+    /// "no_place_to_mount" voice without one; the "mounted" voice, the
+    /// mount sound, a gun needing no ammunition into weapon group 0); then,
+    /// docked and without a dealer or next to an equipment dealer, the
+    /// player's list is sent. Another item, next to an equipment dealer,
+    /// is equipped alone of its class (or unequipped) through the server.
+    /// The changes that stay in the window's own copy of the list (another
+    /// dealer, or another item without the equipment dealer) are not made
+    /// (D1148).
+    fn toggle_equip(&mut self, ui: &mut Ui, item: &LoadoutRow, state: i32) {
+        let filter = item.view.filter_mode;
+        let dealer_trade = self.dealer_trade_mode(ui);
+        let through_server = dealer_trade == Some(3);
+        let mut change = EquipChange::default();
+        if filter != 0 && filter != 2 {
+            if !through_server {
+                return;
+            }
+            let modify = |row: &LoadoutRow, equipped: bool| ItemChange {
+                id: row.id,
+                hardpoint: row.hardpoint.clone(),
+                equipped,
+            };
+            if state != 0 {
+                change.modify.push(modify(item, false));
+            } else {
+                if let Some(class) = item.view.equipment.as_ref().map(|e| e.class_type) {
+                    for other in &self.input.loadout {
+                        if other.id != item.id
+                            && other
+                                .view
+                                .equipment
+                                .as_ref()
+                                .is_some_and(|e| e.class_type == class)
+                        {
+                            change.modify.push(modify(other, false));
+                        }
+                    }
+                }
+                change.modify.push(modify(item, true));
+            }
+            ui.request(crate::client::ClientRequest::EquipChange(change));
+            return;
+        }
+        if state != 0 {
+            let volume = item.view.equipment.as_ref().map_or(0.0, |e| e.volume);
+            let count = item.count.max(1);
+            #[allow(clippy::cast_possible_truncation)]
+            let need = (f64::from(count) * f64::from(volume)) as i64 as u32;
+            #[allow(clippy::cast_possible_truncation)]
+            let free =
+                (f64::from(self.input.hold_size) - f64::from(self.input.cargo_used)) as i64 as u32;
+            if need > free {
+                change.voice = Some(neuron_core::id::create_id(b"insufficient_cargo_space"));
+                ui.request(crate::client::ClientRequest::EquipChange(change));
+                return;
+            }
+            ui.services.play_or_rewind_ui_sound_slot(0x11);
+            if filter == 0
+                && let Some(hardpoint) = item.hardpoint.clone()
+            {
+                change.weapon_group = Some(GroupChange::Remove(hardpoint));
+            }
+            change.loadout.push(ItemChange {
+                id: item.id,
+                hardpoint: None,
+                equipped: false,
+            });
+        } else {
+            let hardpoint = self
+                .ship_view
+                .and_then(|v| ui.widget::<ShipViewControl>(v))
+                .and_then(|v| v.hardpoints.find_for_good(&item.view.mount, false))
+                .map(<[u8]>::to_vec);
+            let Some(hardpoint) = hardpoint else {
+                change.voice = Some(neuron_core::id::create_id(b"no_place_to_mount"));
+                ui.request(crate::client::ClientRequest::EquipChange(change));
+                return;
+            };
+            change.voice = Some(neuron_core::id::create_id(b"mounted"));
+            if let Some(slot) = item
+                .view
+                .equipment
+                .as_ref()
+                .and_then(|e| mount_sound_slot(e.class_type))
+            {
+                ui.services.play_or_rewind_ui_sound_slot(slot);
+            }
+            if item
+                .view
+                .equipment
+                .as_ref()
+                .is_some_and(|e| e.class_type == 0x11 && e.ammo_free_gun)
+            {
+                change.weapon_group = Some(GroupChange::Add(hardpoint.clone()));
+            }
+            change.loadout.push(ItemChange {
+                id: item.id,
+                hardpoint: Some(hardpoint),
+                equipped: true,
+            });
+        }
+        // Next to another dealer the change stays in the window's copy.
+        if dealer_trade.is_some() && !through_server {
+            change.loadout.clear();
+        }
+        if !self.input.docked() {
+            change.loadout.clear();
+        }
+        ui.request(crate::client::ClientRequest::EquipChange(change));
+    }
+
+    /// The window's ship view finds a hardpoint for `good`'s good
+    /// (`FindHardpointForGood(Good->Id, first_match)`); a window without a
+    /// view finds none.
+    fn view_has_hardpoint(&self, ui: &Ui, good: &StockedGood, first_match: bool) -> bool {
+        self.ship_view
+            .and_then(|v| ui.widget::<ShipViewControl>(v))
+            .is_some_and(|v| {
+                v.hardpoints
+                    .find_for_good(&good.mount, first_match)
+                    .is_some()
+            })
+    }
+
     /// The ship view's hardpoints, given to `f`.
     fn with_ship_view<R>(
         &self,
@@ -2142,19 +2305,42 @@ impl NnInventory {
         }
     }
 
-    /// `GetSelectedItem` of the player's inventory over its list's rows (the
-    /// hardpoint rows first need the ship view: D1148): the selected row's
-    /// item, counting the items of the window's filter, an equipped weapon
-    /// or equipment not among them.
+    /// `GetSelectedItem` of the player's inventory: the selected row's
+    /// item, counting the ship view's hardpoint rows of the window's
+    /// filter first (an empty hardpoint's row has none), then the items of
+    /// the filter, an equipped weapon or equipment not among them.
     fn selected_loadout_item(&self, ui: &Ui) -> Option<LoadoutRow> {
         if self.dealer_mode || self.selected_index == -1 || self.input.ship_arch_id == 0 {
             return None;
         }
-        self.sorted_loadout(ui)
-            .into_iter()
+        let rows = self.sorted_loadout(ui);
+        let mut index = usize::try_from(self.selected_index).ok()?;
+        // The hardpoint rows of the mode first: an empty one selects none.
+        let list = self
+            .ship_view
+            .and_then(|v| ui.widget::<ShipViewControl>(v))
+            .map(|v| v.hardpoints.list().to_vec())
+            .unwrap_or_default();
+        for entry in list
+            .iter()
+            .filter(|e| (if e.group == 1 { 2 } else { 0 }) == self.mode)
+        {
+            if index == 0 {
+                return rows
+                    .iter()
+                    .find(|r| {
+                        r.hardpoint
+                            .as_deref()
+                            .is_some_and(|h| h.eq_ignore_ascii_case(&entry.name))
+                    })
+                    .cloned();
+            }
+            index -= 1;
+        }
+        rows.into_iter()
             .filter(|r| r.view.filter_mode != 5 && r.view.filter_mode == self.mode)
             .filter(|r| !(r.equipped && (self.mode == 0 || self.mode == 2)))
-            .nth(usize::try_from(self.selected_index).ok()?)
+            .nth(index)
     }
 
     /// `NN_Inventory::SelectRow(row)` of the player's inventory: the row at
@@ -2522,10 +2708,22 @@ impl NnInventory {
             );
             return 1;
         }
+        // A row's equip toggle: the row selected and its item's equip
+        // state changed (`ToggleEquip`). The toggle tells its parent before
+        // its state flips, so the state read is the one the row's fill set:
+        // the item's equipped flag.
+        if !self.dealer_mode
+            && let Some(row) = self.rows.iter().position(|r| r.toggle == Some(from))
+        {
+            self.select_row(ui, id, i32::try_from(row).unwrap_or(0));
+            if let Some(item) = self.selected_loadout_item(ui) {
+                let state = i32::from(item.equipped);
+                self.toggle_equip(ui, &item, state);
+            }
+        }
         // The player's inventory's rows: the first row whose button, view
         // or good-deal control it is selected (`SelectRow`), `+0x4e0`
-        // cleared and the dealer's selection cleared. Its equip toggle is
-        // D1148's.
+        // cleared and the dealer's selection cleared.
         if !self.dealer_mode
             && let Some(row) = self
                 .rows
@@ -2823,9 +3021,9 @@ impl NnInventory {
     /// item) by `_wcsicmp`, a named record after an unnamed one; the rest
     /// with the unusable last, then the mission items first, then by
     /// class, then by archetype id. A bubble sort that swaps whole records
-    /// until a pass swaps nothing. The weapons' and equipment's usable test
-    /// needs the ship view's `FindHardpointForGood` (D1148): they count as
-    /// usable.
+    /// until a pass swaps nothing. A weapon or equipment is usable with a
+    /// hardpoint of the ship view that takes it, ammunition with a
+    /// launcher in the list.
     fn sorted_loadout(&self, ui: &Ui) -> Vec<LoadoutRow> {
         struct Record {
             row: LoadoutRow,
@@ -2839,8 +3037,14 @@ impl NnInventory {
             .iter()
             .map(|row| {
                 let filter = row.view.filter_mode;
-                let usable =
-                    !(row.view.arch_good.is_some() && view && filter == 1) || row.has_launcher;
+                let tested = row.view.arch_good.is_some() && view;
+                let usable = if tested && (filter == 0 || filter == 2) {
+                    self.view_has_hardpoint(ui, &row.view, true)
+                } else if tested && filter == 1 {
+                    row.has_launcher
+                } else {
+                    true
+                };
                 let name = row
                     .view
                     .equipment
@@ -2896,9 +3100,9 @@ impl NnInventory {
     }
 
     /// `RefreshItemList`'s rows of the player's list, with a ship
-    /// (`LoadShip` keeps no loadout without one): each item (an equipped
-    /// weapon or equipment is the hardpoint rows', which need the ship
-    /// view: D1148) with its market price (a commodity's, else times its
+    /// (`LoadShip` keeps no loadout without one): the ship view's hardpoint
+    /// rows, then each item (an equipped weapon or equipment is the
+    /// hardpoint rows') with its market price (a commodity's, else times its
     /// health; the used-goods rate for a non-commodity, non-combinable good
     /// of the saved list in a base that buys and sells it), its health,
     /// its equip toggle and its usable test; then a row for each launcher's
@@ -2909,6 +3113,65 @@ impl NnInventory {
         }
         let rows = self.sorted_loadout(ui);
         let market = self.input.market.clone();
+        // The ship view's hardpoint rows first, empty ones too: group 1's
+        // under the equipment filter, the others under the weapons
+        // filter; each the list's item on that hardpoint, at its market
+        // price times its health (the used-goods rate as below).
+        let list = self
+            .ship_view
+            .and_then(|v| ui.widget::<ShipViewControl>(v))
+            .map(|v| v.hardpoints.list().to_vec())
+            .unwrap_or_default();
+        for entry in &list {
+            let row_mode = if entry.group == 1 { 2 } else { 0 };
+            let item = rows.iter().find(|r| {
+                r.hardpoint
+                    .as_deref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&entry.name))
+            });
+            let empty = StockedGood::default();
+            let (view, args) = match item {
+                Some(row) => {
+                    let mut price = 0;
+                    if let (Some(good), Some(m)) = (row.view.arch_good.as_ref(), market.as_deref())
+                    {
+                        let kind = client_market::transaction_type(&m.market, good.id);
+                        if kind == 0 || kind == 1 {
+                            let unit = client_market::price(&m.market, good.id);
+                            price = trunc_to_i32(f64::from(unit) * f64::from(row.health));
+                            if kind == 0 && !good.combinable && self.saved_ids.contains(&row.id) {
+                                price = trunc_to_i32(
+                                    f64::from(price) * 0.300_000_011_920_928_96
+                                        + 0.499_989_986_419_677_73,
+                                );
+                            }
+                        }
+                    }
+                    (
+                        &row.view,
+                        RowArgs {
+                            price,
+                            health: trunc_to_i32(f64::from(row.health) * 100.0),
+                            show_toggle: true,
+                            equipped: true,
+                            mission: row.mission,
+                            usable: true,
+                            empty_ids: entry.ids.cast_signed(),
+                            always_show_count: false,
+                        },
+                    )
+                }
+                None => (
+                    &empty,
+                    RowArgs {
+                        usable: true,
+                        empty_ids: entry.ids.cast_signed(),
+                        ..RowArgs::default()
+                    },
+                ),
+            };
+            let _ = self.fill_item_row(ui, counter, view, row_mode, 1, args);
+        }
         for row in &rows {
             let good = row.view.arch_good.as_ref();
             let filter = row.view.filter_mode;
@@ -2939,7 +3202,9 @@ impl NnInventory {
             if (filter == 0 || filter == 2) && equipped {
                 continue;
             }
-            let usable = if self.mode == 1 {
+            let usable = if !equipped && good.is_some() && (self.mode == 0 || self.mode == 2) {
+                self.view_has_hardpoint(ui, &row.view, true)
+            } else if self.mode == 1 {
                 row.has_launcher
             } else {
                 true
@@ -3190,9 +3455,9 @@ impl NnInventory {
     /// the damage bar; the equip toggle; the good-deal marker; the icon;
     /// the grey of an unusable row). `good` is the archetype's view
     /// (`GetEquipment`, `find_by_archetype`); an archetype 0 row shows the
-    /// empty-hardpoint text. The toggle's free-hardpoint test has no ship
-    /// view yet (D1148): an unequipped good in the weapons and equipment
-    /// filters shows none.
+    /// empty-hardpoint text. An unequipped good in the weapons and
+    /// equipment filters shows its toggle only with a free hardpoint for it
+    /// on the window's ship view.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn fill_item_row(
         &mut self,
@@ -3372,13 +3637,14 @@ impl NnInventory {
                 }
             }
             if let Some(toggle) = r.toggle {
-                let mut show = args.show_toggle;
-                if arch_id == nanobot || arch_id == battery {
-                    show = false;
-                } else if !args.equipped && (self.mode == 0 || self.mode == 2) {
-                    // No ship view's free hardpoint yet (D1148).
-                    show = false;
-                }
+                // Not the nanobots or the shield batteries; under the
+                // weapons and equipment filters an unequipped good needs a
+                // free hardpoint that takes it.
+                let packed = arch_id == nanobot || arch_id == battery;
+                let unmountable = !args.equipped
+                    && (self.mode == 0 || self.mode == 2)
+                    && (good.arch_good.is_none() || !self.view_has_hardpoint(ui, good, false));
+                let show = args.show_toggle && !packed && !unmountable;
                 ui.property(toggle, Property::Hidden(!show));
                 if show {
                     ui.property(
@@ -4732,6 +4998,136 @@ mod tests {
             ammo: None,
             hardpoint: None,
         }
+    }
+
+    /// A window with the player's ship: two weapon hardpoints, a gun on
+    /// the first and another gun in the bay, and a hold of `hold` units.
+    fn armed_window(hold: f32) -> (Ui, NnInventory) {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let view = ui.alloc(Some(Box::new(ShipViewControl::default())));
+        let mut window = NnInventory::new_inventory();
+        window.ship_view = Some(view);
+        window.ship_arch_id = 5;
+        window.input.ship_arch_id = 5;
+        window.input.hold_size = hold;
+        let gun = |id: u16, hardpoint: Option<&[u8]>| {
+            let mut row = cargo(id, 30, 0, 0x11);
+            row.hardpoint = hardpoint.map(<[u8]>::to_vec);
+            row.equipped = hardpoint.is_some();
+            row.view.mount = super::super::ship_hardpoints::GoodMount {
+                hp_class: 4,
+                weapon_types: Some(vec![0x0f]),
+                shield_types: None,
+            };
+            if let Some(e) = row.view.equipment.as_mut() {
+                e.volume = 2.0;
+            }
+            if let Some(g) = row.view.arch_good.as_mut() {
+                g.visual_attachment = true;
+            }
+            row
+        };
+        window.input.loadout = vec![gun(1, Some(b"HpWeapon01")), gun(2, None)];
+        window.input.ship_model = Rc::new(super::super::ship_hardpoints::ShipModel {
+            ship_arch_id: 5,
+            legal: vec![(0x0f, vec![b"HpWeapon01".to_vec(), b"HpWeapon02".to_vec()])],
+            names: vec![b"HpWeapon01".to_vec(), b"HpWeapon02".to_vec()],
+        });
+        window.load_ship(&mut ui);
+        let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);
+        (ui, window)
+    }
+
+    fn equip_changes(ui: &mut Ui) -> Vec<EquipChange> {
+        let mut out = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && let crate::client::ClientRequest::EquipChange(c) = *r
+            {
+                out.push(c);
+            }
+        });
+        out
+    }
+
+    /// The weapons filter lists the two hardpoint rows first (the empty
+    /// one selects nothing), then the unmounted gun; the gun in the bay is
+    /// usable with a free hardpoint.
+    #[test]
+    fn the_hardpoint_rows_come_first() {
+        let (ui, mut window) = armed_window(10.0);
+        window.mode = 0;
+        window.selected_index = 0;
+        assert_eq!(window.selected_loadout_item(&ui).map(|r| r.id), Some(1));
+        window.selected_index = 1;
+        assert_eq!(
+            window.selected_loadout_item(&ui),
+            None,
+            "the empty hardpoint"
+        );
+        window.selected_index = 2;
+        assert_eq!(window.selected_loadout_item(&ui).map(|r| r.id), Some(2));
+        let bay = &window.input.loadout[1];
+        assert!(window.view_has_hardpoint(&ui, &bay.view, true));
+        let mut ui = ui;
+        let mut counter = 0;
+        window.fill_loadout_rows(&mut ui, &mut counter);
+        assert_eq!(counter, 3, "two hardpoints and the gun in the bay");
+    }
+
+    /// The toggle moves a mounted gun into the bay when the hold has room
+    /// (its hardpoint out of the weapon groups), else asks for the
+    /// "insufficient_cargo_space" voice; a gun in the bay goes onto the
+    /// free hardpoint with the "mounted" voice. Docked, the list is sent.
+    #[test]
+    fn the_equip_toggle_moves_weapons() {
+        let (mut ui, mut window) = armed_window(10.0);
+        window.input.market = Some(Rc::new(MarketView::default()));
+        let mounted = window.input.loadout[0].clone();
+        window.toggle_equip(&mut ui, &mounted, 1);
+        let [change] = &equip_changes(&mut ui)[..] else {
+            panic!("one change");
+        };
+        assert_eq!(
+            change.loadout,
+            [ItemChange {
+                id: 1,
+                hardpoint: None,
+                equipped: false
+            }]
+        );
+        assert_eq!(
+            change.weapon_group,
+            Some(GroupChange::Remove(b"HpWeapon01".to_vec()))
+        );
+
+        let (mut ui, mut window) = armed_window(1.0);
+        window.toggle_equip(&mut ui, &mounted, 1);
+        let [change] = &equip_changes(&mut ui)[..] else {
+            panic!("one change");
+        };
+        assert!(change.loadout.is_empty());
+        assert_eq!(
+            change.voice,
+            Some(neuron_core::id::create_id(b"insufficient_cargo_space"))
+        );
+
+        let (mut ui, mut window) = armed_window(10.0);
+        window.input.market = Some(Rc::new(MarketView::default()));
+        let bay = window.input.loadout[1].clone();
+        window.toggle_equip(&mut ui, &bay, 0);
+        let [change] = &equip_changes(&mut ui)[..] else {
+            panic!("one change");
+        };
+        assert_eq!(
+            change.loadout,
+            [ItemChange {
+                id: 2,
+                hardpoint: Some(b"HpWeapon02".to_vec()),
+                equipped: true
+            }]
+        );
+        assert_eq!(change.voice, Some(neuron_core::id::create_id(b"mounted")));
     }
 
     /// `LoadShip` gives the ship view the model's hardpoints, the list's

@@ -823,6 +823,95 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// The inventory's equip changes since the last update, in order: the
+    /// weapon group's change (sent), the items each sent through the
+    /// server (`ReqModifyItem`) and changed in the player's list
+    /// (`ModifyPlayerEquipbaseline`), the list's moved items changed in
+    /// place and the list sent whole (`ReqEquipment`), and the voice line.
+    /// The reference changes the window's own copy of the list and leaves
+    /// the player's to the server's answer (D1148).
+    fn apply_equip_changes(&mut self) {
+        use game_sim::protocol::to_server::{ReqEquipment, ReqModifyItem};
+        let changes = std::mem::take(&mut self.services.borrow_mut().equip_changes);
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        let combinable = |arch: u32| data.is_some_and(|d| d.goods.arch_is_combinable(arch));
+        for change in changes {
+            if let Some(link) = self.link.as_mut() {
+                let groups = &mut link.receiver.player.weapon_groups;
+                let text = match &change.weapon_group {
+                    Some(crate::neuronet::inventory::GroupChange::Add(name)) => {
+                        groups.add_hardpoint(0, name)
+                    }
+                    Some(crate::neuronet::inventory::GroupChange::Remove(name)) => {
+                        Some(groups.remove_hardpoint(name))
+                    }
+                    None => None,
+                };
+                if let Some(text) = text {
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::SetWeaponGroup(
+                            game_sim::protocol::common::SetWeaponGroup { data: text },
+                        ),
+                    ));
+                }
+                let record_hardpoint = |h: &Option<Vec<u8>>| {
+                    h.as_ref().map_or_else(Vec::new, |n| {
+                        let mut v = n.clone();
+                        v.push(0);
+                        v
+                    })
+                };
+                for item in &change.modify {
+                    let player = &mut link.receiver.player;
+                    let Some(record) = player.equipment.iter().find(|r| r.id == item.id).cloned()
+                    else {
+                        continue;
+                    };
+                    let hardpoint = record_hardpoint(&item.hardpoint);
+                    link.send(ToServer::Client(
+                        game_sim::protocol::ClientMessage::ReqModifyItem(ReqModifyItem {
+                            equip_id: u32::from(item.id),
+                            count: record.count,
+                            health: record.health,
+                            mounted: u8::from(item.equipped),
+                            hardpoint: if hardpoint.is_empty() {
+                                b"BAY\0".to_vec()
+                            } else {
+                                hardpoint.clone()
+                            },
+                        }),
+                    ));
+                    let _ = link.receiver.player.modify_equipment(
+                        item.id,
+                        &hardpoint,
+                        record.count,
+                        record.health,
+                        u8::from(item.equipped),
+                        &combinable,
+                    );
+                }
+                if !change.loadout.is_empty() {
+                    let mut records = link.receiver.player.equipment.clone();
+                    for item in &change.loadout {
+                        if let Some(record) = records.iter_mut().find(|r| r.id == item.id) {
+                            record.hardpoint = record_hardpoint(&item.hardpoint);
+                            record.equipped = u8::from(item.equipped);
+                        }
+                    }
+                    link.send(ToServer::Client(
+                        game_sim::protocol::ClientMessage::ReqEquipment(ReqEquipment {
+                            records: records.clone(),
+                        }),
+                    ));
+                    link.receiver.player.sync_equipment(records);
+                }
+            }
+            if let Some(voice) = change.voice {
+                self.nn_voice_requests.push((voice, false));
+            }
+        }
+    }
+
     fn sync_bar(&mut self, ui: &mut Ui) {
         let docked = self.location.current_base != 0;
         crate::neuronet::main_button::set_gates(
@@ -1318,6 +1407,9 @@ pub enum ClientRequest {
     /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
     /// which the client makes before its next interface update.
     DealerSell(crate::neuronet::inventory::DealerSell),
+    /// `NN_Inventory::ToggleEquip`'s change of the player's list
+    /// ([`ClientCore::apply_equip_changes`]).
+    EquipChange(crate::neuronet::inventory::EquipChange),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1563,6 +1655,9 @@ impl RequestParts<'_> {
             }
             ClientRequest::DealerSell(sell) => {
                 self.services.borrow_mut().dealer_sells.push(sell);
+            }
+            ClientRequest::EquipChange(change) => {
+                self.services.borrow_mut().equip_changes.push(change);
             }
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
@@ -3211,6 +3306,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // The dealers' purchases since the last update, before the
         // windows read the market and the money.
         self.core.apply_dealer_buys();
+        self.core.apply_equip_changes();
         self.load_ship_model();
         let Some(ui) = self.interface.ui() else {
             return;
