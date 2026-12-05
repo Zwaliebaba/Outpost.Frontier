@@ -972,8 +972,13 @@ pub(crate) fn compute(
         &mut DamageList,
     ),
 ) {
-    let state: DamageState =
-        crate::objects::damage_state(&cx.logic.objects, h, list.inflictor_owner);
+    let state: DamageState = crate::objects::damage_state(
+        &cx.logic.objects,
+        cx.world,
+        &cx.logic.players,
+        h,
+        list.inflictor_owner,
+    );
     cx.world
         .with_damage_target_state(h, state, |t, in_group, mount_of| {
             f(t, in_group, mount_of, list);
