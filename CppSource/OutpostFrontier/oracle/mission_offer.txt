@@ -1,10 +1,13 @@
 # Oracle script (P5.11, Gate G5.1; the owner's M01A launch, 2026-12-04): Juni's mission offer
-# (NN_OfferDialog) and Mission_01a's first launch. The user folder bar_juni.txt leaves has Juni
-# already selected in the bar (chs_juni_bar: mrp_accept and mrp_reject active at the load, run
-# 47455558381), so she is no longer in the bar: chs_juni_bar's RTC M001a_s005a_Li01_01_offer.ini,
-# which the save keeps, places her in the Equipment room. The script goes there from the base room
-# (ButtonControl4) and clicks her by her idle script (fidget_stand_female_NULL, the encounter's
-# [Char]) rather than a record key, which the two clients may number differently; her offer
+# (NN_OfferDialog) and Mission_01a's first launch, from either state the user folder bar_juni.txt
+# leaves can be in. Characters are clicked by their idle script (CharacterProperties::Script),
+# which the two clients may key differently. In the bar (ButtonControl2) the scene the room's
+# entry adds (lce_bar: M001a_s003x) plays and its pop-up (rtcd_bar) is closed; then Juni is
+# clicked by her bar fidget (s004xf_nrml_juni, M001a_s004x's [Char]), which fires chs_juni_bar.
+# Where the save already has her selected (mrp_accept active at the load, run 47455558381) she is
+# not in the bar and that click only notes "not found" (run 47466862848 had her still to select).
+# chs_juni_bar's RTC M001a_s005a_Li01_01_offer.ini places her in the Equipment room
+# (ButtonControl4), clicked by her offer encounter's fidget (fidget_stand_female_NULL); her offer
 # scene's offer entry (kind 1) opens the offer box (FGfScriptSequence::ShowOfferDialog,
 # "ScriptSequence_OfferDialog"). While a scene plays the hotspots are locked (LockHotspotInput),
 # so the waits let each scene run out before the next click. Then the accept (mrp_accept: the ship
@@ -29,6 +32,17 @@ click LoadCharacter
 waitscreen client 3 900
 wait 300
 dump base
+clickat ButtonControl2
+wait 300
+dump bar-entry
+wait 2800
+dump bar-scene
+clickat MissionCloseButton
+wait 120
+charpos
+clickchar script:s004xf_nrml_juni
+wait 900
+dump juni
 clickat ButtonControl4
 wait 1200
 dump equipment

@@ -188,8 +188,8 @@ jobs:
         #   t1     hud_target.txt from the same save: the contact list and the target (P5.7)
         #   mb1    mission_banner.txt from a fresh space save: the last objective shown again,
         #          its banner and the mission-log icon's flight in (P5.11, Gate G5.1)
-        #   o1     mission_offer.txt after j1, from the folder j1 leaves: Juni, whom j1's click
-        #          moved to the Equipment room, clicked there and her offer accepted (P5.11, G5.1),
+        #   o1     mission_offer.txt after j1, from the folder j1 leaves: Juni clicked by her idle
+        #          script in the bar (if still to select) and in the Equipment room, her offer accepted (P5.11, G5.1),
         #          Cityscape's pop-up closed, the launch and 6000 frames of M01A in space
         #          (the owner's launch stall, 2026-12-04)
         #   mp1    mission_popup.txt from Mission_01a's start save: the server's pop-up after the
