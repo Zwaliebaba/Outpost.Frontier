@@ -81,15 +81,12 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// key's value left out of both sides wherever the node is (each counted
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
-/// t1's shared `rand` sequence is the C++'s draw for draw up to the dock
-/// command (judged, `FlightRun::shared_rand`), but the dock maneuver's
-/// cruise engages two frames early (frame 855 against 857): the reticle's
-/// range label follows the turning ship a little ahead (D2007) and the
-/// cruise caption shows another charge (D2008).
-const HUD_MASKS: &[(&str, &str, &str, &str)] = &[
-    ("maneuver-dock", "ReticleRangeText", "pos", "D2007"),
-    ("maneuver-dock", "CruiseProgressText", "text", "D2008"),
-];
+/// t1's shared `rand` sequence is the C++'s draw for draw (judged,
+/// `FlightRun::shared_rand`), and the dock maneuver's cruise engages at the
+/// C++'s frame (857); the reticle's range label's place stays masked
+/// (D2007).
+const HUD_MASKS: &[(&str, &str, &str, &str)] =
+    &[("maneuver-dock", "ReticleRangeText", "pos", "D2007")];
 
 /// One run of the whole client against the C++ client's: the oracle
 /// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
@@ -109,7 +106,7 @@ struct FlightRun {
     /// shared sequence, D1421) judged against the C++ run's `rand.jsonl`
     /// draw for draw (frame and value), to the frame of the C++ run's dump
     /// of this label, inclusive; `None` judges none. The player engine's
-    /// cruise records are reported beside the C++'s (D2008).
+    /// cruise records are reported beside the C++'s.
     shared_rand: Option<&'static str>,
 }
 
@@ -403,7 +400,7 @@ fn player_behavior<I: game_app::client::Interface, C: neuron_core::time::Clock>(
 }
 
 /// The behaviour records of the C++ run's `server.jsonl` (`OracleBehavior`)
-/// beside the port's (D2008's tick phase): the first differing record, then
+/// beside the port's (the tick phase, once D2008): the first differing record, then
 /// both lists from 20 records before it, 60 at most, reported and not
 /// judged. Nothing when the C++ run has none.
 fn report_behavior(run_dir: &Path, ours: &[(u32, ManagerState)]) {
@@ -528,8 +525,7 @@ fn hud_target_runs_through_the_whole_client_in_flight() {
         windows: HUD_WINDOWS,
         masks: HUD_MASKS,
         judged: &[],
-        // The draws up to the last dump before the dock command: the dock
-        // maneuver's cruise engages two frames early (D2008).
+        // The draws up to the last dump before the dock command.
         shared_rand: Some("row-click"),
     });
 }

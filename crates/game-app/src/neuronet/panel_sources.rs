@@ -79,6 +79,8 @@ pub struct PanelFrame<'a> {
     /// The player's system in space (`GetPlayerStarSystemIdbaseline`), 0
     /// for none.
     pub space_system: u32,
+    /// The ship view's model of the player's ship, `None` for none.
+    pub ship_model: Option<&'a Rc<super::ship_hardpoints::ShipModel>>,
     /// `SinglePlayer()`.
     pub single_player: bool,
     /// The vibe store with the reputation registry its reads use (in
@@ -252,6 +254,11 @@ impl PanelSources {
                 .map(|ammo| (ammo, super::market::item_view(d, ammo, market)))
                 .collect()
         });
+        if let Some(model) = frame.ship_model
+            && !Rc::ptr_eq(model, &inventory.ship_model)
+        {
+            inventory.ship_model = Rc::clone(model);
+        }
 
         if let Some(model) = frame.story_star {
             if self.history_generation != Some(model.history_generation) {
@@ -464,6 +471,7 @@ fn loadout_rows(
             mission: false,
             has_launcher: fired.contains(&r.arch_id),
             ammo: launcher_ammo(data, r.arch_id),
+            hardpoint: crate::base::equip_visuals::LoadoutItem::from_record(r).hardpoint,
         })
         .collect()
 }
