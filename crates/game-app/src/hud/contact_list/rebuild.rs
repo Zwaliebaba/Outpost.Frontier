@@ -118,6 +118,52 @@ pub trait ContactSource {
     }
 }
 
+/// What `IsEntryTarget` reads of the waypoints for a waypoint's row: the
+/// player's waypoints, the best path's first point and the HUD waypoint.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaypointTargets {
+    pub waypoints: Vec<NavWaypoint>,
+    pub best_path_first: Option<NavPoint>,
+    pub hud_waypoint: Option<Vector>,
+}
+
+impl WaypointTargets {
+    /// The source's, as a rebuild reads them.
+    pub fn of<S: ContactSource + ?Sized>(src: &S) -> Self {
+        Self {
+            waypoints: src.player_waypoints(),
+            best_path_first: src.best_path_first(),
+            hud_waypoint: src.hud_waypoint(),
+        }
+    }
+
+    /// `IsEntryTarget` of a waypoint's row (kinds 4 and 3): the HUD
+    /// waypoint on its position, or with `by_object` its object the
+    /// target; false for another row or an index past the records.
+    #[must_use]
+    pub fn is_entry_target(&self, entry: &ContactEntry, target_id: u32, by_object: bool) -> bool {
+        let Ok(index) = usize::try_from(entry.index) else {
+            return false;
+        };
+        match entry.kind {
+            4 => self.waypoints.get(index).is_some_and(|w| {
+                is_waypoint_at(self.hud_waypoint, w.pos)
+                    || (by_object && w.object_id != 0 && w.object_id == target_id)
+            }),
+            3 => self
+                .best_path_first
+                .as_ref()
+                .filter(|_| index == 0)
+                .is_some_and(|p| {
+                    p.position
+                        .is_some_and(|(pos, _)| is_waypoint_at(self.hud_waypoint, pos))
+                        || (by_object && p.object.as_ref().is_some_and(|o| o.id == target_id))
+                }),
+            _ => false,
+        }
+    }
+}
+
 /// `HUD_Waypoint::IsWaypointAt(pos)` against the live waypoint at `at`:
 /// x unrounded, y and z as floats, each below 2.
 fn is_waypoint_at(at: Option<Vector>, pos: Vector) -> bool {
@@ -139,6 +185,8 @@ pub struct NavWaypoint {
     pub object_id: u32,
     /// That object (`ClientObjDb_FindObject(id, 0)`), when found.
     pub object: Option<ContactObject>,
+    /// `AutoId`: the number in the row's "Player Waypoint %d".
+    pub auto_id: i32,
 }
 
 /// A best-path point as the list reads it.
@@ -983,5 +1031,43 @@ mod tests {
         assert_eq!(classify(&solar(1, 0x2, 0.0, 0.0, false)), Some(1));
         assert_eq!(classify(&solar(1, 0x2000, 0.0, 0.0, false)), Some(0xd));
         assert_eq!(classify(&solar(1, 0, 0.0, 0.0, false)), None);
+    }
+
+    /// `IsEntryTarget` of the waypoint rows: the HUD waypoint on the
+    /// record's position (within 2), or by object (not in filter mode 4)
+    /// the record's object the target; an index past the records is not.
+    #[test]
+    fn a_waypoint_row_is_the_target_by_the_hud_waypoint_or_its_object() {
+        let row = |kind: i32, index: i32| ContactEntry {
+            kind,
+            index,
+            ..ContactEntry::default()
+        };
+        let mut t = WaypointTargets {
+            waypoints: vec![NavWaypoint {
+                pos: Vector::new(100.0, 0.0, 50.0),
+                object_id: 9,
+                ..NavWaypoint::default()
+            }],
+            best_path_first: Some(NavPoint {
+                object: Some(ContactObject {
+                    id: 12,
+                    ..ContactObject::default()
+                }),
+                position: Some((Vector::new(-5.0, 0.0, 0.0), 1)),
+            }),
+            hud_waypoint: None,
+        };
+        assert!(!t.is_entry_target(&row(4, 0), 1, true));
+        assert!(t.is_entry_target(&row(4, 0), 9, true));
+        assert!(!t.is_entry_target(&row(4, 0), 9, false));
+        assert!(t.is_entry_target(&row(3, 0), 12, true));
+        assert!(!t.is_entry_target(&row(3, 0), 12, false));
+        assert!(!t.is_entry_target(&row(4, 1), 9, true));
+        t.hud_waypoint = Some(Vector::new(101.5, 0.0, 49.0));
+        assert!(t.is_entry_target(&row(4, 0), 1, false));
+        t.hud_waypoint = Some(Vector::new(-5.0, 1.0, 0.0));
+        assert!(t.is_entry_target(&row(3, 0), 1, false));
+        assert!(!t.is_entry_target(&row(5, 0), 12, true));
     }
 }

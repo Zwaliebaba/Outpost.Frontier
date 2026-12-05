@@ -259,6 +259,7 @@ impl WorldContacts {
                 pos: r.pos,
                 system: r.system_id,
                 object_id: r.object_id,
+                auto_id: r.auto_id,
                 object: (r.object_id != 0)
                     .then(|| self.all.get(&r.object_id).cloned())
                     .flatten(),
