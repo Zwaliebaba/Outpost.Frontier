@@ -753,6 +753,51 @@ impl<C: Clock> ClientCore<'_, C> {
     /// base's when docked), the base with its market and system object, the
     /// player's money, ship, visit map and mission log, the game data's
     /// tables, and single player. The rest is D1260's.
+    /// The dealers' queued purchases (`NN_Inventory::BuyFromDealer`): with
+    /// the good in stock at the current base, the count capped by the
+    /// stock (an unsigned compare), the market's stock lowered and the
+    /// server asked to sell it (`ClientMarketRequestBuy`), the good added
+    /// to the hold (`ReqAddPlayerCargobaseline`: the bay, the count, full
+    /// health, not mounted) and its package price paid
+    /// (`ReqPlayerSpendCashbaseline`).
+    fn apply_dealer_buys(&mut self) {
+        let buys = std::mem::take(&mut self.services.borrow_mut().dealer_buys);
+        let base = self.location.current_base;
+        for buy in buys {
+            let Some(market) = self.location.market_mut(base) else {
+                continue;
+            };
+            let messages = crate::neuronet::inventory::buy_messages(market, base, &buy);
+            if let Some(link) = self.link.as_mut() {
+                for message in messages {
+                    link.send(ToServer::Client(message));
+                }
+            }
+        }
+        // The sales, in order: the market and the server's calls, then the
+        // item's count out of the player's list
+        // (`RemovePlayerEquipbaseline`).
+        let sells = std::mem::take(&mut self.services.borrow_mut().dealer_sells);
+        for sell in sells {
+            let Some(market) = self.location.market_mut(base) else {
+                continue;
+            };
+            let messages = crate::neuronet::inventory::sell_messages(market, base, &sell);
+            if messages.is_empty() {
+                continue;
+            }
+            if let Some(link) = self.link.as_mut() {
+                for message in messages {
+                    link.send(ToServer::Client(message));
+                }
+                let _ = link
+                    .receiver
+                    .player
+                    .remove_equipment(sell.item_id, sell.count);
+            }
+        }
+    }
+
     fn sync_bar(&mut self, ui: &mut Ui) {
         let docked = self.location.current_base != 0;
         crate::neuronet::main_button::set_gates(
@@ -787,6 +832,9 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+        // The open inventory and dealer read the client's state each frame,
+        // as the reference's read its globals (a purchase's money and hold).
+        crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
     }
 
     /// The current room's camera (`FRoomRuntime::Camera`), when a room's
@@ -1238,6 +1286,12 @@ pub enum ClientRequest {
     /// The pause menu's options row: the in-game preferences window, which
     /// the client opens with its context at the next interface update.
     OpenPreferences,
+    /// A dealer's purchase (`NN_Inventory::BuyFromDealer`), which the client
+    /// makes before its next interface update.
+    DealerBuy(crate::neuronet::inventory::DealerBuy),
+    /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
+    /// which the client makes before its next interface update.
+    DealerSell(crate::neuronet::inventory::DealerSell),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1478,6 +1532,12 @@ impl RequestParts<'_> {
             return;
         };
         match *request {
+            ClientRequest::DealerBuy(buy) => {
+                self.services.borrow_mut().dealer_buys.push(buy);
+            }
+            ClientRequest::DealerSell(sell) => {
+                self.services.borrow_mut().dealer_sells.push(sell);
+            }
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
                     let request = link.receiver.player.request_rank_refresh();
@@ -3069,6 +3129,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         {
             column.single_precision = single;
         }
+        // The dealers' purchases since the last update, before the
+        // windows read the market and the money.
+        self.core.apply_dealer_buys();
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
         self.core.sync_bar(ui);
         self.refresh_scan_notice();
         let Some(ui) = self.interface.ui() else {

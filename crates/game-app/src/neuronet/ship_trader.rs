@@ -1117,7 +1117,7 @@ impl NnShipTrader {
 
 /// `swprintf` of the rank line's format with one `%d`; any other `%` is
 /// copied as text, `%%` is a percent sign.
-fn format_number(format: &[u16], value: i32) -> Vec<u16> {
+pub(crate) fn format_number(format: &[u16], value: i32) -> Vec<u16> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut used = false;
