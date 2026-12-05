@@ -202,14 +202,14 @@ impl NnScanner {
     }
 
     /// `NnScannerMayStand`: a player ship, no mission message or trade
-    /// window, no NeuroNet bar panel, the server's tick not held, no
-    /// letterbox. (A NeuroNet screen, `G_bNnScreenUp`, is not known to the
-    /// window: D2013.)
+    /// window, no NeuroNet bar panel, no NeuroNet screen
+    /// (`G_bNnScreenUp`), the server's tick not held, no letterbox.
     fn may_stand(ui: &mut Ui) -> bool {
         ui.services.player_ship()
             && ui.find_by_name(b"NeuroNetMissionMessage").is_none()
             && ui.find_by_name(b"NN_Trade").is_none()
             && !main_button_has_active_panel(ui)
+            && !ui.services.nn_screen_up()
             && !ui.services.skip_local_server_tick()
             && !ui.services.letterbox_visible()
     }
@@ -412,7 +412,8 @@ pub fn register(factory: &mut neuron_client::ui::factory::Factory) {
 /// scan cannot stand the window made, placed, given the scanned archetype
 /// and items (property 0x49), shown (0x4a), with the open's sound.
 pub fn open(ui: &mut Ui, input: &ScannerInput) -> Option<NodeId> {
-    // `NnMainButtonOnModalOpen`: the bar's modal open is D1135's.
+    // `NnMainButtonOnModalOpen`, before any test.
+    super::main_button::on_modal_open(ui);
     if !NnScanner::may_stand(ui) {
         return None;
     }
@@ -448,4 +449,35 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32, pick_blocked: bool) -> bool {
     }
     close(ui, id);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use neuron_client::ui::services::UiServices;
+    use neuron_client::ui::widescreen::Surface;
+
+    use super::*;
+
+    /// A client in flight, with or without a NeuroNet screen up.
+    struct InFlight(bool);
+    impl UiServices for InFlight {
+        fn player_ship(&mut self) -> bool {
+            true
+        }
+        fn nn_screen_up(&mut self) -> bool {
+            self.0
+        }
+    }
+
+    /// `NnScannerMayStand`'s NeuroNet screen (`G_bNnScreenUp`): the
+    /// scanner does not open over one (D2013).
+    #[test]
+    fn the_scanner_does_not_open_over_a_neuronet_screen() {
+        for (screen_up, opens) in [(true, false), (false, true)] {
+            let mut ui = Ui::new(Surface::new(1024, 768));
+            ui.services = Box::new(InFlight(screen_up));
+            let opened = open(&mut ui, &ScannerInput::default());
+            assert_eq!(opened.is_some(), opens, "screen up: {screen_up}");
+        }
+    }
 }

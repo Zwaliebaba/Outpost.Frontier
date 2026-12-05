@@ -213,6 +213,13 @@ pub enum StoryEvent {
     Message(game_sim::protocol::fmtstr::FmtStr, u32),
     /// `SendCommonSetMissionLog` (slot 97): the block.
     LoadHistory(Vec<u8>),
+    /// `BestPathObjectivesChanged`'s one-shot requests (slot 72), in its
+    /// records' order: `StoryStarReset` (bit 0x80),
+    /// `StoryStarAddHistory(marker)` (0x20) and
+    /// `StoryStarPushPending(marker)` (0x10).
+    Reset,
+    AddHistory(game_sim::protocol::fmtstr::FmtStr),
+    PushPending(game_sim::protocol::fmtstr::FmtStr),
 }
 
 /// The player's counts slots 78 to 80 set.
@@ -985,6 +992,15 @@ impl ClientReceiver {
         );
         let p = &mut self.player;
         p.best_paths.set_objectives(info, &mut p.waypoints);
+        // The story star's calls, queued with the mission messages so they
+        // keep their order.
+        for request in std::mem::take(&mut p.best_paths.story_requests) {
+            p.story_events.push(match request {
+                crate::best_path::StoryRequest::Reset => StoryEvent::Reset,
+                crate::best_path::StoryRequest::AddHistory(m) => StoryEvent::AddHistory(m),
+                crate::best_path::StoryRequest::PushPending(m) => StoryEvent::PushPending(m),
+            });
+        }
     }
 
     /// `IClientImpl::SendServerSetMissionObjectiveState` (slot 73): the
@@ -3558,6 +3574,45 @@ mod tests {
                 r#"{"frame":0,"seq":2,"slot":99,"m":"SendCommonRequestRankLevel","a":{"ClientId":1,"Data":"07000000","Size":4}}"#,
             ]
         );
+    }
+
+    /// Slot 72's `BestPathObjectivesChanged`: a record's bits 0x80, 0x20
+    /// and 0x10 reach the story star (`StoryStarReset`,
+    /// `StoryStarAddHistory`, `StoryStarPushPending`) after the messages
+    /// queued before it, in order (D2018).
+    #[test]
+    fn the_objectives_story_requests_are_queued_for_the_story_star() {
+        use game_sim::protocol::fmtstr::FmtStr;
+        use game_sim::protocol::to_client::MissionObjective;
+        let mut r = ClientReceiver::new(true);
+        let message = SetMissionMessage {
+            kind: 8,
+            text: FmtStr::new(0x1234).flatten().expect("flattens"),
+        };
+        r.deliver(None, 1, ToClient::Server(message.into()));
+        let mut marker = FmtStr::new(100);
+        marker.append_base(0x77);
+        let info = SetMissionObjectives {
+            field_00: 9,
+            state: 3,
+            text_a: FmtStr::new(50).flatten().unwrap(),
+            text_b: FmtStr::new(51).flatten().unwrap(),
+            objectives: vec![MissionObjective {
+                state: 0xb3,
+                text: marker.flatten().expect("flattens"),
+            }],
+        };
+        r.deliver(None, 1, ToClient::Server(info.into()));
+        assert_eq!(
+            r.player.story_events,
+            [
+                StoryEvent::Message(FmtStr::new(0x1234), 8),
+                StoryEvent::Reset,
+                StoryEvent::AddHistory(marker.clone()),
+                StoryEvent::PushPending(marker),
+            ]
+        );
+        assert!(r.player.best_paths.story_requests.is_empty());
     }
 
     #[test]

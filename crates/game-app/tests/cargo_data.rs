@@ -514,6 +514,7 @@ fn failed_save(engine: &mut Engine<RecordingBackend>, tree: &str, session: &str)
                 status: 1,
                 rows: Vec::new(),
             },
+            save_failures: 0,
         },
     )
     .expect("NN_LoadSave");

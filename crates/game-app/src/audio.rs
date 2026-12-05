@@ -31,6 +31,16 @@ pub trait SoundCalls {
     /// `PauseAllClientSounds`: every playing source paused (the local
     /// server tick's first pause in single player).
     fn pause_all(&mut self) {}
+    /// A window's UI sound call (`menu_ui_init.cpp`) through `table`'s
+    /// slots. Not logged: the reference's `audio.jsonl` has no hook in
+    /// these calls. Nothing by default.
+    fn play_ui_sound(
+        &mut self,
+        table: &mut crate::ui_sounds::UiSoundTable,
+        call: &crate::ui_sounds::UiSoundCall,
+    ) {
+        let _ = (table, call);
+    }
     /// `ResumePausedClientSounds`: every paused source resumed (the tick's
     /// last resume in single player).
     fn resume_paused(&mut self) {}
@@ -76,6 +86,11 @@ pub trait SoundCalls {
     /// The source's `IsFinished` (a released source is finished).
     fn source_finished(&self, _key: SourceKey) -> bool {
         true
+    }
+    /// The source's length in milliseconds (`SourceDurationMs`), 0 without
+    /// one: for the play-test trace.
+    fn source_duration_ms(&self, _key: SourceKey) -> u32 {
+        0
     }
     /// The source's `SetAttenuation` (dB).
     fn set_source_attenuation(&mut self, _key: SourceKey, _db: f32) {}
@@ -433,6 +448,14 @@ pub trait ScriptSoundCalls {
     /// looping, bit 1 positioned, bit 2 streamed): its source, none for
     /// an unknown archetype or one that does not play.
     fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey>;
+    /// `PlayClientSoundArch(arch, key, &handle, 0)` with the key's flags
+    /// and position (`FEngineSoundKey`): the source, none for an unknown
+    /// archetype or one that does not play.
+    fn play_at(&mut self, sound_id: u32, flags: u8, position: [f32; 3]) -> Option<SourceKey>;
+    /// The source's `SetLooping` (slot 34).
+    fn set_source_looping(&mut self, source: SourceKey, looping: bool);
+    /// The source's `SetAttenuation` (slot 32).
+    fn set_source_db(&mut self, source: SourceKey, db: f32);
     /// `Archetype::ISound::IsStreamer`.
     fn is_streamer(&self, sound_id: u32) -> bool;
     /// The handle stopped (slot 24) and released.
@@ -483,6 +506,26 @@ pub trait ScriptSoundCalls {
 }
 
 impl ScriptSoundCalls for SoundLayer<'_, '_> {
+    fn play_at(&mut self, sound_id: u32, flags: u8, position: [f32; 3]) -> Option<SourceKey> {
+        let arch = self.sound.sound_by_id(sound_id)?;
+        let key = neuron_client::audio::client::PlayKey {
+            start: 0,
+            flags,
+            position,
+            attenuation: 0.0,
+        };
+        self.sound.play(&mut self.env, arch, Some(&key), true).1
+    }
+    fn set_source_looping(&mut self, source: SourceKey, looping: bool) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_looping(looping);
+        }
+    }
+    fn set_source_db(&mut self, source: SourceKey, db: f32) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_attenuation(db);
+        }
+    }
     fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey> {
         let arch = self.sound.sound_by_id(sound_id)?;
         let key = neuron_client::audio::client::PlayKey {
@@ -630,6 +673,13 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn pause_all(&mut self) {
         self.sound.pause_all(&mut self.env);
     }
+    fn play_ui_sound(
+        &mut self,
+        table: &mut crate::ui_sounds::UiSoundTable,
+        call: &crate::ui_sounds::UiSoundCall,
+    ) {
+        table.apply(call, self.sound, &mut self.env);
+    }
     fn resume_paused(&mut self) {
         self.sound.resume_paused(&mut self.env);
     }
@@ -700,6 +750,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
     }
     fn source_finished(&self, key: SourceKey) -> bool {
         self.sound.source(key).is_none_or(|s| s.is_finished())
+    }
+    fn source_duration_ms(&self, key: SourceKey) -> u32 {
+        self.sound.source(key).map_or(0, |s| s.duration_ms())
     }
     fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
         if let Some(s) = self.sound.source_mut(key) {
@@ -797,6 +850,13 @@ impl SoundCalls for Logged<'_> {
         let m = "StopAllClientSoundsExceptArch";
         self.log.call(self.frame, m, &[keep], &[], None);
     }
+    fn play_ui_sound(
+        &mut self,
+        table: &mut crate::ui_sounds::UiSoundTable,
+        call: &crate::ui_sounds::UiSoundCall,
+    ) {
+        self.inner.play_ui_sound(table, call);
+    }
     fn pause_all(&mut self) {
         self.inner.pause_all();
         let m = "PauseAllClientSounds";
@@ -849,6 +909,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn source_finished(&self, key: SourceKey) -> bool {
         self.inner.source_finished(key)
+    }
+    fn source_duration_ms(&self, key: SourceKey) -> u32 {
+        self.inner.source_duration_ms(key)
     }
     fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
         self.inner.set_source_attenuation(key, db);

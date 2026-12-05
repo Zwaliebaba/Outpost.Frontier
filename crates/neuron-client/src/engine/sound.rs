@@ -363,6 +363,13 @@ impl crate::audio::client::Attachments for SceneAttachments<'_> {
 }
 
 impl<B: Backend + 'static> Engine<B> {
+    /// The perf options the sound code reads (`sound_max_dist_scale`,
+    /// `USE_3D_SOUNDS`, `max_submitted_sounds`), which the game's perf
+    /// options' applies write (divergence D524).
+    pub fn sound_options_mut(&mut self) -> &mut SoundOptions {
+        &mut self.sound.options
+    }
+
     fn current_sound_options(&self) -> SoundOptions {
         use super::options::OPTION_COUNT;
         const AUDIO: u32 = 0x2D;
@@ -593,6 +600,13 @@ impl<B: Backend + 'static> Engine<B> {
             rate: a.format.rate,
             flags: a.flags,
         })
+    }
+
+    /// Marks the device as asked for and not started ([`AbsentDevice`]):
+    /// no source starts, as on a machine whose audio device failed. For
+    /// the whole-client probes of a run without sound.
+    pub fn set_device_failed(&mut self, failed: bool) {
+        self.sound.device_failed = failed;
     }
 
     /// The audio device started (on Windows; a silent device stands for it

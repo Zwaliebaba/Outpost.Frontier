@@ -303,6 +303,7 @@ fn input(data: &GameData, base_id: u32) -> InventoryInput {
         rank_level,
         single_player: true,
         max_player_ammo: data.constants.general.max_player_ammo,
+        ..InventoryInput::default()
     }
 }
 
@@ -533,6 +534,7 @@ fn help_input(dir: &Path, data: &GameData, base_id: u32) -> HelpInput {
         .unwrap_or_default();
     HelpInput {
         docked: true,
+        base_id,
         system_name_ids: system.strid_name,
         base_name_ids: base.strid_name,
         base_ids_info: object.ids_info,
@@ -779,6 +781,7 @@ fn pause_and_load_save(
         LoadSaveInput {
             mode,
             roster: roster.clone(),
+            save_failures: 0,
         },
     )
     .expect("NN_LoadSave");

@@ -1074,6 +1074,25 @@ pub fn keep_panel_open(ui: &Ui) -> bool {
         .is_some_and(|b| b.keep_panel_open)
 }
 
+/// `G_bNnKeepPanelOpen` on the bar (found by its name): the forced
+/// mission log keeps the bar's panel from closing.
+pub fn set_keep_panel_open(ui: &mut Ui, keep: bool) {
+    if let Some(b) = ui
+        .find_by_name(CLASS)
+        .and_then(|bar| ui.widget_mut::<NnMainButton>(bar))
+    {
+        b.keep_panel_open = keep;
+    }
+}
+
+/// `NN_MainButton::GetForceMissionLog` on the bar (found by its name).
+#[must_use]
+pub fn force_mission_log(ui: &Ui) -> bool {
+    ui.find_by_name(CLASS)
+        .and_then(|bar| ui.widget::<NnMainButton>(bar))
+        .is_some_and(|b| b.force_mission_log)
+}
+
 /// `NnMainButtonOnModalOpen`: the bar's `ClosePanel` (`G_NnMainButton`,
 /// found by its name); nothing without a bar.
 pub fn on_modal_open(ui: &mut Ui) {
@@ -1083,6 +1102,29 @@ pub fn on_modal_open(ui: &mut Ui) {
     ui.with_widget(bar, (), |w, ui| {
         if let Some(b) = w.as_any_mut().downcast_mut::<NnMainButton>() {
             b.close_panel(ui, bar);
+        }
+    });
+}
+
+/// The bar's state once its open of the panel `panel_id` under `button`
+/// has finished, for an open that the bar's animation did not run
+/// (the dealer's, [`super::inventory::panel_opened`], D1135): the panel's
+/// origin (`NnMainButtonSetPanelOrigin`), the open button and panel, the
+/// bar on the cancel stack and the root icons' highlights, so the bar's
+/// `ClosePanel` (its close button, `USER_CANCEL`) closes the panel.
+pub fn panel_marked_open(ui: &mut Ui, button: NodeId, panel_id: i32, origin: Vector) {
+    let Some(bar) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(b) = w.as_any_mut().downcast_mut::<NnMainButton>() {
+            b.open_target[panel_slot(panel_id)] = origin;
+            if b.open_button.is_none() {
+                b.open_button = Some(button);
+                b.open_panel_id = panel_id;
+                ui.services.push_cancel_handler(bar, 0);
+                b.update_root_highlights(ui);
+            }
         }
     });
 }

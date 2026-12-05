@@ -295,6 +295,11 @@ pub trait CommHost {
     fn play_line(&mut self, voice: u32, msg: u32, attenuation: f32) -> Option<SourceId>;
     /// The source's `IsFinished`.
     fn is_finished(&self, source: SourceId) -> bool;
+    /// The source's length in milliseconds, 0 without one (the play-test
+    /// trace).
+    fn duration_ms(&self, _source: SourceId) -> u32 {
+        0
+    }
     /// `SetAttenuation` (dB).
     fn set_attenuation(&mut self, source: SourceId, attenuation: f32);
     /// `SetPan`.
@@ -599,8 +604,23 @@ impl CommChannel {
             Some(source) => {
                 host.set_attenuation(source, atten);
                 self.lines[index].source = Some(source);
+                let ms = host.duration_ms(source);
+                neuron_core::diag::play_trace::line(|| {
+                    format!(
+                        "client comm line {index} ({:#x}) started, source {source}, {ms} ms",
+                        line.msg
+                    )
+                });
             }
-            None => self.timer = LINE_RETRY_SECONDS,
+            None => {
+                self.timer = LINE_RETRY_SECONDS;
+                neuron_core::diag::play_trace::line(|| {
+                    format!(
+                        "client comm line {index} ({:#x}) did not start: {LINE_RETRY_SECONDS} s retry",
+                        line.msg
+                    )
+                });
+            }
         }
     }
 
@@ -635,6 +655,12 @@ impl CommChannel {
                 host.set_attenuation(s, atten);
             }
             if current.source.is_some_and(|s| host.is_finished(s)) {
+                neuron_core::diag::play_trace::line(|| {
+                    format!(
+                        "client comm line {} ({:#x}) finished",
+                        self.cursor, current.msg
+                    )
+                });
                 self.cursor += 1;
                 if self.cursor == self.lines.len() {
                     self.stop_voice(host);
@@ -644,6 +670,12 @@ impl CommChannel {
             } else if self.timer > 0.0 {
                 self.timer = (f64::from(self.timer) - f64::from(dt)) as f32;
                 if self.timer < 0.0 {
+                    neuron_core::diag::play_trace::line(|| {
+                        format!(
+                            "client comm line {} ({:#x}): the retry ran out, the voice stops",
+                            self.cursor, current.msg
+                        )
+                    });
                     self.stop_voice(host);
                 }
             }
@@ -853,6 +885,9 @@ impl CommHost for DuckHost<'_> {
     fn is_finished(&self, source: SourceId) -> bool {
         self.inner.is_finished(source)
     }
+    fn duration_ms(&self, source: SourceId) -> u32 {
+        self.inner.duration_ms(source)
+    }
     fn set_attenuation(&mut self, source: SourceId, attenuation: f32) {
         self.inner.set_attenuation(source, attenuation);
     }
@@ -1031,8 +1066,23 @@ fn dispatch(
     talking_head: bool,
     completed: &mut Vec<CommCompleted>,
 ) {
+    neuron_core::diag::play_trace::line(|| {
+        format!(
+            "client comm dispatched {:#x} -> {:#x}, voice {:#x}, lines {:x?}",
+            msg.sender, msg.receiver, msg.voice, msg.text_ids
+        )
+    });
     if !host.has_voice(msg.voice) {
-        // "invalid VOICE id attempted to speak".
+        // The message is dropped without a `CommComplete`, so a mission
+        // waiting on it (`Cnd_CommComplete`) waits for good: the warning
+        // names the voice in `FLSpew.txt`.
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::WARNING,
+            &format!(
+                "Client\\Space\\HUD_Comm.cpp(2356) : *** WARNING: invalid VOICE id ({}) attempted to speak",
+                msg.voice
+            ),
+        );
         return;
     }
     let c = host.constants();
@@ -1169,6 +1219,10 @@ impl CommHost for ClientComm<'_> {
     fn is_finished(&self, source: SourceId) -> bool {
         self.sound
             .source_finished(neuron_client::audio::client::SourceKey(source))
+    }
+    fn duration_ms(&self, source: SourceId) -> u32 {
+        self.sound
+            .source_duration_ms(neuron_client::audio::client::SourceKey(source))
     }
     fn set_attenuation(&mut self, source: SourceId, attenuation: f32) {
         self.sound

@@ -525,8 +525,8 @@ impl NavBar {
         if ids == 0x196b && kind == 8 {
             ui.property(control, Property::ToolTip(0x1968));
         }
-        // `Field2ec = Ids`: the latch word of the room button's click
-        // (`SelectRoomButton`), which the port's clicks do not use yet.
+        // `Field2ec = Ids` is not written: the reference reads it only for
+        // `SelectRoomButton`'s latch bit, kept in `select_latched`.
         if !room_switch {
             ui.property(control, Property::Other(0x36, 1, 0));
         }
@@ -828,8 +828,8 @@ impl Widget for NavBar {
         base::destroy(ui, id, &mut self.control);
     }
     /// `NavBar::Update` (`nav_bar.cpp:647-841`): the children; the bar
-    /// hidden unless the cursor is drawn and no fade runs (the NeuroNet
-    /// screen is not read, D1710), the tab mesh also hidden without an
+    /// hidden unless the cursor is drawn, no fade runs and no NeuroNet
+    /// screen is up (`G_bNnScreenUp`), the tab mesh also hidden without an
     /// enabled service tab, disabled buttons greyed again; then, with the
     /// bar up, the return to the desk tab (`bReturnToDesk`, once no dealer
     /// window is up and the bar is idle or the repair tab open), the
@@ -842,7 +842,8 @@ impl Widget for NavBar {
     /// D1721).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
-        let show = ui.cursor_drawn && !self.fading();
+        let up = ui.cursor_drawn && !self.fading() && !ui.services.nn_screen_up();
+        let show = up;
         if let Some(frame) = self.maneuver_frame {
             ui.property(frame, Property::Hidden(!show));
         }
@@ -860,7 +861,7 @@ impl Widget for NavBar {
                 ui.property(b.control, Property::Inactive(true));
             }
         }
-        if ui.cursor_drawn && !self.fading() {
+        if up {
             self.update_return_to_desk(ui);
             if self.layout_delay > 0.0 {
                 self.layout_delay = (f64::from(self.layout_delay) - ui.frame_time) as f32;
@@ -951,7 +952,11 @@ impl NavBar {
     /// pending while it runs. Without a character the click stays
     /// pending.
     pub fn update_character_pending(&mut self, ui: &mut Ui) {
-        if !(self.character_pending && ui.cursor_drawn && !self.fading()) {
+        if !(self.character_pending
+            && ui.cursor_drawn
+            && !self.fading()
+            && !ui.services.nn_screen_up())
+        {
             return;
         }
         let _ = self.mover.finish(ui);
@@ -2008,6 +2013,37 @@ mod tests {
         assert!(bar.rebuild_due && bar.select_latched.is_empty());
         bar.on_button_clicked(&mut ui, 0, &room, &mut calls);
         assert!(!bar.fading(), "the room already entered");
+    }
+
+    /// The bar hides while a NeuroNet screen is up (`G_bNnScreenUp`), and
+    /// shows again once it goes.
+    #[test]
+    fn the_bar_hides_while_a_neuronet_screen_is_up() {
+        struct Screen(std::rc::Rc<std::cell::Cell<bool>>);
+        impl neuron_client::ui::services::UiServices for Screen {
+            fn nn_screen_up(&mut self) -> bool {
+                self.0.get()
+            }
+        }
+        let mut ui = ui();
+        ui.cursor_drawn = true;
+        let up = std::rc::Rc::new(std::cell::Cell::new(true));
+        ui.services = Box::new(Screen(up.clone()));
+        let mut bar = NavBar {
+            buttons: vec![tab(&mut ui, b"RoomControl1", 5, None)],
+            ..NavBar::default()
+        };
+        let control = bar.buttons[0].control;
+        let id = ui
+            .create_by_class(Some(b"Root"), b"StaticControl", None, &mut Payload::None)
+            .expect("a node");
+        let hidden =
+            |ui: &Ui| ui.node(control).unwrap().flags & neuron_client::ui::tree::VISIBLE == 0;
+        bar.update(&mut ui, id);
+        assert!(hidden(&ui));
+        up.set(false);
+        bar.update(&mut ui, id);
+        assert!(!hidden(&ui));
     }
 
     /// A room button whose hotspot sets a virtual room: entered once the

@@ -381,6 +381,12 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         return crate::neuronet::mission_vendor::on_event(ui, node, msg);
     }
     if ui
+        .widget::<crate::neuronet::ship_trader::NnShipTrader>(node)
+        .is_some()
+    {
+        return crate::neuronet::ship_trader::on_event(ui, node, msg);
+    }
+    if ui
         .widget::<crate::neuronet::scanner::NnScanner>(node)
         .is_some()
     {
@@ -608,6 +614,12 @@ impl UiServices for EventServices {
     }
     fn play_sound_arch(&mut self, name: &[u8]) {
         self.inner.play_sound_arch(name);
+    }
+    fn start_sound_arch(&mut self, name: &[u8]) {
+        self.inner.start_sound_arch(name);
+    }
+    fn stop_sound_arch(&mut self, name: &[u8]) {
+        self.inner.stop_sound_arch(name);
     }
     fn posted_command(&mut self, command: u32) {
         self.inner.posted_command(command);

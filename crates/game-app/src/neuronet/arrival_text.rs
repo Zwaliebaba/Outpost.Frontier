@@ -227,8 +227,17 @@ pub fn comm_window_open(ui: &mut Ui) -> bool {
 }
 
 /// The caption's visible bit.
-pub fn caption_visible(ui: &Ui, caption: NodeId) -> bool {
+fn caption_visible(ui: &Ui, caption: NodeId) -> bool {
     ui.node(caption).is_some_and(|n| n.flags & VISIBLE != 0)
+}
+
+/// `NnArrivalText::IsCaptionVisible` of the window `window`: its caption's
+/// (`+0x32c`) visible bit, not the window's own; false without a caption.
+#[must_use]
+pub fn is_caption_visible(ui: &Ui, window: NodeId) -> bool {
+    ui.widget::<NnArrivalText>(window)
+        .and_then(|w| w.caption)
+        .is_some_and(|c| caption_visible(ui, c))
 }
 
 /// The caption shown (`Flags | 3`) or hidden (`Flags & 0xfc`).
@@ -668,6 +677,25 @@ mod tests {
         assert!(window.is_none());
         assert!(!ui.contains(id));
         assert!(children.iter().all(|&c| !ui.contains(c)));
+    }
+
+    /// `IsCaptionVisible` reads the caption's visible bit: the shown
+    /// window with its caption still hidden (waiting for its delay) is
+    /// not a visible caption, which the story star's tick waits for.
+    #[test]
+    fn the_caption_is_visible_by_its_own_bit_not_the_windows() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut window = None;
+        let id = ensure(&mut ui, &mut window).expect("the window");
+        assert!(ui.node(id).is_some_and(|n| n.flags & VISIBLE != 0));
+        assert!(!is_caption_visible(&ui, id));
+        let caption = ui
+            .widget::<NnArrivalText>(id)
+            .and_then(|w| w.caption)
+            .unwrap();
+        set_caption_flags(&mut ui, caption, true);
+        assert!(is_caption_visible(&ui, id));
     }
 
     #[test]

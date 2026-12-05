@@ -624,6 +624,11 @@ pub fn update_scene<T>(
         .receiver
         .jumps
         .player_in_tunnel(link.receiver.player.character_id);
+    // The LOD pick's view: the active camera's view transform and frustum.
+    let view = app
+        .cameras
+        .active_camera_mut()
+        .map(|c| c.camera.view_transform());
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -639,11 +644,19 @@ pub fn update_scene<T>(
         fields: app.effects.field_frame.as_ref(),
         pieces: &pieces,
         jump_tunnel: in_tunnel.is_some(),
+        frustum: view.zip(app.cameras.active_camera().map(|c| &c.camera)),
     };
     let player = frame.player;
     let first_person = frame.first_person;
     let camera = frame.camera;
     app.scene.update(models, &frame);
+    // `FClientDebrisGameobj::Slot17c`'s flag: the pieces the pick saw out
+    // of view or past their `LodPick` end once they lived their minimum.
+    for key in &app.scene.debris_out_of_view {
+        if let Some(piece) = app.destruction.debris.iter_mut().find(|d| d.key == *key) {
+            piece.lod_near = false;
+        }
+    }
     app.effects
         .star_billboards
         .clone_from(&app.scene.star_billboards);
@@ -906,6 +919,8 @@ pub struct SpaceApp {
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
     pub flashes: crate::camera_particles::CameraFlashes,
+    /// The trade lanes' companions (D1726).
+    pub lane_effects: crate::lane_effects::LaneEffects,
     /// What they read.
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
@@ -1032,6 +1047,7 @@ impl SpaceApp {
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
+            lane_effects: crate::lane_effects::LaneEffects::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
             dust: crate::environment::dust::SpaceDust::default(),
@@ -1303,7 +1319,9 @@ where
         link.receiver.player.space_next_state = 0;
     }
     let Some(session) = session else {
-        // Multiplayer's own world comes with P5.10.
+        // Multiplayer's own world comes with P5.10: the lanes' effect
+        // calls have nothing to be made on.
+        let _ = link.receiver.lanes.take_effects();
         app.refresh_effect_camera();
         process_pending_land(link);
         return next_state(app, link);
@@ -1311,6 +1329,9 @@ where
     let single_player = session.single_player();
     let world = session.world();
     let player = link.receiver.login.connection_id;
+    // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
+    app.lane_effects
+        .note_alive(&mut link.receiver.lanes, &app.effects, &*weapons.fx);
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
         // The damage lists this frame's delivery queued (`Slot198`'s
@@ -1359,7 +1380,7 @@ where
             dt,
             &mut hits,
         );
-        munition_hits(app, link, world, &mut weapons, &hits.munitions);
+        frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(ToServer::Client(m));
@@ -1384,6 +1405,8 @@ where
                 .map(|(k, _)| k),
         };
         receiver.lanes.detach_tick(&view, dt);
+        // The lanes' effect calls of the deliveries and the tick, made.
+        run_lane_effects(app, link, world, &mut weapons);
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             app.system = system;
         }
@@ -1519,6 +1542,37 @@ where
 /// `f` on the objects' fuses with their context: the world, the client's
 /// objects, the effects with the weapons' effect archetypes, the particle
 /// system and the client's `rand()`.
+/// The trade lanes' effect calls made with the space state's effects
+/// ([`crate::lane_effects`]).
+fn run_lane_effects<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    weapons: &mut WeaponsFrame<'_>,
+) {
+    let requests = link.receiver.lanes.take_effects();
+    if requests.is_empty() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let camera = app
+        .cameras
+        .active()
+        .zip(app.cameras.active_camera())
+        .map(|(mode, c)| (crate::cinema::space_camera_key(mode), c.camera.world_pos));
+    let mut cx = crate::lane_effects::LaneFxCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        flashes: &mut app.flashes,
+        camera,
+    };
+    app.lane_effects.play(requests, &mut cx);
+}
+
 fn run_fuses<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -1793,9 +1847,9 @@ fn note_damage_flashes<T>(
         app.destruction.damage_flashes.clear();
         return;
     };
-    for &(h, at) in &hits.collisions {
-        if h == ship {
-            app.damage_flashes.push(DamageFlash::FromPosition(at));
+    for c in &hits.collisions {
+        if c.target == ship {
+            app.damage_flashes.push(DamageFlash::FromPosition(c.point));
         }
     }
     for hit in &hits.munitions {
@@ -1811,18 +1865,19 @@ fn note_damage_flashes<T>(
         .extend(blasts.into_iter().map(DamageFlash::Towards));
 }
 
-/// The effects of the collision pass's munition hits
-/// ([`crate::hit_effects::HitEffects::slot_1a4`]), in their order.
-fn munition_hits<T>(
+/// The effects of the collision pass's munition hits and collisions
+/// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`), in the
+/// pass's order.
+fn frame_hits<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     world: &World,
     weapons: &mut WeaponsFrame<'_>,
-    hits: &[crate::hit_effects::MunitionHit],
+    hits: &crate::space_frame::FrameHits,
 ) {
     app.hit_effects
         .prune(&link.receiver.objects, &mut *weapons.fx);
-    if hits.is_empty() {
+    if hits.order.is_empty() {
         return;
     }
     let data = app.weapon_data.clone();
@@ -1844,8 +1899,15 @@ fn munition_hits<T>(
         surface_hits: app.surface_hits,
         splash_hits: app.splash_hits,
     };
-    for hit in hits {
-        app.hit_effects.slot_1a4(hit, &mut cx);
+    for call in &hits.order {
+        match *call {
+            crate::space_frame::FrameHit::Munition(i) => {
+                app.hit_effects.slot_1a4(&hits.munitions[i], &mut cx);
+            }
+            crate::space_frame::FrameHit::Collision(i) => {
+                app.hit_effects.slot_1a0(&hits.collisions[i], &mut cx);
+            }
+        }
     }
     link.receiver.objects.rand = rng;
 }

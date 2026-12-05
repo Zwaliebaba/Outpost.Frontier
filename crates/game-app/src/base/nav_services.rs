@@ -335,7 +335,8 @@ impl NavBar {
             && !self.fading()
             && self.layout_delay <= 0.0
             && !self.is_animating()
-            && ui.cursor_drawn)
+            && ui.cursor_drawn
+            && !ui.services.nn_screen_up())
         {
             return;
         }
@@ -520,6 +521,18 @@ pub fn close_open_service(ui: &mut Ui, notify: bool) {
             && is_service_type(nav.buttons[index].kind)
         {
             nav.close_service(ui, index);
+        }
+    });
+}
+
+/// `NavBarShowDealerTab`: on the NavBar, `ToggleDealerTabs(false)`.
+pub fn show_dealer_tab(ui: &mut Ui) {
+    let Some(bar) = ui.find_by_name(b"NavBar") else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+            nav.toggle_dealer_tabs(ui, false);
         }
     });
 }

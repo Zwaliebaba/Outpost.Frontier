@@ -272,3 +272,47 @@ fn a_debris_piece_with_a_record_explodes_at_its_end() {
         assert!(o.finished, "no explosion loaded: the default death");
     }
 }
+
+/// D1412/D1438: a default-record piece (vanishing, a countdown up to
+/// `FLT_MAX`) lives on while its LOD pick keeps the +0xbc flag, and ends
+/// at its next update once the pick cleared it (minimum lifetime 0).
+#[test]
+fn a_vanishing_piece_ends_once_its_lod_pick_clears_the_flag() {
+    let Some((mut world, db, _)) = fixture() else {
+        println!("notice: outdir/ has no data; no debris");
+        return;
+    };
+    let arch = game_app::debris_arch::DebrisArch::default();
+    let mut objects = ClientObjects::default();
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut cx = DebrisCx {
+        world: &mut world,
+        objects: &mut objects,
+        effects: &mut effects,
+        db: &db,
+        fx: &mut fx,
+        options: SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        rng: &mut rng,
+    };
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let mut d = game_app::debris::DebrisObject::from_simple(
+        create_id(b"he01"),
+        create_id(b"simple_depot_debris04"),
+        &arch,
+        at,
+        &mut cx,
+    )
+    .expect("a piece");
+    assert_eq!(d.death_method, DeathMethod::Vanishing);
+    assert!(d.lod_near);
+    for _ in 0..90 {
+        assert!(!d.update(1.0 / 30.0, cx.world).finished, "kept while near");
+    }
+    d.lod_near = false;
+    assert!(d.update(1.0 / 30.0, cx.world).finished, "ends once far");
+}

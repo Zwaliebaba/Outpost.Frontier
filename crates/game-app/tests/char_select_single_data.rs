@@ -315,7 +315,7 @@ fn finish(ui: &mut Ui, page: NodeId, login: &mut Login) {
         let request = *request
             .downcast::<ClientRequest>()
             .expect("the client's request");
-        served.push(request);
+        served.push(request.clone());
         let ClientRequest::FinishDelete { page } = request else {
             assert!(
                 matches!(

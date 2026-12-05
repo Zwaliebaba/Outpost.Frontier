@@ -377,6 +377,95 @@ fn player_cruise<I: game_app::client::Interface, C: neuron_core::time::Clock>(
     }
 }
 
+/// The player's behaviour manager as `OracleBehavior` writes it: the
+/// current behaviour, `BehaviorTimerA` and `BehaviorTimerB` as bits, and
+/// `BehaviorDirty`.
+type ManagerState = (i32, u32, u32, bool);
+
+/// The player ship's behaviour manager, when it has one.
+fn player_behavior<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) -> Option<ManagerState> {
+    let link = cx.core.link.as_ref()?;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = cx.core.session.as_deref_mut()?.world();
+    let m = &world.behavior_manager(ship)?.state;
+    Some((
+        m.behavior,
+        m.timer_a.to_bits(),
+        m.timer_b.to_bits(),
+        m.dirty,
+    ))
+}
+
+/// The behaviour records of the C++ run's `server.jsonl` (`OracleBehavior`)
+/// beside the port's (D2008's tick phase): the first differing record, then
+/// both lists from 20 records before it, 60 at most, reported and not
+/// judged. Nothing when the C++ run has none.
+fn report_behavior(run_dir: &Path, ours: &[(u32, ManagerState)]) {
+    let cpp: Vec<(u32, ManagerState)> = lines(run_dir, "server.jsonl")
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"behavior\""))
+        .filter_map(|l| {
+            let after = |key: &str| l.find(key).map(|at| &l[at + key.len()..]);
+            let int = |key: &str| {
+                let v = after(key)?;
+                v[..v.find(|c: char| c != '-' && !c.is_ascii_digit())?]
+                    .parse::<i64>()
+                    .ok()
+            };
+            let bits = |key: &str| {
+                let v = after(key)?;
+                u32::from_str_radix(&v[..v.find('"')?], 16).ok()
+            };
+            let frame = u32::try_from(int("\"frame\":")?).ok()?;
+            let index = i32::try_from(int("\"index\":")?).ok()?;
+            let dirty = after("\"dirty\":")?.starts_with("true");
+            Some((
+                frame,
+                (
+                    index,
+                    bits("\"timer_a\":\"")?,
+                    bits("\"timer_b\":\"")?,
+                    dirty,
+                ),
+            ))
+        })
+        .collect();
+    if cpp.is_empty() {
+        println!("behavior: the C++ run has no behavior records");
+        return;
+    }
+    println!(
+        "behavior: {} C++ records, {} port records",
+        cpp.len(),
+        ours.len()
+    );
+    let Some(first) = cpp.iter().zip(ours).position(|(c, p)| c != p) else {
+        println!(
+            "behavior: the first {} records are equal",
+            cpp.len().min(ours.len())
+        );
+        return;
+    };
+    println!("behavior: record {first} is the first to differ");
+    let show = |name: &str, list: &[(u32, ManagerState)]| {
+        for (f, (index, a, b, dirty)) in list.iter().skip(first.saturating_sub(20)).take(60) {
+            println!(
+                "behavior {name}: frame {f} index {index} timer_a {} timer_b {} dirty {dirty}",
+                f32::from_bits(*a),
+                f32::from_bits(*b)
+            );
+        }
+    };
+    show("C++", &cpp);
+    show("port", ours);
+}
+
 /// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
 /// against the port's: the frames the cruise starts and the first differing
 /// record are reported, and whether all are equal returned. True when the
@@ -1128,6 +1217,7 @@ fn run_flight(spec: &FlightRun) {
     let run = run_client(spec.script, spec.run, &run_dir.join(spec.user));
     neuron_core::rng::log_draws(false);
     let _ = report_cruise(&run_dir, &run.cruise);
+    report_behavior(&run_dir, &run.behavior);
     if let Some(label) = spec.shared_rand {
         let until = lines(&run_dir, "session.jsonl")
             .iter()
@@ -1351,6 +1441,9 @@ struct ClientRun {
     /// The player engine's cruise states, each with the frame it begins
     /// (the C++ oracle's `cruise` record, `OracleCruise`).
     cruise: Vec<(u32, (bool, u32))>,
+    /// The player's behaviour manager states, each with the frame it
+    /// begins (the C++ oracle's `behavior` record, `OracleBehavior`).
+    behavior: Vec<(u32, ManagerState)>,
     /// The frames after which the Gf script manager's face was registered
     /// for `USER_CANCEL`.
     script_events: Vec<u32>,
@@ -1431,6 +1524,7 @@ fn run_client_script(
         audio: game_app::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
+        mission: Vec::new(),
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
@@ -1501,6 +1595,7 @@ fn run_client_script(
         MAX_FRAMES
     };
     let mut cruise = Vec::new();
+    let mut behavior = Vec::new();
     let mut script_events = Vec::new();
     let mut seen = Vec::new();
     while !cx.core.quit_posted && cx.core.frame < max_frames {
@@ -1510,6 +1605,12 @@ fn run_client_script(
             && cruise.last().map(|(_, s)| *s) != Some(state)
         {
             cruise.push((cx.core.frame + 1, state));
+        }
+        // The player's behaviour manager as the frame begins (`OracleBehavior`).
+        if let Some(state) = player_behavior(&mut cx)
+            && behavior.last().map(|(_, s)| *s) != Some(state)
+        {
+            behavior.push((cx.core.frame + 1, state));
         }
         let fade_before = cx.core.cinema.fade.level;
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
@@ -1585,6 +1686,7 @@ fn run_client_script(
         base: cx.core.location.current_base,
         no_server_notify: cx.core.location.no_server_notify,
         cruise,
+        behavior,
         script_events,
         layout: run.layout.clone(),
         frames: seen,
@@ -1750,6 +1852,9 @@ enum ProbeInput {
 struct ProbeOut {
     docked: bool,
     headings: Vec<(u32, [f32; 3])>,
+    /// The player ship's position and directive at the end, when it has
+    /// one.
+    last: Option<([f32; 3], [i32; 3])>,
 }
 
 /// The new game's script for [`fly_probe`].
@@ -1805,6 +1910,7 @@ fn fly_probe_with(
         return ProbeOut {
             docked: true,
             headings: Vec::new(),
+            last: None,
         };
     }
     println!("probe {name}");
@@ -1838,10 +1944,21 @@ fn fly_probe_with(
         audio: game_app::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
+        mission: Vec::new(),
     };
     oracle.script.note_seed(seed, 1000.0);
+    let mut probe_engine = engine();
+    if name.starts_with("m01") {
+        let tables = probe_engine.load_sound_tables();
+        println!(
+            "sounds: {} archetypes, {} voice profiles",
+            tables.sounds, tables.voices
+        );
+        // `m01-absent`: a device was asked for and did not start.
+        probe_engine.set_device_failed(name.ends_with("absent"));
+    }
     let mut cx = ClientContext::new(
-        engine(),
+        probe_engine,
         ClientTiming::new(ManualClock::new(Some(1000))),
         Some(oracle),
         &mut start,
@@ -1924,6 +2041,7 @@ fn fly_probe_with(
     let mut pressed = Vec::new();
     let mut headings = Vec::new();
     let mut flying_from = None;
+    let mut last_comm = String::new();
     while !cx.core.quit_posted && cx.core.frame < max_frame {
         let dt = dt_of(cx.core.frame + 1);
         // On the wall clock the frame takes its real time: the server's
@@ -1943,6 +2061,13 @@ fn fly_probe_with(
             &mut Viewer,
         );
         let f = cx.core.frame;
+        if name.starts_with("m01") {
+            let comm = comm_summary(&mut cx);
+            if comm != last_comm {
+                println!("frame {f}: {comm}");
+                last_comm = comm;
+            }
+        }
         let heading = player_heading(&mut cx);
         if flying_from.is_none() && heading.is_some() && cx.core.location.current_base == 0 {
             flying_from = Some(f);
@@ -2003,7 +2128,6 @@ fn fly_probe_with(
                 clock: &mut cx.core.clock,
                 multiplayer: cx.core.multiplayer,
                 scan_notice: &mut cx.core.scan_notice,
-                sound_pauses: &mut cx.core.sound_pauses,
                 scan_notice_good: cx.core.scan_notice_good,
                 story_star: &mut cx.core.story_star,
                 nn_main_button: cx.core.nn_main_button,
@@ -2015,6 +2139,7 @@ fn fly_probe_with(
                 events: &cx.core.events,
                 location: (cx.core.location.current_base, cx.core.location.current_room),
                 nn_voice_requests: &mut cx.core.nn_voice_requests,
+                rand: &mut cx.core.location_parts.rand,
             };
             let mut serve = |ui: &mut Ui,
                              fx: Option<&mut dyn game_app::fx_host::FxHost>,
@@ -2060,7 +2185,21 @@ fn fly_probe_with(
     let docked = cx.core.location.current_base != 0;
     println!("probe {name}: docked {docked} at frame {}", cx.core.frame);
     let _ = fs::remove_dir_all(&dir);
-    ProbeOut { docked, headings }
+    if name.starts_with("m01")
+        && let Some(run) = cx.core.oracle.as_ref()
+    {
+        println!(
+            "mission.jsonl: {} records; first {:?}",
+            run.mission.len(),
+            run.mission.iter().take(3).collect::<Vec<_>>()
+        );
+    }
+    let last = player_pose(&mut cx);
+    ProbeOut {
+        docked,
+        headings,
+        last,
+    }
 }
 
 /// The player ship's forward axis (the orientation's third column).
@@ -2288,4 +2427,148 @@ quit
         degrees > 1.0,
         "the ship did not turn toward the held cursor: {degrees:.3} degrees"
     );
+}
+
+/// Mission 1's first launch (the owner's play test of 2026-12-04): the
+/// launch save with `[StoryInfo]` naming `Mission_01a`, the mission
+/// accepted and `spe_initialize_end` its only active trigger, as
+/// `mrp_accept` leaves it in the base. The launch tab then enters space,
+/// whose `start_init` parks the player at (5000, -5000, -25000) and idles
+/// it while `fauxP1` flies the cut scenes; the comms' `CommComplete`s
+/// advance them to `com_prepcockpit`, which moves the player next to the
+/// convoy and releases it.
+fn m01_user(dir: &Path) -> PathBuf {
+    let made = launch_user(dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut text = fs::read(&save).expect("the launch save");
+    let trigger = neuron_core::id::create_id(b"spe_initialize_end").cast_signed();
+    text.extend_from_slice(
+        format!(
+            "\n[StoryInfo]\nship_bought = false\nMission = Mission_01a\nMissionNum = 1\n\
+             delta_worth = -1.000000\ndebug = 0\n\n[MissionState]\nmission_accepted = true\n\n\
+             [TriggerSave]\ntrigger = {trigger}\n"
+        )
+        .as_bytes(),
+    );
+    fs::write(&save, text).expect("the mission save");
+    made
+}
+
+/// The run of [`m01_user`]'s save: loaded, launched from the Cityscape's
+/// launch tab, then 9000 frames in space. The engine loads the sound
+/// tables and voice profiles as the client's start-up does
+/// (`load_sound_tables`); `m01-absent` marks its device as failed. The
+/// comm inboxes, channels and ships are printed as they change.
+fn m01_probe(name: &str) -> ProbeOut {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    let made = m01_user(&dir);
+    let script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+clickat RoomControl2
+waitscreen client 2 1500
+wait 9000
+quit
+";
+    let out = fly_probe_with(
+        name,
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        12000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+/// The owner's report of 2026-12-04: after Mission 1's first launch the
+/// player stayed parked in empty space. With the voice profiles loaded,
+/// the comms complete and `com_prepcockpit` moves the player to
+/// (-34680, -110, -26410) and clears its idle directive. Without them
+/// `HUD_Receiver::Dispatch` drops every comm without a `CommComplete`
+/// (as the C++ does) and the player stays at the parked point.
+#[test]
+fn mission_1s_first_launch_reaches_the_cockpit() {
+    let out = m01_probe("m01");
+    if out.docked && out.headings.is_empty() {
+        return;
+    }
+    let (at, directive) = out.last.expect("the player's ship in space");
+    let near = (f64::from(at[0]) + 34680.0).abs() < 100.0
+        && (f64::from(at[1]) + 110.0).abs() < 100.0
+        && (f64::from(at[2]) + 26410.0).abs() < 100.0;
+    assert!(near, "com_prepcockpit moves the player: at {at:?}");
+    assert_eq!(directive, [0, 0, 0], "the player is released");
+}
+
+#[test]
+#[ignore = "a probe of the owner's report; about 90 s, run by hand"]
+fn mission_1s_first_launch_without_a_device() {
+    let out = m01_probe("m01-absent");
+    println!("last: {:?}", out.last);
+}
+
+/// The probe's comm state: the inboxes' messages (sender, receiver, the
+/// voice's text ids), the receiver's two channels and the world's ships.
+fn comm_summary(cx: &mut ClientContext<'_, Engine<RecordingBackend>, ManualClock>) -> String {
+    let mut out = String::new();
+    if let Some(link) = cx.core.link.as_ref() {
+        for (name, inbox) in [
+            ("player", &link.receiver.player.comm.player),
+            ("other", &link.receiver.player.comm.other),
+        ] {
+            let msgs: Vec<_> = inbox
+                .records
+                .iter()
+                .map(|m| format!("{:#x}->{:#x} {:x?}", m.sender, m.receiver, m.text_ids))
+                .collect();
+            out.push_str(&format!("{name} {msgs:?}; "));
+        }
+    }
+    if let Some(ui) = cx.interface.ui_mut() {
+        match game_app::hud::receiver::find(ui)
+            .and_then(|n| ui.widget::<game_app::hud::receiver::HudReceiver>(n))
+        {
+            Some(r) => out.push_str(&format!(
+                "A {:?} active {} | B {:?} active {}; ",
+                r.slots.a.channel, r.slots.a.active, r.slots.b.channel, r.slots.b.active
+            )),
+            None => out.push_str("no HudReceiver; "),
+        }
+    }
+    if let Some(world) = cx.core.session.as_deref_mut().map(|s| s.world()) {
+        let ships = world
+            .objects_in(neuron_core::id::create_id(b"he01"))
+            .into_iter()
+            .filter(|&h| world.get(h).is_some_and(|o| o.as_ship().is_some()))
+            .count();
+        out.push_str(&format!("ships {ships}"));
+    }
+    out
+}
+
+/// The player ship's position and its behaviour manager's directive.
+fn player_pose(
+    cx: &mut ClientContext<'_, Engine<RecordingBackend>, ManualClock>,
+) -> Option<([f32; 3], [i32; 3])> {
+    let link = cx.core.link.as_ref()?;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = cx.core.session.as_deref_mut()?.world();
+    let p = world.get(ship)?.engine.position;
+    let directive = world.behavior_manager(ship)?.state.directive;
+    Some(([p.x, p.y, p.z], directive))
 }

@@ -43,6 +43,7 @@ pub mod input_router;
 pub mod intro;
 pub mod jump;
 pub mod keymap;
+pub mod lane_effects;
 pub mod loading_screen;
 pub mod login;
 pub mod login_history;
@@ -84,6 +85,7 @@ pub mod system_preloads;
 pub mod table_layouts;
 pub mod timing;
 pub mod tradelane;
+pub mod ui_sounds;
 pub mod weapons_fx;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
@@ -272,6 +274,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     {
         engine.apply_high_detail_textures(perf.options[index].applied);
     }
+    for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+        if let Some(applied) = &applied
+            && let Some(index) = perf_options::PerfOptions::find(name)
+            && applied.contains(&index)
+        {
+            engine.apply_material_record_option(record, perf.options[index].applied);
+        }
+    }
     if let Some(applied) = &applied
         && let Some(index) = perf_options::PerfOptions::find(b"gamma_ramp")
         && applied.contains(&index)
@@ -378,6 +388,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         }
         if let Some(index) = changed(b"high_detail_textures") {
             engine.apply_high_detail_textures(perf.options[index].applied);
+        }
+        for (name, record) in perf_options::MATERIAL_RECORD_OPTIONS {
+            if let Some(index) = changed(name) {
+                engine.apply_material_record_option(record, perf.options[index].applied);
+            }
         }
         if let Some(index) = changed(b"gamma_ramp")
             && let Some(gamma) = perf_options::gamma_of_option(perf.options[index].applied)
@@ -655,7 +670,6 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     clock: &mut cx.core.clock,
                     multiplayer: cx.core.multiplayer,
                     scan_notice: &mut cx.core.scan_notice,
-                    sound_pauses: &mut cx.core.sound_pauses,
                     scan_notice_good: cx.core.scan_notice_good,
                     story_star: &mut cx.core.story_star,
                     nn_main_button: cx.core.nn_main_button,
@@ -667,6 +681,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     events: &cx.core.events,
                     location: (cx.core.location.current_base, cx.core.location.current_room),
                     nn_voice_requests: &mut cx.core.nn_voice_requests,
+                    rand: &mut cx.core.location_parts.rand,
                 };
                 let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
                                  fx: Option<&mut dyn fx_host::FxHost>,
@@ -770,9 +785,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
         // quit): the window goes as on a close request, and the next pump
         // sees WM_QUIT.
-        // `ApplyGammaRampOption` from the preferences' `SetPerfOptionValue`.
-        if let Some(gamma) = cx.core.services.borrow_mut().gamma.take() {
-            cx.interface.apply_gamma(gamma);
+        // The engine's and the window's applies of the options the
+        // preferences' `SetPerfOptionValue` moved.
+        let applies = std::mem::take(&mut cx.core.services.borrow_mut().perf_applies);
+        for (index, value) in applies {
+            apply_engine_option(&mut cx.interface, window.as_mut(), index, value);
         }
         // `SetRenderModeWithFallback(g_client.window, &Mode)` for each mode
         // the preferences window set (`TryApplyVideoMode`): `g_display`
@@ -995,6 +1012,37 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if let Some(e) = cx.interface.device().backend.errors.first() {
             return Err(failure(format!("renderer: {e}")));
         }
+    }
+}
+
+/// The apply of the performance option `index` at `value` on the engine
+/// or the window, for an option whose apply is theirs:
+/// `ApplyGammaRampOption` (the display gamma, `RenderMgrApplyGamma`),
+/// `ApplyHighDetailTextures`, `ApplyMaterialRecordOption` and
+/// `ApplyMouseSpeedOption`; any other option is the game's.
+#[cfg(windows)]
+fn apply_engine_option<B: neuron_client::render::ff::device::Backend + 'static>(
+    engine: &mut neuron_client::engine::Engine<B>,
+    window: Option<&mut neuron_client::platform::window::Window>,
+    index: usize,
+    value: f32,
+) {
+    let is = |name: &[u8]| perf_options::PerfOptions::find(name) == Some(index);
+    if is(b"gamma_ramp") {
+        if let Some(gamma) = perf_options::gamma_of_option(value) {
+            engine.apply_gamma(gamma);
+        }
+    } else if is(b"high_detail_textures") {
+        engine.apply_high_detail_textures(value);
+    } else if is(b"mouse_speed") {
+        if let Some(w) = window {
+            w.with_mouse(|m, _| m.apply_speed_option(value));
+        }
+    } else if let Some(&(_, record)) = perf_options::MATERIAL_RECORD_OPTIONS
+        .iter()
+        .find(|(name, _)| is(name))
+    {
+        engine.apply_material_record_option(record, value);
     }
 }
 

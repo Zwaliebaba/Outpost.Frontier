@@ -234,3 +234,130 @@ fn the_player_information_asks_for_its_flags_and_statistics() {
     ui.draw_node(id, &mut host);
     assert!(asked(&mut ui).is_empty(), "not again within the second");
 }
+
+/// The forced mission log (the player died): the game paused under it with
+/// the cursor drawn, the reload and main menu buttons in place of the close
+/// button and the toggles, each choice asked of the client; the window's
+/// deletion resumes the game and puts the cursor flag back.
+#[test]
+fn the_forced_mission_log_pauses_and_offers_the_reloads() {
+    use crate::client::ClientRequest;
+    let (mut ui, button) = ui();
+    let asked = |ui: &mut Ui| {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<ClientRequest>() {
+                asked.push(*r);
+            }
+        });
+        asked
+    };
+    ui.cursor_drawn = false;
+    let input = story_star::StoryStarInput {
+        single_player: true,
+        force_mission_log: true,
+        ..story_star::StoryStarInput::default()
+    };
+    let id = story_star::make(&mut ui, button, input).expect("the mission log");
+    assert!(ui.cursor_drawn);
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::NnScreenUp, ClientRequest::ModalTick(true)]
+    );
+    let w = ui.widget::<story_star::NeuroNetStoryStar>(id).unwrap();
+    assert!(w.close_button.is_none() && w.mission_button.is_none());
+    let buttons = [
+        w.load_autosave_button.expect("load autosave"),
+        w.load_savegame_button.expect("load savegame"),
+        w.main_menu_button.expect("main menu"),
+    ];
+    assert!(w.main_menu_text.is_some());
+    let click = |ui: &mut Ui, from| {
+        let _ = ui.property(
+            id,
+            neuron_client::ui::tree::Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            },
+        );
+    };
+    click(&mut ui, buttons[0]);
+    assert_eq!(asked(&mut ui), [ClientRequest::LoadAutosave]);
+    click(&mut ui, buttons[1]);
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::OpenLoadSave(load_save::MODE_STORY_STAR)]
+    );
+    click(&mut ui, buttons[2]);
+    assert_eq!(asked(&mut ui), [ClientRequest::QuitRequested]);
+    ui.reparent(id, None);
+    ui.delete_tree(id);
+    assert!(!ui.cursor_drawn, "the flag it found put back");
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::ModalTick(false), ClientRequest::NnScreenDown]
+    );
+}
+
+/// Docked with the base's infocard and an infocard map entry that lists
+/// the commodities, the help window asks the client for the base's goods
+/// (whose market the client draws); in space it asks for none.
+#[test]
+fn the_help_asks_for_the_bases_goods_when_its_entry_lists_them() {
+    use crate::client::ClientRequest;
+    let (mut ui, button) = ui();
+    let asked = |ui: &mut Ui| {
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<ClientRequest>() {
+                asked.push(*r);
+            }
+        });
+        asked
+    };
+    let input = help::HelpInput {
+        docked: true,
+        base_id: 0x1234,
+        system_name_ids: 1,
+        base_name_ids: 2,
+        base_ids_info: 3,
+        visit_flags: 0x04 | 0x08,
+        infocard: Some(help::InfocardMapEntry {
+            extra_ids: 0,
+            equipment: 0,
+            commodities: 1,
+            ships: 1,
+        }),
+    };
+    let id = help::make(&mut ui, button, input.clone()).expect("the help");
+    assert_eq!(
+        asked(&mut ui),
+        [ClientRequest::HelpGoods {
+            window: id,
+            base_id: 0x1234,
+            wanted: help::GoodsWanted {
+                commodities: true,
+                equipment: false,
+                ships: false,
+            },
+        }]
+    );
+    help::set_goods(
+        &mut ui,
+        id,
+        vec![help::GoodsSection {
+            title: 0x668,
+            lines: vec![help::GoodsLine::Priced(5, 120)],
+        }],
+    );
+    assert!(ui.widget::<help::NnHelp>(id).unwrap().goods.is_some());
+
+    let (mut ui, button) = self::ui();
+    let space = help::HelpInput {
+        docked: false,
+        ..input
+    };
+    let _ = help::make(&mut ui, button, space).expect("the help");
+    assert!(asked(&mut ui).is_empty(), "no goods in space");
+}
