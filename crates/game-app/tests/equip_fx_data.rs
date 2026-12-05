@@ -664,3 +664,136 @@ fn a_jettison_plays_the_cargo_sound_at_the_bay() {
         "in the ship's effect list"
     );
 }
+
+/// A ship that leaves its system (`StarSystem::remove_ship`: in transit,
+/// kept by the server) is announced with a type 0 `SendServerDestroyObject`
+/// the world does not hold: the client's game object alone goes
+/// (`Slot15c(true)`). `~FClientGameobj` clears its effect list while its
+/// instances stand, so each of its equipment's effects (contrails, the
+/// thruster, the engine's exhausts) is killed and frozen to the world at
+/// its pose, far from the origin, and runs out there; the record goes, its
+/// wrappers end, and the world's ship stays.
+#[test]
+fn a_ship_leaving_its_system_lets_its_trails_run_out_in_the_world() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let x = 5000.0;
+    let fighter = ship(&mut world, b"ge_fighter", b"msn_playerloadout", x);
+    let id = world.get(fighter).expect("ship").simple.id;
+    let mut receiver = game_app::receiver::ClientReceiver::new(true);
+    receiver.objects.physics_active = true;
+    let key = receiver.objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"ge_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let sync = |equip: &mut EquipFx,
+                world: &World,
+                objects: &ClientObjects,
+                effects: &mut SpaceEffects,
+                fx: &mut Hosts<Particles, RecordingSounds>| {
+        let mut cx = EquipFxCx {
+            world,
+            objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options,
+            fx,
+            dt: 1.0 / 30.0,
+            player_id: 0,
+            voices: &mut Vec::new(),
+            audio: 0,
+        };
+        equip.sync(&mut cx);
+    };
+    sync(&mut equip, &world, &receiver.objects, &mut effects, &mut fx);
+    let listed = effects
+        .object_lists
+        .get(&key.watch())
+        .map_or(0, |l| l.nodes.len());
+    assert!(listed > 0, "the fighter's equipment started its effects");
+    assert!(effects.particles.iter().all(|(_, p)| p.base.instance != -1));
+
+    // The server's `remove_ship`: in transit, announced with type 0.
+    let _ = world.leave_system(fighter).expect("in transit");
+    receiver.deliver(
+        Some(&mut world),
+        1,
+        game_sim::protocol::ToClient::Server(
+            game_sim::protocol::to_client::DestroyObject {
+                object_id: id,
+                field_04: 0,
+            }
+            .into(),
+        ),
+    );
+    assert_eq!(receiver.vanished, [key]);
+    assert!(receiver.deaths.is_empty());
+
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut destruction = game_app::destruction::Destruction::default();
+    for key in std::mem::take(&mut receiver.vanished) {
+        let mut cx = game_app::destruction::DestructionCx {
+            world: &mut world,
+            objects: &mut receiver.objects,
+            effects: &mut effects,
+            db: &db,
+            fx: &mut fx,
+            options,
+            player: None,
+            rng: &mut rng,
+        };
+        destruction.vanish(key, &mut cx);
+    }
+    assert!(receiver.objects.find(id, 0).is_none(), "the record went");
+    assert!(world.get(fighter).is_some(), "the server's ship stays");
+    sync(&mut equip, &world, &receiver.objects, &mut effects, &mut fx);
+    assert!(
+        equip.wrappers.keys().all(|&(h, _)| h != fighter),
+        "the wrappers ended"
+    );
+    // Each effect still in the set is dead and stands in the world where
+    // it was, beside the ship 5 km out.
+    let left: Vec<_> = effects.particles.iter().map(|(_, p)| p).collect();
+    assert!(!left.is_empty());
+    for p in left {
+        assert_eq!(p.base.instance, -1, "frozen to the world");
+        assert_ne!(p.base.flags & 2, 0, "dead");
+        assert!(
+            (p.base.local.translation.x - x).abs() < 50.0,
+            "at its world pose: {:?}",
+            p.base.local.translation
+        );
+    }
+}
