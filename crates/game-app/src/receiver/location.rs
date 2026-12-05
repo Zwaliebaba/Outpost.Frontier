@@ -142,9 +142,9 @@ pub struct LocationDb {
     pub bases: BTreeMap<u32, Option<BaseMirror>>,
     /// `G_LocationRooms`: every known room.
     pub rooms: BTreeMap<u32, RoomEntry>,
-    /// The last `GFMISSIONVENDORACCEPTANCE` (`NnMissionVendor::OnAcceptResult`
-    /// takes it).
-    pub vendor_acceptance: Option<MissionVendorAcceptance>,
+    /// The `GFMISSIONVENDORACCEPTANCE`s delivered since the client last
+    /// took them, in order (`NnMissionVendor::OnAcceptResult` takes each).
+    pub vendor_acceptances: Vec<MissionVendorAcceptance>,
     /// `G_MissionVendorNoMissionsReason` (`GFMISSIONVENDORWHYEMPTY`).
     pub vendor_why_empty: i32,
     /// The `RoomControlUpdateCharacter` calls, (room, key), in order, for
@@ -412,7 +412,7 @@ impl super::ClientReceiver {
             M::GfMissionVendorAcceptance(p) => {
                 if let Ok(r) = MissionVendorAcceptance::unmarshal(&mut MarshalReader::new(&p.data))
                 {
-                    db.vendor_acceptance = Some(r);
+                    db.vendor_acceptances.push(r);
                 }
             }
             M::GfUpdateNewsBroadcast(p) => {

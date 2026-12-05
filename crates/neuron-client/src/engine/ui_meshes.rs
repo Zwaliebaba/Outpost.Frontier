@@ -17,9 +17,10 @@ use neuron_core::scene::{ArchetypeId, Hardpoints, InstanceId};
 use neuron_core::vfs::{FsDesc, Host, UtfFileSystem};
 
 use crate::render::ff::device::Backend;
+use crate::render::material::MaterialId;
 use crate::render::mesh::vmesh::SharedRegistry;
 use crate::render::stack::UserFloatTable;
-use crate::ui::control::{ControlMesh, MeshLoader, UserFloats};
+use crate::ui::control::{ControlMesh, DtName, MeshLoader, UserFloats};
 
 use super::{Loaded, RenderSide, SharedLinks, SharedScene, apply_extents, load_libraries};
 
@@ -56,6 +57,52 @@ impl<B: Backend + 'static> EngineMeshLoader<B> {
             );
         }
     }
+}
+
+/// `Dt_name`, the diffuse texture's name.
+const DT_NAME: &[u8] = b"Dt_name";
+/// The string property type.
+const STRING_TYPE: u32 = 7;
+
+/// `FindMaterial(name)` of `SwappedMaterial.cpp`: the first material of
+/// group 0 (the library's map) whose name starts with `prefix`, compared
+/// without case.
+fn find_material_by_prefix<S: ?Sized>(
+    library: &crate::render::material::MaterialLibrary<S>,
+    prefix: &[u8],
+) -> Option<MaterialId> {
+    library
+        .map()
+        .values()
+        .filter_map(|e| e.material)
+        .find(|&id| {
+            library
+                .materials()
+                .get(id)
+                .and_then(|m| m.name().ok())
+                .is_some_and(|name| {
+                    name.len() >= prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix)
+                })
+        })
+}
+
+/// The indices of a material's string `Dt_name` parameters, with their
+/// values.
+fn dt_name_parameters<S: ?Sized>(
+    material: &dyn crate::render::material::Material<S>,
+) -> Vec<(u32, neuron_core::material_data::PropertyValue)> {
+    let count = material.parameter_count().unwrap_or(0);
+    (0..count)
+        .filter(|&i| {
+            material
+                .parameter_tag(i)
+                .ok()
+                .flatten()
+                .is_some_and(|tag| tag == DT_NAME)
+        })
+        .filter_map(|i| material.parameter(i).ok().map(|v| (i, v)))
+        .filter(|(_, v)| v.kind == STRING_TYPE)
+        .collect()
 }
 
 impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
@@ -99,6 +146,102 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
             self.cache.push(made);
         }
         true
+    }
+
+    fn load_material_group(&mut self, path: &[u8]) -> i32 {
+        let Some(mut fs) = self.open(path) else {
+            return -1;
+        };
+        let mut side = self.render.borrow_mut();
+        side.stack
+            .with_batcher(|b, s| {
+                let library = b.library_mut();
+                let load = library.load_library(s, &mut fs, true);
+                let group = load.group.map_or(-1, |g| g as i32);
+                library.apply_verify_group(s, group);
+                library.resolve_textures_group(s, group, 0.0);
+                group
+            })
+            .unwrap_or(-1)
+    }
+
+    fn delete_material_group(&mut self, group: i32) {
+        let mut side = self.render.borrow_mut();
+        let _ = side
+            .stack
+            .with_batcher(|b, s| b.library_mut().delete_group(s, group));
+    }
+
+    fn material_texture_name(&mut self, prefix: &[u8]) -> Option<DtName> {
+        let mut side = self.render.borrow_mut();
+        side.stack
+            .with_batcher(|b, _| {
+                let library = b.library();
+                let id = find_material_by_prefix(library, prefix)?;
+                let material = library.materials().get(id)?;
+                Some(
+                    dt_name_parameters(material)
+                        .into_iter()
+                        .last()
+                        .map_or(DtName::Missing, |(_, v)| DtName::Text(v.text)),
+                )
+            })
+            .flatten()
+    }
+
+    fn set_material_texture_name(&mut self, prefix: &[u8], name: Option<&[u8]>) -> Option<bool> {
+        let mut side = self.render.borrow_mut();
+        side.stack
+            .with_batcher(|b, s| {
+                let library = b.library_mut();
+                let id = find_material_by_prefix(library, prefix)?;
+                let mut material = library.materials_mut().take(id)?;
+                let params = dt_name_parameters(&*material);
+                for (index, mut value) in params.iter().cloned() {
+                    value.text = name.map(<[u8]>::to_vec);
+                    material.set_parameter(s, index, &value);
+                }
+                material.apply_verify(s);
+                // A material whose last reference went while it was out is
+                // dropped here.
+                drop(library.materials_mut().restore(id, material));
+                Some(!params.is_empty())
+            })
+            .flatten()
+    }
+
+    fn find_texture_record(&mut self, name: &[u8]) -> Option<usize> {
+        let mut side = self.render.borrow_mut();
+        let (textures, _) = side.stack.shading.texture_parts();
+        textures.find_texture(name, true).ok().flatten()
+    }
+
+    fn release_texture_record(&mut self, record: usize) {
+        let mut side = self.render.borrow_mut();
+        let (textures, mut pipeline) = side.stack.shading.texture_parts();
+        textures.release_record(Some(record), &mut pipeline);
+    }
+
+    fn load_swap_texture(&mut self, name: &[u8], utf_file: &[u8]) -> Option<usize> {
+        let mut fs = self.open(utf_file);
+        let mut side = self.render.borrow_mut();
+        let (textures, mut pipeline) = side.stack.shading.texture_parts();
+        let loaded = fs.as_mut().is_some_and(|fs| {
+            matches!(
+                textures.load_library(fs, name, &mut pipeline),
+                neuron_core::image::LoadOutcome::Done { result: 0, .. }
+            )
+        });
+        if loaded {
+            return textures.find_texture(name, true).ok().flatten();
+        }
+        let group = fs
+            .as_mut()
+            .and_then(|fs| textures.load_group(fs, &mut pipeline, true).group)
+            .unwrap_or(-1);
+        let record = textures.find_texture(name, true).ok().flatten();
+        textures.garbage_collect(group, &mut pipeline);
+        record
     }
 
     /// `ClientMeshLoadFromPath`: an archetype of the same name is bound
