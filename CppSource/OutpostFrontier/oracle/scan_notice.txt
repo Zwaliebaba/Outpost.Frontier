@@ -1,0 +1,68 @@
+# Oracle script (P5.11, D2023): a police patrol's cargo scan of the player, whose answer opens the
+# scan notice (IClient SendServerScanNotify, NnMissionMessageShowScanNotice: the
+# NeuroNetMissionMessage window, kind 4). The client-oracle job's FreeSave: the base's save with no
+# story mission (StoryInfo Mission = No_Mission, so no mission clamps the population), moved to
+# space in he01 at the start of its police patrol path police1 (Zone_he01_path_police1_1,
+# encounter patrolp_gov_patrol, faction he_p_grp), the new player's ship carrying five units of
+# commodity_cardamine, which he_p_grp scans for (faction_prop.ini: scan_for_cargo, scan_chance
+# 0.3). A patrol's cargo scanner (Content's FPatrolGuide, FCargoScanRoute) picks a ship near it,
+# trails it, scans its cargo and, after its comm line, asks the player's ship's get_scan_response,
+# which tells the player (SCANNOTIFY). The patrol's timing is the AI's: a tree every 300 frames to
+# frame 6492 shows when, and the script is narrowed to that dump once a run shows it.
+# No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\scan_notice.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump space
+wait 300
+tree scan-792
+wait 300
+tree scan-1092
+wait 300
+tree scan-1392
+wait 300
+tree scan-1692
+wait 300
+tree scan-1992
+wait 300
+tree scan-2292
+wait 300
+tree scan-2592
+wait 300
+tree scan-2892
+wait 300
+tree scan-3192
+wait 300
+tree scan-3492
+wait 300
+tree scan-3792
+wait 300
+tree scan-4092
+wait 300
+tree scan-4392
+wait 300
+tree scan-4692
+wait 300
+tree scan-4992
+wait 300
+tree scan-5292
+wait 300
+tree scan-5592
+wait 300
+tree scan-5892
+wait 300
+tree scan-6192
+wait 300
+tree scan-6492
+
+quit
