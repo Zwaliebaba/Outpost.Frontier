@@ -397,6 +397,10 @@ pub struct ClientReceiver {
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
+    /// The client objects a type 0 `SendServerDestroyObject` of an object
+    /// the server kept took away, for the space frame
+    /// ([`crate::destruction::Destruction::vanish`]).
+    pub vanished: Vec<crate::objects::GameobjKey>,
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
@@ -443,6 +447,7 @@ impl ClientReceiver {
             lands: Vec::new(),
             docking_camera: None,
             deaths: Vec::new(),
+            vanished: Vec::new(),
             remote_fires: Vec::new(),
             fuse_messages: Vec::new(),
             damage_messages: Vec::new(),
@@ -2176,7 +2181,10 @@ impl ClientReceiver {
     /// arms the death camera; any other object is taken over by the client
     /// (`connect(GetClientObjDb())`): in single player its record follows
     /// the world's hold (decision O64). Then its death (`Slot19c`): in
-    /// single player types 0 and 1 queue it for the space frame, which
+    /// single player a type 0 of an object the server kept (not held: a
+    /// ship that left its system) takes the client's object away
+    /// ([`Self::vanished`]); otherwise types 0 and 1 queue it for the
+    /// space frame, which
     /// lets type 0's go and explodes type 1's ([`crate::destruction`]);
     /// every death outside single player is not ported yet. Outside single
     /// player type 0's record goes.
@@ -2190,6 +2198,20 @@ impl ClientReceiver {
         };
         if info.object_id == self.player.character_id {
             self.unported_effect("SendServerDestroyObject(player)");
+        } else if self.single_player
+            && info.field_04 == 0
+            && world.is_some_and(|w| w.held_handle(info.object_id).is_none())
+            && self
+                .objects
+                .get(key)
+                .and_then(|o| o.handle)
+                .is_some_and(|h| world.is_some_and(|w| w.get(h).is_some()))
+        {
+            // The server kept the object (a ship that left its system,
+            // `StarSystem::remove_ship`): the client's game object alone goes
+            // (`Slot15c(true)`), and the world's object stays the server's.
+            self.vanished.push(key);
+            return;
         } else if self.single_player
             && let Some(held) = world.and_then(|w| w.held_handle(info.object_id))
             && let Some(o) = self.objects.get_mut(key)
