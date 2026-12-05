@@ -454,6 +454,27 @@ fn player_ship_spawn<T>(
     Some((player_system(link), spawn))
 }
 
+/// `StarSysLeave`'s environment at a jump's system switch: the dust shut
+/// down (`SpaceDustShutdown`), the star sphere, stars and lights released
+/// ([`crate::space_scene::SpaceScene::leave_system`]), the nebulae
+/// destroyed and the system's music forgotten, so the next frames load the
+/// new system's from its file (`StarSysLoadIni`) as the first frames in
+/// space do. The fields and the client objects go in
+/// [`process_pending_system_switch`].
+fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
+    let mut fx = crate::space_effects::DustFx {
+        effects: &mut app.effects,
+        db: &app.weapon_data.effects,
+        fx: &mut *weapons.fx,
+        particles: weapons.options.particles,
+    };
+    app.dust.shutdown(&mut fx);
+    app.dust_loaded = false;
+    app.nebulae = None;
+    app.music = None;
+    app.scene.leave_system();
+}
+
 /// `StarSysUpdate`'s dust (`SpaceDustUpdate`, P5.8), before its music:
 /// the system's `[Dust]` names set at the first frame
 /// (`SpaceDustSetSystemDust` from `StarSysLoadIni`), then the dust placed
@@ -1418,6 +1439,7 @@ where
         // The lanes' effect calls of the deliveries and the tick, made.
         run_lane_effects(app, link, world, &mut weapons);
         if let Some(system) = process_pending_system_switch(link, world, fields) {
+            star_sys_leave(app, &mut weapons);
             app.system = system;
         }
     }
