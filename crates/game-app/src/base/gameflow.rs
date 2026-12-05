@@ -268,6 +268,9 @@ fn with_nav_bar(
     for mark in host.take_visit_marks() {
         controller.mark_visit(mark, server);
     }
+    // A clicked character's `IServer::GFObjSelect`, which `Slot12` sends
+    // after starting its behaviour script.
+    send_obj_selects(server, host);
     for value in notify {
         notify_room_buttons(room, value, controller, host);
     }
@@ -400,6 +403,9 @@ pub(crate) fn tick_room_scene(
         run_callback(done, controller, server, host);
     }
     host.update_rooms(server.db(), &*controller);
+    // `FRoomRuntime::Update`'s start script selects its character inside
+    // the update (`RoomControlRunStartScript`).
+    send_obj_selects(server, host);
     host.update_flashlights(dt as f32);
     update_room_buttons(dt as f32, controller, host);
     // Then the props, which register after their runtime.
@@ -525,6 +531,12 @@ mod tests {
         launch: Option<crate::base::location_controller::Launch>,
         callbacks: Vec<CameraDone>,
         fade: Option<f32>,
+        /// The characters the rooms' update started the scripts of, until
+        /// taken.
+        selects: Vec<u32>,
+        /// The character the bar's step clicks (`Slot12`'s selection) and
+        /// the room notification it asks for.
+        nav_click: Option<(u32, i32)>,
     }
 
     impl LocationHost for Host {
@@ -563,8 +575,23 @@ mod tests {
             self.events.push("location change".into());
             self.location_change.take()
         }
+        fn with_nav_bar(
+            &mut self,
+            _room: u32,
+            _rooms: &dyn RoomSource,
+            _db: &LocationDb,
+            _f: &mut dyn FnMut(&mut NavBar, &mut Ui, &mut dyn NavBarCalls),
+        ) -> Vec<i32> {
+            let Some((key, notify)) = self.nav_click.take() else {
+                return Vec::new();
+            };
+            self.events.push("nav bar".into());
+            self.selects.push(key);
+            vec![notify]
+        }
         fn update_rooms(&mut self, _: &LocationDb, _: &dyn RoomSource) {
             self.events.push("rooms".into());
+            self.selects.push(9);
         }
         fn update_cinema(&mut self, room: u32, dt: f32) {
             self.events.push(format!("cinema {room} {dt}"));
@@ -573,8 +600,11 @@ mod tests {
             self.events.push(format!("room scene {room}"));
         }
         fn take_obj_selects(&mut self) -> Vec<u32> {
+            if self.selects.is_empty() {
+                return Vec::new();
+            }
             self.events.push("obj selects".into());
-            vec![9]
+            std::mem::take(&mut self.selects)
         }
         fn take_launch(&mut self) -> Option<crate::base::location_controller::Launch> {
             self.launch.take()
@@ -632,8 +662,9 @@ mod tests {
     /// The shared tick's order, which the gameflow's base frame and the
     /// intro menu's frame both make: the scripts with the whole
     /// milliseconds, the stopped sequences' server calls, the location
-    /// change, the rooms, the letterbox and fade, the scene, the
-    /// selections; the spaceflight location answers the briefing.
+    /// change, the rooms and their start scripts' selections, the
+    /// letterbox and fade, the scene, the later selections; the
+    /// spaceflight location answers the briefing.
     #[test]
     fn the_room_scene_tick_keeps_the_order_and_its_server_calls() {
         let mut server = Server::default();
@@ -654,9 +685,9 @@ mod tests {
                 "mission responses",
                 "location change",
                 "rooms",
+                "obj selects",
                 "cinema 5 0.1",
                 "room scene 5",
-                "obj selects",
             ]
         );
         assert_eq!(server.sent.len(), 3);
@@ -670,6 +701,30 @@ mod tests {
             &mut server,
             &mut host
         ));
+    }
+
+    /// A character the bar's step clicks is selected on the server right
+    /// after the step (`Slot12`'s `GFObjSelect`), before the room
+    /// notifications the step asked for.
+    #[test]
+    fn the_bars_character_click_is_selected_after_its_step() {
+        let mut server = Server::default();
+        let mut host = Host {
+            nav_click: Some((7, 3)),
+            ..Host::default()
+        };
+        let mut controller = LocationController::default();
+        controller.current_room = 5;
+        with_nav_bar(
+            &mut controller,
+            &mut server,
+            &mut host,
+            &mut |_, _, _, _| {},
+        );
+        assert_eq!(host.events, ["nav bar", "obj selects"]);
+        assert_eq!(server.sent.len(), 1);
+        assert!(server.sent[0].starts_with("GfSelectObject"));
+        assert!(host.selects.is_empty());
     }
 
     /// The base frame through the shared tick: the hold's zero time, the
@@ -712,7 +767,7 @@ mod tests {
         );
         assert_eq!(held, 8);
         assert_eq!(host.events[0], "scripts 0");
-        assert_eq!(host.events[5], "cinema 0 0");
+        assert_eq!(host.events[6], "cinema 0 0");
         host.events.clear();
         let _ = base_frame(
             &mut state,

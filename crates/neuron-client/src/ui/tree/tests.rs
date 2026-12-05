@@ -784,7 +784,7 @@ fn a_posted_command_reaches_the_services_and_queues_for_the_client() {
     let mut order = Vec::new();
     ui.drain_requests(
         &mut |_, request| match request.downcast::<PostedCommand>() {
-            Ok(posted) => order.push(posted.0),
+            Ok(posted) => order.push(posted.command),
             Err(other) => order.push(*other.downcast::<u32>().expect("the test's type")),
         },
     );

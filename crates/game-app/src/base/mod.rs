@@ -3,6 +3,7 @@
 
 pub mod character_info;
 pub mod character_object;
+pub mod equip_visuals;
 pub mod gameflow;
 pub mod hotspot;
 pub mod location;

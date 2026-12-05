@@ -278,6 +278,7 @@ fn menu_walk_runs_through_the_context() {
             audio: game_app::oracle::audio::AudioLog::new(),
             effects: Vec::new(),
             rand: Vec::new(),
+            mission: Vec::new(),
         }),
         &mut start,
         LocalServerRequest {

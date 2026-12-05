@@ -142,6 +142,29 @@ pub fn key_down(key: u32) -> bool {
     unsafe { GetKeyState(key as i32) < 0 }
 }
 
+/// `MapVirtualKeyA(vk, MAPVK_VK_TO_VSC)`: the keyboard layout's scan code
+/// of a virtual key, 0 when it has none.
+#[must_use]
+pub fn scan_code(vk: u32) -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyA};
+    // SAFETY: a plain query.
+    unsafe { MapVirtualKeyA(vk, MAPVK_VK_TO_VSC) }
+}
+
+/// `GetKeyNameTextW(lparam, buffer, 256)`: the keyboard layout's name of
+/// the key that `lparam` describes (its scan code in bits 16 to 23, the
+/// extended bit 24); `None` when it gives none.
+#[must_use]
+pub fn key_name_text(lparam: i32) -> Option<Vec<u16>> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyNameTextW;
+    let mut buffer = [0u16; 256];
+    // SAFETY: the buffer is a live, writable array; its length bounds the
+    // copy.
+    let length = unsafe { GetKeyNameTextW(lparam, &mut buffer) };
+    let length = usize::try_from(length).ok().filter(|&n| n > 0)?;
+    Some(buffer[..length.min(buffer.len())].to_vec())
+}
+
 /// Whether a key is down now (`GetAsyncKeyState < 0`).
 pub(crate) fn key_down_now(key: u32) -> bool {
     // SAFETY: a plain query.

@@ -327,6 +327,7 @@ fn the_opening_reaches_the_first_base_on_the_cpp_clients_frames() {
             audio: game_app::oracle::audio::AudioLog::new(),
             effects: Vec::new(),
             rand: Vec::new(),
+            mission: Vec::new(),
         }),
         &mut start,
         LocalServerRequest {

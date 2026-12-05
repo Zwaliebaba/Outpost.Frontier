@@ -114,8 +114,9 @@ impl PreferencesState {
             0x584 if row >= 0 => ui.services.play_ui_sound_slot_flag1(0x22),
             0x538 if row >= 0 => ui.services.play_ui_sound_slot_flag1(0x1f),
             0x539 if row >= 0 => {
-                // The preview plays only when no background music is bound.
-                if !self.ctx.background_music {
+                // The preview plays only when no background music is bound
+                // (`BindClientBackgroundMusic`, asked now).
+                if !ui.services.background_music_bound() {
                     ui.services.play_ui_sound_slot_flag1(0x20);
                 }
             }

@@ -46,6 +46,7 @@ use neuron_core::math::{Matrix, Transform, Vector, mul_transform, transpose_tran
 use neuron_core::scene::InstanceId;
 
 use super::character_object::SharedCharacter;
+use super::equip_visuals::{EquipVisuals, LoadoutItem};
 use super::market::{ClientMarket, collect_category};
 use super::room_data::{Frame, RoomCamera, RoomData};
 use crate::engine_instance::{InstanceEngine, LoadedInstance, ScriptSet, instance_matrix};
@@ -102,6 +103,11 @@ pub struct RuntimeProp {
     pub layer: u8,
     /// `+0x18`: the record's render type.
     pub render: i32,
+    /// `+0x13`: the archetype companion's `envmap_material` is not empty
+    /// (a prop of an archetype, a ship on a pad), so that
+    /// `RoomControlDrawObject` draws it environment-mapped while perf
+    /// slot 0 is above 0.
+    pub env_map: bool,
     /// Its engine instance's load (`+0x30`), when the prop was found and
     /// the runtime had an engine.
     pub loaded: Option<LoadedInstance>,
@@ -264,6 +270,10 @@ pub struct RoomShip {
     pub shadow_height: f32,
     /// The model and the room object's flags, as a prop carries them.
     pub object: RuntimeProp,
+    /// The loadout's models on its hardpoints (`Visuals`): the player's
+    /// equipment while the `ship_loadouts` slider is on, a package's
+    /// addons always.
+    pub equipment: EquipVisuals,
 }
 
 /// A room's runtime, its data side.
@@ -295,6 +305,9 @@ pub struct RoomRuntime {
     /// The room's ambient colour (`RoomData` `+0xd8`), which
     /// `CollectRoomLights` reads.
     pub room_ambient: [f32; 3],
+    /// The room's shadow light is on (`RoomData` `+0xe4`,
+    /// `bShadowLight`), which `RoomControlDrawShadow` asks.
+    pub shadow_light: bool,
     /// `+0x500`.
     pub camera: ViewCamera,
     /// `+0x1338` to `+0x13a4`: the camera's move.
@@ -506,6 +519,9 @@ pub struct RuntimeInputs<'a> {
     pub market: Option<&'a ClientMarket>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// `GetPlayerEquipDescList`: the player's equipment, which the
+    /// player's ship on its pad shows.
+    pub player_equipment: &'a [LoadoutItem],
     /// The render surface's width and height (`RoomCameraCreate`'s
     /// viewport).
     pub surface: (u32, u32),
@@ -661,7 +677,7 @@ fn resolve_prop(
     category: i32,
     base: u32,
     game: &GameData,
-) -> (u32, bool, Option<Vec<u8>>, Vec<Vec<u8>>) {
+) -> (u32, bool, Option<Vec<u8>>, Vec<Vec<u8>>, bool) {
     let shown = String::from_utf8_lossy(template).into_owned();
     match category {
         0 | 5 | 6 => {
@@ -690,6 +706,7 @@ fn resolve_prop(
                 record.is_some(),
                 record.map(|r| r.mesh.clone()),
                 materials,
+                false,
             )
         }
         1..=4 => {
@@ -717,14 +734,17 @@ fn resolve_prop(
                         .collect()
                 })
                 .unwrap_or_default();
+            // `+0x13`: the companion's `envmap_material` is not empty.
+            let env_map = root.is_some_and(|r| !game.strings.get(r.envmap_material).is_empty());
             (
                 id,
                 root.is_some(),
                 root.map(|r| game.strings.get(r.da_archetype).to_vec()),
                 materials,
+                env_map,
             )
         }
-        _ => (0, false, None, Vec::new()),
+        _ => (0, false, None, Vec::new(), false),
     }
 }
 
@@ -782,7 +802,7 @@ pub fn load_prop(
     engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
 ) -> RuntimeProp {
-    let (id, found, mesh, materials) = resolve_prop(template, category, base, game);
+    let (id, found, mesh, materials, env_map) = resolve_prop(template, category, base, game);
     let mut scripts = ScriptSet::default();
     let mut entries = Vec::new();
     let loaded = engine.and_then(|engine| {
@@ -813,6 +833,7 @@ pub fn load_prop(
         light_group: 0,
         layer: 0,
         render: 0,
+        env_map,
         loaded,
         scripts,
         entries,
@@ -893,10 +914,11 @@ fn ship_objects(
     let sale = pads.pads.iter().enumerate().filter_map(|(i, p)| {
         let package = game.goods.find_by_id(p.sale)?;
         let hull = game.goods.find_by_id(package.hull_good_id)?;
-        Some((i, false, hull.ship_arch_id))
+        Some((i, false, hull.ship_arch_id, Some(package)))
     });
+    let player = player.map(|(i, player, archetype)| (i, player, archetype, None));
     let mut out = Vec::new();
-    for (pad, player, archetype) in player.into_iter().chain(sale) {
+    for (pad, player, archetype, package) in player.into_iter().chain(sale) {
         let Some(place) = room.ships.get(pad) else {
             continue;
         };
@@ -907,8 +929,26 @@ fn ship_objects(
             engine.as_deref_mut(),
             reports,
         );
+        let mut equipment = EquipVisuals::default();
         if let (Some(engine), Some(instance)) = (engine.as_deref_mut(), object.instance()) {
             place_on_mount(engine, instance, &place.frame);
+            // `Visuals.Populate` and `AttachAll`: the player's list with
+            // the `ship_loadouts` slider (`FObjectShip::RebuildModel`), a
+            // package's first addon list without it
+            // (`FDealerShipObject::Load`).
+            equipment.populate(engine, instance);
+            let items: Vec<LoadoutItem> = match package {
+                Some(package) => package
+                    .addon_low
+                    .iter()
+                    .map(|d| LoadoutItem::from_desc(d, game))
+                    .collect(),
+                None if game.rtc_slider.is_enabled(b"ship_loadouts", reports) => {
+                    inputs.player_equipment.to_vec()
+                }
+                None => Vec::new(),
+            };
+            equipment.attach_all(&items, game, engine, reports);
         }
         object.light_group = 3;
         let y = place.frame.pos[1];
@@ -924,6 +964,7 @@ fn ship_objects(
             archetype,
             shadow_height,
             object,
+            equipment,
         });
     }
     out
@@ -959,6 +1000,10 @@ fn load_ship_model(
         let mesh = mesh.as_deref()?;
         Some(engine.load_instance(mesh, None, &materials, Some(&mut entries), reports))
     });
+    // `+0x13`: the companion's `envmap_material` is not empty, set once
+    // the model loaded.
+    let env_map = loaded.as_ref().is_some_and(|l| l.instance.is_some())
+        && root.is_some_and(|r| !game.strings.get(r.envmap_material).is_empty());
     RuntimeProp {
         name: name.to_vec(),
         template: Vec::new(),
@@ -975,6 +1020,7 @@ fn load_ship_model(
         light_group: 0,
         layer: 0,
         render: 0,
+        env_map,
         loaded,
         scripts: ScriptSet::default(),
         entries,
@@ -1082,6 +1128,7 @@ pub fn create(
         frame_ambient: [0.0; 3],
         single_light: None,
         room_ambient: room.ambient_color,
+        shadow_light: room.shadow_light.on,
         camera,
         placements,
         characters: [None; CHARACTER_SLOTS],
@@ -1253,6 +1300,11 @@ impl RoomRuntime {
     pub fn destroy(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
         for object in self.character_objects.iter_mut().filter_map(Option::take) {
             object.borrow_mut().destroy(engine);
+        }
+        // `~FDealerShipObject` and `~FObjectShip`: the loadout's models
+        // (`Visuals.Clear`) before the ship's.
+        for ship in &mut self.ships {
+            ship.equipment.clear(engine);
         }
         let ships = self.ships.iter_mut().map(|s| &mut s.object);
         for prop in self.props.iter_mut().chain(ships) {
@@ -1462,6 +1514,7 @@ mod tests {
             game: &game,
             market: None,
             player_ship_archetype: 5,
+            player_equipment: &[],
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
@@ -1500,6 +1553,7 @@ mod tests {
         // Without a ship the player's pad is found but stays empty.
         let inputs = RuntimeInputs {
             player_ship_archetype: 0,
+            player_equipment: &[],
             ..inputs
         };
         let r = create(70, 7, &room, &inputs, None, &mut reports);
@@ -1514,6 +1568,7 @@ mod tests {
             game: &game,
             market: None,
             player_ship_archetype: 0,
+            player_equipment: &[],
             surface: (1024, 768),
         };
         let mut reports = Reports::default();

@@ -381,6 +381,12 @@ fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord) -> bool {
         return crate::neuronet::mission_vendor::on_event(ui, node, msg);
     }
     if ui
+        .widget::<crate::neuronet::ship_trader::NnShipTrader>(node)
+        .is_some()
+    {
+        return crate::neuronet::ship_trader::on_event(ui, node, msg);
+    }
+    if ui
         .widget::<crate::neuronet::scanner::NnScanner>(node)
         .is_some()
     {
@@ -553,18 +559,19 @@ pub fn dispatch_serving(
     served(ui, true)
 }
 
-/// `HudPostCommand(msg, 0)`: the record cleared but for the modifiers
-/// (the live keys' in the reference; here the last routed input's, which
-/// the router sets with the live modifiers) and the posted flag, then
-/// `HudDispatchCommand(msg, 0)` with the client's requests served. Whether
-/// a handler took it.
+/// `HudPostCommand(msg, skip_mods)`: unless `skip_mods`, the record
+/// cleared but for the modifiers (the live keys' in the reference; here the
+/// last routed input's, which the router sets with the live modifiers) and
+/// the posted flag; then `HudDispatchCommand(msg, 0)` with the client's
+/// requests served. Whether a handler took it.
 pub fn post_command(
     ui: &mut Ui,
     events: &RefCell<HudEvents>,
     msg: u32,
+    skip_mods: bool,
     serve: Option<&mut neuron_client::ui::tree::Serve<'_>>,
 ) -> bool {
-    {
+    if !skip_mods {
         let mut events = events.borrow_mut();
         let modifiers = events.record.modifiers;
         events.record = HudRecord {
@@ -607,6 +614,12 @@ impl UiServices for EventServices {
     }
     fn play_sound_arch(&mut self, name: &[u8]) {
         self.inner.play_sound_arch(name);
+    }
+    fn start_sound_arch(&mut self, name: &[u8]) {
+        self.inner.start_sound_arch(name);
+    }
+    fn stop_sound_arch(&mut self, name: &[u8]) {
+        self.inner.stop_sound_arch(name);
     }
     fn posted_command(&mut self, command: u32) {
         self.inner.posted_command(command);
@@ -652,6 +665,9 @@ impl UiServices for EventServices {
     }
     fn knowledge_map_reveal(&mut self, ids: u32) {
         self.inner.knowledge_map_reveal(ids);
+    }
+    fn background_music_bound(&mut self) -> bool {
+        self.inner.background_music_bound()
     }
     fn fmt_name_ids(&self, tag: u16, id: u32) -> Option<u32> {
         self.inner.fmt_name_ids(tag, id)
@@ -748,7 +764,13 @@ mod tests {
             down: false,
             ..HudRecord::default()
         };
-        assert!(post_command(&mut ui, &events, USER_SCREEN_SHOT, None));
+        assert!(post_command(
+            &mut ui,
+            &events,
+            USER_SCREEN_SHOT,
+            false,
+            None
+        ));
         let e = events.borrow();
         assert_eq!(e.main.screen_shots, 1);
         assert_eq!(
@@ -761,7 +783,26 @@ mod tests {
         );
         drop(e);
         // Nothing takes an unregistered command.
-        assert!(!post_command(&mut ui, &events, 0x3333, None));
+        assert!(!post_command(&mut ui, &events, 0x3333, false, None));
+    }
+
+    /// `HudPostCommand(msg, 1)`: the record is kept as the posting handler
+    /// read it (the steering keys' posts).
+    #[test]
+    fn a_post_that_skips_the_modifiers_keeps_the_record() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        let record = HudRecord {
+            key: 0x41,
+            modifiers: 1,
+            message: WM_KEYDOWN,
+            down: false,
+            ..HudRecord::default()
+        };
+        events.borrow_mut().record = record;
+        assert!(post_command(&mut ui, &events, USER_SCREEN_SHOT, true, None));
+        assert_eq!(events.borrow().main.screen_shots, 1);
+        assert_eq!(events.borrow().record, record);
     }
 
     /// The interface with the arrival caption's class, and the caption.

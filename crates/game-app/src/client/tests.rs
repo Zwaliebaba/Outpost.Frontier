@@ -108,6 +108,7 @@ fn oracle(script: &str) -> OracleRun {
         audio: crate::oracle::audio::AudioLog::new(),
         effects: Vec::new(),
         rand: Vec::new(),
+        mission: Vec::new(),
     }
 }
 
@@ -118,6 +119,19 @@ fn run_with(
     script: &str,
     calls: &Calls,
     starter: StartLocalServer<'_>,
+    test: impl for<'a> FnOnce(&mut ClientStates<Cx<'a>>, &mut Cx<'a>),
+) {
+    run_with_prefs(ui, script, calls, starter, |_| {}, test);
+}
+
+/// [`run_with`], `prefs` first changing the client's preferences (as the
+/// start-up's load of `PerfOptions.ini` would) before state 6.
+fn run_with_prefs(
+    ui: Ui,
+    script: &str,
+    calls: &Calls,
+    starter: StartLocalServer<'_>,
+    prefs: impl FnOnce(&mut crate::perf_options::PerfOptions),
     test: impl for<'a> FnOnce(&mut ClientStates<Cx<'a>>, &mut Cx<'a>),
 ) {
     let _ = calls;
@@ -133,6 +147,7 @@ fn run_with(
             t
         }),
     );
+    prefs(&mut cx.core.preferences.perf);
     let mut states = client_states();
     states.enter(&mut cx, 6);
     test(&mut states, &mut cx);
@@ -210,9 +225,41 @@ fn start_up_enters_the_intro_and_logs_in() {
     );
     let calls = calls.borrow();
     assert_eq!(calls[..3], ["start", "connect", "login"]);
-    // The difficulty follows the login, then the list is asked for.
-    assert!(calls[3].starts_with("ReqDifficultyScale"));
+    // The difficulty follows the login, then the list is asked for:
+    // `GetPerfOptionSlot(6)`, 0 while `DIFFICULTY_SCALE` was never applied.
+    assert_eq!(
+        calls[3],
+        "ReqDifficultyScale(ReqDifficultyScale { value: 0.0 })"
+    );
     assert_eq!(calls[4], "character info");
+}
+
+/// The single-player login asks the server for the applied
+/// `DIFFICULTY_SCALE` (`LoginToServer`'s `GetPerfOptionSlot(6)`): `optlist.ini`
+/// seeds it to 0.02 (its default 2 times 0.01), which the server's damage
+/// to the player's ship then scales by.
+#[test]
+fn the_login_asks_for_the_applied_difficulty_scale() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with_prefs(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |perf| {
+            let index =
+                crate::perf_options::PerfOptions::find(b"DIFFICULTY_SCALE").expect("the option");
+            perf.options[index].value = 0.02;
+            perf.apply_changed();
+        },
+        |_, _| {},
+    );
+    let calls = calls.borrow();
+    assert_eq!(
+        calls[3],
+        "ReqDifficultyScale(ReqDifficultyScale { value: 0.02 })"
+    );
 }
 
 #[test]
@@ -412,8 +459,14 @@ fn the_space_entry_makes_the_neuronet_bar_before_the_servers_part() {
     crate::neuronet::register(&mut ui.factory);
     run_with(ui, "quit\n", &calls, &mut start, |_, cx| {
         let mut space = SpaceEnvironment::default();
+        assert!(!cx.core.loading_screen.started);
         // No answer to the ship request: the entry fails after the bar.
         assert!(!space.init(cx, 0));
+        // `InitSpaceState`'s `LoadingScreenStart`: started, its frame
+        // drawn (none presented without an engine).
+        assert!(cx.core.loading_screen.started);
+        assert!(cx.core.loading_screen.clear);
+        assert_eq!(cx.core.loading_screen.presented, 0);
         let bar = cx.core.nn_main_button.expect("the NeuroNet bar");
         assert_eq!(cx.interface.node(bar).unwrap().name(), b"NN_MainButton");
         assert!(space.hud.is_none(), "no HUD without a launch");
@@ -883,7 +936,7 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
                 "{:#?}",
                 &run.audio.lines[before..]
             );
-            assert!(cx.core.sound_pauses.is_empty());
+            assert!(cx.core.services.borrow().sound_requests.is_empty());
             // The windows read the resume at once (D1230's fix).
             assert!(!cx.interface.services.skip_local_server_tick());
             assert!(!cx.core.cursor_drawn);
@@ -913,7 +966,7 @@ fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
         let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
         for (pause, single) in [(true, true), (true, true), (false, true), (false, true)] {
             if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, single) {
-                cx.core.sound_pauses.push(sounds);
+                cx.core.services.borrow_mut().push_pause(sounds);
             }
             apply_sound_pauses(cx);
         }
@@ -925,7 +978,7 @@ fn the_tick_pauses_first_and_last_change_pause_and_resume_the_sounds() {
         let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
         for pause in [true, false] {
             if let Some(sounds) = cx.core.clock.set_server_tick_pause(pause, false) {
-                cx.core.sound_pauses.push(sounds);
+                cx.core.services.borrow_mut().push_pause(sounds);
             }
             apply_sound_pauses(cx);
         }
@@ -1166,6 +1219,27 @@ fn an_unclaimed_press_docked_shows_the_click_hint() {
     });
 }
 
+/// `IntroFocus::Resize` after a new display mode:
+/// `ResetGameflowRoomLetterbox`, the letterbox's camera forgotten so its
+/// next update sets the room camera's viewport over the new surface.
+#[test]
+fn the_intros_resize_resets_the_room_letterbox() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            assert_eq!(states.current(), Some(EnvironmentKind::IntroFocus));
+            cx.core.cinema.letterbox.last_camera = Some(3);
+            states.resize_current(cx, 1280, 720);
+            assert_eq!(cx.core.cinema.letterbox.last_camera, None);
+        },
+    );
+}
+
 /// The Load Game page's rows (`roster_rows`): a record's ship and system
 /// names come from the game data `ShowDetails` reads; a record without a
 /// ship archetype, or whose ship or system the data does not know, has
@@ -1201,5 +1275,100 @@ fn the_roster_names_only_what_the_data_knows() {
         // Without the game data, none either.
         let rows = roster_rows(cx.core.link.as_ref(), None, ui);
         assert!(rows.iter().all(|r| r.details.ship_name.is_none()));
+    });
+}
+
+/// The pause menu's load row (`OpenNnLoadSave(1)`): the window opens in its
+/// mode over the character list the login manager asks for now (the test
+/// server answers status 3 with no records, so no row).
+#[test]
+fn the_pause_menus_load_row_opens_the_load_and_save_window() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let ui = cx.interface.ui().unwrap();
+        cx.core
+            .request_parts()
+            .serve(ui, None, Box::new(ClientRequest::OpenLoadSave(1)));
+        let ui = cx.interface.ui().unwrap();
+        let id = crate::neuronet::load_save::find(ui).expect("the window");
+        let window = ui
+            .widget::<crate::neuronet::load_save::NnLoadSave>(id)
+            .unwrap();
+        assert_eq!(window.input.mode, 1);
+        assert!(window.input.roster.rows.is_empty());
+    });
+}
+
+/// The pause menu's options row (`OpenPreferences`): the in-game
+/// preferences window opens at the next interface update with the client's
+/// context, holds the server's tick (`NnModalPauseGame`) and raises the
+/// NeuroNet screen; once it closes it resumes the game and the client
+/// deletes it.
+#[test]
+fn the_pause_menus_options_row_opens_the_in_game_preferences_window() {
+    use crate::nn_preferences::NnPreferences;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        assert!(!cx.core.clock.server_tick_paused());
+        cx.core.services.borrow_mut().open_preferences = true;
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        let id = ui.find_by_name(b"NN_Preferences").expect("the window");
+        assert!(ui.widget::<NnPreferences>(id).unwrap().state.in_game);
+        assert!(cx.core.nn_screen_up);
+        assert!(cx.core.clock.server_tick_paused());
+        // Main Menu in game: closed, the screen down.
+        {
+            let w = ui.widget_mut::<NnPreferences>(id).unwrap();
+            w.state.closed = true;
+            w.state.screen_up = false;
+        }
+        cx.update_interface(0.01);
+        let ui = cx.interface.ui().unwrap();
+        assert!(ui.find_by_name(b"NN_Preferences").is_none());
+        assert!(!cx.core.nn_screen_up);
+        assert!(!cx.core.clock.server_tick_paused());
+    });
+}
+
+/// The options screen's edits reach the applies (`SetPerfOptionValue`): each option
+/// whose applied value moved is queued, with its new value, for the main
+/// loop's engine and window applies, and the space state's options are due;
+/// an edit that moves no applied value queues nothing.
+#[test]
+fn the_options_screens_moved_options_are_queued_for_their_applies() {
+    use crate::intro::menu::MenuHost;
+    use crate::perf_options::PerfOptions;
+
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let textures = PerfOptions::find(b"high_detail_textures").expect("the option");
+        let gamma = PerfOptions::find(b"gamma_ramp").expect("the option");
+        let mut state = crate::nn_preferences::PreferencesState::default();
+        state.ctx.perf = cx.core.preferences.perf.clone();
+        assert!(state.ctx.perf.set_value(textures, 0.25));
+        assert!(state.ctx.perf.set_value(gamma, 0.5));
+        state.changes.client = true;
+        cx.core.preferences_changed(&mut state);
+        let mut expected = vec![(textures, 0.25), (gamma, 0.5)];
+        expected.sort_by_key(|&(i, _)| i);
+        assert_eq!(
+            std::mem::take(&mut cx.core.services.borrow_mut().perf_applies),
+            expected
+        );
+        assert!(cx.core.space_perf_due);
+        assert_eq!(
+            cx.core.preferences.perf.applied(b"high_detail_textures"),
+            Some(0.25)
+        );
+
+        cx.core.space_perf_due = false;
+        state.changes.client = true;
+        cx.core.preferences_changed(&mut state);
+        assert!(cx.core.services.borrow().perf_applies.is_empty());
+        assert!(!cx.core.space_perf_due);
     });
 }
