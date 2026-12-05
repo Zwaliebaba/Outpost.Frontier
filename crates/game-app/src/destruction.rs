@@ -159,7 +159,8 @@ impl Destruction {
     /// `Slot15c(true)` of an object the server kept (a ship that left its
     /// system): `~FClientGameobj` clears its effect list while its
     /// instances still stand (each effect killed, frozen to the world at
-    /// its pose, and released), and the client's record goes; the world's
+    /// its pose, and released; one the world has removed since is
+    /// detached first, D1416), and the client's record goes; the world's
     /// object stays the server's.
     pub fn vanish(&mut self, key: GameobjKey, cx: &mut DestructionCx<'_>) {
         {
@@ -169,10 +170,7 @@ impl Destruction {
                 lod: None,
                 fields: None,
             };
-            let fx = &mut *cx.fx;
-            cx.effects.with_object_list(key.watch(), |effects, list| {
-                list.clear(None, effects, &host, fx);
-            });
+            cx.effects.clear_object_list(key.watch(), &host, cx.fx);
         }
         let _ = cx.objects.unregister(key);
     }
