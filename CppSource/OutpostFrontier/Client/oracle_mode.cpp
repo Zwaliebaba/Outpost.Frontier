@@ -703,15 +703,37 @@ namespace
         return true;
     }
 
+    // Whether Text contains Needle, ignoring ASCII case (an empty Needle never matches; a null
+    // Text never does).
+    bool ContainsNoCase(char const* Text, std::string const& Needle)
+    {
+        if (Text == nullptr || Needle.empty())
+            return false;
+        std::string Lower(Text);
+        std::string Want(Needle);
+        for (size_t Index = 0; Index < Lower.size(); ++Index)
+            Lower[Index] = static_cast<char>(tolower(static_cast<unsigned char>(Lower[Index])));
+        for (size_t Index = 0; Index < Want.size(); ++Index)
+            Want[Index] = static_cast<char>(tolower(static_cast<unsigned char>(Want[Index])));
+        return Lower.find(Want) != std::string::npos;
+    }
+
     // clickchar <key> (P5.9): the current room's first character object with the record key,
     // the software cursor on its hotspot's centre (Rect::get_center), and a left button-down there
     // through the gameflow's hotspot tracking. The note is whether a hotspot took the click.
+    // clickchar script:<text> (P5.11): the same for the room's first character whose idle script
+    // (CharacterProperties::Script) contains the text, ignoring case -- a character the two
+    // clients may key differently (Mission_01a's Juni in the Equipment room).
     bool DoClickChar(std::string const& Rest, std::string* Note)
     {
         unsigned Key = 0;
-        if (!ParseUnsigned(Rest, &Key))
+        std::string ScriptText;
+        bool const bByScript = Rest.compare(0, 7, "script:") == 0;
+        if (bByScript)
+            ScriptText = Trim(Rest.substr(7));
+        if (bByScript ? ScriptText.empty() : !ParseUnsigned(Rest, &Key))
         {
-            *Note = "usage: clickchar <key>";
+            *Note = "usage: clickchar <key> | clickchar script:<text>";
             return false;
         }
         unsigned const Room = GetClientLocationCurrentRoom();
@@ -720,7 +742,10 @@ namespace
         for (std::list<FRoomObject*>::iterator It = Objects.begin(); It != Objects.end(); ++It)
         {
             FCharacterObject* const Character = dynamic_cast<FCharacterObject*>(*It);
-            if (Character == nullptr || Character->Props.Key != Key || Character->Owner == nullptr)
+            if (Character == nullptr || Character->Owner == nullptr)
+                continue;
+            if (bByScript ? !ContainsNoCase(Character->Props.Script, ScriptText)
+                          : Character->Props.Key != Key)
                 continue;
             if (GetRoomRuntimeRoomId(Character->Owner) != Room)
                 continue;
@@ -739,12 +764,19 @@ namespace
         int const Point[2] = {X, Y};
         bool const bHit = OracleClickHotspotAt(Point);
         *Note = bHit ? "hit=1" : "hit=0";
+        if (bByScript)
+        {
+            // the key the text found.
+            char Text[32];
+            sprintf(Text, " key=%u", Found->Props.Key);
+            *Note += Text;
+        }
         return true;
     }
 
     // charpos (P5.9): each character of the current room, as its last update left it -- its record
-    // key, its engine instance's position and its hotspot's rectangle -- as a charpos layout
-    // record; the note counts them.
+    // key, its idle script and placement name (P5.11), its engine instance's position and its
+    // hotspot's rectangle -- as a charpos layout record; the note counts them.
     bool DoCharPos(std::string* Note)
     {
         unsigned const Room = GetClientLocationCurrentRoom();
@@ -763,6 +795,8 @@ namespace
             J.Str("rec", "charpos");
             J.Uint("room", Room);
             J.Uint("key", Character->Props.Key);
+            J.Str("script", Character->Props.Script);
+            J.Str("name", Character->Props.NameAnsi);
             // (-1 is the character's no-instance value.)
             void* const Instance = Character->GetEngineInstance();
             bool const bInstance = Instance != reinterpret_cast<void*>(static_cast<intptr_t>(-1));
