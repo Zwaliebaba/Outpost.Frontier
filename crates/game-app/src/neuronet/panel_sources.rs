@@ -79,6 +79,8 @@ pub struct PanelFrame<'a> {
     /// The player's system in space (`GetPlayerStarSystemIdbaseline`), 0
     /// for none.
     pub space_system: u32,
+    /// The ship view's model of the player's ship, `None` for none.
+    pub ship_model: Option<&'a Rc<super::ship_hardpoints::ShipModel>>,
     /// `SinglePlayer()`.
     pub single_player: bool,
     /// The vibe store with the reputation registry its reads use (in
@@ -166,11 +168,11 @@ impl PanelSources {
         // The docked base's market view and system object, once per load.
         if !docked {
             self.base = None;
-        } else if self
-            .base
-            .as_ref()
-            .is_none_or(|b| b.base_id != frame.base_id || b.loads != frame.base_loads)
-        {
+        } else if self.base.as_ref().is_none_or(|b| {
+            b.base_id != frame.base_id
+                || b.loads != frame.base_loads
+                || b.market.as_ref().map(|v| &v.market) != frame.market
+        }) {
             self.base = Some(BaseSources {
                 base_id: frame.base_id,
                 loads: frame.base_loads,
@@ -236,6 +238,27 @@ impl PanelSources {
         inventory.max_player_ammo = data.map_or(0, |d| d.constants.general.max_player_ammo);
         inventory.rank_level = player.map_or(0, |p| p.rank_level);
         inventory.base_feeling = self.base_feeling(frame, system);
+        let ship = data.and_then(|d| d.archetypes.ships.get(&inventory.ship_arch_id));
+        inventory.hold_size = ship.map_or(0.0, |s| s.hold_size);
+        inventory.packed_limits = ship.map(|s| (s.nanobot_limit, s.shield_battery_limit));
+        let records = player.map_or(&[][..], |p| &p.equipment[..]);
+        inventory.cargo_used = data.map_or(0.0, |d| cargo_space_occupied(d, records));
+        inventory.carried = data.map_or_else(Default::default, |d| carried_counts(d, records));
+        let market = frame.market;
+        inventory.loadout = data.map_or_else(Vec::new, |d| loadout_rows(d, records, market));
+        inventory.ammo_views = data.map_or_else(Default::default, |d| {
+            inventory
+                .loadout
+                .iter()
+                .filter_map(|r| r.ammo)
+                .map(|ammo| (ammo, super::market::item_view(d, ammo, market)))
+                .collect()
+        });
+        if let Some(model) = frame.ship_model
+            && !Rc::ptr_eq(model, &inventory.ship_model)
+        {
+            inventory.ship_model = Rc::clone(model);
+        }
 
         if let Some(model) = frame.story_star {
             if self.history_generation != Some(model.history_generation) {
@@ -342,3 +365,113 @@ impl PanelSources {
 
 #[cfg(test)]
 mod tests;
+
+/// `EquipDescList::get_cargo_space_occupied` over the player's records:
+/// each cargo-bay line's count times its archetype's volume (0 for an
+/// unknown one, D116), added to a float total stored after each line.
+fn cargo_space_occupied(
+    data: &game_sim::data::config::GameData,
+    records: &[game_sim::protocol::records::EquipRecord],
+) -> f32 {
+    let mut total = 0.0f32;
+    for r in records {
+        if !r.hardpoint.is_empty() || r.arch_id == 0 {
+            continue;
+        }
+        let volume = data
+            .archetypes
+            .equipment
+            .get(&r.arch_id)
+            .map_or(0.0, |e| e.volume);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            total = (f64::from(r.count) * f64::from(volume) + f64::from(total)) as f32;
+        }
+    }
+    total
+}
+
+/// Of each archetype in `records`, the count of the item
+/// `find_matching_cargo(arch, 0, 1.0f)` finds: a combinable good's first
+/// item (no record is a mission item); otherwise the unmounted item whose
+/// health is closest to 1 (the first of equal ones; the difference is
+/// compared unrounded with the best so far, which starts at 2 and is
+/// stored as a float).
+fn carried_counts(
+    data: &game_sim::data::config::GameData,
+    records: &[game_sim::protocol::records::EquipRecord],
+) -> std::collections::BTreeMap<u32, i32> {
+    let mut out = std::collections::BTreeMap::new();
+    for arch in records.iter().map(|r| r.arch_id) {
+        if out.contains_key(&arch) {
+            continue;
+        }
+        let found = if data.goods.arch_is_combinable(arch) {
+            records.iter().find(|r| r.arch_id == arch && r.count >= 0)
+        } else {
+            let mut best = None;
+            let mut best_diff = 2.0f32;
+            for r in records {
+                if r.arch_id != arch || r.equipped != 0 {
+                    continue;
+                }
+                let diff = 1.0 - f64::from(r.health);
+                if diff < f64::from(best_diff) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        best_diff = diff as f32;
+                    }
+                    best = Some(r);
+                }
+            }
+            best
+        };
+        if let Some(r) = found {
+            out.insert(arch, r.count);
+        }
+    }
+    out
+}
+
+/// A launcher's projectile (`ProjectileArchetype` of a gun, mine dropper or
+/// countermeasure dropper), when it names one.
+fn launcher_ammo(data: &game_sim::data::config::GameData, arch_id: u32) -> Option<u32> {
+    use game_sim::data::archetype::equipment::EquipmentKind;
+    let projectile = match &data.archetypes.equipment.get(&arch_id)?.kind {
+        EquipmentKind::Gun(g) => g.launcher.projectile_archetype,
+        EquipmentKind::MineDropper(l) => l.projectile_archetype,
+        EquipmentKind::CounterMeasureDropper { launcher, .. } => launcher.projectile_archetype,
+        _ => return None,
+    };
+    (projectile != 0).then_some(projectile)
+}
+
+/// The player's list as the inventory's rows read it: each record's
+/// archetype view, count, health and equipped byte (no mission flag), and
+/// whether a launcher of the list fires it (`NnListHasLauncherFor`: the
+/// launcher's projectile resolves to an equipment archetype of that id).
+fn loadout_rows(
+    data: &game_sim::data::config::GameData,
+    records: &[game_sim::protocol::records::EquipRecord],
+    market: Option<&crate::base::market::ClientMarket>,
+) -> Vec<super::inventory::LoadoutRow> {
+    let fired: Vec<u32> = records
+        .iter()
+        .filter_map(|r| launcher_ammo(data, r.arch_id))
+        .filter(|ammo| data.archetypes.equipment.contains_key(ammo))
+        .collect();
+    records
+        .iter()
+        .map(|r| super::inventory::LoadoutRow {
+            id: r.id,
+            view: super::market::item_view(data, r.arch_id, market),
+            count: r.count,
+            health: r.health,
+            equipped: r.equipped != 0,
+            mission: false,
+            has_launcher: fired.contains(&r.arch_id),
+            ammo: launcher_ammo(data, r.arch_id),
+            hardpoint: crate::base::equip_visuals::LoadoutItem::from_record(r).hardpoint,
+        })
+        .collect()
+}

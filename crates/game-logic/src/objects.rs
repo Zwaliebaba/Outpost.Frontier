@@ -231,12 +231,33 @@ impl ServerObjects {
     }
 }
 
+/// `EqObj_PlayerOfShip`: the player whose current ship the object is (its
+/// owner's slot, when that slot's ship is this object).
+#[must_use]
+pub fn player_of_ship<'p>(
+    world: &World,
+    players: &'p neuron_server::session::SessionTable<crate::player::PlayerData>,
+    h: ObjHandle,
+) -> Option<&'p crate::player::PlayerData> {
+    let o = world.get(h)?;
+    let slot = players.get(o.simple.owner_player)?;
+    (slot.ship_object_id == o.simple.id).then_some(slot)
+}
+
 /// `damage_state` for the world's damage computation: the invincibility
 /// `is_damage_blocked` answers for a list whose inflictor belongs to
 /// `inflictor_owner`, with its loss (the computation tests the cause
-/// itself).
+/// itself), and for a player's current ship the player's difficulty scale
+/// (`EqObj::damage_hull` and `damage_equip`'s `PlayerData::difficulty_scale`,
+/// which `ReqDifficultyScale` sets).
 #[must_use]
-pub fn damage_state(objects: &ServerObjects, h: ObjHandle, inflictor_owner: u32) -> DamageState {
+pub fn damage_state(
+    objects: &ServerObjects,
+    world: &World,
+    players: &neuron_server::session::SessionTable<crate::player::PlayerData>,
+    h: ObjHandle,
+    inflictor_owner: u32,
+) -> DamageState {
     let Some(o) = objects.get(h) else {
         return DamageState::default();
     };
@@ -247,7 +268,7 @@ pub fn damage_state(objects: &ServerObjects, h: ObjHandle, inflictor_owner: u32)
     };
     DamageState {
         invincible: blocked.then_some(o.invincible_timer),
-        difficulty_scale: None,
+        difficulty_scale: player_of_ship(world, players, h).map(|p| p.difficulty_scale),
         death_fuse_burning: crate::fuses::is_death_fuse_burning(objects, h),
         root_immune: false,
     }

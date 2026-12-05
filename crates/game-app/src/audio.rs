@@ -474,6 +474,13 @@ pub trait ScriptSoundCalls {
     /// `BindClientBackgroundMusic` (`music`) or `BindClientBackgroundAmbient`:
     /// the room's background source, none without one.
     fn background_source(&self, music: bool) -> Option<SourceKey>;
+    /// `BindClientBackgroundMusic` / `BindClientBackgroundAmbient`
+    /// (`BindSource`): the room's background source as it is now, with a
+    /// reference the caller owns (`AddRef`); none without one.
+    fn bind_background(&mut self, music: bool) -> Option<SourceKey>;
+    /// `Release` of a reference the caller owns, the source not stopped
+    /// (it is torn down at its last reference).
+    fn release_source(&mut self, source: SourceKey);
     /// `GetClientAudioFade`: the master fade's current value.
     fn audio_fade(&self) -> f32;
     /// A voice line's `PlayClientSoundArch` with the key's start offset
@@ -622,6 +629,16 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
         } else {
             neuron_client::audio::client::streamed::Background::Ambient
         })
+    }
+    fn bind_background(&mut self, music: bool) -> Option<SourceKey> {
+        let key = self.background_source(music)?;
+        self.sound.add_ref(key);
+        Some(key)
+    }
+    fn release_source(&mut self, source: SourceKey) {
+        if self.sound.source(source).is_some() {
+            self.sound.release(&mut self.env, source);
+        }
     }
     fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]) {
         if let Some(s) = self.sound.source_mut(source) {

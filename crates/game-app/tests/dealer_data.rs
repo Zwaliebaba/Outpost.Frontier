@@ -278,6 +278,7 @@ fn input(data: &GameData, base_id: u32) -> InventoryInput {
         rank_level,
         single_player: true,
         max_player_ammo: data.constants.general.max_player_ammo,
+        ..InventoryInput::default()
     }
 }
 
@@ -378,6 +379,102 @@ fn the_base_markets_stock_their_dealers_goods() {
         commodities > 0 && equipment > 0,
         "the markets stock nothing"
     );
+}
+
+/// A commodity dealer's selected row with a ship: the buy controls show
+/// and the error line does not; without a ship the error line shows
+/// (`GetMaxBuyCount`'s reason 3, ids 0x480) and the buy button hides.
+#[test]
+fn a_selected_commodity_shows_its_buy_limits() {
+    use neuron_client::ui::tree::{Property, VISIBLE};
+    let data = game_data();
+    let base = data
+        .universe
+        .bases
+        .keys()
+        .copied()
+        .find(|&b| {
+            MarketView::build(&data, base_market(&data, b))
+                .collect_category(0)
+                .count()
+                > 0
+        })
+        .expect("a base that sells commodities");
+    let ship = data
+        .archetypes
+        .ships
+        .iter()
+        .find(|(_, s)| s.hold_size > 10.0)
+        .map(|(&id, s)| (id, s.hold_size))
+        .expect("a ship with a hold");
+    for with_ship in [true, false] {
+        let mut input = input(&data, base);
+        if with_ship {
+            input.ship_arch_id = ship.0;
+            input.hold_size = ship.1;
+        }
+        let Some((mut engine, _, dealer)) = dealer_windows(&input, 1, 1) else {
+            return;
+        };
+        let ui = engine.ui_mut().unwrap();
+        let row = ui
+            .widget::<inventory::NnInventory>(dealer)
+            .and_then(|d| d.rows[0].button)
+            .expect("the first row");
+        ui.property(
+            dealer,
+            Property::FromChild {
+                msg: 0x26,
+                from: row,
+                value: 0,
+            },
+        );
+        ui.update_all(1.0 / 30.0);
+        let d = ui.widget::<inventory::NnInventory>(dealer).unwrap();
+        assert_eq!(d.selected_index, 0);
+        let shown =
+            |id: Option<NodeId>| ui.node(id.unwrap()).is_some_and(|n| n.flags & VISIBLE != 0);
+        let c = d.dealer_controls;
+        assert_eq!(shown(c.error_help), !with_ship, "the error line");
+        assert_eq!(shown(c.buy_sell_trade_button), with_ship, "the buy button");
+        if !with_ship {
+            continue;
+        }
+        // The buy: a purchase of one of the selected good asked of the
+        // client, the partner marked as having traded, the quantity at 1.
+        let buy = c.buy_sell_trade_button.expect("the buy button");
+        let answer = ui.property(
+            dealer,
+            Property::FromChild {
+                msg: 0x26,
+                from: buy,
+                value: 0,
+            },
+        );
+        assert_eq!(answer, 1);
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<game_app::client::ClientRequest>()
+                && let game_app::client::ClientRequest::DealerBuy(buy) = *r
+            {
+                asked.push(buy);
+            }
+        });
+        let [bought] = asked[..] else {
+            panic!("one purchase: {asked:?}");
+        };
+        assert_eq!(bought.count, 1);
+        assert!(bought.good_id != 0 && bought.arch_id != 0 && bought.package_price > 0);
+        let partner = ui
+            .widget::<inventory::NnInventory>(dealer)
+            .and_then(|d| d.inventory)
+            .expect("the partner");
+        assert!(
+            ui.widget::<inventory::NnInventory>(partner)
+                .unwrap()
+                .field_3b8
+        );
+    }
 }
 
 #[test]

@@ -11,9 +11,10 @@
 # Direction 2, the C++ build loads the port's save: the client-oracle job's save-interchange job
 # loads each point's save (the C++ run's user-start) through the port's in-process server, writes
 # it again as the server's single-player autosave (apps/outpost-frontier's
-# tests/save_interchange_port.rs), and runs the C++ client on it with the point's port-run script
-# (run x-<cpp>). That run's IClient log equals the C++ run's from its own save, line for line, up
-# to the C++ run's last dump.
+# tests/save_interchange_port.rs), and runs the C++ client (run x-<cpp>) and then the port's
+# client (run y-<cpp>) on that identical file, each with the point's port-run script cut 150
+# frames after the load. The port's IClient log equals the C++ client's, line for line, up to the
+# C++ run's last dump.
 #
 # One point per line, fields separated by spaces:
 #   point    the point's name in the report
@@ -23,19 +24,19 @@
 #            compared and reported, not judged, while that temporary row is open
 #   verdict2 direction 2, the same
 # point   cpp   port        verdict  verdict2
-base      l1    port-l1     judged   D1440
-space     e1    port-e1     judged   D1440
-m01a      m01a  port-m01a   judged   D1440
-m01b      m01b  port-m01b   judged   D1440
-m02       m02   port-m02    judged   D1440
-m03       m03   port-m03    judged   D1440
-m04       m04   port-m04    judged   D1440
-m05       m05   port-m05    judged   D1440
-m06       m06   port-m06    judged   D1440
-m07       m07   port-m07    judged   D1440
-m08       m08   port-m08    judged   D1440
-m09       m09   port-m09    judged   D1440
-m10       m10   port-m10    judged   D1440
-m11       m11   port-m11    judged   D1440
-m12       m12   port-m12    judged   D1440
-m13       m13   port-m13    judged   D1440
+base      l1    port-l1     judged   judged
+space     e1    port-e1     judged   D1421
+m01a      m01a  port-m01a   judged   judged
+m01b      m01b  port-m01b   judged   judged
+m02       m02   port-m02    judged   judged
+m03       m03   port-m03    judged   judged
+m04       m04   port-m04    judged   judged
+m05       m05   port-m05    judged   judged
+m06       m06   port-m06    judged   judged
+m07       m07   port-m07    judged   judged
+m08       m08   port-m08    judged   judged
+m09       m09   port-m09    judged   judged
+m10       m10   port-m10    judged   judged
+m11       m11   port-m11    judged   judged
+m12       m12   port-m12    judged   judged
+m13       m13   port-m13    judged   judged
