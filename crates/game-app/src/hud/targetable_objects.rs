@@ -95,6 +95,9 @@ pub struct HudTargetableObjects {
     pub lag_alert: Option<NodeId>,
     /// The alerts' blink timers, periods and states.
     pub alerts: alerts::Alerts,
+    /// The NeuroNet voice lines the alerts queued (`QueueHazardVoiceLine`)
+    /// since the HUD's render took them ([`take_voices`]).
+    pub voices: Vec<u32>,
     /// `G_HudTargetableBlinkTimer` and `G_bHudTargetableBlinkPhase`:
     /// `Render`'s half-second toggle (read nowhere).
     pub blink_timer: f32,
@@ -585,7 +588,7 @@ fn update_alerts(
             let dx = f64::from(p.x) - f64::from(m.x);
             let dy = f64::from(p.y) - f64::from(m.y);
             let dz = f64::from(p.z) - f64::from(m.z);
-            missiles.push(dz * dz + dy * dy + dx * dx);
+            missiles.push((dz * dz + dy * dy + dx * dx, look.torpedo));
         }
     }
     let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) else {
@@ -594,14 +597,30 @@ fn update_alerts(
     let mut alerts = t.alerts;
     let icons = (t.missile_alert, t.trail_alert, t.radiation_alert);
     let missile = alerts.update_missile(dt, &missiles);
-    // The closest trailing ship of the behaviour manager is not kept
-    // (D2007).
-    let trail = alerts.update_trail(dt, None);
-    // The hazard warning's radiation zone is not ported (D2007).
-    let radiation = alerts.update_radiation(dt, false);
+    // `get_behavior_interface()->get_closest_trailing_ship()` of the
+    // player's ship (none without a manager).
+    let trail = alerts.update_trail(dt, || {
+        let ship = scene.ship?;
+        scene
+            .world
+            .get(ship)
+            .filter(|o| o.is(game_sim::object::class::SHIP))?;
+        scene.world.closest_trailing_ship(ship)
+    });
+    let radiation = alerts.update_radiation(dt, scene.radiation_warning);
     // Single player updates no lag alert.
     let _ = alerts.update_lag(dt, None);
     t.alerts = alerts;
+    // `QueueHazardVoiceLine`: `NnVoiceEnqueue(line, 0)`, queued by the
+    // client after the render.
+    if let Some(torpedo) = missile.warned {
+        let line: &[u8] = if torpedo {
+            b"incoming_torpedo"
+        } else {
+            b"incoming_missile"
+        };
+        t.voices.push(neuron_core::id::create_id(line));
+    }
     if let (Some(hidden), Some(icon)) = (missile.hidden, icons.0) {
         ui.property(icon, Property::Hidden(hidden));
     }
@@ -615,6 +634,13 @@ fn update_alerts(
     if let (Some(hidden), Some(icon)) = (radiation, icons.2) {
         ui.property(icon, Property::Hidden(hidden));
     }
+}
+
+/// The voice lines the element's alerts queued since the last call.
+pub fn take_voices(ui: &mut Ui, window: NodeId) -> Vec<u32> {
+    ui.widget_mut::<HudTargetableObjects>(window)
+        .map(|t| std::mem::take(&mut t.voices))
+        .unwrap_or_default()
 }
 
 /// `SUBOBJ_ID_NONE`.
