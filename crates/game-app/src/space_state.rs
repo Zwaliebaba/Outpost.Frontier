@@ -341,18 +341,7 @@ where
     let handle = world.map(|w| {
         let spawned = player_ship_spawn(link, w, id, archetype)
             .and_then(|(system, spawn)| w.spawn_ship(system, &spawn).ok());
-        // The game object's slot 92 (`FClientShipGameobj::Slot170`,
-        // `client_gameobj.cpp:2816-2823`): the local player's ship gets its
-        // behaviour interface for the "Player" state graph, before the
-        // launch reaches the server (whose `SpaceEnter` then finds it).
-        if let Some(h) = spawned {
-            let graph = w
-                .data()
-                .state_graphs
-                .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
-            let _ = w.create_behavior_interface(h, graph);
-        }
-        (spawned, &*w)
+        (spawned, w)
     });
     let object = ClientObject {
         id,
@@ -367,6 +356,18 @@ where
             let key = link.receiver.objects.register(object, world);
             if let Some(h) = ship {
                 let _ = link.receiver.objects.activate_lights(world, h, key);
+                // The game object's slot 92 (`FClientShipGameobj::Slot170`,
+                // `client_gameobj.cpp:2816-2823`): after the equipped
+                // object's own (the registration, whose draws come first in
+                // the shared `rand`; once D2008), the local player's ship gets
+                // its behaviour interface for the "Player" state graph,
+                // before the launch reaches the server (whose `SpaceEnter`
+                // then finds it).
+                let graph = world
+                    .data()
+                    .state_graphs
+                    .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
+                let _ = world.create_behavior_interface(h, graph);
             }
         }
         None => {
@@ -452,6 +453,27 @@ fn player_ship_spawn<T>(
     );
     spawn.rank = world.vibes().0.rank(vibe).1;
     Some((player_system(link), spawn))
+}
+
+/// `StarSysLeave`'s environment at a jump's system switch: the dust shut
+/// down (`SpaceDustShutdown`), the star sphere, stars and lights released
+/// ([`crate::space_scene::SpaceScene::leave_system`]), the nebulae
+/// destroyed and the system's music forgotten, so the next frames load the
+/// new system's from its file (`StarSysLoadIni`) as the first frames in
+/// space do. The fields and the client objects go in
+/// [`process_pending_system_switch`].
+fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
+    let mut fx = crate::space_effects::DustFx {
+        effects: &mut app.effects,
+        db: &app.weapon_data.effects,
+        fx: &mut *weapons.fx,
+        particles: weapons.options.particles,
+    };
+    app.dust.shutdown(&mut fx);
+    app.dust_loaded = false;
+    app.nebulae = None;
+    app.music = None;
+    app.scene.leave_system();
 }
 
 /// `StarSysUpdate`'s dust (`SpaceDustUpdate`, P5.8), before its music:
@@ -1423,6 +1445,7 @@ where
         // The lanes' effect calls of the deliveries and the tick, made.
         run_lane_effects(app, link, world, &mut weapons);
         if let Some(system) = process_pending_system_switch(link, world, fields) {
+            star_sys_leave(app, &mut weapons);
             app.system = system;
         }
     }
