@@ -148,7 +148,7 @@ impl RoomRuntime {
             lists.push(scene.kind.cast_unsigned(), &scene.path, 1);
         }
         if let Some(mirror) = inputs.mirror {
-            for script in mirror.ambient_scripts.items.values() {
+            for script in mirror.ambient_scripts.values() {
                 lists.push(
                     script.script_id,
                     script.name.as_deref().unwrap_or_default(),
@@ -167,13 +167,12 @@ impl RoomRuntime {
     pub fn find_start_script(mirror: Option<&RoomMirror>) -> Option<(u32, i32)> {
         let mirror = mirror?;
         let mut found = None;
-        for character in mirror.characters.items.values() {
+        for character in mirror.characters.values() {
             if character.behavior_id == u32::MAX {
                 continue;
             }
             let behavior = mirror
                 .script_behaviors
-                .items
                 .values()
                 .find(|b| b.behavior_id.cast_unsigned() == character.behavior_id);
             if let Some(b) = behavior
@@ -338,7 +337,6 @@ impl RoomRuntime {
     ) -> Option<SequenceId> {
         let behavior = mirror?
             .script_behaviors
-            .items
             .values()
             .find(|b| b.behavior_id.cast_unsigned() == behavior_key)?;
         let placement = self

@@ -102,6 +102,9 @@ pub struct ClientServiceState {
     /// The inventory's sales (`NN_Inventory::SellSelected`) since the
     /// client last made them, in order.
     pub dealer_sells: Vec<crate::neuronet::inventory::DealerSell>,
+    /// The inventory's equip changes (`NN_Inventory::ToggleEquip`) since
+    /// the client last made them, in order.
+    pub equip_changes: Vec<crate::neuronet::inventory::EquipChange>,
     /// `IsClientIntroEnvironment`: the intro menu is the current state, as
     /// the state machine last entered one.
     pub intro_environment: bool,
