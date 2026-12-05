@@ -761,9 +761,10 @@ impl<C: Clock> ClientCore<'_, C> {
     /// the good in stock at the current base, the count capped by the
     /// stock (an unsigned compare), the market's stock lowered and the
     /// server asked to sell it (`ClientMarketRequestBuy`), the good added
-    /// to the hold (`ReqAddPlayerCargobaseline`: the bay, the count, full
-    /// health, not mounted) and its package price paid
-    /// (`ReqPlayerSpendCashbaseline`).
+    /// where the purchase says and its package price paid
+    /// (`ReqPlayerSpendCashbaseline`), the ammunition package bought
+    /// ([`crate::neuronet::inventory::buy_messages`]); then weapon group 0
+    /// and the voice line the purchase asks for.
     fn apply_dealer_buys(&mut self) {
         let buys = std::mem::take(&mut self.services.borrow_mut().dealer_buys);
         let base = self.location.current_base;
@@ -772,10 +773,30 @@ impl<C: Clock> ClientCore<'_, C> {
                 continue;
             };
             let messages = crate::neuronet::inventory::buy_messages(market, base, &buy);
+            if messages.is_empty() {
+                continue;
+            }
             if let Some(link) = self.link.as_mut() {
                 for message in messages {
                     link.send(ToServer::Client(message));
                 }
+                // A gun on its hardpoint needing no ammunition joins weapon
+                // group 0, and the groups are sent.
+                if buy.weapon_group
+                    && let crate::neuronet::inventory::BuyPlacement::Hardpoint(name) =
+                        &buy.placement
+                    && let Some(text) = link.receiver.player.weapon_groups.add_hardpoint(0, name)
+                {
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::SetWeaponGroup(
+                            game_sim::protocol::common::SetWeaponGroup { data: text },
+                        ),
+                    ));
+                }
+            }
+            // The equipment dealer's voice line (`NnVoiceEnqueue(id, 0)`).
+            if let Some(voice) = buy.voice {
+                self.nn_voice_requests.push((voice, false));
             }
         }
         // The sales, in order: the market and the server's calls, then the
