@@ -492,6 +492,26 @@ with the owner's sign-off. A row accepted under O48 (3)(b) names the
 package that removes the work it waits for. On 2026-12-01 the register had
 65 temporary rows in that range.
 
+**Stopped 2026-12-05** (decision O71). Phase 5 stops before Gate G5,
+with every open pull request merged and no branch but `main`; the last main
+commit green on Rust CI, the data dumps and the client oracle before the stop
+is b558ccf3. Where G5 stands: G5.1's screen inventory fails CI for any
+single-player screen outside P5.11 without a tree comparison, and P5.11's
+windows are judged on the mission runs' dumps;
+G5.2's save-interchange matrix runs in both directions in the client-oracle
+job; G5.3 loads and starts the 14 story missions in both clients and judges
+the port's runs; G5.4's screenshot set runs in CI with its report (D2033 to
+D2037 open under it), and the owner's default-detail set
+([g54-runbook.md](g54-runbook.md)) is not yet reviewed; G5.5's review is not
+finished; and G5.6's gate report and the owner's campaign play-test are not
+started. Mission 1 stops short of its first flight in the comparison: the C++
+client's launch enters the mission briefing (client state 8), which the port
+skips (D1431). At the stop the register holds 162 rows in D1100 to D2299:
+81 temporary (31 of them moved to Phase 6), 15 removed, and the
+rest permanent or accepted under their technical or reference-behaviour
+reasons. Each package's resume list is in the [README](README.md)'s progress
+table.
+
 ### Phase 6 — multiplayer and extras
 
 Decision O65 plans the phase. Streams A, B and C start Phase 6 packages
