@@ -432,14 +432,6 @@ const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
         "port-mp1",
         &["closed-3", "closed-6"],
     ),
-    (
-        "MissionLogMoveToNNWindow",
-        "port-mp1",
-        // The banner the pop-up's close opens flies into the button about
-        // 120 frames later (mb1's banner-120 to banner-126 caught it before
-        // its save chain lost the objective, run 47491247582).
-        &["closed-9", "closed-120"],
-    ),
     ("NeuroNetMissionMessage", "port-mp1", &["popup-3179"]),
     (
         "NN_OfferDialog",

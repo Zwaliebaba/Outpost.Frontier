@@ -45,9 +45,7 @@ enum Status {
     /// or the dump label it reads).
     Compared(&'static str, &'static str),
     /// Not compared yet; the work package (or the open question) that
-    /// brings its comparison. No screen is planned since G5.1's last five
-    /// (P5.11) were compared; a new screen may be.
-    #[allow(dead_code)]
+    /// brings its comparison.
     Planned(&'static str),
     /// A control of another screen, judged with that screen's tree.
     PartOf(&'static str),
@@ -183,7 +181,9 @@ const INVENTORY: &[(Source, &str, Status)] = &[
     (
         Factory,
         "MissionLogMoveToNNWindow",
-        Compared("port_runs_data.rs", "MissionLogMoveToNNWindow"),
+        // mb1 lost the objective banner whose flight it caught, and mp1's
+        // dumps miss the flight (run 47498510004): P5.11's resume list.
+        Planned("P5.11 (stream D)"),
     ),
     (
         Factory,
