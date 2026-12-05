@@ -359,7 +359,7 @@ where
                 // The game object's slot 92 (`FClientShipGameobj::Slot170`,
                 // `client_gameobj.cpp:2816-2823`): after the equipped
                 // object's own (the registration, whose draws come first in
-                // the shared `rand`, D2008), the local player's ship gets
+                // the shared `rand`; once D2008), the local player's ship gets
                 // its behaviour interface for the "Player" state graph,
                 // before the launch reaches the server (whose `SpaceEnter`
                 // then finds it).
