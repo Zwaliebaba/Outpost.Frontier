@@ -1367,6 +1367,8 @@ where
         // The munitions this frame's delivery made (`Slot170`, the
         // launcher's `FireDirect`) and the trails whose delay ran out.
         munitions_created(app, link, world, &mut weapons, single_player, dt);
+        // The jettisons' cargo sounds (`PlayCargoJettisonSound`).
+        cargo_jettisons(app, link, world, &mut weapons);
         // The fuses this frame's delivery lit or put out (`Slot1c0`,
         // `Slot1c4`).
         let messages = std::mem::take(&mut link.receiver.fuse_messages);
@@ -1841,6 +1843,38 @@ pub fn remote_fire<T>(
     }
 }
 
+/// `FClientShipGameobj::PlayCargoJettisonSound` for each owner whose
+/// jettison `SendServerCreateLoot` queued
+/// ([`ClientReceiver::cargo_jettisons`]): nothing for an empty
+/// `SND_CARGO_JETTISONED`, an owner the client does not have or one that
+/// is not a ship (the reference narrows it with no null test). Otherwise an
+/// effect that carries only that sound (`LookupClientSoundArch`, none for a
+/// sound the client does not know) starts on the ship at its archetype's
+/// `HP_bay_surface` (`FindHardpoint_PS` in its own frame; an empty name or
+/// a miss is the ship's origin), into its effect list.
+///
+/// [`ClientReceiver::cargo_jettisons`]: crate::receiver::ClientReceiver::cargo_jettisons
+pub fn cargo_jettisons<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    weapons: &mut WeaponsFrame<'_>,
+) {
+    let owners = std::mem::take(&mut link.receiver.cargo_jettisons);
+    let data = app.weapon_data.clone();
+    for owner in owners {
+        cargo_jettison_sound(
+            world,
+            &link.receiver.objects,
+            &mut app.effects,
+            &data.effects,
+            &mut *weapons.fx,
+            weapons.options,
+            owner,
+        );
+    }
+}
+
 /// The munitions the delivery made in single player
 /// ([`ClientReceiver::munitions_created`]), then the trails whose delay
 /// ran out this frame:
@@ -1995,6 +2029,69 @@ pub fn munitions_created<T>(
             m.target,
         );
     }
+}
+
+/// [`cargo_jettisons`]' work for one owner.
+pub fn cargo_jettison_sound(
+    world: &World,
+    objects: &crate::objects::ClientObjects,
+    effects: &mut crate::space_effects::SpaceEffects,
+    db: &crate::effect_arch::EffectArchDb,
+    fx: &mut dyn crate::fx_host::FxHost,
+    options: crate::effect_spawn::SpawnOptions,
+    owner: u32,
+) {
+    let sound = world.data().constants.general.snd_cargo_jettisoned;
+    if sound.is_empty() {
+        return;
+    }
+    let Some((key, o)) = objects.find(owner, 0) else {
+        return;
+    };
+    if o.kind != ClientObjectKind::Ship {
+        return;
+    }
+    let Some(ship) = o.handle.and_then(|h| world.get(h)) else {
+        return;
+    };
+    let instance = ship.engine.instance;
+    let local = world
+        .data()
+        .archetypes
+        .ships
+        .get(&ship.archetype)
+        .map(|a| a.hp_bay_surface)
+        .filter(|hp| !hp.is_empty())
+        .and_then(|hp| world.find_hardpoint_ps(instance, world.data().strings.get(hp)))
+        .map_or(neuron_core::math::Transform::IDENTITY, |(_, local)| local);
+    let engine_index = instance.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+    let arch = crate::effect_arch::EffectArch {
+        snd_effect: fx.is_known(sound.0).then_some(sound.0),
+        ..crate::effect_arch::EffectArch::default()
+    };
+    let host = crate::space_effects::ObjectEffects {
+        objects,
+        view: world,
+        lod: None,
+        fields: None,
+    };
+    effects.with_object_list(key.watch(), |effects, list| {
+        crate::effect_spawn::create_one_shot(
+            effects,
+            db,
+            &arch,
+            crate::effect_spawn::Placement::Attached {
+                owner: Some(key.watch()),
+                engine_index,
+                local,
+            },
+            Some(list),
+            options,
+            false,
+            &host,
+            fx,
+        )
+    });
 }
 
 /// The player's ship's hits of the collision pass, for the HUD's damage

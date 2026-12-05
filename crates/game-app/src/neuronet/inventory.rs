@@ -48,7 +48,8 @@ use super::arrival_text::{char_upper, format_strings, ids_text};
 use super::cargo_bar::{self, CargoBarInit};
 use super::market::{MarketView, StockedGood};
 use super::repair::format_grouped_number;
-use super::ship_view::{self, ShipViewInit};
+use super::ship_hardpoints::ShipHardpoints;
+use super::ship_view::{self, ShipViewControl, ShipViewInit};
 use crate::base::market as client_market;
 
 /// The inventory's factory class and window name.
@@ -226,6 +227,8 @@ pub struct InventoryInput {
     /// The views of the launchers' projectiles (`find_by_archetype`,
     /// `GetEquipment`), for the missing-ammunition rows.
     pub ammo_views: std::collections::BTreeMap<u32, StockedGood>,
+    /// The ship view's model of the player's ship (`LoadShip`).
+    pub ship_model: Rc<super::ship_hardpoints::ShipModel>,
 }
 
 /// An item of the player's list as the inventory's rows read it.
@@ -246,6 +249,22 @@ pub struct LoadoutRow {
     /// The projectile archetype of a gun, mine dropper or countermeasure
     /// dropper (`ProjectileArchetype`), when it names one.
     pub ammo: Option<u32>,
+    /// `Hardpoint`, `None` for an item in the cargo bay (`is_internal`).
+    pub hardpoint: Option<Vec<u8>>,
+}
+
+/// `FEquipVisualSet::AttachAll`'s hardpoints: those of the list's external
+/// items whose good has an attachment model (`Attach` loads it; the
+/// model's load is taken to succeed, D1143).
+fn attached_hardpoints(loadout: &[LoadoutRow]) -> impl Iterator<Item = &[u8]> {
+    loadout.iter().filter_map(|row| {
+        let attaches = row
+            .view
+            .arch_good
+            .as_ref()
+            .is_some_and(|g| g.visual_attachment);
+        row.hardpoint.as_deref().filter(|_| attaches)
+    })
 }
 
 impl InventoryInput {
@@ -1839,13 +1858,53 @@ impl NnInventory {
         self.set_mode(ui, id, last_mode, true);
         self.jettison_button = find(ui, b"JettisonButton");
         self.ship_arch_id = self.input.ship_arch_id;
-        // `LoadShip` resets the view and returns without a ship; with one
-        // the ship's load and the view's hardpoints are D1148's.
+        self.load_ship(ui);
+        if !self.dealer_mode {
+            self.with_ship_view(ui, ShipHardpoints::build_list);
+        }
         self.refresh_item_list(ui);
         self.player_title = find(ui, b"PlayerTitle");
         if !self.dealer_mode && self.dealer.is_none() {
             self.field_4e0 = true;
         }
+    }
+
+    /// The ship view's hardpoints, given to `f`.
+    fn with_ship_view<R>(
+        &self,
+        ui: &mut Ui,
+        f: impl FnOnce(&mut ShipHardpoints) -> R,
+    ) -> Option<R> {
+        let view = ui.widget_mut::<ShipViewControl>(self.ship_view?)?;
+        Some(f(&mut view.hardpoints))
+    }
+
+    /// `FInventoryShipModel::LoadShip(player's list)`'s view: the view
+    /// emptied (`Reset`); with the player's ship, its model
+    /// (`ShipViewControl::LoadShip`) and the list's items on their
+    /// hardpoints (`LoadEquipment`). The mesh, the name label and the
+    /// damage bar are D1143's and D1148's.
+    fn load_ship(&self, ui: &mut Ui) {
+        let model = Rc::clone(&self.input.ship_model);
+        let loadout = self.input.loadout.clone();
+        let ship = self.ship_arch_id;
+        self.with_ship_view(ui, |view| {
+            *view = ShipHardpoints::default();
+            if ship == 0 || model.ship_arch_id != ship {
+                return;
+            }
+            *view = model.view();
+            view.load_equipment(attached_hardpoints(&loadout));
+        });
+    }
+
+    /// `ShipView->LoadEquipment(list)` after the player's list changed
+    /// (a purchase, a sale): the items on their hardpoints again.
+    fn load_equipment(&self, ui: &mut Ui) {
+        let loadout = self.input.loadout.clone();
+        self.with_ship_view(ui, |view| {
+            view.load_equipment(attached_hardpoints(&loadout))
+        });
     }
 
     // ---- the filter and the selection ---------------------------------------
@@ -3965,7 +4024,11 @@ pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
             && let Some(w) = ui.widget_mut::<NnInventory>(id)
             && w.input != *input
         {
+            let loadout_changed = w.input.loadout != input.loadout;
             w.input = input.clone();
+            if loadout_changed {
+                let _ = with_window(ui, Some(id), |w, ui, _| w.load_equipment(ui));
+            }
         }
     }
 }
@@ -4294,7 +4357,66 @@ mod tests {
             mission: false,
             has_launcher: false,
             ammo: None,
+            hardpoint: None,
         }
+    }
+
+    /// `LoadShip` gives the ship view the model's hardpoints, the list's
+    /// external items with an attachment model on theirs; the list and the
+    /// search read them, and a changed list attaches again.
+    #[test]
+    fn the_ship_view_loads_the_players_ship_and_its_items() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let view = ui.alloc(Some(Box::new(ShipViewControl::default())));
+        let mut window = NnInventory::new_inventory();
+        window.ship_view = Some(view);
+        window.ship_arch_id = 5;
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.hardpoint = Some(b"HpWeapon01".to_vec());
+        if let Some(g) = gun.view.arch_good.as_mut() {
+            g.visual_attachment = true;
+        }
+        let mut bare = gun.clone();
+        bare.id = 2;
+        bare.hardpoint = Some(b"HpWeapon02".to_vec());
+        if let Some(g) = bare.view.arch_good.as_mut() {
+            g.visual_attachment = false;
+        }
+        window.input.loadout = vec![gun, bare, cargo(3, 10, 3, 2)];
+        window.input.ship_model = Rc::new(super::super::ship_hardpoints::ShipModel {
+            ship_arch_id: 5,
+            legal: vec![(0x0f, vec![b"HpWeapon01".to_vec(), b"HpWeapon02".to_vec()])],
+            names: vec![
+                b"HpWeapon02".to_vec(),
+                b"HpWeapon01".to_vec(),
+                b"HpMount".to_vec(),
+            ],
+        });
+        window.load_ship(&mut ui);
+        let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);
+        let hardpoints = |ui: &Ui| {
+            ui.widget::<ShipViewControl>(view)
+                .unwrap()
+                .hardpoints
+                .clone()
+        };
+        let loaded = hardpoints(&ui);
+        let names: Vec<&[u8]> = loaded.list().iter().map(|e| e.name.as_slice()).collect();
+        assert_eq!(names, [&b"HpWeapon01"[..], b"HpWeapon02"]);
+        let attached: Vec<bool> = loaded.summary().iter().map(|s| s.1).collect();
+        assert_eq!(
+            attached,
+            [false, true, false],
+            "the bare item attaches nothing"
+        );
+
+        window.input.loadout.remove(0);
+        window.load_equipment(&mut ui);
+        assert!(hardpoints(&ui).summary().iter().all(|s| !s.1));
+
+        window.ship_arch_id = 6;
+        window.load_ship(&mut ui);
+        assert!(hardpoints(&ui).summary().is_empty(), "another ship's model");
     }
 
     /// With a ship the player's list sorts as `SortFrom` does (here by
