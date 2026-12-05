@@ -1,18 +1,18 @@
 # Oracle script (P5.11, Gate G5.1; the owner's M01A launch, 2026-12-04): Juni's mission offer
-# (NN_OfferDialog) and Mission_01a's first launch. From the user folder bar_juni.txt leaves, whose
-# Equipment room (2384559942) holds Juni's offer scene (M001a_s005a_Li01_01_offer.ini, a
-# CharacterEncounter; its GFScriptBehavior on the room's entry in client-oracle runs 47413516385
-# and 47428828370). So: the Equipment room (the navigation bar's equipment dealer,
-# ButtonControl4), its characters' places (charpos), Juni clicked (record key 6 there; run
-# 47428828370's charpos 150 frames after the entry still had her off screen without a hotspot,
-# so 300 frames), her offer scene's offer entry (kind 1) opening the offer box
-# (FGfScriptSequence::ShowOfferDialog, "ScriptSequence_OfferDialog"); its accept (mrp_accept:
-# the ship and loadout, spe_initialize_end) and the accept scene, which relocates the player to
-# Cityscape; Cityscape's pop-up (lce_setfirstobj) closed (pux_toprtUI); the launch
+# (NN_OfferDialog) and Mission_01a's first launch, by stream C's probe of the same path
+# (claude/p5-stream-c-m01-bar-probe, which reaches space at frame 10630 in the port). From the user
+# folder bar_juni.txt leaves (Mission_01a in progress, Juni not yet selected: run 47445023079's
+# save still had the pre-Juni triggers): the bar (ButtonControl2), its scene's pop-up (rtcd_bar)
+# closed, Juni clicked (bar record key 9: m01a.ini's chs_juni_bar, which adds her offer scene
+# M001a_s005a_Li01_01_offer.ini to the Equipment room); the Equipment room (ButtonControl4), Juni
+# clicked there (key 13, as the probe found), her offer scene's offer entry (kind 1) opening the
+# offer box (FGfScriptSequence::ShowOfferDialog, "ScriptSequence_OfferDialog"); its accept
+# (mrp_accept: the ship and loadout, spe_initialize_end) and the accept scene, which relocates the
+# player to Cityscape; Cityscape's pop-up (lce_setfirstobj) closed (pux_toprtUI); the launch
 # (RoomControl2: with a ship, NavBar::Rebuild adds the launch tab after Cityscape's hotspots, whose
-# repair tab is RoomControl1, the one visible control before the accept; stream C); then the
-# space state's first minutes, a tree every 300 frames to 6000 frames after it, for M01A's comm
-# chain (com_prepcockpit's MovePlayer). Every step is dumped: the frames are estimates.
+# repair tab is RoomControl1; stream C); then the space state's first minutes, a tree every 300
+# frames to 6000 frames after it, for M01A's comm chain (com_prepcockpit's MovePlayer). Every
+# step is dumped, and a click that finds nothing only notes it.
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -28,24 +28,38 @@ click LoadCharacter
 waitscreen client 3 900
 wait 300
 dump base
-clickat ButtonControl4
+clickat ButtonControl2
 wait 300
+dump bar-entry
+wait 2800
+dump bar-scene
+clickat MissionCloseButton
+wait 120
+charpos
+clickchar 9
+wait 900
+dump juni
+clickat ButtonControl4
+wait 1200
 dump equipment
 charpos
-clickchar 6
-wait 150
-tree offer-150
-wait 150
-charpos
+clickchar 13
+wait 300
 tree offer-300
-wait 150
-tree offer-450
-wait 150
+wait 300
 tree offer-600
-wait 150
-tree offer-750
-wait 150
+wait 300
 tree offer-900
+wait 300
+tree offer-1200
+wait 300
+tree offer-1500
+wait 300
+tree offer-1800
+wait 300
+tree offer-2100
+wait 300
+tree offer-2400
 dump offer
 clickat OfferDialogAcceptButton
 wait 300
@@ -54,14 +68,12 @@ wait 300
 tree accepted-600
 wait 300
 tree accepted-900
-wait 300
-tree accepted-1200
-wait 300
-tree accepted-1500
 dump accepted
 clickat MissionCloseButton
-wait 60
+wait 300
 dump popup-closed
+wait 900
+dump cityscape
 clickat RoomControl2
 waitscreen client 2 1800
 wait 30

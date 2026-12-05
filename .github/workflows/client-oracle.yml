@@ -205,8 +205,8 @@ jobs:
         # load-game comparison, since a cache hit skips the runs).
         # c and d tell which per-user state makes the first run's extra login response.
         # Every run starts from a PerfOptions.ini that skips the machine warnings.
-        # 60 minutes: the step took 38 of 45 in run 47413516385, before o1 ran on to M01A's launch.
-        timeout-minutes: 60
+        # 70 minutes: the step took 38 of 45 in run 47413516385, before o1 ran on through the bar and M01A's launch (about 570 s more).
+        timeout-minutes: 70
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -352,9 +352,9 @@ jobs:
           $result += RunOracle 'j1' 'bar_juni.txt' 'none'
           # o1: Juni's mission offer accepted and M01A's first launch (mission_offer.txt, P5.11,
           # Gate G5.1, the owner's launch stall), from the user folder j1 leaves.
-          # Ten minutes: o1 plays about 9800 frames, past the five minutes every other run fits in
-          # (run 47428828370 timed it out at 301 s).
-          $result += RunOracle 'o1' 'mission_offer.txt' 'none' 600
+          # Fifteen minutes: o1 plays about 16500 frames, past the five minutes every other run
+          # fits in (run 47428828370 timed it out at 301 s).
+          $result += RunOracle 'o1' 'mission_offer.txt' 'none' 900
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
@@ -810,7 +810,7 @@ jobs:
     needs: client
     if: ${{ !cancelled() && needs.client.outputs.shards != '' }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 95
+    timeout-minutes: 115
     strategy:
       fail-fast: false
       matrix:
@@ -866,8 +866,8 @@ jobs:
         # executable or user folder is reported and the run skipped; the comparison below then
         # fails for want of the port's files.
         if: ${{ always() }}
-        # 80 minutes (95 for the job): port-o1 alone takes about 40 of them.
-        timeout-minutes: 80
+        # 100 minutes (115 for the job): port-o1 alone takes about 60 of them.
+        timeout-minutes: 100
         shell: pwsh
         env:
           SHARD: ${{ matrix.shard }}
@@ -895,7 +895,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 2400 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 3500 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
@@ -941,9 +941,9 @@ jobs:
             # Twelve minutes a run (conductor, 2026-12-02): with the rooms' lights, backdrops and
             # the scenes' props (the sky domes) drawn, a mission run takes about 333 s on the
             # GPU-less runner and over 480 s on the slowest shard's.
-            # port-o1 (M01A's offer through the launch and 6000 frames of space, about 9800 frames)
-            # gets 45 minutes.
-            $limitMs = if ($name -eq 'port-o1') { 2700000 } else { 720000 }
+            # port-o1 (M01A's offer through the launch and 6000 frames of space, about 16500
+            # frames) gets 75 minutes.
+            $limitMs = if ($name -eq 'port-o1') { 4500000 } else { 720000 }
             if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
