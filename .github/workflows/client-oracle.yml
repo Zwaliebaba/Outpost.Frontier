@@ -370,7 +370,13 @@ jobs:
           # Gate G5.1, the owner's launch stall), from the user folder j1 leaves.
           # Fifteen minutes: o1 plays about 16500 frames, past the five minutes every other run
           # fits in (run 47428828370 timed it out at 301 s).
+          # o1 accepts the offer and launches, which saves M01A's later state; the runs after it
+          # start from the user folder j1 left, so the folder is put back once o1 is done.
+          Remove-Item "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item $user "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force
           $result += RunOracle 'o1' 'mission_offer.txt' 'none' 900
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
