@@ -1564,6 +1564,7 @@ fn the_clients_panel_sources_give_the_compared_inputs() {
             base_loads: 1,
             market: Some(&market),
             space_system: 0,
+            ship_model: None,
             single_player: true,
             vibes: None,
             player_vibe: -1,

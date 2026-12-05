@@ -26,8 +26,8 @@ use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use game_app::space_effects::SpaceEffects;
 use game_app::space_frame::simulate;
 use game_sim::data::config::{DataConfig, GameData};
-use game_sim::object::World;
 use game_sim::object::world::{Assets, SolarSpawn, WorldConfig};
+use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::ClientMessage;
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
@@ -526,4 +526,130 @@ fn a_gun_shot_off_a_live_fighter_flies_off() {
         .and_then(|e| e.attached.as_ref())
         .and_then(|a| a.attachment);
     assert!(attached.is_none(), "the gun left its hardpoint");
+}
+
+/// `FClientLootGameobj::Slot19c`: a container the server destroyed and
+/// held for the client. Shot (type 1), its crate's `explosion_arch`
+/// (`lootcrate_drab`'s `debris_normal`, `FClientGameobj::Slot170`) starts
+/// at once; tractored in (type 2), a crate without a `tractored_explosion`
+/// (none in the original data has one) is done at once: out of the
+/// client's records and the world's hold, with nothing drawn.
+#[test]
+fn a_shot_container_explodes_and_a_tractored_one_is_taken_in() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"li01");
+    world.load_system(system);
+    let crate_arch = create_id(b"lootcrate_drab");
+
+    let mut objects = ClientObjects::default();
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction::default();
+    let held_container = |world: &mut World, objects: &mut ClientObjects, at: Vector| {
+        let h = spawn_container(world, system, crate_arch, at);
+        let id = world.get(h).expect("the container").simple.id;
+        world.hold_for_client(h);
+        world.destroy(h, 0);
+        world.reap();
+        let held = world.held_handle(id).expect("the container is held");
+        let key = objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Loot,
+                archetype: crate_arch,
+                handle: Some(held),
+                remote_physics: false,
+            },
+            &*world,
+        );
+        (id, key, held)
+    };
+    let shot = held_container(&mut world, &mut objects, Vector::new(100.0, 0.0, 0.0));
+    let taken = held_container(&mut world, &mut objects, Vector::new(-100.0, 0.0, 0.0));
+    assert_eq!(
+        game_app::destruction::explosion_arch(&world, shot.2),
+        create_id(b"debris_normal")
+    );
+    assert_eq!(
+        game_app::destruction::tractored_explosion_arch(&world, taken.2),
+        0
+    );
+    macro_rules! cx {
+        () => {
+            DestructionCx {
+                world: &mut world,
+                objects: &mut objects,
+                effects: &mut effects,
+                db: &effects_db,
+                fx: &mut fx,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                player: None,
+                rng: &mut rng,
+            }
+        };
+    }
+    destruction.die(
+        Death {
+            id: taken.0,
+            destroy_type: 2,
+            key: taken.1,
+            handle: taken.2,
+        },
+        &mut cx!(),
+    );
+    assert!(destruction.explosions.is_empty(), "no tractored explosion");
+    assert!(
+        objects.find(taken.0, 0).is_none(),
+        "taken out of the records"
+    );
+    assert!(world.held_handle(taken.0).is_none(), "and the world's hold");
+
+    destruction.die(
+        Death {
+            id: shot.0,
+            destroy_type: 1,
+            key: shot.1,
+            handle: shot.2,
+        },
+        &mut cx!(),
+    );
+    assert_eq!(destruction.explosions.len(), 1, "the crate's explosion");
+    for _ in 0..30 * 6 {
+        destruction.update(1.0 / 30.0, &mut cx!());
+        world.reap();
+    }
+    assert!(objects.find(shot.0, 0).is_none(), "the shot crate is done");
+}
+
+/// A container of `crate_arch` (boron) at `at`.
+fn spawn_container(world: &mut World, system: u32, crate_arch: u32, at: Vector) -> ObjHandle {
+    let spawn = game_sim::object::world::LootSpawn {
+        archetype: crate_arch,
+        contents: create_id(b"commodity_boron"),
+        units: 1,
+        contents_hit_pts: 10.0,
+        position: at,
+        ..game_sim::object::world::LootSpawn::default()
+    };
+    world.spawn_loot(system, &spawn).expect("the container")
 }

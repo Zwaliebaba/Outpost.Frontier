@@ -409,6 +409,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The voice messages asked for in the client's own passes (the HUD
     /// waypoint's "objective_reached"), for the queue's next step.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// The ship view's model of the player's ship
+    /// ([`ClientContext::load_ship_model`]).
+    pub ship_model: Rc<crate::neuronet::ship_hardpoints::ShipModel>,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -631,6 +634,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_voice: crate::nn_voice::NnVoice::default(),
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
+                ship_model: Rc::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 user_dir: None,
@@ -774,6 +778,28 @@ impl<C: Clock> ClientCore<'_, C> {
                 }
             }
         }
+        // The sales, in order: the market and the server's calls, then the
+        // item's count out of the player's list
+        // (`RemovePlayerEquipbaseline`).
+        let sells = std::mem::take(&mut self.services.borrow_mut().dealer_sells);
+        for sell in sells {
+            let Some(market) = self.location.market_mut(base) else {
+                continue;
+            };
+            let messages = crate::neuronet::inventory::sell_messages(market, base, &sell);
+            if messages.is_empty() {
+                continue;
+            }
+            if let Some(link) = self.link.as_mut() {
+                for message in messages {
+                    link.send(ToServer::Client(message));
+                }
+                let _ = link
+                    .receiver
+                    .player
+                    .remove_equipment(sell.item_id, sell.count);
+            }
+        }
     }
 
     fn sync_bar(&mut self, ui: &mut Ui) {
@@ -800,6 +826,7 @@ impl<C: Clock> ClientCore<'_, C> {
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
             space_system,
+            ship_model: Some(&self.ship_model),
             single_player: !self.multiplayer,
             vibes: world.map(game_sim::object::World::vibe_store),
             player_vibe: self
@@ -1267,6 +1294,9 @@ pub enum ClientRequest {
     /// A dealer's purchase (`NN_Inventory::BuyFromDealer`), which the client
     /// makes before its next interface update.
     DealerBuy(crate::neuronet::inventory::DealerBuy),
+    /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
+    /// which the client makes before its next interface update.
+    DealerSell(crate::neuronet::inventory::DealerSell),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1509,6 +1539,9 @@ impl RequestParts<'_> {
         match *request {
             ClientRequest::DealerBuy(buy) => {
                 self.services.borrow_mut().dealer_buys.push(buy);
+            }
+            ClientRequest::DealerSell(sell) => {
+                self.services.borrow_mut().dealer_sells.push(sell);
             }
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
@@ -2307,6 +2340,59 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// The ship view's model of the player's ship, once per ship
+    /// archetype: `ShipViewControl::LoadShip`'s mesh (the archetype's
+    /// `DA_archetype` with its companion's material files), whose
+    /// `HardpointSummary` names the inventory's hardpoint reads take, and
+    /// the archetype's legal hardpoints. The model is not kept: the view's
+    /// draw is D1143's. Without an engine the model has no hardpoints.
+    fn load_ship_model(&mut self) {
+        let arch = self
+            .core
+            .link
+            .as_ref()
+            .map_or(0, |l| l.receiver.player.ship_arch);
+        if self.core.ship_model.ship_arch_id == arch {
+            return;
+        }
+        let mut model = crate::neuronet::ship_hardpoints::ShipModel {
+            ship_arch_id: arch,
+            ..Default::default()
+        };
+        let mut mesh = None;
+        let mut materials: Vec<Vec<u8>> = Vec::new();
+        if let Some(data) = self.core.session.as_deref().map(|s| s.world_ref().data())
+            && let Some(ship) = data.archetypes.ships.get(&arch)
+        {
+            model.legal = crate::neuronet::ship_hardpoints::legal_hardpoints(ship, &data.strings);
+            let root = &ship.eq_obj.root;
+            mesh = Some(data.strings.get(root.da_archetype).to_vec());
+            materials = root
+                .material_paths
+                .iter()
+                .map(|&(p, _)| data.strings.get(p).to_vec())
+                .collect();
+        }
+        if let Some(mesh) = mesh {
+            let names = &mut model.names;
+            self.interface
+                .with_ui_sound_and_instances(&mut |_, _, engine| {
+                    let Some(engine) = engine else {
+                        return;
+                    };
+                    let mut reports = game_sim::data::Reports::default();
+                    let loaded = engine.load_instance(&mesh, None, &materials, None, &mut reports);
+                    let Some(instance) = loaded.instance else {
+                        return;
+                    };
+                    let summary = engine.hardpoints(Some(instance));
+                    names.extend(summary.entries.into_iter().map(|e| e.name));
+                    engine.destroy_instance(instance);
+                });
+        }
+        self.core.ship_model = Rc::new(model);
+    }
+
     /// `HUD_Receiver::Update`'s comm step (not while the local server's
     /// tick is skipped): the receiver's slots over the inboxes, the client's
     /// sound layer and the shared world; the `CommComplete`s sent.
@@ -3104,6 +3190,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // The dealers' purchases since the last update, before the
         // windows read the market and the money.
         self.core.apply_dealer_buys();
+        self.load_ship_model();
         let Some(ui) = self.interface.ui() else {
             return;
         };
