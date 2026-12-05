@@ -102,13 +102,65 @@ const GAME_OPT_HUD: u32 = 10;
 
 /// A dealer's purchase (`NN_Inventory::BuyFromDealer`) for the client to
 /// make: the selected market good, its archetype, the count asked and its
-/// package price (`GetMarketPackagePrice`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// package price (`GetMarketPackagePrice`), where it goes and the good's
+/// ammunition package.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DealerBuy {
     pub good_id: u32,
     pub arch_id: u32,
     pub count: i32,
     pub package_price: i32,
+    pub placement: BuyPlacement,
+    /// The equipment dealer's voice line (`NnVoiceEnqueue`): "mounted" or
+    /// "loaded_into_cargo_hold"; none at the other dealers.
+    pub voice: Option<u32>,
+    /// A gun mounted on a hardpoint whose projectile needs no ammunition:
+    /// the hardpoint joins weapon group 0 (`G_WeaponGroups.AddHardpoint`).
+    pub weapon_group: bool,
+    /// The good's ammunition package (`FreeAmmoArchId`, `FreeAmmoCount`).
+    pub ammo: Option<AmmoPackage>,
+}
+
+/// The client's requests compare whole; the package's sizes are never
+/// NaN (they come from the game data's volumes).
+impl Eq for DealerBuy {}
+
+/// Where a purchase goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BuyPlacement {
+    /// The hold (`ReqAddPlayerCargobaseline`: the bay, the count, not
+    /// mounted).
+    #[default]
+    Hold,
+    /// One onto the partner's hint hardpoint (`+0x394`,
+    /// `ReqAddPlayerItemOnHardpointbaseline`: mounted); it takes no hold
+    /// space.
+    Hardpoint(Vec<u8>),
+    /// One into the bay mounted (`ReqAddPlayerMountedCargobaseline`): a
+    /// single cargo-bay item with nothing of its class equipped.
+    MountedCargo,
+}
+
+/// A good's ammunition package as `BuyFromDealer` reads it at the click.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AmmoPackage {
+    /// `FreeAmmoArchId` and its good (`Arch2Good`).
+    pub arch_id: u32,
+    pub good_id: u32,
+    /// `FreeAmmoCount`.
+    pub count: i32,
+    /// The ammunition's `Volume`, `None` when it has no equipment (the
+    /// package count stands and nothing is asked of the market).
+    pub volume: Option<f32>,
+    /// The purchase's own `Volume` (0 when it does not go into the hold).
+    pub gun_volume: f32,
+    /// `GetPlayerShipHoldSizebaseline()` and the player's list's
+    /// `get_cargo_space_occupied()`.
+    pub hold_size: f32,
+    pub cargo_used: f32,
+    /// `MAX_PLAYER_AMMO` less the ammunition carried
+    /// (`find_matching_cargo(ammo, 0, 1.0f)`).
+    pub room: i32,
 }
 
 /// A sale of the player's selected item (`NN_Inventory::SellSelected`) for
@@ -150,11 +202,13 @@ pub fn sell_messages(
 
 /// `BuyFromDealer`'s market and server calls for `buy` at `base`: with
 /// the good in stock, the count capped by the stock (an unsigned compare)
-/// and the stock lowered; then `ClientMarketRequestBuy`, the good into the
-/// hold (`ReqAddPlayerCargobaseline`: the bay `BAY`, the count, full
-/// health, not mounted) and the package price paid
-/// (`ReqPlayerSpendCashbaseline`, the amount negated). Nothing for a good
-/// not in stock.
+/// and the stock lowered; then `ClientMarketRequestBuy`, the good added
+/// where [`BuyPlacement`] says (full health) and the package price paid
+/// (`ReqPlayerSpendCashbaseline`, the amount negated); then the
+/// ammunition package: as much of the ammunition's stock as the package
+/// holds bought from the market, of which what fits the hold (with the
+/// purchase's volume taken first) and the ammunition limit goes into the
+/// hold. Nothing for a good not in stock.
 pub fn buy_messages(
     market: &mut client_market::ClientMarket,
     base: u32,
@@ -170,19 +224,72 @@ pub fn buy_messages(
         count = entry.stock;
     }
     entry.stock -= count;
-    vec![
-        client_market::buy_request(base, buy.good_id, count),
+    let add = |arch_id: u32, count: i32, mounted: u8, hardpoint: &[u8]| {
+        let mut hardpoint = hardpoint.to_vec();
+        hardpoint.push(0);
         ClientMessage::ReqAddItem(ReqAddItem {
-            arch_id: buy.arch_id,
+            arch_id,
             count,
             health: 1.0,
-            mounted: 0,
-            hardpoint: b"BAY\0".to_vec(),
-        }),
-        ClientMessage::ReqChangeCash(ReqChangeCash {
-            value: buy.package_price.wrapping_mul(count).wrapping_neg(),
-        }),
-    ]
+            mounted,
+            hardpoint,
+        })
+    };
+    let mut messages = vec![client_market::buy_request(base, buy.good_id, count)];
+    messages.push(match &buy.placement {
+        BuyPlacement::Hold => add(buy.arch_id, count, 0, b"BAY"),
+        BuyPlacement::Hardpoint(name) => add(buy.arch_id, 1, 1, name),
+        BuyPlacement::MountedCargo => add(buy.arch_id, 1, 1, b"BAY"),
+    });
+    messages.push(ClientMessage::ReqChangeCash(ReqChangeCash {
+        value: buy.package_price.wrapping_mul(count).wrapping_neg(),
+    }));
+    if let Some(ammo) = &buy.ammo {
+        let mut bought = ammo.count;
+        if ammo.volume.is_some() {
+            match market.get_mut(&ammo.good_id).filter(|e| e.stock > 0) {
+                Some(entry) => {
+                    if entry.stock < bought {
+                        bought = entry.stock;
+                    }
+                    entry.stock -= bought;
+                    messages.push(client_market::buy_request(base, ammo.good_id, bought));
+                }
+                None => bought = 0,
+            }
+        }
+        let gun_volume = if buy.placement == BuyPlacement::Hold {
+            ammo.gun_volume
+        } else {
+            0.0
+        };
+        let free = f64::from(ammo.hold_size)
+            - f64::from(ammo.cargo_used)
+            - f64::from(count.cast_unsigned()) * f64::from(gun_volume);
+        let mut take = bought;
+        if let Some(volume) = ammo.volume.filter(|&v| f64::from(v) != 0.0) {
+            take = trunc_to_i32(free / f64::from(volume)).min(bought);
+        }
+        take = take.min(ammo.room);
+        if take > 0 {
+            messages.push(add(ammo.arch_id, take, 0, b"BAY"));
+        }
+    }
+    messages
+}
+
+/// `FInventoryShipModel::PlayMountSound`'s slot for an equipment class
+/// (`get_class_type`), none for the others.
+#[must_use]
+pub fn mount_sound_slot(class_type: u32) -> Option<u32> {
+    match class_type {
+        0x6 | 0xa | 0x14 | 0x15 | 0x16 | 0x19 | 0x1c => Some(0x16),
+        0xb | 0xd | 0xe => Some(0x15),
+        0xc | 0xf => Some(0x13),
+        0x11 | 0x13 | 0x21 => Some(0x12),
+        0x12 | 0x1e | 0x1f | 0x20 => Some(0x14),
+        _ => None,
+    }
 }
 
 /// What the windows read of the client's state (the reference's globals).
@@ -426,6 +533,9 @@ pub struct NnInventory {
     pub jettison_button: Option<NodeId>,
     /// `FInventoryShipModel::ShipView` (`ShipView_Control`).
     pub ship_view: Option<NodeId>,
+    /// `+0x394`: the hardpoint the partner dealer's selected good would go
+    /// on (`FindHardpointForGood(good, 0)`), `None` for the empty string.
+    pub hint_hardpoint: Option<Vec<u8>>,
     /// `FInventoryShipModel::ShipArchId`.
     pub ship_arch_id: u32,
     pub transfer: Transfer,
@@ -1930,18 +2040,25 @@ impl NnInventory {
     /// for a count of 0 or a good not on the list; otherwise the purchase
     /// asked of the client ([`DealerBuy`], which lowers the stock, asks the
     /// server and pays) and the partner's `+0x4e5` cleared and `+0x3b8`
-    /// set. A commodity goes into the hold with no voice line.
+    /// set. The equipment dealer's good goes onto the partner's hint
+    /// hardpoint (with the mount sound, the "mounted" voice and, for a gun
+    /// needing no ammunition, weapon group 0), into the bay mounted (a
+    /// single cargo-bay item with nothing of its class equipped, "mounted")
+    /// or into the hold ("loaded_into_cargo_hold"); the other dealers' into
+    /// the hold with no voice. The good's ammunition package follows.
+    /// The pending good (`+0x3bc`, `+0x3b9`, `+0x3c0`) the next list
+    /// refresh reads is not kept (D1148).
     fn buy_from_dealer(&mut self, ui: &mut Ui, id: NodeId, count: i32) {
         if count == 0 {
             return;
         }
         let good_id = self.selected_market_good(ui);
-        let Some(arch_id) = self.input.market.as_deref().and_then(|m| {
-            m.stocked
-                .iter()
-                .find(|g| g.good_id == good_id)
-                .map(|g| g.arch_id)
-        }) else {
+        let Some(good) = self
+            .input
+            .market
+            .as_deref()
+            .and_then(|m| m.stocked.iter().find(|g| g.good_id == good_id).cloned())
+        else {
             return;
         };
         let in_stock = self
@@ -1953,11 +2070,67 @@ impl NnInventory {
         if !in_stock {
             return;
         }
+        let hint = self
+            .inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .and_then(|p| p.hint_hardpoint.clone());
+        let input = &self.input;
+        let equipment = good.equipment.as_ref();
+        let mut placement = BuyPlacement::Hold;
+        let mut voice = None;
+        let mut weapon_group = false;
+        if self.trade_mode == 3 {
+            let nanobot = neuron_core::id::create_id(b"ge_s_repair_01");
+            let battery = neuron_core::id::create_id(b"ge_s_battery_01");
+            // `HasEquippedOfClass`: an equipped item of the good's class.
+            let equipped_of_class = equipment.is_some_and(|e| {
+                input.loadout.iter().any(|r| {
+                    r.equipped
+                        && r.view
+                            .equipment
+                            .as_ref()
+                            .is_some_and(|v| v.class_type == e.class_type)
+                })
+            });
+            if let Some(name) = hint {
+                placement = BuyPlacement::Hardpoint(name);
+                voice = Some(neuron_core::id::create_id(b"mounted"));
+                weapon_group = equipment.is_some_and(|e| e.class_type == 0x11 && e.ammo_free_gun);
+                // `PlayMountSound`, at the click.
+                if let Some(slot) = equipment.and_then(|e| mount_sound_slot(e.class_type)) {
+                    ui.services.play_or_rewind_ui_sound_slot(slot);
+                }
+            } else if good.filter_mode == 3
+                && count == 1
+                && good.arch_id != nanobot
+                && good.arch_id != battery
+                && !equipped_of_class
+            {
+                placement = BuyPlacement::MountedCargo;
+                voice = Some(neuron_core::id::create_id(b"mounted"));
+            } else {
+                voice = Some(neuron_core::id::create_id(b"loaded_into_cargo_hold"));
+            }
+        }
+        let ammo = good.free_ammo.as_ref().map(|f| AmmoPackage {
+            arch_id: f.arch_id,
+            good_id: f.good_id,
+            count: f.count,
+            volume: f.equipment_volume,
+            gun_volume: equipment.map_or(0.0, |e| e.volume),
+            hold_size: input.hold_size,
+            cargo_used: input.cargo_used,
+            room: input.max_player_ammo - input.carried.get(&f.arch_id).copied().unwrap_or(0),
+        });
         ui.request(crate::client::ClientRequest::DealerBuy(DealerBuy {
             good_id,
-            arch_id,
+            arch_id: good.arch_id,
             count,
             package_price: self.market_package_price(ui, good_id),
+            placement,
+            voice,
+            weapon_group,
+            ammo,
         }));
         if let Some(partner) = self.inventory {
             ui.lend(id, self, |ui| {
@@ -2138,7 +2311,10 @@ impl NnInventory {
             ship_arch_id: input.ship_arch_id,
             entry,
             credits: input.credits.cast_unsigned(),
-            hint_hardpoint: false,
+            hint_hardpoint: self
+                .inventory
+                .and_then(|i| ui.widget::<NnInventory>(i))
+                .is_some_and(|p| p.hint_hardpoint.is_some()),
             volume,
             hold_size: input.hold_size,
             cargo_used: input.cargo_used,
@@ -2146,6 +2322,62 @@ impl NnInventory {
             packed_good: arch_id == nanobot || arch_id == battery,
             packed,
             ammo: (input.max_player_ammo, carried(arch_id)),
+        }
+    }
+
+    /// The partner's ship view's `FindHardpointForGood(good, first_match)`
+    /// (the good's mount from the market's view; a good the list lacks
+    /// has none). `None` also without a partner or a view, which the
+    /// reference does not test.
+    fn partner_find_hardpoint(&self, ui: &Ui, good: u32, first_match: bool) -> Option<Vec<u8>> {
+        if good == 0 {
+            return None;
+        }
+        let mount = self
+            .input
+            .market
+            .as_deref()
+            .and_then(|m| m.stocked.iter().find(|g| g.good_id == good))
+            .map(|g| g.mount.clone())
+            .unwrap_or_default();
+        let partner = ui.widget::<NnInventory>(self.inventory?)?;
+        let view = ui.widget::<ShipViewControl>(partner.ship_view?)?;
+        view.hardpoints
+            .find_for_good(&mount, first_match)
+            .map(<[u8]>::to_vec)
+    }
+
+    /// The partner's hint (`+0x394`) refreshed: `FindHardpointForGood(the
+    /// selected good, 0)` under this dealer's weapons and equipment filters,
+    /// else empty.
+    fn set_partner_hint(&self, ui: &mut Ui) {
+        let good = self.selected_market_good(ui);
+        let hint = if good != 0 && (self.mode == 0 || self.mode == 2) {
+            self.partner_find_hardpoint(ui, good, false)
+        } else {
+            None
+        };
+        if let Some(partner) = self.inventory.and_then(|i| ui.widget_mut::<NnInventory>(i)) {
+            partner.hint_hardpoint = hint;
+        }
+    }
+
+    /// `GetMaxBuyCount`'s refresh of the partner's hint when it is empty,
+    /// which it makes once the good is in stock and affordable.
+    fn refresh_partner_hint(&self, ui: &mut Ui, limits: &super::dealer_limits::BuyLimitInput) {
+        let Some((stock, price)) = limits.entry else {
+            return;
+        };
+        let affordable = limits.credits.checked_div(price).unwrap_or(0).cast_signed();
+        if limits.ship_arch_id == 0 || stock <= 0 || affordable <= 0 {
+            return;
+        }
+        let empty = self
+            .inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .is_some_and(|p| p.hint_hardpoint.is_none());
+        if empty {
+            self.set_partner_hint(ui);
         }
     }
 
@@ -2191,8 +2423,9 @@ impl NnInventory {
     /// the first row's offset; row -1 back to the list's top), the quantity
     /// back to 1 on the slider and the edit box, a commodity dealer's
     /// partner on the cargo filter (`SetMode(4, false)`) and the partner's
-    /// selection cleared. The row's item on the ship model (`ShowItem`)
-    /// and the hardpoint the good would go on are D1148's.
+    /// selection cleared; the partner's hint names the hardpoint the good
+    /// would go on. The row's item on the ship model (`ShowItem`) is
+    /// D1148's.
     fn select_dealer_row(&mut self, ui: &mut Ui, id: NodeId, row: i32) {
         if row == -1 {
             self.first_row = 0;
@@ -2214,8 +2447,11 @@ impl NnInventory {
                     if commodity && w.mode != 4 {
                         w.set_mode(ui, pid, 4, false);
                     }
-                    w.clear_selection(ui, pid);
                 });
+            });
+            self.set_partner_hint(ui);
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(partner), |w, ui, pid| w.clear_selection(ui, pid));
             });
         }
     }
@@ -2261,8 +2497,11 @@ impl NnInventory {
         // back to 1. Selling, the equipment dealer's and the ship dealer's
         // trades are D1148's.
         if self.dealer_mode && self.dealer_controls.buy_sell_trade_button == Some(from) {
-            if self.trade_mode == 1 && self.selected_index != -1 {
+            if self.trade_mode != 2 && self.selected_index != -1 {
                 self.buy_from_dealer(ui, id, self.field_988);
+                if let Some(p) = self.inventory.and_then(|i| ui.widget_mut::<NnInventory>(i)) {
+                    p.hint_hardpoint = None;
+                }
             } else if self.trade_mode != 2
                 && self.selected_index == -1
                 && let Some(partner) = self.inventory
@@ -3617,8 +3856,10 @@ impl NnInventory {
                 let mut rank_required = 0.0f32;
                 if self.trade_mode != 2 {
                     let good = self.selected_market_good(ui);
-                    (max_count, why) =
-                        super::dealer_limits::max_buy_count(&self.buy_limit_input(ui, good));
+                    let limits = self.buy_limit_input(ui, good);
+                    self.refresh_partner_hint(ui, &limits);
+                    let limits = self.buy_limit_input(ui, good);
+                    (max_count, why) = super::dealer_limits::max_buy_count(&limits);
                     if (why == 0 || why == 2)
                         && let Some(market) = self.input.market.clone()
                     {
@@ -3635,9 +3876,24 @@ impl NnInventory {
                             why = 6;
                             max_count = 0;
                         }
-                        // The partner's weapons and equipment filters'
-                        // hardpoint tests (reasons 7, 8) need the ship
-                        // view's `FindHardpointForGood` (D1148).
+                        // The partner's weapons and equipment filters: no
+                        // hardpoint for the good at all (reason 7); with
+                        // something to buy, no free one (reason 8).
+                        let partner_mode = self
+                            .inventory
+                            .and_then(|i| ui.widget::<NnInventory>(i))
+                            .map(|p| p.mode);
+                        if matches!(partner_mode, Some(0 | 2)) {
+                            if self.partner_find_hardpoint(ui, good, true).is_none() {
+                                max_count = 0;
+                                why = 7;
+                            } else if max_count > 0
+                                && self.partner_find_hardpoint(ui, good, false).is_none()
+                            {
+                                max_count = 0;
+                                why = 8;
+                            }
+                        }
                     }
                 }
                 if max_count != 0 {
@@ -4019,17 +4275,29 @@ fn wide_eq_ignore_ascii_case(a: &[u16], b: &[u16]) -> bool {
 /// frame: their input, with the dealer's base feeling left as its
 /// constructor read it.
 pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
+    let mut loadout_changed = false;
     for name in [INVENTORY, DEALER] {
         if let Some(id) = ui.find_by_name(name)
             && let Some(w) = ui.widget_mut::<NnInventory>(id)
             && w.input != *input
         {
-            let loadout_changed = w.input.loadout != input.loadout;
+            let changed = w.input.loadout != input.loadout;
             w.input = input.clone();
-            if loadout_changed {
+            if changed {
+                loadout_changed = true;
                 let _ = with_window(ui, Some(id), |w, ui, _| w.load_equipment(ui));
             }
         }
+    }
+    // `RefreshItemList` after the list changed: next to an equipment
+    // dealer, the partner's hint names the hardpoint the dealer's selected
+    // good would go on again.
+    if loadout_changed && let Some(dealer) = ui.find_by_name(DEALER) {
+        let _ = with_window(ui, Some(dealer), |d, ui, _| {
+            if d.trade_mode == 3 && d.inventory.is_some() {
+                d.set_partner_hint(ui);
+            }
+        });
     }
 }
 
@@ -4318,6 +4586,10 @@ mod tests {
             arch_id: 90,
             count: 5,
             package_price: 20,
+            placement: BuyPlacement::Hold,
+            voice: None,
+            weapon_group: false,
+            ammo: None,
         };
         let messages = buy_messages(&mut market, 7, &buy);
         assert_eq!(market[&9].stock, 0, "capped by the stock");
@@ -4333,6 +4605,107 @@ mod tests {
         };
         assert_eq!(cash.value, -60);
         assert!(buy_messages(&mut market, 7, &buy).is_empty(), "none left");
+    }
+
+    fn stocked(market: &mut client_market::ClientMarket, good_id: u32, stock: i32) {
+        market.insert(
+            good_id,
+            client_market::ClientMarketGood {
+                info: game_sim::data::base::MarketGood {
+                    good_id,
+                    price: 20.0,
+                    min_inventory: 0,
+                    max_inventory: 0,
+                    transaction: game_sim::data::base::TransactionType::BUY_AND_SELL,
+                    min_level: 0.0,
+                    min_rep: -1.0,
+                },
+                stock,
+                price_scale: 1.0,
+            },
+        );
+    }
+
+    /// A purchase on a hardpoint adds one item there, mounted; its
+    /// ammunition package buys what the market has of the package, and
+    /// what fits the hold (the gun on its hardpoint taking none) and the
+    /// ammunition limit goes into the hold.
+    #[test]
+    fn a_mounted_purchase_and_its_ammunition_package() {
+        use game_sim::protocol::ClientMessage;
+        let mut market = client_market::ClientMarket::new();
+        stocked(&mut market, 9, 3);
+        stocked(&mut market, 11, 40);
+        let mut buy = DealerBuy {
+            good_id: 9,
+            arch_id: 90,
+            count: 2,
+            package_price: 20,
+            placement: BuyPlacement::Hardpoint(b"HpWeapon01".to_vec()),
+            voice: None,
+            weapon_group: false,
+            ammo: Some(AmmoPackage {
+                arch_id: 110,
+                good_id: 11,
+                count: 50,
+                volume: Some(0.5),
+                gun_volume: 3.0,
+                hold_size: 20.0,
+                cargo_used: 5.0,
+                room: 25,
+            }),
+        };
+        let messages = buy_messages(&mut market, 7, &buy);
+        let ClientMessage::ReqAddItem(add) = &messages[1] else {
+            panic!("the item");
+        };
+        assert_eq!((add.count, add.mounted), (1, 1));
+        assert_eq!(add.hardpoint, b"HpWeapon01\0");
+        let ClientMessage::ReqChangeCash(cash) = &messages[2] else {
+            panic!("the payment");
+        };
+        assert_eq!(cash.value, -40, "the count paid");
+        assert_eq!(messages[3], client_market::buy_request(7, 11, 40));
+        assert_eq!(market[&11].stock, 0);
+        // (20 - 5) / 0.5 = 30 fits, the 40 bought cap it, the limit's room
+        // of 25 takes it.
+        let ClientMessage::ReqAddItem(ammo) = &messages[4] else {
+            panic!("the ammunition");
+        };
+        assert_eq!((ammo.arch_id, ammo.count, ammo.mounted), (110, 25, 0));
+
+        // Into the hold the gun's volume comes first: (20 - 5 - 1 * 3) /
+        // 0.5 = 24; no ammunition left on the market buys none.
+        stocked(&mut market, 9, 3);
+        buy.placement = BuyPlacement::Hold;
+        buy.count = 1;
+        let messages = buy_messages(&mut market, 7, &buy);
+        assert_eq!(messages.len(), 3, "no ammunition in stock: {messages:?}");
+        stocked(&mut market, 11, 40);
+        let messages = buy_messages(&mut market, 7, &buy);
+        let ClientMessage::ReqAddItem(ammo) = &messages[4] else {
+            panic!("the ammunition");
+        };
+        assert_eq!(ammo.count, 24);
+        // Mounted cargo: one into the bay, mounted.
+        buy.placement = BuyPlacement::MountedCargo;
+        buy.ammo = None;
+        let messages = buy_messages(&mut market, 7, &buy);
+        let ClientMessage::ReqAddItem(add) = &messages[1] else {
+            panic!("the item");
+        };
+        assert_eq!((add.count, add.mounted), (1, 1));
+        assert_eq!(add.hardpoint, b"BAY\0");
+    }
+
+    #[test]
+    fn mount_sounds_follow_the_class() {
+        assert_eq!(mount_sound_slot(0x11), Some(0x12));
+        assert_eq!(mount_sound_slot(0xe), Some(0x15));
+        assert_eq!(mount_sound_slot(0xc), Some(0x13));
+        assert_eq!(mount_sound_slot(0x1f), Some(0x14));
+        assert_eq!(mount_sound_slot(0x14), Some(0x16));
+        assert_eq!(mount_sound_slot(0x22), None);
     }
 
     fn cargo(id: u16, arch_id: u32, filter_mode: i32, class_type: u32) -> LoadoutRow {
