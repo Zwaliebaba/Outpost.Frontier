@@ -31,8 +31,9 @@ wait 300
 dump bar-entry
 charpos
 
-# Juni (record key 7 in this save's bar).
-clickchar 7
+# Juni (record key 9 in this save's bar; key 7 is the player, Rellan, whose session id is
+# the player's and whose hotspot is disabled: the run clicked him until 2026-12-04).
+clickchar 9
 wait 90
 dump juni-clicked
 wait 300
