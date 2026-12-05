@@ -108,7 +108,7 @@ fn first_gun(cx: &Cx<'_>, h: ObjHandle) -> (SubObjId, u32) {
 /// applied through the server's hooks.
 fn destroy(cx: &mut Cx<'_>, h: ObjHandle, item: SubObjId, fate: Fate, inflictor: u32) {
     let mut list = DamageList::new(0x15, inflictor, 0);
-    let state = objects::damage_state(&cx.logic.objects, h, 0);
+    let state = objects::damage_state(&cx.logic.objects, cx.world, &cx.logic.players, h, 0);
     cx.world.with_damage_target_state(h, state, |t, _, _| {
         damage::destroy_equip(t, item, fate, &mut list);
     });
@@ -224,4 +224,45 @@ fn a_silent_loot_fate_asks_nobody_and_a_separation_drops_nothing() {
         .and_then(|o| o.equipped.as_deref())
         .unwrap();
     assert!(eq.equipment.by_id(other).is_none());
+}
+
+/// `EqObj::damage_hull` scales the damage to a player's current
+/// ship by the player's difficulty (`EqObj_PlayerOfShip`, the slot's
+/// `difficulty_scale` that `ReqDifficultyScale` sets): at 0 a hit takes no
+/// hull (no entry in the list), at 0.5 half of it; a ship that is not the
+/// owner's current ship takes it all.
+#[test]
+fn a_players_ship_takes_damage_scaled_by_the_difficulty() {
+    let Some((mut world, mut logic)) = setup("difficulty") else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let (ship, ship_id) = fighter(&mut cx);
+    let hit_pts = cx.world.get(ship).unwrap().simple.hit_pts;
+    let hull_after = |cx: &mut Cx<'_>| {
+        let mut list = DamageList::new(8, 0, 0);
+        let state = objects::damage_state(&cx.logic.objects, cx.world, &cx.logic.players, ship, 0);
+        let scale = state.difficulty_scale;
+        cx.world.with_damage_target_state(ship, state, |t, _, _| {
+            damage::damage_hull(t, 100.0, &mut list);
+        });
+        (scale, list.hit_pts_left(game_sim::equip::SUBOBJ_ID_ROOT))
+    };
+    // Not a player's ship: the whole hit.
+    assert_eq!(hull_after(&mut cx), (None, hit_pts - 100.0));
+    cx.world.get_mut(ship).unwrap().simple.owner_player = 1;
+    let slot = cx.logic.players.get_mut(1).unwrap();
+    slot.ship_object_id = ship_id;
+    slot.difficulty_scale = 0.5;
+    assert_eq!(hull_after(&mut cx), (Some(0.5), hit_pts - 50.0));
+    cx.logic.players.get_mut(1).unwrap().difficulty_scale = 0.0;
+    let (scale, left) = hull_after(&mut cx);
+    assert_eq!(scale, Some(0.0));
+    assert!(left < 0.0, "no hull entry at difficulty 0: {left}");
+    // The owner's slot names another ship: the whole hit again.
+    cx.logic.players.get_mut(1).unwrap().ship_object_id = ship_id + 1;
+    assert_eq!(hull_after(&mut cx), (None, hit_pts - 100.0));
 }

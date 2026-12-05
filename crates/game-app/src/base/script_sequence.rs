@@ -1018,6 +1018,11 @@ impl GfScript {
                 continue;
             };
             object.borrow_mut().stop(&mut pool.borrow_mut());
+            // `~FSceneScriptSound`: a background sound releases the source
+            // it bound at the spawn.
+            if let ComponentKind::Sound(s) = &mut object.borrow_mut().kind {
+                s.release_background();
+            }
             if let Some(engine) = engine.as_deref_mut() {
                 engine.player.detach(index as i32);
             }

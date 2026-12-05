@@ -414,11 +414,17 @@ pub struct Hooks<'l> {
 impl ServerHooks for Hooks<'_> {
     fn damage_state(
         &mut self,
-        _world: &World,
+        world: &World,
         object: ObjHandle,
         inflictor_owner: u32,
     ) -> DamageState {
-        crate::objects::damage_state(&self.logic.objects, object, inflictor_owner)
+        crate::objects::damage_state(
+            &self.logic.objects,
+            world,
+            &self.logic.players,
+            object,
+            inflictor_owner,
+        )
     }
 
     fn hit_rule(&mut self, world: &World, object: ObjHandle, hit: Hit) -> HitRule {
