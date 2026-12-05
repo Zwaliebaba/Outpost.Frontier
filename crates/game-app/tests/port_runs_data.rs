@@ -418,21 +418,14 @@ fn the_port_runs_equal_the_cpp_clients() {
 /// (mb1's banner opens without it: the arrival caption keeps the story
 /// star's idle time short).
 const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
-    // The objective banner shown again (mb1, USER_DISPLAY_LAST_OBJECTIVE);
-    // t1's `client-2` dump no longer catches the launch's banner (run
-    // 47475705097).
+    // The next objective's banner, which the pop-up's close opens (mp1, from
+    // Mission_01a's start save). t1's `client-2` and mb1's banner dumps
+    // start from the save chain that o1 changes, and in run 47484905228
+    // neither holds the banner.
     (
         "MissionObjectiveWindow",
-        "port-mb1",
-        &[
-            "banner-open",
-            "banner-114",
-            "banner-117",
-            "banner-120",
-            "banner-123",
-            "banner-126",
-            "banner-129",
-        ],
+        "port-mp1",
+        &["closed-3", "closed-6", "closed-9", "closed-120"],
     ),
     (
         "MissionLogMoveFromNNWindow",
