@@ -1126,14 +1126,29 @@ impl ClientLocationHost<'_> {
                         s.refresh(key, fade + attenuation, pan, position);
                     }
                 }
+                SoundCommand::BindBackground { token, music } => {
+                    if let Some(s) = self.sound.script_sounds()
+                        && let Some(key) = s.bind_background(music)
+                    {
+                        self.script_sources.insert(token, key);
+                    }
+                }
+                SoundCommand::ReleaseBackground { token } => {
+                    if let (Some(key), Some(s)) = (
+                        self.script_sources.remove(&token),
+                        self.sound.script_sounds(),
+                    ) {
+                        s.release_source(key);
+                    }
+                }
                 SoundCommand::RefreshBackground {
-                    music,
+                    token,
                     attenuation,
                     pan,
                     position,
                 } => {
-                    if let Some(s) = self.sound.script_sounds()
-                        && let Some(key) = s.background_source(music)
+                    if let (Some(&key), Some(s)) =
+                        (self.script_sources.get(&token), self.sound.script_sounds())
                     {
                         s.refresh(key, attenuation, pan, position);
                     }
