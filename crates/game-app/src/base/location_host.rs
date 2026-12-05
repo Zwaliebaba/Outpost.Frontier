@@ -1414,7 +1414,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 nickname: &nickname,
                 base,
                 location: room,
-                news: db.base(base).map_or(0, |b| b.news.items.len()),
+                news: db.base(base).map_or(0, |b| b.news.len()),
                 player_ship: self.player_ship_archetype != 0,
                 needs_repair: self.player_needs_repair,
             };
@@ -1985,19 +1985,49 @@ impl LocationHost for ClientLocationHost<'_> {
             ui.cursor_drawn = on;
         }
     }
-    fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+    /// The news (`NewsVendorButton::Activate`) and the mission vendor
+    /// (`MissionVendorButton::Activate`) made over the current base's
+    /// records, the player's ship and the base's commodities, as their
+    /// `Create` reads them.
+    fn open_vendor_window(
+        &mut self,
+        name: &[u8],
+        close_first: bool,
+        source: &super::location_controller::VendorSource<'_>,
+    ) {
         let Some(ui) = self.ui.as_deref_mut() else {
             return;
         };
         if close_first {
             let _ = super::nav_services::close_window(ui, name);
         }
-        let _ = ui.create_by_class(
-            Some(name),
-            name,
-            None,
-            &mut neuron_client::ui::tree::Payload::None,
-        );
+        if name == crate::neuronet::news::CLASS {
+            let ticker_goods = match (self.game, source.market) {
+                (Some(game), Some(market)) => {
+                    crate::neuronet::news::ticker_goods(&game.goods, market)
+                }
+                _ => Vec::new(),
+            };
+            let input = crate::neuronet::news::NewsInput {
+                news: source.news.clone(),
+                ticker_goods,
+            };
+            let _ = crate::neuronet::news::open(ui, input);
+        } else if name == crate::neuronet::mission_vendor::CLASS {
+            let input = crate::neuronet::mission_vendor::MissionVendorInput {
+                offers: source.offers.clone(),
+                ship_arch_id: self.player_ship_archetype,
+                no_missions_reason: source.why_empty,
+            };
+            let _ = crate::neuronet::mission_vendor::open(ui, input);
+        } else {
+            let _ = ui.create_by_class(
+                Some(name),
+                name,
+                None,
+                &mut neuron_client::ui::tree::Payload::None,
+            );
+        }
     }
     fn take_obj_selects(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.obj_selects)
@@ -2276,7 +2306,6 @@ impl NavBarCalls for NavCalls<'_> {
     fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
         let b = self
             .behaviors?
-            .items
             .values()
             .find(|b| b.behavior_id.cast_unsigned() == behavior)?;
         Some((b.flag_0a, b.field_220))
@@ -2479,7 +2508,7 @@ impl ClientLocationHost<'_> {
             nickname: &nickname,
             base,
             location: room,
-            news: db.base(base).map_or(0, |b| b.news.items.len()),
+            news: db.base(base).map_or(0, |b| b.news.len()),
             player_ship: self.player_ship_archetype != 0,
             needs_repair,
         };
