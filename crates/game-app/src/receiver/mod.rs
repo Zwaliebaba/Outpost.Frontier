@@ -418,6 +418,10 @@ pub struct ClientReceiver {
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
+    /// The owners whose jettisons `SendServerCreateLoot` (kind 1) queued
+    /// for the space frame's cargo sound
+    /// ([`crate::space_state::cargo_jettisons`]).
+    pub cargo_jettisons: Vec<u32>,
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
@@ -469,6 +473,7 @@ impl ClientReceiver {
             lands: Vec::new(),
             docking_camera: None,
             deaths: Vec::new(),
+            cargo_jettisons: Vec::new(),
             remote_fires: Vec::new(),
             munitions_created: Vec::new(),
             fuse_messages: Vec::new(),
@@ -2203,8 +2208,9 @@ impl ClientReceiver {
     /// arms the death camera; any other object is taken over by the client
     /// (`connect(GetClientObjDb())`): in single player its record follows
     /// the world's hold (decision O64). Then its death (`Slot19c`): in
-    /// single player types 0 and 1 queue it for the space frame, which
-    /// lets type 0's go and explodes type 1's ([`crate::destruction`]);
+    /// single player types 0 and 1, and a container's type 2, queue it for
+    /// the space frame, which lets type 0's go, explodes type 1's and
+    /// plays a container's tractored explosion ([`crate::destruction`]);
     /// every death outside single player is not ported yet. Outside single
     /// player type 0's record goes.
     fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
@@ -2222,7 +2228,8 @@ impl ClientReceiver {
             && let Some(o) = self.objects.get_mut(key)
         {
             o.handle = Some(held);
-            if info.field_04 <= 1 {
+            // A container's type 2 is its own `Slot19c`'s (tractored in).
+            if info.field_04 <= 1 || (info.field_04 == 2 && o.kind == ClientObjectKind::Loot) {
                 self.deaths.push(crate::destruction::Death {
                     id: info.object_id,
                     destroy_type: info.field_04,
@@ -2308,10 +2315,12 @@ impl ClientReceiver {
     /// system is entered (`PhySys::AnyActive`). In single player each
     /// container is the shared world's object of its loot id (`find`); a
     /// miss is warned of and the next follows; a found one is registered
-    /// with the client's objects as a loot record. Its companion's load,
-    /// the instance materials, `Slot170`'s effects, its watch-list mark
-    /// and a jettison's cargo sound (kind 1) are not ported, nor its draw
+    /// with the client's objects as a loot record, whose explosions
+    /// (`Slot170`'s archetypes) its death reads. Its companion's load,
+    /// the instance materials and its watch-list mark are not ported
     /// (D1432); outside single player the containers are made by P6.1.
+    /// A jettison (kind 1) then queues the owner's cargo sound
+    /// (`PlayCargoJettisonSound`, [`Self::cargo_jettisons`]).
     fn create_loot(&mut self, world: Option<&World>, client_id: u32, info: &CreateLoot) {
         let large = |small: u16| world.map_or(0, |w| w.data().archetypes.small_to_large(small));
         let items: Vec<Vec<u8>> = info
@@ -2328,11 +2337,17 @@ impl ClientReceiver {
         }
         if !self.single_player {
             self.unported_effect("SendServerCreateLoot");
-            return;
+        } else if let Some(world) = world {
+            self.find_loot(world, info, large);
         }
-        let Some(world) = world else {
-            return;
-        };
+        if info.kind == 1 {
+            self.cargo_jettisons.push(info.owner_id);
+        }
+    }
+
+    /// [`Self::create_loot`]'s containers in single player: each the
+    /// shared world's object of its loot id (`find`).
+    fn find_loot(&mut self, world: &World, info: &CreateLoot, large: impl Fn(u16) -> u32) {
         for r in &info.loot {
             let Some(handle) = world.find(r.loot_id) else {
                 diag::dump(
@@ -3586,6 +3601,26 @@ mod tests {
             lines[1],
             r#"{"frame":0,"seq":2,"slot":53,"m":"SendServerSetGuidedTarget","a":{"ClientId":1,"GuidedId":34,"TargetId":17,"TargetSubObjId":65535}}"#
         );
+    }
+
+    #[test]
+    fn a_jettison_queues_the_owners_cargo_sound_in_a_system() {
+        let mut r = ClientReceiver::new(true);
+        let loot = |kind| CreateLoot {
+            owner_id: 0x44,
+            kind,
+            loot: Vec::new(),
+        };
+        // No system entered: logged, nothing queued.
+        r.deliver(None, 1, ToClient::Server(loot(1).into()));
+        assert!(r.cargo_jettisons.is_empty());
+        r.objects.physics_active = true;
+        // A drop (kind 0) plays nothing; a jettison (kind 1) the owner's.
+        r.deliver(None, 1, ToClient::Server(loot(0).into()));
+        r.deliver(None, 1, ToClient::Server(loot(1).into()));
+        assert_eq!(r.cargo_jettisons, [0x44]);
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(lines.len(), 3);
     }
 
     #[test]
