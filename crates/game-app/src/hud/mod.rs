@@ -1174,7 +1174,15 @@ pub fn apply_commands(
     };
     // The target and status panels' commands their handlers left (those a
     // dispatch served are gone: `ClientRequest::HudPanelCommands`).
-    let mut out = apply_panel_commands(ui, world, ship, client);
+    let mut out = apply_panel_commands(
+        ui,
+        world,
+        ship,
+        PlayerCommandState {
+            voices: &mut *client.voices,
+            ..client
+        },
+    );
     // `ShouldSkipLocalServerTick`: the ship ignores the space commands.
     let paused = ui.services.skip_local_server_tick();
     // The maneuver bar's commands and its throttle ramp, queued by its
@@ -1191,7 +1199,15 @@ pub fn apply_commands(
     });
     if let Some((node, commands, rate, mut state)) = bar {
         let frame_time = ui.frame_time;
-        let packets = maneuver_input::apply(world, ship, &mut state, &commands, rate, frame_time);
+        let packets = maneuver_input::apply(
+            world,
+            ship,
+            &mut state,
+            &commands,
+            rate,
+            frame_time,
+            client.voices,
+        );
         if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
             b.set_bar_state(&state);
         }

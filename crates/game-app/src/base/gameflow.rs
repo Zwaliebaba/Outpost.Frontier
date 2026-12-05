@@ -19,6 +19,7 @@ use super::location_controller::{LocationController, LocationHost, LocationServe
 use super::nav_bar::{NavBar, NavBarCalls, NavBarClick, NavRoom};
 use super::room_camera::CameraDone;
 use super::room_runtime::RoomButtonHost;
+use crate::receiver::location::LocationDb;
 use game_sim::protocol::to_server::{ClientMessage, GfSelectObject, MissionResponse, RtcDone};
 use neuron_client::ui::tree::Ui;
 
@@ -180,6 +181,9 @@ pub fn leave_gameflow_base(
 struct ButtonCx<'a> {
     controller: &'a mut LocationController,
     host: &'a mut dyn LocationHost,
+    /// The mirrors a vendor window reads, `None` where no button can be
+    /// activated (the buttons' update).
+    db: Option<&'a LocationDb>,
 }
 
 impl RoomButtonHost for ButtonCx<'_> {
@@ -204,7 +208,11 @@ impl RoomButtonHost for ButtonCx<'_> {
     /// The ship's launch script is not the host's yet (D1710).
     fn play_launch_script(&mut self) {}
     fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
-        self.host.open_vendor_window(name, close_first);
+        let source = self
+            .db
+            .map(|db| self.controller.vendor_source(db))
+            .unwrap_or_default();
+        self.host.open_vendor_window(name, close_first, &source);
     }
 }
 
@@ -216,6 +224,7 @@ fn update_room_buttons(dt: f32, controller: &mut LocationController, host: &mut 
         let mut cx = ButtonCx {
             controller: &mut *controller,
             host: &mut *host,
+            db: None,
         };
         for b in &mut buttons {
             b.update(dt, &mut cx);
@@ -230,10 +239,16 @@ fn notify_room_buttons(
     room: u32,
     value: i32,
     controller: &mut LocationController,
+    server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
     let mut buttons = host.room_buttons(room);
-    let mut cx = ButtonCx { controller, host };
+    let db: &LocationDb = server.db();
+    let mut cx = ButtonCx {
+        controller,
+        host,
+        db: Some(db),
+    };
     for b in &mut buttons {
         if b.location.cast_signed() == value || b.behavior == value {
             b.activate(&mut cx);
@@ -272,7 +287,7 @@ fn with_nav_bar(
     // after starting its behaviour script.
     send_obj_selects(server, host);
     for value in notify {
-        notify_room_buttons(room, value, controller, host);
+        notify_room_buttons(room, value, controller, server, host);
     }
 }
 
@@ -537,6 +552,8 @@ mod tests {
         /// The character the bar's step clicks (`Slot12`'s selection) and
         /// the room notification it asks for.
         nav_click: Option<(u32, i32)>,
+        /// The current room's buttons.
+        buttons: Vec<crate::base::room_runtime::RoomButton>,
     }
 
     impl LocationHost for Host {
@@ -614,6 +631,24 @@ mod tests {
         }
         fn set_fade_immediate(&mut self, level: f32) {
             self.fade = Some(level);
+        }
+        fn room_buttons(&mut self, _room: u32) -> Vec<crate::base::room_runtime::RoomButton> {
+            self.buttons.clone()
+        }
+        fn open_vendor_window(
+            &mut self,
+            name: &[u8],
+            close_first: bool,
+            source: &crate::base::location_controller::VendorSource<'_>,
+        ) {
+            let keys = |k: Vec<i32>| k.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+            self.events.push(format!(
+                "open {} {close_first} offers {} news {} why {}",
+                String::from_utf8_lossy(name),
+                keys(source.offers.iter().map(|o| o.key).collect()),
+                keys(source.news.iter().map(|n| n.key).collect()),
+                source.why_empty,
+            ));
         }
     }
 
@@ -834,5 +869,63 @@ mod tests {
         let ms: Vec<i32> = (0..3).map(|_| script_milliseconds(&mut rest, dt)).collect();
         assert_eq!(ms, [33, 33, 34]);
         assert!((0.0..0.001).contains(&rest));
+    }
+
+    /// The bar's vendor hotspots open their windows over the current
+    /// base's offers and news in their buckets' list order (an upsert
+    /// moves a record to the tail) and the server's reason for an empty
+    /// board.
+    #[test]
+    fn the_vendor_hotspots_read_the_current_base() {
+        use crate::base::room_runtime::RoomButton;
+        use crate::receiver::location::BaseMirror;
+        use game_sim::protocol::base_props::{MissionVendorProperties, NewsBroadcastProperties};
+
+        let mut server = Server::default();
+        let mut base = BaseMirror::default();
+        for key in [9, 2, 9] {
+            let offer = MissionVendorProperties {
+                key,
+                base_id: 4,
+                ..MissionVendorProperties::default()
+            };
+            base.mission_offers.upsert(key.cast_unsigned(), offer);
+        }
+        for key in [5, 1] {
+            let news = NewsBroadcastProperties {
+                key,
+                base_id: 4,
+                ..NewsBroadcastProperties::default()
+            };
+            base.news.upsert(key.cast_unsigned(), news);
+        }
+        server.db.bases.insert(4, Some(base));
+        server.db.bases.insert(6, Some(BaseMirror::default()));
+        server.db.vendor_why_empty = 3;
+        let mut controller = LocationController::default();
+        controller.current_base = 4;
+        controller.current_room = 5;
+        for (behavior, notify) in [(3, 3), (2, 2)] {
+            let mut host = Host {
+                nav_click: Some((7, notify)),
+                buttons: vec![RoomButton {
+                    behavior,
+                    ..RoomButton::default()
+                }],
+                ..Host::default()
+            };
+            with_nav_bar(
+                &mut controller,
+                &mut server,
+                &mut host,
+                &mut |_, _, _, _| {},
+            );
+            let open = if behavior == 3 {
+                "open NN_MissionVendor false offers 2,9 news 5,1 why 3"
+            } else {
+                "open NN_News true offers 2,9 news 5,1 why 3"
+            };
+            assert!(host.events.iter().any(|e| e == open), "{:?}", host.events);
+        }
     }
 }
