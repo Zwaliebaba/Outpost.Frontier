@@ -12,7 +12,7 @@
 //! The commands (`OnEvent`, the buttons' `SetProperty`) queue for the
 //! client, which applies them with the throttle ramp, `RequestManeuver`
 //! and `ActivateManeuver` ([`super::maneuver_input`]), with its voices; the
-//! formation's `OnResult` and the wheel are D2005's, and the auto-hiding
+//! formation's `OnResult` is D2005's, and the auto-hiding
 //! `Draw` comes with the HUD's draw.
 
 use neuron_client::ui::children::{
@@ -495,9 +495,9 @@ impl HudManeuvers {
                 self.pending.push(C::StopCruise);
                 self.throttle_rate = if gates.key_down { -1.0 } else { 0.0 };
             }
-            // The mouse wheel's throttle step (`GetClientMouseWheel`,
-            // D2005).
-            0x04 => {}
+            // The mouse wheel's throttle step by 0.2 toward the wheel's sign
+            // (`GetClientMouseWheel`), applied by the client.
+            0x04 => self.pending.push(C::ThrottleStep(gates.wheel)),
             0x74 | 0x76 | 0x79..=0x7b | 0x7e..=0x80 | 0xc6 => {
                 if let Some(i) = self
                     .maneuvers
@@ -1110,6 +1110,7 @@ mod tests {
             mouse_pick_blocked: false,
             player_ship: true,
             key_down: down,
+            wheel: 0,
         };
         let on_event = |ui: &mut Ui, msg: u32, g| {
             ui.with_widget(id, false, |w, ui| {
@@ -1152,6 +1153,18 @@ mod tests {
                 C::StrafeBurst(0),
                 C::StopCruise,
             ]
+        );
+        // The wheel (event 4) steps the throttle by its delta's sign.
+        for wheel in [-1, 2] {
+            let g = crate::hud::EventGates {
+                wheel,
+                ..gates(true)
+            };
+            assert!(on_event(&mut ui, 0x04, g));
+        }
+        assert_eq!(
+            std::mem::take(&mut ui.widget_mut::<HudManeuvers>(id).unwrap().pending),
+            [C::ThrottleStep(-1), C::ThrottleStep(2)]
         );
         // The keys' ids are the keymap's.
         assert_eq!(crate::keymap::nickname_id(b"USER_MANEUVER_DOCK"), 0x79);

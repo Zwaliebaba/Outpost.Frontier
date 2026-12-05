@@ -242,6 +242,16 @@ impl PanelSources {
         let records = player.map_or(&[][..], |p| &p.equipment[..]);
         inventory.cargo_used = data.map_or(0.0, |d| cargo_space_occupied(d, records));
         inventory.carried = data.map_or_else(Default::default, |d| carried_counts(d, records));
+        let market = frame.market;
+        inventory.loadout = data.map_or_else(Vec::new, |d| loadout_rows(d, records, market));
+        inventory.ammo_views = data.map_or_else(Default::default, |d| {
+            inventory
+                .loadout
+                .iter()
+                .filter_map(|r| r.ammo)
+                .map(|ammo| (ammo, super::market::item_view(d, ammo, market)))
+                .collect()
+        });
 
         if let Some(model) = frame.story_star {
             if self.history_generation != Some(model.history_generation) {
@@ -414,4 +424,46 @@ fn carried_counts(
         }
     }
     out
+}
+
+/// A launcher's projectile (`ProjectileArchetype` of a gun, mine dropper or
+/// countermeasure dropper), when it names one.
+fn launcher_ammo(data: &game_sim::data::config::GameData, arch_id: u32) -> Option<u32> {
+    use game_sim::data::archetype::equipment::EquipmentKind;
+    let projectile = match &data.archetypes.equipment.get(&arch_id)?.kind {
+        EquipmentKind::Gun(g) => g.launcher.projectile_archetype,
+        EquipmentKind::MineDropper(l) => l.projectile_archetype,
+        EquipmentKind::CounterMeasureDropper { launcher, .. } => launcher.projectile_archetype,
+        _ => return None,
+    };
+    (projectile != 0).then_some(projectile)
+}
+
+/// The player's list as the inventory's rows read it: each record's
+/// archetype view, count, health and equipped byte (no mission flag), and
+/// whether a launcher of the list fires it (`NnListHasLauncherFor`: the
+/// launcher's projectile resolves to an equipment archetype of that id).
+fn loadout_rows(
+    data: &game_sim::data::config::GameData,
+    records: &[game_sim::protocol::records::EquipRecord],
+    market: Option<&crate::base::market::ClientMarket>,
+) -> Vec<super::inventory::LoadoutRow> {
+    let fired: Vec<u32> = records
+        .iter()
+        .filter_map(|r| launcher_ammo(data, r.arch_id))
+        .filter(|ammo| data.archetypes.equipment.contains_key(ammo))
+        .collect();
+    records
+        .iter()
+        .map(|r| super::inventory::LoadoutRow {
+            id: r.id,
+            view: super::market::item_view(data, r.arch_id, market),
+            count: r.count,
+            health: r.health,
+            equipped: r.equipped != 0,
+            mission: false,
+            has_launcher: fired.contains(&r.arch_id),
+            ammo: launcher_ammo(data, r.arch_id),
+        })
+        .collect()
 }
