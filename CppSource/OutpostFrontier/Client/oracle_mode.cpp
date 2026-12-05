@@ -1628,6 +1628,42 @@ namespace
         OracleWriteRecord(kOracleServer, J.Finish());
     }
 
+    // The player ship's behaviour manager as a frame begins, when it changed (P5.7, D2008's
+    // tick phase): the current behaviour (+0xC0), BehaviorTimerA (+0xD0), BehaviorTimerB
+    // (+0xD4) and BehaviorDirty (+0xD8). Nothing without the player's ship or its manager.
+    void OracleBehavior()
+    {
+        static bool bLogged = false;
+        static int LastBehavior = 0;
+        static float LastTimers[2] = {};
+        static int LastDirty = 0;
+        IObjRW* const Player = static_cast<IObjRW*>(GetPlayerObjRW());
+        if (Player == nullptr)
+            return;
+        CObject* const Object = const_cast<CObject*>(Player->cobject());
+        if (Object == nullptr || (static_cast<unsigned>(Object->ObjectClass) & 0x503u) != 0x503u)
+            return;
+        IBehaviorManager const* const Manager = static_cast<CEqObj*>(Object)->get_behavior_interface();
+        if (Manager == nullptr)
+            return;
+        float const Timers[2] = {Manager->BehaviorTimerA, Manager->BehaviorTimerB};
+        int const Dirty = Manager->BehaviorDirty != 0 ? 1 : 0;
+        if (bLogged && Manager->CurrentBehaviorIndex == LastBehavior &&
+            memcmp(Timers, LastTimers, sizeof(Timers)) == 0 && Dirty == LastDirty)
+            return;
+        bLogged = true;
+        LastBehavior = Manager->CurrentBehaviorIndex;
+        memcpy(LastTimers, Timers, sizeof(Timers));
+        LastDirty = Dirty;
+        FOracleJson J;
+        Head(J, "behavior");
+        J.Int("index", LastBehavior);
+        J.Float("timer_a", Timers[0]);
+        J.Float("timer_b", Timers[1]);
+        J.Bool("dirty", Dirty != 0);
+        OracleWriteRecord(kOracleServer, J.Finish());
+    }
+
     // The fade to black as a frame begins, when it changed (the owner's black screen after
     // the launch, #443): the level, the target and the colour, as the previous frames left
     // them, into session.jsonl.
@@ -1658,6 +1694,7 @@ void OracleFrameTick()
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
     OracleMissionTrace(); // the live mission trace, once Content.dll is there
     OracleCruise();      // the player's cruise as the previous frames left it
+    OracleBehavior();    // the player's behaviour manager as the previous frames left it
     OracleFade();        // the fade as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
     if (G.AutoDumpFrame != 0 && G.Frame >= G.AutoDumpFrame)

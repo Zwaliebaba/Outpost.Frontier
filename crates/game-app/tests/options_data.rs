@@ -1114,3 +1114,58 @@ fn a_new_install_seeds_the_options_from_optlist_and_the_machine_score() {
         .expect("a threshold");
     assert!(applied(b"rtc_performance") >= threshold);
 }
+
+/// D1435: `tests/fixtures/owner_perf_options.ini`, the `PerfOptions.ini`
+/// the client-oracle job's `bp1o` pair starts both clients from: the
+/// owner's file of 2026-12-04 (its 36 options and `[Display]` block as
+/// they are), with `SkipMachineWarnings` set as the oracle runs need it.
+/// It equals a new install's, the first run's seed under the port's
+/// machine score (1): the fixture loads as current, and the options where
+/// it differs from the seed are printed (none).
+#[test]
+fn the_owner_options_file_against_the_score_1_seed() {
+    let Some(mut ui) = ui() else {
+        return;
+    };
+    let score = game_app::perf_options::machine_graphics_level(1, 256 << 20, 2000);
+    let mut ctx = context(&mut ui);
+    ctx.perf = PerfOptions::default();
+    let list = ui
+        .services
+        .data_file(b"interface/optlist.ini")
+        .expect("optlist.ini");
+    let mut seed = PreferencesState::seed_graphics_defaults(&mut ui, ctx, Some(&list), score);
+    seed.apply_changed();
+    // The difficulty row's seed is its default 2 times 0.5 ("Normal").
+    assert!((seed.applied(b"DIFFICULTY_SCALE").expect("difficulty") - 1.0).abs() < 1e-6);
+    assert!((seed.applied(b"level_of_detail").expect("lod") - 1.0).abs() < 1e-6);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/owner_perf_options.ini");
+    let text = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut owner = PerfOptions::default();
+    assert!(
+        owner.load(Some(text), None).is_some(),
+        "the fixture is current"
+    );
+    assert!(
+        owner.skip_machine_warnings,
+        "the oracle runs skip the warnings"
+    );
+    let mut differing = 0;
+    for ((s, o), (name, _)) in seed
+        .options
+        .iter()
+        .zip(&owner.options)
+        .zip(game_app::perf_options::OPTIONS)
+    {
+        if s.applied.to_bits() != o.applied.to_bits() {
+            println!(
+                "{}: seed {}, owner {}",
+                String::from_utf8_lossy(name),
+                s.applied,
+                o.applied
+            );
+            differing += 1;
+        }
+    }
+    println!("{differing} options differ from the score-1 seed");
+}
