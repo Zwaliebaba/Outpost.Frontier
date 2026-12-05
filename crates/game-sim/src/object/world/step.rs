@@ -204,6 +204,29 @@ pub enum HitRule {
     RootImmune,
 }
 
+/// A lane slot of a player's ship that its client game object runs
+/// (`FClientShipGameobj::go_tradelane` and `stop_tradelane`, whose tails
+/// call `TradeLaneShipGoHandler` and `TradeLaneShipStop`): the world keeps
+/// them for the client ([`super::World::take_client_lane_slots`]), as the
+/// server does not tell an owner of its own ship's lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientLaneSlot {
+    /// `go_tradelane` succeeded: the ship and the two rings.
+    Go {
+        /// The ship.
+        ship: ObjHandle,
+        /// The entrance ring.
+        entrance: Option<ObjHandle>,
+        /// The exit ring.
+        exit: Option<ObjHandle>,
+    },
+    /// `stop_tradelane`.
+    Stop {
+        /// The ship.
+        ship: ObjHandle,
+    },
+}
+
 /// A request the AI made of the server through `IObjAffect`, which the
 /// world hands to [`ServerHooks::server_requests`] after the behaviour
 /// tick that made it (the reference runs it inside the tick, D622).

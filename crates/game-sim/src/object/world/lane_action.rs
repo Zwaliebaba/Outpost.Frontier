@@ -440,6 +440,9 @@ impl World {
             entrance,
             exit,
         });
+        // A player's ship: the client game object's tail
+        // (`TradeLaneShipStop`).
+        self.push_client_lane_slot(super::ClientLaneSlot::Stop { ship: h });
     }
 
     /// `IObjAffect::go_tradelane` (slot 25) from the AI on its ship's
@@ -457,6 +460,13 @@ impl World {
         if self.go_tradelane(h, entrance, exit, fast_exit, speed) != 0 {
             return -5;
         }
+        // A player's ship: the client game object's tail
+        // (`TradeLaneShipGoHandler` with both rings).
+        self.push_client_lane_slot(super::ClientLaneSlot::Go {
+            ship: h,
+            entrance,
+            exit,
+        });
         let entrance = entrance.map_or(0, |x| self.ring_id(x));
         let exit = exit.map_or(0, |x| self.ring_id(x));
         self.push_server_request(ServerRequest::GoTradeLane {
@@ -879,4 +889,98 @@ pub(crate) fn lane_controller(obj: &mut Object, dt: f32, context: &mut Controlle
     // third column) read the beamed pose, not the pose of the last step.
     engine.orientation = l.pose.rotation;
     engine.position = l.pose.translation;
+}
+
+#[cfg(test)]
+mod client_slot_tests {
+    use std::sync::Arc;
+
+    use neuron_core::math::{Matrix, Vector};
+
+    use crate::data::archetype::eq_obj::{Ship, Solar};
+    use crate::data::config::GameData;
+    use crate::object::world::{ClientLaneSlot, ShipSpawn, SolarSpawn, World, WorldConfig};
+
+    const SYSTEM: u32 = 7;
+
+    /// A world (single player or not) with two linked rings and a ship
+    /// of `owner` beside the first.
+    fn lane_world(
+        single_player: bool,
+        owner: u32,
+    ) -> (
+        World,
+        crate::object::ObjHandle,
+        [crate::object::ObjHandle; 2],
+    ) {
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let mut ring = Solar::default();
+        ring.eq_obj.root.nickname = 0x4321;
+        ring.eq_obj.root.object_type = 0x80;
+        data.archetypes.solars.insert(0x4321, ring);
+        let config = WorldConfig {
+            single_player,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(Arc::new(data), config);
+        world.load_system(SYSTEM);
+        let ids = [0x101, 0x102];
+        let mut rings = Vec::new();
+        for (i, &id) in ids.iter().enumerate() {
+            let h = world
+                .spawn_solar(
+                    SYSTEM,
+                    &SolarSpawn {
+                        archetype: 0x4321,
+                        nickname: id,
+                        position: Vector::new(0.0, 0.0, -1000.0 * i as f32),
+                        prev_ring: if i == 0 { 0 } else { ids[0] },
+                        next_ring: if i == 0 { ids[1] } else { 0 },
+                        ..SolarSpawn::default()
+                    },
+                )
+                .expect("the ring");
+            rings.push(h);
+        }
+        let mut spawn = ShipSpawn::new(0x1234, 0, Vector::new(0.0, 0.0, 100.0), Matrix::IDENTITY);
+        spawn.owner_player = owner;
+        let ship = world.spawn_ship(SYSTEM, &spawn).expect("the ship");
+        (world, ship, [rings[0], rings[1]])
+    }
+
+    /// A player's ship's `go_tradelane` and `stop_tradelane` through its
+    /// behaviour interface reach the single-player client as its game
+    /// object's tails; an NPC's do not, nor anything on a server's world.
+    #[test]
+    fn a_players_lane_slots_are_kept_for_the_single_player_client() {
+        let (mut world, ship, [a, b]) = lane_world(true, 1);
+        assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
+        world.traveller_stop_tradelane(ship);
+        assert_eq!(
+            world.take_client_lane_slots(),
+            [
+                ClientLaneSlot::Go {
+                    ship,
+                    entrance: Some(a),
+                    exit: Some(b)
+                },
+                ClientLaneSlot::Stop { ship }
+            ]
+        );
+        assert!(world.take_client_lane_slots().is_empty());
+
+        let (mut world, ship, [a, b]) = lane_world(true, 0);
+        assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
+        assert!(world.take_client_lane_slots().is_empty(), "an NPC's");
+
+        let (mut world, ship, [a, b]) = lane_world(false, 1);
+        assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
+        world.traveller_stop_tradelane(ship);
+        assert!(
+            world.take_client_lane_slots().is_empty(),
+            "a server's world"
+        );
+    }
 }

@@ -85,7 +85,9 @@ pub use sensors::{EquipStatus, EquipmentVal, equipment_val};
 pub use solar_partition::SolarPartition;
 pub(crate) use spawn::shield_status;
 pub use spawn::{LootSpawn, ProjectileSpawn, ShipSpawn, SolarSpawn, SpawnError};
-pub use step::{AiChange, DamageState, Hit, HitRule, NoServerHooks, ServerHooks, ServerRequest};
+pub use step::{
+    AiChange, ClientLaneSlot, DamageState, Hit, HitRule, NoServerHooks, ServerHooks, ServerRequest,
+};
 pub use turret::TurretGeometry;
 
 /// A force controller the world registered with the physics
@@ -415,6 +417,7 @@ pub struct World {
     /// The requests the AI made of the server since they were last handed
     /// to it ([`ServerHooks::server_requests`]), oldest first.
     server_requests: Vec<ServerRequest>,
+    client_lane_slots: Vec<ClientLaneSlot>,
     anim_channels: Vec<turret::AnimChannel>,
     anim_playbacks: Vec<(ObjHandle, animate::AnimKind)>,
     /// The scene's animation component (`NeuronRuntime::Anim`), which
@@ -543,6 +546,7 @@ impl World {
             hand_over: std::collections::BTreeSet::new(),
             held: BTreeMap::new(),
             server_requests: Vec::new(),
+            client_lane_slots: Vec::new(),
             anim_channels: Vec::new(),
             anim_playbacks: Vec::new(),
             animation: neuron_core::scene::animation::Animation::new(),
@@ -848,6 +852,24 @@ impl World {
 
     pub(crate) fn push_server_request(&mut self, request: ServerRequest) {
         self.server_requests.push(request);
+    }
+
+    /// The lane slots of players' ships not handed to the client yet,
+    /// oldest first ([`ClientLaneSlot`]); the world forgets them.
+    pub fn take_client_lane_slots(&mut self) -> Vec<ClientLaneSlot> {
+        std::mem::take(&mut self.client_lane_slots)
+    }
+
+    /// `slot` for the single-player client when its ship is a player's
+    /// (its behaviour interface is the client's game object in the
+    /// reference); a server's own world keeps none.
+    pub(crate) fn push_client_lane_slot(&mut self, slot: ClientLaneSlot) {
+        let ship = match slot {
+            ClientLaneSlot::Go { ship, .. } | ClientLaneSlot::Stop { ship } => ship,
+        };
+        if self.config.single_player && self.get(ship).is_some_and(|o| o.simple.owner_player != 0) {
+            self.client_lane_slots.push(slot);
+        }
     }
 
     // ---- objects ------------------------------------------------------------------------

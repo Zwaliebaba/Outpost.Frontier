@@ -1402,7 +1402,9 @@ where
         if let Some(frame) = link.receiver.docking_camera.take() {
             app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
         }
-        // `TradeLaneDetachTick(dt)` after the collision pass.
+        // `TradeLaneDetachTick(dt)` after the collision pass, the player
+        // ship's own lane slots first.
+        let slots = world.take_client_lane_slots();
         let receiver = &mut link.receiver;
         let view = crate::tradelane::LaneView {
             world: &*world,
@@ -1412,6 +1414,7 @@ where
                 .find(receiver.player.character_id, 1)
                 .map(|(k, _)| k),
         };
+        client_lane_slots(&mut receiver.lanes, &view, &slots);
         receiver.lanes.detach_tick(&view, dt);
         // The lanes' effect calls of the deliveries and the tick, made.
         run_lane_effects(app, link, world, &mut weapons);
@@ -1989,6 +1992,44 @@ pub fn munitions_created<T>(
             game_sim::equip::SubObjId::from(m.launcher),
             m.target,
         );
+    }
+}
+
+/// The player ship's own lane slots the world kept for the client
+/// ([`World::take_client_lane_slots`]), in order: the tail of
+/// `FClientShipGameobj::go_tradelane`, `TradeLaneShipGoHandler` with both
+/// rings found through the client's objects (`ClientObjDb_FindObject(id,
+/// 2)`; the handler is skipped when one is missing, where the reference
+/// passes it null), and of `stop_tradelane`, `TradeLaneShipStop`. A slot
+/// of a ship the client has no record of as its player's is skipped.
+pub fn client_lane_slots(
+    lanes: &mut crate::tradelane::TradeLanes,
+    view: &crate::tradelane::LaneView<'_>,
+    slots: &[game_sim::object::world::ClientLaneSlot],
+) {
+    use game_sim::object::world::ClientLaneSlot;
+    let Some(player) = view.player else {
+        return;
+    };
+    let is_player = |h| view.objects.get(player).and_then(|o| o.handle) == Some(h);
+    let ring = |h: Option<game_sim::object::ObjHandle>| {
+        let id = view.world.get(h?)?.simple.id;
+        view.objects.find(id, 2).map(|(k, _)| k)
+    };
+    for slot in slots {
+        match *slot {
+            ClientLaneSlot::Go {
+                ship,
+                entrance,
+                exit,
+            } if is_player(ship) => {
+                if let (Some(entrance), Some(exit)) = (ring(entrance), ring(exit)) {
+                    let _ = lanes.ship_go(view, player, entrance, exit);
+                }
+            }
+            ClientLaneSlot::Stop { ship } if is_player(ship) => lanes.ship_stop(view, player),
+            _ => {}
+        }
     }
 }
 

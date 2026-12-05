@@ -262,3 +262,53 @@ fn the_shutdown_keeps_the_references_cursor() {
     assert!(!lanes.ship(s2).on_ring());
     assert!(lanes.ship(s1).on_ring());
 }
+
+/// The player ship's own lane slots (`FClientShipGameobj::go_tradelane`
+/// and `stop_tradelane`'s tails): the go puts the player's ship on the
+/// entrance ring's node through `TradeLaneShipGoHandler`, the stop takes it
+/// off (`TradeLaneShipStop`); a slot of another ship, or with a ring the
+/// client does not have, does nothing.
+#[test]
+fn the_player_ships_lane_slots_start_and_stop_its_lane() {
+    use game_sim::object::world::ClientLaneSlot;
+    let mut world = world();
+    let mut objects = ClientObjects::default();
+    let [(a, ha), (b, hb), _] = rings(&mut world, &mut objects);
+    let (player, hp) = ship(&mut world, &mut objects, 12, 100.0);
+    let (_, other) = ship(&mut world, &mut objects, 13, 120.0);
+    let mut lanes = TradeLanes::default();
+    let v = LaneView {
+        world: &world,
+        objects: &objects,
+        player: Some(player),
+    };
+    let go = |ship| ClientLaneSlot::Go {
+        ship,
+        entrance: Some(ha),
+        exit: Some(hb),
+    };
+    crate::space_state::client_lane_slots(
+        &mut lanes,
+        &v,
+        &[
+            go(other),
+            ClientLaneSlot::Go {
+                ship: hp,
+                entrance: None,
+                exit: Some(hb),
+            },
+        ],
+    );
+    assert_eq!(lanes.ship(player), super::ShipLane::default(), "nothing");
+    let on_a = |lanes: &TradeLanes| {
+        [0, 1]
+            .iter()
+            .any(|&side| lanes.ring_ships(a, side).is_some_and(|s| s.contains(&12)))
+    };
+    crate::space_state::client_lane_slots(&mut lanes, &v, &[go(hp)]);
+    assert!(on_a(&lanes), "the player's ship is on the entrance ring");
+    crate::space_state::client_lane_slots(&mut lanes, &v, &[ClientLaneSlot::Stop { ship: hp }]);
+    assert!(!on_a(&lanes), "and off it after the stop");
+    assert_eq!(lanes.ship(player).flags_184 & 0x20, 0);
+    let _ = b;
+}
