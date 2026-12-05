@@ -179,6 +179,25 @@ impl Destruction {
         self.explosions.push(running);
     }
 
+    /// `Slot15c(true)` of an object the server kept (a ship that left its
+    /// system): `~FClientGameobj` clears its effect list while its
+    /// instances still stand (each effect killed, frozen to the world at
+    /// its pose, and released; one the world has removed since is
+    /// detached first, D1416), and the client's record goes; the world's
+    /// object stays the server's.
+    pub fn vanish(&mut self, key: GameobjKey, cx: &mut DestructionCx<'_>) {
+        {
+            let host = crate::space_effects::ObjectEffects {
+                objects: &*cx.objects,
+                view: &*cx.world,
+                lod: None,
+                fields: None,
+            };
+            cx.effects.clear_object_list(key.watch(), &host, cx.fx);
+        }
+        let _ = cx.objects.unregister(key);
+    }
+
     /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player:
     /// `destroy_sub_objs(Damage, true)` disconnects the attached items the
     /// list gives a fate, each one that comes off answered as `notify(5)`

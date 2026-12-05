@@ -6,9 +6,10 @@
 //! ([`apply`], from [`super::apply_commands`]), with the packets for the
 //! server.
 //!
-//! Not yet: the maneuver voices (`QueueManeuverVoice`,
-//! `NnVoiceEnqueueByName`, with the HUD's comm, D1115), the formation
-//! request (`IObjAffect` slot 23 and `OnResult`) and a strafe key's release
+//! The voices (`QueueManeuverVoice`, `NnVoiceEnqueueByName`) go to the
+//! client's NeuroNet voice queue through [`apply`]'s `voices`.
+//!
+//! Not yet: the formation request (`IObjAffect` slot 23 and `OnResult`) and a strafe key's release
 //! finding another strafe key still held (`KeyMapIsCommandHeld`), D2005.
 
 use game_sim::ai::behavior::{DirectiveOp, DockOp, EvaluateResult, FaceOp, GotoOp, TrailOp};
@@ -49,6 +50,9 @@ pub enum ManeuverCommand {
 pub struct BarState {
     /// The `maneuver` lines' behaviour ids, in order.
     pub behavior_ids: Vec<i32>,
+    /// The `maneuver` lines' names, in the same order (the accepted
+    /// maneuver's voice, `NnVoiceEnqueueByName`).
+    pub names: Vec<Vec<u8>>,
     pub trail_distance: f32,
     pub trail_field14: f32,
     pub field3a4: i32,
@@ -215,20 +219,31 @@ pub fn request(
     result
 }
 
-/// `ActivateManeuver`: none (-1) cancels; the running maneuver is sent
-/// again (unless free flight); another the manager does not refuse is
-/// requested (a trail starts at 100). The refusals' voices are D2005's.
+/// `QueueManeuverVoice(id)`: `NnVoiceEnqueue(id, 0)`.
+fn queue_voice(voices: &mut Vec<(u32, bool)>, name: &[u8]) {
+    voices.push((neuron_core::id::create_id(name), false));
+}
+
+/// `ActivateManeuver`: none (-1) cancels, with the "cancelled" voice; the
+/// running maneuver is sent again (unless free flight); another the
+/// manager does not refuse is voiced by its name and requested (a trail
+/// starts at 100); a refused dock at a disrupted trade lane says so.
 fn activate(
     world: &mut World,
     ship: ObjHandle,
     bar: &mut BarState,
-    id: i32,
+    index: usize,
     packets: &mut Vec<SetManeuver>,
+    voices: &mut Vec<(u32, bool)>,
 ) {
+    let Some(&id) = bar.behavior_ids.get(index) else {
+        return;
+    };
     bar.field3a4 = -1;
     bar.field3a8 = -1;
     if id == -1 {
         request(world, ship, bar, -1, packets);
+        queue_voice(voices, b"cancelled");
         return;
     }
     let current = world
@@ -243,16 +258,23 @@ fn activate(
     }
     let answer = world.with_behavior_manager(ship, |m, w| m.external_player_evaluate(w, ship, id));
     if answer != Some(EvaluateResult::Skip) {
+        let name = bar.names.get(index).cloned().unwrap_or_default();
+        queue_voice(voices, &name);
         request(world, ship, bar, id, packets);
         if id == 3 {
             bar.trail_distance = 100.0;
             bar.trail_field14 = 0.0;
         }
+        return;
+    }
+    if id == 7 && super::maneuvers::target_lane_disrupted(world, ship) {
+        queue_voice(voices, b"nnvoice_trade_lane_disrupted");
     }
 }
 
 /// The bar's commands applied in order, and its throttle ramp (`rate`,
-/// `Update`'s first step); the `SetManeuver` packets for the server.
+/// `Update`'s first step); the `SetManeuver` packets for the server. The
+/// voices they ask for are added to `voices` (`NnVoiceEnqueue`).
 pub fn apply(
     world: &mut World,
     ship: Option<ObjHandle>,
@@ -260,6 +282,7 @@ pub fn apply(
     commands: &[ManeuverCommand],
     rate: f32,
     frame_time: f64,
+    voices: &mut Vec<(u32, bool)>,
 ) -> Vec<SetManeuver> {
     let mut packets = Vec::new();
     let Some(h) = ship else {
@@ -341,18 +364,22 @@ pub fn apply(
                 request(world, h, bar, id, &mut packets);
             }
             ManeuverCommand::Activate(index) => {
-                if let Some(&id) = bar.behavior_ids.get(index) {
-                    activate(world, h, bar, id, &mut packets);
-                }
+                activate(world, h, bar, index, &mut packets, voices);
             }
             ManeuverCommand::Cancel => {
                 let launching = world.is_launching(h);
                 if launching {
                     continue;
                 }
+                // A refused free flight ends the command there (`OnEvent`
+                // returns false); a cancelled maneuver or cruise is voiced.
                 let now = world.behavior_manager(h).map_or(-1, |m| m.state.behavior);
+                let mut cancelled = false;
                 if now != -1 && now != 0x13 {
-                    request(world, h, bar, 0x13, &mut packets);
+                    if !request(world, h, bar, 0x13, &mut packets) {
+                        continue;
+                    }
+                    cancelled = true;
                 }
                 let mut player = PlayerShip {
                     world: &mut *world,
@@ -360,6 +387,10 @@ pub fn apply(
                 };
                 if player.engine_cruise_active() {
                     player.cruise(false);
+                    cancelled = true;
+                }
+                if cancelled {
+                    queue_voice(voices, b"cancelled");
                 }
             }
         }
