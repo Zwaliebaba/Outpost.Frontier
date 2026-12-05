@@ -66,8 +66,12 @@ port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
 # 2026-12-04): the bar's scene, Juni selected in the bar and clicked in the Equipment room, her
 # offer accepted, Cityscape's pop-up closed, the launch and 6000 frames of space, with the
-# IClient calls.
-port-o1    mission_offer.txt      o1   space-end  base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape,launched,space-300,space-600,space-900,space-1200,space-1500,space-1800,space-2100,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,fade
+# IClient calls. Compared to the `offer` dump (frame 8212) only: the save bar_juni.txt leaves
+# already has Juni selected, so neither client's bar holds her and key 9 opens a barfly's bribe
+# box (run 47455558381); the bar's character refresh after that box's accept differs (D2016:
+# one frame late, other GCS ambient variants). The follow-up that clicks Juni in the Equipment
+# room (claude/p5-stream-d-offer-path) restores the full run.
+port-o1    mission_offer.txt      o1   offer  base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer  iclient,fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last
