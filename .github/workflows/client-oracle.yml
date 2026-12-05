@@ -54,7 +54,7 @@ env:
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1' || '' }}
 
 jobs:
   client:
@@ -147,11 +147,12 @@ jobs:
       - name: Restore the C++ runs
         # Decision O54 (4): the C++ client's outputs change only with CppSource and the oracle
         # scripts (both under CppSource), so a run whose sources an earlier run already ran takes
-        # its outputs. Raise the v-number when the step "Run the oracle scripts" changes.
+        # its outputs. Raise the v-number when the step "Run the oracle scripts" changes; the
+        # owner's options file (bp1o's PerfOptions.ini, D1435) is an input of the runs too.
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v3-${{ hashFiles('CppSource/**') }}
+          key: client-oracle-runs-v4-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
 
       - name: Run the oracle scripts
@@ -170,6 +171,8 @@ jobs:
         #   bp1    basic_play.txt: the basic play (new game, the opening, the first base), for
         #          the port run port-bp1 (Phase 5's gate check of basic play); the user folder
         #          s2 left is put back afterwards, so l1 and the runs after it start from it
+        #   bp1o   basic_play.txt again from bp1's starting user folder at the owner's options
+        #          (tests/fixtures/owner_perf_options.ini), for the port run port-bp1o (D1435)
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
         #   nb1    navbar_rooms.txt: the same save, then the navigation bar's commodity room
         #          button clicked (P5.9, D1710)
@@ -271,8 +274,11 @@ jobs:
             # when PerfOptions.ini says so, in the form its own writer uses.
             New-Item -ItemType Directory -Force $user | Out-Null
             Remove-Item "$user\UserKeyMap.ini" -ErrorAction SilentlyContinue
-            "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
+            # A run at the owner's options (bp1o, D1435) takes the fixture's full file instead.
+            if ($script:perfFile) { Copy-Item $script:perfFile "$user\PerfOptions.ini" -Force }
+            else { "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini" }
           }
+          $script:perfFile = $null
           function RunOracle($name, $script, $reset) {
             $out = "$env:RUNNER_TEMP\oracle-out\$name"
             $diag = "$env:RUNNER_TEMP\oracle-out\diag-$name"
@@ -329,6 +335,14 @@ jobs:
           $result += RunOracle 's1' 'single_player.txt' 'none'
           $result += RunOracle 's2' 'single_player.txt' 'none'
           $result += RunOracle 'bp1' 'basic_play.txt' 'none'
+          # bp1o: the same basic play from the same user folder at the owner's options
+          # (crates/game-app/tests/fixtures/owner_perf_options.ini: a new install's seed on a
+          # machine of score 1, the warnings skipped), for the port run port-bp1o (D1435).
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\oracle-out\bp1\user-start" $user -Recurse -Force
+          $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+          $result += RunOracle 'bp1o' 'basic_play.txt' 'none'
+          $script:perfFile = $null
           # load_game.txt loads the newest save, the first base s2 left: bp1's saves go.
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\oracle-out\s2\user" $user -Recurse -Force
@@ -869,7 +883,7 @@ jobs:
           $secs = @{ 'port-m01b' = 526; 'port-m10' = 510; 'port-m07' = 510; 'port-m13' = 506
             'port-m06' = 506; 'port-m12' = 505; 'port-m09' = 504; 'port-m01a' = 416
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
-            'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173
+            'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
             'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117 }
           if ($env:OUTPOST_PORT_RUNS) {

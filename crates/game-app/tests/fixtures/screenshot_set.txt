@@ -33,6 +33,12 @@ approach-1    port-bp1   bp1   approach-319   D1435
 approach-2    port-bp1   bp1   approach-835   D1435
 approach-3    port-bp1   bp1   approach-1035  D1435
 approach-4    port-bp1   bp1   approach-1235  D1435
+# The same approach at the owner's options (bp1o: every detail option at a new install's
+# default, the owner's view of D1435).
+approach-o1   port-bp1o  bp1o  approach-319   D1435
+approach-o2   port-bp1o  bp1o  approach-835   D1435
+approach-o3   port-bp1o  bp1o  approach-1035  D1435
+approach-o4   port-bp1o  bp1o  approach-1235  D1435
 # The station explosion in the opening (the owner's play-test of 2026-12-04, D1438): the
 # bolts' approach, the blast and the debris, a shot every 30 frames (every 10 around the
 # blast at 1452), the fight's three dumps among them.
