@@ -3,9 +3,8 @@
 //! in `Render` and `UpdateLagAlert`, each a blink timer over the capped
 //! frame time that shows or hides its icon.
 //!
-//! What the port does not feed yet (D2007): the missile alert's voice line
-//! (`incoming_missile`, `incoming_torpedo`; the NN voice queue is not
-//! ported), the behaviour manager's closest trailing ship (the trail alert
+//! What the port does not feed yet (D2007): the behaviour manager's
+//! closest trailing ship (the trail alert
 //! never shows), the hazard warning's radiation zone (the radiation alert
 //! never shows) and the multiplayer ping (single player updates no lag
 //! alert).
@@ -76,8 +75,10 @@ pub struct MissileUpdate {
     pub hidden: Option<bool>,
     /// UI sound 0x19 rang.
     pub sound: bool,
-    /// The first missile since the alert went dark (its voice line).
-    pub warned: bool,
+    /// The first missile since the alert went dark: its voice line,
+    /// "incoming_torpedo" for a torpedo (`Some(true)`), else
+    /// "incoming_missile".
+    pub warned: Option<bool>,
 }
 
 impl Alerts {
@@ -89,7 +90,7 @@ impl Alerts {
     /// dark warns. Without one the period drops to 0.1; with one a flip
     /// rings the sound and the period becomes `sqrt(nearest) / 1000`, at
     /// least 0.1.
-    pub fn update_missile(&mut self, frame_time: f64, missiles: &[f64]) -> MissileUpdate {
+    pub fn update_missile(&mut self, frame_time: f64, missiles: &[(f64, bool)]) -> MissileUpdate {
         let mut out = MissileUpdate::default();
         let timer = frame_time + e(self.missile_blink_timer);
         self.missile_blink_timer = r(timer);
@@ -104,7 +105,7 @@ impl Alerts {
         }
         let mut nearest = MISSILE_FAR;
         let mut any = false;
-        for &distance_sq in missiles {
+        for &(distance_sq, torpedo) in missiles {
             if !(distance_sq < e(nearest)) {
                 continue;
             }
@@ -114,7 +115,7 @@ impl Alerts {
                 continue;
             }
             self.missile_warned = true;
-            out.warned = true;
+            out.warned = Some(torpedo);
         }
         out.hidden = Some(!(any && !self.missile_blink_on));
         self.missile_warned = any;
@@ -132,11 +133,15 @@ impl Alerts {
     }
 
     /// `UpdateTrailAlert` with the player's ship's closest trailing ship
-    /// (`None` without a ship or a behaviour manager): below 0.5 nothing;
-    /// at or past the period the timer restarts, the period is 0.5 and the
-    /// phase flips. The icon shows while a ship trails nearer than 500 and
-    /// the phase is off.
-    pub fn update_trail(&mut self, frame_time: f64, closest_trailing: Option<f32>) -> Option<bool> {
+    /// (`None` without a ship or a behaviour manager), asked only once the
+    /// timer is due: below 0.5 nothing; at or past the period the timer
+    /// restarts, the period is 0.5 and the phase flips. The icon shows
+    /// while a ship trails nearer than 500 and the phase is off.
+    pub fn update_trail(
+        &mut self,
+        frame_time: f64,
+        closest_trailing: impl FnOnce() -> Option<f32>,
+    ) -> Option<bool> {
         let timer = frame_time + e(self.trail_blink_timer);
         self.trail_blink_timer = r(timer);
         if !not_below(timer, TRAIL_PERIOD) {
@@ -147,7 +152,7 @@ impl Alerts {
             self.trail_blink_period = TRAIL_PERIOD;
             self.trail_blink_on = !self.trail_blink_on;
         }
-        let shown = closest_trailing.is_some_and(|d| d < TRAIL_RANGE) && !self.trail_blink_on;
+        let shown = closest_trailing().is_some_and(|d| d < TRAIL_RANGE) && !self.trail_blink_on;
         Some(!shown)
     }
 
@@ -197,49 +202,57 @@ mod tests {
         // Below its period nothing happens.
         let mut a2 = a;
         a2.missile_blink_timer = 0.0;
-        assert_eq!(a2.update_missile(0.05, &[1.0e6]), MissileUpdate::default());
+        assert_eq!(
+            a2.update_missile(0.05, &[(1.0e6, false)]),
+            MissileUpdate::default()
+        );
         // At the period the phase flips (on -> off): a missile 2000 away
         // shows, warns, rings and sets the period to 2 s.
-        let u = a.update_missile(0.05, &[4.0e6]);
+        let u = a.update_missile(0.05, &[(4.0e6, false)]);
         assert_eq!(
             u,
             MissileUpdate {
                 hidden: Some(false),
                 sound: true,
-                warned: true
+                warned: Some(false)
             }
         );
         assert!(!a.missile_blink_on);
         assert_eq!(a.missile_blink_timer, 0.0);
         assert_eq!(a.missile_blink_period, 2.0);
         // Before the period: the icon keeps its state, no new warning.
-        let u = a.update_missile(0.5, &[4.0e6]);
+        let u = a.update_missile(0.5, &[(4.0e6, false)]);
         assert_eq!(u.hidden, Some(false));
-        assert!(!u.sound && !u.warned);
+        assert!(!u.sound && u.warned.is_none());
         // Past it the phase flips back on: hidden.
-        let u = a.update_missile(1.6, &[4.0e6]);
+        let u = a.update_missile(1.6, &[(4.0e6, false)]);
         assert_eq!(u.hidden, Some(true));
         assert!(u.sound);
         // Close in: the period floors at 0.1.
-        a.update_missile(2.5, &[25.0]);
+        a.update_missile(2.5, &[(25.0, false)]);
         assert_eq!(a.missile_blink_period, 0.1);
         // Gone: hidden, the period back to 0.1, the latch dropped.
         let u = a.update_missile(0.2, &[]);
         assert_eq!(u.hidden, Some(true));
         assert!(!a.missile_warned);
         assert_eq!(a.missile_blink_period, 0.1);
+        // The next missile warns again; a torpedo by its own line, the
+        // nearer of two deciding nothing (the first found warns).
+        let u = a.update_missile(0.2, &[(9.0e6, true), (1.0e6, false)]);
+        assert_eq!(u.warned, Some(true));
     }
 
     #[test]
     fn the_trail_alert_shows_on_the_off_phase_of_a_near_trailer() {
         let mut a = Alerts::default();
-        assert_eq!(a.update_trail(0.1, Some(100.0)), Some(false));
+        assert_eq!(a.update_trail(0.1, || Some(100.0)), Some(false));
         assert!(!a.trail_blink_on);
         assert_eq!(a.trail_blink_timer, 0.0);
-        assert_eq!(a.update_trail(0.1, Some(100.0)), None);
-        assert_eq!(a.update_trail(0.5, Some(100.0)), Some(true));
-        assert_eq!(a.update_trail(0.5, Some(600.0)), Some(true));
-        assert_eq!(a.update_trail(0.5, None), Some(true));
+        // Not yet due: the trailing ship is not asked.
+        assert_eq!(a.update_trail(0.1, || unreachable!("asked early")), None);
+        assert_eq!(a.update_trail(0.5, || Some(100.0)), Some(true));
+        assert_eq!(a.update_trail(0.5, || Some(600.0)), Some(true));
+        assert_eq!(a.update_trail(0.5, || None), Some(true));
     }
 
     #[test]

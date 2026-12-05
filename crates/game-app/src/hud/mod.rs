@@ -28,6 +28,7 @@ pub mod core;
 pub mod cruise_progress;
 pub mod damage_indicator;
 pub mod fire;
+pub mod hazard;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
@@ -97,6 +98,8 @@ pub struct RenderScene<'a> {
     pub objects: &'a mut crate::objects::ClientObjects,
     /// The player's visit flags (the targetable objects' captions).
     pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
+    /// `IsHudRadiationZoneWarningOn` ([`hazard::HazardWarning::radiation`]).
+    pub radiation_warning: bool,
 }
 
 /// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
@@ -118,6 +121,9 @@ pub struct WaypointFrame<'a> {
 pub struct RenderOut {
     pub packets: Vec<game_sim::protocol::ToServer>,
     pub voices: u32,
+    /// The targetable objects' alert voice lines (`NnVoiceEnqueue(line,
+    /// 0)`), queued before the waypoint's.
+    pub voice_lines: Vec<u32>,
 }
 
 /// `HudStatusIsTurretView` and `HudStatusIsRearView`: the status panel's
@@ -174,7 +180,10 @@ pub fn render(
         targeting,
         steer,
     };
-    let mut out = RenderOut::default();
+    let mut out = RenderOut {
+        voice_lines: targetable.map_or_else(Vec::new, |w| targetable_objects::take_voices(ui, w)),
+        ..RenderOut::default()
+    };
     let mut waypoint_frame = waypoint_frame;
     for item in &mut hud.items {
         item.render(ui, &cx);

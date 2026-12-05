@@ -21,8 +21,9 @@
 //!
 //! The update's head, the cursor and letterbox latch under control
 //! exclusion 4 ([`cinematic_latch`]), is recorded by the space update and
-//! applied by the client after it (D2019). Not here yet: the hazard
-//! warning.
+//! applied by the client after it (D2019). The hazard warning
+//! (`UpdateHudHazardWarning`, [`crate::hud::hazard`]) runs in the client
+//! after the visit scan.
 
 use std::cell::RefCell;
 use std::rc::Rc;

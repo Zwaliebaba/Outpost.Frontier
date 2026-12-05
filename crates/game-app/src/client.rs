@@ -404,6 +404,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub video_modes: Vec<crate::nn_preferences::DisplayMode>,
     /// `G_NnVoiceQueue`, the NeuroNet's voice queue.
     pub nn_voice: crate::nn_voice::NnVoice,
+    /// `G_HudHazardWarning` and `G_bHudRadiationZoneWarning`, which the
+    /// HUD camera's update runs after the visit scan.
+    pub hud_hazard: crate::hud::hazard::HazardWarning,
     /// `G_PreloadSounds` and `G_PreloadVoices`: the system's preloads.
     pub system_preloads: crate::system_preloads::SystemPreloads,
     /// The voice messages asked for in the client's own passes (the HUD
@@ -632,6 +635,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
+                hud_hazard: crate::hud::hazard::HazardWarning::default(),
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
                 ship_model: Rc::default(),
@@ -2876,19 +2880,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     }
 
     /// `SendServerGFMissionVendorAcceptance`'s
-    /// `NN_MissionVendor::OnAcceptResult`: the answer the delivery left,
-    /// for the open mission vendor.
+    /// `NN_MissionVendor::OnAcceptResult`: each answer the deliveries
+    /// left, in order, for the open mission vendor.
     fn apply_vendor_acceptance(&mut self) {
-        let Some(result) = self
+        let results = self
             .core
             .link
             .as_mut()
-            .and_then(|l| l.receiver.location.vendor_acceptance.take())
-        else {
+            .map(|l| std::mem::take(&mut l.receiver.location.vendor_acceptances))
+            .unwrap_or_default();
+        if results.is_empty() {
             return;
-        };
+        }
         if let Some(ui) = self.interface.ui() {
-            crate::neuronet::mission_vendor::on_accept_result(ui, &result);
+            for result in &results {
+                crate::neuronet::mission_vendor::on_accept_result(ui, result);
+            }
         }
     }
 
@@ -4542,6 +4549,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     ),
                 ));
             }
+            // `UpdateHudHazardWarning(dt)`.
+            #[allow(clippy::cast_possible_truncation)]
+            core.hud_hazard.update(
+                frame.frame_time as f32,
+                session.world(),
+                ship,
+                &mut core.nn_voice_requests,
+            );
         }
         // The HUD camera's draw (`HudCameraDraw`), which only the HUD
         // cameras' `DrawScene` runs (the script, death, static and docking
@@ -4663,6 +4678,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         system: app.system,
                         objects: &mut link.receiver.objects,
                         visited: Some(&link.receiver.player.visited),
+                        radiation_warning: core.hud_hazard.radiation,
                     }),
                     _ => None,
                 };
@@ -4691,7 +4707,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 for message in out.packets {
                     link.send(message);
                 }
-                // The waypoint's `NnVoiceEnqueue("objective_reached", 0)`.
+                // The alerts' voice lines, then the waypoint's
+                // `NnVoiceEnqueue("objective_reached", 0)`.
+                for line in out.voice_lines {
+                    core.nn_voice_requests.push((line, false));
+                }
                 for _ in 0..out.voices {
                     core.nn_voice_requests
                         .push((neuron_core::id::create_id(b"objective_reached"), false));
