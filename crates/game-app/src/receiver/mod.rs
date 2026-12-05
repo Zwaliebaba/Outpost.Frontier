@@ -362,6 +362,27 @@ pub struct PlayerState {
     pub scan_notices: Vec<(u32, u32)>,
 }
 
+/// A munition the server made (`CreateDroppedProjectile` and
+/// `SendServerCreateGuided`), for the space frame: its object when the
+/// shared world has it (`find`), and the launcher that let it go
+/// (`FindRemoteLauncher`: an owner that is set and not the player's ship)
+/// with the point it fires at (`FireDirect`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MunitionCreated {
+    /// The munition's object id, when the world has it (`Slot170`).
+    pub object: Option<u32>,
+    /// The munition's archetype (the large id).
+    pub archetype: u32,
+    /// `OwnerId`.
+    pub owner: u32,
+    /// `SubObjId`: the launcher on the owner.
+    pub launcher: u16,
+    /// The point the launcher fires at: the position plus 1e10 times the
+    /// velocity (a dropped munition) or minus 1e10 times the orientation's
+    /// third column (a guided one).
+    pub target: neuron_core::math::Vector,
+}
+
 /// `IClientImpl`: the client's handlers of the server's calls.
 #[derive(Debug)]
 pub struct ClientReceiver {
@@ -404,6 +425,11 @@ pub struct ClientReceiver {
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
+    /// The munitions `SendServerCreateMine`, `CreateGuided` and
+    /// `CreateCounter` made in single player, for the space frame
+    /// ([`crate::space_state::munitions_created`]): `Slot170`'s effects
+    /// and the launcher's fire.
+    pub munitions_created: Vec<MunitionCreated>,
     /// The fuse messages `SendServerBurnFuse` queued for the space frame
     /// (`Slot1c0` and `Slot1c4`, [`crate::client_fuse`]).
     pub fuse_messages: Vec<crate::client_fuse::FuseMessage>,
@@ -449,6 +475,7 @@ impl ClientReceiver {
             deaths: Vec::new(),
             vanished: Vec::new(),
             remote_fires: Vec::new(),
+            munitions_created: Vec::new(),
             fuse_messages: Vec::new(),
             damage_messages: Vec::new(),
             outbox: Vec::new(),
@@ -2253,9 +2280,11 @@ impl ClientReceiver {
     /// In single player the object is the shared world's (`find`); a miss
     /// makes no record. The record is registered with the object, and the
     /// launcher that let it go fires toward it (`FindRemoteLauncher`,
-    /// `FireDirect`). The archetype's companion, the instance materials,
-    /// `Slot170`'s effects and the launcher's fire are not ported yet;
-    /// outside single player the object is made by P6.1.
+    /// `FireDirect`): both queued for the space frame
+    /// ([`ClientReceiver::munitions_created`]), the launcher whether or not
+    /// the object was found. The companion's load and the instance
+    /// materials are the renderer's; outside single player the object is
+    /// made by P6.1.
     fn create_projectile(
         &mut self,
         world: Option<&World>,
@@ -2263,6 +2292,7 @@ impl ClientReceiver {
         kind: ClientObjectKind,
         obj_id: u32,
         archetype: u32,
+        launch: (u32, u16, neuron_core::math::Vector),
     ) {
         if !self.objects.physics_active {
             return;
@@ -2274,17 +2304,26 @@ impl ClientReceiver {
         let Some(world) = world else {
             return;
         };
+        let mut object = None;
         if let Some(handle) = world.find(obj_id) {
-            let object = ClientObject {
+            let record = ClientObject {
                 id: obj_id,
                 kind,
                 archetype,
                 handle: Some(handle),
                 remote_physics: false,
             };
-            self.objects.register(object, world);
+            self.objects.register(record, world);
+            object = Some(obj_id);
         }
-        self.unported_effect(method);
+        let (owner, launcher, target) = launch;
+        self.munitions_created.push(MunitionCreated {
+            object,
+            archetype,
+            owner,
+            launcher,
+            target,
+        });
     }
 
     /// `IClientImpl::SendServerCreateLoot` (slot 48): nothing while no
@@ -2350,6 +2389,11 @@ impl ClientReceiver {
             ClientObjectKind::Mine,
             info.obj_id,
             archetype,
+            (
+                info.owner_id,
+                info.sub_obj_id,
+                dropped_target(info.position, info.velocity),
+            ),
         );
     }
 
@@ -2367,6 +2411,11 @@ impl ClientReceiver {
             ClientObjectKind::Guided,
             info.obj_id,
             archetype,
+            (
+                info.owner_id,
+                info.sub_obj_id,
+                guided_target(info.position, info.orientation_sp),
+            ),
         );
     }
 
@@ -2383,6 +2432,11 @@ impl ClientReceiver {
             ClientObjectKind::CounterMeasure,
             info.obj_id,
             info.archetype,
+            (
+                info.owner_id,
+                info.sub_obj_id,
+                dropped_target(info.position, info.velocity),
+            ),
         );
     }
 
@@ -2836,6 +2890,44 @@ pub fn dock_voice(request_type: i32, response: i32) -> Option<&'static [u8]> {
         (0 | 2, 4) => Some(b"dock_granted"),
         _ => None,
     }
+}
+
+/// `kIClientFarScale`.
+const FAR_SCALE: f64 = 1.0e10;
+
+/// A dropped munition's launcher target (`CreateDroppedProjectile`): the
+/// position plus 1e10 times the velocity, x and y on the FPU, z's product
+/// stored to a float before the add.
+fn dropped_target(position: [f32; 3], velocity: [f32; 3]) -> neuron_core::math::Vector {
+    let r = |v: f64| v as f32;
+    let far_z = r(f64::from(velocity[2]) * FAR_SCALE);
+    neuron_core::math::Vector::new(
+        r(f64::from(velocity[0]) * FAR_SCALE + f64::from(position[0])),
+        r(f64::from(velocity[1]) * FAR_SCALE + f64::from(position[1])),
+        r(f64::from(far_z) + f64::from(position[2])),
+    )
+}
+
+/// A guided munition's launcher target (`SendServerCreateGuided`): the
+/// position minus 1e10 times the orientation's third column (the single
+/// player's float quaternion, w first), x and y's products stored to
+/// floats before the add, z's kept on the FPU.
+fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
+    let r = |v: f64| v as f32;
+    let m = neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion {
+        w: q[0],
+        x: q[1],
+        y: q[2],
+        z: q[3],
+    })
+    .m;
+    let far_x = r(-f64::from(m[0][2]) * FAR_SCALE);
+    let far_y = r(-f64::from(m[1][2]) * FAR_SCALE);
+    neuron_core::math::Vector::new(
+        r(f64::from(far_x) + f64::from(position[0])),
+        r(f64::from(far_y) + f64::from(position[1])),
+        r(-f64::from(m[2][2]) * FAR_SCALE + f64::from(position[2])),
+    )
 }
 
 #[cfg(test)]
@@ -4162,5 +4254,17 @@ mod tests {
         );
         assert_eq!(affiliation(&mut world, 100), a);
         assert!(log_lines(&r)[0].contains(r#""slot":116"#));
+    }
+
+    /// The launchers' targets of the munition creates: a dropped one's
+    /// position plus 1e10 times its velocity, a guided one's position
+    /// minus 1e10 times its orientation's third column (the identity's is
+    /// +z, so the target lies far down -z).
+    #[test]
+    fn the_munitions_launchers_fire_far_along_them() {
+        let t = dropped_target([1.0, 2.0, 3.0], [0.0, 0.5, -1.0]);
+        assert_eq!((t.x, t.y, t.z), (1.0, 5.0e9, -1.0e10));
+        let g = guided_target([10.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!((g.x, g.y, g.z), (10.0, 0.0, -1.0e10));
     }
 }
