@@ -584,3 +584,83 @@ fn a_destroyed_engine_puts_out_its_exhausts_and_voices_it() {
     run(&world, &mut effects, &mut fx, &mut voices);
     assert_eq!(voices.len(), 1, "once");
 }
+
+/// `FClientShipGameobj::PlayCargoJettisonSound`: a jettison's cargo sound
+/// (`SND_CARGO_JETTISONED`, `cargo_jettison`) starts on the owner's ship at
+/// its `HP_bay_surface` (`ge_fighter`'s `HpBayDoor01`), in its own frame,
+/// into its effect list; an owner the client does not have plays nothing.
+#[test]
+fn a_jettison_plays_the_cargo_sound_at_the_bay() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(&mut world, b"ge_fighter", b"", 0.0);
+    let id = world.get(fighter).expect("ship").simple.id;
+    let instance = world.get(fighter).and_then(|o| o.engine.instance);
+    let bay = world
+        .find_hardpoint_ps(instance, b"HpBayDoor01")
+        .map(|(_, t)| t.translation)
+        .expect("the fighter's bay hardpoint");
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"ge_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let sound = create_id(b"cargo_jettison");
+    assert_eq!(world.data().constants.general.snd_cargo_jettisoned.0, sound);
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds {
+            known: vec![sound],
+            ..Default::default()
+        },
+    };
+    let mut effects = SpaceEffects::default();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let play = |owner, effects: &mut SpaceEffects, fx: &mut Hosts<Particles, RecordingSounds>| {
+        game_app::space_state::cargo_jettison_sound(
+            &world, &objects, effects, &db, fx, options, owner,
+        );
+    };
+    play(id + 1000, &mut effects, &mut fx);
+    assert!(fx.sounds.calls.is_empty(), "no owner, no sound");
+    play(id, &mut effects, &mut fx);
+    let attach = instance.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+    assert_eq!(
+        fx.sounds.calls,
+        [
+            format!("pose 0 {attach} {:?}", [bay.x, bay.y, bay.z]),
+            format!("start 0 {sound:#x} 0"),
+        ]
+    );
+    assert!(fx.sounds.sources[0].2, "playing");
+    assert_eq!(
+        effects
+            .object_lists
+            .get(&key.watch())
+            .map(|l| l.nodes.len()),
+        Some(1),
+        "in the ship's effect list"
+    );
+}

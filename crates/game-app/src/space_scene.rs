@@ -391,6 +391,9 @@ pub struct SpaceScene {
     desired_quality: i32,
     /// The background was read from the system file.
     background_read: bool,
+    /// The system was left (`StarSysLeave`): the star sphere's layer models
+    /// are released at the next update, which has the models.
+    layers_released: bool,
     /// The system's lights.
     pub lights: SceneLights,
     /// The system's `[Ambient]` (`G_StarSysAmbientRgb`).
@@ -443,6 +446,7 @@ impl Default for SpaceScene {
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
             background_read: false,
+            layers_released: false,
             lights: SceneLights::default(),
             base_ambient: [0; 3],
             graphs: GraphLibrary::default(),
@@ -518,6 +522,26 @@ impl SpaceScene {
         found
     }
 
+    /// `StarSysLeave`'s parts the scene keeps: the star sphere's layers
+    /// released (`ClientMeshHolderRelease`, `CurrentQuality` 0), the stars
+    /// destroyed (`StarSphereDestroyAll`) and the system's lights gone
+    /// (`GameLightLeaveSystem`), so the next system's `StarSysLoadIni`
+    /// reads its own.
+    pub fn leave_system(&mut self) {
+        for layer in &mut self.layers {
+            layer.name.clear();
+        }
+        self.current_quality = 0;
+        self.layers_released = true;
+        self.background_read = false;
+        self.base_ambient = [0; 3];
+        self.lights.clear();
+        self.stars.clear();
+        self.sun_effects.clear();
+        self.star_billboards.clear();
+        self.sun_frame.clear();
+    }
+
     /// `StarSysLoadIni`'s parts the scene keeps: the `[Background]`, the
     /// `[Ambient]` and the `[LightSource]` lights (none without a file).
     pub fn set_system(&mut self, file: Option<&StarSystemFile>, path: &[u8]) {
@@ -578,6 +602,15 @@ impl SpaceScene {
     /// released, and the loaded ones drawn: basic stars, complex stars,
     /// nebulae.
     fn update_star_sphere(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        // The left system's layers (`StarSysLeave`'s
+        // `ClientMeshHolderRelease`).
+        if std::mem::take(&mut self.layers_released) {
+            for layer in &mut self.layers {
+                if let Some(m) = layer.model.take() {
+                    models.destroy_model(m);
+                }
+            }
+        }
         // Not from fully inside a nebula's core (`G_FieldEnclosure == 2`).
         let enclosed = frame.fields.is_some_and(|f| f.fields.enclosure == 2);
         let drawn = frame.camera.is_some()
@@ -1370,6 +1403,37 @@ mod tests {
 
         scene.release(&mut models);
         assert!(models.live.is_empty());
+    }
+
+    /// `StarSysLeave` then the next system's `StarSysLoadIni`: the old
+    /// layers are released at the next update and the new system's loaded.
+    #[test]
+    fn leaving_the_system_loads_the_next_systems_star_sphere() {
+        let mut scene = SpaceScene::default();
+        scene.set_background(Some(&Background {
+            basic_stars: b"basic.cmp".to_vec(),
+            complex_stars: b"complex.cmp".to_vec(),
+            nebulae: b"nebulae.cmp".to_vec(),
+        }));
+        let (objects, view) = (ClientObjects::default(), View(Vec::new()));
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.live.len(), 2);
+
+        scene.leave_system();
+        assert!(!scene.background_read(), "the next system's is read");
+        scene.set_background(Some(&Background {
+            basic_stars: b"basic2.cmp".to_vec(),
+            complex_stars: b"complex2.cmp".to_vec(),
+            nebulae: b"nebulae2.cmp".to_vec(),
+        }));
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.destroyed.len(), 2, "the left system's layers");
+        assert_eq!(
+            &models.made[2..],
+            [b"nebulae2.cmp".to_vec(), b"complex2.cmp".to_vec()]
+        );
+        assert_eq!(models.live.len(), 2);
     }
 
     #[test]
