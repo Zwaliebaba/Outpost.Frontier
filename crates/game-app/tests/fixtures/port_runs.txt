@@ -25,6 +25,10 @@
 # records yet). Once #308 merges the line extends to until first-base, trees
 # main-menu,opening,first-base and streams iclient,audio.
 #
+# port-bp1o is the same basic play at the owner's options (tests/fixtures/owner_perf_options.ini,
+# which the C++ run bp1o starts from too): the screenshot set's opening scenes at default detail
+# (D1435), judged as port-bp1 is.
+#
 # port-v1 enters the first base's bar (bar_screens.txt) for its shot beside the C++ run's
 # bar-entry shot: the bar's characters (D1712).
 #
@@ -46,6 +50,7 @@ port-j1    bar_juni.txt           j1  juni-scene  base  iclient,fade
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed  fade
 port-m1    menu_flash.txt         m1  options  -  fade
 port-bp1   basic_play.txt         bp1 main-menu  main-menu  iclient,fade
+port-bp1o  basic_play.txt         bp1o main-menu  main-menu  iclient,fade
 # port-neb1 is Gate G5.4's nebula (screenshot_set.txt): environment_visit.txt from the save
 # SpaceSave puts inside he01's Badlands nebula, judged as port-e1 is.
 port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
