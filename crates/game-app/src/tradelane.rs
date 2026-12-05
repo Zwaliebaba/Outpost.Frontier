@@ -798,8 +798,9 @@ impl TradeLanes {
     /// `TlLeaveOneshot14f20`: leaving a lane early unless the exit ran:
     /// the player's tunnel stopped, a live lane effect off the ship; a ring
     /// with no ship using the lane (`FClientSolarGameobj` +0x1f0, the
-    /// constructor's 1 here, D1726) makes it a normal exit without the
-    /// name, else the disrupt effect. `+0x185` bits 0 and 2 set.
+    /// constructor's 1, which `TradeLaneSolarLaneSwitch` would change but
+    /// nothing in the reference runs, D1726) makes it a normal exit without
+    /// the name, else the disrupt effect. `+0x185` bits 0 and 2 set.
     fn leave_oneshot(&mut self, view: &LaneView<'_>, r: RingIndex, ship: GameobjKey) {
         if self.flags_185(ship) & F185_EXIT != 0 {
             return;
