@@ -9,7 +9,8 @@
 # (FGfScriptSequence::ShowOfferDialog, "ScriptSequence_OfferDialog"); its accept (mrp_accept:
 # the ship and loadout, spe_initialize_end) and the accept scene, which relocates the player to
 # Cityscape; Cityscape's pop-up (lce_setfirstobj) closed (pux_toprtUI); the launch
-# (RoomControl1, Cityscape's one visible room control in run 47428828370's base dump); then the
+# (RoomControl2: with a ship, NavBar::Rebuild adds the launch tab after Cityscape's hotspots, whose
+# repair tab is RoomControl1, the one visible control before the accept; stream C); then the
 # space state's first minutes, a tree every 300 frames to 6000 frames after it, for M01A's comm
 # chain (com_prepcockpit's MovePlayer). Every step is dumped: the frames are estimates.
 # Run after bar_juni.txt, from the user folder it leaves.
@@ -61,7 +62,7 @@ dump accepted
 clickat MissionCloseButton
 wait 60
 dump popup-closed
-clickat RoomControl1
+clickat RoomControl2
 waitscreen client 2 1800
 wait 30
 dump launched
