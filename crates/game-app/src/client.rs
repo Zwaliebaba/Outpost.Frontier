@@ -5010,7 +5010,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// The hotspot events of the interface update's input, and their
-    /// `GFObjSelect`, before the local server's tick (D1723).
+    /// `GFObjSelect`, before the local server's tick (D1723); the offer
+    /// boxes answered in that update, and their `MissionResponse` (D2016).
     fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
         if cx.core.quit_requested || !self.state.base_entered {
             return;
@@ -5019,7 +5020,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             let events = cx.core.events.borrow();
             let tracker = events.hotspots.borrow();
             !tracker.events.is_empty()
-        };
+        } || cx
+            .interface
+            .ui()
+            .is_some_and(|ui| crate::neuronet::offer_dialog::answer_pending(ui));
         if !pending {
             return;
         }

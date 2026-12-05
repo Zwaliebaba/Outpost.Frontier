@@ -354,14 +354,7 @@ fn stopped_sequences(
         }
         run_callback(done, controller, server, host);
     }
-    // `IServer::MissionResponse` of each offer box answered.
-    for (arg, mission_id, accepted) in host.take_mission_responses() {
-        server.send(ClientMessage::MissionResponse(MissionResponse {
-            field_00: arg,
-            mission_id,
-            accepted: u8::from(accepted),
-        }));
-    }
+    send_mission_responses(server, host);
     // The stopped sequence's location change: the mission briefing for the
     // spaceflight location, else the room's change queued (with its audio
     // when the room is not loaded).
@@ -441,6 +434,21 @@ pub fn base_input(
 ) {
     run_hotspot_events(controller, server, host);
     send_obj_selects(server, host);
+    // The offer boxes' callbacks, which run inside the answering click
+    // (D2016): their `IServer::MissionResponse` before the server's tick.
+    host.poll_offer_dialogs();
+    send_mission_responses(server, host);
+}
+
+/// `IServer::MissionResponse` of each offer box answered.
+fn send_mission_responses(server: &mut dyn LocationServer, host: &mut dyn LocationHost) {
+    for (arg, mission_id, accepted) in host.take_mission_responses() {
+        server.send(ClientMessage::MissionResponse(MissionResponse {
+            field_00: arg,
+            mission_id,
+            accepted: u8::from(accepted),
+        }));
+    }
 }
 
 /// `UpdateGameflowBaseFrame`'s step and answer: the frame's time (0 until
@@ -834,5 +842,55 @@ mod tests {
         let ms: Vec<i32> = (0..3).map(|_| script_milliseconds(&mut rest, dt)).collect();
         assert_eq!(ms, [33, 33, 34]);
         assert!((0.0..0.001).contains(&rest));
+    }
+
+    /// A box answered in the interface update: its callback runs and its
+    /// `MissionResponse` goes to the server in the input pass, before the
+    /// server's tick (D2016).
+    #[test]
+    fn the_offer_answer_is_sent_with_the_input() {
+        struct Offer(Host, Vec<(u32, u32, bool)>);
+        impl LocationHost for Offer {
+            fn read_room(&mut self, p: &[u8]) -> RoomData {
+                self.0.read_room(p)
+            }
+            fn sound(&mut self) -> &mut dyn SoundCalls {
+                self.0.sound()
+            }
+            fn rand(&mut self) -> i32 {
+                0
+            }
+            fn base_loaded(&mut self, _: u32) {}
+            fn sync_failed(&mut self) {}
+            fn create_room_runtime(
+                &mut self,
+                _: u32,
+                _: u32,
+                _: &RoomData,
+                _: Option<&ClientMarket>,
+            ) {
+            }
+            fn destroy_room_runtime(&mut self, _: u32) {}
+            fn update_room_character(&mut self, _: &CharacterProperties, _: &dyn RoomSource) {}
+            fn room_entered(&mut self, _: u32, _: Option<&RoomData>, _: &LocationDb) {}
+            fn nav_bar_destroy(&mut self) {}
+            fn arrival_text_destroy(&mut self) {}
+            fn inventory_location_left(&mut self) {}
+            fn base_changed(&mut self, _: u32, _: u32) {}
+            fn screen_room(&mut self, _: u32) {}
+            fn poll_offer_dialogs(&mut self) {
+                self.1.push((4, 8, true));
+            }
+            fn take_mission_responses(&mut self) -> Vec<(u32, u32, bool)> {
+                std::mem::take(&mut self.1)
+            }
+        }
+        let mut server = Server::default();
+        let mut host = Offer(Host::default(), Vec::new());
+        let mut controller = LocationController::default();
+        base_input(&mut controller, &mut server, &mut host);
+        assert_eq!(server.sent.len(), 1);
+        assert!(server.sent[0].starts_with("MissionResponse"));
+        assert!(server.sent[0].contains("field_00: 4"), "{}", server.sent[0]);
     }
 }

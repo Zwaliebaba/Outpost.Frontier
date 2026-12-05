@@ -1584,6 +1584,34 @@ impl LocationHost for ClientLocationHost<'_> {
         self.apply_sound_commands();
         self.apply_deform_commands();
     }
+    /// The boxes' answers through the same calls as the scripts' update:
+    /// the boxes closed, the letterbox and the cursor, the responses kept
+    /// for the server.
+    fn poll_offer_dialogs(&mut self) {
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        self.sequences.poll_dialogs(&mut host);
+        for room in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&room) {
+                runtime.scene_flags[2] = true;
+            }
+        }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
     /// `RoomControlDraw`'s room for the frames that follow: the frame's
     /// lights (`CollectRoomLights`), the room's fog (`GfFogApply`), and each
     /// prop whose type its options show (`FObjectProp::DrawOpaque`'s

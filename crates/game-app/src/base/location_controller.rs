@@ -182,6 +182,9 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// The sequences' offer and info boxes answered since the last poll,
+    /// their callbacks run (`OnOfferAnswer`, `OnInfoDialogClosed`).
+    fn poll_offer_dialogs(&mut self) {}
     /// The NavBar's launch since the last take, if any.
     fn take_launch(&mut self) -> Option<Launch> {
         None
