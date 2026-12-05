@@ -2090,7 +2090,7 @@ impl ScriptSequence {
 
     /// The boxes' answers since the last update, as their callbacks take
     /// them (`OnOfferAnswer`, `OnInfoDialogClosed`).
-    fn poll_dialogs(&mut self, host: &mut dyn SequenceHost) {
+    pub fn poll_dialogs(&mut self, host: &mut dyn SequenceHost) {
         if let Some(answer) = self.offer_dialog.and_then(|d| host.take_offer_answer(d)) {
             self.on_offer_answer(answer, host);
         }
@@ -2426,6 +2426,16 @@ impl ScriptManager {
     /// The sequences in order.
     pub fn sequences(&self) -> impl Iterator<Item = (SequenceId, &ScriptSequence)> {
         self.sequences.iter().map(|(i, s)| (*i, s))
+    }
+
+    /// The offer and info boxes' answers of every sequence, as the boxes'
+    /// callbacks run them inside the click that answers
+    /// (`OnOfferAnswer`, `OnInfoDialogClosed`): the client polls them as
+    /// the interface update returns, before the local server's tick.
+    pub fn poll_dialogs(&mut self, host: &mut dyn SequenceHost) {
+        for (_, s) in &mut self.sequences {
+            s.poll_dialogs(host);
+        }
     }
 
     /// `Update(ms)`: every sequence advanced, the finished ones deleted
