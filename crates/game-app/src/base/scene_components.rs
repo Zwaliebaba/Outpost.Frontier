@@ -832,12 +832,19 @@ pub enum SoundCommand {
     EngineStop,
     /// `FObjectShip::SetEngineSoundAttenuation`.
     EngineAttenuation(f32),
-    /// `RefreshSound` of a background sound: the room's background music
-    /// or ambience source (`BindClientBackgroundMusic`,
-    /// `BindClientBackgroundAmbient`) takes the attenuation (no script
-    /// fade), the pan (already times 100) and the position.
+    /// `BindTemplate` of a background sound: the room's background music
+    /// or ambience source as it is at the spawn
+    /// (`BindClientBackgroundMusic`, `BindClientBackgroundAmbient`), held
+    /// for the token with a reference.
+    BindBackground { token: u32, music: bool },
+    /// `~FSceneScriptSound` of a background sound: the borrowed source
+    /// released, not stopped.
+    ReleaseBackground { token: u32 },
+    /// `RefreshSound` of a background sound: the source it bound takes the
+    /// attenuation (no script fade), the pan (already times 100) and the
+    /// position.
     RefreshBackground {
-        music: bool,
+        token: u32,
         attenuation: f32,
         pan: f32,
         position: [f32; 3],
@@ -954,6 +961,12 @@ impl ScriptSound {
         let music = !ambient && neuron_core::hash::eq_ignore_case(template, b"BackgroundMusic");
         let sound_id = (!ambient && !music && !voice && !template.is_empty())
             .then(|| neuron_core::id::create_id(template));
+        if ambient || music {
+            sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::BindBackground { token, music });
+        }
         ScriptSound {
             token,
             template: template.to_vec(),
@@ -989,7 +1002,7 @@ impl ScriptSound {
                 .borrow_mut()
                 .commands
                 .push(SoundCommand::RefreshBackground {
-                    music: self.music,
+                    token: self.token,
                     attenuation: f32::from_bits(self.props[0]),
                     pan: (f64::from(pan) * 100.0) as f32,
                     position: self.local.pos,
@@ -1009,6 +1022,17 @@ impl ScriptSound {
                 pan: (f64::from(pan) * 100.0) as f32,
                 position: self.local.pos,
             });
+    }
+
+    /// `~FSceneScriptSound`'s part for a background sound: the source it
+    /// bound at the spawn released.
+    pub fn release_background(&mut self) {
+        if self.background() {
+            self.sounds
+                .borrow_mut()
+                .commands
+                .push(SoundCommand::ReleaseBackground { token: self.token });
+        }
     }
 
     /// `StopSound`: a foreground sound's source stopped and released.
@@ -2682,8 +2706,17 @@ mod tests {
                 SoundCommand::Stop { token },
             ]
         );
+        sounds.borrow_mut().commands.clear();
         let mut ambient = ScriptSound::new(b"BackgroundAmbient", false, sounds.clone());
         assert!(ambient.ambient && ambient.sound_id.is_none());
+        // `BindTemplate` binds the room's background ambience at the spawn.
+        assert_eq!(
+            sounds.borrow().commands,
+            [SoundCommand::BindBackground {
+                token: ambient.token,
+                music: false
+            }]
+        );
         sounds.borrow_mut().commands.clear();
         ambient.set_audio_props(&words, 0x1);
         // The fade snapped, then `RefreshSound` on the bound background
@@ -2693,12 +2726,22 @@ mod tests {
             [
                 SoundCommand::SnapFade(-6.0),
                 SoundCommand::RefreshBackground {
-                    music: false,
+                    token: ambient.token,
                     attenuation: -6.0,
                     pan: 0.0,
                     position: [0.0; 3],
                 }
             ]
+        );
+        // `~FSceneScriptSound`: the bound source released, not stopped.
+        sounds.borrow_mut().commands.clear();
+        ambient.stop_sound();
+        ambient.release_background();
+        assert_eq!(
+            sounds.borrow().commands,
+            [SoundCommand::ReleaseBackground {
+                token: ambient.token
+            }]
         );
     }
 }

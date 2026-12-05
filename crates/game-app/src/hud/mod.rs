@@ -456,6 +456,8 @@ pub struct EventGates {
     /// The command record's key went down or the command was posted
     /// (`HudCommandRecord()->Byte18`).
     pub key_down: bool,
+    /// `GetClientMouseWheel`: the frame's wheel delta (`G_MouseWheel`).
+    pub wheel: i32,
 }
 
 /// `HudTargetBase::HitTest`'s gate: the cursor drawn, the player's
@@ -496,6 +498,7 @@ pub fn on_event(
     node: NodeId,
     msg: u32,
     record: &neuron_client::ui::services::HudRecord,
+    wheel: i32,
 ) -> Option<bool> {
     if ui
         .widget::<targetable_objects::HudTargetableObjects>(node)
@@ -514,6 +517,7 @@ pub fn on_event(
         mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
         player_ship: ui.services.player_ship(),
         key_down: record.down,
+        wheel,
     };
     let taken = ui.with_widget(node, false, |w, ui| {
         let any = w.as_any_mut();
