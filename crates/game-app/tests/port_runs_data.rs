@@ -408,3 +408,96 @@ fn the_port_runs_equal_the_cpp_clients() {
         "port runs differing from the C++ client's: {differing:?}"
     );
 }
+
+/// Gate G5.1's P5.11 screens (`screen_inventory.rs`): each screen, the
+/// port run that judges it and the compared dumps of that run at least one
+/// of which holds it in the C++ client's tree (a node of that class or
+/// name, at any depth). The icon's flights last 0.2 s out of the button
+/// and 0.3 s into it, so their dumps are three frames apart: into it as
+/// mb1's banner goes, out of it as mp1's next objective's banner opens
+/// (mb1's banner opens without it: the arrival caption keeps the story
+/// star's idle time short).
+const JUDGED_SCREENS: &[(&str, &str, &[&str])] = &[
+    // The next objective's banner, which the pop-up's close opens (mp1, from
+    // Mission_01a's start save). t1's `client-2` and mb1's banner dumps
+    // start from the save chain that o1 changes, and in run 47484905228
+    // neither holds the banner.
+    (
+        "MissionObjectiveWindow",
+        "port-mp1",
+        &["closed-3", "closed-6", "closed-9", "closed-120"],
+    ),
+    (
+        "MissionLogMoveFromNNWindow",
+        "port-mp1",
+        &["closed-3", "closed-6"],
+    ),
+    ("NeuroNetMissionMessage", "port-mp1", &["popup-3179"]),
+    (
+        "NN_OfferDialog",
+        "port-o1",
+        &[
+            "offer-300",
+            "offer-600",
+            "offer-900",
+            "offer-1200",
+            "offer-1500",
+            "offer-1800",
+            "offer-2100",
+            "offer-2400",
+            "offer",
+        ],
+    ),
+];
+
+/// [`JUDGED_SCREENS`]: each run is listed and compares the named dumps;
+/// with the job's output, one of those dumps of the C++ run holds the
+/// screen, so the port run's tree comparison judges it.
+#[test]
+fn the_p511_screens_are_judged_by_a_compared_dump() {
+    let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
+    for (screen, name, dumps) in JUDGED_SCREENS {
+        let run = runs
+            .iter()
+            .find(|r| r.name == *name)
+            .unwrap_or_else(|| panic!("{screen}: port_runs.txt has no run {name}"));
+        for dump in *dumps {
+            assert!(
+                run.trees.iter().any(|t| t == dump),
+                "{screen}: {name} does not compare the dump {dump}"
+            );
+        }
+    }
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; no tree was read");
+        return;
+    };
+    for (screen, name, dumps) in JUDGED_SCREENS {
+        let run = runs.iter().find(|r| r.name == *name).expect("listed");
+        let cpp = root.join(&run.cpp);
+        let session = lines(&cpp, "session.jsonl");
+        let tree = lines(&cpp, "tree.jsonl");
+        let class = format!("\"class\":\"{screen}\"");
+        let named = format!("\"name\":\"{screen}\"");
+        let holding: Vec<&str> = dumps
+            .iter()
+            .copied()
+            .filter(|dump| {
+                labelled_dump(&session, dump).is_some_and(|(_, n)| {
+                    dump_lines(&tree, n, n)
+                        .iter()
+                        .any(|l| l.contains(&class) || l.contains(&named))
+                })
+            })
+            .collect();
+        println!(
+            "{screen}: {} of {name}'s dumps {dumps:?} hold it: {holding:?}",
+            run.cpp
+        );
+        assert!(
+            !holding.is_empty(),
+            "{screen}: no dump of {} among {dumps:?} holds it",
+            run.cpp
+        );
+    }
+}

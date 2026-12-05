@@ -145,7 +145,7 @@ pub enum HotspotEvent {
 
 /// One hotspot of `G_Hotspots`: its owner, rectangle and enable flag, in
 /// the list's order.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HotspotEntry {
     pub key: HotspotKey,
     pub rect: Rect,
@@ -154,6 +154,9 @@ pub struct HotspotEntry {
     /// `clickchar`).
     pub character_key: u32,
     pub room: u32,
+    /// The character's idle script (`CharacterProperties::Script`), for
+    /// the oracle's `clickchar script:<text>`; empty without one.
+    pub script: Vec<u8>,
     /// The root bone's world position the rectangle was made from (the
     /// oracle's `charpos`), none without a root.
     pub root: Option<[f32; 3]>,
@@ -300,13 +303,38 @@ impl HotspotTracker {
     /// then a button-down there (`OracleClickHotspotAt`). The point and
     /// whether a hotspot took the click; `None` without such a character.
     pub fn click_character(&mut self, key: u32) -> Option<((i32, i32), bool)> {
+        self.click_character_by(|e| e.character_key == key)
+            .map(|(point, hit, _)| (point, hit))
+    }
+
+    /// The oracle's `clickchar script:<text>`: as [`Self::click_character`]
+    /// for the current room's first character whose idle script contains
+    /// `text`, ignoring ASCII case; the key it found comes with the point.
+    pub fn click_character_by_script(&mut self, text: &[u8]) -> Option<((i32, i32), bool, u32)> {
+        if text.is_empty() {
+            return None;
+        }
+        let want = text.to_ascii_lowercase();
+        self.click_character_by(|e| {
+            e.script
+                .to_ascii_lowercase()
+                .windows(want.len())
+                .any(|w| w == want.as_slice())
+        })
+    }
+
+    fn click_character_by(
+        &mut self,
+        matches: impl Fn(&HotspotEntry) -> bool,
+    ) -> Option<((i32, i32), bool, u32)> {
         let room = self.current_room;
         let entry = self
             .hotspots
             .iter()
-            .find(|e| e.room == room && e.character_key == key)?;
+            .find(|e| e.room == room && matches(e))?;
         let point = rect_center(&entry.rect);
-        Some((point, self.on_button(point, true)))
+        let key = entry.character_key;
+        Some((point, self.on_button(point, true), key))
     }
 
     /// The events sent since the last call, in order.
@@ -331,6 +359,7 @@ mod tests {
             enabled: true,
             character_key: 0,
             room: 0,
+            script: Vec::new(),
             root: None,
         }
     }
@@ -345,6 +374,33 @@ mod tests {
         };
         assert_eq!(rect_center(&r), (1, 2));
         assert!(point_is_inside(&r, 3, 4) && !point_is_inside(&r, 4, 4));
+    }
+
+    #[test]
+    fn clickchar_by_script_takes_the_rooms_first_character_whose_script_matches() {
+        let character = |key, room, character_key, script: &[u8]| HotspotEntry {
+            character_key,
+            room,
+            script: script.to_vec(),
+            ..entry(key, 10 * key as i32, 0, 10, 10)
+        };
+        let mut t = HotspotTracker {
+            hotspots: vec![
+                character(1, 7, 2, b"scripts\\vendors\\li_bartender_fidget.thn"),
+                character(2, 8, 13, b"scripts\\extras\\fidget_stand_female_NULL.thn"),
+                character(3, 7, 14, b"scripts\\extras\\fidget_stand_female_NULL.thn"),
+                character(4, 7, 15, b"scripts\\extras\\fidget_stand_female_NULL.thn"),
+            ],
+            current_room: 7,
+            ..HotspotTracker::default()
+        };
+        // The other room's character is skipped; case is ignored.
+        let (point, _, key) = t
+            .click_character_by_script(b"FIDGET_stand_female_null")
+            .expect("found");
+        assert_eq!((point, key), ((34, 4), 14));
+        assert_eq!(t.click_character_by_script(b"juni"), None);
+        assert_eq!(t.click_character_by_script(b""), None);
     }
 
     #[test]
