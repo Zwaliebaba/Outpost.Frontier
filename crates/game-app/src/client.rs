@@ -2702,19 +2702,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     }
 
     /// `SendServerGFMissionVendorAcceptance`'s
-    /// `NN_MissionVendor::OnAcceptResult`: the answer the delivery left,
-    /// for the open mission vendor.
+    /// `NN_MissionVendor::OnAcceptResult`: each answer the deliveries
+    /// left, in order, for the open mission vendor.
     fn apply_vendor_acceptance(&mut self) {
-        let Some(result) = self
+        let results = self
             .core
             .link
             .as_mut()
-            .and_then(|l| l.receiver.location.vendor_acceptance.take())
-        else {
+            .map(|l| std::mem::take(&mut l.receiver.location.vendor_acceptances))
+            .unwrap_or_default();
+        if results.is_empty() {
             return;
-        };
+        }
         if let Some(ui) = self.interface.ui() {
-            crate::neuronet::mission_vendor::on_accept_result(ui, &result);
+            for result in &results {
+                crate::neuronet::mission_vendor::on_accept_result(ui, result);
+            }
         }
     }
 

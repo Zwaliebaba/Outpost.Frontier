@@ -361,3 +361,138 @@ fn the_help_asks_for_the_bases_goods_when_its_entry_lists_them() {
     let _ = help::make(&mut ui, button, space).expect("the help");
     assert!(asked(&mut ui).is_empty(), "no goods in space");
 }
+
+/// A loader whose one material `MV_vidmaterial` has the diffuse texture
+/// `screen`; it logs the material group's load and deletion and the
+/// swap's calls.
+struct SwapLoader {
+    dt_name: Vec<u8>,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl MeshLoader for SwapLoader {
+    fn load(&mut self, _: &[u8], _: &[u8]) -> Option<Box<dyn ControlMesh>> {
+        Some(Box::new(CountedMesh {
+            instance: 0,
+            transform: Transform::IDENTITY,
+        }))
+    }
+    fn load_material_group(&mut self, path: &[u8]) -> i32 {
+        self.log
+            .borrow_mut()
+            .push(format!("group {}", String::from_utf8_lossy(path)));
+        9
+    }
+    fn delete_material_group(&mut self, group: i32) {
+        self.log.borrow_mut().push(format!("delete {group}"));
+    }
+    fn material_texture_name(
+        &mut self,
+        prefix: &[u8],
+    ) -> Option<neuron_client::ui::control::DtName> {
+        (prefix == b"MV_vidmaterial")
+            .then(|| neuron_client::ui::control::DtName::Text(Some(self.dt_name.clone())))
+    }
+    fn set_material_texture_name(&mut self, _: &[u8], name: Option<&[u8]>) -> Option<bool> {
+        self.dt_name = name.unwrap_or_default().to_vec();
+        self.log
+            .borrow_mut()
+            .push(format!("set {}", String::from_utf8_lossy(&self.dt_name)));
+        Some(true)
+    }
+    fn find_texture_record(&mut self, _: &[u8]) -> Option<usize> {
+        Some(1)
+    }
+    fn release_texture_record(&mut self, record: usize) {
+        self.log.borrow_mut().push(format!("release {record}"));
+    }
+    fn load_swap_texture(&mut self, name: &[u8], utf: &[u8]) -> Option<usize> {
+        self.log.borrow_mut().push(format!(
+            "load {} {}",
+            String::from_utf8_lossy(name),
+            String::from_utf8_lossy(utf)
+        ));
+        Some(2)
+    }
+}
+
+fn swap_ui() -> (Ui, Rc<RefCell<Vec<String>>>) {
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    ui.mesh_loader = Some(Box::new(SwapLoader {
+        dt_name: b"screen".to_vec(),
+        log: Rc::clone(&log),
+    }));
+    (ui, log)
+}
+
+/// The news vendor's `Create` loads the video screen's material group and
+/// `ShowSelected` swaps the selected item's logo into `MV_vidmaterial`;
+/// the window's deletion puts the screen back and deletes the group.
+#[test]
+fn the_news_swaps_its_logo_into_the_video_screen() {
+    use game_sim::protocol::base_props::NewsBroadcastProperties;
+    let (mut ui, log) = swap_ui();
+    let input = news::NewsInput {
+        news: vec![NewsBroadcastProperties {
+            key: 1,
+            logo_texture: Some(b"news_logo".to_vec()),
+            ..NewsBroadcastProperties::default()
+        }],
+        ticker_goods: Vec::new(),
+    };
+    let id = news::open(&mut ui, input).expect("the window");
+    assert_eq!(
+        *log.borrow(),
+        [
+            "group Interface\\NeuroNet\\MissionVendor\\MV_videoscreen.3db",
+            "load news_logo Interface\\NeuroNet\\NewsVendor\\NewsVendor.txm",
+            "set news_logo",
+        ]
+    );
+    log.borrow_mut().clear();
+    ui.delete_tree(id);
+    assert_eq!(
+        *log.borrow(),
+        ["set screen", "release 1", "release 2", "delete 9"]
+    );
+}
+
+/// The mission vendor's `UpdateVideo` swaps the selected offer's class's
+/// texture into `MV_vidmaterial`; without offers no group is loaded and
+/// none is deleted.
+#[test]
+fn the_mission_vendor_swaps_its_offers_texture_into_the_video_screen() {
+    use game_sim::protocol::base_props::MissionVendorProperties;
+    let (mut ui, log) = swap_ui();
+    let input = mission_vendor::MissionVendorInput {
+        offers: vec![MissionVendorProperties {
+            key: 1,
+            mission_class: 3,
+            ..MissionVendorProperties::default()
+        }],
+        ship_arch_id: 7,
+        no_missions_reason: 0,
+    };
+    let id = mission_vendor::open(&mut ui, input).expect("the window");
+    assert_eq!(
+        *log.borrow(),
+        [
+            "group Interface\\NeuroNet\\MissionVendor\\MV_videoscreen.3db",
+            "load MIS_assassinate Interface\\NeuroNet\\MissionVendor\\MissionVendor.txm",
+            "set MIS_assassinate",
+        ]
+    );
+    log.borrow_mut().clear();
+    ui.delete_tree(id);
+    assert_eq!(
+        *log.borrow(),
+        ["set screen", "release 1", "release 2", "delete 9"]
+    );
+
+    let (mut ui, log) = swap_ui();
+    let id = mission_vendor::open(&mut ui, mission_vendor::MissionVendorInput::default())
+        .expect("the window");
+    ui.delete_tree(id);
+    assert!(log.borrow().is_empty());
+}
