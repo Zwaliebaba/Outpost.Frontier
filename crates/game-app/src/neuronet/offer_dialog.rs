@@ -516,6 +516,17 @@ pub fn open(ui: &mut Ui, window: &[u8], kind: i32, text: &FmtStr, single: bool) 
     Some(id)
 }
 
+/// Whether a sequence's offer or info box holds an answer its owner has
+/// not taken yet.
+#[must_use]
+pub fn answer_pending(ui: &Ui) -> bool {
+    [OFFER_WINDOW, INFO_WINDOW].iter().any(|name| {
+        ui.find_by_name(name)
+            .and_then(|id| ui.widget::<NnOfferDialog>(id))
+            .is_some_and(|d| d.answer.is_some())
+    })
+}
+
 /// The answer the box's callback would have had since the last take.
 pub fn take_answer(ui: &mut Ui, id: NodeId) -> Option<i32> {
     ui.with_widget(id, None, |w, _| {

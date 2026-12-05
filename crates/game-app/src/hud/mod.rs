@@ -447,6 +447,8 @@ pub struct EventGates {
     /// The command record's key went down or the command was posted
     /// (`HudCommandRecord()->Byte18`).
     pub key_down: bool,
+    /// `GetClientMouseWheel`: the frame's wheel delta (`G_MouseWheel`).
+    pub wheel: i32,
 }
 
 /// `HudTargetBase::HitTest`'s gate: the cursor drawn, the player's
@@ -487,6 +489,7 @@ pub fn on_event(
     node: NodeId,
     msg: u32,
     record: &neuron_client::ui::services::HudRecord,
+    wheel: i32,
 ) -> Option<bool> {
     if ui
         .widget::<targetable_objects::HudTargetableObjects>(node)
@@ -505,6 +508,7 @@ pub fn on_event(
         mouse_pick_blocked: contact_list::mouse_pick_blocked(ui),
         player_ship: ui.services.player_ship(),
         key_down: record.down,
+        wheel,
     };
     let taken = ui.with_widget(node, false, |w, ui| {
         let any = w.as_any_mut();
@@ -1161,7 +1165,15 @@ pub fn apply_commands(
     };
     // The target and status panels' commands their handlers left (those a
     // dispatch served are gone: `ClientRequest::HudPanelCommands`).
-    let mut out = apply_panel_commands(ui, world, ship, client);
+    let mut out = apply_panel_commands(
+        ui,
+        world,
+        ship,
+        PlayerCommandState {
+            voices: &mut *client.voices,
+            ..client
+        },
+    );
     // `ShouldSkipLocalServerTick`: the ship ignores the space commands.
     let paused = ui.services.skip_local_server_tick();
     // The maneuver bar's commands and its throttle ramp, queued by its
@@ -1178,7 +1190,15 @@ pub fn apply_commands(
     });
     if let Some((node, commands, rate, mut state)) = bar {
         let frame_time = ui.frame_time;
-        let packets = maneuver_input::apply(world, ship, &mut state, &commands, rate, frame_time);
+        let packets = maneuver_input::apply(
+            world,
+            ship,
+            &mut state,
+            &commands,
+            rate,
+            frame_time,
+            client.voices,
+        );
         if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
             b.set_bar_state(&state);
         }

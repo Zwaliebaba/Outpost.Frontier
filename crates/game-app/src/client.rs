@@ -409,6 +409,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The voice messages asked for in the client's own passes (the HUD
     /// waypoint's "objective_reached"), for the queue's next step.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// The ship view's model of the player's ship
+    /// ([`ClientContext::load_ship_model`]).
+    pub ship_model: Rc<crate::neuronet::ship_hardpoints::ShipModel>,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -631,6 +634,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_voice: crate::nn_voice::NnVoice::default(),
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
+                ship_model: Rc::default(),
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 user_dir: None,
@@ -757,9 +761,10 @@ impl<C: Clock> ClientCore<'_, C> {
     /// the good in stock at the current base, the count capped by the
     /// stock (an unsigned compare), the market's stock lowered and the
     /// server asked to sell it (`ClientMarketRequestBuy`), the good added
-    /// to the hold (`ReqAddPlayerCargobaseline`: the bay, the count, full
-    /// health, not mounted) and its package price paid
-    /// (`ReqPlayerSpendCashbaseline`).
+    /// where the purchase says and its package price paid
+    /// (`ReqPlayerSpendCashbaseline`), the ammunition package bought
+    /// ([`crate::neuronet::inventory::buy_messages`]); then weapon group 0
+    /// and the voice line the purchase asks for.
     fn apply_dealer_buys(&mut self) {
         let buys = std::mem::take(&mut self.services.borrow_mut().dealer_buys);
         let base = self.location.current_base;
@@ -768,10 +773,141 @@ impl<C: Clock> ClientCore<'_, C> {
                 continue;
             };
             let messages = crate::neuronet::inventory::buy_messages(market, base, &buy);
+            if messages.is_empty() {
+                continue;
+            }
             if let Some(link) = self.link.as_mut() {
                 for message in messages {
                     link.send(ToServer::Client(message));
                 }
+                // A gun on its hardpoint needing no ammunition joins weapon
+                // group 0, and the groups are sent.
+                if buy.weapon_group
+                    && let crate::neuronet::inventory::BuyPlacement::Hardpoint(name) =
+                        &buy.placement
+                    && let Some(text) = link.receiver.player.weapon_groups.add_hardpoint(0, name)
+                {
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::SetWeaponGroup(
+                            game_sim::protocol::common::SetWeaponGroup { data: text },
+                        ),
+                    ));
+                }
+            }
+            // The equipment dealer's voice line (`NnVoiceEnqueue(id, 0)`).
+            if let Some(voice) = buy.voice {
+                self.nn_voice_requests.push((voice, false));
+            }
+        }
+        // The sales, in order: the market and the server's calls, then the
+        // item's count out of the player's list
+        // (`RemovePlayerEquipbaseline`).
+        let sells = std::mem::take(&mut self.services.borrow_mut().dealer_sells);
+        for sell in sells {
+            let Some(market) = self.location.market_mut(base) else {
+                continue;
+            };
+            let messages = crate::neuronet::inventory::sell_messages(market, base, &sell);
+            if messages.is_empty() {
+                continue;
+            }
+            if let Some(link) = self.link.as_mut() {
+                for message in messages {
+                    link.send(ToServer::Client(message));
+                }
+                let _ = link
+                    .receiver
+                    .player
+                    .remove_equipment(sell.item_id, sell.count);
+            }
+        }
+    }
+
+    /// The inventory's equip changes since the last update, in order: the
+    /// weapon group's change (sent), the items each sent through the
+    /// server (`ReqModifyItem`) and changed in the player's list
+    /// (`ModifyPlayerEquipbaseline`), the list's moved items changed in
+    /// place and the list sent whole (`ReqEquipment`), and the voice line.
+    /// The reference changes the window's own copy of the list and leaves
+    /// the player's to the server's answer (D1148).
+    fn apply_equip_changes(&mut self) {
+        use game_sim::protocol::to_server::{ReqEquipment, ReqModifyItem};
+        let changes = std::mem::take(&mut self.services.borrow_mut().equip_changes);
+        let data = self.session.as_deref().map(|s| s.world_ref().data());
+        let combinable = |arch: u32| data.is_some_and(|d| d.goods.arch_is_combinable(arch));
+        for change in changes {
+            if let Some(link) = self.link.as_mut() {
+                let groups = &mut link.receiver.player.weapon_groups;
+                let text = match &change.weapon_group {
+                    Some(crate::neuronet::inventory::GroupChange::Add(name)) => {
+                        groups.add_hardpoint(0, name)
+                    }
+                    Some(crate::neuronet::inventory::GroupChange::Remove(name)) => {
+                        Some(groups.remove_hardpoint(name))
+                    }
+                    None => None,
+                };
+                if let Some(text) = text {
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::SetWeaponGroup(
+                            game_sim::protocol::common::SetWeaponGroup { data: text },
+                        ),
+                    ));
+                }
+                let record_hardpoint = |h: &Option<Vec<u8>>| {
+                    h.as_ref().map_or_else(Vec::new, |n| {
+                        let mut v = n.clone();
+                        v.push(0);
+                        v
+                    })
+                };
+                for item in &change.modify {
+                    let player = &mut link.receiver.player;
+                    let Some(record) = player.equipment.iter().find(|r| r.id == item.id).cloned()
+                    else {
+                        continue;
+                    };
+                    let hardpoint = record_hardpoint(&item.hardpoint);
+                    link.send(ToServer::Client(
+                        game_sim::protocol::ClientMessage::ReqModifyItem(ReqModifyItem {
+                            equip_id: u32::from(item.id),
+                            count: record.count,
+                            health: record.health,
+                            mounted: u8::from(item.equipped),
+                            hardpoint: if hardpoint.is_empty() {
+                                b"BAY\0".to_vec()
+                            } else {
+                                hardpoint.clone()
+                            },
+                        }),
+                    ));
+                    let _ = link.receiver.player.modify_equipment(
+                        item.id,
+                        &hardpoint,
+                        record.count,
+                        record.health,
+                        u8::from(item.equipped),
+                        &combinable,
+                    );
+                }
+                if !change.loadout.is_empty() {
+                    let mut records = link.receiver.player.equipment.clone();
+                    for item in &change.loadout {
+                        if let Some(record) = records.iter_mut().find(|r| r.id == item.id) {
+                            record.hardpoint = record_hardpoint(&item.hardpoint);
+                            record.equipped = u8::from(item.equipped);
+                        }
+                    }
+                    link.send(ToServer::Client(
+                        game_sim::protocol::ClientMessage::ReqEquipment(ReqEquipment {
+                            records: records.clone(),
+                        }),
+                    ));
+                    link.receiver.player.sync_equipment(records);
+                }
+            }
+            if let Some(voice) = change.voice {
+                self.nn_voice_requests.push((voice, false));
             }
         }
     }
@@ -800,6 +936,7 @@ impl<C: Clock> ClientCore<'_, C> {
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
             space_system,
+            ship_model: Some(&self.ship_model),
             single_player: !self.multiplayer,
             vibes: world.map(game_sim::object::World::vibe_store),
             player_vibe: self
@@ -1267,6 +1404,12 @@ pub enum ClientRequest {
     /// A dealer's purchase (`NN_Inventory::BuyFromDealer`), which the client
     /// makes before its next interface update.
     DealerBuy(crate::neuronet::inventory::DealerBuy),
+    /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
+    /// which the client makes before its next interface update.
+    DealerSell(crate::neuronet::inventory::DealerSell),
+    /// `NN_Inventory::ToggleEquip`'s change of the player's list
+    /// ([`ClientCore::apply_equip_changes`]).
+    EquipChange(crate::neuronet::inventory::EquipChange),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1509,6 +1652,12 @@ impl RequestParts<'_> {
         match *request {
             ClientRequest::DealerBuy(buy) => {
                 self.services.borrow_mut().dealer_buys.push(buy);
+            }
+            ClientRequest::DealerSell(sell) => {
+                self.services.borrow_mut().dealer_sells.push(sell);
+            }
+            ClientRequest::EquipChange(change) => {
+                self.services.borrow_mut().equip_changes.push(change);
             }
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
@@ -2307,6 +2456,59 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// The ship view's model of the player's ship, once per ship
+    /// archetype: `ShipViewControl::LoadShip`'s mesh (the archetype's
+    /// `DA_archetype` with its companion's material files), whose
+    /// `HardpointSummary` names the inventory's hardpoint reads take, and
+    /// the archetype's legal hardpoints. The model is not kept: the view's
+    /// draw is D1143's. Without an engine the model has no hardpoints.
+    fn load_ship_model(&mut self) {
+        let arch = self
+            .core
+            .link
+            .as_ref()
+            .map_or(0, |l| l.receiver.player.ship_arch);
+        if self.core.ship_model.ship_arch_id == arch {
+            return;
+        }
+        let mut model = crate::neuronet::ship_hardpoints::ShipModel {
+            ship_arch_id: arch,
+            ..Default::default()
+        };
+        let mut mesh = None;
+        let mut materials: Vec<Vec<u8>> = Vec::new();
+        if let Some(data) = self.core.session.as_deref().map(|s| s.world_ref().data())
+            && let Some(ship) = data.archetypes.ships.get(&arch)
+        {
+            model.legal = crate::neuronet::ship_hardpoints::legal_hardpoints(ship, &data.strings);
+            let root = &ship.eq_obj.root;
+            mesh = Some(data.strings.get(root.da_archetype).to_vec());
+            materials = root
+                .material_paths
+                .iter()
+                .map(|&(p, _)| data.strings.get(p).to_vec())
+                .collect();
+        }
+        if let Some(mesh) = mesh {
+            let names = &mut model.names;
+            self.interface
+                .with_ui_sound_and_instances(&mut |_, _, engine| {
+                    let Some(engine) = engine else {
+                        return;
+                    };
+                    let mut reports = game_sim::data::Reports::default();
+                    let loaded = engine.load_instance(&mesh, None, &materials, None, &mut reports);
+                    let Some(instance) = loaded.instance else {
+                        return;
+                    };
+                    let summary = engine.hardpoints(Some(instance));
+                    names.extend(summary.entries.into_iter().map(|e| e.name));
+                    engine.destroy_instance(instance);
+                });
+        }
+        self.core.ship_model = Rc::new(model);
+    }
+
     /// `HUD_Receiver::Update`'s comm step (not while the local server's
     /// tick is skipped): the receiver's slots over the inboxes, the client's
     /// sound layer and the shared world; the `CommComplete`s sent.
@@ -3104,6 +3306,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // The dealers' purchases since the last update, before the
         // windows read the market and the money.
         self.core.apply_dealer_buys();
+        self.core.apply_equip_changes();
+        self.load_ship_model();
         let Some(ui) = self.interface.ui() else {
             return;
         };
@@ -4923,7 +5127,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// The hotspot events of the interface update's input, and their
-    /// `GFObjSelect`, before the local server's tick (D1723).
+    /// `GFObjSelect`, before the local server's tick (D1723); the offer
+    /// boxes answered in that update, and their `MissionResponse` (D2016).
     fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
         if cx.core.quit_requested || !self.state.base_entered {
             return;
@@ -4932,7 +5137,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             let events = cx.core.events.borrow();
             let tracker = events.hotspots.borrow();
             !tracker.events.is_empty()
-        };
+        } || cx
+            .interface
+            .ui()
+            .is_some_and(|ui| crate::neuronet::offer_dialog::answer_pending(ui));
         if !pending {
             return;
         }

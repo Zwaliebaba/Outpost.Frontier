@@ -25,7 +25,9 @@ use game_sim::protocol::to_server::{
     RequestBaseInfo, RequestLocationInfo,
 };
 
-use game_sim::protocol::base_props::CharacterProperties;
+use game_sim::protocol::base_props::{
+    CharacterProperties, MissionVendorProperties, NewsBroadcastProperties,
+};
 use game_sim::protocol::{ToClient, ToServer};
 use neuron_core::net::transport::Transport;
 
@@ -182,6 +184,9 @@ pub trait LocationHost {
     /// `G_GfScriptManager.Update(ms)`: the room's scene sequences
     /// advanced, over the rooms' data.
     fn update_scripts(&mut self, _ms: i32, _rooms: &dyn RoomSource) {}
+    /// The sequences' offer and info boxes answered since the last poll,
+    /// their callbacks run (`OnOfferAnswer`, `OnInfoDialogClosed`).
+    fn poll_offer_dialogs(&mut self) {}
     /// The NavBar's launch since the last take, if any.
     fn take_launch(&mut self) -> Option<Launch> {
         None
@@ -247,10 +252,12 @@ pub trait LocationHost {
     fn set_fade_immediate(&mut self, _level: f32) {}
     /// `SetClientMouseCursorDrawFlag`.
     fn set_cursor_draw(&mut self, _on: bool) {}
-    /// A vendor button's window (`WinFactoryCreate(name, name, 0, 0)`):
-    /// the news first closes one already up (`NavBarCloseService(false)`
-    /// and the window deleted with its children).
-    fn open_vendor_window(&mut self, _name: &[u8], _close_first: bool) {}
+    /// A vendor button's window (`WinFactoryCreate(name, name, 0, 0)`)
+    /// over what its `Create` reads of the current base (`source`): the
+    /// news first closes one already up (`NavBarCloseService(false)` and
+    /// the window deleted with its children).
+    fn open_vendor_window(&mut self, _name: &[u8], _close_first: bool, _source: &VendorSource<'_>) {
+    }
     /// `FRoomRuntime::Update`'s first step on each room runtime:
     /// `RoomControlUpdateCameraMove`, with the skip latch. The callbacks of
     /// the moves that ended, by room.
@@ -450,6 +457,21 @@ struct RoomEntry {
     data: Option<RoomData>,
 }
 
+/// What the bar's vendor windows read of the location controller at their
+/// `Create`: the current base's mission offers
+/// (`GetClientLocationBaseMissionOffers`) and news
+/// (`GetClientLocationBaseNews`), each in its bucket's list order, the
+/// server's reason for an empty board (`G_MissionVendorNoMissionsReason`)
+/// and the base's market (`GetClientLocationBaseMarket`), which the news
+/// ticker reads.
+#[derive(Clone, Debug, Default)]
+pub struct VendorSource<'a> {
+    pub offers: Vec<MissionVendorProperties>,
+    pub news: Vec<NewsBroadcastProperties>,
+    pub why_empty: i32,
+    pub market: Option<&'a ClientMarket>,
+}
+
 /// The location controller.
 #[derive(Clone, Debug, Default)]
 pub struct LocationController {
@@ -559,6 +581,19 @@ impl LocationController {
             .get_mut(&base)
             .filter(|b| b.loaded)
             .map(|b| &mut b.market)
+    }
+
+    /// What a vendor window's `Create` reads of the current base
+    /// ([`VendorSource`]), out of a base nothing but the server's reason.
+    #[must_use]
+    pub fn vendor_source<'a>(&'a self, db: &LocationDb) -> VendorSource<'a> {
+        let base = db.base(self.current_base);
+        VendorSource {
+            offers: base.map_or_else(Vec::new, |b| b.mission_offers.values().cloned().collect()),
+            news: base.map_or_else(Vec::new, |b| b.news.values().cloned().collect()),
+            why_empty: db.vendor_why_empty,
+            market: self.market(self.current_base),
+        }
     }
 
     /// A loaded base's market (`GetClientLocationBaseMarket`).
@@ -677,13 +712,13 @@ impl LocationController {
         let keys: Vec<u32> = server
             .db()
             .base(base)
-            .map(|b| b.news.items.keys().copied().collect())
+            .map(|b| b.news.keys().collect())
             .unwrap_or_default();
         let news_id = if keys.is_empty() {
             u32::MAX
         } else {
-            // `(rand() * count) / 32768`, signed, over the bucket in key
-            // order (the mirror's traversal).
+            // `(rand() * count) / 32768`, signed, over the bucket in its
+            // list order (the mirror's traversal).
             let pick = (host.rand() * i32::try_from(keys.len()).unwrap_or(i32::MAX)) / 32768;
             keys[usize::try_from(pick).unwrap_or(0).min(keys.len() - 1)]
         };
@@ -826,7 +861,7 @@ impl LocationController {
             let props = server
                 .db()
                 .room(room)
-                .and_then(|r| r.characters.items.get(&key))
+                .and_then(|r| r.characters.get(key))
                 .cloned();
             if let Some(props) = props {
                 host.update_room_character(&props, self);

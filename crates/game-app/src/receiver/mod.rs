@@ -362,6 +362,27 @@ pub struct PlayerState {
     pub scan_notices: Vec<(u32, u32)>,
 }
 
+/// A munition the server made (`CreateDroppedProjectile` and
+/// `SendServerCreateGuided`), for the space frame: its object when the
+/// shared world has it (`find`), and the launcher that let it go
+/// (`FindRemoteLauncher`: an owner that is set and not the player's ship)
+/// with the point it fires at (`FireDirect`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MunitionCreated {
+    /// The munition's object id, when the world has it (`Slot170`).
+    pub object: Option<u32>,
+    /// The munition's archetype (the large id).
+    pub archetype: u32,
+    /// `OwnerId`.
+    pub owner: u32,
+    /// `SubObjId`: the launcher on the owner.
+    pub launcher: u16,
+    /// The point the launcher fires at: the position plus 1e10 times the
+    /// velocity (a dropped munition) or minus 1e10 times the orientation's
+    /// third column (a guided one).
+    pub target: neuron_core::math::Vector,
+}
+
 /// `IClientImpl`: the client's handlers of the server's calls.
 #[derive(Debug)]
 pub struct ClientReceiver {
@@ -397,9 +418,22 @@ pub struct ClientReceiver {
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
+    /// The owners whose jettisons `SendServerCreateLoot` (kind 1) queued
+    /// for the space frame's cargo sound
+    /// ([`crate::space_state::cargo_jettisons`]).
+    pub cargo_jettisons: Vec<u32>,
+    /// The client objects a type 0 `SendServerDestroyObject` of an object
+    /// the server kept took away, for the space frame
+    /// ([`crate::destruction::Destruction::vanish`]).
+    pub vanished: Vec<crate::objects::GameobjKey>,
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
+    /// The munitions `SendServerCreateMine`, `CreateGuided` and
+    /// `CreateCounter` made in single player, for the space frame
+    /// ([`crate::space_state::munitions_created`]): `Slot170`'s effects
+    /// and the launcher's fire.
+    pub munitions_created: Vec<MunitionCreated>,
     /// The fuse messages `SendServerBurnFuse` queued for the space frame
     /// (`Slot1c0` and `Slot1c4`, [`crate::client_fuse`]).
     pub fuse_messages: Vec<crate::client_fuse::FuseMessage>,
@@ -443,7 +477,10 @@ impl ClientReceiver {
             lands: Vec::new(),
             docking_camera: None,
             deaths: Vec::new(),
+            cargo_jettisons: Vec::new(),
+            vanished: Vec::new(),
             remote_fires: Vec::new(),
+            munitions_created: Vec::new(),
             fuse_messages: Vec::new(),
             damage_messages: Vec::new(),
             outbox: Vec::new(),
@@ -2176,8 +2213,12 @@ impl ClientReceiver {
     /// arms the death camera; any other object is taken over by the client
     /// (`connect(GetClientObjDb())`): in single player its record follows
     /// the world's hold (decision O64). Then its death (`Slot19c`): in
-    /// single player types 0 and 1 queue it for the space frame, which
-    /// lets type 0's go and explodes type 1's ([`crate::destruction`]);
+    /// single player a type 0 of an object the server kept (not held: a
+    /// ship that left its system) takes the client's object away
+    /// ([`Self::vanished`]); otherwise types 0 and 1, and a container's
+    /// type 2, queue it for the space frame, which lets type 0's go,
+    /// explodes type 1's and plays a container's tractored explosion
+    /// ([`crate::destruction`]);
     /// every death outside single player is not ported yet. Outside single
     /// player type 0's record goes.
     fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
@@ -2191,11 +2232,26 @@ impl ClientReceiver {
         if info.object_id == self.player.character_id {
             self.unported_effect("SendServerDestroyObject(player)");
         } else if self.single_player
+            && info.field_04 == 0
+            && world.is_some_and(|w| w.held_handle(info.object_id).is_none())
+            && self
+                .objects
+                .get(key)
+                .and_then(|o| o.handle)
+                .is_some_and(|h| world.is_some_and(|w| w.get(h).is_some()))
+        {
+            // The server kept the object (a ship that left its system,
+            // `StarSystem::remove_ship`): the client's game object alone goes
+            // (`Slot15c(true)`), and the world's object stays the server's.
+            self.vanished.push(key);
+            return;
+        } else if self.single_player
             && let Some(held) = world.and_then(|w| w.held_handle(info.object_id))
             && let Some(o) = self.objects.get_mut(key)
         {
             o.handle = Some(held);
-            if info.field_04 <= 1 {
+            // A container's type 2 is its own `Slot19c`'s (tractored in).
+            if info.field_04 <= 1 || (info.field_04 == 2 && o.kind == ClientObjectKind::Loot) {
                 self.deaths.push(crate::destruction::Death {
                     id: info.object_id,
                     destroy_type: info.field_04,
@@ -2231,9 +2287,11 @@ impl ClientReceiver {
     /// In single player the object is the shared world's (`find`); a miss
     /// makes no record. The record is registered with the object, and the
     /// launcher that let it go fires toward it (`FindRemoteLauncher`,
-    /// `FireDirect`). The archetype's companion, the instance materials,
-    /// `Slot170`'s effects and the launcher's fire are not ported yet;
-    /// outside single player the object is made by P6.1.
+    /// `FireDirect`): both queued for the space frame
+    /// ([`ClientReceiver::munitions_created`]), the launcher whether or not
+    /// the object was found. The companion's load and the instance
+    /// materials are the renderer's; outside single player the object is
+    /// made by P6.1.
     fn create_projectile(
         &mut self,
         world: Option<&World>,
@@ -2241,6 +2299,7 @@ impl ClientReceiver {
         kind: ClientObjectKind,
         obj_id: u32,
         archetype: u32,
+        launch: (u32, u16, neuron_core::math::Vector),
     ) {
         if !self.objects.physics_active {
             return;
@@ -2252,27 +2311,38 @@ impl ClientReceiver {
         let Some(world) = world else {
             return;
         };
+        let mut object = None;
         if let Some(handle) = world.find(obj_id) {
-            let object = ClientObject {
+            let record = ClientObject {
                 id: obj_id,
                 kind,
                 archetype,
                 handle: Some(handle),
                 remote_physics: false,
             };
-            self.objects.register(object, world);
+            self.objects.register(record, world);
+            object = Some(obj_id);
         }
-        self.unported_effect(method);
+        let (owner, launcher, target) = launch;
+        self.munitions_created.push(MunitionCreated {
+            object,
+            archetype,
+            owner,
+            launcher,
+            target,
+        });
     }
 
     /// `IClientImpl::SendServerCreateLoot` (slot 48): nothing while no
     /// system is entered (`PhySys::AnyActive`). In single player each
     /// container is the shared world's object of its loot id (`find`); a
     /// miss is warned of and the next follows; a found one is registered
-    /// with the client's objects as a loot record. Its companion's load,
-    /// the instance materials, `Slot170`'s effects, its watch-list mark
-    /// and a jettison's cargo sound (kind 1) are not ported, nor its draw
+    /// with the client's objects as a loot record, whose explosions
+    /// (`Slot170`'s archetypes) its death reads. Its companion's load,
+    /// the instance materials and its watch-list mark are not ported
     /// (D1432); outside single player the containers are made by P6.1.
+    /// A jettison (kind 1) then queues the owner's cargo sound
+    /// (`PlayCargoJettisonSound`, [`Self::cargo_jettisons`]).
     fn create_loot(&mut self, world: Option<&World>, client_id: u32, info: &CreateLoot) {
         let large = |small: u16| world.map_or(0, |w| w.data().archetypes.small_to_large(small));
         let items: Vec<Vec<u8>> = info
@@ -2289,11 +2359,17 @@ impl ClientReceiver {
         }
         if !self.single_player {
             self.unported_effect("SendServerCreateLoot");
-            return;
+        } else if let Some(world) = world {
+            self.find_loot(world, info, large);
         }
-        let Some(world) = world else {
-            return;
-        };
+        if info.kind == 1 {
+            self.cargo_jettisons.push(info.owner_id);
+        }
+    }
+
+    /// [`Self::create_loot`]'s containers in single player: each the
+    /// shared world's object of its loot id (`find`).
+    fn find_loot(&mut self, world: &World, info: &CreateLoot, large: impl Fn(u16) -> u32) {
         for r in &info.loot {
             let Some(handle) = world.find(r.loot_id) else {
                 diag::dump(
@@ -2328,6 +2404,11 @@ impl ClientReceiver {
             ClientObjectKind::Mine,
             info.obj_id,
             archetype,
+            (
+                info.owner_id,
+                info.sub_obj_id,
+                dropped_target(info.position, info.velocity),
+            ),
         );
     }
 
@@ -2345,6 +2426,11 @@ impl ClientReceiver {
             ClientObjectKind::Guided,
             info.obj_id,
             archetype,
+            (
+                info.owner_id,
+                info.sub_obj_id,
+                guided_target(info.position, info.orientation_sp),
+            ),
         );
     }
 
@@ -2361,6 +2447,11 @@ impl ClientReceiver {
             ClientObjectKind::CounterMeasure,
             info.obj_id,
             info.archetype,
+            (
+                info.owner_id,
+                info.sub_obj_id,
+                dropped_target(info.position, info.velocity),
+            ),
         );
     }
 
@@ -2814,6 +2905,44 @@ pub fn dock_voice(request_type: i32, response: i32) -> Option<&'static [u8]> {
         (0 | 2, 4) => Some(b"dock_granted"),
         _ => None,
     }
+}
+
+/// `kIClientFarScale`.
+const FAR_SCALE: f64 = 1.0e10;
+
+/// A dropped munition's launcher target (`CreateDroppedProjectile`): the
+/// position plus 1e10 times the velocity, x and y on the FPU, z's product
+/// stored to a float before the add.
+fn dropped_target(position: [f32; 3], velocity: [f32; 3]) -> neuron_core::math::Vector {
+    let r = |v: f64| v as f32;
+    let far_z = r(f64::from(velocity[2]) * FAR_SCALE);
+    neuron_core::math::Vector::new(
+        r(f64::from(velocity[0]) * FAR_SCALE + f64::from(position[0])),
+        r(f64::from(velocity[1]) * FAR_SCALE + f64::from(position[1])),
+        r(f64::from(far_z) + f64::from(position[2])),
+    )
+}
+
+/// A guided munition's launcher target (`SendServerCreateGuided`): the
+/// position minus 1e10 times the orientation's third column (the single
+/// player's float quaternion, w first), x and y's products stored to
+/// floats before the add, z's kept on the FPU.
+fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
+    let r = |v: f64| v as f32;
+    let m = neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion {
+        w: q[0],
+        x: q[1],
+        y: q[2],
+        z: q[3],
+    })
+    .m;
+    let far_x = r(-f64::from(m[0][2]) * FAR_SCALE);
+    let far_y = r(-f64::from(m[1][2]) * FAR_SCALE);
+    neuron_core::math::Vector::new(
+        r(f64::from(far_x) + f64::from(position[0])),
+        r(f64::from(far_y) + f64::from(position[1])),
+        r(-f64::from(m[2][2]) * FAR_SCALE + f64::from(position[2])),
+    )
 }
 
 #[cfg(test)]
@@ -3497,6 +3626,26 @@ mod tests {
     }
 
     #[test]
+    fn a_jettison_queues_the_owners_cargo_sound_in_a_system() {
+        let mut r = ClientReceiver::new(true);
+        let loot = |kind| CreateLoot {
+            owner_id: 0x44,
+            kind,
+            loot: Vec::new(),
+        };
+        // No system entered: logged, nothing queued.
+        r.deliver(None, 1, ToClient::Server(loot(1).into()));
+        assert!(r.cargo_jettisons.is_empty());
+        r.objects.physics_active = true;
+        // A drop (kind 0) plays nothing; a jettison (kind 1) the owner's.
+        r.deliver(None, 1, ToClient::Server(loot(0).into()));
+        r.deliver(None, 1, ToClient::Server(loot(1).into()));
+        assert_eq!(r.cargo_jettisons, [0x44]);
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
     fn an_unhandled_message_is_counted_and_writes_no_line() {
         let mut r = ClientReceiver::new(true);
         for _ in 0..2 {
@@ -4140,5 +4289,17 @@ mod tests {
         );
         assert_eq!(affiliation(&mut world, 100), a);
         assert!(log_lines(&r)[0].contains(r#""slot":116"#));
+    }
+
+    /// The launchers' targets of the munition creates: a dropped one's
+    /// position plus 1e10 times its velocity, a guided one's position
+    /// minus 1e10 times its orientation's third column (the identity's is
+    /// +z, so the target lies far down -z).
+    #[test]
+    fn the_munitions_launchers_fire_far_along_them() {
+        let t = dropped_target([1.0, 2.0, 3.0], [0.0, 0.5, -1.0]);
+        assert_eq!((t.x, t.y, t.z), (1.0, 5.0e9, -1.0e10));
+        let g = guided_target([10.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!((g.x, g.y, g.z), (10.0, 0.0, -1.0e10));
     }
 }

@@ -35,12 +35,13 @@ use crate::objects::{ClientObjects, GameobjKey};
 use crate::space_effects::SpaceEffects;
 
 /// A death the receiver queued (`SendServerDestroyObject` with type 0
-/// or 1).
+/// or 1, or a container's type 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Death {
     /// The object's id.
     pub id: u32,
-    /// The destroy type: 0 vanishes, 1 explodes.
+    /// The destroy type: 0 vanishes, 1 explodes, 2 (a container) is
+    /// tractored in.
     pub destroy_type: u8,
     /// Its client record.
     pub key: GameobjKey,
@@ -95,7 +96,18 @@ impl Destruction {
     /// `Slot19c` of a queued death. Type 0 (`Slot15c(true)`): the object
     /// is done. Type 1, with `Slot1b0(nullptr)`: the explosion of the
     /// object's archetype at its position; without one the object is done.
+    /// Type 2 (`FClientLootGameobj::Slot19c`, a container tractored in):
+    /// its archetype's `tractored_explosion` at its position, without the
+    /// hit points' reset or the effects' clear; without one it is done.
     pub fn die(&mut self, death: Death, cx: &mut DestructionCx<'_>) {
+        if death.destroy_type == 2 {
+            let arch = tractored_explosion_arch(cx.world, death.handle);
+            match cx.world.data().archetypes.explosions.get(&arch).cloned() {
+                Some(explosion) => self.explode(death, &explosion, cx),
+                None => done(cx.world, cx.objects, Some(death.key), death.handle),
+            }
+            return;
+        }
         // `FClientSimpleGameobj::Slot19c`: `set_hit_pts(0)` first.
         if let Some(o) = cx.world.get_mut(death.handle) {
             o.simple.hit_pts = 0.0;
@@ -138,6 +150,17 @@ impl Destruction {
                     list.clear(None, effects, &host, fx);
                 });
         }
+        self.explode(death, &explosion, cx);
+    }
+
+    /// `Action_Explode::Create(arch, this, &get_position())` into the
+    /// object's `ActionDB`.
+    fn explode(
+        &mut self,
+        death: Death,
+        explosion: &game_sim::data::archetype::misc::Explosion,
+        cx: &mut DestructionCx<'_>,
+    ) {
         let position = cx
             .world
             .get(death.handle)
@@ -145,7 +168,7 @@ impl Destruction {
         let db = self.debris_db.clone();
         let (action, flash, outcome) = {
             let mut ecx = explode_cx(cx, db.as_deref());
-            ExplodeAction::create(&explosion, death.handle, position, &mut ecx, false)
+            ExplodeAction::create(explosion, death.handle, position, &mut ecx, false)
         };
         self.damage_flashes.extend(flash);
         let mut running = Running {
@@ -154,6 +177,25 @@ impl Destruction {
         };
         self.settle(&mut running, outcome, cx);
         self.explosions.push(running);
+    }
+
+    /// `Slot15c(true)` of an object the server kept (a ship that left its
+    /// system): `~FClientGameobj` clears its effect list while its
+    /// instances still stand (each effect killed, frozen to the world at
+    /// its pose, and released; one the world has removed since is
+    /// detached first, D1416), and the client's record goes; the world's
+    /// object stays the server's.
+    pub fn vanish(&mut self, key: GameobjKey, cx: &mut DestructionCx<'_>) {
+        {
+            let host = crate::space_effects::ObjectEffects {
+                objects: &*cx.objects,
+                view: &*cx.world,
+                lod: None,
+                fields: None,
+            };
+            cx.effects.clear_object_list(key.watch(), &host, cx.fx);
+        }
+        let _ = cx.objects.unregister(key);
     }
 
     /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player:
@@ -453,8 +495,8 @@ fn explode_cx<'b>(
     }
 }
 
-/// The `explosion_arch` of a ship's or a solar's archetype; 0 for any
-/// other object.
+/// The `explosion_arch` of a ship's, a solar's or a container's
+/// archetype (`FClientGameobj::Slot170`); 0 for any other object.
 #[must_use]
 pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
     let Some(o) = world.get(h) else {
@@ -470,9 +512,21 @@ pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
             .solars
             .get(&o.archetype)
             .map(|s| s.eq_obj.root.explosion_arch),
+        ObjectKind::Loot => a.equipment.get(&o.archetype).map(|e| e.root.explosion_arch),
         _ => None,
     }
     .unwrap_or(0)
+}
+
+/// The `tractored_explosion` of a container's archetype
+/// (`FClientLootGameobj::Slot170`); 0 for any other object.
+#[must_use]
+pub fn tractored_explosion_arch(world: &World, h: ObjHandle) -> u32 {
+    world
+        .get(h)
+        .filter(|o| o.kind == ObjectKind::Loot)
+        .and_then(|o| world.data().archetypes.equipment.get(&o.archetype))
+        .map_or(0, |e| e.tractored_explosion)
 }
 
 /// `Slot15c(true)`: the object leaves the client's records and the world

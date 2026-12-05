@@ -109,7 +109,8 @@ fn push_short_name(name: &mut Vec<u16>, short_name: u32, text: &mut dyn CaptionT
 
 /// The layout pass's name of a row whose object is `look` (`None`: gone,
 /// a waypoint's row): `player` is the player's object id and `own_name`
-/// the player's character name (`GetPlayerCharacterNamebaseline`).
+/// the player's character name (`GetPlayerCharacterNamebaseline`);
+/// `waypoints` the player's waypoints' `AutoId`s, in order.
 #[must_use]
 pub fn row_name(
     entry: &ContactEntry,
@@ -117,14 +118,29 @@ pub fn row_name(
     player: u32,
     own_name: &[u16],
     system: Option<CaptionSystem>,
+    waypoints: &[i32],
     text: &mut dyn CaptionText,
 ) -> RowName {
     let mut name: Vec<u16> = Vec::new();
     let Some(look) = look else {
-        // A waypoint's rows are D2003's; a gone object is "???".
-        if entry.kind == 3 {
+        // A player waypoint's row: "Player Waypoint %d" (ids 0x444 as the
+        // format, 0x40 characters) with its record's `AutoId`, or ids 0x442
+        // past the list; the best path's: ids 0x443; a gone object's "???".
+        if entry.kind == 4 {
+            match usize::try_from(entry.index)
+                .ok()
+                .and_then(|i| waypoints.get(i))
+            {
+                Some(&auto_id) => {
+                    let format = caption::ids_into(text, 0x444, 0x40);
+                    name = crate::neuronet::navmap::format_number(&format, auto_id);
+                    name.truncate(0xff);
+                }
+                None => name = caption::ids_into(text, 0x442, 0xff),
+            }
+        } else if entry.kind == 3 {
             name = caption::ids_into(text, 0x443, 0xff);
-        } else if entry.kind != 4 {
+        } else {
             name = wide("???");
         }
         return RowName::Text(name);
@@ -315,7 +331,9 @@ mod tests {
     impl CaptionText for Table {
         fn ids(&mut self, ids: u32) -> Vec<u16> {
             wide(match ids {
+                0x442 => "Waypoint",
                 0x443 => "Best Path",
+                0x444 => "Player Waypoint %d",
                 0x4a2 => "Unknown Station",
                 10 => "Police",
                 11 => " ",
@@ -362,7 +380,7 @@ mod tests {
     }
 
     fn name(entry: &ContactEntry, look: Option<&RowLook>) -> RowName {
-        row_name(entry, look, 1, &wide("Trent"), None, &mut Table)
+        row_name(entry, look, 1, &wide("Trent"), None, &[3, 8], &mut Table)
     }
 
     fn label(text: &str, player_font: bool) -> RowName {
@@ -370,6 +388,23 @@ mod tests {
             text: wide(text),
             player_font,
         }
+    }
+
+    /// A player waypoint's row is "Player Waypoint %d" with its record's
+    /// `AutoId`, "Waypoint" (ids 0x442) past the list; the best path's
+    /// "Best Path"; a gone object's "???".
+    #[test]
+    fn the_waypoint_rows_are_named() {
+        let row = |kind: i32, index: i32| ContactEntry {
+            kind,
+            index,
+            ..ContactEntry::default()
+        };
+        let text = |s: &str| RowName::Text(wide(s));
+        assert_eq!(name(&row(4, 1), None), text("Player Waypoint 8"));
+        assert_eq!(name(&row(4, 2), None), text("Waypoint"));
+        assert_eq!(name(&row(3, 0), None), text("Best Path"));
+        assert_eq!(name(&row(5, 0), None), text("???"));
     }
 
     #[test]

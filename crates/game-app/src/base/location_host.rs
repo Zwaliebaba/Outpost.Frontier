@@ -1127,14 +1127,29 @@ impl ClientLocationHost<'_> {
                         s.refresh(key, fade + attenuation, pan, position);
                     }
                 }
+                SoundCommand::BindBackground { token, music } => {
+                    if let Some(s) = self.sound.script_sounds()
+                        && let Some(key) = s.bind_background(music)
+                    {
+                        self.script_sources.insert(token, key);
+                    }
+                }
+                SoundCommand::ReleaseBackground { token } => {
+                    if let (Some(key), Some(s)) = (
+                        self.script_sources.remove(&token),
+                        self.sound.script_sounds(),
+                    ) {
+                        s.release_source(key);
+                    }
+                }
                 SoundCommand::RefreshBackground {
-                    music,
+                    token,
                     attenuation,
                     pan,
                     position,
                 } => {
-                    if let Some(s) = self.sound.script_sounds()
-                        && let Some(key) = s.background_source(music)
+                    if let (Some(&key), Some(s)) =
+                        (self.script_sources.get(&token), self.sound.script_sounds())
                     {
                         s.refresh(key, attenuation, pan, position);
                     }
@@ -1400,7 +1415,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 nickname: &nickname,
                 base,
                 location: room,
-                news: db.base(base).map_or(0, |b| b.news.items.len()),
+                news: db.base(base).map_or(0, |b| b.news.len()),
                 player_ship: self.player_ship_archetype != 0,
                 needs_repair: self.player_needs_repair,
             };
@@ -1561,6 +1576,34 @@ impl LocationHost for ClientLocationHost<'_> {
         };
         self.sequences.update(ms, &mut cx);
         // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
+        for room in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&room) {
+                runtime.scene_flags[2] = true;
+            }
+        }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_deform_commands();
+    }
+    /// The boxes' answers through the same calls as the scripts' update:
+    /// the boxes closed, the letterbox and the cursor, the responses kept
+    /// for the server.
+    fn poll_offer_dialogs(&mut self) {
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        self.sequences.poll_dialogs(&mut host);
         for room in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&room) {
                 runtime.scene_flags[2] = true;
@@ -1971,19 +2014,49 @@ impl LocationHost for ClientLocationHost<'_> {
             ui.cursor_drawn = on;
         }
     }
-    fn open_vendor_window(&mut self, name: &[u8], close_first: bool) {
+    /// The news (`NewsVendorButton::Activate`) and the mission vendor
+    /// (`MissionVendorButton::Activate`) made over the current base's
+    /// records, the player's ship and the base's commodities, as their
+    /// `Create` reads them.
+    fn open_vendor_window(
+        &mut self,
+        name: &[u8],
+        close_first: bool,
+        source: &super::location_controller::VendorSource<'_>,
+    ) {
         let Some(ui) = self.ui.as_deref_mut() else {
             return;
         };
         if close_first {
             let _ = super::nav_services::close_window(ui, name);
         }
-        let _ = ui.create_by_class(
-            Some(name),
-            name,
-            None,
-            &mut neuron_client::ui::tree::Payload::None,
-        );
+        if name == crate::neuronet::news::CLASS {
+            let ticker_goods = match (self.game, source.market) {
+                (Some(game), Some(market)) => {
+                    crate::neuronet::news::ticker_goods(&game.goods, market)
+                }
+                _ => Vec::new(),
+            };
+            let input = crate::neuronet::news::NewsInput {
+                news: source.news.clone(),
+                ticker_goods,
+            };
+            let _ = crate::neuronet::news::open(ui, input);
+        } else if name == crate::neuronet::mission_vendor::CLASS {
+            let input = crate::neuronet::mission_vendor::MissionVendorInput {
+                offers: source.offers.clone(),
+                ship_arch_id: self.player_ship_archetype,
+                no_missions_reason: source.why_empty,
+            };
+            let _ = crate::neuronet::mission_vendor::open(ui, input);
+        } else {
+            let _ = ui.create_by_class(
+                Some(name),
+                name,
+                None,
+                &mut neuron_client::ui::tree::Payload::None,
+            );
+        }
     }
     fn take_obj_selects(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.obj_selects)
@@ -2262,7 +2335,6 @@ impl NavBarCalls for NavCalls<'_> {
     fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
         let b = self
             .behaviors?
-            .items
             .values()
             .find(|b| b.behavior_id.cast_unsigned() == behavior)?;
         Some((b.flag_0a, b.field_220))
@@ -2465,7 +2537,7 @@ impl ClientLocationHost<'_> {
             nickname: &nickname,
             base,
             location: room,
-            news: db.base(base).map_or(0, |b| b.news.items.len()),
+            news: db.base(base).map_or(0, |b| b.news.len()),
             player_ship: self.player_ship_archetype != 0,
             needs_repair,
         };

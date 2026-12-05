@@ -96,7 +96,7 @@ fn wide(text: &str) -> Vec<u16> {
 /// `_swprintf(out, format, n)` of the one-number formats the rows use
 /// ("Player Waypoint %d", "OBJECTIVE %d\n"): `%d` takes the number, `%%`
 /// is a percent sign, any other `%` is copied as text.
-fn format_number(format: &[u16], n: i32) -> Vec<u16> {
+pub(crate) fn format_number(format: &[u16], n: i32) -> Vec<u16> {
     const PERCENT: u16 = b'%' as u16;
     const D: u16 = b'd' as u16;
     let mut out = Vec::new();

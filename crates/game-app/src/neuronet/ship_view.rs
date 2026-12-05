@@ -42,6 +42,9 @@ pub struct ShipViewControl {
     pub mode: i32,
     /// `+0x4d0`: the vertical field of view.
     pub fov_y: f32,
+    /// The ship (`LoadShip`), its hardpoints and their items
+    /// (`LoadEquipment`), the hardpoint list.
+    pub hardpoints: super::ship_hardpoints::ShipHardpoints,
 }
 
 impl Default for ShipViewControl {
@@ -59,6 +62,7 @@ impl Default for ShipViewControl {
             wire_color: HUD_CHROME_RGBA,
             mode: 2,
             fov_y: 25.0,
+            hardpoints: super::ship_hardpoints::ShipHardpoints::default(),
         }
     }
 }

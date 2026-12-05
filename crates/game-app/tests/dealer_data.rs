@@ -460,7 +460,7 @@ fn a_selected_commodity_shows_its_buy_limits() {
                 asked.push(buy);
             }
         });
-        let [bought] = asked[..] else {
+        let [bought] = &asked[..] else {
             panic!("one purchase: {asked:?}");
         };
         assert_eq!(bought.count, 1);
@@ -475,6 +475,167 @@ fn a_selected_commodity_shows_its_buy_limits() {
                 .field_3b8
         );
     }
+}
+
+/// The equipment dealer's first weapon on a ship whose model has all its
+/// legal hardpoints: bought onto the free hardpoint the ship view finds
+/// (the partner's hint), with the "mounted" voice. Without a hardpoint for
+/// it the error line is reason 7's; with every hardpoint holding an item,
+/// reason 8's.
+#[test]
+fn the_equipment_dealer_tests_the_ship_views_hardpoints() {
+    use game_app::neuronet::inventory::{BuyPlacement, LoadoutRow};
+    use game_app::neuronet::market::{ArchGoodView, StockedGood};
+    use game_app::neuronet::ship_hardpoints::{ShipModel, legal_hardpoints};
+    use neuron_client::ui::tree::{Property, VISIBLE};
+    let data = game_data();
+    let base = data
+        .universe
+        .bases
+        .keys()
+        .copied()
+        .find(|&b| {
+            MarketView::build(&data, base_market(&data, b))
+                .collect_category(1)
+                .any(|g| g.filter_mode == 0)
+        })
+        .expect("a base that sells weapons");
+    // The ship with the most legal hardpoints.
+    let (&ship_id, ship) = data
+        .archetypes
+        .ships
+        .iter()
+        .max_by_key(|(_, s)| {
+            s.legal_hps
+                .iter()
+                .map(|l| l.hardpoints.len())
+                .sum::<usize>()
+        })
+        .expect("a ship");
+    let legal = legal_hardpoints(ship, &data.strings);
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    for (_, hardpoints) in &legal {
+        for name in hardpoints {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                names.push(name.clone());
+            }
+        }
+    }
+    let ready = |model_names: Vec<Vec<u8>>, loadout: Vec<LoadoutRow>| {
+        let mut input = input(&data, base);
+        input.ship_arch_id = ship_id;
+        input.hold_size = ship.hold_size;
+        input.credits = 10_000_000;
+        input.rank_level = 100;
+        input.loadout = loadout;
+        input.ship_model = Rc::new(ShipModel {
+            ship_arch_id: ship_id,
+            legal: legal.clone(),
+            names: model_names,
+        });
+        input
+    };
+    let select = |input: &InventoryInput| {
+        let (mut engine, _, dealer) = dealer_windows(input, 3, 1)?;
+        let ui = engine.ui_mut().unwrap();
+        let row = ui
+            .widget::<inventory::NnInventory>(dealer)
+            .and_then(|d| d.rows[0].button)
+            .expect("the first row");
+        ui.property(
+            dealer,
+            Property::FromChild {
+                msg: 0x26,
+                from: row,
+                value: 0,
+            },
+        );
+        ui.update_all(1.0 / 30.0);
+        Some((engine, dealer))
+    };
+    fn state(ui: &neuron_client::ui::tree::Ui, dealer: NodeId) -> (bool, bool, Option<Vec<u8>>) {
+        let d = ui.widget::<inventory::NnInventory>(dealer).unwrap();
+        let shown =
+            |id: Option<NodeId>| ui.node(id.unwrap()).is_some_and(|n| n.flags & VISIBLE != 0);
+        let c = d.dealer_controls;
+        let hint = d
+            .inventory
+            .and_then(|p| ui.widget::<inventory::NnInventory>(p))
+            .and_then(|p| p.hint_hardpoint.clone());
+        (shown(c.error_help), shown(c.buy_sell_trade_button), hint)
+    }
+
+    // Every hardpoint free: the hint names one and the buy mounts it.
+    let Some((mut engine, dealer)) = select(&ready(names.clone(), Vec::new())) else {
+        return;
+    };
+    let ui = engine.ui_mut().unwrap();
+    let (error, buy_shown, hint) = state(ui, dealer);
+    let hint = hint.expect("a free hardpoint for the first weapon");
+    assert!(!error && buy_shown, "buyable");
+    let buy = ui
+        .widget::<inventory::NnInventory>(dealer)
+        .and_then(|d| d.dealer_controls.buy_sell_trade_button)
+        .unwrap();
+    ui.property(
+        dealer,
+        Property::FromChild {
+            msg: 0x26,
+            from: buy,
+            value: 0,
+        },
+    );
+    let mut asked = Vec::new();
+    ui.drain_requests(&mut |_, r| {
+        if let Ok(r) = r.downcast::<game_app::client::ClientRequest>()
+            && let game_app::client::ClientRequest::DealerBuy(buy) = *r
+        {
+            asked.push(buy);
+        }
+    });
+    let [bought] = &asked[..] else {
+        panic!("one purchase: {asked:?}");
+    };
+    assert_eq!(bought.placement, BuyPlacement::Hardpoint(hint.clone()));
+    assert_eq!(bought.voice, Some(neuron_core::id::create_id(b"mounted")));
+    assert_eq!(state(ui, dealer).2, None, "the hint cleared by the buy");
+    let weapon = bought.arch_id;
+
+    // No hardpoint of the model fits: reason 7.
+    let Some((engine, dealer)) = select(&ready(Vec::new(), Vec::new())) else {
+        return;
+    };
+    let (error, buy_shown, hint) = state(engine.ui().unwrap(), dealer);
+    assert!(error && !buy_shown && hint.is_none(), "reason 7");
+
+    // Every hardpoint holds an item: reason 8.
+    let occupied = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| LoadoutRow {
+            id: u16::try_from(i + 1).unwrap(),
+            view: StockedGood {
+                arch_id: weapon,
+                arch_good: Some(ArchGoodView {
+                    visual_attachment: true,
+                    ..ArchGoodView::default()
+                }),
+                ..StockedGood::default()
+            },
+            count: 1,
+            health: 1.0,
+            equipped: true,
+            mission: false,
+            has_launcher: false,
+            ammo: None,
+            hardpoint: Some(name.clone()),
+        })
+        .collect();
+    let Some((engine, dealer)) = select(&ready(names.clone(), occupied)) else {
+        return;
+    };
+    let (error, buy_shown, hint) = state(engine.ui().unwrap(), dealer);
+    assert!(error && !buy_shown && hint.is_none(), "reason 8");
 }
 
 #[test]

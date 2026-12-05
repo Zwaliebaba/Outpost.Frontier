@@ -50,6 +50,9 @@ pub struct EquipmentView {
     pub class_number: i32,
     /// `Equipment::Volume`.
     pub volume: f32,
+    /// A gun whose projectile (`GetEquipmentByName(ProjectileArchetype)`)
+    /// does not require ammunition.
+    pub ammo_free_gun: bool,
 }
 
 /// The good an archetype's rows show (`GoodList::find_by_archetype`).
@@ -63,6 +66,9 @@ pub struct ArchGoodView {
     pub bad_buy_price: f32,
     pub good_sell_price: f32,
     pub bad_sell_price: f32,
+    /// `has_visual_attachment`: the good's attachment model, which the
+    /// ship view loads on the item's hardpoint.
+    pub visual_attachment: bool,
 }
 
 /// A good's free ammo (`GoodInfo::FreeAmmoArchId`, `FreeAmmoCount`).
@@ -74,6 +80,10 @@ pub struct FreeAmmo {
     pub price: i32,
     /// The ammo good's market stock, 0 without an entry.
     pub stock: i32,
+    /// The ammo's good (`Arch2Good`).
+    pub good_id: u32,
+    /// `GetEquipment(FreeAmmoArchId)`'s `Volume`, `None` without one.
+    pub equipment_volume: Option<f32>,
     /// The ammo's `Volume`, 0 without an archetype.
     pub volume: f32,
 }
@@ -95,6 +105,9 @@ pub struct StockedGood {
     /// `ClientMarketGetPrice(Arch2Good(arch)) == 0.0`.
     pub arch_price_zero: bool,
     pub free_ammo: Option<FreeAmmo>,
+    /// What the ship view's `FindHardpointForGood(Arch2Good(arch))` reads
+    /// of the good's archetype.
+    pub mount: super::ship_hardpoints::GoodMount,
 }
 
 /// The market of the base the player is docked at, with what the dealer
@@ -232,6 +245,19 @@ fn special(equipment: &Equipment, all: &BTreeMap<u32, Equipment>) -> bool {
     }
 }
 
+/// A gun whose projectile does not require ammunition (a projectile that
+/// is not one reads as requiring it).
+fn ammo_free_gun(equipment: &Equipment, all: &BTreeMap<u32, Equipment>) -> bool {
+    let EquipmentKind::Gun(gun) = &equipment.kind else {
+        return false;
+    };
+    gun.launcher.projectile_archetype != 0
+        && all
+            .get(&gun.launcher.projectile_archetype)
+            .and_then(Equipment::projectile)
+            .is_some_and(|p| !p.requires_ammo)
+}
+
 /// The views of one archetype's rows outside a stocked market (the
 /// scanner's items, `NN_Scanner::Update`'s `FillItemRow`): its equipment
 /// view, the good its rows show and its filter mode (`NnItemFilterMode`,
@@ -251,6 +277,7 @@ pub fn item_view(data: &GameData, arch_id: u32, market: Option<&ClientMarket>) -
         bad_buy_price: g.bad_buy_price,
         good_sell_price: g.good_sell_price,
         bad_sell_price: g.bad_sell_price,
+        visual_attachment: g.has_visual_attachment(),
     });
     let good_id = data.goods.arch_to_good(arch_id);
     let arch_price_zero = market.is_some_and(|m| f64::from(market::price(m, good_id)) == 0.0);
@@ -275,11 +302,18 @@ pub fn item_view(data: &GameData, arch_id: u32, market: Option<&ClientMarket>) -
             special: special(e, all),
             class_number: hp_type_class_number(highest_hp_type(e, all)),
             volume: e.volume,
+            ammo_free_gun: ammo_free_gun(e, all),
         }),
         arch_good,
         filter_mode,
         arch_price_zero,
         free_ammo: None,
+        mount: super::ship_hardpoints::GoodMount::of(
+            data.goods
+                .find_by_id(good_id)
+                .and_then(|g| all.get(&g.arch_id)),
+            all,
+        ),
     }
 }
 
@@ -308,6 +342,7 @@ impl MarketView {
                 bad_buy_price: g.bad_buy_price,
                 good_sell_price: g.good_sell_price,
                 bad_sell_price: g.bad_sell_price,
+                visual_attachment: g.has_visual_attachment(),
             });
             let arch_good_id = data.goods.arch_to_good(arch_id);
             let arch_price_zero = f64::from(market::price(&market, arch_good_id)) == 0.0;
@@ -324,6 +359,8 @@ impl MarketView {
                 let ammo_arch = data.goods.good_to_arch(ammo_good);
                 FreeAmmo {
                     arch_id: good.free_ammo_arch_id,
+                    good_id: ammo_good,
+                    equipment_volume: all.get(&good.free_ammo_arch_id).map(|e| e.volume),
                     count: good.free_ammo_count,
                     price: trunc_to_i32(f64::from(market::price(&market, ammo_good))),
                     stock: market.get(&ammo_good).map_or(0, |e| e.stock),
@@ -344,11 +381,13 @@ impl MarketView {
                     special: special(e, all),
                     class_number: hp_type_class_number(highest_hp_type(e, all)),
                     volume: e.volume,
+                    ammo_free_gun: ammo_free_gun(e, all),
                 }),
                 arch_good,
                 filter_mode,
                 arch_price_zero,
                 free_ammo,
+                mount: super::ship_hardpoints::GoodMount::of(equipment, all),
             });
         }
         MarketView { market, stocked }
