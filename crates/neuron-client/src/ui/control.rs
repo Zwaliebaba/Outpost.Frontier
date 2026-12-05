@@ -95,6 +95,61 @@ pub trait MeshLoader {
         let _ = (path, aux_path);
         false
     }
+    /// `MiscUtilLoadMaterialLibrary(path)`: the file's material library
+    /// loaded as a group (`LoadFromFileSystem`), applied
+    /// (`ApplyVerifyGroup`) and its textures resolved
+    /// (`ResolveTexturesGroup(0)`); the group, -1 for none.
+    fn load_material_group(&mut self, path: &[u8]) -> i32 {
+        let _ = path;
+        -1
+    }
+    /// `IMaterialLibrary::DeleteGroup(group)`.
+    fn delete_material_group(&mut self, group: i32) {
+        let _ = group;
+    }
+    /// The first material of the library's group 0 whose name starts with
+    /// `prefix` (`_strnicmp` over the prefix's length): its string
+    /// `Dt_name` parameter. `None` without such a material.
+    fn material_texture_name(&mut self, prefix: &[u8]) -> Option<DtName> {
+        let _ = prefix;
+        None
+    }
+    /// The same material's string `Dt_name` parameters set to `name`
+    /// (`SetParameterValue`), then `ApplyVerify`. `None` without such a
+    /// material; else whether it had a string `Dt_name`.
+    fn set_material_texture_name(&mut self, prefix: &[u8], name: Option<&[u8]>) -> Option<bool> {
+        let _ = (prefix, name);
+        None
+    }
+    /// `ITextureLib::FindTextureByCrc` of the name with a reference: the
+    /// record, `None` on a miss.
+    fn find_texture_record(&mut self, name: &[u8]) -> Option<usize> {
+        let _ = name;
+        None
+    }
+    /// `ITextureLib::ReleaseTextureRecord`.
+    fn release_texture_record(&mut self, record: usize) {
+        let _ = record;
+    }
+    /// `FSwappedMaterial::Swap`'s load: the texture `name` of the UTF file
+    /// `utf_file` (`LoadTextureLibrary`); when that does not succeed, the
+    /// file's whole texture library as a group (`LoadTextureGroup`), the
+    /// record found and the group collected (`GarbageCollect`); else the
+    /// record found. The record with a reference, `None` on a miss.
+    fn load_swap_texture(&mut self, name: &[u8], utf_file: &[u8]) -> Option<usize> {
+        let _ = (name, utf_file);
+        None
+    }
+}
+
+/// A material's `Dt_name` as [`MeshLoader::material_texture_name`] reads
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DtName {
+    /// A string `Dt_name` with its text (`None` for a null string).
+    Text(Option<Vec<u8>>),
+    /// No string `Dt_name` parameter.
+    Missing,
 }
 
 /// `SlabHitStrict`: the crossing of plane `a = 0` along the ray, strictly

@@ -16,8 +16,9 @@
 //! offers from the location controller's mirror, the player's ship and
 //! the server's reason for an empty board), the accept button's
 //! `IServer::MissionResponse` (a client request) and its answer
-//! ([`on_accept_result`], with the close it asks of `Update`). Left for
-//! later (D1211): the video's texture swap.
+//! ([`on_accept_result`], with the close it asks of `Update`), and the
+//! video screen's material group and the offer's texture swapped into it
+//! ([`crate::swapped_material`]).
 
 use game_sim::protocol::base_props::{MissionVendorAcceptance, MissionVendorProperties};
 use game_sim::protocol::fmtstr::FmtStr;
@@ -29,10 +30,12 @@ use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
 use neuron_core::math::{Matrix, Vector};
 
+use crate::swapped_material::SwappedMaterial;
+
 use super::news::{
-    HEADLINE_ICON_MESH, SELECT_SOUND, VIDEO_SCREEN_MESH, add, close_button, delete_self,
-    fill_story, fmt_sprintf, frame_static, icon_static, prop, reveal, row_y, story_list, text, v,
-    wire,
+    HEADLINE_ICON_MESH, SELECT_SOUND, VIDEO_MATERIAL, VIDEO_SCREEN_MESH, add, close_button,
+    delete_material_group, delete_self, fill_story, fmt_sprintf, frame_static, icon_static,
+    load_material_group, no_video_material, prop, reveal, row_y, story_list, text, v, wire,
 };
 
 /// The factory class and the window's name.
@@ -47,6 +50,24 @@ const HEADLINE_FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_headl
 const STORY_FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_textframe.3db";
 const VIDEO_FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_videowindow.3db";
 const ACCEPT_SOUND: &[u8] = b"ui_execute_transaction";
+/// The offers' textures (`kVideoTextureLibrary`).
+const MISSION_VIDEO_TEXTURES: &[u8] = b"Interface\\NeuroNet\\MissionVendor\\MissionVendor.txm";
+const MISSION_VENDOR_CPP: &str = "Client\\nn\\NN_MissionVendor.cpp";
+
+/// `MissionVendorProperties::get_icon_texture`: the texture of a mission
+/// class, 1 to 6; none for another.
+#[must_use]
+pub fn icon_texture(class: u32) -> Option<&'static [u8]> {
+    Some(match class {
+        1 => b"MIS_destroy",
+        2 => b"MIS_destroyinstallation",
+        3 => b"MIS_assassinate",
+        4 => b"MIS_destroycontraband",
+        5 => b"MIS_bountyoffer",
+        6 => b"MIS_retrievemissingitem",
+        _ => return None,
+    })
+}
 
 /// The seven icon meshes of the mission classes (`IconPaths`).
 const ICON_MESHES: [&[u8]; 7] = [
@@ -112,6 +133,8 @@ fn reward(credits: u32) -> FmtStr {
 /// The children `Create` makes with offers, in its order.
 #[derive(Default)]
 struct Board {
+    /// The video screen's material group.
+    material_group: Option<i32>,
     accept_button: Option<NodeId>,
     summary_icons: [Option<NodeId>; ROWS],
     icon_frames: [Option<NodeId>; ROWS],
@@ -154,7 +177,8 @@ impl Board {
             VIDEO_FRAME_MESH,
             v(add(x, 0.364), add(y, 0.288), z),
         );
-        // The video screen's material group is the renderer's (D1211).
+        // The video screen's material group, then the screen itself.
+        made.material_group = Some(load_material_group(ui, VIDEO_SCREEN_MESH));
         frame_static(
             ui,
             id,
@@ -327,8 +351,13 @@ pub struct NnMissionVendor {
     pub input: MissionVendorInput,
     /// `+0x330` {0, -0.1, -1.498}, set by `Create`.
     pub base_position: Vector,
-    /// `+0x34c`: the selected offer's texture (its swap: D1211).
+    /// `+0x348`: the video screen's material group, `None` where `Create`
+    /// made no board (the reference leaves the field unwritten there).
+    pub material_group: Option<i32>,
+    /// `+0x34c`: the selected offer's texture.
     pub video_texture: Option<Vec<u8>>,
+    /// `+0x35c`: the video screen's material with the texture swapped in.
+    pub video_material: SwappedMaterial,
     /// `+0x370`: the first offer in row 0.
     pub scroll_offset: i32,
     /// `+0x378`: the selected offer, -1 none.
@@ -377,6 +406,7 @@ impl NnMissionVendor {
     }
 
     fn take_board(&mut self, made: Board) {
+        self.material_group = made.material_group;
         self.accept_button = made.accept_button;
         self.summary_icons = made.summary_icons;
         self.icon_frames = made.icon_frames;
@@ -533,9 +563,33 @@ impl NnMissionVendor {
         self.update_video(ui, &offer);
     }
 
-    /// `UpdateVideo`'s icon: the offer's class's mesh and tooltip, shown.
-    /// (The texture's swap: D1211.)
+    /// `ResetVideo`: the texture name emptied and the swap released.
+    fn reset_video(&mut self, ui: &mut Ui) {
+        self.video_texture = None;
+        self.video_material
+            .release(crate::swapped_material::mesh_loader(ui));
+    }
+
+    /// `UpdateVideo`: the offer's class's texture swapped into
+    /// "MV_vidmaterial" (the previous swap undone first), then its icon
+    /// mesh and tooltip, shown. A class without a texture leaves the swap
+    /// alone (the reference reads through null).
     fn update_video(&mut self, ui: &mut Ui, offer: &MissionVendorProperties) {
+        if let Some(texture) = icon_texture(offer.mission_class) {
+            self.reset_video(ui);
+            self.video_texture = Some(texture.to_vec());
+            if !self
+                .video_material
+                .init(crate::swapped_material::mesh_loader(ui), VIDEO_MATERIAL)
+            {
+                no_video_material(MISSION_VENDOR_CPP, 0x3af, "vendor\n");
+            }
+            self.video_material.swap(
+                crate::swapped_material::mesh_loader(ui),
+                texture,
+                MISSION_VIDEO_TEXTURES,
+            );
+        }
         let (mesh, ids) = Self::icon_for(offer.mission_class);
         prop(ui, self.mission_icon, Property::Mesh(mesh, b""));
         prop(ui, self.mission_icon, Property::ToolTip(ids));
@@ -732,9 +786,14 @@ impl Widget for NnMissionVendor {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
-    /// The destructors: `WinControl`'s, then `Event::Handler`'s (off the
-    /// cancel stack).
+    /// The destructors: `NN_MissionVendor`'s (the swap released and the
+    /// material group deleted), `WinControl`'s, then `Event::Handler`'s
+    /// (off the cancel stack).
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        self.reset_video(ui);
+        if let Some(group) = self.material_group.take() {
+            delete_material_group(ui, group);
+        }
         base::on_delete(ui, id, &mut self.control);
         ui.services.remove_cancel_handler(id, 0);
     }

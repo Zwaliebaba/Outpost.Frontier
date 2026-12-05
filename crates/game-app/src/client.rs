@@ -2876,19 +2876,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     }
 
     /// `SendServerGFMissionVendorAcceptance`'s
-    /// `NN_MissionVendor::OnAcceptResult`: the answer the delivery left,
-    /// for the open mission vendor.
+    /// `NN_MissionVendor::OnAcceptResult`: each answer the deliveries
+    /// left, in order, for the open mission vendor.
     fn apply_vendor_acceptance(&mut self) {
-        let Some(result) = self
+        let results = self
             .core
             .link
             .as_mut()
-            .and_then(|l| l.receiver.location.vendor_acceptance.take())
-        else {
+            .map(|l| std::mem::take(&mut l.receiver.location.vendor_acceptances))
+            .unwrap_or_default();
+        if results.is_empty() {
             return;
-        };
+        }
         if let Some(ui) = self.interface.ui() {
-            crate::neuronet::mission_vendor::on_accept_result(ui, &result);
+            for result in &results {
+                crate::neuronet::mission_vendor::on_accept_result(ui, result);
+            }
         }
     }
 
@@ -5127,7 +5130,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// The hotspot events of the interface update's input, and their
-    /// `GFObjSelect`, before the local server's tick (D1723).
+    /// `GFObjSelect`, before the local server's tick (D1723); the offer
+    /// boxes answered in that update, and their `MissionResponse` (D2016).
     fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
         if cx.core.quit_requested || !self.state.base_entered {
             return;
@@ -5136,7 +5140,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             let events = cx.core.events.borrow();
             let tracker = events.hotspots.borrow();
             !tracker.events.is_empty()
-        };
+        } || cx
+            .interface
+            .ui()
+            .is_some_and(|ui| crate::neuronet::offer_dialog::answer_pending(ui));
         if !pending {
             return;
         }

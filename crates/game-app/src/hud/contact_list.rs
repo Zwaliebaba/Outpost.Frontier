@@ -160,6 +160,12 @@ pub struct HudContactList {
     /// The waypoint rows selected (their kind, 4 or 3, and index), for the
     /// HUD's waypoint ([`take_waypoint_selections`]).
     pub pending_waypoints: Vec<(i32, i32)>,
+    /// The player's waypoints' `AutoId`s as the last rebuild read them,
+    /// for their rows' names.
+    pub waypoint_ids: Vec<i32>,
+    /// The waypoints, best path and HUD waypoint as the last rebuild read
+    /// them, for the waypoint rows' target highlight.
+    pub waypoint_targets: rebuild::WaypointTargets,
     /// The rows' objects as the draw reads them this frame, by id
     /// ([`set_looks`]); a gone object has none.
     pub looks: BTreeMap<u32, label::RowLook>,
@@ -180,9 +186,10 @@ pub struct HudContactList {
 impl HudContactList {
     /// `HUD_ContactList::OnEvent` (`USER_NEXT_TARGET` 0x1d,
     /// `USER_PREV_TARGET` 0x1e), for a player ship in space (`gates`):
-    /// with rows, the row after (before) the target's, wrapping and
-    /// stepping over the player's own row once; without a listed target
-    /// the first row.
+    /// with rows, the row after (before) the target's (`IsEntryTarget`:
+    /// its object, or a waypoint's row with the HUD waypoint on it or its
+    /// object the target), wrapping and stepping over the player's own row
+    /// once; without a listed target the first row.
     pub fn on_event(&mut self, msg: u32, gates: super::EventGates) -> bool {
         if gates.mouse_pick_blocked || !gates.player_ship {
             return false;
@@ -192,10 +199,10 @@ impl HudContactList {
             return false;
         }
         if let Some(target) = self.target_id
-            && let Some(found) = self
-                .entries
-                .iter()
-                .position(|e| e.object.is_some() && e.id == target)
+            && let Some(found) = self.entries.iter().position(|e| {
+                (e.object.is_some() && e.id == target)
+                    || self.waypoint_targets.is_entry_target(e, target, true)
+            })
         {
             let step = |row: usize, forward: bool| {
                 if forward {
@@ -686,6 +693,9 @@ pub fn prepare<S: rebuild::ContactSource>(
         if let Some(entries) = rebuild::rebuild(&src, list.filter_mode, panel_mode, single_player) {
             list.entries = entries;
         }
+        // The waypoints' `AutoId`s the rows' names read.
+        list.waypoint_ids = src.player_waypoints().iter().map(|w| w.auto_id).collect();
+        list.waypoint_targets = rebuild::WaypointTargets::of(&src);
         list.dirty = false;
         list.rebuilt = true;
     }
@@ -753,10 +763,18 @@ impl HudContactList {
         self.labels.get(&object).is_some_and(|l| l.valid(ui))
     }
 
-    /// `IsEntryTarget(entry, player's target, by object)` for an object's
-    /// row; a waypoint's rows are D2003's.
+    /// `IsEntryTarget(entry, player's target, filter mode not 4)`: an
+    /// object's row its object the target; a waypoint's row the HUD
+    /// waypoint on it, or (but in filter mode 4) its object the target.
     fn is_target(&self, entry: &rebuild::ContactEntry) -> bool {
-        self.looks.contains_key(&entry.id) && self.target_id == Some(entry.id)
+        if self.looks.contains_key(&entry.id) && self.target_id == Some(entry.id) {
+            return true;
+        }
+        self.waypoint_targets.is_entry_target(
+            entry,
+            self.target_id.unwrap_or(0),
+            self.filter_mode != 4,
+        )
     }
 
     /// The row's colour: violet for a waypoint, else the object's
@@ -912,6 +930,7 @@ impl HudContactList {
                     self.player_id,
                     &self.own_name,
                     self.system,
+                    &self.waypoint_ids,
                     &mut crate::hud::caption::UiText(ui),
                 ))
             };
@@ -1151,6 +1170,64 @@ mod tests {
     use neuron_client::ui::widescreen::Surface;
 
     use super::*;
+
+    /// `OnEvent`'s step from a waypoint's row: the row is the target's by
+    /// `IsEntryTarget` (the HUD waypoint on it, or its object the target),
+    /// so the next and previous commands step from it, over the player's
+    /// own row; with no listed target the first row is selected.
+    #[test]
+    fn the_target_step_starts_from_a_waypoint_row() {
+        use rebuild::{ContactEntry, ContactObject, NavWaypoint, WaypointTargets};
+        let object = |id: u32| ContactEntry {
+            kind: 1,
+            object: Some(ContactObject {
+                id,
+                ..ContactObject::default()
+            }),
+            id,
+            ..ContactEntry::default()
+        };
+        let waypoint = ContactEntry {
+            kind: 4,
+            index: 0,
+            ..ContactEntry::default()
+        };
+        let mut list = HudContactList {
+            entries: vec![object(5), waypoint, object(7), object(8)],
+            player_id: 7,
+            target_id: Some(99),
+            waypoint_targets: WaypointTargets {
+                waypoints: vec![NavWaypoint {
+                    pos: Vector::new(100.0, 0.0, 50.0),
+                    object_id: 0,
+                    ..NavWaypoint::default()
+                }],
+                best_path_first: None,
+                hud_waypoint: Some(Vector::new(100.0, 0.0, 50.0)),
+            },
+            ..HudContactList::default()
+        };
+        let gates = super::super::EventGates {
+            player_ship: true,
+            ..super::super::EventGates::default()
+        };
+        // Next: past the player's row (7) to 8.
+        assert!(list.on_event(0x1d, gates));
+        assert_eq!(list.pending_select.take(), Some(8));
+        // Previous: 5.
+        assert!(list.on_event(0x1e, gates));
+        assert_eq!(list.pending_select.take(), Some(5));
+        assert!(list.pending_waypoints.is_empty());
+        // The waypoint's object the target, the HUD waypoint elsewhere.
+        list.waypoint_targets.waypoints[0].object_id = 99;
+        list.waypoint_targets.hud_waypoint = None;
+        assert!(list.on_event(0x1d, gates));
+        assert_eq!(list.pending_select.take(), Some(8));
+        // Not listed: the first row.
+        list.waypoint_targets.waypoints[0].object_id = 0;
+        assert!(list.on_event(0x1e, gates));
+        assert_eq!(list.pending_select.take(), Some(5));
+    }
 
     /// `HudIsMousePickBlocked`'s order: the NeuroNet screen, the cursor,
     /// the paused tick and the transition block; docked does not; else the

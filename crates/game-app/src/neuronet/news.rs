@@ -15,8 +15,9 @@
 //! close and the cancel stack's push and removal, over a [`NewsInput`] its
 //! owner gives (the base's news from the location controller's mirror,
 //! the base's commodities from its client market), and the open sound,
-//! started by `Create` and stopped by the destructor. Left for later
-//! (D1210): the video screen's texture swap.
+//! started by `Create` and stopped by the destructor; the video screen's
+//! material group and the selected logo's swap into it
+//! ([`crate::swapped_material`]).
 
 use std::cmp::Ordering;
 
@@ -41,6 +42,7 @@ use neuron_core::math::{Matrix, Vector};
 use super::arrival_text::{char_upper, ids_text};
 use super::repair::format_grouped_number_in;
 use crate::base::market::{self as client_market, ClientMarket};
+use crate::swapped_material::SwappedMaterial;
 
 /// The factory class and the window's name.
 pub const CLASS: &[u8] = b"NN_News";
@@ -56,6 +58,39 @@ const VIDEO_FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NEWS_videowin
 /// The video screen (the mission vendor's mesh).
 pub(crate) const VIDEO_SCREEN_MESH: &[u8] =
     b"Interface\\NeuroNet\\MissionVendor\\MV_videoscreen.3db";
+/// The video screen's material (`kVideoMaterialName`).
+pub(crate) const VIDEO_MATERIAL: &[u8] = b"MV_vidmaterial";
+/// The news logos' textures (`kVideoTextureLibrary`).
+const NEWS_VIDEO_TEXTURES: &[u8] = b"Interface\\NeuroNet\\NewsVendor\\NewsVendor.txm";
+const NEWS_VENDOR_CPP: &str = "Client\\nn\\NN_NewsVendor.cpp";
+
+/// `MiscUtilLoadMaterialLibrary(path)` through the interface's mesh
+/// loader; -1 without one.
+pub(crate) fn load_material_group(ui: &mut Ui, path: &[u8]) -> i32 {
+    ui.mesh_loader
+        .as_deref_mut()
+        .map_or(-1, |l| l.load_material_group(path))
+}
+
+/// `IMaterialLibrary::DeleteGroup(group)` through the mesh loader.
+pub(crate) fn delete_material_group(ui: &mut Ui, group: i32) {
+    if let Some(loader) = crate::swapped_material::mesh_loader(ui) {
+        loader.delete_material_group(group);
+    }
+}
+
+/// The report of a video screen without its material: "in News Vendor"
+/// (the news, no line end) or "in vendor\n" (the mission vendor).
+pub(crate) fn no_video_material(file: &str, line: u32, place: &str) {
+    neuron_core::diag::dump(
+        neuron_core::diag::DumpFlags::ERROR,
+        &format!(
+            "{file}({line}) : *** ERROR: Cannot find material {} in {place}",
+            String::from_utf8_lossy(VIDEO_MATERIAL)
+        ),
+    );
+}
+
 pub(crate) const CLOSE_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\x.3db";
 pub(crate) const HEADLINE_ICON_MESH: &[u8] =
     b"Interface\\NeuroNet\\NewsVendor\\NEWS_headlineicon.3db";
@@ -549,6 +584,8 @@ struct Children {
     story_icon: Option<NodeId>,
     story_headline: Option<NodeId>,
     story_text: Option<NodeId>,
+    /// The video screen's material group.
+    material_group: Option<i32>,
 }
 
 impl Children {
@@ -596,8 +633,9 @@ impl Children {
             1,
             false,
         );
-        // The video screen's material group (`MiscUtilLoadMaterialLibrary`)
-        // is the renderer's (D1210); the screen itself.
+        // The video screen's material group (`MiscUtilLoadMaterialLibrary`),
+        // then the screen itself.
+        made.material_group = Some(load_material_group(ui, VIDEO_SCREEN_MESH));
         frame_static(
             ui,
             id,
@@ -728,8 +766,13 @@ pub struct NnNews {
     pub ticker_scroll: f32,
     /// `+0x354`: the first character shown.
     pub ticker_index: usize,
-    /// `+0x560`: the selected item's logo texture (its swap: D1210).
+    /// `+0x55c`: the video screen's material group, `None` before
+    /// `Create`.
+    pub material_group: Option<i32>,
+    /// `+0x560`: the selected item's logo texture.
     pub video_texture: Option<Vec<u8>>,
+    /// `+0x564`: the video screen's material with the logo swapped in.
+    pub video_material: SwappedMaterial,
     /// `+0x578`: the first item in row 0.
     pub scroll_offset: i32,
     /// `+0x580`: the selected item, -1 none.
@@ -835,7 +878,7 @@ impl NnNews {
             let headline = fmt_sprintf(ui, &item.body, 0x400);
             prop(ui, self.headlines[row], Property::SetText(Some(&headline)));
             // `FontStringChildCount` of the headline: its last layout's
-            // lines, none before its first draw (D437, D1210).
+            // lines, none before its first draw (D437).
             let lines =
                 self.headlines[row].map_or(0, |h| ui.property(h, Property::Other(0x21, 0, 0)));
             let stored = self.headline_positions[row];
@@ -888,7 +931,7 @@ impl NnNews {
     }
 
     /// `ShowSelected`: the item's headline, its story in the pane, its
-    /// logo texture (the swap: D1210) and its icon.
+    /// logo texture (swapped into the video screen) and its icon.
     fn show_selected(&mut self, ui: &mut Ui) {
         if self.selected == -1 {
             return;
@@ -904,8 +947,23 @@ impl NnNews {
             .logo_texture
             .clone()
             .unwrap_or_else(|| b"genericnews".to_vec());
+        // Unless it is the one already swapped in, the swap is released
+        // and the logo swapped into "MV_vidmaterial".
         if self.video_texture.as_deref() != Some(texture.as_slice()) {
-            self.video_texture = Some(texture);
+            self.video_material
+                .release(crate::swapped_material::mesh_loader(ui));
+            self.video_texture = Some(texture.clone());
+            if !self
+                .video_material
+                .init(crate::swapped_material::mesh_loader(ui), VIDEO_MATERIAL)
+            {
+                no_video_material(NEWS_VENDOR_CPP, 0x426, "News Vendor");
+            }
+            self.video_material.swap(
+                crate::swapped_material::mesh_loader(ui),
+                &texture,
+                NEWS_VIDEO_TEXTURES,
+            );
         }
         let (mesh, ids) = Self::icon_for(item.category);
         prop(ui, self.story_icon, Property::Mesh(mesh, b""));
@@ -1170,6 +1228,7 @@ impl Widget for NnNews {
         self.story_icon = made.story_icon;
         self.story_headline = made.story_headline;
         self.story_text = made.story_text;
+        self.material_group = made.material_group;
         if let Some(n) = ui.node_mut(id) {
             n.draw_layer = 0x64;
         }
@@ -1200,6 +1259,14 @@ impl Widget for NnNews {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         if self.open_sound_playing {
             ui.services.stop_sound_arch(OPEN_SOUND);
+        }
+        // The texture name freed, the swap released, the material group
+        // deleted.
+        self.video_texture = None;
+        self.video_material
+            .release(crate::swapped_material::mesh_loader(ui));
+        if let Some(group) = self.material_group.take() {
+            delete_material_group(ui, group);
         }
         base::on_delete(ui, id, &mut self.control);
         ui.services.remove_cancel_handler(id, 0);
@@ -1243,7 +1310,7 @@ impl Widget for NnNews {
                 msg: 0x26, from, ..
             } => {
                 if Some(from) == self.close_button {
-                    // The result callback: D1210.
+                    // The result callback is never set in the reference.
                     crate::base::nav_services::close_open_service(ui, false);
                     ui.lend(id, self, |ui| delete_self(ui, id));
                 } else {
@@ -1292,7 +1359,7 @@ pub fn place(ui: &mut Ui, id: NodeId, target: Vector) {
 /// (0x10, which the cancel stack sends) deletes the window with its
 /// children (`DeleteSelf`) after the navigation bar's close
 /// (`NavBarCloseService(false)`); any other event is not taken. (The result
-/// callback before them: D1210.)
+/// callback before them is never set.)
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if msg != 0x10 {
         return false;
