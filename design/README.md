@@ -15,6 +15,7 @@ Plan for migrating the C++ code base in `CppSource/` to the Rust workspace.
 | [sim-records.md](sim-records.md) | The record layouts of the scenario and replay oracle, `Oracle.exe sim` (P2.3) |
 | [facts.md](facts.md) | Facts to collect from the original installation (P0.3) |
 | [divergences.md](divergences.md) | Deliberate differences between the Rust port and the C++ |
+| [playtest-bugs.md](playtest-bugs.md) | The owner's play-test bugs waiting for a fix, with first leads; taken first on resume (decision O71) |
 | [sim-records.md](sim-records.md) | Layout of the scenario oracle's per-PSI free-flight records (P2.3) |
 | [rebrand-names.md](rebrand-names.md) | Names the rebrand changed in the reference that the original data still uses (open) |
 | [assessment/](assessment/) | Evidence: eight assessments of the C++ tree, made on 2026-11-15 |
