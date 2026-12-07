@@ -18,7 +18,9 @@
 # MissionBriefing: M01A's route, the nav map's briefing mode); its Continue (NavMapContinueButton,
 # RequestMissionBriefingContinue) leaves for space. The port does not show the briefing yet
 # (D1431): its state 8 leaves for space at once and the Continue click only notes "not found".
-# Then the space state's first minutes, a tree every 300 frames to 6000 frames after it, with
+# The launch script's first 720 frames are read every 15 frames by roomview (PT4: the launching
+# ship drawn rolled a quarter turn): the Gf camera pool's active slot, the camera and the Gf
+# object ship's instance. Then the space state's first minutes, a tree every 300 frames to 6000 frames after it, with
 # screenshots at 600 and 1800 (the opening's letterbox and King's formation, PT9), for M01A's comm
 # chain (com_prepcockpit's MovePlayer). Every step is dumped, and a click that finds nothing only
 # notes it.
@@ -84,6 +86,102 @@ dump popup-closed
 wait 900
 dump cityscape
 clickat RoomControl2
+wait 15
+roomview launch-15
+wait 15
+roomview launch-30
+wait 15
+roomview launch-45
+wait 15
+roomview launch-60
+wait 15
+roomview launch-75
+wait 15
+roomview launch-90
+wait 15
+roomview launch-105
+wait 15
+roomview launch-120
+wait 15
+roomview launch-135
+wait 15
+roomview launch-150
+wait 15
+roomview launch-165
+wait 15
+roomview launch-180
+wait 15
+roomview launch-195
+wait 15
+roomview launch-210
+wait 15
+roomview launch-225
+wait 15
+roomview launch-240
+wait 15
+roomview launch-255
+wait 15
+roomview launch-270
+wait 15
+roomview launch-285
+wait 15
+roomview launch-300
+wait 15
+roomview launch-315
+wait 15
+roomview launch-330
+wait 15
+roomview launch-345
+wait 15
+roomview launch-360
+wait 15
+roomview launch-375
+wait 15
+roomview launch-390
+wait 15
+roomview launch-405
+wait 15
+roomview launch-420
+wait 15
+roomview launch-435
+wait 15
+roomview launch-450
+wait 15
+roomview launch-465
+wait 15
+roomview launch-480
+wait 15
+roomview launch-495
+wait 15
+roomview launch-510
+wait 15
+roomview launch-525
+wait 15
+roomview launch-540
+wait 15
+roomview launch-555
+wait 15
+roomview launch-570
+wait 15
+roomview launch-585
+wait 15
+roomview launch-600
+wait 15
+roomview launch-615
+wait 15
+roomview launch-630
+wait 15
+roomview launch-645
+wait 15
+roomview launch-660
+wait 15
+roomview launch-675
+wait 15
+roomview launch-690
+wait 15
+roomview launch-705
+wait 15
+roomview launch-720
 waitscreen client 8 1800
 wait 120
 dump briefing
