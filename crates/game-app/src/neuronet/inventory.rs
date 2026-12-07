@@ -572,6 +572,9 @@ pub struct NnInventory {
     pub hint_hardpoint: Option<Vec<u8>>,
     /// `FInventoryShipModel::ShipArchId`.
     pub ship_arch_id: u32,
+    /// `FInventoryShipModel::Loadout` (`+0x1c`): the list `LoadShip` and
+    /// `SortFrom` keep, in display order ([`NnInventory::sort_from`]).
+    pub ship_loadout: Vec<LoadoutRow>,
     pub transfer: Transfer,
     pub dealer_controls: DealerControls,
     /// `+0x388`, `+0x38c`, `+0x390`: the selected entry's price, count and
@@ -2044,7 +2047,7 @@ impl NnInventory {
                 change.modify.push(modify(item, false));
             } else {
                 if let Some(class) = item.view.equipment.as_ref().map(|e| e.class_type) {
-                    for other in &self.input.loadout {
+                    for other in &self.ship_loadout {
                         if other.id != item.id
                             && other
                                 .view
@@ -2157,18 +2160,30 @@ impl NnInventory {
     /// (`ShipViewControl::LoadShip`) and the list's items on their
     /// hardpoints (`LoadEquipment`). The mesh, the name label and the
     /// damage bar are D1143's and D1148's.
-    fn load_ship(&self, ui: &mut Ui) {
+    fn load_ship(&mut self, ui: &mut Ui) {
         let model = Rc::clone(&self.input.ship_model);
         let loadout = self.input.loadout.clone();
         let ship = self.ship_arch_id;
-        self.with_ship_view(ui, |view| {
-            *view = ShipHardpoints::default();
-            if ship == 0 || model.ship_arch_id != ship {
-                return;
-            }
-            *view = model.view();
-            view.load_equipment(attached_hardpoints(&loadout));
-        });
+        self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
+        if ship == 0 {
+            return;
+        }
+        // `Clear`, the hull and the list into the view, then the list kept
+        // sorted (`SortFrom`).
+        self.ship_loadout.clear();
+        if model.ship_arch_id == ship {
+            self.with_ship_view(ui, |view| {
+                *view = model.view();
+                view.load_equipment(attached_hardpoints(&loadout));
+            });
+        }
+        self.sort_from(ui, &loadout);
+    }
+
+    /// `FInventoryShipModel::SortFrom(source)`: the window's list replaced
+    /// by `source`'s items in display order ([`Self::sorted_loadout`]).
+    fn sort_from(&mut self, ui: &Ui, source: &[LoadoutRow]) {
+        self.ship_loadout = self.sorted_loadout(ui, source);
     }
 
     /// `ShipView->LoadEquipment(list)` after the player's list changed
@@ -2310,10 +2325,10 @@ impl NnInventory {
     /// filter first (an empty hardpoint's row has none), then the items of
     /// the filter, an equipped weapon or equipment not among them.
     fn selected_loadout_item(&self, ui: &Ui) -> Option<LoadoutRow> {
-        if self.dealer_mode || self.selected_index == -1 || self.input.ship_arch_id == 0 {
+        if self.dealer_mode || self.selected_index == -1 || self.ship_arch_id == 0 {
             return None;
         }
-        let rows = self.sorted_loadout(ui);
+        let rows = self.ship_loadout.clone();
         let mut index = usize::try_from(self.selected_index).ok()?;
         // The hardpoint rows of the mode first: an empty one selects none.
         let list = self
@@ -3024,16 +3039,14 @@ impl NnInventory {
     /// until a pass swaps nothing. A weapon or equipment is usable with a
     /// hardpoint of the ship view that takes it, ammunition with a
     /// launcher in the list.
-    fn sorted_loadout(&self, ui: &Ui) -> Vec<LoadoutRow> {
+    fn sorted_loadout(&self, ui: &Ui, source: &[LoadoutRow]) -> Vec<LoadoutRow> {
         struct Record {
             row: LoadoutRow,
             usable: bool,
             name: Option<Vec<u16>>,
         }
         let view = self.ship_view.is_some();
-        let mut records: Vec<Record> = self
-            .input
-            .loadout
+        let mut records: Vec<Record> = source
             .iter()
             .map(|row| {
                 let filter = row.view.filter_mode;
@@ -3108,10 +3121,10 @@ impl NnInventory {
     /// its equip toggle and its usable test; then a row for each launcher's
     /// projectile the list does not carry, once each.
     fn fill_loadout_rows(&mut self, ui: &mut Ui, counter: &mut i32) {
-        if self.dealer_mode || self.input.ship_arch_id == 0 {
+        if self.dealer_mode || self.ship_arch_id == 0 {
             return;
         }
-        let rows = self.sorted_loadout(ui);
+        let rows = self.ship_loadout.clone();
         let market = self.input.market.clone();
         // The ship view's hardpoint rows first, empty ones too: group 1's
         // under the equipment filter, the others under the weapons
@@ -4284,6 +4297,7 @@ impl NnInventory {
             self.set_mode(ui, id, 0, true);
         }
         self.ship_arch_id = self.input.ship_arch_id;
+        self.load_ship(ui);
         if let Some(d) = self.dealer.and_then(|d| ui.widget::<NnInventory>(d)) {
             self.transfer = d.transfer;
         }
@@ -4551,7 +4565,16 @@ pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
             w.input = input.clone();
             if changed {
                 loadout_changed = true;
-                let _ = with_window(ui, Some(id), |w, ui, _| w.load_equipment(ui));
+                // `RefreshItemList`'s resync: the view's items again and,
+                // in the player's own list with a ship, the list sorted
+                // from the player's (`SortFrom`).
+                let _ = with_window(ui, Some(id), |w, ui, _| {
+                    w.load_equipment(ui);
+                    if !w.dealer_mode && w.ship_arch_id != 0 {
+                        let source = w.input.loadout.clone();
+                        w.sort_from(ui, &source);
+                    }
+                });
             }
         }
     }
@@ -5192,6 +5215,35 @@ mod tests {
     /// class, then archetype) and its rows count under their filter; a
     /// launcher whose projectile the list does not carry adds an
     /// ammunition row once. Without a ship nothing lists.
+    /// The window keeps its own list (`FInventoryShipModel::Loadout`):
+    /// `LoadShip` sorts the player's list into it, and it holds that list
+    /// until the next `LoadShip` or `SortFrom`; without a ship `LoadShip`
+    /// leaves it as it was.
+    #[test]
+    fn the_window_keeps_the_list_its_load_sorted() {
+        let mut window = NnInventory::new_inventory();
+        window.ship_view = None;
+        window.input.loadout = vec![cargo(1, 30, 3, 7), cargo(3, 10, 3, 2)];
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        window.ship_arch_id = 5;
+        window.load_ship(&mut ui);
+        let ids = |w: &NnInventory| w.ship_loadout.iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&window), [3, 1]);
+        window.input.loadout = vec![cargo(2, 20, 3, 7)];
+        assert_eq!(
+            ids(&window),
+            [3, 1],
+            "the player's list is not the window's"
+        );
+        let source = window.input.loadout.clone();
+        window.sort_from(&ui, &source);
+        assert_eq!(ids(&window), [2]);
+        window.ship_arch_id = 0;
+        window.input.loadout = Vec::new();
+        window.load_ship(&mut ui);
+        assert_eq!(ids(&window), [2], "no ship: the list is not cleared");
+    }
+
     #[test]
     fn the_players_list_fills_the_rows_with_a_ship() {
         let mut window = NnInventory::new_inventory();
@@ -5199,10 +5251,17 @@ mod tests {
         window.input.ship_arch_id = 5;
         window.input.loadout = vec![cargo(1, 30, 3, 7), cargo(2, 20, 3, 7), cargo(3, 10, 3, 2)];
         let ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
-        let order: Vec<u16> = window.sorted_loadout(&ui).iter().map(|r| r.id).collect();
+        let order: Vec<u16> = window
+            .sorted_loadout(&ui, &window.input.loadout)
+            .iter()
+            .map(|r| r.id)
+            .collect();
         assert_eq!(order, [3, 2, 1], "by class, then archetype");
 
         let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        // `BindControls`: the player's ship and list into the window.
+        window.ship_arch_id = 5;
+        window.load_ship(&mut ui);
         window.mode = 3;
         let mut counter = 0;
         window.fill_loadout_rows(&mut ui, &mut counter);
@@ -5215,6 +5274,9 @@ mod tests {
         let mut gun = cargo(4, 40, 0, 1);
         gun.ammo = Some(41);
         window.input.loadout.push(gun);
+        // `RefreshItemList`'s resync after the list changed.
+        let source = window.input.loadout.clone();
+        window.sort_from(&ui, &source);
         window.input.ammo_views.insert(
             41,
             StockedGood {
@@ -5236,7 +5298,7 @@ mod tests {
         window.fill_loadout_rows(&mut ui, &mut counter);
         assert_eq!(counter, 0, "carried: no row");
 
-        window.input.ship_arch_id = 0;
+        window.ship_arch_id = 0;
         window.mode = 3;
         let mut counter = 0;
         window.fill_loadout_rows(&mut ui, &mut counter);
@@ -5319,6 +5381,8 @@ mod tests {
         window.mode = 3;
         window.selected_index = 0;
         let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        window.ship_arch_id = 5;
+        window.load_ship(&mut ui);
         assert_eq!(window.selected_loadout_item(&ui).map(|r| r.id), Some(2));
         window.sell_selected(&mut ui, 10);
         let mut sold = Vec::new();
