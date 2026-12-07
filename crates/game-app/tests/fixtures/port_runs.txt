@@ -66,11 +66,10 @@ port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
 # 2026-12-04): Juni clicked by her idle script in the bar (where the save has her still to
 # select) and in the Equipment room, her offer accepted, Cityscape's pop-up closed, the launch and
-# 6000 frames of space, with the IClient calls. Compared to the `cityscape` dump: at the launch
-# (RoomControl2) the C++ client enters the mission briefing (client state 8, frame 10343 in run
-# 47491247582) and waits there for the player to continue, which the script does not do; the
-# port's briefing (PT8) waits there too.
-port-o1    mission_offer.txt      o1   cityscape  base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape  iclient,fade
+# 6000 frames of space, with the IClient calls. Compared to the `briefing` dump: at the launch
+# (RoomControl2) both clients enter the mission briefing (client state 8, PT8: M01A's route on the
+# nav map in BriefingParentWindow), whose tree is compared; the script then clicks its Continue.
+port-o1    mission_offer.txt      o1   briefing   base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape,briefing  iclient,fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last
