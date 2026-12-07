@@ -5,7 +5,9 @@
 # mission_offer.txt (o1) wrote after Juni's offer was accepted: the player in Li01_01's Equipment
 # room with M01A's ship, which the Cityscape's pad holds as the Gf object ship (mp1's start save
 # has no ship there, and its launch asks for the briefing at once, run 47842923214). The Cityscape
-# (ButtonControl1), then the launch (RoomControl2: with a ship, NavBar::Rebuild adds the launch tab
+# (ButtonControl1), whose entry brings up the "SAVING AND STATUS" mission message, closed
+# (MissionCloseButton; run 47865999533 clicked the launch under it), then the launch
+# (RoomControl2: with a ship, NavBar::Rebuild adds the launch tab
 # after Cityscape's hotspots): the launch script (Li_01_cityscape_launch_01.thn) drives the Gf
 # object ship through its PlayerShip compound, a roomview record (the Gf camera pool's active slot,
 # the camera and the Gf object ship's instance) every 5 frames for 600 frames, with shots at 30,
@@ -30,6 +32,8 @@ wait 60
 clickat ButtonControl1
 wait 600
 dump cityscape
+clickat MissionCloseButton
+wait 60
 roomview before
 clickat RoomControl2
 roomview launch-0
