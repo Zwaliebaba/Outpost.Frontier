@@ -132,6 +132,14 @@ pub trait Interface {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
     }
+    /// `f` on the engine's particle effects as the scene scripts' particle
+    /// systems use them (`FSceneScriptPsys`); `None` without an engine.
+    fn with_script_psys(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut dyn crate::base::script_psys::PsysEngine>),
+    ) {
+        f(None);
+    }
     /// `f` on the engine's models of the space scene (P5.4c: the star
     /// sphere and the objects' models); nothing without an engine.
     fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
@@ -293,6 +301,12 @@ impl<B: Backend + 'static> Interface for Engine<B> {
         let mut fx = crate::fx_host::EngineHosts(self.effects_host());
         f(&mut fx);
     }
+    fn with_script_psys(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut dyn crate::base::script_psys::PsysEngine>),
+    ) {
+        f(Some(self));
+    }
     fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
         f(self);
     }
@@ -395,6 +409,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's host's own parts (the rooms' scene-script
     /// module, the reads' reports, `rand`).
     pub location_parts: crate::base::location_host::LocationParts,
+    /// The scene scripts' particle systems on the engine.
+    pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
     /// `space_letterbox.cpp`).
     pub cinema: crate::cinema::Cinema,
@@ -632,6 +648,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
+                script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
@@ -930,6 +947,18 @@ impl<C: Clock> ClientCore<'_, C> {
         let base_id = self.location.current_base;
         let space_system = self.link.as_ref().map_or(0, space_state::player_system);
         let world = self.session.as_deref().map(|s| s.world_ref());
+        // In space, the player's ship's position (`GetPlayerObjRW`).
+        let player_position = if docked {
+            None
+        } else {
+            self.link.as_ref().zip(world).and_then(|(link, world)| {
+                let (_, object) = link
+                    .receiver
+                    .objects
+                    .find(link.receiver.player.character_id, 1)?;
+                crate::objects::ObjectView::pose(world, object).map(|p| p.position)
+            })
+        };
         let frame = crate::neuronet::panel_sources::PanelFrame {
             data: world.map(|w| w.data()),
             source: world.and_then(|w| w.data_source()),
@@ -940,6 +969,7 @@ impl<C: Clock> ClientCore<'_, C> {
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
             space_system,
+            player_position,
             ship_model: Some(&self.ship_model),
             single_player: !self.multiplayer,
             vibes: world.map(game_sim::object::World::vibe_store),
@@ -951,6 +981,16 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+        // In space, the ship's target for the information window's text
+        // (`G_NnHelpPendingTargetId`): the target panel's view of it, lost
+        // without its client object.
+        self.panel_inputs.borrow_mut().help.target = if docked {
+            None
+        } else {
+            crate::hud::target::player_target(ui)
+                .flatten()
+                .map(|view| (!view.lost).then(|| view.info.clone()))
+        };
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
@@ -1592,6 +1632,7 @@ impl RequestParts<'_> {
                 fires: &mut fires,
                 voices: &mut *self.nn_voice_requests,
                 toggles: &mut *self.status_toggles,
+                hud_request: &mut player.hud_request,
             },
         );
         for message in messages {
@@ -3053,6 +3094,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 fires: &mut core.hud_fires,
                 voices: &mut core.nn_voice_requests,
                 toggles: &mut core.status_toggles,
+                hud_request: &mut player.hud_request,
             },
         );
         for message in messages {
@@ -3119,6 +3161,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         };
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
+        let oracle_frame = core.frame;
         let mut parts = RequestParts {
             link: &mut core.link,
             session: &mut core.session,
@@ -3162,6 +3205,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 serve: Some(&mut serve),
                 room_view: room_view.clone(),
                 obj_views: obj_views.clone(),
+                layout: Some(&mut run.layout),
+                frame: oracle_frame,
             });
         });
         let frame = run.script.frame();
@@ -3188,6 +3233,22 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
     fn take_pending_state(&mut self) -> Option<i32> {
         self.core.pending_state.take().map(u32::cast_signed)
+    }
+    /// The particle commands the frame's sequences queued, applied to the
+    /// engine's effects before the frame is drawn.
+    fn end_client_frame(&mut self) {
+        let commands = std::mem::take(&mut *self.core.location_parts.sequences.psys.borrow_mut());
+        if commands.is_empty() {
+            return;
+        }
+        let effects = self.core.weapon_data().effects;
+        let runner = &mut self.core.script_psys;
+        let mut commands = Some(commands);
+        self.interface.with_script_psys(&mut |engine| {
+            if let Some(commands) = commands.take() {
+                runner.apply(commands, &effects, engine);
+            }
+        });
     }
     fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
         let (id, auto_save, fade) = self.core.services.borrow_mut().queued_load.take()?;
@@ -4111,9 +4172,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             app.rand.link(&session.world().rng().share());
         }
         // A script request of the entry's frame (the opening's camera)
-        // finds the cameras ready, as in `InitSpaceState`'s last wait.
+        // finds the cameras ready, as in `InitSpaceState`'s last wait. A
+        // camera mode asked for before the controller existed
+        // (`RequestSpaceCameraMode` with `bCameraReady` down, e.g. a revert
+        // while docked) is dropped, as the C++ returns at once.
         if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
         {
+            link.receiver
+                .player
+                .space_scripts
+                .retain(|r| matches!(r, crate::space_camera_script::SpaceCameraRequest::Script(_)));
             space_state::take_script_requests(&mut app, link, session.world());
         }
         app.ship_cameras = cx.core.ship_cameras();

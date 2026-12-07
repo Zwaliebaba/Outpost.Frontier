@@ -941,9 +941,14 @@ pub fn destroy(cx: &mut Cx<'_>, h: ObjHandle, kind: i32, killer: u32) -> bool {
             logic: &mut *cx.logic,
         };
         cx.world.explode_object_hooked(h, &mut hooks);
+        // `EqObj::drop_loot`: only a non-empty record list goes out
+        // (`if (!Loot.empty())`, `server_gameobject.cpp:2717`), so a death
+        // that drops nothing sends no `CREATELOOT` (PT12).
         if cx.world.config().single_player || session == 0 {
             let spawns = cx.world.loot_drops(h, &dropped);
-            create_loot(cx, system, id, &spawns);
+            if !spawns.is_empty() {
+                create_loot(cx, system, id, &spawns);
+            }
         }
     }
     if let Some(system) = solar_system {

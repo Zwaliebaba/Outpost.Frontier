@@ -793,6 +793,10 @@ fn the_bar_places_its_characters() {
 /// 9.8 s after the landing's 2175.
 const CIGARETTE_FRAME: u32 = 2520;
 
+/// The frame the smoke is judged by: the scene starts the smoke at 68.8 s
+/// and the cigarette's glow at 75.8 s, for 5.6 s and 2 s.
+const SMOKE_FRAME: u32 = 5100;
+
 #[test]
 fn the_smokers_cigarette_follows_his_hand() {
     if !outdir().join("data").join("SHIPS").is_dir() {
@@ -801,14 +805,29 @@ fn the_smokers_cigarette_follows_his_hand() {
     }
     let user = user_folder("cigarette");
     let mut judged = None;
-    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    // The most script particle systems with an effect, and engine effects
+    // drawn, in one frame; the visual effects that had one.
+    let mut psys = (0, 0);
+    let mut started = std::collections::BTreeSet::new();
+    let longer = |text: String| text.replace("\nquit", "\nwait 2400\nquit");
     drive_with(
         "basic_play.txt",
         longer,
         false,
         &user,
-        CIGARETTE_FRAME,
-        &mut |cx, _| {
+        SMOKE_FRAME,
+        &mut |cx, drawn| {
+            psys.0 = psys.0.max(cx.core.script_psys.effects());
+            psys.1 = psys.1.max(drawn.report.effects);
+            started.extend(
+                cx.core
+                    .script_psys
+                    .effect_names()
+                    .map(|n| String::from_utf8_lossy(n).to_ascii_lowercase()),
+            );
+            if cx.core.frame >= SMOKE_FRAME {
+                return true;
+            }
             if cx.core.frame != CIGARETTE_FRAME {
                 return false;
             }
@@ -843,7 +862,7 @@ fn the_smokers_cigarette_follows_his_hand() {
                         .collect::<Vec<_>>()
                 });
             judged = found;
-            true
+            false
         },
     );
     let _ = fs::remove_dir_all(&user);
@@ -870,6 +889,18 @@ fn the_smokers_cigarette_follows_his_hand() {
             .all(|(_, detached, joined)| !detached && !joined),
         "the vehicles stay free: {props:?}"
     );
+    // PT1: the scene's particle systems (the cigarette's glow and the
+    // city's smoke) are the engine's effects, drawn with the room.
+    println!("script particle systems with an effect, engine effects drawn: {psys:?}");
+    assert!(
+        psys.0 > 0,
+        "the scene starts its particle systems: {psys:?}"
+    );
+    assert!(psys.1 > 0, "the engine draws them: {psys:?}");
+    println!("visual effects started: {started:?}");
+    for name in ["rtc_sydsmoke", "rtc_cigaretteglow"] {
+        assert!(started.contains(name), "{name} starts: {started:?}");
+    }
 }
 
 /// The trader room's conversation is heard (the owner's report of no
@@ -958,6 +989,60 @@ fn the_trader_rooms_conversation_is_heard() {
     assert!(
         !heard.iter().any(|l| l.starts_with("GCS_Rellan_")),
         "the player's replies have no archive: {heard:?}"
+    );
+}
+
+/// The room characters' own lighting (PT6, `RoomControlLightObject`):
+/// `basic_play.txt` to the first frame a room character is drawn with its
+/// lighting, in Sinclair's arrival scene. Its story characters (Trent,
+/// Syd, the medics) are spawned with `LIT_DYNAMIC` only, so `SetFlags`
+/// leaves them lit but not "visible": `ApplyObjectLighting` gives them a
+/// black ambient and the room's nearest lights, where the room pass's
+/// white ambient lit them before.
+#[test]
+fn the_room_characters_take_their_lighting() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("character-lighting");
+    let mut judged = None;
+    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    drive_with(
+        "basic_play.txt",
+        longer,
+        false,
+        &user,
+        CIGARETTE_FRAME,
+        &mut |cx, drawn| {
+            if drawn.report.room_lit_characters == 0 {
+                return false;
+            }
+            judged = Some((
+                cx.core.frame,
+                drawn.report.room_lit_characters,
+                cx.interface.room_character_draws(),
+            ));
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let (frame, lit, draws) = judged.expect("a room character is drawn with its own lighting");
+    for d in &draws {
+        println!(
+            "frame {frame}: body {:?} fog {} lighting {:?}",
+            d.body,
+            d.fog,
+            d.lighting.as_ref().map(|l| (l.ambient, l.lights.len()))
+        );
+    }
+    assert_eq!(lit, draws.len(), "each drawn character has its lighting");
+    assert!(
+        draws.iter().any(|d| d
+            .lighting
+            .as_ref()
+            .is_some_and(|l| l.ambient & 0x00ff_ffff == 0 && !l.lights.is_empty())),
+        "a story character is lit by the room's lights on a black ambient: {draws:?}"
     );
 }
 

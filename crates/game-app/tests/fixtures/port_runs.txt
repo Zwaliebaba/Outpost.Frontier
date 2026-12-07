@@ -33,6 +33,11 @@
 # port-v1 enters the first base's bar (bar_screens.txt) for its shot beside the C++ run's
 # bar-entry shot: the bar's characters (D1712).
 #
+# port-r1 plays the first base's dealer screens and bar (base_screens.txt) for its charpos
+# records beside the C++ run's (PT6, PT7): the bar's entry scene samples its characters every
+# 30 frames. It is judged only to the main menu's exit dumps (exit-closed), before the
+# multiplayer prompt, which the port does not open yet (P6.1).
+#
 # port-j1 clicks the lady in the bar (bar_juni.txt, D1723) and is judged with iclient.jsonl to
 # her scene's start: the server's reply to the click (GFObjSelect).
 #
@@ -47,6 +52,7 @@ port-e1    environment_visit.txt  e1  space  space,space-later  fade
 port-t1    hud_target.txt         t1  maneuver-dock  client-2,space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
 port-f2    hud_fire.txt           f2  fired-forward  space,fired-forward  iclient,fade
 port-v1    bar_screens.txt        v1  bar-entry  base  fade
+port-r1    base_screens.txt       r1  exit-closed  -  fade
 port-j1    bar_juni.txt           j1  juni-scene  base  iclient,fade
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed  fade
 port-m1    menu_flash.txt         m1  options  -  fade

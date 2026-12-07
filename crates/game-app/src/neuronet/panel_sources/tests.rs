@@ -118,6 +118,7 @@ fn docked<'a>(
         base_loads: loads,
         market: Some(market),
         space_system: 0,
+        player_position: None,
         ship_model: None,
         single_player: true,
         vibes: None,
@@ -241,14 +242,14 @@ fn the_infocard_map_lives_with_the_neuronet_system() {
     let (_, files) = world();
     let mut sources = PanelSources::default();
     sources.load_infocard_map(Some(&files));
-    assert_eq!(sources.infocard_map.as_ref().map(BTreeMap::len), Some(1));
+    assert_eq!(sources.infocard_map.as_ref().map(|m| m.len()), Some(1));
     // Loaded once: a second create keeps it.
     sources.load_infocard_map(None);
-    assert_eq!(sources.infocard_map.as_ref().map(BTreeMap::len), Some(1));
+    assert_eq!(sources.infocard_map.as_ref().map(|m| m.len()), Some(1));
     sources.free_infocard_map();
     assert!(sources.infocard_map.is_none());
     sources.load_infocard_map(None);
-    assert_eq!(sources.infocard_map, Some(BTreeMap::new()));
+    assert_eq!(sources.infocard_map, Some(Rc::new(BTreeMap::new())));
 }
 
 #[test]
@@ -266,6 +267,7 @@ fn without_a_session_or_a_link_the_inputs_are_empty() {
             base_loads: 0,
             market: None,
             space_system: 0,
+            player_position: None,
             ship_model: None,
             single_player: true,
             vibes: None,
@@ -416,4 +418,83 @@ fn the_base_feeling_is_the_players_vibes_towards_the_docking_objects_group() {
     };
     sources.fill(&frame, &mut inputs);
     assert_eq!(inputs.inventory.base_feeling.to_bits(), 1.0f32.to_bits());
+}
+
+/// In space the help gets the player's position, the system's map scale
+/// and the zone `NavMapZoneAt` picks: of the named zones the player knows
+/// holding the position, the smallest.
+#[test]
+fn in_space_the_help_gets_the_smallest_known_named_zone_holding_the_ship() {
+    use game_sim::data::zone::{Zone, ZoneShape};
+    let (mut data, files) = world();
+    let system = create_id(SYSTEM);
+    // (nickname, radius, ids_name, visit)
+    let zones: [(&[u8], f32, i32, u8); 4] = [
+        (b"Zone_Big", 1000.0, 50, 1),
+        (b"Zone_Unknown", 500.0, 60, 0),
+        (b"Zone_Unnamed", 300.0, 0, 1),
+        (b"Zone_Away", 200.0, 70, 1),
+    ];
+    for (nickname, radius, ids_name, visit) in zones {
+        let mut zone = Zone::new(system);
+        zone.nickname = create_id(nickname);
+        zone.shape = ZoneShape::Sphere;
+        zone.size = Vector {
+            x: radius,
+            y: radius,
+            z: radius,
+        };
+        if nickname == b"Zone_Away" {
+            zone.pos.x = 5000.0;
+        }
+        zone.ids_name = ids_name;
+        zone.ids_info = ids_name + 1;
+        zone.visit = visit;
+        data.universe.zones.insert(zone.nickname, zone);
+        data.universe
+            .systems
+            .get_mut(&system)
+            .unwrap()
+            .zones
+            .push(create_id(nickname));
+    }
+    data.universe
+        .systems
+        .get_mut(&system)
+        .unwrap()
+        .nav_map_scale = 0.5;
+    let (mut player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    let position = Vector {
+        x: 10.0,
+        y: 0.0,
+        z: -10.0,
+    };
+    let fill = |sources: &mut PanelSources, inputs: &mut PanelInputs, player: &PlayerState| {
+        sources.fill(
+            &PanelFrame {
+                base_id: 0,
+                market: None,
+                space_system: system,
+                player_position: Some(position),
+                ..docked(&data, &files, player, &market, 1)
+            },
+            inputs,
+        );
+    };
+    fill(&mut sources, &mut inputs, &player);
+    assert_eq!(inputs.help.player_position, Some(position));
+    assert_eq!(inputs.help.nav_map_scale, Some(0.5));
+    assert_eq!(inputs.help.zone, Some((50, 51)));
+    // The visit map makes the smaller zone known.
+    player.visited.insert(create_id(b"Zone_Unknown"), 1);
+    fill(&mut sources, &mut inputs, &player);
+    assert_eq!(inputs.help.zone, Some((60, 61)));
+    // Docked there is no position and no zone.
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert_eq!(
+        (inputs.help.player_position, inputs.help.zone),
+        (None, None)
+    );
 }

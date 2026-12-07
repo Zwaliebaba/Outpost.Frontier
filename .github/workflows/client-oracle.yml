@@ -50,11 +50,12 @@ permissions:
 env:
   # The port runs a branch runs and compares (owner, 2026-12-02: "the full set on main, a
   # subset on branches"): the short runs, basic play, the bar's characters (port-v1) and
-  # three story missions, about a third of the run time. port-neb1, a short run, gives
+  # three story missions, about a third of the run time. port-r1 gives the bar entry scene's
+  # charpos samples (PT6, PT7). port-neb1, a short run, gives
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-r1' || '' }}
 
 jobs:
   client:
@@ -201,7 +202,8 @@ jobs:
         #   neb1   environment_visit.txt after SpaceSave has put the player inside he01's
         #          Badlands nebula: Gate G5.4's nebula shot (decision O62)
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
-        #          police1, cardamine in the hold: a patrol's cargo scan and the scan notice (D2023)
+        #          police7 by Manhattan, cardamine in the hold: a patrol's cargo scan and the scan
+        #          notice (D2023)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -563,9 +565,10 @@ jobs:
             Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*(system|base|pos|ship_archetype|cargo|Mission)\s*=' } | Write-Host
           }
           # A police patrol's cargo scan and its scan notice (scan_notice.txt, D2023): FreeSave at
-          # the start of he01's police patrol path police1 (Zone_he01_path_police1_1) with five
-          # units of commodity_cardamine, which he_p_grp scans for.
-          FreeSave '26647,0,-22573' 'commodity_cardamine, 5'
+          # the start of he01's police patrol path police7 (Zone_he01_path_police7_1), beside
+          # Manhattan, with five units of commodity_cardamine, which he_p_grp scans for. (At
+          # police1's start the police fought the lane's convoys and never scanned.)
+          FreeSave '-29590,0,-29708' 'commodity_cardamine, 5'
           $result += RunOracle 'sn1' 'scan_notice.txt' 'none'
           # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
           # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
@@ -966,7 +969,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-r1' = 500 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

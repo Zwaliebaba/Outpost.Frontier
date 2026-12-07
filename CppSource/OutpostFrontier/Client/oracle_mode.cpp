@@ -833,8 +833,9 @@ namespace
     }
 
     // charpos (P5.9): each character of the current room, as its last update left it -- its record
-    // key, its idle script and placement name (P5.11), its engine instance's position and its
-    // hotspot's rectangle -- as a charpos layout record; the note counts them.
+    // key, its idle script and placement name (P5.11), its engine instance's position and
+    // orientation, its hotspot's rectangle and its costume (PT6, PT7) -- as a charpos layout
+    // record; the note counts them.
     bool DoCharPos(std::string* Note)
     {
         unsigned const Room = GetClientLocationCurrentRoom();
@@ -860,7 +861,11 @@ namespace
             bool const bInstance = Instance != reinterpret_cast<void*>(static_cast<intptr_t>(-1));
             J.Bool("instance", bInstance);
             if (bInstance)
+            {
                 J.FloatArray("pos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+                // (PT6, PT7) its orientation too.
+                J.FloatArray("orient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+            }
             if (Character->Hotspot != nullptr)
             {
                 Rect const& R = Character->Hotspot->ScreenRect;
@@ -870,6 +875,16 @@ namespace
                 J.Int("height", R.Height);
                 J.Bool("offscreen", Character->Hotspot->bOffscreen != 0);
             }
+            // (PT6) its costume: the part ids, head first, then the accessories.
+            Costume const& Cost = Character->Props.Cost;
+            J.BeginArray("parts");
+            for (int Part = 0; Part < 4; ++Part)
+                J.Uint(nullptr, Cost.PartIds[Part]);
+            J.EndArray();
+            J.BeginArray("accessories");
+            for (unsigned Index = 0; Index < Cost.AccessoryCount && Index < 8; ++Index)
+                J.Uint(nullptr, Cost.AccessoryIds[Index]);
+            J.EndArray();
             OracleWriteRecord(kOracleLayout, J.Finish());
         }
         char Text[32];

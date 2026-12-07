@@ -196,6 +196,55 @@ pub struct CharacterObject {
     pub light_group: u8,
     pub layer: u8,
     pub render_mode: i32,
+    /// `RoomObject +0x10..+0x12` (`bVisible`, `bLit`, `bFog`): what a
+    /// script's DEFORMABLE sets (`SetFlags`, its entity's flag bits 1 and 2
+    /// and no `nofog`) and `ApplyObjectLighting` reads. All on at the start.
+    pub visible: bool,
+    pub lit: bool,
+    pub fog: bool,
+    /// `RoomObject +0x0c` (`AmbientSource`): the script scene a DEFORMABLE
+    /// gave it (`SetScene`), whose ambient overrides the room's.
+    pub ambient_source: Option<AmbientSource>,
+}
+
+/// A room object's ambient source (`FRoomObject::AmbientSource`): the
+/// script scene whose ambient words (`+0x6c`) `GetAmbientOverride` hands
+/// `ApplyObjectLighting`, which reads them as ints. The scene's spawn
+/// stores the script's ints there; a scene the script has let go keeps
+/// the words it last had (the reference reads the freed scene).
+#[derive(Clone, Debug)]
+pub struct AmbientSource {
+    scene: std::rc::Weak<std::cell::RefCell<super::scene_components::Component>>,
+    last: std::cell::Cell<[i32; 3]>,
+}
+
+impl PartialEq for AmbientSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.scene.ptr_eq(&other.scene)
+    }
+}
+
+impl AmbientSource {
+    /// The scene component `scene`.
+    #[must_use]
+    pub fn new(scene: &super::scene_components::SharedComponent) -> Self {
+        let source = Self {
+            scene: std::rc::Rc::downgrade(scene),
+            last: std::cell::Cell::new([0; 3]),
+        };
+        source.words();
+        source
+    }
+
+    /// The scene's three ambient words, as ints.
+    pub fn words(&self) -> [i32; 3] {
+        if let Some(scene) = self.scene.upgrade()
+            && let super::scene_components::ComponentKind::Scene { ambient } = &scene.borrow().kind
+        {
+            self.last.set(ambient.map(|a| a.to_bits().cast_signed()));
+        }
+        self.last.get()
+    }
 }
 
 /// The shared parts a character is made with.
@@ -265,6 +314,10 @@ impl CharacterObject {
             light_group: 0,
             layer: 0,
             render_mode: 0,
+            visible: true,
+            lit: true,
+            fog: true,
+            ambient_source: None,
             props,
         };
         let root = object.root(cx.engine.as_deref());
