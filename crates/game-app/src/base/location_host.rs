@@ -45,7 +45,7 @@ use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{CameraWrite, MotionCommand, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
-    runtime_player_ship,
+    runtime_player_ship, runtime_player_ship_summary,
 };
 use crate::audio::SoundCalls;
 use crate::cinema::Cinema;
@@ -60,6 +60,7 @@ use crate::oracle::room::{
 };
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
+use game_sim::object::bounds::HardpointSummary;
 use neuron_client::audio::client::SourceKey;
 use neuron_core::scene::InstanceId;
 
@@ -583,6 +584,11 @@ impl RoomSource for EnteringRoom<'_> {
             .then(|| runtime_player_ship(self.runtime))
             .flatten()
     }
+    fn player_ship_summary(&self, room: u32) -> Option<HardpointSummary> {
+        (room == self.room)
+            .then(|| runtime_player_ship_summary(self.runtime))
+            .flatten()
+    }
     fn room_prop(&self, room: u32, name: &[u8]) -> Option<RoomPropRef> {
         (room == self.room)
             .then(|| find_room_prop(self.runtime, name))
@@ -624,6 +630,12 @@ impl RoomSource for HostRooms<'_> {
             .get(&room)
             .and_then(runtime_player_ship)
             .or_else(|| self.runtimes.values().find_map(runtime_player_ship))
+    }
+    fn player_ship_summary(&self, room: u32) -> Option<HardpointSummary> {
+        self.runtimes
+            .get(&room)
+            .and_then(runtime_player_ship_summary)
+            .or_else(|| self.runtimes.values().find_map(runtime_player_ship_summary))
     }
     fn room_character(
         &self,
