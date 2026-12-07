@@ -1484,6 +1484,30 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `SetJointParams(instance, 0, params)` on each instance below the
+    /// model's root in the tree's depth-first order (`GetRelatedInstance`
+    /// with flags 0), each joint's own parameters (`GetJointParams` with
+    /// index 0; none for a fixed joint); the walk stops at the shorter of
+    /// the tree and the list. The parts' world transforms follow at the
+    /// model's next [`Self::set_model_transform`].
+    pub fn set_model_joint_params(&mut self, model: ModelId, params: &[Vec<f32>]) {
+        let Some(Some(m)) = self.models.get(model.0) else {
+            return;
+        };
+        let root = Some(m.root);
+        let mut scene = self.scene.borrow_mut();
+        let mut cursor = scene.related_instance(root, 0, None);
+        for values in params {
+            let Some(node) = cursor else {
+                break;
+            };
+            if !values.is_empty() {
+                scene.set_joint_params(Some(node), 0, values);
+            }
+            cursor = scene.related_instance(root, 0, Some(node));
+        }
+    }
+
     /// `PhySys_SplitInstance`'s engine half for a client model
     /// (`DetachInstance`): the part of `model`'s instance tree named by the
     /// CRC `part` (the first in the tree's depth-first order, not the root)

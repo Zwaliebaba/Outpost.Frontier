@@ -219,6 +219,23 @@ pub trait ObjectView {
         None
     }
 
+    /// The models of the object's mounted items (D1418, PT5): each
+    /// attached item that has a root instance in the shared world's scene,
+    /// with its archetype's `DA_archetype` file and material files. The
+    /// reference's items are child instances of the owner's tree
+    /// (`CAttachedEquip::Connect`), drawn with it. None by default.
+    fn equipment_models(&self, _object: &ClientObject) -> Vec<EquipmentModel> {
+        Vec::new()
+    }
+
+    /// The joint parameters of the instances below `instance` in the
+    /// tree's depth-first order (`GetJointParams(i, 0)`, empty for a fixed
+    /// joint): a turret's aim as the world's animation update left it.
+    /// None by default.
+    fn instance_joint_params(&self, _instance: InstanceId) -> Vec<Vec<f32>> {
+        Vec::new()
+    }
+
     /// The equipped object's archetype is `veilborn` (`Archetype::EqObj`
     /// +0x80): its skin fades by itself, without the cloak material.
     fn veilborn(&self, _object: &ClientObject) -> bool {
@@ -236,6 +253,21 @@ pub trait ObjectView {
     ) -> Vec<crate::sun_effect::SunRayHit> {
         Vec::new()
     }
+}
+
+/// One mounted item's model ([`ObjectView::equipment_models`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EquipmentModel {
+    /// The item's sub-object id.
+    pub id: u16,
+    /// Its equipment archetype.
+    pub archetype: u32,
+    /// Its root instance in the shared world's scene (`GetRootIndex`).
+    pub instance: InstanceId,
+    /// The archetype's `DA_archetype` file.
+    pub file: Vec<u8>,
+    /// The archetype's material files.
+    pub materials: Vec<Vec<u8>>,
 }
 
 impl ObjectView for World {
@@ -292,6 +324,54 @@ impl ObjectView for World {
 
     fn instance_object_velocity(&self, instance: InstanceId) -> Option<Vector> {
         self.object_of_instance(instance).map(|h| self.velocity(h))
+    }
+
+    fn equipment_models(&self, object: &ClientObject) -> Vec<EquipmentModel> {
+        let Some(equipped) = object
+            .handle
+            .and_then(|h| self.get(h))
+            .and_then(|o| o.equipped.as_deref())
+        else {
+            return Vec::new();
+        };
+        equipped
+            .equipment
+            .external
+            .iter()
+            .filter(|e| !e.destroyed)
+            .filter_map(|e| {
+                let instance = e.attached.as_ref()?.attachment.as_ref()?.root_instance()?;
+                let file = self.strings().get(e.arch.da_archetype);
+                if file.is_empty() {
+                    return None;
+                }
+                Some(EquipmentModel {
+                    id: e.id,
+                    archetype: e.arch_id,
+                    instance,
+                    file: file.to_vec(),
+                    materials: e
+                        .arch
+                        .material_paths
+                        .iter()
+                        .map(|(path, _)| self.strings().get(*path).to_vec())
+                        .filter(|p| !p.is_empty())
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    fn instance_joint_params(&self, instance: InstanceId) -> Vec<Vec<f32>> {
+        let scene = self.scene();
+        let root = Some(instance);
+        let mut out = Vec::new();
+        let mut cursor = scene.related_instance(root, 0, None);
+        while let Some(node) = cursor {
+            out.push(scene.joint_params(Some(node), 0).unwrap_or_default());
+            cursor = scene.related_instance(root, 0, Some(node));
+        }
+        out
     }
 
     fn model_file(&self, object: &ClientObject) -> Option<Vec<u8>> {
