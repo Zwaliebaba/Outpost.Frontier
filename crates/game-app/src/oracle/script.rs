@@ -63,11 +63,28 @@ pub struct RoomView {
     pub ship: Option<([f32; 3], [f32; 9])>,
 }
 
+/// One object of the `objview` record (oracle instrumentation, PT5): its
+/// client bucket, id, archetype id and world position and orientation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjView {
+    /// The `ManagerKind` bucket (7 loot, 9 dynamic asteroids, 10 objects).
+    pub bucket: u32,
+    pub id: u32,
+    pub arch: u32,
+    pub pos: [f32; 3],
+    pub orient: [f32; 9],
+}
+
 /// What the script's commands need from the client.
 pub trait OracleHost {
     /// The `roomview` command's state; none outside a base (the default).
     fn room_view(&mut self) -> Option<RoomView> {
         None
+    }
+    /// The `objview` command's objects, buckets 7, 9 and 10 in bucket and
+    /// link order; none without a space scene (the default).
+    fn obj_views(&mut self) -> Vec<ObjView> {
+        Vec::new()
     }
     /// `TakeShot(label)`: the screenshot `name` (`shot_NNNN_<label>.bmp`);
     /// false when it failed.
@@ -592,6 +609,20 @@ impl OracleScript {
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
+            "objview" => {
+                // `DoObjView(label)` (PT5): one record per client object of
+                // buckets 7, 9 and 10, into the layout stream.
+                for o in host.obj_views() {
+                    let mut j = self.head("objview");
+                    j.str("label", rest)
+                        .uint("bucket", o.bucket)
+                        .uint("id", o.id)
+                        .uint("arch", o.arch)
+                        .float_array("pos", &o.pos)
+                        .float_array("orient", &o.orient);
+                    self.scene_dumps.push(j.finish());
+                }
+            }
             "roomview" => {
                 // `DoRoomView(label)` (PT4): the camera pool's active slot
                 // and the player ship's instance, into the layout stream.
@@ -728,6 +759,22 @@ impl OracleScript {
 
     /// `OracleFrameTick`: the frame counted, a due screen dump, then the
     /// script.
+    /// Whether a line with `command` comes before the script's next wait
+    /// (the client prepares what such a line reads only then).
+    #[must_use]
+    pub fn upcoming(&self, command: &str) -> bool {
+        for line in self.script.iter().skip(self.next_line) {
+            let (word, _) = first_word(line.trim());
+            if word == command {
+                return true;
+            }
+            if matches!(word, "wait" | "waitscreen" | "quit") {
+                return false;
+            }
+        }
+        false
+    }
+
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
         self.note_fade();
@@ -946,6 +993,51 @@ mod tests {
                 r#"{"frame":0,"rec":"start","version":1,"script":"a\\menu_walk.txt","out":"out","lines":4,"frame_seconds":"3fa1111111111111","seed":1330790723,"settle_frames":30}"#
             ]
         );
+    }
+
+    /// `objview` writes one record per object the host lists (PT5), and
+    /// the client prepares them only when such a line comes before the
+    /// next wait.
+    #[test]
+    fn an_obj_view_writes_each_object() {
+        struct Objects;
+        impl OracleHost for Objects {
+            fn obj_views(&mut self) -> Vec<ObjView> {
+                vec![ObjView {
+                    bucket: 7,
+                    id: 0x41,
+                    arch: 9,
+                    pos: [1.0, 2.0, 3.0],
+                    orient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                }]
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let mut s = OracleScript::start("wait 1\nobjview fight\nwait 1\n", "s", "o");
+        assert!(!s.upcoming("objview"), "behind a wait");
+        s.frame_tick(&mut Objects);
+        assert!(s.upcoming("objview"));
+        s.frame_tick(&mut Objects);
+        assert!(!s.upcoming("objview"));
+        assert_eq!(s.scene_dumps().len(), 1);
+        assert!(s.scene_dumps()[0].starts_with(
+            r#"{"frame":2,"rec":"objview","label":"fight","bucket":7,"id":65,"arch":9,"pos":["#
+        ));
     }
 
     /// `roomview` writes the camera pool's active slot and the ship's

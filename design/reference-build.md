@@ -345,6 +345,7 @@ hex after `0x`.
 | `waitscreen <kind> <id> <frames>` | continue once the latest screen change of `client`, `menu` or `room` has that id (at once if it already has); after `<frames>` frames continue anyway with result `timeout` |
 | `dump [label]` | interface tree and screenshot now |
 | `tree [label]`, `shot [label]` | only one of the two |
+| `objview [label]` | (PT5) one `objview` record per client game object of the ManagerKind buckets 7 (loot), 9 (dynamic asteroids) and 10 (plain objects, the debris), in bucket and link order, into `layout.jsonl`: the label, bucket, id, `arch` (the archetype's nickname id, 0 without one), `pos` and `orient` |
 | `roomview [label]` | (PT4) a `roomview` record into `layout.jsonl`: the label, the Gf camera pool's active slot (`G_GfCameraPool.ActiveIndex`, -1 outside a base or without one), its `cpos`, `corient` and half field of view `fov`, and the Gf object ship's instance `ipos` and `iorient`; the port writes the ship only while a script's `PlayerShip` compound drives it |
 | `command <USER_NICKNAME>` | dispatch the key-map command as a matching key press does: the event record filled from the command's first active binding (else its first binding), `HudDispatchCommand(id, 1)` on key down if its state has `keydown`, again on key up if it has `keyup`. The raw-key dispatch that precedes a real key and the held-key list are skipped |
 | `key <vk>` | post `WM_KEYDOWN` and `WM_KEYUP` to the window; the pump routes them as real keys. Shift, Ctrl and Alt come from the real keyboard |

@@ -247,6 +247,9 @@ pub struct ClientHost<'a> {
     pub serve: Option<&'a mut crate::client::ServeFx<'a>>,
     /// The `roomview` command's state, taken before the frame's lines.
     pub room_view: Option<script::RoomView>,
+    /// The `objview` command's objects, taken before the frame's lines
+    /// when one is upcoming.
+    pub obj_views: Vec<script::ObjView>,
 }
 
 impl ClientHost<'_> {
@@ -363,6 +366,9 @@ impl ClientHost<'_> {
 impl script::OracleHost for ClientHost<'_> {
     fn room_view(&mut self) -> Option<script::RoomView> {
         self.room_view.clone()
+    }
+    fn obj_views(&mut self) -> Vec<script::ObjView> {
+        self.obj_views.clone()
     }
     /// `TakeShot`: `PrintScreen` into `<out>\\<name>`; false when the
     /// renderer made no file or it could not be written.
@@ -522,6 +528,7 @@ mod tests {
             gates: None,
             serve: None,
             room_view: None,
+            obj_views: Vec::new(),
         })
     }
 

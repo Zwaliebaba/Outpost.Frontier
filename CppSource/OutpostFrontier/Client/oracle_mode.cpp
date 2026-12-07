@@ -118,6 +118,8 @@
 #include "room_control.h"          // GetRoomObjectList, GetRoomRuntimeRoomId (clickchar)
 #include "gf_object_ship.h"        // GfObjectShip (the roomview command)
 #include "gf_script.h"             // G_GfCameraPool (the roomview command)
+#include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
+#include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
 #include "common_csys.h"           // Csys
@@ -568,6 +570,32 @@ namespace
             J.FloatArray("iorient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
         }
         OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+
+    // Oracle instrumentation (PT5, the owner's still container): the `objview` command's records,
+    // one per client game object of the ManagerKind buckets 7 (loot), 9 (dynamic asteroids) and
+    // 10 (plain objects, the debris), in bucket and link order: bucket, id, the archetype's
+    // nickname id (0 without one), and the world position and orientation.
+    void WriteObjView(std::string const& Label)
+    {
+        static int const kKinds[] = {7, 9, 10};
+        for (int const Kind : kKinds)
+        {
+            for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+            {
+                CObject* const Obj = Go->GetObject();
+                Archetype::Root* const Arch = Obj != nullptr ? Obj->get_archetype() : nullptr;
+                FOracleJson J;
+                Head(J, "objview");
+                J.Str("label", Label.c_str());
+                J.Uint("bucket", static_cast<unsigned>(Kind));
+                J.Uint("id", Go->get_id());
+                J.Uint("arch", Arch != nullptr ? Arch->Nickname.Id : 0u);
+                J.FloatArray("pos", &Go->get_position().x, 3);
+                J.FloatArray("orient", &Go->get_orientation().E[0][0], 9);
+                OracleWriteRecord(kOracleLayout, J.Finish());
+            }
+        }
     }
 
     void Dump(std::string const& Label, bool bTree, bool bShot, char const* Cause)
@@ -1096,6 +1124,11 @@ namespace
         if (Command == "roomview")
         {
             WriteRoomView(Rest);
+            return true;
+        }
+        if (Command == "objview")
+        {
+            WriteObjView(Rest);
             return true;
         }
         if (Command == "command")

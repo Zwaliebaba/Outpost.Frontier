@@ -3112,6 +3112,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
         let room_view = oracle_room_view(&core.location_parts, core.location.current_base);
+        let obj_views = if run.script.upcoming("objview") {
+            oracle_obj_views(core.link.as_ref(), core.session.as_deref())
+        } else {
+            Vec::new()
+        };
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
         let mut parts = RequestParts {
@@ -3156,6 +3161,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 gates: None,
                 serve: Some(&mut serve),
                 room_view: room_view.clone(),
+                obj_views: obj_views.clone(),
             });
         });
         let frame = run.script.frame();
@@ -5518,4 +5524,42 @@ fn oracle_room_view(
         camera,
         ship,
     })
+}
+
+/// The oracle's `objview` objects (PT5): the client objects of buckets 7
+/// (loot), 9 (dynamic asteroids) and 10 (plain objects, the debris), in
+/// bucket and link order, with their world pose from the shared world.
+fn oracle_obj_views(
+    link: Option<&ClientLink<LocalClientEnd>>,
+    session: Option<&dyn Session>,
+) -> Vec<crate::oracle::script::ObjView> {
+    use crate::objects::ClientObjectKind;
+    let (Some(link), Some(session)) = (link, session) else {
+        return Vec::new();
+    };
+    let world = session.world_ref();
+    let mut out = Vec::new();
+    for kind in [
+        ClientObjectKind::Loot,
+        ClientObjectKind::DynamicAsteroid,
+        ClientObjectKind::Object,
+    ] {
+        for (_, o) in link.receiver.objects.bucket(kind) {
+            let Some(w) = o.handle.and_then(|h| world.get(h)) else {
+                continue;
+            };
+            let p = w.engine.position;
+            let m = &w.engine.orientation.m;
+            out.push(crate::oracle::script::ObjView {
+                bucket: kind.bucket(),
+                id: o.id,
+                arch: o.archetype,
+                pos: [p.x, p.y, p.z],
+                orient: [
+                    m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+                ],
+            });
+        }
+    }
+    out
 }
