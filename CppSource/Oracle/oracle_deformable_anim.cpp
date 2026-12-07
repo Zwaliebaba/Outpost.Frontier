@@ -70,6 +70,7 @@ namespace deformable_anim_oracle
         std::vector<std::vector<float>*> AimTargets;
         std::vector<std::vector<unsigned char>> AimDescs;
         std::vector<void*> AimNodes;
+        std::vector<int> Plays;
 
         void Line(const std::string& Body) { Out->Line(Format("{\"case\":\"%d\",", Case) + Body + "}"); }
     };
@@ -204,6 +205,7 @@ namespace deformable_anim_oracle
         else
             R = GAnimComponent->Play(A.Instance, &Out, A.Script, Name, Args[0], Args[1], Args[2], Args[3], Args[4],
                                      Args[5], nullptr);
+        A.Plays.push_back(Out);
         A.Line(Format("\"op\":\"%s\",\"r\":\"%d\",\"ok\":\"%d\",\"n\":\"%d\",\"o24\":\"", bChain ? "chain" : "play", R,
                       Out != -1 ? 1 : 0, A.Instance->ListCount) +
                F(A.Instance->Offset24) + "\"");
@@ -290,6 +292,27 @@ namespace deformable_anim_oracle
         {
             GAnimComponent->DestroyAll(A.Instance);
             A.Line(Format("\"op\":\"destroyall\",\"n\":\"%d\"", A.Instance->ListCount));
+        }
+        else if (K == "posepos")
+        {
+            const GENRESULT R = GAnimComponent->SetPosePos(A.Instance, HexFloats(T[1]).data());
+            A.Line(Format("\"op\":\"posepos\",\"r\":\"%d\"", R));
+        }
+        else if (K == "height")
+        {
+            const GENRESULT R = GAnimComponent->SetHeight(A.Instance, HexFloat(T[1]));
+            A.Line(Format("\"op\":\"height\",\"r\":\"%d\"", R));
+        }
+        else if (K == "destroy")
+        {
+            const GENRESULT R = GAnimComponent->DestroyHandle(A.Instance, A.Plays[(size_t)Dec(T[1])]);
+            A.Line(Format("\"op\":\"destroy\",\"r\":\"%d\",\"n\":\"%d\"", R, A.Instance->ListCount));
+        }
+        else if (K == "poseori")
+        {
+            std::vector<float> Ori = HexFloats(T[1]);
+            const GENRESULT R = GAnimComponent->SetPoseOri(A.Instance, Ori.data());
+            A.Line(Format("\"op\":\"poseori\",\"r\":\"%d\"", R));
         }
         else if (K == "aim")
             Aim(T);
