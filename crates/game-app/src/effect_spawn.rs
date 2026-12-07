@@ -275,6 +275,50 @@ impl EffectList {
     }
 }
 
+impl EffectList {
+    /// `CliEffectListDetachPart(list, root, none)` for a group whose parts
+    /// go in place (`FClientEquippedObj::notify(8)`, before
+    /// `DetachInstanceInPlace`): every node whose particle (else sound) is
+    /// attached to one of `parts` leaves the list, stopped and released.
+    /// The parts are gone from the port's scene by now, so a particle is
+    /// first put in the world at the pose its part had (`parts` carries
+    /// each part's world transform), where the reference's stop freezes it
+    /// (`EffectFreezeToWorld`); there it runs out.
+    pub fn stop_on_parts(
+        &mut self,
+        parts: &[(i32, Transform)],
+        effects: &mut SpaceEffects,
+        host: &dyn EffectHost,
+        fx: &mut dyn FxHost,
+    ) {
+        let frame_of = |instance: i32| {
+            parts
+                .iter()
+                .find(|(i, _)| *i == instance)
+                .map(|(_, frame)| *frame)
+        };
+        let mut kept = Vec::with_capacity(self.nodes.len());
+        for mut node in std::mem::take(&mut self.nodes) {
+            let instance = match node.particle {
+                Some(id) => effects.particles.get(id).map(|p| p.base.instance),
+                None => node.sound.map(|s| fx.attach_handle(s)),
+            };
+            let Some(frame) = instance.filter(|&i| i != -1).and_then(frame_of) else {
+                kept.push(node);
+                continue;
+            };
+            if let Some(p) = node.particle.and_then(|id| effects.particles.get_mut(id)) {
+                let world = neuron_core::math::mul_transform(&frame, &p.base.local);
+                p.base.last_world = Some(world);
+                p.base.detach_at_last_world();
+            }
+            node.arm_stop(effects, host, fx);
+            node.clear(effects, fx);
+        }
+        self.nodes = kept;
+    }
+}
+
 /// How a beam weapon's projectile places its beam
 /// (`CliBeamActivateEffects`'s arguments and the projectile's state).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1132,6 +1176,49 @@ mod tests {
         companion.clear(&mut effects, &mut fx);
         assert_eq!(fx.sounds.sources[0].0, 0);
         assert_eq!(companion, Companion::default());
+    }
+
+    #[test]
+    fn a_group_gone_in_place_stops_the_effects_on_its_parts_only() {
+        let db = EffectArchDb::default();
+        let arch = sound_arch(true);
+        let mut effects = SpaceEffects::default();
+        let mut fx = hosts(true);
+        let mut list = EffectList::default();
+        let local = Transform::new(
+            neuron_core::math::Matrix::IDENTITY,
+            Vector::new(1.0, 2.0, 3.0),
+        );
+        for engine_index in [6, 9] {
+            let _ = create_one_shot(
+                &mut effects,
+                &db,
+                &arch,
+                Placement::Attached {
+                    owner: Some(4),
+                    engine_index,
+                    local,
+                },
+                Some(&mut list),
+                OPTIONS,
+                true,
+                &Alive,
+                &mut fx,
+            );
+        }
+        assert_eq!(list.nodes.len(), 2);
+        // `notify(8)` for a group of parts 6 and 7: the node on 6 is
+        // stopped and released, the one on 9 stays.
+        let parts = [(6, Transform::IDENTITY), (7, Transform::IDENTITY)];
+        list.stop_on_parts(&parts, &mut effects, &Alive, &mut fx);
+        assert_eq!(list.nodes.len(), 1);
+        let left = list.nodes[0].sound.map(|s| fx.attach_handle(s));
+        assert_eq!(left, Some(9));
+        assert!(
+            fx.sounds.calls.iter().any(|c| c == "stop 0"),
+            "{:?}",
+            fx.sounds.calls
+        );
     }
 
     #[test]

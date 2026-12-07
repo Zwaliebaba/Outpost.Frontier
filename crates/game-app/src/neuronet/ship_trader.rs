@@ -15,10 +15,10 @@
 //! hover, `SelectRow` without the ship in the view, the single player's
 //! rank refresh request, the cancel handler and the closes through the
 //! navigation bar (`OnEvent`, `KeyEvent`, the cancel button, property
-//! 0x4e). Left for the NeuroNet's base services (D1144): the buy button
-//! and the double click, which close the window and open the ship dealer
-//! (`NavBarOpenDealer`, `NnInventoryOpenShipDealer`: D1148); and the 3D
-//! view's ship (D1143).
+//! 0x4e), and the buy button and the double click, which close the window
+//! and ask the client to open the ship dealer with the row's market order
+//! (`NavBarOpenDealer`, [`crate::base::nav_services::open_ship_dealer`]).
+//! Left for later: the 3D view's ship (D1143).
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, load_ids};
 use neuron_client::ui::children::{
@@ -1080,8 +1080,7 @@ impl NnShipTrader {
                     self.select_row(ui, -2);
                     return 1;
                 }
-                // The buy button (`NavBarOpenDealer`): D1144. (The cancel
-                // button: `property`.)
+                // (The cancel and buy buttons: `property`.)
                 0
             }
             0x2c | 0x2d => {
@@ -1109,7 +1108,7 @@ impl NnShipTrader {
                 }
                 0
             }
-            // The double click's purchase: D1144.
+            // (The double click's purchase: `property`.)
             _ => 0,
         }
     }
@@ -1258,6 +1257,43 @@ impl Widget for NnShipTrader {
                 ui.lend(id, self, |ui| close(ui, id));
                 1
             }
+            // The buy button: the selected row's market order, the window
+            // closed, the NavBar opens the ship dealer with it
+            // (`NavBarOpenDealer`).
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.buy_button.is_some() && Some(from) == self.buy_button => {
+                let index = usize::try_from(self.selected)
+                    .ok()
+                    .and_then(|row| self.row_indices.get(row))
+                    .copied();
+                ui.lend(id, self, |ui| {
+                    close_window(ui, id);
+                    if let Some(index) = index {
+                        ui.request(crate::client::ClientRequest::OpenShipDealer(index));
+                    }
+                });
+                1
+            }
+            // A double click buys a row the player can afford and is not
+            // locked out of: the service closed, the dealer tab shown, the
+            // window closed and the ship dealer opened with the row's order.
+            Property::FromChild {
+                msg: 0x27, from, ..
+            } => {
+                let Some(row) = self.row_of(from) else {
+                    return 0;
+                };
+                if self.row_prices[row] > self.player_worth || self.row_status[row] != 0 {
+                    return 0;
+                }
+                let index = self.row_indices[row];
+                ui.lend(id, self, |ui| {
+                    close(ui, id);
+                    ui.request(crate::client::ClientRequest::OpenShipDealer(index));
+                });
+                1
+            }
             Property::Other(0x4e, _, _) => {
                 ui.lend(id, self, |ui| close(ui, id));
                 0
@@ -1274,6 +1310,12 @@ impl Widget for NnShipTrader {
 fn close(ui: &mut Ui, id: NodeId) {
     crate::base::nav_services::close_open_service(ui, false);
     crate::base::nav_services::show_dealer_tab(ui);
+    close_window(ui, id);
+}
+
+/// `NN_ShipTrader::Close`: every child's tree deleted, `Destroy`, the
+/// window deleted.
+fn close_window(ui: &mut Ui, id: NodeId) {
     for child in ui.children(id) {
         ui.delete_tree(child);
     }
@@ -1460,5 +1502,67 @@ mod tests {
         assert!(!on_event(&mut ui, id, 0x0f));
         assert!(on_event(&mut ui, id, 0x10));
         assert!(!ui.contains(id), "USER_CANCEL closes");
+    }
+
+    /// The buy button and a double click on an affordable, unlocked row
+    /// close the window and ask the client for the ship dealer with the
+    /// row's market order (`NavBarOpenDealer`); a row the player cannot
+    /// afford or is locked out of buys nothing.
+    #[test]
+    fn the_buy_opens_the_ship_dealer_with_the_rows_order() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let opened_dealers = |ui: &mut Ui| {
+            let mut asked = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::OpenShipDealer(i) = *r
+                {
+                    asked.push(i);
+                }
+            });
+            asked
+        };
+        let id = opened(&mut ui);
+        let _ = opened_dealers(&mut ui);
+        let buy = ui
+            .widget::<NnShipTrader>(id)
+            .and_then(|w| w.buy_button)
+            .expect("the buy button");
+        if let Some(w) = ui.widget_mut::<NnShipTrader>(id) {
+            w.selected = 0;
+            w.row_indices[0] = 4;
+        }
+        let click = |msg: i32, from: NodeId| Property::FromChild {
+            msg,
+            from,
+            value: 0,
+        };
+        assert_eq!(ui.property(id, click(0x26, buy)), 1);
+        assert!(!ui.contains(id), "the window closes");
+        assert_eq!(opened_dealers(&mut ui), [4]);
+
+        let id = opened(&mut ui);
+        let _ = opened_dealers(&mut ui);
+        let frame = ui
+            .widget::<NnShipTrader>(id)
+            .and_then(|w| w.name_frames[0])
+            .expect("the row's frame");
+        if let Some(w) = ui.widget_mut::<NnShipTrader>(id) {
+            w.player_worth = 50;
+            w.row_indices[0] = 2;
+        }
+        assert_eq!(ui.property(id, click(0x27, frame)), 0, "too dear");
+        if let Some(w) = ui.widget_mut::<NnShipTrader>(id) {
+            w.player_worth = 1000;
+            w.row_status[0] = 1;
+        }
+        assert_eq!(ui.property(id, click(0x27, frame)), 0, "locked");
+        assert!(ui.contains(id) && opened_dealers(&mut ui).is_empty());
+        if let Some(w) = ui.widget_mut::<NnShipTrader>(id) {
+            w.row_status[0] = 0;
+        }
+        assert_eq!(ui.property(id, click(0x27, frame)), 1);
+        assert!(!ui.contains(id));
+        assert_eq!(opened_dealers(&mut ui), [2]);
     }
 }

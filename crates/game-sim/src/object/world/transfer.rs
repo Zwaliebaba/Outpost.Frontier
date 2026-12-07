@@ -336,6 +336,14 @@ impl World {
         self.systems.contains_key(&system)
     }
 
+    /// `PhySys::AnyActive`: whether any system's physics is started. In
+    /// single player the client and the server share these systems, so the
+    /// server's launch starts them before the client enters space.
+    #[must_use]
+    pub fn physics_any_active(&self) -> bool {
+        self.physics.any_active()
+    }
+
     /// `PhySys::RCBegin` on an object's body: the body follows a client's
     /// samples from now on (remote correction), starting from `position`,
     /// `orientation` and `velocity`; the angular velocity is not used, as
