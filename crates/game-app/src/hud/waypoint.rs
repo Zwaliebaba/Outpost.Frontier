@@ -582,6 +582,21 @@ pub fn render(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost, dt: f32,
     w.render(host, dt);
 }
 
+/// `HUD_Waypoint::GetWaypointEntry`: the live waypoint's entry, whether
+/// it is the player's own and its index; `None` when it is not active or
+/// its solar is gone.
+#[must_use]
+pub fn entry(ui: &Ui, world: &game_sim::object::World) -> Option<(bool, i32)> {
+    let w = ui
+        .registered()
+        .find_map(|id| ui.widget::<HudWaypoint>(id))?;
+    if !w.active {
+        return None;
+    }
+    world.find(w.object?)?;
+    Some((w.user, w.index))
+}
+
 /// The live, targeted waypoint's position (what `IsWaypointAt` compares).
 #[must_use]
 pub fn live_position(ui: &Ui, world: &game_sim::object::World) -> Option<Vector> {

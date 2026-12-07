@@ -348,6 +348,20 @@ impl<B: Backend + 'static> Engine<B> {
             .collect()
     }
 
+    /// The draws of the room's characters the last frame drew: each body's
+    /// levels, fog enable and lighting (`RoomControlLightObject`).
+    #[must_use]
+    pub fn room_character_draws(&self) -> Vec<super::RoomCharacterDraw> {
+        self.room_scene
+            .borrow()
+            .characters
+            .iter()
+            .flatten()
+            .filter(|c| c.lods.is_some())
+            .cloned()
+            .collect()
+    }
+
     /// The world bounds (least and greatest corner) of a deformable
     /// model's skinned parts as its last draw left them: each drawn part's
     /// skinned vertices through its root bone's pose, as the draw's
