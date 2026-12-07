@@ -8,12 +8,13 @@
 //! format, two line breaks, the base's infocard, then the infocard map's
 //! sections the player's visit flags allow: the base's goods, which the
 //! client draws the market for ([`base_goods`], [`set_goods`]), and the
-//! extra infocard) over what its owner gives it ([`HelpInput`]), slot 23's
+//! extra infocard), in space without a target the place (the system's
+//! name, ids 0x561 and the sector, then the zone the player is in with its
+//! infocard), over what its owner gives it ([`HelpInput`]), slot 23's
 //! close (0xEF02) and `SetProperty`'s close button
 //! (`NnMainButtonOnModalOpen`). Left for later (D1161): the ship's target
-//! (`ShowObjectInfo`, and the HUD target panel's refill), the text in space
-//! (the system, the sector and the zone) and a mission-created base's
-//! infocard.
+//! (`ShowObjectInfo`, and the HUD target panel's refill) and a
+//! mission-created base's infocard.
 
 use std::collections::BTreeMap;
 
