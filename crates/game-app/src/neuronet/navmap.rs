@@ -278,6 +278,9 @@ pub struct NavMapInput {
     /// The first route of `G_BestPaths` (`BestPathGetFirst`), `None` with
     /// an empty map.
     pub route: Option<BestPath>,
+    /// `G_bNavMapRouteChanged` as the count of its raises
+    /// ([`crate::best_path::BestPaths::route_generation`]).
+    pub route_generation: u32,
 }
 
 impl NavMapInput {
@@ -1262,6 +1265,9 @@ pub struct NeuroNetNavMap {
     pub object_tools_shown: bool,
     /// `LastWaypointCount` (-1 until `Update` first compares it).
     pub last_waypoint_count: i32,
+    /// The route count `RefreshObjectives` last saw: a different one in the
+    /// input is `G_bNavMapRouteChanged` set.
+    pub route_seen: u32,
     /// The `ButtonMover` base.
     pub mover: ButtonMover,
 }
@@ -1283,8 +1289,9 @@ impl NeuroNetNavMap {
     /// rows in the idle colour) or of the first route's records, shown
     /// with their texts, the rows after them hidden, and the scroll bar's
     /// range over the listed records. `G_bNavMapRouteChanged`, which it
-    /// clears, has no port store (D1170).
+    /// clears, is the route count it records ([`NavMapInput::route_generation`]).
     fn refresh_objectives(&mut self, ui: &mut Ui) {
+        self.route_seen = self.input.route_generation;
         let c = self.c.clone();
         let rows = objective_rows(
             ui,
@@ -1333,9 +1340,9 @@ impl NeuroNetNavMap {
     /// some and no best path with a text, else the best path; and on a new
     /// waypoint count the "clear all waypoints" button (hidden without
     /// waypoints or over the best path) and the rows again. The map's
-    /// waypoint and best-path markers, the mission zones they refresh,
-    /// the route-changed refresh (`G_bNavMapRouteChanged`) and
-    /// `BuildJumpLinks` (the universe view's) are D1170's.
+    /// waypoint and best-path markers, the mission zones they refresh and
+    /// `BuildJumpLinks` (the universe view's) are D1170's. A changed route
+    /// (`G_bNavMapRouteChanged`) refreshes the rows and the mission info.
     fn follow_objectives(&mut self, ui: &mut Ui) {
         let count = self.input.waypoint_count();
         let has_text = self.input.best_path_has_text();
@@ -1347,6 +1354,10 @@ impl NeuroNetNavMap {
                 self.best_path_objectives = true;
                 self.refresh_objectives(ui);
             }
+        }
+        if self.input.route_generation != self.route_seen {
+            self.refresh_objectives(ui);
+            self.refresh_mission_info(ui);
         }
         if count != self.last_waypoint_count {
             self.last_waypoint_count = count;
@@ -1907,6 +1918,25 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     })
 }
 
+/// The client's state for the open navigation maps, each frame, as the
+/// reference's map reads its globals: the input, each map keeping its
+/// briefing mode.
+pub fn refresh_input(ui: &mut Ui, input: &NavMapInput) {
+    let maps: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NeuroNetNavMap>(id).is_some())
+        .collect();
+    for id in maps {
+        if let Some(map) = ui.widget_mut::<NeuroNetNavMap>(id) {
+            let briefing = map.input.briefing;
+            map.input = NavMapInput {
+                briefing,
+                ..input.clone()
+            };
+        }
+    }
+}
+
 /// `WINFACTORY<NeuroNetNavMap>`.
 pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || {
@@ -2350,6 +2380,59 @@ mod tests {
             row_states(&ui, &c)[0].2.as_deref(),
             Some("OBJECTIVE 1\nDock at Manhattan")
         );
+    }
+
+    /// The open map reads the client's route each frame
+    /// ([`refresh_input`]), keeping its briefing mode; a changed route
+    /// (`G_bNavMapRouteChanged`, raised by `BestPathObjectivesChanged`)
+    /// lists the new route's records at the next update, and an unchanged
+    /// count leaves the rows as they are.
+    #[test]
+    fn a_changed_route_refreshes_the_rows() {
+        let mut ui = strings_ui();
+        let id = window(
+            &mut ui,
+            NavMapInput {
+                briefing: true,
+                route: Some(route(&[0xa], TEXT)),
+                ..NavMapInput::default()
+            },
+        );
+        let first = |ui: &Ui| {
+            let (c, _) = map(ui, id);
+            row_states(ui, &c)[0].2.clone()
+        };
+        assert_eq!(
+            first(&ui).as_deref(),
+            Some("OBJECTIVE 1\nDock at Manhattan")
+        );
+        // The first update's new waypoint count lists the rows once.
+        update(&mut ui, id);
+        // The client's route changes without a raise: the rows stay.
+        let mut input = NavMapInput {
+            route: Some(route(&[3], TEXT)),
+            ..NavMapInput::default()
+        };
+        refresh_input(&mut ui, &input);
+        update(&mut ui, id);
+        assert_eq!(
+            first(&ui).as_deref(),
+            Some("OBJECTIVE 1\nDock at Manhattan")
+        );
+        let w = ui.node(id).and_then(|n| n.widget()).unwrap();
+        assert!(
+            w.as_any()
+                .downcast_ref::<NeuroNetNavMap>()
+                .unwrap()
+                .input
+                .briefing,
+            "the map keeps its briefing mode"
+        );
+        // Raised: the new route's records.
+        input.route_generation = 1;
+        refresh_input(&mut ui, &input);
+        update(&mut ui, id);
+        assert_eq!(first(&ui).as_deref(), Some("Destroy the convoy"));
     }
 
     #[test]

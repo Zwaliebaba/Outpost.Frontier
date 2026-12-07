@@ -190,6 +190,11 @@ pub struct BestPaths {
     pub paths: BTreeMap<u32, BestPath>,
     /// `G_bNavMapRouteChanged`.
     pub nav_map_route_changed: bool,
+    /// How many times `BestPathObjectivesChanged` raised
+    /// `G_bNavMapRouteChanged`: a navigation map that has not seen the
+    /// count refreshes its objectives, which is how the reference's
+    /// `RefreshObjectives` clears the flag.
+    pub route_generation: u32,
     /// `G_bHudContactListRefreshRequested`.
     pub contact_list_refresh: bool,
     /// The story-star requests not yet taken.
@@ -352,6 +357,7 @@ impl BestPaths {
     /// and each record's one-shot requests queued and cleared.
     pub fn objectives_changed(&mut self, waypoints: &mut PlayerWaypoints) {
         self.nav_map_route_changed = true;
+        self.route_generation = self.route_generation.wrapping_add(1);
         self.contact_list_refresh = true;
         let Some(path) = self.paths.values_mut().next() else {
             return;

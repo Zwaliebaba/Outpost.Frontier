@@ -1000,6 +1000,7 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        crate::neuronet::navmap::refresh_input(ui, &self.panel_inputs.borrow().navmap);
     }
 
     /// The current room's camera (`FRoomRuntime::Camera`), when a room's
