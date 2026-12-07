@@ -978,10 +978,20 @@ def case_anim_aim_single():
     return ops
 
 
+def case_anim_late_start():
+    # PT7: a play from inside the animation with the heading kept (twist -1), as a scene script's
+    # START_MOTION with a start time does: on a body the walk has turned (its list dropped first),
+    # then on a fresh one; small walks show the root's heading from the first frame.
+    ops = model() + [play("Walk", flags=2)] + walks(0.2, 0.25) + ["destroyall"]
+    ops += [play("Walk", time=0.5, flags=0)] + walks(0.0333, 0.0333, 0.0667, 0.1, 0.2) + ["count"]
+    ops += ["destroyall", play("Walk", time=0.5, flags=2)] + walks(0.0333, 0.1) + ["count", "destroyall"]
+    return ops
+
+
 def anim_list():
     return [" ; ".join(case()) for case in (case_anim_loop, case_anim_once, case_anim_keys,
                                             case_anim_chain, case_anim_aim_chain,
-                                            case_anim_aim_single)]
+                                            case_anim_aim_single, case_anim_late_start)]
 
 
 def write_bytes(relative, data, check):
