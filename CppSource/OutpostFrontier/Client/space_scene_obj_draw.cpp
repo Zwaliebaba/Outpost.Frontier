@@ -1040,6 +1040,41 @@ namespace
     //               (the field), TEST AH,5 / JP -- strictly below clears the flag;
     // get_position (slot 0), then the routine(pos, radius, Camera (this
     //               method's own stack argument), +0x38, +0x3c, flag).
+    // Oracle instrumentation (PT15): an "objlight" record of each object whose draw lighting
+    // is applied -- its id, the radius and flag the light collection read, the D3DRS_AMBIENT
+    // the apply left and each light of the registered list as set on the device (type, the
+    // diffuse colour, position, direction in camera space, range and attenuation).
+    void OracleOnLighting(FClientGameobj* Go, float Radius, unsigned char Flag)
+    {
+        int Packed = 0;
+        NeuronRuntime::Pipeline->GetRenderState(D3DRS_AMBIENT, &Packed);
+        FD3dLight8 const* Lights[8] = {};
+        unsigned const Count = EngineLightOracleRegistered(Lights, 8);
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "objlight");
+        J.Uint("id", Go->get_id());
+        J.Float("radius", Radius);
+        J.Bool("flag", Flag != 0);
+        J.Uint("ambient", static_cast<unsigned>(Packed));
+        J.BeginArray("lights");
+        for (unsigned I = 0; I < Count; ++I)
+        {
+            FD3dLight8 const& L = *Lights[I];
+            J.BeginObject(nullptr);
+            J.Uint("type", static_cast<unsigned>(L.Type));
+            J.FloatArray("diffuse", L.Diffuse, 3);
+            J.FloatArray("pos", L.Position, 3);
+            J.FloatArray("dir", L.Direction, 3);
+            J.Float("range", L.Range);
+            float const Atten[3] = {L.Attenuation0, L.Attenuation1, L.Attenuation2};
+            J.FloatArray("atten", Atten, 3);
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleSceneRecord(J.Finish());
+    }
+
     void GameobjUpdateDrawLighting(FClientGameobj* Self, void* Camera)
     {
         Vector Center;
@@ -1054,6 +1089,8 @@ namespace
         Vector const& Pos = Self->get_position();
         StarSysApplyObjectLighting(&Pos.x, Radius, Camera, Self->DrawStateA, Self->DrawStateB,
                                    Flag);
+        if (OracleModeActive())
+            OracleOnLighting(Self, Radius, Flag);
     }
 
 
