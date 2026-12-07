@@ -1704,11 +1704,20 @@ fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
     link.receiver.player.space_next_state
 }
 
-/// The script camera's requests the receiver queued, each set up in
-/// order (`SetupSpaceScriptCamera`), and the installs they made applied.
+/// The space camera's requests the receiver queued, in order: a script
+/// camera set up (`SetupSpaceScriptCamera`), or a mode switched to
+/// (`RequestSpaceCameraMode`: `SwitchSpaceCameraMode(name, null)`, which
+/// attaches nothing), with the installs each made applied.
 pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &World) {
+    use crate::space_camera_script::SpaceCameraRequest;
     for request in std::mem::take(&mut link.receiver.player.space_scripts) {
-        app.setup_script_camera(world, &request);
+        match request {
+            SpaceCameraRequest::Script(request) => app.setup_script_camera(world, &request),
+            SpaceCameraRequest::Mode(name) => {
+                let _ = app.cameras.switch_mode(name);
+                app.apply_camera_installs(world);
+            }
+        }
     }
 }
 

@@ -1851,6 +1851,8 @@ struct ProbeOut {
     /// The player ship's position and directive at the end, when it has
     /// one.
     last: Option<([f32; 3], [i32; 3])>,
+    /// The space camera active at the end, and the letterbox's target.
+    camera: (Option<game_app::space_camera::SpaceCameraMode>, f32),
 }
 
 /// The new game's script for [`fly_probe`].
@@ -1907,6 +1909,7 @@ fn fly_probe_with(
             docked: true,
             headings: Vec::new(),
             last: None,
+            camera: (None, 0.0),
         };
     }
     println!("probe {name}");
@@ -2033,6 +2036,7 @@ fn fly_probe_with(
         ))
     };
     let mut frame = FrameState::default();
+    let mut camera = (None, 0.0);
     let press_at = 3200;
     let mut pressed = Vec::new();
     let mut headings = Vec::new();
@@ -2057,6 +2061,9 @@ fn fly_probe_with(
             &mut Viewer,
         );
         let f = cx.core.frame;
+        if let Some(app) = states.space_app() {
+            camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
+        }
         if name.starts_with("m01") {
             let comm = comm_summary(&mut cx);
             if comm != last_comm {
@@ -2195,6 +2202,7 @@ fn fly_probe_with(
         docked,
         headings,
         last,
+        camera,
     }
 }
 
@@ -2505,6 +2513,15 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         && (f64::from(at[2]) + 26410.0).abs() < 100.0;
     assert!(near, "com_prepcockpit moves the player: at {at:?}");
     assert_eq!(directive, [0, 0, 0], "the player is released");
+    // PT10, the owner's stall: `tm_releaseP1`'s `Act_RevertCam` reaches
+    // the client as `SendServerRevertCamera`, which leaves the opening's
+    // script camera and its letterbox for the player's camera.
+    let (mode, letterbox) = out.camera;
+    assert!(
+        mode.is_some_and(|m| m != game_app::space_camera::SpaceCameraMode::Script),
+        "the player's camera is back: {mode:?}"
+    );
+    assert_eq!(letterbox, 0.0, "the letterbox is gone");
 }
 
 #[test]
