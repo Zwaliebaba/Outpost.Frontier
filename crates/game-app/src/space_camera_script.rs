@@ -56,6 +56,18 @@ pub struct ScriptRequest {
     pub transform: Option<[f32; 12]>,
 }
 
+/// A request the receiver queues for the in-flight controller, taken in
+/// order: a script camera's setup (`SetupSpaceScriptCamera`, slot 62) or a
+/// camera mode by name (`RequestSpaceCameraMode`, slot 89's `"player"`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpaceCameraRequest {
+    /// `SetupSpaceScriptCamera(object, transform, name)`.
+    Script(ScriptRequest),
+    /// `RequestSpaceCameraMode(name)`: `SwitchSpaceCameraMode(name, null)`
+    /// once the controller exists.
+    Mode(&'static [u8]),
+}
+
 /// What activating or deactivating the camera asks of the client, in
 /// order.
 #[derive(Clone, Copy, Debug, PartialEq)]

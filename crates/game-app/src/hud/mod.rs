@@ -778,11 +778,20 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             }
             _ => (0, None),
         };
-        let nav = nav.as_mut();
         let hud_waypoint = player
             .world
             .as_deref()
             .and_then(|w| waypoint::live_position(ui, w));
+        let targets = match (player.world.as_deref(), nav.as_mut()) {
+            (Some(world), Some(nav)) => {
+                contact_list::source::waypoint_targets(world, objects, ship, nav, hud_waypoint)
+            }
+            _ => contact_list::rebuild::WaypointTargets {
+                hud_waypoint,
+                ..contact_list::rebuild::WaypointTargets::default()
+            },
+        };
+        let nav = nav.as_mut();
         let world = player.world.as_deref_mut();
         contact_list::prepare(
             ui,
@@ -790,6 +799,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             player.frame_time,
             single_player,
             ids,
+            targets,
             || match world {
                 Some(world) => {
                     let contacts = contact_list::source::WorldContacts::read(

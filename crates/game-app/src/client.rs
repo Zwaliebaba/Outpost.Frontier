@@ -132,6 +132,14 @@ pub trait Interface {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
     }
+    /// `f` on the engine's particle effects as the scene scripts' particle
+    /// systems use them (`FSceneScriptPsys`); `None` without an engine.
+    fn with_script_psys(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut dyn crate::base::script_psys::PsysEngine>),
+    ) {
+        f(None);
+    }
     /// `f` on the engine's models of the space scene (P5.4c: the star
     /// sphere and the objects' models); nothing without an engine.
     fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
@@ -293,6 +301,12 @@ impl<B: Backend + 'static> Interface for Engine<B> {
         let mut fx = crate::fx_host::EngineHosts(self.effects_host());
         f(&mut fx);
     }
+    fn with_script_psys(
+        &mut self,
+        f: &mut dyn FnMut(Option<&mut dyn crate::base::script_psys::PsysEngine>),
+    ) {
+        f(Some(self));
+    }
     fn with_scene(&mut self, f: &mut dyn FnMut(&mut dyn crate::space_scene::SceneModels)) {
         f(self);
     }
@@ -395,6 +409,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's host's own parts (the rooms' scene-script
     /// module, the reads' reports, `rand`).
     pub location_parts: crate::base::location_host::LocationParts,
+    /// The scene scripts' particle systems on the engine.
+    pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
     /// `space_letterbox.cpp`).
     pub cinema: crate::cinema::Cinema,
@@ -632,6 +648,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
+                script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
                 nn_voice: crate::nn_voice::NnVoice::default(),
@@ -930,6 +947,18 @@ impl<C: Clock> ClientCore<'_, C> {
         let base_id = self.location.current_base;
         let space_system = self.link.as_ref().map_or(0, space_state::player_system);
         let world = self.session.as_deref().map(|s| s.world_ref());
+        // In space, the player's ship's position (`GetPlayerObjRW`).
+        let player_position = if docked {
+            None
+        } else {
+            self.link.as_ref().zip(world).and_then(|(link, world)| {
+                let (_, object) = link
+                    .receiver
+                    .objects
+                    .find(link.receiver.player.character_id, 1)?;
+                crate::objects::ObjectView::pose(world, object).map(|p| p.position)
+            })
+        };
         let frame = crate::neuronet::panel_sources::PanelFrame {
             data: world.map(|w| w.data()),
             source: world.and_then(|w| w.data_source()),
@@ -940,6 +969,7 @@ impl<C: Clock> ClientCore<'_, C> {
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
             space_system,
+            player_position,
             ship_model: Some(&self.ship_model),
             single_player: !self.multiplayer,
             vibes: world.map(game_sim::object::World::vibe_store),
@@ -3190,6 +3220,22 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
     fn take_pending_state(&mut self) -> Option<i32> {
         self.core.pending_state.take().map(u32::cast_signed)
+    }
+    /// The particle commands the frame's sequences queued, applied to the
+    /// engine's effects before the frame is drawn.
+    fn end_client_frame(&mut self) {
+        let commands = std::mem::take(&mut *self.core.location_parts.sequences.psys.borrow_mut());
+        if commands.is_empty() {
+            return;
+        }
+        let effects = self.core.weapon_data().effects;
+        let runner = &mut self.core.script_psys;
+        let mut commands = Some(commands);
+        self.interface.with_script_psys(&mut |engine| {
+            if let Some(commands) = commands.take() {
+                runner.apply(commands, &effects, engine);
+            }
+        });
     }
     fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
         let (id, auto_save, fade) = self.core.services.borrow_mut().queued_load.take()?;
