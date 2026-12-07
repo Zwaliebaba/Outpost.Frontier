@@ -218,6 +218,7 @@ fn resolve_character(
     room: Option<u32>,
     characters: &SharedSequenceCharacters,
     leftovers: &SharedLeftovers,
+    deforms: &SharedDeforms,
     bind_mode: i32,
     keep_own: bool,
     template: &[u8],
@@ -226,7 +227,8 @@ fn resolve_character(
 ) -> Option<SharedCharacter> {
     let take = |c: SharedCharacter| {
         if let Some(doomed) = c.borrow_mut().take_over_for_script(keep_own) {
-            leftovers.borrow_mut().doomed.push(doomed);
+            let at = deforms.borrow().len();
+            leftovers.borrow_mut().doomed.push((doomed, at));
         }
         Some(c)
     };
@@ -600,7 +602,11 @@ pub type SharedSequenceCharacters = Rc<RefCell<SequenceCharacters>>;
 /// characters deleted with their sequence, whose bodies the host destroys.
 #[derive(Debug, Default)]
 pub struct Leftovers {
-    pub doomed: Vec<SequenceId>,
+    /// The own scripts a take-over destroyed, each with the length the
+    /// deformable queue had at the take-over: their teardown's body
+    /// commands go there, ahead of what the taking script queued after,
+    /// as `TakeOverForScript` destroys them at once (`DestroySequence`).
+    pub doomed: Vec<(SequenceId, usize)>,
     pub dead: Vec<SharedCharacter>,
 }
 
@@ -1153,6 +1159,7 @@ impl GfScript {
                         sc.room,
                         sc.characters,
                         sc.leftovers,
+                        sc.deforms,
                         self.bind_mode,
                         self.field_55,
                         snap.template_name.unwrap_or_default(),
@@ -2509,14 +2516,9 @@ impl ScriptManager {
                 at += 1;
             }
             // A take-over during the step destroyed those own scripts.
-            let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
-            for d in doomed {
-                if let Some(p) = self.sequences.iter().position(|(i, _)| *i == d) {
-                    let (_, mut sequence) = self.sequences.remove(p);
-                    sequence.release(cx.host);
-                    if p < at {
-                        at -= 1;
-                    }
+            for p in self.release_doomed(cx.host) {
+                if p < at {
+                    at -= 1;
                 }
             }
         }
@@ -2576,10 +2578,32 @@ impl ScriptManager {
     /// (a sequence played by the room or a character): stopped and taken
     /// out.
     pub fn reap(&mut self, host: &mut dyn SequenceHost) {
-        let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
-        for d in doomed {
-            self.destroy_sequence(d, host);
+        let _ = self.release_doomed(host);
+    }
+
+    /// The doomed own scripts stopped and taken out, latest take-over
+    /// first; the body commands each teardown queues are moved to where
+    /// its take-over left the deformable queue, so a character's own
+    /// motions end before the taking script's begin. The list positions
+    /// the released sequences had.
+    fn release_doomed(&mut self, host: &mut dyn SequenceHost) -> Vec<usize> {
+        let mut doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
+        doomed.sort_by_key(|&(_, at)| std::cmp::Reverse(at));
+        let mut removed = Vec::new();
+        for (id, at) in doomed {
+            let Some(p) = self.sequences.iter().position(|(i, _)| *i == id) else {
+                continue;
+            };
+            let before = self.deforms.borrow().len();
+            let (_, mut sequence) = self.sequences.remove(p);
+            sequence.release(host);
+            let mut queue = self.deforms.borrow_mut();
+            let added: Vec<DeformCommand> = queue.drain(before..).collect();
+            let at = at.min(before);
+            queue.splice(at..at, added);
+            removed.push(p);
         }
+        removed
     }
 
     /// The characters deleted with their sequences, whose bodies the
