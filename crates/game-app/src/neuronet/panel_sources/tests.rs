@@ -498,3 +498,41 @@ fn in_space_the_help_gets_the_smallest_known_named_zone_holding_the_ship() {
         (None, None)
     );
 }
+
+/// Docked at a base whose system has no object for it, the help takes a
+/// mission-created base's infocard (`LoadMissionCreatedSolars`), with no
+/// visit bits; a base with neither has none.
+#[test]
+fn a_mission_created_base_gives_the_help_its_infocard() {
+    let (mut data, mut files) = world();
+    let other = create_id(b"Li01_99_Base");
+    data.universe.bases.insert(
+        other,
+        Base {
+            nickname_id: other,
+            strid_name: 0x3002,
+            system: create_id(SYSTEM),
+            ..Base::default()
+        },
+    );
+    files.0.insert(
+        MISSION_CREATED_SOLARS_INI.to_vec(),
+        b"[MissionCreatedSolar]\nbase = Li01_99_Base\npos = 0, 0, 0\nids_info = 5000\n".to_vec(),
+    );
+    let (player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    let frame = |base: u32| PanelFrame {
+        base_id: base,
+        ..docked(&data, &files, &player, &market, 1)
+    };
+    sources.fill(&frame(other), &mut inputs);
+    assert_eq!(inputs.help.base_ids_info, 5000);
+    assert_eq!(inputs.help.visit_flags, 0);
+    // The system object's infocard comes first.
+    sources.fill(&frame(create_id(BASE)), &mut inputs);
+    assert_eq!(inputs.help.base_ids_info, 4660);
+    let none = create_id(b"Li01_98_Base");
+    sources.fill(&frame(none), &mut inputs);
+    assert_eq!(inputs.help.base_ids_info, 0);
+}
