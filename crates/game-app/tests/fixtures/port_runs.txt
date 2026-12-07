@@ -66,8 +66,8 @@ port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
 # 2026-12-04): Juni clicked by her idle script in the bar (where the save has her still to
 # select) and in the Equipment room, her offer accepted, Cityscape's pop-up closed, the launch and
-# 6000 frames of space, with the IClient calls and a roomview record (the Gf camera pool's active
-# slot and the Gf object ship's instance) every 15 frames of the launch script (PT4). Compared to
+# 6000 frames of space, with the IClient calls and a scene record (the space camera and the
+# objects the draw looked at) every 5 frames of each client's launch into space (PT4). Compared to
 # the `cityscape` dump: at the launch (RoomControl2) the C++ client enters the mission briefing (client state 8, frame 10343 in run
 # 47491247582) and waits there for the player to continue, which the script does not do; the
 # port's briefing is not ported and leaves for space at once (D1431).

@@ -609,6 +609,8 @@ impl OracleScript {
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
+            // PT4: the last space scene's records alone.
+            "scene" => self.dump(host, rest, false, false, "script"),
             "objview" => {
                 // `DoObjView(label)` (PT5): one record per client object of
                 // buckets 7, 9 and 10, into the layout stream.
@@ -744,7 +746,7 @@ impl OracleScript {
             }
             let (command, rest) = first_word(text);
             match command {
-                "dump" | "shot" => return true,
+                "dump" | "shot" | "scene" => return true,
                 "wait" => {
                     if let Some(n) = parse_unsigned(rest) {
                         at = at.saturating_add(n);
@@ -1117,6 +1119,36 @@ mod tests {
                 r#"{"rec":"spacecam"}"#,
                 r#"{"rec":"spaceobj"}"#,
             ]
+        );
+    }
+
+    /// `scene` writes the last space scene's records under its dump head
+    /// with neither tree nor screenshot, and makes the port draw before it
+    /// as a screenshot does (PT4).
+    #[test]
+    fn a_scene_line_writes_the_scene_alone() {
+        let script = "wait 2\nscene launch-5\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        assert!(s.shot_within(3), "the frames before it are drawn");
+        s.frame_tick(&mut h); // frame 1: wait 2
+        s.frame_tick(&mut h); // frame 2
+        s.scene_begin();
+        s.scene_record("{\"rec\":\"spaceobj\"}".into());
+        s.frame_tick(&mut h); // frame 3: the scene line
+        assert_eq!(
+            s.scene_dumps(),
+            [
+                r#"{"frame":3,"rec":"scenedump","dump":1,"label":"launch-5","drawn":2,"records":1}"#,
+                r#"{"rec":"spaceobj"}"#,
+            ]
+        );
+        assert!(
+            s.session()
+                .iter()
+                .any(|l| l.contains(r#""rec":"dump""#) && l.contains(r#""tree":false,"shot":null"#)),
+            "{:?}",
+            s.session()
         );
     }
 

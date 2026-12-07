@@ -1121,6 +1121,13 @@ namespace
             Dump(Rest, false, true, "script");
             return true;
         }
+        // PT4: the last space scene's records (the camera and each object the draw looked
+        // at) with neither tree nor screenshot.
+        if (Command == "scene")
+        {
+            Dump(Rest, false, false, "script");
+            return true;
+        }
         if (Command == "roomview")
         {
             WriteRoomView(Rest);
