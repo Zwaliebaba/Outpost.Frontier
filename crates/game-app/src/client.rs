@@ -1373,6 +1373,7 @@ impl<C: Clock> ClientCore<'_, C> {
             nn_voice_requests: &mut self.nn_voice_requests,
             rand: &mut self.location_parts.rand,
             ship_packages: &mut self.ship_packages,
+            panel_inputs: &self.panel_inputs,
         }
     }
 }
@@ -1415,6 +1416,11 @@ pub enum ClientRequest {
     /// ([`crate::neuronet::inventory::set_ship_package`]) in the frame's
     /// model step.
     ShipPackage { window: NodeId, good_id: u32 },
+    /// The ship trader's buy (`NavBarOpenDealer(index)`): the ship dealer
+    /// opened with the base market's `index`-th ship package
+    /// ([`crate::base::nav_services::open_ship_dealer`]) over the
+    /// inventory's input.
+    OpenShipDealer(i32),
     /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
     /// `FadeIn(true)`, which the client's frame takes after the interface's
     /// update.
@@ -1568,6 +1574,8 @@ pub struct RequestParts<'p> {
     /// The ship dealer's package requests, served in the frame's model
     /// step ([`ClientContext::serve_ship_packages`]).
     pub ship_packages: &'p mut Vec<(NodeId, u32)>,
+    /// The panels' inputs (the ship dealer's open reads the inventory's).
+    pub panel_inputs: &'p RefCell<crate::neuronet::PanelInputs>,
 }
 
 impl RequestParts<'_> {
@@ -1897,6 +1905,10 @@ impl RequestParts<'_> {
             ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
             ClientRequest::ShipPackage { window, good_id } => {
                 self.ship_packages.push((window, good_id));
+            }
+            ClientRequest::OpenShipDealer(index) => {
+                let input = self.panel_inputs.borrow().inventory.clone();
+                crate::base::nav_services::open_ship_dealer(ui, index, &input);
             }
             ClientRequest::HelpGoods {
                 window,
@@ -3293,6 +3305,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             nn_voice_requests: &mut core.nn_voice_requests,
             rand: &mut core.location_parts.rand,
             ship_packages: &mut core.ship_packages,
+            panel_inputs: &core.panel_inputs,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
