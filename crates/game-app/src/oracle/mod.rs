@@ -198,6 +198,14 @@ pub trait OracleDevice {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
     }
+    /// The engine's `GetInstancePosition` and `GetInstanceOrientation` of
+    /// `instance` (row-major); none without an engine (the default).
+    fn instance_pose(
+        &mut self,
+        _instance: neuron_core::scene::InstanceId,
+    ) -> Option<([f32; 3], [f32; 9])> {
+        None
+    }
 }
 
 /// The device of a client without an engine or a window: no scene to
@@ -240,6 +248,9 @@ pub struct ClientHost<'a> {
     pub server_tick_paused: bool,
     /// The gates the last `command` left.
     pub gates: Option<script::CmdGates>,
+    /// The Gf ship's instance on its pad (`GfObjectShip`), for the
+    /// `roomview` record.
+    pub room_ship: Option<neuron_core::scene::InstanceId>,
     /// The client's server of the windows' requests (decision O70): what a
     /// line's click or row made a window ask is served before the next
     /// line, and a command's after each handler, as the reference's window
@@ -367,8 +378,17 @@ impl ClientHost<'_> {
 }
 
 impl script::OracleHost for ClientHost<'_> {
+    /// The record's state; without a script's `PlayerShip` compound the
+    /// ship's pose is the Gf ship's instance on its pad (`WriteRoomView`
+    /// reads `GfObjectShip()`'s engine instance whenever there is one).
     fn room_view(&mut self) -> Option<script::RoomView> {
-        self.room_view.clone()
+        let mut view = self.room_view.clone()?;
+        if view.ship.is_none()
+            && let Some(instance) = self.room_ship
+        {
+            view.ship = self.device.instance_pose(instance);
+        }
+        Some(view)
     }
     fn obj_views(&mut self) -> Vec<script::ObjView> {
         self.obj_views.clone()
@@ -535,12 +555,63 @@ mod tests {
             in_transition: false,
             server_tick_paused: false,
             gates: None,
+            room_ship: None,
             serve: None,
             room_view: None,
             obj_views: Vec::new(),
             layout: None,
             frame: 0,
         })
+    }
+
+    /// A device whose engine holds one instance with a known pose.
+    struct PoseDevice;
+
+    impl OracleDevice for PoseDevice {
+        fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn post_key(&mut self, _: u32) -> bool {
+            false
+        }
+        fn instance_pose(
+            &mut self,
+            instance: neuron_core::scene::InstanceId,
+        ) -> Option<([f32; 3], [f32; 9])> {
+            (instance.index() == 7)
+                .then_some(([57.44, 4.24, -62.57], [1., 0., 0., 0., 1., 0., 0., 0., 1.]))
+        }
+    }
+
+    #[test]
+    fn the_room_view_takes_the_pad_ships_pose_without_a_script_compound() {
+        let out = std::env::temp_dir();
+        let mut device = PoseDevice;
+        let pad = neuron_core::scene::InstanceId::from_index(7);
+        with_host(&mut device, &out, |host| {
+            // Outside a base: no record state, the pad ship is not read.
+            host.room_ship = Some(pad);
+            assert_eq!(script::OracleHost::room_view(host), None);
+            // In a base with no script compound: the pad ship's pose.
+            host.room_view = Some(script::RoomView {
+                slot: -1,
+                ..script::RoomView::default()
+            });
+            let view = script::OracleHost::room_view(host).unwrap();
+            assert_eq!(view.slot, -1);
+            assert_eq!(view.ship.unwrap().0, [57.44, 4.24, -62.57]);
+            // A script's compound pose is kept.
+            let compound = ([1.0, 2.0, 3.0], [0.0; 9]);
+            host.room_view = Some(script::RoomView {
+                slot: 0,
+                camera: None,
+                ship: Some(compound),
+            });
+            assert_eq!(
+                script::OracleHost::room_view(host).unwrap().ship,
+                Some(compound)
+            );
+        });
     }
 
     #[test]

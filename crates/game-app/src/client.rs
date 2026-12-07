@@ -230,6 +230,20 @@ impl<B: Backend + 'static> crate::oracle::OracleDevice for EngineOracleDevice<'_
     fn screenshot(&mut self, name: &str) -> Option<Vec<u8>> {
         (self.screenshot)(name).ok()
     }
+    fn instance_pose(
+        &mut self,
+        instance: neuron_core::scene::InstanceId,
+    ) -> Option<([f32; 3], [f32; 9])> {
+        let scene = self.engine.as_deref()?.scene_handle();
+        let p = scene.instance_position(Some(instance));
+        let r = scene.instance_orientation(Some(instance)).m;
+        Some((
+            [p.x, p.y, p.z],
+            [
+                r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2],
+            ],
+        ))
+    }
     #[cfg(windows)]
     fn post_key(&mut self, vk: u32) -> bool {
         neuron_client::platform::window::post_key(vk)
@@ -3185,6 +3199,13 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
         let room_view = oracle_room_view(&core.location_parts, core.location.current_base);
+        let room_ship = room_view.as_ref().and_then(|_| {
+            core.location_parts
+                .runtimes
+                .values()
+                .find_map(crate::base::script_sequence::runtime_player_ship)
+                .flatten()
+        });
         let obj_views = if run.script.upcoming("objview") {
             oracle_obj_views(core.link.as_ref(), core.session.as_deref())
         } else {
@@ -3233,6 +3254,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 in_transition,
                 server_tick_paused,
                 gates: None,
+                room_ship,
                 serve: Some(&mut serve),
                 room_view: room_view.clone(),
                 obj_views: obj_views.clone(),
