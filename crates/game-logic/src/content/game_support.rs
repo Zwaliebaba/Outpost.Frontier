@@ -194,7 +194,6 @@ pub fn handle_message(cx: &mut Cx<'_>, _id: ControllerId, message: &mut Controll
         } => target_changed(cx, *ship, *death_sequence),
         ControllerMessage::SpaceEnter { player, .. } => {
             let player = *player;
-            eprintln!("PT18DBG gamesupport player_launch {player}");
             player_launch(cx, player);
         }
         ControllerMessage::RequestPlayerStats { player } => {

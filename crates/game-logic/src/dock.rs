@@ -854,7 +854,6 @@ pub fn player_launch(cx: &mut Cx<'_>, ship_id: u32, session: u32) {
         .ship_archetype_hardpoint(archetype, b"HpMount")
         .map_or(Vector::ZERO, |t| t.translation);
     let launch = launch_position(cx, session);
-    eprintln!("PT18DBG launch_position obj {} kind {} pos {:?}", launch.object, launch.kind, launch.position);
     let orient = quaternion_to_matrix(&launch.orientation);
     let offset = neuron_core::math::transform_matrix(&orient, hp_pos);
     let sub = |a: f32, b: f32| (f64::from(a) - f64::from(b)) as f32;
@@ -922,7 +921,6 @@ pub fn player_launch(cx: &mut Cx<'_>, ship_id: u32, session: u32) {
         if cx.world.config().single_player {
             cx.world.beam_object(h, position, orient);
         }
-        eprintln!("PT18DBG created at {:?} after beam {:?}", position, cx.world.get(h).map(|o| o.engine.position));
     }
     if let Some(slot) = cx.logic.players.get_mut(session) {
         slot.ship_object_id = ship_id;
