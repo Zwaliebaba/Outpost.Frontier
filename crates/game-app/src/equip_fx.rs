@@ -493,6 +493,15 @@ fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> Equ
         let cruise = (cruise != 0)
             .then(|| spawn_on_host(cx, cruise, watch, part, local))
             .flatten();
+        // An NPC's `trail_effect` is the 0x90 cruise effect
+        // (`ParticleEffectCreateCruise`, its intensity 1.0); the player's
+        // `trail_effect_player` a plain one (D1435).
+        if !player
+            && let Some(id) = cruise.and_then(|c| c.particle)
+            && let Some(p) = cx.effects.particles.get_mut(id)
+        {
+            p.cruise = Some(1.0);
+        }
         nozzles.push(EngineNozzleFx {
             sub_obj_id,
             flame,
