@@ -622,6 +622,23 @@ pub struct NnInventory {
     pub field_9f4: bool,
     /// `NN_Dealer +0x990`.
     pub base_feeling: f32,
+    /// `NN_Dealer +0x97c`: the ship package shown (`ShowShipPackage`).
+    pub field_97c: u32,
+    /// `NN_Dealer +0x9f8`: the package's hull's price at the base, truncated.
+    pub field_9f8: i32,
+}
+
+/// What the client resolves of a ship package for the ship dealer
+/// ([`set_ship_package`]): the package good, its hull's ship archetype with
+/// its model, the package's first addon list as rows and the hull's price
+/// at the base.
+#[derive(Clone, Debug)]
+pub struct ShipPackage {
+    pub good_id: u32,
+    pub ship_arch_id: u32,
+    pub model: Rc<super::ship_hardpoints::ShipModel>,
+    pub addons: Vec<LoadoutRow>,
+    pub hull_price: i32,
 }
 
 fn prop(ui: &mut Ui, id: Option<NodeId>, property: Property<'_>) {
@@ -2163,6 +2180,18 @@ impl NnInventory {
     fn load_ship(&mut self, ui: &mut Ui) {
         let model = Rc::clone(&self.input.ship_model);
         let loadout = self.input.loadout.clone();
+        self.load_ship_from(ui, &loadout, &model);
+    }
+
+    /// `FInventoryShipModel::LoadShip(source)`: [`Self::load_ship`] with
+    /// `source`'s items on the hull `model` (the window's `ShipArchId`'s;
+    /// another archetype's leaves the view empty).
+    fn load_ship_from(
+        &mut self,
+        ui: &mut Ui,
+        loadout: &[LoadoutRow],
+        model: &Rc<super::ship_hardpoints::ShipModel>,
+    ) {
         let ship = self.ship_arch_id;
         self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
         if ship == 0 {
@@ -2174,10 +2203,33 @@ impl NnInventory {
         if model.ship_arch_id == ship {
             self.with_ship_view(ui, |view| {
                 *view = model.view();
-                view.load_equipment(attached_hardpoints(&loadout));
+                view.load_equipment(attached_hardpoints(loadout));
             });
         }
-        self.sort_from(ui, &loadout);
+        self.sort_from(ui, loadout);
+    }
+
+    /// `NnDealer::ShowShipPackage(good)`: only the ship dealer (trade mode
+    /// 2) shows packages; no ship until the package resolves, the
+    /// partner's filter, then the client is asked for the package (its
+    /// hull's model, its first addon list and the hull's price), which
+    /// [`set_ship_package`] shows.
+    fn show_ship_package(&mut self, ui: &mut Ui, id: NodeId, good_id: u32) {
+        if self.trade_mode != 2 {
+            return;
+        }
+        self.ship_arch_id = 0;
+        if let Some(mode) = self
+            .inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .map(|i| i.mode)
+        {
+            self.mode = mode;
+        }
+        ui.request(crate::client::ClientRequest::ShipPackage {
+            window: id,
+            good_id,
+        });
     }
 
     /// `FInventoryShipModel::SortFrom(source)`: the window's list replaced
@@ -4599,16 +4651,18 @@ fn set_input(ui: &mut Ui, id: NodeId, input: &InventoryInput) {
     }
 }
 
-/// `NnInventoryOpenDealer(trade_mode, ..., 0)`: the inventory under the
-/// bar's inventory button `panel_button` (made unless there is one), the
-/// dealer next to it in `trade_mode` (1 commodities, 3 equipment), both
-/// bound and opened. `None` when a dealer is up or a window cannot be made.
+/// `NnInventoryOpenDealer(trade_mode, ..., package)`: the inventory under
+/// the bar's inventory button `panel_button` (made unless there is one),
+/// the dealer next to it in `trade_mode` (1 commodities, 2 ships, 3
+/// equipment), both bound and opened; then the dealer shows the ship
+/// package `package` (property 0x13, the ship dealer's only). `None` when a dealer is up or a window cannot be made.
 /// The panel's origin ([`DEALER_PANEL_ORIGIN`]) and the info-card layout
 /// are the bar's (D1135). Each window gets `input` as the factory makes it.
 pub fn open_dealer(
     ui: &mut Ui,
     panel_button: NodeId,
     trade_mode: i32,
+    package: u32,
     input: &InventoryInput,
 ) -> Option<NodeId> {
     if ui.find_by_name(DEALER).is_some() {
@@ -4651,8 +4705,30 @@ pub fn open_dealer(
         flags_and(ui, Some(dealer), 0xfc);
     }
     let _ = with_window(ui, Some(inventory), |i, ui, id| i.open(ui, id));
-    // Property 0x13 (the ship package) is the ship dealer's (D1148).
+    // Property 0x13: the dealer's `ShowShipPackage(package)` (the ship
+    // dealer's only).
+    if let Some(dealer) = ui.find_by_name(DEALER) {
+        let _ = with_window(ui, Some(dealer), |d, ui, id| {
+            d.show_ship_package(ui, id, package);
+        });
+    }
     Some(inventory)
+}
+
+/// The ship package the client resolved for the ship dealer `id`
+/// (`ShowShipPackage`'s rest): the package kept, the hull's archetype, the
+/// package's addons loaded on its model (`Ship.LoadShip(&Addons, 0)`) and
+/// the hull's price.
+pub fn set_ship_package(ui: &mut Ui, id: NodeId, package: ShipPackage) {
+    let _ = with_window(ui, Some(id), |d, ui, _| {
+        if d.trade_mode != 2 {
+            return;
+        }
+        d.field_97c = package.good_id;
+        d.ship_arch_id = package.ship_arch_id;
+        d.load_ship_from(ui, &package.addons, &package.model);
+        d.field_9f8 = package.hull_price;
+    });
 }
 
 /// The bar's make of the player's own inventory (`NN_MainButton::OnScaleFinished`
@@ -4753,7 +4829,7 @@ mod tests {
             .find_by_name(b"NNInventoryButton")
             .expect("the bar's inventory button");
         let inventory =
-            open_dealer(&mut ui, button, 3, &InventoryInput::default()).expect("NN_Inventory");
+            open_dealer(&mut ui, button, 3, 0, &InventoryInput::default()).expect("NN_Inventory");
         let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
         panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
         fn get(ui: &Ui, id: NodeId) -> &NnInventory {
@@ -4811,7 +4887,7 @@ mod tests {
             .find_by_name(b"NNInventoryButton")
             .expect("the bar's inventory button");
         let inventory =
-            open_dealer(&mut ui, button, 1, &InventoryInput::default()).expect("NN_Inventory");
+            open_dealer(&mut ui, button, 1, 0, &InventoryInput::default()).expect("NN_Inventory");
         let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
         panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
         fn get(ui: &Ui, id: NodeId) -> &NnInventory {
@@ -5021,6 +5097,94 @@ mod tests {
             ammo: None,
             hardpoint: None,
         }
+    }
+
+    /// `ShowShipPackage`: only the ship dealer asks the client for the
+    /// package, with no ship until it resolves and the partner's filter;
+    /// the answer shows the hull with the package's addons on the hull's
+    /// model, keeps the package and the hull's price.
+    #[test]
+    fn the_ship_dealer_shows_the_packages_hull_and_addons() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let mut partner = NnInventory::new_inventory();
+        partner.mode = 2;
+        let partner_id = ui.alloc(Some(Box::new(partner)));
+        let view = ui.alloc(Some(Box::new(ShipViewControl::default())));
+        let mut dealer = NnInventory::new_dealer();
+        dealer.trade_mode = 3;
+        dealer.inventory = Some(partner_id);
+        dealer.ship_view = Some(view);
+        dealer.ship_arch_id = 5;
+        let id = ui.alloc(Some(Box::new(dealer)));
+        let requests = |ui: &mut Ui| {
+            let mut asked = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                    asked.push(*r);
+                }
+            });
+            asked
+        };
+        let _ = with_window(&mut ui, Some(id), |d, ui, id| {
+            d.show_ship_package(ui, id, 77)
+        });
+        assert!(
+            requests(&mut ui).is_empty(),
+            "the equipment dealer shows none"
+        );
+        assert_eq!(ui.widget::<NnInventory>(id).unwrap().ship_arch_id, 5);
+
+        ui.widget_mut::<NnInventory>(id).unwrap().trade_mode = 2;
+        let _ = with_window(&mut ui, Some(id), |d, ui, id| {
+            d.show_ship_package(ui, id, 77)
+        });
+        assert_eq!(
+            requests(&mut ui),
+            [crate::client::ClientRequest::ShipPackage {
+                window: id,
+                good_id: 77
+            }]
+        );
+        let d = ui.widget::<NnInventory>(id).unwrap();
+        assert_eq!(
+            (d.ship_arch_id, d.mode),
+            (0, 2),
+            "no ship yet, the partner's filter"
+        );
+
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.hardpoint = Some(b"HpWeapon01".to_vec());
+        gun.equipped = true;
+        if let Some(g) = gun.view.arch_good.as_mut() {
+            g.visual_attachment = true;
+        }
+        let bay = cargo(2, 31, 3, 7);
+        set_ship_package(
+            &mut ui,
+            id,
+            ShipPackage {
+                good_id: 77,
+                ship_arch_id: 9,
+                model: Rc::new(super::super::ship_hardpoints::ShipModel {
+                    ship_arch_id: 9,
+                    legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
+                    names: vec![b"HpWeapon01".to_vec()],
+                }),
+                addons: vec![gun, bay],
+                hull_price: 12_000,
+            },
+        );
+        let d = ui.widget::<NnInventory>(id).unwrap();
+        assert_eq!((d.field_97c, d.ship_arch_id, d.field_9f8), (77, 9, 12_000));
+        let mut ids: Vec<u16> = d.ship_loadout.iter().map(|r| r.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2], "the package's addons are the dealer's list");
+        let hardpoints = ui.widget::<ShipViewControl>(view).unwrap();
+        assert_eq!(
+            hardpoints.hardpoints.summary(),
+            [(b"HpWeapon01".to_vec(), true)],
+            "the gun on the hull's hardpoint"
+        );
     }
 
     /// A window with the player's ship: two weapon hardpoints, a gun on

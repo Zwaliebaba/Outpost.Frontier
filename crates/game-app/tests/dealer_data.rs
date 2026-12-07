@@ -318,7 +318,7 @@ fn dealer_windows(
     let button = ui
         .find_by_name(b"NNInventoryButton")
         .expect("the bar's inventory button");
-    let inventory = inventory::open_dealer(ui, button, trade, input).expect("NN_Inventory");
+    let inventory = inventory::open_dealer(ui, button, trade, 0, input).expect("NN_Inventory");
     let dealer = ui.find_by_name(inventory::DEALER).expect("NN_Dealer");
     ui.update_all(1.0 / 30.0);
     ui.draw_all(&mut QuadHost::default());
