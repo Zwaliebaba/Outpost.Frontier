@@ -119,7 +119,9 @@ fn report_buttons(label: &str, port: &[String], cpp: &[String]) {
     }
 }
 
-fn report(file: &str, port: &compare::Masked, cpp: &compare::Masked) -> bool {
+/// The comparison of one file's records, printed with at most `shown`
+/// differing records; true when equal.
+fn report_up_to(file: &str, port: &compare::Masked, cpp: &compare::Masked, shown: usize) -> bool {
     println!(
         "{file} masks: port {}; C++ {}",
         port.summary(),
@@ -145,7 +147,7 @@ fn report(file: &str, port: &compare::Masked, cpp: &compare::Masked) -> bool {
         .zip(cpp)
         .enumerate()
         .filter(|(_, (a, b))| a != b)
-        .take(8)
+        .take(shown)
     {
         println!("  record {i}:\n    port: {a}\n    C++:  {b}");
     }
@@ -312,12 +314,19 @@ fn compare_stream(
         lines,
         ..compare::Masked::default()
     };
-    let _ = report(
+    let _ = report_up_to(
         &format!("{file} to frame {cpp_until}"),
         &wrapped(port_records),
         &wrapped(cpp_records),
+        shown(judged),
     );
     verdict.passes()
+}
+
+/// The differing records a comparison prints: 8 for a judged run, 64 for
+/// a reported one (a play-test trace lists them all).
+fn shown(judged: bool) -> usize {
+    if judged { 8 } else { 64 }
 }
 
 /// One port run against its C++ run; true when every comparison is equal.
@@ -339,10 +348,11 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask], judged: bool) 
     };
     let port_upto =
         labelled_dump(&port_session, &run.until).map_or(port_session.len(), |(i, _)| i + 1);
-    let mut equal = report(
+    let mut equal = report_up_to(
         "session.jsonl",
         &compare::exe_session_records(&port_session[..port_upto]),
         &compare::exe_session_records(&cpp_session[..=cpp_at]),
+        shown(judged),
     );
     let cpp_until = record_frame(&cpp_session[cpp_at]);
     let port_until = labelled_dump(&port_session, &run.until)
@@ -383,7 +393,12 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask], judged: bool) 
         let cpp_tree = compare::exe_tree_records(&cpp_lines, heights, compare::PORT_RUN);
         let mut port_tree = compare::exe_tree_records(&port_lines, heights, compare::PORT_RUN);
         compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
-        equal &= report(&format!("tree.jsonl {label}"), &port_tree, &cpp_tree);
+        equal &= report_up_to(
+            &format!("tree.jsonl {label}"),
+            &port_tree,
+            &cpp_tree,
+            shown(judged),
+        );
         let port_buttons = labelled_dump(&port_session, label)
             .map_or_else(Vec::new, |(_, n)| button_lines(&port_session, n));
         report_buttons(label, &port_buttons, &button_lines(&cpp_session, cpp_dump));
