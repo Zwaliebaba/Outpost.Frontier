@@ -166,10 +166,91 @@ dump repair-closed
 # every button without the drawn cursor, during a fade or with a NeuroNet screen up), so a
 # USER_CANCEL then gives the cmdgates record's cursor and screen flags and may skip an entry
 # scene, and a third dump shows the bar after it.
+# PT7 and PT6 (oracle instrumentation): the bar's entry scene (s003x_nrml_manhtn_bar_li_01_bar_01.thn,
+# which starts with the click) samples its characters' charpos records every 30 frames; the
+# waits add up as before, so every dump keeps its frame.
 clickat ButtonControl2
-wait 300
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
 dump bar-room
-wait 900
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
+wait 30
+charpos
 dump bar-room-later
 command USER_CANCEL
 wait 120
