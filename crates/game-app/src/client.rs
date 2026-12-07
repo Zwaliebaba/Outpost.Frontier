@@ -981,6 +981,16 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+        // In space, the ship's target for the information window's text
+        // (`G_NnHelpPendingTargetId`): the target panel's view of it, lost
+        // without its client object.
+        self.panel_inputs.borrow_mut().help.target = if docked {
+            None
+        } else {
+            crate::hud::target::player_target(ui)
+                .flatten()
+                .map(|view| (!view.lost).then(|| view.info.clone()))
+        };
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
