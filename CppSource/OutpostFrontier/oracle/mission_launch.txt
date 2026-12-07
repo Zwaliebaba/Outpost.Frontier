@@ -11,7 +11,10 @@
 # after Cityscape's hotspots): the launch script (Li_01_cityscape_launch_01.thn) drives the Gf
 # object ship through its PlayerShip compound, a roomview record (the Gf camera pool's active slot,
 # the camera and the Gf object ship's instance) every 5 frames for 600 frames, with shots at 30,
-# 90, 180 and 300. Then the briefing (state 8), its Continue and 300 frames of space scene records.
+# 90, 180 and 300. Then the briefing (state 8), its Continue and 2100 frames of space scene records
+# (every 5 frames to 300, then every 30): M01A's opening cutscene (m01a_rev2_01.thn on fauxP1, 29.9 s,
+# which the owner's options play and CI's skip), with shots at 90 and every 300 frames from 300
+# (PT9, reopened 2026-12-07: the owner's view after the briefing's Continue).
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_launch.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -408,6 +411,133 @@ wait 5
 scene space-295
 wait 5
 scene space-300
+shot space-300
+wait 30
+scene space-330
+wait 30
+scene space-360
+wait 30
+scene space-390
+wait 30
+scene space-420
+wait 30
+scene space-450
+wait 30
+scene space-480
+wait 30
+scene space-510
+wait 30
+scene space-540
+wait 30
+scene space-570
+wait 30
+scene space-600
+shot space-600
+wait 30
+scene space-630
+wait 30
+scene space-660
+wait 30
+scene space-690
+wait 30
+scene space-720
+wait 30
+scene space-750
+wait 30
+scene space-780
+wait 30
+scene space-810
+wait 30
+scene space-840
+wait 30
+scene space-870
+wait 30
+scene space-900
+shot space-900
+wait 30
+scene space-930
+wait 30
+scene space-960
+wait 30
+scene space-990
+wait 30
+scene space-1020
+wait 30
+scene space-1050
+wait 30
+scene space-1080
+wait 30
+scene space-1110
+wait 30
+scene space-1140
+wait 30
+scene space-1170
+wait 30
+scene space-1200
+shot space-1200
+wait 30
+scene space-1230
+wait 30
+scene space-1260
+wait 30
+scene space-1290
+wait 30
+scene space-1320
+wait 30
+scene space-1350
+wait 30
+scene space-1380
+wait 30
+scene space-1410
+wait 30
+scene space-1440
+wait 30
+scene space-1470
+wait 30
+scene space-1500
+shot space-1500
+wait 30
+scene space-1530
+wait 30
+scene space-1560
+wait 30
+scene space-1590
+wait 30
+scene space-1620
+wait 30
+scene space-1650
+wait 30
+scene space-1680
+wait 30
+scene space-1710
+wait 30
+scene space-1740
+wait 30
+scene space-1770
+wait 30
+scene space-1800
+shot space-1800
+wait 30
+scene space-1830
+wait 30
+scene space-1860
+wait 30
+scene space-1890
+wait 30
+scene space-1920
+wait 30
+scene space-1950
+wait 30
+scene space-1980
+wait 30
+scene space-2010
+wait 30
+scene space-2040
+wait 30
+scene space-2070
+wait 30
+scene space-2100
+shot space-2100
 dump launched
 
 quit

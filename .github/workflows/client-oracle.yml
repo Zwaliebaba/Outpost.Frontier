@@ -538,7 +538,7 @@ jobs:
             Where-Object { $_.Name -ne 'Restart.fl' -and -not (Select-String -Path $_.FullName -Pattern '^\s*base\s*=' -Quiet) } |
             ForEach-Object { Write-Host "la1: removing $($_.Name) (no base)"; Remove-Item $_.FullName -Force }
           $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
-          $result += RunOracle 'la1' 'mission_launch.txt' 'none'
+          $result += RunOracle 'la1' 'mission_launch.txt' 'none' 600
           $script:perfFile = $null
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\user-before-la1" $user -Recurse -Force
