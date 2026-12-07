@@ -627,3 +627,115 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
         }
     }
 }
+
+/// PT4 (the owner's launch drawn rolled a quarter turn): a script's
+/// `PlayerShip` compound places the ship at its `HpMount` offset from the
+/// ship's `Visuals.Summary` (`GetHardpointSummary`), which `Populate` made
+/// before the loadout was attached. With the first mission's loadout on,
+/// the ship's tree holds the attached items' own `HpMount`s too, and the
+/// last of the name is an item's: the offset from the ship's summary
+/// takes the hull's own mount, which the tree's would not.
+#[test]
+fn the_launch_offset_is_the_hulls_mount_not_an_attached_items() {
+    use game_app::base::equip_visuals::LoadoutItem;
+    use game_app::base::scene_components::ship_mount_offset;
+    use game_sim::object::bounds::HardpointSummary;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    const CITYSCAPE: u32 = 2_695_128_518;
+    let (_, room) = data
+        .bases
+        .bases
+        .iter()
+        .find_map(|b| {
+            b.rooms
+                .iter()
+                .flatten()
+                .find(|r| r.room_id == CITYSCAPE)
+                .map(|r| (b, r))
+        })
+        .expect("Manhattan's cityscape is in the base list");
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+    let ship = neuron_core::id::create_id(b"ge_fighter");
+    let loadout = data
+        .loadouts
+        .get(neuron_core::id::create_id(b"msn_playerloadout"))
+        .expect("the first mission's loadout");
+    let items: Vec<LoadoutItem> = loadout
+        .items
+        .iter()
+        .map(|d| LoadoutItem::from_desc(d, &data))
+        .collect();
+    let mut engine = engine(&root, (1024, 768));
+    data.rtc_slider.slider.set(1.0);
+    let inputs = RuntimeInputs {
+        game: &data,
+        market: None,
+        player_ship_archetype: ship,
+        player_equipment: &items,
+        surface: (1024, 768),
+    };
+    let mut runtime = room_runtime::create(
+        CITYSCAPE,
+        room.base_id,
+        &room_data,
+        &inputs,
+        Some(&mut engine),
+        &mut reports,
+    );
+    let player = runtime
+        .ships
+        .iter()
+        .find(|s| s.player)
+        .expect("the player's ship on its pad");
+    let hull = player.object.instance();
+    let summary = &player.equipment.summary;
+    let own = summary.find_name(b"HpMount").expect("the hull's HpMount");
+    assert_eq!(
+        summary.entries[own].instance, hull,
+        "the summary's mount is the hull's"
+    );
+    let scene = engine.scene_handle();
+    let (from_summary, from_tree, tree_mount) = scene.with_scene(|s| {
+        let mut tree = HardpointSummary::default();
+        tree.analyze_instance(s, hull);
+        let at = tree.find_name(b"HpMount").expect("a mount in the tree");
+        (
+            ship_mount_offset(s, Some(summary), hull),
+            ship_mount_offset(s, None, hull),
+            tree.entries[at].instance,
+        )
+    });
+    // The hull's mount: its own frame inverted.
+    let info = &summary.entries[own].info;
+    let o = info.orientation().m;
+    let expected = [
+        o[0][0], o[1][0], o[2][0], o[0][1], o[1][1], o[2][1], o[0][2], o[1][2], o[2][2],
+    ];
+    for (a, b) in from_summary.orient.iter().zip(expected) {
+        assert!(
+            (a - b).abs() < 1e-4,
+            "{:?} against {expected:?}",
+            from_summary.orient
+        );
+    }
+    if tree_mount != hull {
+        assert_ne!(
+            from_tree, from_summary,
+            "the tree's last HpMount is an item's, whose offset differs"
+        );
+    }
+    println!(
+        "PT4: the hull's mount offset {:?}; the tree's last HpMount on {:?} (hull {:?})",
+        from_summary, tree_mount, hull
+    );
+    runtime.destroy(&mut engine);
+}
