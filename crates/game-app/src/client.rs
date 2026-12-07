@@ -31,8 +31,9 @@
 //!   first frame enters the player's base through the location controller
 //!   (`crate::base::gameflow`), each later frame steps it, and `Destroy`
 //!   leaves the base.
-//! - [`MissionBriefing`] (client state 8): its first frame leaves for
-//!   space; a mission route's briefing is not shown yet (D1431).
+//! - [`MissionBriefing`] (client state 8): without a mission route its
+//!   first frame leaves for space; with one it shows the route on the
+//!   NeuroNet nav map until the player continues.
 //!
 //! The client's first two frames run at the x87's 24 bits (D1400's client
 //! side): the context counts the frames ([`ClientCore::frame`]) and answers
@@ -428,6 +429,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// The voice messages asked for in the client's own passes (the HUD
     /// waypoint's "objective_reached"), for the queue's next step.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// `G_GameflowLocationBase`: the base the gameflow last entered
+    /// (`SetGameflowLocationBase`, which leaving a base does not clear);
+    /// the mission briefing makes it the player's base again.
+    pub gameflow_location_base: u32,
     /// The ship view's model of the player's ship
     /// ([`ClientContext::load_ship_model`]).
     pub ship_model: Rc<crate::neuronet::ship_hardpoints::ShipModel>,
@@ -656,6 +661,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
                 ship_model: Rc::default(),
+                gameflow_location_base: 0,
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
                 user_dir: None,
@@ -945,8 +951,26 @@ impl<C: Clock> ClientCore<'_, C> {
             },
         );
         let base_id = self.location.current_base;
-        let space_system = self.link.as_ref().map_or(0, space_state::player_system);
         let world = self.session.as_deref().map(|s| s.world_ref());
+        // `GetPlayerStarSystemIdbaseline`: the player's base's system while
+        // the player has a base (`SetPlayerBaseIdbaseline`, which the
+        // mission briefing's `SetPlayerBase` also reaches), else the
+        // character's system.
+        let space_system = self.link.as_ref().map_or(0, |link| {
+            let base = link
+                .receiver
+                .login
+                .selected
+                .as_ref()
+                .map_or(0, |r| r.base_id);
+            if base & 0x3fff_ffff == 0 {
+                space_state::player_system(link)
+            } else {
+                world
+                    .and_then(|w| w.data().universe.bases.get(&base))
+                    .map_or(0, |b| b.system)
+            }
+        });
         // In space, the player's ship's position (`GetPlayerObjRW`).
         let player_position = if docked {
             None
@@ -994,6 +1018,7 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        crate::neuronet::navmap::refresh_input(ui, &self.panel_inputs.borrow().navmap);
     }
 
     /// The current room's camera (`FRoomRuntime::Camera`), when a room's
@@ -1428,6 +1453,9 @@ pub enum ClientRequest {
     FinishDelete { page: NodeId },
     /// `StoryStarRequeueLastObjective`, from the NeuroNet bar's event 0x6e.
     RequeueLastObjective,
+    /// `RequestMissionBriefingContinue`: the briefing's nav map asks the
+    /// briefing (client state 8) to leave (`G_bMissionBriefingContinue`).
+    MissionBriefingContinue,
     /// `NnModalPauseGame` (true) or `NnModalResumeGame` (false)'s server
     /// tick: `SetClientServerTickPause`, with the sounds' pause or resume
     /// it asks for; the window sets the cursor flag itself (D1190, D1220).
@@ -1830,6 +1858,9 @@ impl RequestParts<'_> {
             ClientRequest::RequeueLastObjective => {
                 let banner = crate::neuronet::mission_objective::find(ui).is_some();
                 self.story_star.requeue_last_objective(banner);
+            }
+            ClientRequest::MissionBriefingContinue => {
+                self.services.borrow_mut().mission_briefing_continue = true;
             }
             ClientRequest::ModalTick(pause) => {
                 if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
@@ -4937,20 +4968,22 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     // `KnowledgeMapDestroy`, `InfocardMapDestroy`.
     cx.core.knowledge_map = None;
     cx.core.panel_sources.free_infocard_map();
-    // `StoryStarReset`: the queue (unless kept) and the banner.
-    {
-        let single = !cx.core.multiplayer;
-        let core = &mut cx.core;
-        let mut host = ClientStoryHost {
-            ui: cx.interface.ui(),
-            world: core.session.as_deref_mut().map(|s| s.world()),
-            single,
-            sends: Vec::new(),
-        };
-        core.story_star.reset(&mut host);
-    }
+    story_star_reset(cx);
     // `NnMissionMessageDestroy`, last.
     cx.destroy_mission_message();
+}
+
+/// `StoryStarReset`: the queue (unless kept) and the banner.
+fn story_star_reset<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    let single = !cx.core.multiplayer;
+    let core = &mut cx.core;
+    let mut host = ClientStoryHost {
+        ui: cx.interface.ui(),
+        world: core.session.as_deref_mut().map(|s| s.world()),
+        single,
+        sends: Vec::new(),
+    };
+    core.story_star.reset(&mut host);
 }
 
 /// Client state 3 (`GF`, a base; `gameflow.cpp:528-600`, P5.9): the first
@@ -5177,6 +5210,12 @@ fn with_location_host<I: Interface, C: Clock, R>(
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
+    // `SetGameflowLocationBase`, on a base's entry (its leave keeps it).
+    if let Some(c) = change
+        && c.base != 0
+    {
+        core.gameflow_location_base = c.base;
+    }
     if let Some(c) = change
         && let Some(r) = core
             .link
@@ -5322,11 +5361,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
 }
 
 /// Client state 8 (the mission briefing, `mission_briefing.cpp`): `Init`
-/// starts it and its first frame leaves for space (2) when the player has
-/// no mission route to brief (`BestPathGetWaypointCount` 0, no best path,
-/// or the first path's text mad-lib 1 or 2). A route's briefing (the nav
-/// map in `BriefingParentWindow` until the player continues) is not
-/// ported: the frame leaves for space at once (D1431).
+/// starts it. Its first frame leaves for space (2) when the player has no
+/// mission route to brief (`BestPathGetWaypointCount` 0, no best path, or
+/// the first path's text mad-lib 1 or 2); otherwise it shows the route:
+/// the NeuroNet without its bar (`NnSystemInit(false)`), the
+/// `BriefingParentWindow` the boot made with the NeuroNet nav map in its
+/// briefing mode inside, the player's base back to the one the gameflow
+/// last entered, the arrow cursor and the system's space music. It waits
+/// for the map's continue (the button or event 0xf) and for the UI sounds
+/// to end, then leaves for space.
 #[derive(Debug)]
 pub struct MissionBriefing {
     /// `+0x04`: `PreInit` sets it; the briefing's first frame clears it.
@@ -5355,6 +5398,103 @@ pub fn mission_briefing_skipped(paths: &crate::best_path::BestPaths) -> bool {
             .is_none_or(|p| matches!(p.text.mad_lib_id, 1 | 2))
 }
 
+/// The boot's `BriefingParentWindow` (`MissionBriefing +0x08`).
+fn briefing_parent(ui: &Ui) -> Option<NodeId> {
+    ui.find_by_name(b"BriefingParentWindow")
+}
+
+impl MissionBriefing {
+    /// `LeaveBriefing`: idle, the first frame pending again, no continue
+    /// asked, the window hidden, the player's base cleared
+    /// (`SetPlayerBaseIdbaseline(0)`) and the NeuroNet torn down
+    /// (`NnSystemShutdown`).
+    fn leave<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        self.idle = true;
+        self.first_frame_pending = true;
+        cx.core.services.borrow_mut().mission_briefing_continue = false;
+        if let Some(ui) = cx.interface.ui()
+            && let Some(n) = briefing_parent(ui).and_then(|w| ui.node_mut(w))
+        {
+            n.flags &= 0xfc;
+        }
+        set_player_base(cx, 0);
+        nn_system_shutdown(cx);
+    }
+
+    /// The first frame of a route's briefing: the window shown with the
+    /// nav map in it.
+    fn show<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        self.first_frame_pending = false;
+        let single_player = !cx.core.multiplayer;
+        if let Some(ui) = cx.interface.ui() {
+            // `NnSystemInit(false)`: no bar; the KnowledgeMap and the
+            // InfocardMap.
+            crate::neuronet::main_button::system_init(
+                ui,
+                &mut cx.core.nn_main_button,
+                false,
+                single_player,
+            );
+            cx.core.install_panel_maker(ui);
+        }
+        let base = cx.core.gameflow_location_base;
+        set_player_base(cx, base);
+        let (mut input, statics) = {
+            let inputs = cx.core.panel_inputs.borrow();
+            (inputs.navmap.clone(), inputs.navmap_statics)
+        };
+        input.briefing = true;
+        if let Some(ui) = cx.interface.ui()
+            && let Some(parent) = briefing_parent(ui)
+        {
+            if let Some(n) = ui.node_mut(parent) {
+                n.flags |= 3;
+            }
+            // The map built inside the window, then its first show and
+            // shown (no null test on the create in the reference).
+            if let Some(map) = crate::neuronet::navmap::make(ui, parent, input, statics) {
+                let _ = ui.with_widget(map, false, |w, ui| w.broadcast(ui, map, 0xef01, 0, 0));
+                if let Some(n) = ui.node_mut(map) {
+                    n.flags |= 3;
+                }
+            }
+            // `MouseSetCursor("arrow", false)`,
+            // `SetClientMouseCursorDrawFlag(1)`.
+            ui.set_mouse_cursor(b"arrow", false);
+            ui.cursor_drawn = true;
+        }
+        cx.core.cursor_drawn = true;
+        // The player's system's `[Music] space` track; no system, no
+        // change.
+        let system = cx.core.link.as_ref().map_or(0, space_state::player_system);
+        let music = cx.core.session.as_deref().and_then(|s| {
+            s.world_ref()
+                .data()
+                .universe
+                .systems
+                .get(&system)
+                .map(|sys| sys.space_music)
+        });
+        if let Some(music) = music {
+            with_client_sounds(cx, &mut |s| {
+                let _ = s.set_background_music(music, 1, -1.0);
+            });
+        }
+    }
+}
+
+/// `SetPlayerBaseIdbaseline(base)` on the selected character.
+fn set_player_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>, base: u32) {
+    if let Some(r) = cx
+        .core
+        .link
+        .as_mut()
+        .and_then(|l| l.receiver.login.selected.as_mut())
+    {
+        r.base_id = base;
+    }
+}
+
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBriefing {
     fn kind(&self) -> EnvironmentKind {
         EnvironmentKind::MissionBriefing
@@ -5364,24 +5504,69 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for MissionBri
         self.idle = false;
         true
     }
-    fn destroy(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// `Destroy`: with the briefing up (its first frame done), it is left,
+    /// the story star reset and the nav map closed (0xEF02).
+    fn destroy(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let up = cx
+            .interface
+            .ui()
+            .and_then(|ui| briefing_parent(ui))
+            .is_some();
+        if self.first_frame_pending || !up {
+            return;
+        }
+        self.leave(cx);
+        story_star_reset(cx);
+        if let Some(ui) = cx.interface.ui()
+            && let Some(map) = briefing_parent(ui).and_then(|w| ui.children(w).first().copied())
+        {
+            let _ = ui.with_widget(map, false, |w, ui| w.broadcast(ui, map, 0xef02, 0, 0));
+        }
+    }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
-    /// `Update`: nothing while idle; the first frame leaves for space (2)
-    /// without a route to brief, and, the briefing not being ported, with
-    /// one too (D1431).
+    /// `Update`: with the continue asked, nothing while a UI sound plays;
+    /// nothing while idle; the first frame leaves for space without a
+    /// route to brief, else shows the briefing; then, until the map asks
+    /// to continue, the loading screen's timer reset and the cursor drawn
+    /// (0); once it does, the briefing left and the story star reset (2).
+    /// The frame itself is the client's ordinary draw of the interface.
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, _dt: f32) -> i32 {
+        let continued = cx.core.services.borrow().mission_briefing_continue;
+        if continued {
+            let table = &cx.core.ui_sound_table;
+            let mut playing = false;
+            cx.interface
+                .with_sound(&mut |s| playing = s.any_ui_sound_playing(table));
+            if playing {
+                return 0;
+            }
+        }
         if self.idle {
             return 0;
         }
-        let skipped = cx
-            .core
-            .link
-            .as_ref()
-            .is_none_or(|l| mission_briefing_skipped(&l.receiver.player.best_paths));
-        if !skipped {
-            // The route's briefing (D1431).
-            self.first_frame_pending = false;
+        if self.first_frame_pending {
+            let skipped = cx
+                .core
+                .link
+                .as_ref()
+                .is_none_or(|l| mission_briefing_skipped(&l.receiver.player.best_paths));
+            if skipped {
+                story_star_reset(cx);
+                return 2;
+            }
+            self.show(cx);
         }
+        if !cx.core.services.borrow().mission_briefing_continue {
+            let now = (cx.core.now)();
+            cx.core.loading_screen.reset(cx.interface.ui(), now);
+            if let Some(ui) = cx.interface.ui() {
+                ui.cursor_drawn = true;
+            }
+            cx.core.cursor_drawn = true;
+            return 0;
+        }
+        self.leave(cx);
+        story_star_reset(cx);
         2
     }
 }
