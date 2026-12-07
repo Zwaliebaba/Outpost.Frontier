@@ -217,6 +217,7 @@ impl PanelSources {
                 .collect()
         });
         inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
+        inputs.navmap.route_generation = player.map_or(0, |p| p.best_paths.route_generation);
 
         inputs.help.docked = docked;
         inputs.help.base_id = frame.base_id;

@@ -186,6 +186,7 @@ fn the_panel_commands_toggle_it_and_switch_the_weapon_list() {
         player_ship: true,
         key_down: true,
         wheel: 0,
+        strafe_held: [false; 4],
     };
     let on_event = |ui: &mut Ui, msg: u32, gates| {
         ui.with_widget(id, false, |w, ui| {
@@ -217,6 +218,7 @@ fn the_ship_commands_wait_for_the_client() {
         player_ship: true,
         key_down: down,
         wheel: 0,
+        strafe_held: [false; 4],
     };
     let on_event = |ui: &mut Ui, msg: u32, gates| {
         ui.with_widget(id, false, |w, ui| {
@@ -259,6 +261,7 @@ fn the_weapon_group_and_launcher_commands_wait_for_the_client() {
         player_ship: true,
         key_down: true,
         wheel: 0,
+        strafe_held: [false; 4],
     };
     let on_event = |ui: &mut Ui, msg: u32| {
         ui.with_widget(id, false, |w, ui| {
@@ -297,6 +300,7 @@ fn the_loot_and_fire_commands_wait_for_the_client() {
         player_ship: true,
         key_down: true,
         wheel: 0,
+        strafe_held: [false; 4],
     };
     let on_event = |ui: &mut Ui, msg: u32, gates| {
         ui.with_widget(id, false, |w, ui| {
@@ -429,6 +433,7 @@ fn the_open_and_the_weapon_list_reach_the_clients_session_flags() {
         player_ship: true,
         key_down: true,
         wheel: 0,
+        strafe_held: [false; 4],
     };
     for msg in [0x57, 0x56] {
         assert!(ui.with_widget(id, false, |w, ui| {

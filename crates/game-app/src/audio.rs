@@ -41,6 +41,12 @@ pub trait SoundCalls {
     ) {
         let _ = (table, call);
     }
+    /// `IsAnyUiSoundPlaying`: a source of a UI sound slot's cached
+    /// archetype plays. Not logged. False by default.
+    fn any_ui_sound_playing(&mut self, table: &crate::ui_sounds::UiSoundTable) -> bool {
+        let _ = table;
+        false
+    }
     /// `ResumePausedClientSounds`: every paused source resumed (the tick's
     /// last resume in single player).
     fn resume_paused(&mut self) {}
@@ -697,6 +703,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
     ) {
         table.apply(call, self.sound, &mut self.env);
     }
+    fn any_ui_sound_playing(&mut self, table: &crate::ui_sounds::UiSoundTable) -> bool {
+        table.any_playing(self.sound)
+    }
     fn resume_paused(&mut self) {
         self.sound.resume_paused(&mut self.env);
     }
@@ -873,6 +882,9 @@ impl SoundCalls for Logged<'_> {
         call: &crate::ui_sounds::UiSoundCall,
     ) {
         self.inner.play_ui_sound(table, call);
+    }
+    fn any_ui_sound_playing(&mut self, table: &crate::ui_sounds::UiSoundTable) -> bool {
+        self.inner.any_ui_sound_playing(table)
     }
     fn pause_all(&mut self) {
         self.inner.pause_all();
