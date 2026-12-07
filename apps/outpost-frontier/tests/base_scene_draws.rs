@@ -1149,3 +1149,99 @@ fn the_menu_buttons_scroll_their_animated_materials() {
         "{transformed} draws scroll their texture"
     );
 }
+
+/// The cursor resting on a navigation bar icon shows the rollover naming
+/// the room (PT3): in the first base, once the opening's pop-up is
+/// closed, the cursor is put on the equipment dealer's room icon, and a
+/// second later the rollover is up and no letterbox stops its draw. The
+/// opening's letterboxed landing had left the services' letterbox flag up
+/// in the base, which the rollover's draw reads (`IsLetterboxVisible`).
+#[test]
+fn a_nav_bar_icon_shows_its_rollover() {
+    use neuron_client::ui::message::Input;
+    use neuron_client::ui::tree::{ACTIVE, VISIBLE};
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("nav-rollover");
+    let past_the_popup =
+        |text: String| text.replace("\nquit", "\nwait 3500\nclickat MMOkButton\nwait 900\nquit");
+    let mut hovered_at = None;
+    let mut seen = None;
+    drive_with(
+        "basic_play.txt",
+        past_the_popup,
+        false,
+        &user,
+        TRADER_LAST_FRAME,
+        &mut |cx, _| {
+            let frame = cx.core.frame;
+            let Some(ui) = cx.interface.ui_mut() else {
+                return false;
+            };
+            if hovered_at.is_none() {
+                if frame < 6100 || !ui.cursor_drawn {
+                    return false;
+                }
+                let Some(bar) = ui.find_by_name(b"NavBar") else {
+                    return false;
+                };
+                let shown = |ui: &Ui, c| {
+                    ui.node(c)
+                        .is_some_and(|n| n.flags & (ACTIVE | VISIBLE) == ACTIVE | VISIBLE)
+                };
+                // The owner's icon: the equipment dealer's room.
+                let button = ui.children(bar).into_iter().find(|&c| {
+                    shown(ui, c) && ui.win_control(c).is_some_and(|w| w.tooltip_ids == 0x528)
+                });
+                let Some(button) = button else {
+                    return false;
+                };
+                let position = ui.node(button).map(|n| n.position).unwrap();
+                let control = ui.win_control(button).unwrap();
+                let p = [
+                    f64::from(position.x + control.offset.x + control.hit_offset.x),
+                    f64::from(position.y + control.offset.y + control.hit_offset.y),
+                    f64::from(position.z + control.offset.z + control.hit_offset.z),
+                ];
+                let ids = control.tooltip_ids;
+                let cam = &ui.camera;
+                let m = cam.world.m;
+                let l: [f64; 3] = std::array::from_fn(|a| {
+                    f64::from(m[0][a]) * p[0]
+                        + f64::from(m[1][a]) * p[1]
+                        + f64::from(m[2][a]) * p[2]
+                });
+                let x = f64::from(cam.screen_center_x) + l[0] * f64::from(cam.x_scale) / -l[2];
+                let y = f64::from(cam.screen_center_y) + l[1] * f64::from(cam.y_scale) / -l[2];
+                #[allow(clippy::cast_possible_truncation)]
+                let (x, y) = ((x + 0.5) as i32, (y + 0.5) as i32);
+                let picked = ui.handle(Input::Move { x, y });
+                println!(
+                    "frame {frame}: cursor on {:?} (tooltip {ids:#x}) at {x},{y}; picked {picked}",
+                    String::from_utf8_lossy(ui.node(button).unwrap().name())
+                );
+                hovered_at = Some(frame);
+                return false;
+            }
+            if frame < hovered_at.unwrap() + 30 {
+                return false;
+            }
+            let rollover = ui.rollover.and_then(|r| ui.node(r)).map(|n| n.flags);
+            let letterbox = ui.services.letterbox_visible();
+            seen = Some((rollover, letterbox));
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let Some((rollover, letterbox)) = seen else {
+        panic!("the bar was never usable");
+    };
+    println!("rollover flags {rollover:?}; letterbox {letterbox}");
+    assert!(!letterbox, "no letterbox in the base");
+    assert!(
+        rollover.is_some_and(|f| f & VISIBLE != 0),
+        "the rollover is up"
+    );
+}
